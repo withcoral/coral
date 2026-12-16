@@ -36,7 +36,7 @@ export class PushRefusal extends Error {
 // the open page. Only this private resource action receives the subscription.
 async function post(
   csrf: string,
-  intent: 'key' | 'register' | 'renew' | 'remove' | 'test',
+  intent: 'key' | 'register' | 'renew' | 'remove' | 'test' | 'current',
   fields: Record<string, string> = {},
 ) {
   // oxlint-disable-next-line no-restricted-globals -- This resource POST must reject redirects, including sign-in.
@@ -199,6 +199,43 @@ export async function sendTestNotification(user: string, csrf: string) {
     }
     throw error
   }
+}
+
+// Coral's test push stands for no request, so no queue read can call it stale.
+const TEST_TAG = 'coral-test'
+
+/** Closes this browser's notifications of requests that left `user`'s queue.
+ * Only a complete read of the current requests can call one stale: a failed
+ * read rejects and closes nothing. */
+export async function closeStaleNotifications(user: string, csrf: string) {
+  // Another person's notifications stay. This queue says nothing about them.
+  if (unavailableReason() || !enabledFor(user)) return
+  const registration = await navigator.serviceWorker.getRegistration('/')
+  // List before the read, so a push that arrives during it is never judged.
+  const shown = (await registration?.getNotifications())?.filter(
+    ({ tag }) => tag && tag !== TEST_TAG,
+  )
+  if (!shown?.length) return
+  const { ids } = await (await post(csrf, 'current')).json()
+  if (!Array.isArray(ids) || !ids.every((id) => typeof id === 'string'))
+    throw new Error('Invalid notification list')
+  const current = new Set<string>(ids)
+  // The browser can pass to another person during the read.
+  if (!enabledFor(user)) return
+  for (const notification of shown) if (!current.has(notification.tag)) notification.close()
+}
+
+/** Calls `listener` each time this browser's Service Worker shows a push, and
+ * returns the function that stops it. A push can arrive after its request left
+ * the queue, when no queue change is left to say so. */
+export function onPush(listener: () => void) {
+  const worker = navigator.serviceWorker
+  if (!worker) return () => {}
+  const heard = ({ data }: MessageEvent) => {
+    if (data?.web_push === 8030) listener()
+  }
+  worker.addEventListener('message', heard)
+  return () => worker.removeEventListener('message', heard)
 }
 
 export function disableNotifications(csrf: string) {

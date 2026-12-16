@@ -4,11 +4,11 @@ import { expect, type TestContext } from 'vitest'
 
 import type { WorkspaceRole } from '../generated/coral/management/v1/workspace_pb.ts'
 import { loginActor, mcpToken, newUser, type Actor } from './actors.ts'
-import { withBrowserSession } from './browser-session.ts'
+import { withBrowserSession, type Session } from './browser-session.ts'
 import { managementClients } from './management.ts'
 import { listen, openApiDocument } from './provider-fixtures.ts'
 import { addProviderFromFile, programRunner, setToolPolicy } from './providers.ts'
-import { webPushStack } from './web-push.ts'
+import { turnOnNotifications, webPushStack } from './web-push.ts'
 
 /** A program that asks for `count` approvals. */
 function charge(count: number): string {
@@ -16,7 +16,7 @@ function charge(count: number): string {
 }
 
 export async function approvalPush(context: TestContext) {
-  const { target, service, address } = await webPushStack(context)
+  const { target, service, address, registered } = await webPushStack(context)
   const owner = await loginActor(context, target.authentication.owner, target)
   const api = managementClients(owner.accessToken, target)
   const { name } = await api.workspaces.createWorkspace({
@@ -65,24 +65,28 @@ export async function approvalPush(context: TestContext) {
   await api.activity.getWebPushKey({})
   await enable(owner, 'owner')
 
-  async function enable(actor: Actor, device: string): Promise<void> {
-    const { endpoint, keys } = service.browser(device)
-    await browser(actor, async (page) => {
-      expect((await page.goto('/'))?.status()).toBe(200)
-      await page.getByRole('button', { name: /^Open account menu for / }).click()
-      const csrf = await page.locator('form[action="/logout"] input[name="csrf"]').inputValue()
-      const status = await page.evaluate(
-        async (form) => {
-          const response = await fetch('/notifications/web-push', {
-            method: 'POST',
-            body: new URLSearchParams(form),
-          })
-          return response.status
-        },
-        { csrf, intent: 'register', endpoint, ...keys },
-      )
-      expect(status).toBe(204)
-    })
+  /**
+   * `actor` turns notifications on in a new browser, with the switch. With `use`, that
+   * browser is a Chromium that shows notifications, and it stays open for `use`.
+   */
+  async function enable(
+    actor: Actor,
+    device: string,
+    use?: (session: Session) => Promise<void>,
+  ): Promise<void> {
+    await withBrowserSession(
+      context,
+      async (session) => {
+        await turnOnNotifications(session.page, service.browser(device))
+        await use?.(session)
+      },
+      {
+        target,
+        actor: actor.label,
+        storageState: actor.storageState,
+        ...(use && { channel: 'chromium' as const }),
+      },
+    )
   }
 
   async function member(label: string, role: WorkspaceRole): Promise<Actor> {
@@ -137,11 +141,35 @@ export async function approvalPush(context: TestContext) {
     return start(program)
   }
 
+  /** Adds a Provider that needs the Owner's own account, and returns its id. */
+  async function accountProvider(): Promise<string> {
+    let provider = ''
+    await browser(owner, async (page) => {
+      const path = await addProviderFromFile(
+        page,
+        workspace,
+        openApiDocument('Connections', { listEntries: { method: 'post' } }, {}),
+        'connections',
+        { authentication: 'Bearer token', account: 'own-later' },
+      )
+      provider = path.split('/').at(-1)!
+    })
+    return provider
+  }
+
+  /** The Owner's own Run, which waits for their account at that Provider. */
+  function connect(): Promise<string> {
+    return askOwn('return await coral.providers.connections.listEntries({});')
+  }
+
   return {
     owner,
+    accountProvider,
+    connect,
     api,
     target,
     service,
+    registered,
     name,
     workspace,
     browser,

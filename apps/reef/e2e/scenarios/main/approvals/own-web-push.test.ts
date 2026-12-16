@@ -2,8 +2,12 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { expect, test } from 'vitest'
 
 import { approvalPush } from '../../../support/approval-push.ts'
-import { openApiDocument } from '../../../support/provider-fixtures.ts'
-import { addProviderFromFile, waitForNoAccount } from '../../../support/providers.ts'
+import { waitForNoAccount } from '../../../support/providers.ts'
+import {
+  clickNotification,
+  deliverPush,
+  displayedNotifications,
+} from '../../../support/web-push.ts'
 
 // Coral holds a User's own request for about ten seconds before a push.
 const HOLD = 10_000
@@ -12,19 +16,20 @@ test(
   'Your own request sends one push only if it still waits after the hold',
   { timeout: 150_000 },
   async (context) => {
-    const { api, owner, enable, service, askOwn, sentAt, target, name, workspace, browser } =
-      await approvalPush(context)
-    let provider = ''
-    await browser(owner, async (page) => {
-      const path = await addProviderFromFile(
-        page,
-        workspace,
-        openApiDocument('Connections', { listEntries: { method: 'post' } }, {}),
-        'connections',
-        { authentication: 'Bearer token', account: 'own-later' },
-      )
-      provider = path.split('/').at(-1)!
-    })
+    const {
+      api,
+      owner,
+      enable,
+      service,
+      askOwn,
+      sentAt,
+      target,
+      name,
+      workspace,
+      accountProvider,
+      connect,
+    } = await approvalPush(context)
+    const provider = await accountProvider()
 
     async function pending(kind: 'approval' | 'accountConnection'): Promise<string[]> {
       const { actions } = await api.activity.browseRequiredActions({ workspace: name })
@@ -33,7 +38,6 @@ test(
         return request?.case === kind ? [request.value] : []
       })
     }
-    const connect = () => askOwn('return await coral.providers.connections.listEntries({});')
     const waitsOnAccount = (count: number) =>
       expect.poll(() => pending('accountConnection'), { timeout: 15_000 }).toHaveLength(count)
 
@@ -89,8 +93,14 @@ test(
     await connect()
     await api.activity.cancelActivityRun({ name: returned })
     await waitsOnAccount(1)
-    await browser(owner, async (page) => {
-      await page.goto(service.messages[1].notification.navigate)
+    // The push shows in a browser, and a click on it opens the account page.
+    await enable(owner, 'desk', async ({ page }) => {
+      const { notification } = service.messages[1]
+      await deliverPush(page, service.messages[1])
+      await expect.poll(() => displayedNotifications(page)).toEqual([notification])
+      const opened = await clickNotification(page, notification.tag)
+      expect(opened).toBe(target.baseURL + account)
+      await page.goto(opened!)
       await page.waitForURL((url) => url.pathname === account)
       await waitForNoAccount(page)
     })

@@ -8,7 +8,7 @@ function reefDestination(value) {
   if (url.origin === self.location.origin && url.protocol === 'https:') return url.href
 }
 
-self.addEventListener('push', (event) => {
+function display(event) {
   // A declarative browser already has a notification to display.
   if (event.notification || !event.data) return
   const payload = event.data.json()
@@ -18,7 +18,18 @@ self.addEventListener('push', (event) => {
   if (!navigate || !notification.title) return
   const { title, body, tag } = notification
   const icon = reefDestination(notification.icon)
-  event.waitUntil(self.registration.showNotification(title, { body, tag, icon, data: { navigate } }))
+  return self.registration.showNotification(title, { body, tag, icon, data: { navigate } })
+}
+
+// A push service can deliver a push after its request left the queue. Only an
+// open page can read the queue, so tell each one once the notification shows.
+async function announce() {
+  const pages = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+  for (const page of pages) page.postMessage({ web_push: 8030 })
+}
+
+self.addEventListener('push', (event) => {
+  event.waitUntil(Promise.resolve(display(event)).then(announce))
 })
 
 self.addEventListener('notificationclick', (event) => {

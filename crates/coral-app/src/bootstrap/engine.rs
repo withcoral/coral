@@ -929,7 +929,7 @@ fn start_approval_notifications(passes: &mut Passes, modules: &Modules) {
         let schedule = Schedule::every(ApprovalDeliveries::INTERVAL);
         passes.start("approval_notifications", schedule, move || {
             let deliveries = deliveries.clone();
-            async move { deliveries.pass().await.map_err(|_error| "delivery_failed") }
+            async move { deliveries.pass().await.map_err(|error| error.code()) }
         });
     }
     let schedule = Schedule::every(ApprovalDeliveries::CLEANUP_INTERVAL);
@@ -939,7 +939,7 @@ fn start_approval_notifications(passes: &mut Passes, modules: &Modules) {
             deliveries
                 .discard_obsolete()
                 .await
-                .map_err(|_error| "cleanup_failed")
+                .map_err(|error| error.code())
         }
     });
 }

@@ -2,9 +2,11 @@
 
 use super::*;
 use crate::approval_repository as deliveries;
+use crate::delivery::{Departed, Rejection};
 use coral_db::Clock as _;
 use coral_test_support::{ManualClock, TestDatabase, provision_user};
 use coral_workspace::OrganizationRole;
+use http::StatusCode;
 use std::time::Duration;
 
 struct SignedIn {
@@ -485,6 +487,124 @@ async fn only_the_live_claim_can_complete_an_observed_delivery() {
     );
 }
 
+/// A retry that ignores its wait hammers a failing service, and one that
+/// holds up other deliveries leaves a healthy browser unnotified. A late
+/// result that counted would undo the newer claim's.
+///
+/// Each send ends with a push service's answer, so the waits and the count
+/// of failed attempts are the ones a real answer leaves. The whole table of
+/// answers and waits is tested beside `Rejection::wait`.
+#[tokio::test]
+async fn a_failed_attempt_waits_alone_and_a_late_result_changes_nothing() {
+    const LEASE: Duration = ApprovalDeliveries::LEASE;
+    const FIRST_WAIT: Duration = Duration::from_secs(10);
+    const ASKED_WAIT: Duration = Duration::from_mins(2);
+
+    let f = Fixture::new().await;
+    let push = f.push();
+    let clock = Arc::new(ManualClock::starting_at(UnixNanos::new(1)));
+    let start = clock.now();
+    let digest = |url: &str| repository::digest(&PushHosts::default().endpoint(url).unwrap());
+    let slow = "https://fcm.googleapis.com/send/slow";
+    let healthy = "https://fcm.googleapis.com/send/healthy";
+    for url in [slow, healthy] {
+        f.owner.register(&push, url, start.get()).await.unwrap();
+    }
+    let first = f.owner_recipient("22222222-2222-4222-8222-222222222222");
+    push.observe_approval(&first, start, start).await.unwrap();
+    let db = &push.database;
+    // The deliveries due at `at`, as (browser, request, failed attempts).
+    let due = async |at| {
+        let mut due: Vec<_> = deliveries::due(db, at, 8)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|due| {
+                (
+                    due.browser.clone(),
+                    due.recipient.request.id(),
+                    due.attempts,
+                )
+            })
+            .collect();
+        due.sort();
+        due
+    };
+    let claim = async |browser: &str, at: UnixNanos| {
+        let due = deliveries::due(db, at, 8).await.unwrap();
+        let due = due.into_iter().find(|due| due.browser == digest(browser));
+        deliveries::claim(db, due.unwrap(), at, at.saturating_add(LEASE))
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let next = async |at| deliveries::next_due(db, at).await.unwrap();
+    let answered = |status, asked| Err(Rejection::refused(Rejection::reason(status, false), asked));
+    let busy = |asked| answered(StatusCode::SERVICE_UNAVAILABLE, asked);
+    let settle = async |claim: &deliveries::Claim, sent| {
+        push.settle(claim, sent, clock.as_ref()).await.unwrap();
+    };
+
+    // The healthy browser's send ends while the slow one's is still out.
+    let waiting = claim(slow, start).await;
+    settle(&claim(healthy, start).await, Ok(())).await;
+    settle(&waiting, busy(None)).await;
+    let retry_at = start.saturating_add(FIRST_WAIT);
+    assert_eq!(due(start).await, []);
+    assert_eq!(next(start).await, Some(retry_at), "the pass wakes for it");
+
+    // A request seen during the wait is due at once, on both browsers.
+    let second = f.owner_recipient("33333333-3333-4333-8333-333333333333");
+    push.observe_approval(&second, start, start).await.unwrap();
+    let fresh = second.request.id();
+    let mut both = [
+        (digest(slow), fresh.clone(), 0),
+        (digest(healthy), fresh.clone(), 0),
+    ];
+    both.sort();
+    assert_eq!(due(start).await, both);
+    // An answer that refuses for good completes the delivery, as acceptance does.
+    let refused = answered(StatusCode::BAD_REQUEST, Some(ASKED_WAIT));
+    settle(&claim(slow, start).await, refused).await;
+    settle(&claim(healthy, start).await, Ok(())).await;
+
+    clock.advance(FIRST_WAIT.checked_sub(Duration::from_nanos(1)).unwrap());
+    assert_eq!(due(clock.now()).await, []);
+    clock.advance(Duration::from_nanos(1));
+    let failed_once = [(digest(slow), first.request.id(), 1)];
+    assert_eq!(due(clock.now()).await, failed_once);
+
+    // The second attempt answers only after its claim lapsed and another
+    // sender took the delivery.
+    let late = claim(slow, clock.now()).await;
+    clock.advance(LEASE);
+    let now = clock.now();
+    let holder = claim(slow, now).await;
+    for sent in [busy(None), Ok(())] {
+        settle(&late, sent).await;
+        assert_eq!(due(now).await, [], "the late result freed nothing");
+        assert_eq!(next(now).await, Some(now.saturating_add(LEASE)));
+    }
+    // The service asks for more than the twenty seconds of a second wait.
+    settle(&holder, busy(Some(ASKED_WAIT))).await;
+    assert_eq!(next(now).await, Some(now.saturating_add(ASKED_WAIT)));
+    clock.advance(ASKED_WAIT.checked_sub(Duration::from_nanos(1)).unwrap());
+    assert_eq!(due(clock.now()).await, []);
+    clock.advance(Duration::from_nanos(1));
+    assert_eq!(
+        due(clock.now()).await,
+        [(digest(slow), first.request.id(), 2)],
+        "the late result counted as no attempt"
+    );
+
+    // No Run waits on these requests, as after a decision, an expiry or a
+    // lost role: the delivery that waits to retry leaves with its request.
+    let passes = ApprovalDeliveries::new(push.clone(), clock.clone());
+    assert!(!passes.batch(clock.now(), Departed::Discard).await.unwrap());
+    assert_eq!(due(clock.now()).await, []);
+    assert_eq!(next(clock.now()).await, None);
+}
+
 #[tokio::test]
 async fn an_owner_whose_membership_changed_is_notified_again() {
     let f = Fixture::new().await;
@@ -639,7 +759,7 @@ async fn a_request_that_left_is_dropped_at_once_and_starts_anew_when_it_returns(
     observe(seen).await;
     assert_eq!(next(seen).await, Some(seen.saturating_add(HOLD)));
     clock.advance(Duration::from_secs(1));
-    assert!(!passes.batch(clock.now()).await.unwrap());
+    assert!(!passes.batch(clock.now(), Departed::Discard).await.unwrap());
     assert_eq!(next(seen).await, None, "the held delivery left with it");
 
     // It returns before the first hold would have ended.
@@ -668,11 +788,69 @@ async fn a_request_that_left_is_dropped_at_once_and_starts_anew_when_it_returns(
     assert!(claim.finish(&push.database, now).await.unwrap());
     observe(now).await;
     assert_eq!(next(now).await, None, "a sent request is not sent again");
-    assert!(!passes.batch(now).await.unwrap());
+    assert!(!passes.batch(now, Departed::Discard).await.unwrap());
     observe(now).await;
     assert_eq!(
         next(now).await,
         Some(now.saturating_add(HOLD)),
         "the request that returned after its send notifies again"
+    );
+}
+
+/// Catches: a pass that any committed change wakes, which reads the whole
+/// queue for nothing, and a pass that does not hear the queue signal and
+/// waits out its backstop.
+#[tokio::test]
+async fn a_pass_reads_again_for_a_ring_of_the_queue_signal_and_for_no_other_commit() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // A backstop that does not come during the test.
+    const LONG: Duration = Duration::from_secs(3600);
+    let f = Fixture::new().await;
+    let push = f.push();
+    let clock = Arc::new(ManualClock::starting_at(UnixNanos::new(1)));
+    let phone = "https://fcm.googleapis.com/send/phone";
+    f.member.register(&push, phone, 1).await.unwrap();
+    let passes = ApprovalDeliveries::new(push.clone(), clock);
+    // Passes follow one another, as bootstrap runs them, until a ring ends
+    // the one that waits. The first pass subscribes before `commits`
+    // unrelated commits and the ring: `join!` polls it first.
+    let passes_until_a_ring = async |commits: i64| {
+        let rang = AtomicBool::new(false);
+        let run = async {
+            while !rang.load(Ordering::SeqCst) {
+                passes.batch_then_wait(LONG).await.unwrap();
+            }
+        };
+        let write = async {
+            for commit in 0..commits {
+                f.member.renew(&push, phone, 20 + commit).await;
+            }
+            rang.store(true, Ordering::SeqCst);
+            let mut tx = push.database.begin().await.unwrap();
+            tx.ring_on_commit(coral_run::history_repository::NOTIFICATION_QUEUE);
+            tx.commit().await.unwrap();
+        };
+        tokio::time::timeout(
+            coral_test_support::EVENTUALLY,
+            Box::pin(async { tokio::join!(run, write) }),
+        )
+        .await
+        .expect("the ring ends the pass that waits");
+    };
+
+    let sent = || f.database.statements_sent();
+    let start = sent();
+    Box::pin(passes_until_a_ring(0)).await;
+    let quiet = sent() - start;
+    let start = sent();
+    f.member.renew(&push, phone, 10).await;
+    let renewal = sent() - start;
+    let start = sent();
+    Box::pin(passes_until_a_ring(2)).await;
+    let busy = sent() - start;
+    assert_eq!(
+        busy.checked_sub(quiet),
+        Some(renewal * 2),
+        "a commit that rings nothing starts no read of the queue"
     );
 }

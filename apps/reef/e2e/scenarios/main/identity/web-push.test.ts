@@ -3,7 +3,12 @@ import { expect, test } from 'vitest'
 import { loginActor, newUser, signIn } from '../../../support/actors.ts'
 import { withBrowserSession } from '../../../support/browser-session.ts'
 import { managementClients } from '../../../support/management.ts'
-import { webPushStack } from '../../../support/web-push.ts'
+import {
+  deliverPush,
+  displayedNotifications,
+  supplyBrowser,
+  webPushStack,
+} from '../../../support/web-push.ts'
 
 test('Disabling or removing a member ends Web Push in both signed-in browsers', async (context) => {
   const { target, registered, sync } = await webPushStack(context)
@@ -60,62 +65,6 @@ test('Disabling or removing a member ends Web Push in both signed-in browsers', 
   }
 })
 
-// Keep the real HTTPS origin and Service Worker. Supply the two browser APIs
-// that would otherwise need a person and a vendor push service.
-async function supplyBrowser(
-  page: Page,
-  subscriptions: PushSubscriptionJSON[],
-  initial: NotificationPermission,
-) {
-  // Tabs in the same browser share one PushManager subscription.
-  await page.context().addInitScript(
-    ({ addresses, permission }) => {
-      if (!window.PushManager || !window.Notification) return
-      const grant = () => sessionStorage.getItem('permission') ?? permission
-      Object.defineProperties(Notification, {
-        permission: { get: grant },
-        requestPermission: {
-          value: async () => {
-            sessionStorage.setItem('prompts', String(Number(sessionStorage.getItem('prompts')) + 1))
-            sessionStorage.setItem('permission', 'granted')
-            return 'granted'
-          },
-        },
-      })
-      function current() {
-        const key = localStorage.getItem('pushKey')
-        if (!key) return null
-        const generation = Number(localStorage.getItem('generation'))
-        const browser = addresses[generation]
-        return {
-          endpoint: browser.endpoint,
-          options: { applicationServerKey: new Uint8Array(JSON.parse(key)).buffer },
-          toJSON: () => browser,
-          unsubscribe: async () => {
-            localStorage.removeItem('pushKey')
-            localStorage.setItem('generation', String(generation + 1))
-            return true
-          },
-        }
-      }
-      Object.defineProperties(PushManager.prototype, {
-        getSubscription: { value: async () => current() },
-        subscribe: {
-          value: async (options: PushSubscriptionOptionsInit) => {
-            if (grant() !== 'granted' || !options.userVisibleOnly || current())
-              throw new Error('Invalid subscription')
-            const key = options.applicationServerKey as Uint8Array
-            if (key.length !== 65 || key[0] !== 4) throw new Error('Invalid server key')
-            localStorage.setItem('pushKey', JSON.stringify([...key]))
-            return current()
-          },
-        },
-      })
-    },
-    { addresses: subscriptions, permission: initial },
-  )
-}
-
 function waitForRenewal(page: Page) {
   return page.waitForResponse(
     (response) =>
@@ -129,61 +78,6 @@ const prompts = (page: Page) => page.evaluate(() => Number(sessionStorage.getIte
 const menu = (page: Page) => page.getByRole('button', { name: /^Open account menu for / })
 const accepted = (page: Page) =>
   page.getByRole('status').filter({ hasText: 'The push service accepted your test notification.' })
-
-// Chromium takes over where the fake push service stops. Deliver the decrypted
-// payload through the registered worker and read back the browser notification.
-async function deliverPush(page: Page, payload: { notification: { tag: string } }) {
-  const { origin } = new URL(page.url())
-  await page.context().grantPermissions(['notifications'], { origin })
-  const session = await page.context().newCDPSession(page)
-  const notifications = { service: 'notifications' } as const
-  try {
-    let registrationId = ''
-    session.on('ServiceWorker.workerRegistrationUpdated', ({ registrations }) => {
-      const worker = registrations.find((row) => !row.isDeleted && row.scopeURL === origin + '/')
-      if (worker) registrationId = worker.registrationId
-    })
-    await session.send('ServiceWorker.enable')
-    await expect.poll(() => registrationId).toBeTruthy()
-
-    // Reading getNotifications() while Chromium is displaying a push can leave
-    // the list empty for good. Wait for Chromium's display event first. It
-    // replays recorded events, and a retry can reuse the same tag.
-    await session.send('BackgroundService.clearEvents', notifications)
-    await session.send('BackgroundService.startObserving', notifications)
-    await session.send('BackgroundService.setRecording', { ...notifications, shouldRecord: true })
-    let displayedTag: string | undefined
-    session.on(
-      'BackgroundService.backgroundServiceEventReceived',
-      ({ backgroundServiceEvent: event }) => {
-        if (event.eventName === 'Notification displayed') displayedTag = event.instanceId
-      },
-    )
-    await session.send('ServiceWorker.deliverPushMessage', {
-      origin,
-      registrationId,
-      data: JSON.stringify(payload),
-    })
-    await expect.poll(() => displayedTag, { timeout: 15_000 }).toBe(payload.notification.tag)
-  } finally {
-    await session.send('BackgroundService.setRecording', { ...notifications, shouldRecord: false })
-    await session.detach()
-  }
-}
-
-function displayedNotifications(page: Page) {
-  return page.evaluate(async () => {
-    const registration = await navigator.serviceWorker.ready
-    const notifications = await registration.getNotifications()
-    return notifications.map(({ title, body, tag, icon, data }) => ({
-      title,
-      body,
-      tag,
-      navigate: data?.navigate,
-      icon,
-    }))
-  })
-}
 
 async function openNotifications(page: Page) {
   await menu(page).click()

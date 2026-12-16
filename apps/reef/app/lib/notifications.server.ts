@@ -9,7 +9,7 @@ import { STREAM_LIFETIME_MS } from './activity-stream.server'
 import type { ManagementApi } from './management.server'
 
 /** Each stream is one snapshot. Only its successful end can remove requests. */
-async function readSnapshot(activity: ManagementApi['activity'], signal: AbortSignal) {
+export async function readSnapshot(activity: ManagementApi['activity'], signal: AbortSignal) {
   const notifications: ActivityNotification[] = []
   function append(item: ActivityRequiredActionNotification | undefined) {
     if (!item?.id) throw new Error('Missing notification summary')

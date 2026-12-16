@@ -1,13 +1,16 @@
 //! Active Web Push deliveries, of Approval Requests and of Account Connection
-//! Requests. These private worker writes must not wake the activity signal
-//! which schedules discovery.
+//! Requests. These private worker writes wake nobody: they mark no change
+//! and ring no signal. Discovery follows `coral_run`'s notification queue
+//! signal.
 use crate::Error;
 use crate::repository::{NotificationSubscriptions as Browser, active};
 use coral_db::{
     Database, Page, PageRequest, PageSize, RowLock, Transaction, UnixNanos, col, text_key_order,
 };
 use coral_run::RequiredActionRequest;
-use coral_run::history_repository::{notification_recipient_column as q, notification_recipients};
+use coral_run::history_repository::{
+    notification_recipient_column as q, notification_recipient_waits, notification_recipients,
+};
 use coral_workspace::{PrincipalKind, UserId, WorkspaceId};
 use sea_query::{Alias, Expr, ExprTrait as _, Iden, Order, Query, SimpleExpr};
 use uuid::Uuid;
@@ -25,6 +28,7 @@ enum Delivery {
     RecipientStamp,
     DueAtUnixNanos,
     ClaimId,
+    Attempts,
 }
 use Delivery as D;
 
@@ -195,10 +199,13 @@ pub(super) async fn observe(
     Ok(())
 }
 
+/// Whether the delivery's recipient is queued. It reads the ungrouped waits,
+/// so the database can look the delivery's request up instead of building
+/// the whole queue for each check.
 fn queued_recipient(now: UnixNanos) -> sea_query::SelectStatement {
     Query::select()
         .expr(Expr::val(1))
-        .from_subquery(notification_recipients(now), Alias::new("q"))
+        .from_subquery(notification_recipient_waits(now), Alias::new("q"))
         .and_where(matches_queued_recipient())
         .to_owned()
 }
@@ -320,9 +327,21 @@ pub(super) struct Due {
     id: String,
     pub recipient: Recipient,
     pub browser: String,
+    /// How many attempts the push service did not accept.
+    pub attempts: u32,
 }
 
 pub(super) async fn due(db: &Database, now: UnixNanos, limit: u64) -> Result<Vec<Due>, Error> {
+    type Row = (
+        String,
+        String,
+        String,
+        String,
+        String,
+        UnixNanos,
+        String,
+        i64,
+    );
     let rows = db
         .fetch_all(
             Query::select()
@@ -334,6 +353,7 @@ pub(super) async fn due(db: &Database, now: UnixNanos, limit: u64) -> Result<Vec
                     D::UserId,
                     D::RecipientStamp,
                     D::EndpointDigest,
+                    D::Attempts,
                 ])
                 .from(D::Table)
                 .and_where(Expr::col(D::DueAtUnixNanos).lte(now))
@@ -344,17 +364,21 @@ pub(super) async fn due(db: &Database, now: UnixNanos, limit: u64) -> Result<Vec
         )
         .await?;
     rows.into_iter()
-        .map(|(id, workspace, kind, request, user, stamp, browser)| {
-            Ok(Due {
-                id,
-                recipient: Recipient::decode((workspace, kind, request, user, stamp))?,
-                browser,
-            })
-        })
+        .map(
+            |(id, workspace, kind, request, user, stamp, browser, attempts): Row| {
+                Ok(Due {
+                    id,
+                    recipient: Recipient::decode((workspace, kind, request, user, stamp))?,
+                    browser,
+                    attempts: u32::try_from(attempts).unwrap_or(u32::MAX),
+                })
+            },
+        )
         .collect()
 }
 
-/// When the earliest hold ends or the earliest claim lapses after `now`.
+/// When the earliest hold or wait ends, or the earliest claim lapses, after
+/// `now`.
 pub(super) async fn next_due(db: &Database, now: UnixNanos) -> Result<Option<UnixNanos>, Error> {
     let row: Option<(Option<UnixNanos>,)> = db
         .fetch_optional(
@@ -434,6 +458,28 @@ impl Claim {
             )
             .await?;
         Ok(changed == 1)
+    }
+
+    /// Release the claim after an attempt that the push service did not
+    /// accept. The next attempt is due at `due`. Changes nothing once the
+    /// claim is lost.
+    pub(super) async fn retry(
+        &self,
+        db: &Database,
+        now: UnixNanos,
+        due: UnixNanos,
+    ) -> Result<(), Error> {
+        db.execute(
+            Query::update()
+                .table(D::Table)
+                .value(D::DueAtUnixNanos, due)
+                .value(D::ClaimId, Option::<String>::None)
+                .value(D::Attempts, Expr::col(D::Attempts).add(1))
+                .and_where(self.held(now))
+                .to_owned(),
+        )
+        .await?;
+        Ok(())
     }
 
     pub(super) async fn discard(&self, db: &Database, now: UnixNanos) -> Result<(), Error> {

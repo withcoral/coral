@@ -464,6 +464,13 @@ pub(crate) async fn queue(
     Ok((queued, has_more))
 }
 
+/// Rings when a write may add a request to [`notification_recipients`] or
+/// remove one: a new Approval Request or one that left `pending`, and a
+/// `pending` Invocation that starts to wait for a connection, stops, or ends.
+/// A write of another module that changes the queue (a connection request's
+/// end, a Membership, a rule) rings nothing: a reader keeps a backstop.
+pub const NOTIFICATION_QUEUE: coral_db::Signal = coral_db::Signal::new("notification_queue");
+
 /// The columns of [`notification_recipients`] that a caller may name.
 pub mod notification_recipient_column {
     /// The Workspace of the request.
@@ -501,7 +508,35 @@ fn agent_run(table: &str) -> sea_query::SimpleExpr {
 #[must_use]
 pub fn notification_recipients(now: coral_db::UnixNanos) -> SelectStatement {
     use notification_recipient_column as c;
-    let waits = Query::select()
+    let fields = [
+        c::WORKSPACE,
+        c::KIND,
+        c::REQUEST,
+        c::USER,
+        c::STAMP,
+        c::PRINCIPAL,
+    ];
+    Query::select()
+        .from_subquery(notification_recipient_waits(now), Alias::new("waits"))
+        .columns(fields.map(Alias::new))
+        .expr_as(
+            Expr::col(Alias::new("expires")).min(),
+            Alias::new(c::DEADLINE),
+        )
+        .group_by_columns(fields.map(Alias::new))
+        .to_owned()
+}
+
+/// [`notification_recipients`] before its grouping: one row for each waiting
+/// Invocation and User, with every column of it but
+/// [`DEADLINE`](notification_recipient_column::DEADLINE). For a check that a
+/// recipient is queued: with no grouping between them, the database can
+/// carry the check's Workspace, request and User into the read, which it
+/// cannot carry through the grouped queue.
+#[must_use]
+pub fn notification_recipient_waits(now: coral_db::UnixNanos) -> SelectStatement {
+    use notification_recipient_column as c;
+    Query::select()
         .from_subquery(requests(&candidates(now.get())), Alias::new("requests"))
         .join_subquery(
             JoinType::LeftJoin,
@@ -526,23 +561,6 @@ pub fn notification_recipients(now: coral_db::UnixNanos) -> SelectStatement {
         .expr_as(col("requests", "principal_kind"), Alias::new(c::PRINCIPAL))
         .expr_as(col("requests", "request_deadline"), Alias::new("expires"))
         .and_where(user_run("requests").or(col("owner", "user_id").is_not_null()))
-        .to_owned();
-    let fields = [
-        c::WORKSPACE,
-        c::KIND,
-        c::REQUEST,
-        c::USER,
-        c::STAMP,
-        c::PRINCIPAL,
-    ];
-    Query::select()
-        .from_subquery(waits, Alias::new("waits"))
-        .columns(fields.map(Alias::new))
-        .expr_as(
-            Expr::col(Alias::new("expires")).min(),
-            Alias::new(c::DEADLINE),
-        )
-        .group_by_columns(fields.map(Alias::new))
         .to_owned()
 }
 

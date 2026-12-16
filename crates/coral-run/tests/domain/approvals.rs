@@ -376,6 +376,32 @@ async fn a_user_decides_their_own_approval_as_an_ordinary_member() {
     .await;
 }
 
+/// Catches: an Approval Request that enters or leaves the notification queue
+/// with no ring, so that its push or its cleanup waits for a backstop.
+#[tokio::test]
+async fn a_new_approval_request_and_its_decision_each_ring_the_notification_queue() {
+    let audience = ApprovalAudience::new().await;
+    let user = &audience.tool.principal;
+    let mut queue = audience
+        .fixture
+        .database
+        .subscribe_signal(crate::history_repository::NOTIFICATION_QUEUE)
+        .expect("subscribe to the notification queue signal");
+    let mut rang = async |what: &str| {
+        tokio::time::timeout(EVENTUALLY, queue.changed())
+            .await
+            .unwrap_or_else(|_elapsed| panic!("{what} rings the notification queue signal"))
+            .expect("the signal is available");
+    };
+    let (_run, request) = audience.pending(user, user).await;
+    rang("a new Approval Request").await;
+    audience
+        .decide(user, &request.id, ApprovalDecision::Decline)
+        .await
+        .unwrap();
+    rang("a decision").await;
+}
+
 /// Only a current designated Workspace Owner sees and decides an Agent's
 /// approval. The Agent, a Member, an Organization Owner without a Membership
 /// and a demoted Owner get nothing.

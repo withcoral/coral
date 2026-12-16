@@ -289,6 +289,12 @@ const CATALOG: &[(&str, &str, &str, &[&str])] = &[
         &["outcome"],
     ),
     (
+        "coral.web_push.failures",
+        "counter",
+        "{attempt}",
+        &["failure.code"],
+    ),
+    (
         "coral.telemetry.dropped",
         "counter",
         "{signal}",
@@ -415,6 +421,7 @@ fn record_sub_agent() {
         &[(TokenType::CachedInput, 40)],
     );
     sub_agent_compacted(CompactionOutcome::Skipped);
+    web_push_failed(WebPushFailure::Busy);
 }
 
 #[test]

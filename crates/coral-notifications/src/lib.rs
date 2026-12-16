@@ -65,6 +65,27 @@ pub enum Error {
     Unavailable,
 }
 
+impl Error {
+    /// The stable code of the error, for a log line: it never carries the
+    /// error's text.
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::PermissionDenied => "permission_denied",
+            Self::Endpoint => "invalid_endpoint",
+            Self::HostNotAllowed => "host_not_allowed",
+            Self::BrowserKeys => "invalid_browser_keys",
+            Self::NotRegistered => "not_registered",
+            Self::Gone => "gone",
+            Self::Refused => "refused",
+            Self::Unconfirmed => "unconfirmed",
+            Self::Database(error) => error.code(),
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
 impl From<PushError> for Error {
     fn from(error: PushError) -> Self {
         match error {
