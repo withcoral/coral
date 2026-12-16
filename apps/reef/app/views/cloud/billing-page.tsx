@@ -68,10 +68,9 @@ const PLANS: Record<CloudPlanId, PlanCopy> = {
     runs: '25,000 runs a month',
     lead: 'Includes:',
     highlights: [
-      'Unlimited members, workspaces, agents and tools',
-      'Human approvals',
-      'Roles and groups',
-      'Activity and approval history',
+      'Unlimited users, workspaces, agents and tools',
+      'Approvals, roles and groups',
+      '15 concurrent runs',
     ],
   },
   enterprise: {
@@ -79,15 +78,20 @@ const PLANS: Record<CloudPlanId, PlanCopy> = {
     price: '$499',
     runs: '100,000 runs a month',
     lead: 'Everything in Team, and:',
-    highlights: ['SAML sign-in', 'External secret stores', 'Priority email support'],
+    highlights: [
+      'SAML sign-in',
+      'External secret stores, such as HashiCorp Vault',
+      'Priority email support',
+      '30 concurrent runs',
+    ],
   },
 }
 
 const ENTERPRISE_HIGHLIGHTS = [
-  'SCIM provisioning',
-  'Audit log stream to your SIEM',
-  'Uptime SLA',
-  'Bring your own cloud',
+  'SCIM directory sync',
+  'SIEM audit streaming',
+  '99.9% uptime SLA and an account manager',
+  'Run Coral in your own cloud (BYOC)',
 ]
 
 function Highlights({ lead, items }: { lead: string; items: string[] }) {
