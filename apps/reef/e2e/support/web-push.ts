@@ -6,7 +6,8 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { buffer } from 'node:stream/consumers'
 import { promisify } from 'node:util'
-import { inject, type TestContext } from 'vitest'
+import type { Page } from 'playwright'
+import { expect, inject, type TestContext } from 'vitest'
 
 import { provisionSiblingDatabase } from '../../../../scripts/postgres.ts'
 import type { FixtureAddress } from './config.ts'
@@ -219,4 +220,98 @@ export async function webPushStack(context: TestContext, enabled = true) {
       return response.json()
     },
   }
+}
+
+// Keep the real HTTPS origin and Service Worker. Supply the two browser APIs
+// that would otherwise need a person and a vendor push service.
+export async function supplyBrowser(
+  page: Page,
+  subscriptions: PushSubscriptionJSON[],
+  initial: NotificationPermission,
+) {
+  // Tabs in the same browser share one PushManager subscription.
+  await page.context().addInitScript(
+    ({ addresses, permission }) => {
+      if (!window.PushManager || !window.Notification) return
+      const grant = () => sessionStorage.getItem('permission') ?? permission
+      Object.defineProperties(Notification, {
+        permission: { get: grant },
+        requestPermission: {
+          value: async () => {
+            sessionStorage.setItem('prompts', String(Number(sessionStorage.getItem('prompts')) + 1))
+            sessionStorage.setItem('permission', 'granted')
+            return 'granted'
+          },
+        },
+      })
+      function current() {
+        const key = localStorage.getItem('pushKey')
+        if (!key) return null
+        const generation = Number(localStorage.getItem('generation'))
+        const browser = addresses[generation]
+        return {
+          endpoint: browser.endpoint,
+          options: { applicationServerKey: new Uint8Array(JSON.parse(key)).buffer },
+          toJSON: () => browser,
+          unsubscribe: async () => {
+            localStorage.removeItem('pushKey')
+            localStorage.setItem('generation', String(generation + 1))
+            return true
+          },
+        }
+      }
+      Object.defineProperties(PushManager.prototype, {
+        getSubscription: { value: async () => current() },
+        subscribe: {
+          value: async (options: PushSubscriptionOptionsInit) => {
+            if (grant() !== 'granted' || !options.userVisibleOnly || current())
+              throw new Error('Invalid subscription')
+            const key = options.applicationServerKey as Uint8Array
+            if (key.length !== 65 || key[0] !== 4) throw new Error('Invalid server key')
+            localStorage.setItem('pushKey', JSON.stringify([...key]))
+            return current()
+          },
+        },
+      })
+    },
+    { addresses: subscriptions, permission: initial },
+  )
+}
+
+// Chromium takes over where the fake push service stops. Deliver the decrypted
+// payload through the registered worker and read back the browser notification.
+export async function deliverPush(page: Page, payload: unknown) {
+  const { origin } = new URL(page.url())
+  await page.context().grantPermissions(['notifications'], { origin })
+  const session = await page.context().newCDPSession(page)
+  try {
+    let registrationId = ''
+    session.on('ServiceWorker.workerRegistrationUpdated', ({ registrations: workers }) => {
+      const worker = workers.find((row) => !row.isDeleted && row.scopeURL === origin + '/')
+      if (worker) registrationId = worker.registrationId
+    })
+    await session.send('ServiceWorker.enable')
+    await expect.poll(() => registrationId).toBeTruthy()
+    await session.send('ServiceWorker.deliverPushMessage', {
+      origin,
+      registrationId,
+      data: JSON.stringify(payload),
+    })
+  } finally {
+    await session.detach()
+  }
+}
+
+export function displayedNotifications(page: Page) {
+  return page.evaluate(async () => {
+    const registration = await navigator.serviceWorker.ready
+    const notifications = await registration.getNotifications()
+    return notifications.map(({ title, body, tag, icon, data }) => ({
+      title,
+      body,
+      tag,
+      navigate: data?.navigate,
+      icon,
+    }))
+  })
 }

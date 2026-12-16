@@ -3,6 +3,7 @@ import { Code, ConnectError } from '@connectrpc/connect'
 import type { Route } from './+types/web-push'
 import { requestAuthContext } from '@/auth/server-context'
 import { failureReason, field, management, mutationForm } from '@/lib/management.server'
+import { readSnapshot } from '@/lib/notifications.server'
 
 function refused(status: number, error: string) {
   return Response.json({ error }, { status })
@@ -42,6 +43,11 @@ export async function action({ request, context }: Route.ActionArgs) {
         // Leave time for Coral's ten-second push timeout to return a result.
         await activity.sendWebPushTest({ endpoint: field(form, 'endpoint') }, { timeoutMs: 15_000 })
         break
+      case 'current': {
+        // Only a complete snapshot answers. The page closes what this list lacks.
+        const notifications = await readSnapshot(activity, request.signal)
+        return Response.json({ ids: notifications.map(({ id }) => id) })
+      }
       case 'remove':
         await activity.removeWebPush({ endpoint: field(form, 'endpoint') })
         break

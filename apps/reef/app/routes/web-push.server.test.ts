@@ -93,7 +93,7 @@ it('selects a saved subscription for one test and sends no browser keys', async 
   expect(request).not.toHaveProperty('p256dh')
 })
 
-it.each(['key', 'register', 'renew', 'remove', 'test'])(
+it.each(['key', 'register', 'renew', 'remove', 'test', 'current'])(
   'handles an older Coral without %s',
   async (intent) => {
     coral.transport = fakeManagementTransport({ activity: {} })
@@ -161,6 +161,48 @@ it.each([
     expect(await response.json()).toEqual({ error })
   },
 )
+
+it('names the current requests and none of their text', async () => {
+  coral.transport = fakeManagementTransport({
+    activity: {
+      async *readRequiredActionNotifications() {
+        yield { id: 'work/approval/1', title: 'Billing needs approval', body: 'Ledger' }
+        yield { id: 'work/connection/2', title: 'Connect your Ledger account' }
+      },
+    },
+  })
+  const response = await post('current')
+  expect(response.status).toBe(200)
+  expect(await response.json()).toEqual({ ids: ['work/approval/1', 'work/connection/2'] })
+})
+
+it.each([
+  {
+    case: 'a read that fails after its first request',
+    status: 503,
+    activity: {
+      async *readRequiredActionNotifications() {
+        yield { id: 'work/approval/1' }
+        throw coralRefusal(Code.Unavailable, 'UNAVAILABLE')
+      },
+    },
+  },
+  {
+    case: 'an older Coral whose first page is not the whole queue',
+    status: 503,
+    activity: {
+      browseRequiredActions: () => ({
+        actions: [{ notification: { id: 'work/approval/1' } }],
+        actionCount: 2n,
+      }),
+    },
+  },
+])('names no request after $case', async ({ activity, status }) => {
+  coral.transport = fakeManagementTransport({ activity })
+  const response = await post('current')
+  expect(response.status).toBe(status)
+  expect(await response.json()).not.toHaveProperty('ids')
+})
 
 it('rejects an unknown notification intent', async () => {
   coral.transport = fakeManagementTransport({ activity: {} })

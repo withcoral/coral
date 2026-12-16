@@ -2,6 +2,7 @@
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import {
+  closeStaleNotifications,
   disableNotifications,
   PushRefusal,
   sendTestNotification,
@@ -16,6 +17,7 @@ import {
   getRegistration,
   getSubscription,
   key,
+  shown,
   stubPushBrowser,
   subscribe,
   subscription,
@@ -32,13 +34,30 @@ function freshBrowser() {
 }
 
 const requests: string[] = []
+/** Coral's answer to the next read of the current requests. */
+let currentRequests: () => Response
 const resource = vi.fn(async (_path: string, { body }: RequestInit) => {
   const intent = (body as URLSearchParams).get('intent')!
   requests.push(intent)
+  if (intent === 'current') return currentRequests()
   return intent === 'key'
     ? Response.json({ publicKey: 'BAEC' })
     : new Response(null, { status: 204 })
 })
+
+/** Shows one notification for each tag and returns the tags still shown. */
+function show(...tags: string[]) {
+  for (const tag of tags)
+    shown.push({
+      tag,
+      close: () =>
+        void shown.splice(
+          shown.findIndex((n) => n.tag === tag),
+          1,
+        ),
+    })
+  return () => shown.map((notification) => notification.tag)
+}
 
 beforeEach(() => {
   stubPushBrowser()
@@ -241,4 +260,48 @@ it('a signed-in load cannot transfer the browser or ask for permission', async (
   Object.assign(Notification, { permission: 'granted' })
   await renewNotifications(user, csrf)
   expect(requests).toEqual(['register', 'key', 'renew'])
+})
+
+it('closes only the notifications whose requests left the queue', async () => {
+  localStorage.setItem('coral:notifications:browser', user)
+  const tags = show('work/approval/settled', 'work/approval/waiting', 'coral-test')
+  currentRequests = () => Response.json({ ids: ['work/approval/waiting', 'work/approval/new'] })
+  await closeStaleNotifications(user, csrf)
+  expect(tags()).toEqual(['work/approval/waiting', 'coral-test'])
+})
+
+it.each([
+  [
+    'a failed read',
+    () => Response.json({ error: 'Coral is unavailable.' }, { status: 503 }),
+    new PushRefusal('Coral is unavailable.', 503),
+  ],
+  ['an answer without a list', () => Response.json({}), new Error('Invalid notification list')],
+  [
+    'a list that names no request',
+    () => Response.json({ ids: [null] }),
+    new Error('Invalid notification list'),
+  ],
+])('keeps every notification after %s', async (_case, answer, refusal) => {
+  localStorage.setItem('coral:notifications:browser', user)
+  const tags = show('work/approval/settled')
+  currentRequests = answer
+  await expect(closeStaleNotifications(user, csrf)).rejects.toStrictEqual(refusal)
+  expect(tags()).toEqual(['work/approval/settled'])
+})
+
+it('keeps the notifications of the person who opted in when another signs in', async () => {
+  localStorage.setItem('coral:notifications:browser', 'users/alex')
+  const tags = show('work/approval/theirs')
+  currentRequests = () => Response.json({ ids: [] })
+  await closeStaleNotifications(user, csrf)
+  expect(tags()).toEqual(['work/approval/theirs'])
+  expect(requests).toEqual([])
+})
+
+it('reads no queue while the browser shows no request', async () => {
+  localStorage.setItem('coral:notifications:browser', user)
+  show('coral-test')
+  await closeStaleNotifications(user, csrf)
+  expect(requests).toEqual([])
 })
