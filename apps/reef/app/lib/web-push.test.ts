@@ -307,6 +307,7 @@ it('keeps every notification when the browser passes to another person during th
     return Response.json({ ids: [] })
   }
   await closeStaleNotifications(user, csrf)
+  expect(requests).toEqual(['current'])
   expect(tags()).toEqual(['work/approval/settled'])
 })
 

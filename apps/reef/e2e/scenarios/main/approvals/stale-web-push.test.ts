@@ -75,7 +75,8 @@ test('An open Reef page closes only the notifications of requests that left your
             url.pathname.startsWith('/interaction/'),
         )
         await page.locator(`button[value="${alex.subject}"]`).click()
-        await page.waitForURL(first.navigate)
+        // The short address opens the Approvals page with the request in review.
+        await page.waitForURL((url) => url.searchParams.get('request') === approval(first))
         await review(page).getByText('Approved', { exact: true }).waitFor()
         expect(
           await review(page)
