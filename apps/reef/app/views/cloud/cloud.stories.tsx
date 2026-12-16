@@ -468,6 +468,11 @@ export const SetOverageLimit: Story = {
     await userEvent.type(field, '100')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(canvas.getByText('$0 of $100 overage limit used')).toBeVisible())
+    // The new limit shows before the dialog closes. Until it closes, the page is aria-hidden and
+    // role queries find none of its buttons.
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Set overage limit' })).toBeNull(),
+    )
     // The row shows the new limit, so no toast confirms it.
     expect(screen.queryByText(/overage limit\./)).toBeNull()
     await expect(canvas.getByRole('button', { name: 'Remove limit' })).toBeVisible()
