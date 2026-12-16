@@ -37,8 +37,8 @@ export interface CloudBillingView {
   collectionMethod: CloudCollectionMethodId
   executions: {
     used: number
-    included: number
-    estimatedOverageCents: number
+    included: number | null
+    estimatedOverageCents: number | null
   }
   monthlySpendLimitCents: number | null
   executionsPausedReason: CloudPausedReason | null

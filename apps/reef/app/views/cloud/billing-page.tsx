@@ -148,13 +148,16 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
   const periodEndFormatted = formatUtcDate(v.currentPeriodEnd)
   const billingWindow = `${formatUtcDate(v.currentPeriodStart)} – ${periodEndFormatted}`
 
-  const overIncluded = v.executions.used > v.executions.included
+  const { used, included, estimatedOverageCents } = v.executions
+  const usedRuns = used.toLocaleString('en-US')
   const currentLimitDollars =
     v.monthlySpendLimitCents !== null ? formatDollarsInputFromCents(v.monthlySpendLimitCents) : ''
   const limitReached = v.executionsPausedReason === 'spend_limit_reached'
   const limitCents = v.monthlySpendLimitCents
-  const overageCents = v.executions.estimatedOverageCents
-  const limit = limitState(limitCents, overageCents, limitReached)
+  const limit =
+    v.canSetSpendLimit && estimatedOverageCents !== null
+      ? limitState(limitCents, estimatedOverageCents, limitReached)
+      : null
   const plansHeadingId = useId()
 
   return (
@@ -296,30 +299,43 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
                 Runs
               </Typography.BodyStrong>
               <Typography.BodySmall as="span" variant="tertiary">
-                {v.executions.used.toLocaleString('en-US')} of{' '}
-                {v.executions.included.toLocaleString('en-US')} included runs used
+                {included === null
+                  ? `${usedRuns} runs used`
+                  : `${usedRuns} of ${included.toLocaleString('en-US')} included runs used`}
               </Typography.BodySmall>
             </div>
-            <ProgressBar
-              label="Included runs used"
-              max={v.executions.included}
-              valueText={`${v.executions.used.toLocaleString('en-US')} of ${v.executions.included.toLocaleString('en-US')} runs`}
-              tone={overIncluded ? 'warning' : 'accent'}
-              value={v.executions.used}
-            />
-            <div className={styles.usageRowHead}>
-              {v.overageRate && (
-                <Typography.BodySmall as="span" variant="tertiary">
-                  Extra runs above your plan allowance cost {v.overageRate}.
-                </Typography.BodySmall>
-              )}
-              <Typography.BodySmall as="span" variant="tertiary">
-                Estimated overage: {formatUsdFromCents(v.executions.estimatedOverageCents)}
+            {included !== null && (
+              <ProgressBar
+                label="Included runs used"
+                max={included}
+                valueText={`${usedRuns} of ${included.toLocaleString('en-US')} runs`}
+                tone={used > included ? 'warning' : 'accent'}
+                value={used}
+              />
+            )}
+            {(v.overageRate || estimatedOverageCents !== null) && (
+              <div className={styles.usageRowHead}>
+                {v.overageRate && (
+                  <Typography.BodySmall as="span" variant="tertiary">
+                    Extra runs above your plan allowance cost {v.overageRate}.
+                  </Typography.BodySmall>
+                )}
+                {estimatedOverageCents !== null && (
+                  <Typography.BodySmall as="span" variant="tertiary">
+                    Estimated overage: {formatUsdFromCents(estimatedOverageCents)}
+                  </Typography.BodySmall>
+                )}
+              </div>
+            )}
+            {estimatedOverageCents === null && limitCents !== null && (
+              <Typography.BodySmall as="p" variant="tertiary">
+                Your saved {formatUsdFromCents(limitCents)} overage limit does not apply to this
+                plan.
               </Typography.BodySmall>
-            </div>
+            )}
           </div>
 
-          {v.canSetSpendLimit && (
+          {limit && (
             <div className={styles.usageRow} id="spend-limit">
               <div className={styles.usageRowHead}>
                 <span className={styles.usageLabelGroup}>

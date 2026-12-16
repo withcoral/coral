@@ -143,10 +143,10 @@ message CloudBillingChange {
 message CloudExecutionUsage {
   // Executions used in the current billing period.
   uint64 used = 1;
-  // Executions pre-paid in the Plan's base fee.
-  uint64 included = 2;
-  // Estimated overage charges in cents.
-  uint64 estimated_overage_cents = 3;
+  // Included Executions, unset when the allowance is unknown.
+  optional uint64 included = 2;
+  // Estimated overage in cents, unset when the price is unknown.
+  optional uint64 estimated_overage_cents = 3;
 }
 
 // Managed Cloud Subscription lifecycle state.

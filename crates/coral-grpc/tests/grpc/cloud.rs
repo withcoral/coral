@@ -60,7 +60,7 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
                            state: &str,
                            trial_ends_at: Option<&str>,
                            used: u64,
-                           included: u64,
+                           included: Option<u64>,
                            spend_limit: Option<u64>,
                            paused: Option<&str>| {
         json!({
@@ -72,7 +72,9 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
                         "change": {"id":"offer_411", "label":"Change to Research Plus", "confirmation":"Starts today.", "primary":true}}
                 ],
                 "portalLabel": "Manage payments",
-                "canSetSpendLimit": false
+                "canSetSpendLimit": included.is_some(),
+                "overageRate": included.map(|_| "$2 per 1,000 runs"),
+                "scheduledChange": spend_limit.map(|_| "Switches in March.")
             },
             "state": state,
             "trialEndsAt": trial_ends_at,
@@ -82,7 +84,7 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
             "executions": {
                 "used": used,
                 "included": included,
-                "estimatedOverageCents": 0
+                "estimatedOverageCents": included.map(|_| 0)
             },
             "monthlySpendLimitCents": spend_limit
         })
@@ -97,7 +99,7 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
             "trialing",
             Some("2026-12-24T00:00:00Z"),
             1200,
-            25_000,
+            None,
             None,
             None,
         )))
@@ -115,7 +117,7 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
             "active",
             None,
             1200,
-            100_000,
+            Some(100_000),
             Some(60_000),
             None,
         )))
@@ -133,7 +135,7 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
             "active",
             None,
             100_000,
-            100_000,
+            Some(100_000),
             Some(0),
             Some("spend_limit_reached"),
         )))
@@ -151,7 +153,7 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
             "active",
             None,
             100_000,
-            100_000,
+            Some(100_000),
             Some(25_000_000),
             None,
         )))
@@ -169,7 +171,7 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
             "active",
             None,
             100_000,
-            100_000,
+            Some(100_000),
             None,
             None,
         )))
@@ -260,6 +262,14 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
         .unwrap()
         .into_inner();
     let display = initial.display.unwrap();
+    assert_eq!(display.portal_label, "Manage payments");
+    assert!(!display.can_set_spend_limit);
+    assert_eq!(display.scheduled_change, "");
+    assert_eq!(display.overage_rate, "");
+    let usage = initial.executions.unwrap();
+    assert_eq!(usage.used, 1200);
+    assert_eq!(usage.included, None);
+    assert_eq!(usage.estimated_overage_cents, None);
     let [current, offered] = display.plans.as_slice() else {
         panic!("expected both cards")
     };
@@ -285,7 +295,14 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
         .await
         .unwrap()
         .into_inner();
-    assert!(upgraded.display.unwrap().plans.last().unwrap().current);
+    let display = upgraded.display.unwrap();
+    assert!(display.plans.last().unwrap().current);
+    assert!(display.can_set_spend_limit);
+    assert_eq!(display.scheduled_change, "Switches in March.");
+    assert_eq!(display.overage_rate, "$2 per 1,000 runs");
+    let usage = upgraded.executions.unwrap();
+    assert_eq!(usage.included, Some(100_000));
+    assert_eq!(usage.estimated_overage_cents, Some(0));
     assert_eq!(upgraded.monthly_spend_limit_cents, Some(60_000));
 
     let capped = f

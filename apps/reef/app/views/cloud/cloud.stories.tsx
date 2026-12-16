@@ -121,7 +121,9 @@ async function stubAction(
       return { error: 'Enter a monthly overage limit of $0 or more.' }
     }
     const limit = Number(cents)
-    const reached = store.view.executions.estimatedOverageCents >= limit
+    const estimate = store.view.executions.estimatedOverageCents
+    if (estimate === null) throw new Response('Overage unavailable', { status: 409 })
+    const reached = estimate >= limit
     store.view = {
       ...store.view,
       monthlySpendLimitCents: limit,
@@ -406,10 +408,11 @@ export const EnterpriseInvoiced: Story = {
       overageRate: null,
       canSetSpendLimit: false,
       collectionMethod: 'send_invoice',
+      monthlySpendLimitCents: 0,
       executions: {
         used: 15000,
-        included: 100000,
-        estimatedOverageCents: 0,
+        included: null,
+        estimatedOverageCents: null,
       },
     },
   },
@@ -417,6 +420,12 @@ export const EnterpriseInvoiced: Story = {
     const canvas = within(canvasElement)
     await expect(canvas.getByText('Payment: Invoice')).toBeVisible()
     expect(canvas.queryByRole('button', { name: 'Set overage limit' })).toBeNull()
+    await expect(canvas.getByText('15,000 runs used')).toBeVisible()
+    await expect(
+      canvas.getByText('Your saved $0 overage limit does not apply to this plan.'),
+    ).toBeVisible()
+    expect(canvas.queryByRole('progressbar', { name: 'Included runs used' })).toBeNull()
+    expect(canvas.queryByText(/Estimated overage/)).toBeNull()
     expect(canvas.queryByText(/Extra runs above/)).toBeNull()
     await expect(canvas.getByRole('button', { name: 'View invoices' })).toBeVisible()
     await expect(canvas.getByRole('link', { name: 'Contact us' })).toBeVisible()

@@ -39,6 +39,10 @@ function safeUint64Number(value: bigint, fieldName: string): number {
   return converted
 }
 
+function optionalUint64Number(value: bigint | undefined, fieldName: string): number | null {
+  return value === undefined ? null : safeUint64Number(value, fieldName)
+}
+
 export function cloudBillingView(billing: CloudBilling, nowMs = Date.now()): CloudBillingView {
   const trialEndsAt = billing.trialEndsAt || null
   const display = billing.display
@@ -79,16 +83,16 @@ export function cloudBillingView(billing: CloudBilling, nowMs = Date.now()): Clo
         : 'charge_automatically',
     executions: {
       used: safeUint64Number(billing.executions?.used ?? 0n, 'executions.used'),
-      included: safeUint64Number(billing.executions?.included ?? 0n, 'executions.included'),
-      estimatedOverageCents: safeUint64Number(
-        billing.executions?.estimatedOverageCents ?? 0n,
+      included: optionalUint64Number(billing.executions?.included, 'executions.included'),
+      estimatedOverageCents: optionalUint64Number(
+        billing.executions?.estimatedOverageCents,
         'executions.estimatedOverageCents',
       ),
     },
-    monthlySpendLimitCents:
-      billing.monthlySpendLimitCents !== undefined
-        ? safeUint64Number(billing.monthlySpendLimitCents, 'monthlySpendLimitCents')
-        : null,
+    monthlySpendLimitCents: optionalUint64Number(
+      billing.monthlySpendLimitCents,
+      'monthlySpendLimitCents',
+    ),
     executionsPausedReason: cloudPausedReason(billing.executionsPausedReason),
   }
 }

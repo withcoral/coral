@@ -154,10 +154,10 @@ pub enum CloudCollectionMethod {
 pub struct CloudExecutionUsage {
     /// Executions used in the current billing period.
     pub used: u64,
-    /// Executions pre-paid in the Plan's base fee.
-    pub included: u64,
-    /// Estimated overage charges in cents.
-    pub estimated_overage_cents: u64,
+    /// Included Executions, if the Control Plane knows the allowance.
+    pub included: Option<u64>,
+    /// Estimated overage in cents, if the Control Plane knows the price.
+    pub estimated_overage_cents: Option<u64>,
 }
 
 /// Commercial terms and allowed actions, rendered as plain text in Reef.

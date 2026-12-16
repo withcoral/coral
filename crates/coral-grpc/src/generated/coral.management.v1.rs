@@ -12809,12 +12809,12 @@ pub struct CloudExecutionUsage {
     /// Executions used in the current billing period.
     #[prost(uint64, tag = "1")]
     pub used: u64,
-    /// Executions pre-paid in the Plan's base fee.
-    #[prost(uint64, tag = "2")]
-    pub included: u64,
-    /// Estimated overage charges in cents.
-    #[prost(uint64, tag = "3")]
-    pub estimated_overage_cents: u64,
+    /// Included Executions, unset when the allowance is unknown.
+    #[prost(uint64, optional, tag = "2")]
+    pub included: ::core::option::Option<u64>,
+    /// Estimated overage in cents, unset when the price is unknown.
+    #[prost(uint64, optional, tag = "3")]
+    pub estimated_overage_cents: ::core::option::Option<u64>,
 }
 /// Managed Cloud Subscription lifecycle state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]

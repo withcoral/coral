@@ -156,6 +156,15 @@ it('refuses missing or ambiguous current terms', async () => {
   }
 })
 
+it('preserves unknown usage terms instead of quoting a zero overage', async () => {
+  billing.executions = { used: 15000n }
+  expect((await load()).data.view.executions).toEqual({
+    used: 15000,
+    included: null,
+    estimatedOverageCents: null,
+  })
+})
+
 it('uses the offered terms even for a Plan unknown to Reef and submits only the change ID', async () => {
   billing.display = {
     plans: [
