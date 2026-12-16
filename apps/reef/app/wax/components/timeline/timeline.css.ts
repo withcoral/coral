@@ -163,28 +163,32 @@ export const bar = styleVariants({
 /** A thin bar for a record that only frames others, such as a Task. */
 export const thinBar = style({ height: 4 })
 const MINIMAL_SIZE_FOR_VISIBILITY = 8
-/** A wait uses its actual scaled width, including when it is narrower than a bar. */
+/**
+ * How far a wait's box may run past the track. A box as wide as a whole wait is millions of px
+ * wide when zoomed in, a gradient painted on one loses its stripes, and Chromium caps its width
+ * at 33,554,432 px. 24 px lies beyond the fade and the fill's border, so the track clips them
+ * and only an end the wait really has shows a cap.
+ */
+const overhang = '-24px'
+/**
+ * A wait is as wide as its scaled time, even narrower than an ordinary bar's minimum width, but
+ * its box runs past the track by at most `overhang`.
+ */
 export const waitBar = style({
   containerType: 'inline-size',
   containerName: 'timeline-wait',
   pointerEvents: 'none',
   backgroundColor: 'transparent',
+  left: `max(${overhang}, ${left})`,
+  width: 'auto',
+  right: `max(${overhang}, calc(100% - ${left} - ${width}))`,
   selectors: { '&[data-timeline-bar="wait"]': { minWidth: 0 } },
 })
-/** The share of the wait that the view has passed, and the share it has not yet reached. */
-const hiddenBefore = `max(0, (${viewFrom} - ${itemFrom}) / ${itemLength})`
-const hiddenAfter = `max(0, 1 - (${viewFrom} + ${viewSpan} - ${itemFrom}) / ${itemLength})`
-/**
- * Hatch the wait only when there is room to read it. The hatch covers only the shown part of the
- * wait: a gradient painted on a box millions of pixels wide, with its origin far off screen,
- * loses its stripes.
- */
+/** Hatch the wait only when there is room to read it. */
 export const waitFill = style({
   display: 'none',
   position: 'absolute',
-  insetBlock: 0,
-  left: `calc(${hiddenBefore} * 100%)`,
-  right: `calc(${hiddenAfter} * 100%)`,
+  inset: 0,
   boxSizing: 'border-box',
   borderRadius: 'inherit',
   backgroundImage: `repeating-linear-gradient(135deg, ${theme.content.secondary} 0 2px, transparent 2px 5px)`,

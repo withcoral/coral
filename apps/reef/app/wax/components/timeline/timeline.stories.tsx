@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite'
 import { useMemo, useState } from 'react'
 import { expect, userEvent, waitFor, within } from 'storybook/test'
 
-import { click, drag, hover, press, resizeViewport } from '@/wax/storybook/browser'
+import { click, drag, hover, paintedPixels, press, resizeViewport } from '@/wax/storybook/browser'
 import * as Timeline from './index'
 
 interface Span {
@@ -149,7 +149,20 @@ export const WaitingWidth: Story = {
     })
   },
 }
-/** The hatch keeps the same stripes at every zoom: its box never outgrows the track. */
+/**
+ * How many stripes a row of pixels crosses, and how far the lightest pixel lies from the darkest.
+ * A hatch that blurs or does not paint shows fewer crossings or less contrast.
+ */
+function stripeTrace(row: number[]) {
+  const light = Array.from({ length: row.length / 4 }, (_, pixel) => row[pixel * 4 + 1])
+  const low = Math.min(...light)
+  const high = Math.max(...light)
+  const middle = (low + high) / 2
+  const crossings = light.filter((value, i) => i > 0 && value > middle !== light[i - 1] > middle)
+  return { contrast: high - low, crossings: crossings.length, pixels: light.length }
+}
+
+/** The wait's hatch looks the same at every zoom, down to the deepest. */
 export const WaitingHatchAtDeepZoom: Story = {
   args: {
     spans: [{ label: 'Tool call', from: 500, to: 9_800, wait: 9_800 }],
@@ -162,14 +175,31 @@ export const WaitingHatchAtDeepZoom: Story = {
     const group = canvas.getByRole('group', { name: 'Tool call' })
     const fill = group.querySelector('[data-timeline-wait-fill]')!
     const track = group.querySelector('[data-timeline-track]')!
-    for (let i = 0; i < 20; i++) {
-      await userEvent.click(canvas.getByRole('button', { name: 'Zoom in' }))
+    const stripes = async () => {
+      const shown = fill.getBoundingClientRect()
+      const trackBox = track.getBoundingClientRect()
+      const left = Math.max(shown.left, trackBox.left) + 8
+      const row = new DOMRect(left, shown.top + shown.height / 2, 200, 1)
+      const [bytes] = (await paintedPixels(group, [row]))!
+      const origin = group.getBoundingClientRect().left
+      const scale = window.devicePixelRatio
+      const rowPixels =
+        Math.floor((row.right - origin) * scale) - Math.ceil((row.left - origin) * scale)
+      return stripeTrace(bytes.slice(0, rowPixels * 4))
     }
-    await waitFor(() => {
-      expect(fill.getBoundingClientRect().width).toBeLessThanOrEqual(
-        track.getBoundingClientRect().width,
-      )
-    })
+    const fit = await stripes()
+    expect(fit.contrast).toBeGreaterThan(40)
+    let zoomed = 0
+    for (const clicks of [12, 20]) {
+      for (; zoomed < clicks; zoomed++) {
+        await userEvent.click(canvas.getByRole('button', { name: 'Zoom in' }))
+      }
+      await waitFor(async () => {
+        const deep = await stripes()
+        expect(deep.contrast).toBeGreaterThan(fit.contrast * 0.8)
+        expect(Math.abs(deep.crossings - fit.crossings)).toBeLessThanOrEqual(2)
+      })
+    }
   },
 }
 /** Where a bar starts and ends, as shares of its track's width. */
