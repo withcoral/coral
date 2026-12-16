@@ -54,7 +54,7 @@ export async function approvalPush(context: TestContext) {
       'ledger',
       { authentication: 'No authentication' },
     )
-    await page.goto(path)
+    expect((await page.goto(path))?.status()).toBe(200)
     await setToolPolicy(page, 'charge', 'Ask')
   })
   await api.activity.getWebPushKey({})
@@ -63,7 +63,7 @@ export async function approvalPush(context: TestContext) {
   async function enable(actor: Actor, device: string): Promise<void> {
     const { endpoint, keys } = service.browser(device)
     await browser(actor, async (page) => {
-      await page.goto('/')
+      expect((await page.goto('/'))?.status()).toBe(200)
       await page.getByRole('button', { name: /^Open account menu for / }).click()
       const csrf = await page.locator('form[action="/logout"] input[name="csrf"]').inputValue()
       const status = await page.evaluate(
