@@ -222,14 +222,14 @@ export const BarsAtDeepZoom: Story = {
     end: 10_000,
     folded: false,
   },
-  play: async ({ canvasElement }) => {
+  play: async ({ args, canvasElement }) => {
     const canvas = within(canvasElement)
     const group = canvas.getByRole('group', { name: 'Tool call' })
     const track = group.querySelector('[data-timeline-track]')!
     const boxes = [...group.querySelectorAll('[data-timeline-bar], [data-timeline-branch]')]
     expect(boxes).toHaveLength(3)
     // Each click halves the view around its middle, until it is the shortest span it can be.
-    const clicks = Math.ceil(Math.log2(10_000 / minSpan(10_000)))
+    const clicks = Math.ceil(Math.log2(args.end / minSpan(args.end)))
     for (let step = 0; step < clicks; step++) {
       await userEvent.click(canvas.getByRole('button', { name: 'Zoom in' }))
       await waitFor(() => {
