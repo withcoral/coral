@@ -52,7 +52,8 @@ install:
 # ----------------------------------------------------------------------------
 # docker-build compiles this checkout into the runtime image. docker-test
 # builds both images and starts them together on fresh state. image-scan
-# fails on a fixable critical vulnerability in the images it builds.
+# builds nothing: it fails on a fixable critical vulnerability in the images
+# that docker-test built.
 #
 #   make docker-test
 #   make image-scan

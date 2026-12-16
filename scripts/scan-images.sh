@@ -41,7 +41,8 @@ for image in "$@"; do
     -v coral-trivy-cache:/root/.cache/trivy)
   if "$engine" image inspect "$image" >/dev/null 2>&1; then
     "$engine" image save --output "$work/image.tar" "$image"
-    trivy_run+=(-v "$work/image.tar:/image.tar:ro" "$trivy" image --input /image.tar)
+    # Z relabels the archive, so that Podman on an SELinux host can read it.
+    trivy_run+=(-v "$work/image.tar:/image.tar:ro,Z" "$trivy" image --input /image.tar)
   else
     trivy_run+=("$trivy" image "$image")
   fi
