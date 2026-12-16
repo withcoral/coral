@@ -54,13 +54,20 @@ export const plans = style({
   overflow: 'hidden',
 })
 
+/**
+ * Each column spans the grid's five rows (name, price, runs, action, features)
+ * as a subgrid, so a row has one height across the columns and the
+ * features' top border lines up.
+ */
 export const planColumn = style({
+  alignContent: 'start',
   borderInlineStart: `1px solid ${theme.stroke.secondary}`,
-  display: 'flex',
-  flexDirection: 'column',
-  gap: 8,
+  display: 'grid',
+  gridRow: 'span 5',
+  gridTemplateRows: 'subgrid',
   marginInlineStart: -1,
   padding: 24,
+  rowGap: 8,
 })
 
 export const planHead = style({
@@ -78,8 +85,8 @@ export const price = style({
 })
 
 export const planAction = style({
+  alignItems: 'center',
   display: 'flex',
-  minHeight: 40,
   paddingBlock: 8,
 })
 
@@ -90,6 +97,7 @@ export const highlights = style({
   gap: 10,
   marginTop: 8,
   paddingTop: 16,
+  alignSelf: 'start',
 })
 
 export const highlightList = style({

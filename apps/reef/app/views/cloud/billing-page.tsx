@@ -1,9 +1,10 @@
-import { useId, useState } from 'react'
+import { useCallback, useEffect, useId, useRef } from 'react'
 import { Form } from 'react-router'
 import { CatalogToolbar } from '@/components/catalog'
 import { ActionDialog, Fields } from '@/views/management/forms'
 import type { ActionResult, FormContext } from '@/views/management/types'
-import { Banner, Button, Card, Inputs, ProgressBar, Typography } from '@/wax/components'
+import { Button, Card, Inputs, ProgressBar, Typography } from '@/wax/components'
+import { addToast } from '@/wax/components/toast'
 import { InfoTip } from '@/wax/components/tooltip'
 import { Icon, type IconName } from '@/wax/components/icon'
 import { PageLayout } from '@/wax/components/page-layout'
@@ -231,12 +232,15 @@ export interface BillingPageProps {
 export function BillingPage({ view: v, form, result, pending = false }: BillingPageProps) {
   const spendInputId = useId()
   const usageHeadingId = useId()
-  const [notice, setNotice] = useState(result)
-  const [seenResult, setSeenResult] = useState(result)
-  if (result !== seenResult) {
-    setSeenResult(result)
-    setNotice(result)
-  }
+  // Each result answers a click, so it shows once as a toast, not as a banner on the page.
+  const reported = useRef<ActionResult | undefined>(undefined)
+  const report = useCallback((outcome: ActionResult | undefined) => {
+    if (!outcome || reported.current === outcome) return
+    reported.current = outcome
+    if (outcome.error) addToast('error', { title: outcome.error })
+    else if (outcome.message) addToast('success', { title: outcome.message })
+  }, [])
+  useEffect(() => report(result), [result, report])
 
   const status = statusMeta(v.state, v.trialDaysLeft)
   const paymentMethod = v.collectionMethod === 'send_invoice' ? 'Invoice' : 'Card'
@@ -259,8 +263,6 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
       compact
     >
       <CatalogToolbar title="Billing & Usage" />
-      {notice?.error && <Banner variant="error">{notice.error}</Banner>}
-      {notice?.message && !notice.error && <Banner variant="success">{notice.message}</Banner>}
 
       <Card.Container as="section" aria-label="Current plan">
         <div className={styles.currentPlan}>
@@ -347,7 +349,7 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
                       form={form}
                       pending={pending}
                       periodEnd={periodEndFormatted}
-                      onSuccess={setNotice}
+                      onSuccess={report}
                     />
                   </div>
                   <Highlights lead={plan.lead} items={plan.highlights} />
@@ -462,7 +464,7 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
                   intent="setSpendLimit"
                   disabled={pending}
                   triggerSize="32"
-                  onSuccess={setNotice}
+                  onSuccess={report}
                   description="Set a monthly limit for runs above your plan allowance. Enter 0 to pause new runs at your plan allowance."
                 >
                   <input type="hidden" name="limitMode" value="set" />

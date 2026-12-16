@@ -4,6 +4,7 @@ import { createRoutesStub, useActionData, useLoaderData, useNavigation } from 'r
 import { expect, screen, userEvent, waitFor, within } from 'storybook/test'
 import { BillingPage, type BillingPageProps } from './billing-page'
 import { OrganizationGeneralPage } from './organization-general-page'
+import { ToastContainer } from '@/wax/components/toast'
 import { PausedExecutionsBanner } from './paused-executions-banner'
 import type { CloudBillingView, CloudPlanId } from './types'
 
@@ -110,6 +111,7 @@ const meta = {
       return (
         <div style={{ height: '100vh' }}>
           <Stub initialEntries={['/organization/billing']} />
+          <ToastContainer />
         </div>
       )
     },
@@ -303,7 +305,7 @@ export const SetOverageLimit: Story = {
     await userEvent.type(field, '100')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(canvas.getByText('$0 of $100 overage limit used')).toBeVisible())
-    await expect(canvas.getByText('Saved monthly overage limit.')).toBeVisible()
+    await waitFor(() => expect(screen.getByText('Saved monthly overage limit.')).toBeVisible())
     await expect(canvas.getByRole('button', { name: 'Remove limit' })).toBeVisible()
   },
 }
