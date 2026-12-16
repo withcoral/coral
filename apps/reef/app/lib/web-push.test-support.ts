@@ -24,9 +24,16 @@ export const getRegistration = vi.fn<() => Promise<typeof registration | undefin
   async () => registration,
 )
 
+let worker = new EventTarget()
+/** Delivers `data` to the page as a message from its Service Worker. */
+export function workerSays(data: unknown) {
+  worker.dispatchEvent(new MessageEvent('message', { data }))
+}
+
 export function stubPushBrowser() {
   subscription.unsubscribe.mockReset()
   shown.length = 0
+  const messages = (worker = new EventTarget())
   vi.stubGlobal('isSecureContext', true)
   vi.stubGlobal('Notification', { permission: 'granted', requestPermission: vi.fn() })
   vi.stubGlobal('PushManager', vi.fn())
@@ -35,6 +42,8 @@ export function stubPushBrowser() {
       register: async () => registration,
       ready: Promise.resolve(registration),
       getRegistration,
+      addEventListener: messages.addEventListener.bind(messages),
+      removeEventListener: messages.removeEventListener.bind(messages),
     },
   })
 }

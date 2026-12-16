@@ -9,6 +9,7 @@ import {
   signOutNotifications,
   enabledFor,
   enableNotifications,
+  onPush,
   publicKey,
   renewNotifications,
   unavailableReason,
@@ -22,6 +23,7 @@ import {
   subscribe,
   subscription,
   unregister,
+  workerSays,
 } from './web-push.test-support'
 
 const user = 'users/sam'
@@ -309,6 +311,20 @@ it('keeps every notification when the browser passes to another person during th
   await closeStaleNotifications(user, csrf)
   expect(requests).toEqual(['current'])
   expect(tags()).toEqual(['work/approval/settled'])
+})
+
+// A late push shows after the queue change that would have closed it, so the
+// page must hear of the push itself to look again.
+it('hears each push the Service Worker shows, and nothing else, until it stops', () => {
+  const listener = vi.fn()
+  const stop = onPush(listener)
+  workerSays({ web_push: 8030 })
+  workerSays({ web_push: 1 })
+  workerSays(null)
+  expect(listener).toHaveBeenCalledOnce()
+  stop()
+  workerSays({ web_push: 8030 })
+  expect(listener).toHaveBeenCalledOnce()
 })
 
 it('reads no queue while the browser shows no request', async () => {

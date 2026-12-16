@@ -12,7 +12,7 @@ import type { Route } from './+types/app-shell'
 import { requestAuthContext } from '@/auth/server-context'
 import type { BrowserAuth, RequestAuth } from '@/auth/types'
 import { Sidebar } from '@/components/sidebar'
-import { closeStaleNotifications, renewNotifications } from '@/lib/web-push'
+import { closeStaleNotifications, onPush, renewNotifications } from '@/lib/web-push'
 import { loadActionCounts } from '@/lib/action-count.server'
 import { LocalDeploymentContext } from '@/lib/deployment'
 import { EditionContext } from '@/lib/edition'
@@ -133,6 +133,11 @@ export default function AppShell({ loaderData }: Route.ComponentProps) {
     if (loaderData.currentUser) closeStale(loaderData.currentUser)
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- A queue change says when to look again. The effect reads nothing from it.
   }, [loaderData.currentUser, queueRevision])
+  // A late push shows after the queue change that would have closed it.
+  useEffect(() => {
+    const user = loaderData.currentUser
+    return user ? onPush(() => closeStale(user)) : undefined
+  }, [loaderData.currentUser])
   const rootData = useRouteLoaderData('root') as { sidebarIsMinimized: boolean } | undefined
   const location = useLocation()
   const matches = useMatches()
