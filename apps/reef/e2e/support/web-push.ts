@@ -315,3 +315,56 @@ export function displayedNotifications(page: Page) {
     }))
   })
 }
+
+/** Turns notifications on with the switch in Settings, for a browser at `subscription`. */
+export async function turnOnNotifications(page: Page, subscription: PushSubscriptionJSON) {
+  await supplyBrowser(page, [subscription], 'granted')
+  expect((await page.goto('/settings/notifications'))?.status()).toBe(200)
+  const toggle = page.getByRole('switch', { name: 'Notifications in this browser' })
+  await toggle.click()
+  await expect.poll(() => toggle.isChecked()).toBe(true)
+}
+
+interface ClickedWorker {
+  registration: { getNotifications(filter: { tag: string }): Promise<unknown[]> }
+  clients: { openWindow?: (url: string) => Promise<null> }
+  NotificationEvent: new (
+    type: string,
+    init: { notification: unknown },
+  ) => Event & { waitUntil: (work: Promise<unknown>) => void }
+  dispatchEvent(event: Event): boolean
+}
+
+/**
+ * A person's click on the notification with this tag. Chromium takes no such
+ * input, so Reef's worker handles the event itself. Returns the address of the
+ * window that the worker asks for, which only a real click may open.
+ */
+export async function clickNotification(page: Page, tag: string): Promise<string | undefined> {
+  const worker = page
+    .context()
+    .serviceWorkers()
+    .find((candidate) => new URL(candidate.url()).pathname === '/sw.js')
+  if (!worker) throw new Error('No running Reef worker')
+  return worker.evaluate(async (shown) => {
+    const scope = self as unknown as ClickedWorker
+    const [notification] = await scope.registration.getNotifications({ tag: shown })
+    if (!notification) throw new Error('The browser shows no such notification')
+    let opened: string | undefined
+    scope.clients.openWindow = async (url) => {
+      opened = url
+      return null
+    }
+    try {
+      const event = new scope.NotificationEvent('notificationclick', { notification })
+      const work: Promise<unknown>[] = []
+      // Only an event of the browser's own may extend its life.
+      event.waitUntil = (pending) => void work.push(pending)
+      scope.dispatchEvent(event)
+      await Promise.all(work)
+    } finally {
+      delete scope.clients.openWindow
+    }
+    return opened
+  }, tag)
+}

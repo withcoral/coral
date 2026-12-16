@@ -4,6 +4,11 @@ import { expect, test } from 'vitest'
 import type { ActivityRequiredAction } from '../../../generated/coral/management/v1/activity_pb.ts'
 import { WorkspaceRole } from '../../../generated/coral/management/v1/workspace_pb.ts'
 import { approvalPush } from '../../../support/approval-push.ts'
+import {
+  clickNotification,
+  deliverPush,
+  displayedNotifications,
+} from '../../../support/web-push.ts'
 
 function approvalName({ action }: ActivityRequiredAction): string {
   const request = action?.request?.request
@@ -71,8 +76,13 @@ test('Only the enabled Owners receive the exact Agent approval while Reef is clo
   await changeRole(other, WorkspaceRole.OWNER)
   await expect.poll(() => deliveredLinks('Alex', beforePromotion), { timeout: 15_000 }).toEqual(all)
 
-  await browser(owner, async (page) => {
-    const review = await openReview(page, notification.navigate)
+  // The Owner's push shows in a browser, and a click on it opens the request.
+  await enable(owner, 'desk', async ({ page }) => {
+    await deliverPush(page, service.deliveries[0].message)
+    await expect.poll(() => displayedNotifications(page)).toEqual([notification])
+    const opened = await clickNotification(page, notification.tag)
+    expect(opened).toBe(notification.navigate)
+    const review = await openReview(page, opened!)
     await review
       .getByText(/private argument/)
       .first()
@@ -103,8 +113,8 @@ function growth(read: () => number): () => number {
 }
 
 test('A failing push service delays only its own browser, and a gone browser receives nothing more', async (context) => {
-  const { member, service, ask, registered } = await approvalPush(context)
-  await member('Alex', WorkspaceRole.OWNER)
+  const { member, enable, service, ask, registered } = await approvalPush(context)
+  const alex = await member('Alex', WorkspaceRole.OWNER)
   await member('Sam', WorkspaceRole.OWNER)
   const accepted = (device: string) => count(service.accepted, device)
   const sent = (device: string) => count(service.requests, device)
@@ -159,4 +169,14 @@ test('A failing push service delays only its own browser, and a gone browser rec
   // A retry keeps the notification's id, so the browser replaces, not repeats.
   expect(tags('Alex')).toEqual(tags('owner'))
   expect(toSam()).toBe(1)
+
+  // Alex's browser shows one notification for each request, however many POSTs carried it.
+  await enable(alex, 'desk', async ({ page }) => {
+    const posts = service.deliveries.filter((row) => row.path === '/send/Alex')
+    expect(posts.length).toBeGreaterThan(tags('Alex').size)
+    for (const { message } of posts) await deliverPush(page, message)
+    await expect
+      .poll(async () => (await displayedNotifications(page)).map(({ tag }) => tag).toSorted())
+      .toEqual([...tags('owner')].toSorted())
+  })
 })

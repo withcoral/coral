@@ -4,7 +4,13 @@ import { expect, test } from 'vitest'
 import { WorkspaceRole } from '../../../generated/coral/management/v1/workspace_pb.ts'
 import { approvalPush } from '../../../support/approval-push.ts'
 import { withBrowserSession } from '../../../support/browser-session.ts'
-import { deliverPush, displayedNotifications, supplyBrowser } from '../../../support/web-push.ts'
+import { waitForNoAccount } from '../../../support/providers.ts'
+import {
+  clickNotification,
+  deliverPush,
+  displayedNotifications,
+  turnOnNotifications,
+} from '../../../support/web-push.ts'
 
 const review = (page: Page) =>
   page.getByRole('region', { name: 'Review coral.providers.ledger.charge' })
@@ -31,12 +37,8 @@ test('An open Reef page closes only the notifications of requests that left your
   await withBrowserSession(
     context,
     async ({ page, step }) => {
-      await supplyBrowser(page, [service.browser('alex-chromium')], 'granted')
       await step('Turn notifications on and receive three pushes', async () => {
-        expect((await page.goto('/settings/notifications'))?.status()).toBe(200)
-        const toggle = page.getByRole('switch', { name: 'Notifications in this browser' })
-        await toggle.click()
-        await expect.poll(() => toggle.isChecked()).toBe(true)
+        await turnOnNotifications(page, service.browser('alex-chromium'))
         for (const message of pushes()) await deliverPush(page, message)
         await expect.poll(() => shownTags(page)).toEqual([first.tag, second.tag, third.tag])
       })
@@ -55,8 +57,25 @@ test('An open Reef page closes only the notifications of requests that left your
         })
         await expect.poll(() => shownTags(page), { timeout: 15_000 }).toEqual([third.tag])
       })
-      await step('Open a settled approval from a stale notification', async () => {
-        expect((await page.goto(first.navigate))?.status()).toBe(200)
+      await step('Click a stale notification while signed out', async () => {
+        // A page outside the app looks at no queue, so the stale notification stays.
+        await page.goto(target.baseURL + '/notification-icon.png')
+        await deliverPush(
+          page,
+          pushes().find(({ notification }) => notification.tag === first.tag),
+        )
+        await expect.poll(() => shownTags(page)).toEqual([first.tag, third.tag].toSorted())
+        await page.context().clearCookies()
+        const opened = await clickNotification(page, first.tag)
+        expect(opened).toBe(first.navigate)
+        await page.goto(opened!)
+        await page.waitForURL(
+          (url) =>
+            url.origin === target.authentication.oidcURL &&
+            url.pathname.startsWith('/interaction/'),
+        )
+        await page.locator(`button[value="${alex.subject}"]`).click()
+        await page.waitForURL(first.navigate)
         await review(page).getByText('Approved', { exact: true }).waitFor()
         expect(
           await review(page)
@@ -86,4 +105,41 @@ test('An open Reef page closes only the notifications of requests that left your
     },
     { target, actor: alex.label, storageState: alex.storageState, channel: 'chromium' },
   )
+})
+
+test('An open Reef page closes the notification of a connection request that left, and a stale one opens your account page', async (context) => {
+  const { api, owner, enable, service, accountProvider, connect, target, workspace } =
+    await approvalPush(context)
+  const provider = await accountProvider()
+  const account = `/workspaces/${workspace}/accounts/${provider}`
+  const pushes = () =>
+    service.deliveries.filter((row) => row.path === '/send/desk').map((row) => row.message)
+
+  await enable(owner, 'desk', async ({ page, step }) => {
+    let run = ''
+    await step('Receive the push of your own connection request', async () => {
+      expect((await page.goto(target.baseURL))?.status()).toBe(200)
+      run = await connect()
+      await expect.poll(() => pushes().length, { timeout: 30_000 }).toBe(1)
+      await deliverPush(page, pushes()[0])
+      await expect.poll(() => shownTags(page)).toEqual([pushes()[0].notification.tag])
+    })
+    await step('The request leaves your queue while Reef is open', async () => {
+      await api.activity.cancelActivityRun({ name: run })
+      await expect.poll(() => shownTags(page), { timeout: 15_000 }).toEqual([])
+    })
+    await step('Click a stale notification to open your account page', async () => {
+      // A page outside the app looks at no queue, so the stale notification stays.
+      await page.goto(target.baseURL + '/notification-icon.png')
+      const [{ notification }] = pushes()
+      await deliverPush(page, pushes()[0])
+      await expect.poll(() => shownTags(page)).toEqual([notification.tag])
+      const opened = await clickNotification(page, notification.tag)
+      expect(opened).toBe(target.baseURL + account)
+      await page.goto(opened!)
+      await page.waitForURL((url) => url.pathname === account)
+      await waitForNoAccount(page)
+      expect(await shownTags(page)).toEqual([])
+    })
+  })
 })
