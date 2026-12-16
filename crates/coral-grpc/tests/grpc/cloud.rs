@@ -237,20 +237,16 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
         DENIED
     );
 
-    for change_id in ["", "two words", &"x".repeat(129)] {
-        let invalid = f
-            .cloud_service()
-            .switch_cloud_plan(request(
-                management::SwitchCloudPlanRequest {
-                    change_id: change_id.to_owned(),
-                },
-                &owner_token,
-                "reef",
-            ))
-            .await
-            .unwrap_err();
-        assert_eq!((invalid.code(), error_reason(&invalid).as_str()), INVALID);
-    }
+    let invalid = f
+        .cloud_service()
+        .switch_cloud_plan(request(
+            management::SwitchCloudPlanRequest::default(),
+            &owner_token,
+            "reef",
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!((invalid.code(), error_reason(&invalid).as_str()), INVALID);
 
     // Owner GetCloudBilling, SwitchCloudPlan, SetCloudSpendLimit, Portal, Delete.
     let initial = f

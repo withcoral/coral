@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Form } from 'react-router'
 import { CatalogToolbar } from '@/components/catalog'
 import { ActionDialog, Fields } from '@/views/management/forms'
@@ -12,6 +12,7 @@ import { Pill, type PillColor } from '@/wax/components/pill'
 import { BillingPortalForm } from './billing-portal-form'
 import * as styles from './cloud.css'
 import {
+  type BillingOption,
   type CloudBillingView,
   type CloudSubscriptionStateId,
   formatDollarsInputFromCents,
@@ -125,6 +126,9 @@ export interface BillingPageProps {
  * Visible only to organization owners when `[cloud]` is configured.
  */
 export function BillingPage({ view: v, form, result, pending = false }: BillingPageProps) {
+  // Keep the offer the owner saw until its result arrives. A refresh can replace
+  // the card while the confirmation is still submitting.
+  const [change, setChange] = useState<BillingOption['change']>(null)
   const spendInputId = useId()
   const usageHeadingId = useId()
   // Each result answers a click, so it shows once as a toast, not as a banner on the page.
@@ -233,19 +237,14 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
                 </Typography.Body>
                 <div className={styles.planAction}>
                   {plan.change && (
-                    <ActionDialog
-                      key={plan.change.id}
-                      title={plan.change.label}
-                      submit={plan.change.label}
-                      description={plan.change.confirmation}
-                      form={form}
-                      intent="switchPlan"
-                      primary={plan.change.primary}
+                    <Button.TextButton
+                      type="button"
+                      variant={plan.change.primary ? 'primary' : 'secondary'}
                       disabled={pending}
-                      onSuccess={report}
+                      onClick={() => setChange(plan.change)}
                     >
-                      <input type="hidden" name="changeId" value={plan.change.id} />
-                    </ActionDialog>
+                      {plan.change.label}
+                    </Button.TextButton>
                   )}
                   {plan.contactSales && !plan.current && (
                     <Button.ExternalLink
@@ -263,6 +262,27 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
           </div>
         </Card.Container>
       </section>
+
+      {change && (
+        <ActionDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setChange(null)
+          }}
+          title={change.label}
+          submit={change.label}
+          description={change.confirmation}
+          form={form}
+          intent="switchPlan"
+          onSuccess={report}
+          onError={(failure) => {
+            setChange(null)
+            report(failure)
+          }}
+        >
+          <input type="hidden" name="changeId" value={change.id} />
+        </ActionDialog>
+      )}
 
       <section aria-labelledby={usageHeadingId} className={styles.section}>
         <Typography.HeadingXSmall as="h2" id={usageHeadingId}>

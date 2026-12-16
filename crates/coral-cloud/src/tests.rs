@@ -706,6 +706,23 @@ async fn owner_gated_billing_plan_spend_limit_portal_and_delete_enforce_authorit
     );
     assert!(!check.is_enabled(secrets));
 
+    let before_change = server.received_requests().await.expect("requests").len();
+    for change_id in ["", "two words", &"x".repeat(129)] {
+        assert!(matches!(
+            cloud.switch_plan(&owner, change_id).await,
+            Err(CloudError::InvalidInput("invalid change ID"))
+        ));
+    }
+    assert_eq!(
+        server.received_requests().await.expect("requests").len(),
+        before_change
+    );
+    assert_eq!(check.current(), initial.grant.edition);
+    assert_eq!(
+        cloud.paused_reason(),
+        initial.grant.executions_paused_reason
+    );
+
     clock.set(instant(2, 10));
     let switched = cloud
         .switch_plan(&owner, "offer_1")

@@ -133,6 +133,10 @@ async function stubAction(
     const id = form.get('changeId')
     const selected = store.view.plans.find((plan) => plan.change?.id === id)
     if (!selected || form.has('plan')) throw new Response('Invalid form', { status: 400 })
+    if (id === 'expired') {
+      store.view = teamTrialFixture
+      return { error: 'Reload the page to get the latest billing settings.' }
+    }
     store.view =
       id === switchAtPeriodEnd.id
         ? { ...store.view, plans: scheduledPlans, scheduledChange }
@@ -254,6 +258,36 @@ export const AnnualOffer: Story = {
     await userEvent.click(dialog.getByRole('button', { name: 'Choose Research' }))
     await expect(await canvas.findByRole('heading', { name: 'Research', level: 2 })).toBeVisible()
     await expect(canvas.getByText('£270 / year')).toBeVisible()
+    await waitFor(() => expect(screen.getByText('Updated subscription.')).toBeVisible())
+  },
+}
+
+export const StaleOffer: Story = {
+  args: {
+    view: {
+      ...teamTrialFixture,
+      plans: [
+        team,
+        {
+          ...business,
+          current: false,
+          change: { ...upgrade, id: 'expired', label: 'Accept old terms' },
+        },
+      ],
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(canvas.getByRole('button', { name: 'Accept old terms' }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'Accept old terms' }))
+    await waitFor(() =>
+      expect(dialog.getByRole('button', { name: 'Accept old terms' })).toBeVisible(),
+    )
+    await userEvent.click(dialog.getByRole('button', { name: 'Accept old terms' }))
+    await expect(await canvas.findByRole('button', { name: 'Upgrade to Business' })).toBeVisible()
+    await waitFor(() =>
+      expect(screen.getByText('Reload the page to get the latest billing settings.')).toBeVisible(),
+    )
   },
 }
 
