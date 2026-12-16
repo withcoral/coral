@@ -30,9 +30,8 @@ jobs:
           tool: cargo-deny
       - run: make advisory-check
 
-  # AWS Marketplace scans each listed version and does not show us what it
-  # finds. A failed run here means the latest release's images have a fixable
-  # critical vulnerability: release a fix.
+  # A failed run means the latest release's images have a fixable critical
+  # vulnerability (see scripts/scan-images.sh): release a fix.
   images:
     name: Release images
     runs-on: blacksmith-2vcpu-ubuntu-2404

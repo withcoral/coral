@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
 # Fails when an image has a critical vulnerability that has a fix. AWS
 # Marketplace scans each version that Coral lists and does not show us what it
-# finds, so CI, the daily dependency check and the release each run this
-# first. A finding with no fix yet does not fail: nothing in the image can
-# remove it.
+# finds, so Coral runs its own gate. A finding with no fix yet does not fail:
+# nothing in the image can remove it. Trivy sees the image's packages, not
+# the npm packages that coral-web's server.mjs bundles.
+#
+# CI's images job, the daily dependency check and the release run it. Trivy's
+# database comes from a registry on each CI run, so a registry outage fails
+# the scan as a finding would.
 #
 # Each argument is an image. One that the container engine holds, such as
 # coral:local from `make docker-build`, is scanned from a saved copy; any other
@@ -18,7 +22,7 @@
 set -euo pipefail
 
 trivy=ghcr.io/aquasecurity/trivy:0.69.3@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c
-engine="${CONTAINER_ENGINE:-docker}"
+engine="${CONTAINER_ENGINE:-$(command -v docker >/dev/null 2>&1 && echo docker || echo podman)}"
 
 if (($# == 0)); then
   echo "usage: $0 IMAGE..." >&2
@@ -31,17 +35,17 @@ trap 'rm -rf "$work"' EXIT
 failed=()
 for image in "$@"; do
   echo "== $image"
-  args=(run --rm -e TRIVY_USERNAME -e TRIVY_PASSWORD
+  trivy_run=(run --rm -e TRIVY_USERNAME -e TRIVY_PASSWORD
     # A volume, not a host folder, so the database Trivy downloads keeps
     # between runs with no root-owned files on the host.
     -v coral-trivy-cache:/root/.cache/trivy)
   if "$engine" image inspect "$image" >/dev/null 2>&1; then
     "$engine" image save --output "$work/image.tar" "$image"
-    args+=(-v "$work/image.tar:/image.tar:ro" "$trivy" image --input /image.tar)
+    trivy_run+=(-v "$work/image.tar:/image.tar:ro" "$trivy" image --input /image.tar)
   else
-    args+=("$trivy" image "$image")
+    trivy_run+=("$trivy" image "$image")
   fi
-  if ! "$engine" "${args[@]}" --quiet --scanners vuln --severity CRITICAL \
+  if ! "$engine" "${trivy_run[@]}" --quiet --scanners vuln --severity CRITICAL \
     --ignore-unfixed --exit-code 1 --format table; then
     failed+=("$image")
   fi

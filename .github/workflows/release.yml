@@ -930,10 +930,9 @@ jobs:
             CORAL_WEB_IMAGE="${CORAL_WEB_IMAGE}@${CORAL_WEB_DIGEST}" \
             docker/image-test.sh
 
-      # Before anything signs or tags them: AWS Marketplace scans each
-      # version, and an image with a fixable critical vulnerability must not
-      # be released. CI's images job and the daily dependency check run the
-      # same scan, so this one only stops what landed since.
+      # Before anything signs or tags them (see scripts/scan-images.sh). CI's
+      # images job and the daily dependency check run the same scan, so this
+      # one stops only what appeared since.
       - name: Scan both images for fixable critical vulnerabilities
         env:
           CORAL_DIGEST: ${{ steps.build.outputs.coral }}
