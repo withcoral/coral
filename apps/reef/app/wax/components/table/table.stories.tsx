@@ -596,8 +596,8 @@ async function settledPixels(area: Element, parts: Element[]) {
   // A transition can end canceled, which rejects its `finished`: a scroll shows a fading
   // scrollbar at once and cancels its fade. The change that cancels one can start
   // another, so look again.
-  for (let now = running(); now.length > 0; now = running())
-    await Promise.allSettled(now.map(({ finished }) => finished))
+  for (let animations = running(); animations.length > 0; animations = running())
+    await Promise.allSettled(animations.map(({ finished }) => finished))
   return paintedPixels(area, parts)
 }
 

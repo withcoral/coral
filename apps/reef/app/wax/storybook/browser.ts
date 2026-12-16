@@ -151,8 +151,7 @@ export async function unhover(element: Element) {
   return true
 }
 
-/** The test id `paintedPixels` gives the area it takes a screenshot of, while it takes it. */
-const SCREENSHOT_AREA = 'painted-pixels-area'
+const SCREENSHOT_AREA_TEST_ID = 'painted-pixels-area'
 
 /**
  * What the test browser paints inside each of `parts`, an element or a box on the
@@ -162,15 +161,16 @@ export async function paintedPixels(area: Element, parts: (Element | DOMRectRead
   const context = await browser()
   if (!context) return null
   // The test browser finds the area by a selector after this call. Vitest turns an element
-  // into a path of tag names that gives a position only to an element with a same-tag
-  // sibling at the call. A sibling that mounts meanwhile, such as a scroll area's
-  // scrollbar once its rows overflow, then matches too, and the screenshot fails.
+  // into a path from the page's root, which gives an element on it a position only when a
+  // same-tag sibling stands beside it at the call. A sibling that mounts meanwhile, such as
+  // a scroll area's scrollbar once its rows overflow, then matches too, and Playwright
+  // refuses the screenshot. A test id that only the area holds matches it alone.
   const testId = area.getAttribute('data-testid')
-  area.setAttribute('data-testid', SCREENSHOT_AREA)
+  area.setAttribute('data-testid', SCREENSHOT_AREA_TEST_ID)
   let base64: string
   try {
     base64 = await context.page.screenshot({
-      element: context.page.getByTestId(SCREENSHOT_AREA),
+      element: context.page.getByTestId(SCREENSHOT_AREA_TEST_ID),
       save: false,
     })
   } finally {
