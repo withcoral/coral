@@ -114,13 +114,15 @@ pub struct ApprovalDeliveries {
 }
 
 impl ApprovalDeliveries {
-    /// How soon a pass that sent a full batch, or failed, runs again.
+    /// How soon a pass that sent a full batch runs again.
     pub const INTERVAL: Duration = Duration::from_millis(100);
 
     /// How many sends run at once.
     const PARALLEL: u64 = 8;
 
-    /// Maximum wait of an idle pass, so lapsed claims retry.
+    /// Maximum wait of an idle pass, so lapsed claims retry. A pass that
+    /// failed waits this long, so a lasting failure is not logged at the
+    /// interval.
     const BACKSTOP: Duration = Duration::from_secs(3);
 
     /// How often cleanup checks every delivery. It only frees storage: each
@@ -145,10 +147,18 @@ impl ApprovalDeliveries {
     /// Start one batch, then wait for a committed change, the end of a send,
     /// of the next hold, of the next wait before a retry or of the next
     /// claim, or the backstop. A full batch returns at once, so the next
-    /// pass follows at the interval.
+    /// pass follows at the interval. A failure returns after the backstop.
     /// # Errors
     /// Returns a storage or setup failure without inferring any missing requests.
     pub async fn pass(&self) -> Result<(), Error> {
+        let outcome = self.batch_then_wait().await;
+        if outcome.is_err() {
+            tokio::time::sleep(Self::BACKSTOP).await;
+        }
+        outcome
+    }
+
+    async fn batch_then_wait(&self) -> Result<(), Error> {
         // Start the wait before the read, so a commit during it ends the pause.
         let read_at = tokio::time::Instant::now();
         let mut changes = self
