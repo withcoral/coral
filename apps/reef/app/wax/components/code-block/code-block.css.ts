@@ -65,9 +65,9 @@ export const token = styleVariants({
 /** The row above a block that holds its pretty-print button, at the block's end. */
 export const prettyBar = style({
   display: 'flex',
-  justifyContent: 'flex-end',
   alignItems: 'center',
   gap: 8,
   minWidth: 0,
 })
+export const prettyAction = style({ marginLeft: 'auto', display: 'inline-flex' })
 export const prettyBlock = style({ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 })

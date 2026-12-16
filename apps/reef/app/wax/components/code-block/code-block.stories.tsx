@@ -138,3 +138,29 @@ export const PrettySourceFitsItsBox: Story = {
     })
   },
 }
+
+function WithHeading() {
+  const view = usePrettySource(SAVED_TOOL)
+  return (
+    <div style={{ width: 600 }}>
+      <PrettyCodeBlock view={view} heading={<h4>Source</h4>} />
+    </div>
+  )
+}
+
+/** The button sits on the heading's row, centred on it and at the right edge of the code box. */
+export const PrettyButtonAlignsWithHeading: Story = {
+  render: () => <WithHeading />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const button = await canvas.findByRole('button', { name: /source/i })
+    const heading = canvas.getByRole('heading', { name: 'Source' })
+    const centre = (element: Element) => {
+      const box = element.getBoundingClientRect()
+      return box.top + box.height / 2
+    }
+    await expect(Math.abs(centre(button) - centre(heading))).toBeLessThan(2)
+    const frame = canvasElement.querySelector('pre')!.getBoundingClientRect()
+    await expect(Math.abs(button.getBoundingClientRect().right - frame.right)).toBeLessThan(2)
+  },
+}

@@ -1,9 +1,9 @@
 import { atom, useAtomValue } from 'jotai'
 import { unwrap } from 'jotai/utils'
-import { useCallback, useMemo, useEffect, useRef, useState } from 'react'
+import { useCallback, useMemo, useEffect, useRef, useState, type ReactNode } from 'react'
 import * as Button from '@/wax/components/button'
 import { CodeBlock } from './code-block'
-import { capped, FRAME_PADDING, prettyBar, prettyBlock } from './code-block.css'
+import { capped, FRAME_PADDING, prettyAction, prettyBar, prettyBlock } from './code-block.css'
 import { PRINT_WIDTH } from './print-width'
 
 /** The narrowest width a block is printed at, so a narrow drawer still reads as code. */
@@ -145,12 +145,31 @@ export function PrettyButton({
  * TypeScript source in a framed block with the pretty-print button above it.
  * Formatted code wraps a string that is wider than the box.
  */
-export function PrettyCodeBlock({ view, maxLines }: { view: PrettySource; maxLines?: number }) {
+export function PrettyCodeBlock({
+  view,
+  maxLines,
+  heading,
+  button = true,
+}: {
+  view: PrettySource
+  maxLines?: number
+  /** Shown at the start of the bar, so the button sits on the heading's row. */
+  heading?: ReactNode
+  /** False when the caller places `PrettyButton` in its own heading row. */
+  button?: boolean
+}) {
   return (
     <div ref={view.ref} className={prettyBlock}>
-      <div className={prettyBar}>
-        <PrettyButton view={view} />
-      </div>
+      {(button || heading) && (
+        <div className={prettyBar}>
+          {heading}
+          {button && (
+            <span className={prettyAction}>
+              <PrettyButton view={view} />
+            </span>
+          )}
+        </div>
+      )}
       <CodeBlock
         value={view.shown}
         format="typescript"

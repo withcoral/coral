@@ -460,8 +460,11 @@ function DescribeSource({
   const source = usePrettySource(authoredTool.source)
   return (
     <>
-      <Typography.HeadingXSmall as="h4">Source</Typography.HeadingXSmall>
-      <PrettyCodeBlock view={source} maxLines={DECLARATION_LINES} />
+      <PrettyCodeBlock
+        view={source}
+        maxLines={DECLARATION_LINES}
+        heading={<Typography.HeadingXSmall as="h4">Source</Typography.HeadingXSmall>}
+      />
       {(authoredTool.diagnostics.length > 0 || authoredTool.diagnosticsTruncated) && (
         <>
           <Typography.HeadingXSmall as="h4">Diagnostics</Typography.HeadingXSmall>
