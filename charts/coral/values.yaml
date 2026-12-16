@@ -171,10 +171,18 @@ coral:
 
   # Annotations on the pods.
   podAnnotations: {}
-  # The pods run as their own ServiceAccount, named <release>. Its annotations
-  # can give the pods cloud access, such as eks.amazonaws.com/role-arn for
-  # IRSA. EKS Pod Identity binds to the ServiceAccount's name.
+  # The pods run as their own ServiceAccount, named <release> unless name
+  # says otherwise. Its annotations can give the pods cloud access, such as
+  # eks.amazonaws.com/role-arn for IRSA. EKS Pod Identity binds to the
+  # ServiceAccount's name.
   serviceAccount:
+    # Set create: false to run the pods as a ServiceAccount that you made,
+    # such as with `eksctl create iamserviceaccount`, and name it in name.
+    # The chart then makes none for coral, and takes no annotations.
+    create: true
+    # The ServiceAccount's name. Empty means <release>. It cannot be web's or
+    # the Run Executors' ServiceAccount.
+    name: ""
     annotations: {}
   # More env vars, envFrom sources, volumes and volume mounts for the
   # coral container, as Kubernetes writes them.
