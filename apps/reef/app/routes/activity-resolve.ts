@@ -55,7 +55,7 @@ export async function action({ request, context }: Route.ActionArgs) {
     }
     if (intent !== 'approve' && intent !== 'decline')
       throw new Response('Invalid action', { status: 400 })
-    // Queue rows decide without a comment field; review forms always send one.
+    // The comment is optional: a review form sends one, and a card sends the open review's draft.
     const comment = (form.has('comment') && field(form, 'comment')) || undefined
     const result = await sendWithOneRetry(() =>
       api.decideApproval({ name, decision: intent, comment }),

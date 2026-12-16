@@ -25,6 +25,8 @@ export const container = style({
   display: 'flex',
   flexDirection: 'column',
   height: '100%',
+  // Below a notice in a column, the page shrinks to the height that is left.
+  minHeight: 0,
   minWidth: 0,
   overflow: 'hidden',
 })

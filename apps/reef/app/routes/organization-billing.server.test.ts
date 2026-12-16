@@ -207,7 +207,7 @@ it('validates $0+ monthly overage limits without an extra getCloudBilling round-
       dollars,
     })
     expect(saved).toMatchObject({
-      data: { error: null, message: 'Saved monthly overage limit.' },
+      data: { error: null },
     })
     expect(setSpendLimit).toHaveBeenLastCalledWith(expectedCents)
   }
@@ -216,7 +216,7 @@ it('validates $0+ monthly overage limits without an extra getCloudBilling round-
   // Clear limit -> undefined.
   const cleared = await post({ intent: 'setSpendLimit', limitMode: 'clear' })
   expect(cleared).toMatchObject({
-    data: { error: null, message: 'Removed monthly overage limit.' },
+    data: { error: null },
   })
   expect(setSpendLimit).toHaveBeenLastCalledWith(undefined)
 })

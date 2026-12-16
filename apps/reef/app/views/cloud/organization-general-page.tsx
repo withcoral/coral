@@ -35,7 +35,7 @@ export function OrganizationGeneralPage({
 
       <SettingsRemoval
         title="Delete organization"
-        description="Delete this organization, all workspaces, agents, credentials, and execution history. This cancels your subscription."
+        description="Delete this organization, all workspaces, agents, credentials, and run history. This cancels your subscription."
         action={
           <Dialog.Root
             open={dialogOpen}
@@ -53,7 +53,7 @@ export function OrganizationGeneralPage({
                 <Dialog.Popup>
                   <Dialog.Title>Delete organization</Dialog.Title>
                   <Dialog.Description>
-                    Delete {organizationName} and all workspaces, agents, credentials, and execution
+                    Delete {organizationName} and all workspaces, agents, credentials, and run
                     history. You cannot undo this.
                   </Dialog.Description>
                   <Form

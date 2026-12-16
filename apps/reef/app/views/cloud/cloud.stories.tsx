@@ -1,26 +1,22 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { createRoutesStub } from 'react-router'
+import { useRef, useState } from 'react'
+import { createRoutesStub, useActionData, useLoaderData, useNavigation } from 'react-router'
 import { expect, screen, userEvent, waitFor, within } from 'storybook/test'
-import { BillingPage } from './billing-page'
+import { BillingPage, type BillingPageProps } from './billing-page'
 import { OrganizationGeneralPage } from './organization-general-page'
+import { Sidebar } from '@/components/sidebar/sidebar'
+import { AppFrame } from '@/wax/components/app-frame'
+import { PageLayout } from '@/wax/components/page-layout'
+import { ToastContainer } from '@/wax/components/toast'
+import { Typography } from '@/wax/components/typography'
 import { PausedExecutionsBanner } from './paused-executions-banner'
-import type { CloudBillingView } from './types'
+import { type CloudBillingView, parseSpendLimitCents } from './types'
 
 const FORM = { csrf: 'storybook-csrf', requestId: '00000000-0000-4000-8000-000000000001' }
 
 const teamTrialFixture: CloudBillingView = {
-  planLabel: 'Team ($99/month)',
-  scheduledChange: null,
-  overageRate: '$4.00 per 1,000 runs',
-  portalLabel: 'Manage card & invoices',
-  canSetSpendLimit: true,
-  availableChanges: [
-    {
-      id: 'offer1',
-      label: 'Upgrade to Business ($499/month)',
-      confirmation: 'Your trial end date stays the same.',
-    },
-  ],
+  plan: 'team',
+  scheduledPlan: null,
   state: 'trialing',
   trialEndsAt: '2026-12-24T12:00:00Z',
   trialDaysLeft: 14,
@@ -37,21 +33,97 @@ const teamTrialFixture: CloudBillingView = {
   executionsPausedReason: null,
 }
 
+interface StubResult {
+  error: string | null
+  message?: string
+}
+
+/**
+ * Stands in for `routes/organization-billing.tsx`'s action: the same messages
+ * and validation. It changes the view the loader serves, as the real action
+ * changes Coral, so a story's forms and dialogs act as they do in the app.
+ */
+async function stubAction(
+  store: { view: CloudBillingView },
+  request: Request,
+): Promise<StubResult> {
+  const form = await request.formData()
+  const intent = form.get('intent')
+  if (intent === 'setSpendLimit') {
+    const mode = form.get('limitMode')
+    if (mode !== 'set' && mode !== 'clear') throw new Response('Invalid form', { status: 400 })
+    if (mode === 'clear') {
+      store.view = { ...store.view, monthlySpendLimitCents: null, executionsPausedReason: null }
+      return { error: null }
+    }
+    const cents = parseSpendLimitCents(String(form.get('dollars') ?? ''))
+    if (cents === null) {
+      return { error: 'Enter a monthly overage limit of $0 or more.' }
+    }
+    const limit = Number(cents)
+    const reached = store.view.executions.estimatedOverageCents >= limit
+    store.view = {
+      ...store.view,
+      monthlySpendLimitCents: limit,
+      executionsPausedReason: reached ? 'spend_limit_reached' : null,
+    }
+    return { error: null }
+  }
+  if (intent === 'switchPlan') {
+    const plan = form.get('plan')
+    if (plan !== 'team' && plan !== 'enterprise')
+      throw new Response('Invalid form', { status: 400 })
+    if (plan === 'enterprise') {
+      store.view = { ...store.view, plan, scheduledPlan: null }
+      return { error: null, message: 'Updated plan to Business.' }
+    }
+    // Coral switches a trial at once, and a paid Business plan at the period's end.
+    if (store.view.state !== 'trialing') {
+      store.view = { ...store.view, scheduledPlan: 'team' }
+      return {
+        error: null,
+        message: 'Scheduled switch to Team at the end of this billing period.',
+      }
+    }
+    store.view = { ...store.view, plan, scheduledPlan: null }
+    return { error: null, message: 'Updated plan to Team.' }
+  }
+  return { error: 'Storybook does not open Stripe.' }
+}
+
+/** Renders the page from the stub's loader, as the route does after each action. */
+function LiveBillingPage(args: BillingPageProps) {
+  const view = useLoaderData<CloudBillingView>()
+  const result = useActionData<StubResult>()
+  const navigation = useNavigation()
+  return <BillingPage {...args} view={view} pending={navigation.state !== 'idle'} result={result} />
+}
+
 const meta = {
   title: 'Views/CloudBillingAndLifecycle',
   component: BillingPage,
   decorators: [
-    (Story) => {
-      const Stub = createRoutesStub([
-        {
-          path: '*',
-          Component: Story,
-          action: async () => ({ error: null, message: 'Saved.' }),
-        },
-      ])
-      return <Stub initialEntries={['/organization/billing']} />
+    (Story, { args }) => {
+      const store = useRef({ view: args.view })
+      const [Stub] = useState(() =>
+        createRoutesStub([
+          {
+            path: '*',
+            Component: Story,
+            loader: () => store.current.view,
+            action: ({ request }) => stubAction(store.current, request),
+          },
+        ]),
+      )
+      return (
+        <div style={{ height: '100vh' }}>
+          <Stub initialEntries={['/organization/billing']} />
+          <ToastContainer />
+        </div>
+      )
     },
   ],
+  render: (args) => <LiveBillingPage {...args} />,
   parameters: { layout: 'fullscreen' },
   args: {
     view: teamTrialFixture,
@@ -65,44 +137,35 @@ type Story = StoryObj<typeof meta>
 export const TeamFreeTrialSelfServe: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await expect(canvas.getByText('Team ($99/month)')).toBeVisible()
+    await expect(canvas.getByRole('heading', { name: 'Team', level: 2 })).toBeVisible()
     await expect(canvas.getByText('Free trial (14 days left)')).toBeVisible()
-    await expect(canvas.getByText('Card')).toBeVisible()
-    await expect(canvas.getByText('1,200 of 25,000 included executions used')).toBeVisible()
-    await expect(canvas.getByText('No overage limit')).toBeVisible()
-    await expect(canvas.getByLabelText('Monthly overage limit (USD)')).toHaveAttribute(
-      'placeholder',
-      '0',
-    )
-    await expect(canvas.getByRole('button', { name: 'Save overage limit' })).toBeVisible()
+    await expect(canvas.getByText('Payment: Card')).toBeVisible()
+    await expect(canvas.getByText('1,200 of 25,000 included runs used')).toBeVisible()
     await expect(
-      canvas.getByRole('progressbar', { name: 'Included executions used' }),
-    ).toHaveAttribute('aria-valuenow', '1200')
+      canvas.getByText('Overage has no limit. Set a limit to cap your monthly bill.'),
+    ).toBeVisible()
+    await expect(canvas.getByRole('button', { name: 'Set overage limit' })).toBeVisible()
+    await expect(canvas.getByRole('progressbar', { name: 'Included runs used' })).toHaveAttribute(
+      'aria-valuenow',
+      '1200',
+    )
     await expect(canvas.getByRole('button', { name: 'Manage card & invoices' })).toBeVisible()
 
-    await userEvent.click(canvas.getByRole('button', { name: 'Upgrade to Business ($499/month)' }))
+    await userEvent.click(canvas.getByRole('button', { name: 'Upgrade to Business' }))
     const dialog = await screen.findByRole('dialog', {
-      name: 'Upgrade to Business ($499/month)',
+      name: 'Upgrade to Business',
     })
     await waitFor(() =>
-      expect(within(dialog).getByRole('button', { name: 'Confirm change' })).toBeVisible(),
+      expect(within(dialog).getByRole('button', { name: 'Upgrade to Business' })).toBeVisible(),
     )
   },
 }
 
-export const BusinessActiveWithSpendLimit: Story = {
+export const EnterpriseActiveWithSpendLimit: Story = {
   args: {
     view: {
       ...teamTrialFixture,
-      planLabel: 'Business ($499/month)',
-      availableChanges: [
-        {
-          id: 'offer2',
-          label: 'Switch to Team ($99/month)',
-          confirmation:
-            'Switch to Team ($99/month) on Jan 10, 2027. The plan includes 25,000 runs a month.',
-        },
-      ],
+      plan: 'enterprise',
       state: 'active',
       trialEndsAt: null,
       trialDaysLeft: null,
@@ -116,30 +179,21 @@ export const BusinessActiveWithSpendLimit: Story = {
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await expect(canvas.getByText('Business ($499/month)')).toBeVisible()
+    await expect(canvas.getByRole('heading', { name: 'Business', level: 2 })).toBeVisible()
     await expect(canvas.getByText('Active')).toBeVisible()
-    await expect(canvas.getByText('Overage limit: $600 / month')).toBeVisible()
+    await expect(canvas.getByText('$34 of $600 overage limit used')).toBeVisible()
     await expect(canvas.getByText('Estimated overage: $34')).toBeVisible()
-    await expect(canvas.getByRole('button', { name: 'Remove overage limit' })).toBeVisible()
-    await userEvent.click(canvas.getByRole('button', { name: 'Switch to Team ($99/month)' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Switch to Team ($99/month)' })
-    await waitFor(() => expect(within(dialog).getByText(/on Jan 10, 2027/)).toBeVisible())
+    await expect(canvas.getByRole('button', { name: 'Remove limit' })).toBeVisible()
+    await expect(canvas.getByRole('button', { name: 'Switch to Team' })).toBeVisible()
   },
 }
 
-export const BusinessScheduledDowngrade: Story = {
+export const EnterpriseScheduledDowngrade: Story = {
   args: {
     view: {
       ...teamTrialFixture,
-      planLabel: 'Business ($499/month)',
-      availableChanges: [
-        {
-          id: 'keep',
-          label: 'Keep Business ($499/month)',
-          confirmation: 'Cancel the scheduled change.',
-        },
-      ],
-      scheduledChange: 'Switches to Team ($99/month) on Jan 10, 2027.',
+      plan: 'enterprise',
+      scheduledPlan: 'team',
       state: 'active',
       trialEndsAt: null,
       trialDaysLeft: null,
@@ -155,26 +209,27 @@ export const BusinessScheduledDowngrade: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     await expect(canvas.getByText('Switches to Team ($99/month) on Jan 10, 2027.')).toBeVisible()
-    await expect(canvas.getByText('Overage limit reached: $0 / month')).toBeVisible()
-    await expect(canvas.getByLabelText('Monthly overage limit (USD)')).toHaveValue('0')
-    await expect(canvas.getByRole('button', { name: 'Remove overage limit' })).toBeVisible()
-    await expect(canvas.getByRole('button', { name: 'Keep Business ($499/month)' })).toBeVisible()
+    await expect(canvas.getByText('$0 limit')).toBeVisible()
+    await expect(
+      canvas.getByText('The limit pauses new runs. Raise or remove the limit to resume.'),
+    ).toBeVisible()
+    await expect(canvas.getByRole('button', { name: 'Remove limit' })).toBeVisible()
+    await expect(canvas.getByRole('button', { name: 'Keep Business' })).toBeVisible()
+
+    await userEvent.click(canvas.getByRole('button', { name: 'Set overage limit' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Set overage limit' })
+    await waitFor(() =>
+      expect(within(dialog).getByLabelText('Monthly overage limit (USD)')).toHaveValue('0'),
+    )
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Save' })).toBeVisible())
   },
 }
 
-export const BusinessTrialImmediateDowngrade: Story = {
+export const EnterpriseTrialImmediateDowngrade: Story = {
   args: {
     view: {
       ...teamTrialFixture,
-      planLabel: 'Business ($499/month)',
-      availableChanges: [
-        {
-          id: 'offer2',
-          label: 'Switch to Team ($99/month)',
-          confirmation:
-            'Switch immediately to Team ($99/month) with 25,000 included monthly executions. Business features turn off immediately.',
-        },
-      ],
+      plan: 'enterprise',
       executions: {
         used: 2000,
         included: 100000,
@@ -184,12 +239,12 @@ export const BusinessTrialImmediateDowngrade: Story = {
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await userEvent.click(canvas.getByRole('button', { name: 'Switch to Team ($99/month)' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Switch to Team ($99/month)' })
+    await userEvent.click(canvas.getByRole('button', { name: 'Switch to Team' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Switch to Team' })
     await waitFor(() =>
       expect(
         within(dialog).getByText(
-          'Switch immediately to Team ($99/month) with 25,000 included monthly executions. Business features turn off immediately.',
+          'Switch immediately to Team ($99/month) with 25,000 runs a month. Enterprise features turn off immediately.',
         ),
       ).toBeVisible(),
     )
@@ -200,11 +255,7 @@ export const EnterpriseInvoiced: Story = {
   args: {
     view: {
       ...teamTrialFixture,
-      planLabel: 'Enterprise contract',
-      availableChanges: [],
-      portalLabel: 'View invoices',
-      canSetSpendLimit: false,
-      overageRate: null,
+      plan: 'enterprise',
       state: 'active',
       trialEndsAt: null,
       trialDaysLeft: null,
@@ -219,12 +270,51 @@ export const EnterpriseInvoiced: Story = {
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await expect(canvas.getByText('Invoice')).toBeVisible()
-    expect(canvas.queryByRole('button', { name: 'Save overage limit' })).toBeNull()
-    expect(canvas.queryByText(/Extra runs cost/)).toBeNull()
+    await expect(canvas.getByText('Payment: Invoice')).toBeVisible()
     await expect(canvas.getByRole('button', { name: 'View invoices' })).toBeVisible()
     await expect(canvas.getByRole('link', { name: 'Contact us' })).toBeVisible()
     expect(canvas.queryByRole('button', { name: /Switch to Team|Upgrade to Business/ })).toBeNull()
+  },
+}
+
+export const BusinessOverageLimitReached: Story = {
+  args: {
+    view: {
+      ...teamTrialFixture,
+      plan: 'enterprise',
+      state: 'active',
+      trialEndsAt: null,
+      trialDaysLeft: null,
+      monthlySpendLimitCents: 10000,
+      executionsPausedReason: 'spend_limit_reached',
+      executions: { used: 125000, included: 100000, estimatedOverageCents: 10000 },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByText('$100 of $100 overage limit used')).toBeVisible()
+    await expect(canvas.getByRole('progressbar', { name: 'Overage limit used' })).toHaveAttribute(
+      'aria-valuenow',
+      '10000',
+    )
+    await expect(
+      canvas.getByText('The limit pauses new runs. Raise or remove the limit to resume.'),
+    ).toBeVisible()
+  },
+}
+
+export const SetOverageLimit: Story = {
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(canvas.getByRole('button', { name: 'Set overage limit' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Set overage limit' })
+    const field = within(dialog).getByLabelText('Monthly overage limit (USD)')
+    await userEvent.type(field, '100')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(canvas.getByText('$0 of $100 overage limit used')).toBeVisible())
+    // The row shows the new limit, so no toast confirms it.
+    expect(screen.queryByText(/overage limit\./)).toBeNull()
+    await expect(canvas.getByRole('button', { name: 'Remove limit' })).toBeVisible()
   },
 }
 
@@ -235,7 +325,7 @@ export const PausedBannerOwnerPaymentRequired: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     await expect(canvas.getByRole('alert')).toHaveTextContent(
-      'Program executions are paused: payment required',
+      'Program runs are paused: payment required',
     )
     await expect(canvas.getByRole('button', { name: 'Update payment in Stripe' })).toBeVisible()
   },
@@ -248,12 +338,10 @@ export const PausedBannerOwnerSpendLimitReached: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     await expect(
-      canvas.getByText('Program executions are paused: monthly overage limit reached'),
+      canvas.getByText('Program runs are paused: monthly overage limit reached'),
     ).toBeVisible()
     await expect(
-      canvas.getByText(
-        'Increase or remove your monthly overage limit to resume program executions.',
-      ),
+      canvas.getByText('Increase or remove your monthly overage limit to resume program runs.'),
     ).toBeVisible()
     const link = canvas.getByRole('link', { name: 'Adjust overage limit' })
     await expect(link).toHaveAttribute('href', '/organization/billing#spend-limit')
@@ -274,6 +362,106 @@ export const PausedBannerMemberReadOnly: Story = {
     expect(canvas.queryByRole('button', { name: 'Update payment in Stripe' })).toBeNull()
     expect(canvas.queryByRole('link', { name: 'Adjust overage limit' })).toBeNull()
   },
+}
+
+const SIDEBAR_WORKSPACE = {
+  path: '/workspaces/demo',
+  displayName: 'Operations team',
+  effectiveRole: 'owner' as const,
+  mcpEndpoint: 'https://coral.example.com/mcp',
+  etag: 'etag',
+  state: 'active' as const,
+}
+
+/** The paused banner where the app shell puts it: above the page, beside the sidebar. */
+function InApp({
+  reason,
+  owner,
+  area,
+  children,
+}: {
+  reason: 'payment_required' | 'spend_limit_reached'
+  owner: boolean
+  area: 'work' | 'settings'
+  children: React.ReactNode
+}) {
+  return (
+    <AppFrame
+      navigation={
+        <Sidebar
+          area={area}
+          auth={{ mode: 'required', csrfToken: 'storybook' }}
+          cloudManaged
+          form={FORM}
+          initialIsMinimized={false}
+          organizationOwner={owner}
+          userName="Alex Morgan"
+          workspace={SIDEBAR_WORKSPACE}
+          workspaces={[SIDEBAR_WORKSPACE]}
+        />
+      }
+    >
+      <PausedExecutionsBanner form={FORM} organizationOwner={owner} reason={reason} />
+      {children}
+    </AppFrame>
+  )
+}
+
+const limitReachedView: CloudBillingView = {
+  ...teamTrialFixture,
+  plan: 'enterprise',
+  state: 'active',
+  trialEndsAt: null,
+  trialDaysLeft: null,
+  monthlySpendLimitCents: 10000,
+  executionsPausedReason: 'spend_limit_reached',
+  executions: { used: 125000, included: 100000, estimatedOverageCents: 10000 },
+}
+
+export const InAppLimitReachedOnBilling: Story = {
+  args: { view: limitReachedView },
+  render: (args) => (
+    <InApp area="settings" owner reason="spend_limit_reached">
+      <LiveBillingPage {...args} />
+    </InApp>
+  ),
+  play: async ({ canvasElement }) => {
+    // The banner takes its own height, so the page below it ends where the frame ends
+    // and its own scroller reaches the bottom, rather than being cut off.
+    const frame = canvasElement.querySelector('main')?.firstElementChild
+    const page = frame?.lastElementChild
+    await expect(page).toBeTruthy()
+    await expect(page!.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      frame!.getBoundingClientRect().bottom + 1,
+    )
+  },
+}
+
+export const InAppPaymentRequiredOnBilling: Story = {
+  args: {
+    view: {
+      ...teamTrialFixture,
+      state: 'past_due',
+      trialEndsAt: null,
+      trialDaysLeft: null,
+      executionsPausedReason: 'payment_required',
+    },
+  },
+  render: (args) => (
+    <InApp area="settings" owner reason="payment_required">
+      <LiveBillingPage {...args} />
+    </InApp>
+  ),
+}
+
+export const InAppLimitReachedOnWorkspacePage: Story = {
+  render: () => (
+    <InApp area="work" owner={false} reason="spend_limit_reached">
+      <PageLayout breadcrumbs={[{ id: 'overview', type: 'text', text: 'Overview' }]}>
+        <Typography.Body>Workspace overview</Typography.Body>
+      </PageLayout>
+    </InApp>
+  ),
 }
 
 export const DeleteOrganizationConfirmationGate: Story = {
