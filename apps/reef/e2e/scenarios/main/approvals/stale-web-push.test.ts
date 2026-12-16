@@ -76,7 +76,13 @@ test('An open Reef page closes only the notifications of requests that left your
         )
         await page.locator(`button[value="${alex.subject}"]`).click()
         // The short address opens the Approvals page with the request in review.
-        await page.waitForURL((url) => url.searchParams.get('request') === approval(first))
+        const opens = new URL(first.navigate)
+        await page.waitForURL(
+          (url) =>
+            url.origin === opens.origin &&
+            url.pathname === opens.pathname.replace(/\/[^/]+$/, '') &&
+            url.searchParams.get('request') === approval(first),
+        )
         await review(page).getByText('Approved', { exact: true }).waitFor()
         expect(
           await review(page)
@@ -123,7 +129,10 @@ test('An open Reef page closes the notification of a connection request that lef
       run = await connect()
       await expect.poll(() => pushes().length, { timeout: 30_000 }).toBe(1)
       await deliverPush(page, pushes()[0])
-      await expect.poll(() => shownTags(page)).toEqual([pushes()[0].notification.tag])
+      // The worker can be asleep after the hold, and a slow runner wakes it late.
+      await expect
+        .poll(() => shownTags(page), { timeout: 15_000 })
+        .toEqual([pushes()[0].notification.tag])
     })
     await step('The request leaves your queue while Reef is open', async () => {
       await api.activity.cancelActivityRun({ name: run })
