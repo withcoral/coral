@@ -61,5 +61,3 @@ export const detailed = style({})
 globalStyle(`${detailed} > details`, { alignSelf: 'stretch' })
 /** A retained description snippet keeps its line breaks and wraps long links. */
 export const snippet = style({ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' })
-
-export const prettyBar = style({ display: 'flex', justifyContent: 'flex-end' })

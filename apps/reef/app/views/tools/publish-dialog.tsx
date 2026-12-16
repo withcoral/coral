@@ -30,6 +30,8 @@ import * as styles from './tools.css'
 
 // The code pane caps the source and each diff; the rest scroll in place.
 const REVIEW_LINES = 28
+// What a diff's two line numbers and its sign take from the code pane, in code columns.
+const DIFF_COLUMNS = 16
 // A pause in typing this long reviews the path in the field.
 const PATH_REVIEW_DELAY_MS = 500
 const SHARED_ROOT = sharedToolCallPath('')
@@ -477,25 +479,32 @@ function Decisions({ review }: { review: PublishReviewView }) {
  */
 function Code({ review }: { review: PublishReviewView }) {
   const { previous } = review
+  const [tab, setTab] = useState('source')
   const [view, setView] = useState<'changes' | 'full'>(previous ? 'changes' : 'full')
   const changes = previous !== null && view === 'changes'
-  // The review opens on the original source. The button shows both sides at
-  // the width of the code pane, formatted; the form still posts the original.
-  const [formattedView, setFormattedView] = useState(false)
+  // The review opens on the original source. The button shows the source, or its
+  // changes, formatted at the width of the pane; the form still posts the original.
+  // The choice belongs to the pair of sources it was made on, so a new review starts exact.
+  const reviewed = JSON.stringify([previous?.source ?? null, review.source])
+  const [formattedFor, setFormattedFor] = useState<string | null>(null)
   const paneRef = useRef<HTMLDivElement>(null)
-  const width = useFitWidth(paneRef)
+  const width = useFitWidth(paneRef, changes ? DIFF_COLUMNS : 0)
   const formattedSource = useFormatted(review.source, width)
   const formattedPrevious = useFormatted(previous?.source ?? '', previous ? width : null)
-  const canFormat = typeof formattedSource === 'string'
-  const formatted = formattedView && canFormat
-  // An unchanged side is already formatted, and so is one Prettier cannot parse.
-  const afterSource = formatted ? formattedSource : review.source
+  const pending =
+    formattedSource === undefined || (previous !== null && formattedPrevious === undefined)
+  // Either side may be the one Prettier changes; one it leaves alone or cannot parse stays as written.
+  const canFormat =
+    !pending &&
+    (typeof formattedSource === 'string' || (changes && typeof formattedPrevious === 'string'))
+  const formatted = formattedFor === reviewed && canFormat
+  const afterSource = formatted ? (formattedSource ?? review.source.trimEnd()) : review.source
   const beforeSource =
     previous && formatted ? (formattedPrevious ?? previous.source.trimEnd()) : previous?.source
   const sameFormatted =
     formatted && changes && beforeSource === afterSource && previous.source !== review.source
   return (
-    <Tabs.Root defaultValue="source" className={styles.stack}>
+    <Tabs.Root value={tab} onValueChange={setTab} className={styles.stack}>
       <div ref={paneRef} className={styles.codeTabs}>
         <Tabs.List inset="none" className={styles.codeTabList}>
           <Tabs.Tab value="source">Source</Tabs.Tab>
@@ -510,8 +519,19 @@ function Code({ review }: { review: PublishReviewView }) {
           )}
           <Tabs.Indicator />
         </Tabs.List>
-        {previous && (
-          <span className={styles.codeView}>
+        <span className={styles.codeView}>
+          {tab === 'source' && (
+            <PrettyButton
+              view={{
+                pretty: formatted,
+                pending,
+                canFormat,
+                toggle: () => setFormattedFor(formatted ? null : reviewed),
+              }}
+              label="Show formatted view"
+            />
+          )}
+          {previous && (
             <SegmentedControl
               label="View"
               size="small"
@@ -522,29 +542,14 @@ function Code({ review }: { review: PublishReviewView }) {
                 { value: 'full', label: 'Full' },
               ]}
             />
-          </span>
-        )}
+          )}
+        </span>
       </div>
       <Tabs.Panel value="source" className={styles.stack}>
-        {canFormat && (
-          <div className={styles.prettySource}>
-            <div className={styles.prettyBar}>
-              <PrettyButton
-                view={{
-                  pretty: formatted,
-                  pending: false,
-                  canFormat,
-                  toggle: () => setFormattedView(!formatted),
-                }}
-                label="Show formatted view"
-              />
-            </div>
-            {formatted && (
-              <Typography.BodySmall as="p" variant="secondary">
-                Formatted view. Publishing sends the original source.
-              </Typography.BodySmall>
-            )}
-          </div>
+        {formatted && (
+          <Typography.BodySmall as="p" variant="secondary">
+            Formatted view. Publishing sends the original source.
+          </Typography.BodySmall>
         )}
         {review.origin.kind === 'private' && (
           <Fact icon="TriangleAlert" color="warning">
@@ -557,6 +562,7 @@ function Code({ review }: { review: PublishReviewView }) {
             before={beforeSource!}
             after={afterSource}
             maxLines={REVIEW_LINES}
+            wrap={formatted}
             unchanged={
               sameFormatted
                 ? 'The formatted code is the same. Show the original source to see the exact changes.'

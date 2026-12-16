@@ -25,6 +25,7 @@ export function DiffView({
   label,
   context = 3,
   maxLines,
+  wrap = false,
   unchanged = 'No changes.',
   lineBreaksOnly = 'Only the line breaks change.',
 }: {
@@ -34,6 +35,8 @@ export function DiffView({
   label: string
   context?: number
   maxLines?: number
+  /** Wrap a long line inside the frame instead of scrolling the diff sideways. */
+  wrap?: boolean
   unchanged?: string
   lineBreaksOnly?: string
 }) {
@@ -54,9 +57,9 @@ export function DiffView({
         maxLines === undefined ? 'none' : `calc(${maxLines}lh + ${styles.FRAME_PADDING * 2}px)`
       }
       fade={maxLines === undefined ? 'none' : 'bottom'}
-      horizontal
+      horizontal={!wrap}
     >
-      <div role="group" aria-label={label} className={styles.rows}>
+      <div role="group" aria-label={label} className={wrap ? styles.rowsWrap : styles.rows}>
         {rows.map((row, index) =>
           'hidden' in row ? (
             <div key={index} className={styles.fold}>
@@ -73,7 +76,7 @@ export function DiffView({
               <span className={styles.marker[row.kind]} aria-hidden>
                 {markers[row.kind]}
               </span>
-              <code className={styles.text}>
+              <code className={wrap ? styles.textWrap : styles.text}>
                 {row.kind !== 'same' && <span className={visuallyHidden}>{spoken[row.kind]}</span>}
                 {row.text}
               </code>

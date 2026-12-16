@@ -1,5 +1,5 @@
 import { Typography } from '@/wax/components'
-import { CodeBlock, PrettyButton, usePrettySource } from '@/wax/components/code-block'
+import { CodeBlock, PrettyCodeBlock, usePrettySource } from '@/wax/components/code-block'
 import { Section } from '@/views/management/layout'
 import type { ToolDiagnosticView, ToolSourceView } from './types'
 import * as styles from './tools.css'
@@ -81,20 +81,7 @@ export function ToolSource({
         <CodeBlock value={source.declaration} format="typescript" framed />
       </Section>
       <Section title="Source">
-        <div ref={view.ref} className={styles.prettySource}>
-          {view.canFormat && (
-            <div className={styles.prettyBar}>
-              <PrettyButton view={view} />
-            </div>
-          )}
-          <CodeBlock
-            value={view.shown}
-            format="typescript"
-            framed
-            wrap={view.pretty}
-            maxLines={SOURCE_LINES}
-          />
-        </div>
+        <PrettyCodeBlock view={view} maxLines={SOURCE_LINES} />
       </Section>
       {source.diagnostics.length > 0 && (
         <Section title="Diagnostics" description={diagnosticsNote}>

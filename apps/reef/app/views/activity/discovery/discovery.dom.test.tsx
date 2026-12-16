@@ -36,6 +36,7 @@ it('formats the source a describe retained and offers the original', async () =>
       }}
     />,
   )
+  await userEvent.click(screen.getByText('Details'))
   const toggle = await screen.findByRole('button', { name: 'Pretty-print source' })
   await waitFor(() => expect(toggle).toHaveAttribute('aria-pressed', 'true'))
   expect(document.body).toHaveTextContent('const t = 1;')

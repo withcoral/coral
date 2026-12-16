@@ -758,7 +758,7 @@ test('the drawer opens a one-line saved source formatted, and the button shows i
   ).not.toBeInTheDocument()
 })
 
-test('the drawer offers no pretty-print button for a source Prettier leaves as it is', async () => {
+test('the drawer waits for Prettier, then offers no button for a source it leaves as it is', async () => {
   renderPage({
     providers: [github, mine],
     entry: '/workspaces/demo/tools/private/people.greet',
@@ -766,10 +766,24 @@ test('the drawer offers no pretty-print button for a source Prettier leaves as i
     selectedToolDetail: { ...greet, source: 'export default async () => 1;' },
   })
   const drawer = screen.getByRole('dialog')
-  expect(await within(drawer).findByRole('heading', { name: 'Source' })).toBeInTheDocument()
+  // While Prettier loads, the button is there and disabled; when it answers, it goes.
+  expect(within(drawer).getByRole('button', { name: 'Pretty-print source' })).toBeDisabled()
+  await waitFor(() =>
+    expect(within(drawer).queryByRole('button', { name: 'Pretty-print source' })).toBeNull(),
+  )
   expect(drawer).toHaveTextContent('export default async () => 1;')
-  await new Promise((resolve) => setTimeout(resolve, 300))
-  expect(within(drawer).queryByRole('button', { name: 'Pretty-print source' })).toBeNull()
+})
+
+// Catches: a shared tool's source left on one line, or a button that does not switch it.
+test('the shared drawer opens a one-line source formatted, and the button shows it as written', async () => {
+  const oneLine = 'const t=1;export default async function f(){return t}'
+  const { drawer } = openShared({ selectedToolDetail: { ...remind, source: oneLine } })
+  const toggle = await within(drawer).findByRole('button', { name: 'Pretty-print source' })
+  await waitFor(() => expect(toggle).toHaveAttribute('aria-pressed', 'true'))
+  expect(drawer).toHaveTextContent('const t = 1;')
+  await user.click(toggle)
+  expect(toggle).toHaveAttribute('aria-pressed', 'false')
+  expect(drawer).toHaveTextContent(oneLine)
 })
 
 // Catches: a member offered a publish Coral refuses, with nothing to say an

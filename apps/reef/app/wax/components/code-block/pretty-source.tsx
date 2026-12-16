@@ -3,7 +3,7 @@ import { unwrap } from 'jotai/utils'
 import { useCallback, useMemo, useEffect, useRef, useState } from 'react'
 import * as Button from '@/wax/components/button'
 import { CodeBlock } from './code-block'
-import { capped, FRAME_PADDING, prettyBar } from './code-block.css'
+import { capped, FRAME_PADDING, prettyBar, prettyBlock } from './code-block.css'
 import { PRINT_WIDTH } from './print-width'
 
 /** The narrowest width a block is printed at, so a narrow drawer still reads as code. */
@@ -41,10 +41,10 @@ export function useFormatted(code: string, width: number | null = PRINT_WIDTH) {
 const idle = atom<undefined>(undefined)
 
 /**
- * The columns of code that fit in the element at `ref`, between 40 and 120, or
- * `null` before it is measured. An element with no layout counts 120.
+ * The columns of code that fit in the element at `ref` less `reserve` columns
+ * that something else takes, between 40 and 120, or `null` before it is measured. An element with no layout counts 120.
  */
-export function useFitWidth(ref: React.RefObject<HTMLElement | null>) {
+export function useFitWidth(ref: React.RefObject<HTMLElement | null>, reserve = 0) {
   const [width, setWidth] = useState<number | null>(null)
   const measure = useCallback(() => {
     const element = ref.current
@@ -55,11 +55,11 @@ export function useFitWidth(ref: React.RefObject<HTMLElement | null>) {
     element.appendChild(probe)
     const glyph = parseFloat(getComputedStyle(probe).fontSize) * GLYPH_EM
     probe.remove()
-    const columns = Math.floor((element.clientWidth - 2 * FRAME_PADDING) / glyph)
+    const columns = Math.floor((element.clientWidth - 2 * FRAME_PADDING) / glyph) - reserve
     return Number.isFinite(columns) && columns > 0
       ? Math.min(PRINT_WIDTH, Math.max(MIN_WIDTH, columns))
       : PRINT_WIDTH
-  }, [ref])
+  }, [ref, reserve])
   useEffect(() => {
     // Measure once after layout; an observer reports the first size too, so this
     // only matters where it never reports.
@@ -142,19 +142,15 @@ export function PrettyButton({
 }
 
 /**
- * TypeScript source that opens formatted when Prettier changes it, with a
- * button for the source as written. Formatted code wraps a string that is
- * wider than the box.
+ * TypeScript source in a framed block with the pretty-print button above it.
+ * Formatted code wraps a string that is wider than the box.
  */
-export function PrettyCodeBlock({ value, maxLines }: { value: string; maxLines?: number }) {
-  const view = usePrettySource(value)
+export function PrettyCodeBlock({ view, maxLines }: { view: PrettySource; maxLines?: number }) {
   return (
-    <div ref={view.ref}>
-      {(view.canFormat || view.pending) && (
-        <div className={prettyBar}>
-          <PrettyButton view={view} />
-        </div>
-      )}
+    <div ref={view.ref} className={prettyBlock}>
+      <div className={prettyBar}>
+        <PrettyButton view={view} />
+      </div>
       <CodeBlock
         value={view.shown}
         format="typescript"

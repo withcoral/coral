@@ -1,6 +1,8 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { expect, within } from 'storybook/test'
+import { useState } from 'react'
+import { expect, userEvent, waitFor, within } from 'storybook/test'
 import { CodeBlock } from './code-block'
+import { PrettyCodeBlock, usePrettySource } from './pretty-source'
 
 const meta = {
   title: 'Wax/CodeBlock',
@@ -90,5 +92,45 @@ export const Copyable: Story = {
   },
   play: async ({ canvasElement }) => {
     await expect(within(canvasElement).getByRole('button', { name: 'Copy command' })).toBeVisible()
+  },
+}
+
+const SAVED_TOOL =
+  'const args={owner:"withcoral",repo:"coral",state:"open",labels:["bug","ui"],perPage:50};export default async function openBugs(){return await coral.providers.github.issues.listForRepo(args)}'
+
+function Fitted() {
+  const [box, setBox] = useState(380)
+  const view = usePrettySource(SAVED_TOOL)
+  return (
+    <>
+      <button onClick={() => setBox(1100)}>Widen</button>
+      <div style={{ width: box }}>
+        <PrettyCodeBlock view={view} />
+      </div>
+    </>
+  )
+}
+
+/** The formatted source is printed to the columns the box shows, and again when the box widens. */
+export const PrettySourceFitsItsBox: Story = {
+  render: () => <Fitted />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await waitFor(() =>
+      expect(canvas.getByRole('button', { name: 'Pretty-print source' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      ),
+    )
+    // A 380px box shows about 45 columns, so the object literal breaks over lines.
+    const lines = () => canvasElement.querySelector('pre')!.textContent!.split('\n').length
+    await waitFor(() => expect(lines()).toBeGreaterThan(8))
+    const narrow = lines()
+    await userEvent.click(canvas.getByRole('button', { name: 'Widen' }))
+    await waitFor(() =>
+      expect(canvasElement.querySelector('pre')!.textContent!.split('\n').length).toBeLessThan(
+        narrow,
+      ),
+    )
   },
 }

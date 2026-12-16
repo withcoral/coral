@@ -70,3 +70,4 @@ export const prettyBar = style({
   gap: 8,
   minWidth: 0,
 })
+export const prettyBlock = style({ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 })

@@ -25,6 +25,12 @@ export const rows = style({
   paddingBlock: PADDING,
 })
 
+/** With wrapping, the rows are as wide as the frame, so its text column takes what the numbers leave. */
+export const rowsWrap = style([
+  rows,
+  { gridTemplateColumns: 'max-content max-content max-content minmax(0, 1fr)', minWidth: 0 },
+])
+
 const row = style({
   display: 'grid',
   gridColumn: '1 / -1',
@@ -57,6 +63,8 @@ export const text = style({
   tabSize: 2,
   whiteSpace: 'pre',
 })
+
+export const textWrap = style([text, { overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' }])
 
 export const fold = style({
   color: theme.content.tertiary,

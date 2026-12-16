@@ -152,40 +152,89 @@ test('publishes the reviewed content with the chosen policy, then closes', async
   })
 })
 
+/** The formatted-view button once Prettier has answered and enabled it. */
+const formattedButton = async () => {
+  const button = await screen.findByRole('button', { name: 'Show formatted view' })
+  await waitFor(() => expect(button).toBeEnabled())
+  return button
+}
+const sourcePanel = () => screen.getByRole('tabpanel', { name: 'Source' })
+const ONE_LINE = 'const t=1;export default async function f(){return t}'
+
 // Catches: a review that opens on code the owner does not publish, a formatted
 // view that goes unlabelled, a claim that only formatting changed, or a publish
 // of the formatted text instead of the exact reviewed source.
 test('opens on the original source, shows a labelled formatted view, and publishes the original', async () => {
-  const oneLine = 'const t=1;export default async function f(){return t}'
-  const { posted } = open({ reviews: [review({ source: oneLine })] })
+  const { posted } = open({ reviews: [review({ source: ONE_LINE })] })
   await publishable()
-  const sourceTab = screen.getByRole('tabpanel', { name: 'Source' })
-  expect(sourceTab).toHaveTextContent(oneLine)
-  expect(within(sourceTab).queryByText(/^Formatted view/)).toBeNull()
-  await user.click(await within(sourceTab).findByRole('button', { name: 'Show formatted view' }))
+  expect(sourcePanel()).toHaveTextContent(ONE_LINE)
+  expect(screen.queryByText(/^Formatted view/)).toBeNull()
+  await user.click(await formattedButton())
   expect(
-    within(sourceTab).getByText('Formatted view. Publishing sends the original source.'),
+    within(sourcePanel()).getByText('Formatted view. Publishing sends the original source.'),
   ).toBeVisible()
-  expect(sourceTab).toHaveTextContent('const t = 1;')
+  expect(sourcePanel()).toHaveTextContent('const t = 1;')
   await user.click(await publishable())
   await waitFor(() => expect(posted).toHaveLength(1))
-  expect(JSON.parse(posted[0]!.get('reviewed') as string).source).toBe(oneLine)
+  expect(JSON.parse(posted[0]!.get('reviewed') as string).source).toBe(ONE_LINE)
 })
 
-test('says the formatted code is the same when only the original text differs', async () => {
-  const previous = { ...published(1), source: 'const t = 1;\nexport default t;\n' }
-  open({
-    reviews: [review({ source: 'const t=1;export default t', previous })],
+// Catches: a restore that cannot show formatted changes when only the revision it replaces
+// needs formatting, or that says only formatting changed.
+test('a restore formats the changes when only the replaced revision needs it, and posts the exact source', async () => {
+  const previous = { ...published(2), source: 'const t=1;export default t' }
+  const source = 'const t = 1;\nexport default t;\n'
+  const { posted } = open({
+    reviews: [
+      review({ origin: { kind: 'restore', revision: 1 }, path: 'mail.remind', source, previous }),
+    ],
+    props: { origin: { kind: 'restore', revision: 1 }, path: 'mail.remind' },
   })
   await publishable()
-  const sourceTab = screen.getByRole('tabpanel', { name: 'Source' })
-  await user.click(await within(sourceTab).findByRole('button', { name: 'Show formatted view' }))
+  await user.click(await formattedButton())
   expect(
-    within(sourceTab).getByText(
+    within(sourcePanel()).getByText(
       'The formatted code is the same. Show the original source to see the exact changes.',
     ),
   ).toBeVisible()
-  expect(within(sourceTab).queryByText(/only the formatting/i)).toBeNull()
+  expect(screen.queryByText(/only the formatting/i)).toBeNull()
+  await user.click(await publishable())
+  await waitFor(() => expect(posted).toHaveLength(1))
+  expect(JSON.parse(posted[0]!.get('reviewed') as string).source).toBe(source)
+})
+
+// Catches: a formatted-view button for source Prettier cannot parse or leaves as written.
+test.each([
+  ['cannot parse', 'const x = {{{'],
+  ['already formats', 'export default 1;\n'],
+])('offers no formatted view for a source Prettier %s', async (_, source) => {
+  open({ reviews: [review({ source })] })
+  await publishable()
+  // The button waits disabled while Prettier works, then goes.
+  await waitFor(() =>
+    expect(screen.queryByRole('button', { name: 'Show formatted view' })).toBeNull(),
+  )
+})
+
+// Catches: a formatted choice that outlives the sources it was made on, so a review
+// after a refused publish opens formatted instead of exact.
+test('a new review of the same path opens on the exact source again', async () => {
+  const refusal = 'Another owner published this shared tool first. Review the changes again.'
+  const { reviewed } = open({
+    reviews: [
+      review({ source: ONE_LINE }),
+      review({ source: ONE_LINE, previous: { ...published(1), source: 'const u=2' } }),
+    ],
+    publish: async () => data({ error: refusal }, { status: 409 }),
+  })
+  await user.click(await formattedButton())
+  await user.click(await publishable())
+  await waitFor(() => expect(reviewed).toHaveLength(2))
+  expect(await screen.findByText(refusal)).toBeVisible()
+  // The second review, which names the revision it replaces, has replaced the first.
+  expect(await screen.findByText('Changes from revision 1')).toBeVisible()
+  expect(screen.queryByText(/^Formatted view/)).toBeNull()
+  expect(await formattedButton()).toHaveAttribute('aria-pressed', 'false')
 })
 
 // Catches: a refused publish that closes the dialog or hides the reason, or

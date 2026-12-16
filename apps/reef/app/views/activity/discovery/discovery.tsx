@@ -1,7 +1,7 @@
 import classNames from 'classnames'
 import { useId } from 'react'
 import { Banner, Button, List, Typography } from '@/wax/components'
-import { CodeBlock, PrettyButton, usePrettySource } from '@/wax/components/code-block'
+import { CodeBlock, PrettyCodeBlock, usePrettySource } from '@/wax/components/code-block'
 import { CodeChip } from '@/wax/components/code-chip'
 import * as DescriptionList from '@/wax/components/description-list'
 import { Disclosure } from '@/wax/components/disclosure'
@@ -451,6 +451,52 @@ function DescriptionResult({
   )
 }
 
+/** The source a describe retained, formatted when Prettier changes it, and its diagnostics. */
+function DescribeSource({
+  authoredTool,
+}: {
+  authoredTool: NonNullable<Description['authoredTool']>
+}) {
+  const source = usePrettySource(authoredTool.source)
+  return (
+    <>
+      <Typography.HeadingXSmall as="h4">Source</Typography.HeadingXSmall>
+      <PrettyCodeBlock view={source} maxLines={DECLARATION_LINES} />
+      {(authoredTool.diagnostics.length > 0 || authoredTool.diagnosticsTruncated) && (
+        <>
+          <Typography.HeadingXSmall as="h4">Diagnostics</Typography.HeadingXSmall>
+          {source.pretty && (
+            <Typography.BodySmall variant="tertiary">
+              Lines and columns refer to the original source.
+            </Typography.BodySmall>
+          )}
+          <ul className={styles.diagnostics}>
+            {authoredTool.diagnostics.map((diagnostic, index) => (
+              <li key={index} className={styles.row}>
+                <Pill color={diagnosticColors[diagnostic.category]} size="small">
+                  {diagnostic.category} TS{diagnostic.code}
+                </Pill>
+                {diagnostic.line !== null && (
+                  <Typography.BodySmall>
+                    {diagnostic.line}
+                    {diagnostic.column !== null && `:${diagnostic.column}`}
+                  </Typography.BodySmall>
+                )}
+                <Typography.Body>{diagnostic.message}</Typography.Body>
+              </li>
+            ))}
+          </ul>
+          {authoredTool.diagnosticsTruncated && (
+            <Typography.BodySmall variant="tertiary">
+              Coral kept only the first diagnostics.
+            </Typography.BodySmall>
+          )}
+        </>
+      )}
+    </>
+  )
+}
+
 /** Everything a describe retained beyond its Result, closed until you open it. */
 function DescribeDetails({
   description,
@@ -460,7 +506,6 @@ function DescribeDetails({
   record?: string | null
 }) {
   const authoredTool = description.authoredTool
-  const source = usePrettySource(authoredTool?.source ?? '')
   return (
     <Disclosure title="Details">
       {description.tool?.guidance && (
@@ -476,56 +521,7 @@ function DescribeDetails({
         framed
         maxLines={DECLARATION_LINES}
       />
-      {authoredTool && (
-        <>
-          <Typography.HeadingXSmall as="h4">Source</Typography.HeadingXSmall>
-          <div ref={source.ref}>
-            {source.canFormat && (
-              <div className={styles.prettyBar}>
-                <PrettyButton view={source} />
-              </div>
-            )}
-            <CodeBlock
-              value={source.shown}
-              format="typescript"
-              framed
-              wrap={source.pretty}
-              maxLines={DECLARATION_LINES}
-            />
-          </div>
-          {(authoredTool.diagnostics.length > 0 || authoredTool.diagnosticsTruncated) && (
-            <>
-              <Typography.HeadingXSmall as="h4">Diagnostics</Typography.HeadingXSmall>
-              {source.pretty && (
-                <Typography.BodySmall variant="tertiary">
-                  Lines and columns refer to the original source.
-                </Typography.BodySmall>
-              )}
-              <ul className={styles.diagnostics}>
-                {authoredTool.diagnostics.map((diagnostic, index) => (
-                  <li key={index} className={styles.row}>
-                    <Pill color={diagnosticColors[diagnostic.category]} size="small">
-                      {diagnostic.category} TS{diagnostic.code}
-                    </Pill>
-                    {diagnostic.line !== null && (
-                      <Typography.BodySmall>
-                        {diagnostic.line}
-                        {diagnostic.column !== null && `:${diagnostic.column}`}
-                      </Typography.BodySmall>
-                    )}
-                    <Typography.Body>{diagnostic.message}</Typography.Body>
-                  </li>
-                ))}
-              </ul>
-              {authoredTool.diagnosticsTruncated && (
-                <Typography.BodySmall variant="tertiary">
-                  Coral kept only the first diagnostics.
-                </Typography.BodySmall>
-              )}
-            </>
-          )}
-        </>
-      )}
+      {authoredTool && <DescribeSource authoredTool={authoredTool} />}
       {record && (
         <dl className={styles.facts}>
           <Fact label="Record">
