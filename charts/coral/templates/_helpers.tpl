@@ -20,7 +20,11 @@ meant for coral reaches only coral.
 {{- define "coral.serviceAccountName" -}}
 {{- $fullname := include "coral.fullname" . -}}
 {{- $name := .Values.coral.serviceAccount.name | default $fullname -}}
-{{- if has $name (list (printf "%s-web" $fullname) (printf "%s-run-executor" $fullname)) -}}
+{{- $taken := list (printf "%s-web" $fullname) -}}
+{{- if .Values.runExecutors.enabled -}}
+{{- $taken = append $taken (printf "%s-run-executor" $fullname) -}}
+{{- end -}}
+{{- if has $name $taken -}}
 {{- fail (printf "coral.serviceAccount.name (%s) names another component's ServiceAccount" $name) -}}
 {{- end -}}
 {{- $name -}}

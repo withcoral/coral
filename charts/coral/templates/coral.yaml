@@ -35,7 +35,7 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
-      serviceAccountName: {{ include "coral.serviceAccountName" . }}
+      serviceAccountName: {{ include "coral.serviceAccountName" . | quote }}
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: {{ .Values.coral.terminationGracePeriodSeconds }}
       {{- with include "coral.placement" (list $ .Values.coral) }}
