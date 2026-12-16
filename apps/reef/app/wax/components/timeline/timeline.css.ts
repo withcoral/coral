@@ -163,12 +163,25 @@ export const bar = styleVariants({
 /** A thin bar for a record that only frames others, such as a Task. */
 export const thinBar = style({ height: 4 })
 const MINIMAL_SIZE_FOR_VISIBILITY = 8
-/** A wait uses its actual scaled width, including when it is narrower than a bar. */
+/**
+ * How far a wait's box may run past the track. A box as wide as a whole wait is millions of px
+ * wide when zoomed in, a gradient painted on one loses its stripes, and Chromium caps its width
+ * at 33,554,432 px. 24 px lies beyond the fade and the fill's border, so the track clips them
+ * and only an end the wait really has shows a cap.
+ */
+const overhang = '-24px'
+/**
+ * A wait is as wide as its scaled time, even narrower than an ordinary bar's minimum width, but
+ * its box runs past the track by at most `overhang`.
+ */
 export const waitBar = style({
   containerType: 'inline-size',
   containerName: 'timeline-wait',
   pointerEvents: 'none',
   backgroundColor: 'transparent',
+  left: `max(${overhang}, ${left})`,
+  width: 'auto',
+  right: `max(${overhang}, calc(100% - ${left} - ${width}))`,
   selectors: { '&[data-timeline-bar="wait"]': { minWidth: 0 } },
 })
 /** Hatch the wait only when there is room to read it. */
