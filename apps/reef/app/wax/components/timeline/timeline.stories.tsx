@@ -4,6 +4,7 @@ import { expect, userEvent, waitFor, within } from 'storybook/test'
 
 import { click, drag, hover, paintedPixels, press, resizeViewport } from '@/wax/storybook/browser'
 import * as Timeline from './index'
+import { minSpan } from './range'
 
 interface Span {
   label: string
@@ -12,6 +13,8 @@ interface Span {
   color?: Timeline.BarColor
   end?: Timeline.BarEnd
   wait?: number
+  /** A parent's bracket around the bar, as a waterfall draws it through a child's track. */
+  band?: boolean
   marks?: { at: number; shape: Timeline.MarkShape; label: string }[]
 }
 
@@ -74,6 +77,16 @@ function Demo({ spans, end, folded }: { spans: Span[]; end: number; folded: bool
       {spans.map((span) => (
         <div key={span.label} style={{ height: 24 }} aria-label={span.label} role="group">
           <Timeline.Track>
+            {span.band && (
+              <Timeline.BranchBand
+                from={scale.toAxis(span.from)}
+                to={span.to === null ? scale.extent : scale.toAxis(span.to)}
+                color={span.color ?? 'blue'}
+                end={span.end ?? 'ended'}
+                top
+                bottom
+              />
+            )}
             <Timeline.Bar
               from={scale.toAxis(span.from)}
               to={span.to === null ? scale.extent : scale.toAxis(span.to)}
@@ -198,6 +211,34 @@ export const WaitingHatchAtDeepZoom: Story = {
         const deep = await stripes()
         expect(deep.contrast).toBeGreaterThan(fit.contrast * 0.8)
         expect(Math.abs(deep.crossings - fit.crossings)).toBeLessThanOrEqual(2)
+      })
+    }
+  },
+}
+/** A bar that covers the shown range spans its track at every zoom, down to the deepest. */
+export const BarsAtDeepZoom: Story = {
+  args: {
+    spans: [{ label: 'Tool call', from: 500, to: 9_800, wait: 9_800, band: true }],
+    end: 10_000,
+    folded: false,
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const group = canvas.getByRole('group', { name: 'Tool call' })
+    const track = group.querySelector('[data-timeline-track]')!
+    const boxes = [...group.querySelectorAll('[data-timeline-bar], [data-timeline-branch]')]
+    expect(boxes).toHaveLength(3)
+    // Each click halves the view around its middle, until it is the shortest span it can be.
+    const clicks = Math.ceil(Math.log2(10_000 / minSpan(10_000)))
+    for (let step = 0; step < clicks; step++) {
+      await userEvent.click(canvas.getByRole('button', { name: 'Zoom in' }))
+      await waitFor(() => {
+        const shown = track.getBoundingClientRect()
+        for (const box of boxes) {
+          const drawn = box.getBoundingClientRect()
+          expect(drawn.left).toBeLessThanOrEqual(shown.left)
+          expect(drawn.right).toBeGreaterThanOrEqual(shown.right)
+        }
       })
     }
   },
