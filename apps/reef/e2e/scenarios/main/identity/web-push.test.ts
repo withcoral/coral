@@ -132,10 +132,11 @@ const accepted = (page: Page) =>
 
 // Chromium takes over where the fake push service stops. Deliver the decrypted
 // payload through the registered worker and read back the browser notification.
-async function deliverPush(page: Page, payload: unknown) {
+async function deliverPush(page: Page, payload: { notification: { tag: string } }) {
   const { origin } = new URL(page.url())
   await page.context().grantPermissions(['notifications'], { origin })
   const session = await page.context().newCDPSession(page)
+  const notifications = { service: 'notifications' } as const
   try {
     let registrationId = ''
     session.on('ServiceWorker.workerRegistrationUpdated', ({ registrations }) => {
@@ -144,12 +145,28 @@ async function deliverPush(page: Page, payload: unknown) {
     })
     await session.send('ServiceWorker.enable')
     await expect.poll(() => registrationId).toBeTruthy()
+
+    // Reading getNotifications() while Chromium is displaying a push can leave
+    // the list empty for good. Wait for Chromium's display event first. It
+    // replays recorded events, and a retry can reuse the same tag.
+    await session.send('BackgroundService.clearEvents', notifications)
+    await session.send('BackgroundService.startObserving', notifications)
+    await session.send('BackgroundService.setRecording', { ...notifications, shouldRecord: true })
+    let displayedTag: string | undefined
+    session.on(
+      'BackgroundService.backgroundServiceEventReceived',
+      ({ backgroundServiceEvent: event }) => {
+        if (event.eventName === 'Notification displayed') displayedTag = event.instanceId
+      },
+    )
     await session.send('ServiceWorker.deliverPushMessage', {
       origin,
       registrationId,
       data: JSON.stringify(payload),
     })
+    await expect.poll(() => displayedTag, { timeout: 15_000 }).toBe(payload.notification.tag)
   } finally {
+    await session.send('BackgroundService.setRecording', { ...notifications, shouldRecord: false })
     await session.detach()
   }
 }
