@@ -587,6 +587,11 @@ async fn accepted_invitation_is_active_before_first_sign_in() {
     let position = |id: &UserId| rows.iter().position(|row| row == id).unwrap();
     assert!(position(&f.brad_id) < position(&f.anna_id));
     assert_eq!(rows.last(), Some(&f.ludo_id));
+    // Both the filter and the ordering repeat the directory predicate. One
+    // bind per email would exceed the backend parameter limit on this page.
+    query
+        .active_directory_emails
+        .extend((0..33_000).map(|id| format!("member{id}@example.test")));
     query.size = coral_db::PageSize::new(10).unwrap();
     for (state, expect_brad) in [
         (OrganizationMemberState::Enabled, true),
@@ -598,18 +603,14 @@ async fn accepted_invitation_is_active_before_first_sign_in() {
             .list_organization_memberships_query(&f.owner, InviteMode::IdentityProvider, &query)
             .await
             .unwrap();
-        assert_eq!(
+        let contains = |id: &UserId| {
             page.items
                 .iter()
-                .any(|item| item.membership.user_id() == &f.brad_id),
-            expect_brad
-        );
-        assert!(
-            !page
-                .items
-                .iter()
-                .any(|item| item.membership.user_id() == &f.ludo_id)
-        );
+                .any(|item| item.membership.user_id() == id)
+        };
+        assert_eq!(contains(&f.brad_id), expect_brad);
+        assert_eq!(contains(&f.anna_id), !expect_brad);
+        assert!(!contains(&f.ludo_id));
     }
 }
 

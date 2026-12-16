@@ -437,7 +437,7 @@ pub struct OrganizationMembershipQuery {
 }
 
 impl OrganizationMembershipQuery {
-    /// Whether this invitation's email belongs to an active directory member.
+    /// Whether the listed Member's email matches an active directory membership.
     #[must_use]
     pub fn active_in_directory(&self, profile: &UserProfile) -> bool {
         profile.email.as_deref().is_some_and(|email| {

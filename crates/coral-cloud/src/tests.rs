@@ -109,7 +109,7 @@ async fn only_owners_can_read_all_active_member_email_pages() {
     request()
         .respond_with(
             ResponseTemplate::new(200)
-                .set_body_json(json!({"emails": ["ada@example.com"], "after": "next"})),
+                .set_body_json(json!({"emails": [" Ada@Example.com "], "after": "next"})),
         )
         .expect(1)
         .mount(&server)
@@ -118,6 +118,7 @@ async fn only_owners_can_read_all_active_member_email_pages() {
         cloud.active_member_emails(&owner).await.unwrap(),
         ["ada@example.com".to_owned(), "ben@example.com".to_owned()].into()
     );
+    server.verify().await;
     server.reset().await;
     request()
         .respond_with(
@@ -129,6 +130,34 @@ async fn only_owners_can_read_all_active_member_email_pages() {
         .await;
     assert!(matches!(
         cloud.active_member_emails(&owner).await,
+        Err(CloudError::ControlPlaneUnavailable)
+    ));
+    server.verify().await;
+    server.reset().await;
+
+    // The first page consumes the whole budget. A fresh timeout per page
+    // would send another request and expose a partial or late result.
+    let started = std::time::Instant::now();
+    let elapsed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let first_page = elapsed.clone();
+    request()
+        .respond_with(move |_: &wiremock::Request| {
+            first_page.store(true, std::sync::atomic::Ordering::SeqCst);
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"emails": ["ada@example.com"], "after": "more"}))
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+    let now = || {
+        if elapsed.load(std::sync::atomic::Ordering::SeqCst) {
+            started + crate::REQUEST_TIMEOUT
+        } else {
+            started
+        }
+    };
+    assert!(matches!(
+        cloud.active_member_emails_with_clock(&owner, now).await,
         Err(CloudError::ControlPlaneUnavailable)
     ));
 }

@@ -13,7 +13,7 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use coral_db::{Clock, Database, Transaction, UnixNanos};
@@ -730,6 +730,15 @@ impl CloudModule {
         &self,
         actor: &AuthenticatedUser,
     ) -> Result<HashSet<String>, CloudError> {
+        self.active_member_emails_with_clock(actor, Instant::now)
+            .await
+    }
+
+    async fn active_member_emails_with_clock(
+        &self,
+        actor: &AuthenticatedUser,
+        now: impl Fn() -> Instant,
+    ) -> Result<HashSet<String>, CloudError> {
         #[derive(Deserialize)]
         struct ActiveMembers {
             emails: Vec<String>,
@@ -742,10 +751,11 @@ impl CloudModule {
         let mut after = None;
         // All pages share one timeout so a directory outage cannot block the
         // Members page for a full request timeout per page.
-        let deadline = std::time::Instant::now() + REQUEST_TIMEOUT;
+        let deadline = now() + REQUEST_TIMEOUT;
         loop {
             let remaining = deadline
-                .checked_duration_since(std::time::Instant::now())
+                .checked_duration_since(now())
+                .filter(|duration| !duration.is_zero())
                 .ok_or(CloudError::ControlPlaneUnavailable)?;
             let mut request =
                 self.request_control_plane(reqwest::Method::GET, "memberships/active")?;
@@ -758,7 +768,11 @@ impl CloudModule {
                 .await
                 .map_err(|_error| CloudError::ControlPlaneUnavailable)?;
             let page: ActiveMembers = decode_control_plane_json(response).await?;
-            emails.extend(page.emails);
+            emails.extend(
+                page.emails
+                    .into_iter()
+                    .map(|email| email.trim().to_ascii_lowercase()),
+            );
             let Some(cursor) = page.after else {
                 return Ok(emails);
             };

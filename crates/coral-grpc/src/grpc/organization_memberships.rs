@@ -4,6 +4,7 @@ use super::{GrpcServices, ResourcePath, management as wire};
 use coral_auth::credential_links::{
     CredentialLinkIssuance, IssuedCredentialLink, credential_link_url,
 };
+use coral_telemetry::safe;
 use coral_workspace::{
     IfMatch, InviteMode, MemberCursor, MemberOrder, OrganizationMemberState,
     OrganizationMembershipQuery, OrganizationRole, RequestId, UserId, parse_list_query,
@@ -74,7 +75,7 @@ impl GrpcServices {
             upstream_disabled: Some(membership.upstream_disabled()),
             has_sign_in_credential: None,
             has_user_identifier: None,
-            active_in_directory: false,
+            active_in_directory: None,
             invite_mode: invite_mode(self.context.invite_mode).into(),
         }
     }
@@ -233,12 +234,22 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
                 if input.include_directory_status
                     && self.context.invite_mode == InviteMode::IdentityProvider =>
             {
-                cloud.active_member_emails(&actor).await.unwrap_or_default()
+                cloud
+                    .active_member_emails(&actor)
+                    .await
+                    .inspect_err(|error| {
+                        tracing::warn!(
+                            error.type = safe::kind(error.code()),
+                            "Could not read directory memberships. Using local sign-in state."
+                        );
+                    })
+                    .ok()
             }
-            _ => std::collections::HashSet::new(),
+            _ => None,
         };
+        let directory_available = active_directory_emails.is_some();
         let query = OrganizationMembershipQuery {
-            active_directory_emails,
+            active_directory_emails: active_directory_emails.unwrap_or_default(),
             order,
             after,
             size,
@@ -255,7 +266,8 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
             .items
             .into_iter()
             .map(|listed| {
-                let active = query.active_in_directory(&listed.profile);
+                let active =
+                    directory_available.then(|| query.active_in_directory(&listed.profile));
                 let mut member = self.listed_membership(listed);
                 member.active_in_directory = active;
                 member

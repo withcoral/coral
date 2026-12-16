@@ -40,6 +40,7 @@ tonic.workspace = true
 tonic-prost.workspace = true
 tokio.workspace = true
 tokio-stream.workspace = true
+tracing.workspace = true
 url.workspace = true
 
 [dev-dependencies]

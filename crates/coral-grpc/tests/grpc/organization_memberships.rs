@@ -667,7 +667,7 @@ async fn cloud_members_list_uses_directory_status_only_when_requested_and_availa
     .await
     .unwrap();
     let local = current_memberships(&mut org, &owner).await;
-    assert!(!local.iter().any(|m| m.active_in_directory));
+    assert!(local.iter().all(|m| m.active_in_directory.is_none()));
     assert!(server.received_requests().await.unwrap().is_empty());
 
     Mock::given(matchers::method("GET"))
@@ -680,7 +680,7 @@ async fn cloud_members_list_uses_directory_status_only_when_requested_and_availa
         .mount(&server)
         .await;
     // The second request sees the 404 from an older Control Plane.
-    for expected in [true, false] {
+    for expected in [Some(true), None] {
         let response = org
             .list_organization_memberships(request(
                 management::ListOrganizationMembershipsRequest {
@@ -700,6 +700,9 @@ async fn cloud_members_list_uses_directory_status_only_when_requested_and_availa
             .unwrap();
         assert_eq!(ada.active_in_directory, expected);
         assert_eq!(ada.has_user_identifier, Some(false));
+        assert!(response.memberships.iter().any(|member| {
+            member.name != invited.name && member.active_in_directory == expected.map(|_| false)
+        }));
     }
 }
 

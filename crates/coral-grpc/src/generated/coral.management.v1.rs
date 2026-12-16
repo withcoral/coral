@@ -14870,10 +14870,11 @@ pub struct OrganizationMembership {
     /// How an Organization Owner invites people in this deployment.
     #[prost(enumeration = "InviteMode", tag = "10")]
     pub invite_mode: i32,
-    /// The directory confirms an active membership for this invitation's email.
+    /// Whether the Member's email matches an active directory membership.
+    /// Unset when directory status was not requested or was unavailable.
     /// Display only. This does not link a sign-in identity or grant access.
-    #[prost(bool, tag = "11")]
-    pub active_in_directory: bool,
+    #[prost(bool, optional, tag = "11")]
+    pub active_in_directory: ::core::option::Option<bool>,
 }
 /// Inspects the authenticated User's own current Membership and profile.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -15116,9 +15117,11 @@ impl OrganizationMembershipOrder {
 pub enum OrganizationMemberState {
     /// No state filter; include every current Member.
     Unspecified = 0,
-    /// Enabled and joined, including an invitation accepted in the directory.
+    /// Enabled and joined. Includes accepted invitations before sign-in when
+    /// include_directory_status is true and the directory confirms membership.
     Enabled = 1,
-    /// Enabled and still awaiting invitation acceptance.
+    /// Enabled but awaiting first sign-in. Excludes confirmed acceptances when
+    /// include_directory_status is true and directory status is available.
     Invited = 2,
     /// Enabled with no external identifier while invites are off.
     NotJoined = 3,
