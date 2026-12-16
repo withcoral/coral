@@ -299,6 +299,17 @@ it('keeps the notifications of the person who opted in when another signs in', a
   expect(requests).toEqual([])
 })
 
+it('keeps every notification when the browser passes to another person during the read', async () => {
+  localStorage.setItem('coral:notifications:browser', user)
+  const tags = show('work/approval/settled')
+  currentRequests = () => {
+    localStorage.setItem('coral:notifications:browser', 'users/alex')
+    return Response.json({ ids: [] })
+  }
+  await closeStaleNotifications(user, csrf)
+  expect(tags()).toEqual(['work/approval/settled'])
+})
+
 it('reads no queue while the browser shows no request', async () => {
   localStorage.setItem('coral:notifications:browser', user)
   show('coral-test')

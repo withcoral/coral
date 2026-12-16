@@ -143,8 +143,8 @@ has the reasons; `ee/AGENTS.md` has the rules for work inside `ee/`.
   or remove one rings `history_repository::NOTIFICATION_QUEUE` the same way:
   a new Approval Request or one that leaves `pending`, and a `pending`
   Invocation that starts to wait for a connection, stops, or ends. The Web
-  Push delivery pass reads the queue only on that signal, at a due time and
-  at its backstop. A write of another crate that changes the queue (a
+  Push delivery pass reads the queue on that signal, at a due time, when a
+  send ends and at its backstop, not on every commit. A write of another crate that changes the queue (a
   connection request's end, a Membership, a rule) rings nothing and waits
   for the backstop.
 - Open read-only work with `Database::begin_read_snapshot` and non-holding

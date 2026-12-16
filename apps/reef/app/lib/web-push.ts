@@ -220,6 +220,8 @@ export async function closeStaleNotifications(user: string, csrf: string) {
   if (!Array.isArray(ids) || !ids.every((id) => typeof id === 'string'))
     throw new Error('Invalid notification list')
   const current = new Set<string>(ids)
+  // The browser can pass to another person during the read.
+  if (!enabledFor(user)) return
   for (const notification of shown) if (!current.has(notification.tag)) notification.close()
 }
 
