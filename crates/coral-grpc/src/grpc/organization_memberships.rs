@@ -4,6 +4,7 @@ use super::{GrpcServices, ResourcePath, management as wire};
 use coral_auth::credential_links::{
     CredentialLinkIssuance, IssuedCredentialLink, credential_link_url,
 };
+use coral_telemetry::safe;
 use coral_workspace::{
     IfMatch, InviteMode, MemberCursor, MemberOrder, OrganizationMemberState,
     OrganizationMembershipQuery, OrganizationRole, RequestId, UserId, parse_list_query,
@@ -74,6 +75,7 @@ impl GrpcServices {
             upstream_disabled: Some(membership.upstream_disabled()),
             has_sign_in_credential: None,
             has_user_identifier: None,
+            active_in_directory: None,
             invite_mode: invite_mode(self.context.invite_mode).into(),
         }
     }
@@ -224,7 +226,30 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
             MemberCursor::UserId,
             |t| MemberCursor::from_organization_cursor(order, t),
         )?;
+        // Only the Members page asks for directory state. Other lists (for
+        // example, the workspace owner picker) need no Control Plane call.
+        // An older or unavailable Control Plane leaves the local state intact.
+        let active_directory_emails = match &self.cloud {
+            Some(cloud)
+                if input.include_directory_status
+                    && self.context.invite_mode == InviteMode::IdentityProvider =>
+            {
+                cloud
+                    .active_member_emails(&actor)
+                    .await
+                    .inspect_err(|error| {
+                        tracing::warn!(
+                            error.type = safe::kind(error.code()),
+                            "Could not read directory memberships. Using local sign-in state."
+                        );
+                    })
+                    .ok()
+            }
+            _ => None,
+        };
+        let directory_available = active_directory_emails.is_some();
         let query = OrganizationMembershipQuery {
+            active_directory_emails: active_directory_emails.unwrap_or_default(),
             order,
             after,
             size,
@@ -240,7 +265,13 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
         let memberships = page
             .items
             .into_iter()
-            .map(|listed| self.listed_membership(listed))
+            .map(|listed| {
+                let active =
+                    directory_available.then(|| query.active_in_directory(&listed.profile));
+                let mut member = self.listed_membership(listed);
+                member.active_in_directory = active;
+                member
+            })
             .collect();
         let next_page_token = token.sorted_next_page_token(
             is_legacy,

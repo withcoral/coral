@@ -1,4 +1,5 @@
 /** @vitest-environment happy-dom */
+import { EditionContext } from '@/lib/edition'
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
@@ -83,6 +84,34 @@ function listedNames() {
     .queryAllByRole('button', { name: /^Actions for / })
     .map((button) => button.getAttribute('aria-label')?.slice('Actions for '.length))
 }
+
+it('shows Active in the Cloud members table and filter, with resend only for Invited members', async () => {
+  const user = userEvent.setup()
+  renderRoute(
+    <EditionContext.Provider value={{ edition: 'enterprise', features: [], cloudManaged: true }}>
+      <OrganizationMembersPage
+        inviteMode="identity_provider"
+        canResendInvitation
+        memberships={[member('ada', 'Ada', 'Enabled'), member('ben', 'Ben', 'Invited')]}
+        candidates={[]}
+        currentUser="users/owner"
+        nextPage=""
+        form={form}
+      />
+    </EditionContext.Provider>,
+  )
+  expect(screen.getByRole('cell', { name: 'Active' })).toBeVisible()
+  expect(screen.getByRole('cell', { name: 'Invited' })).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Actions for Ada' }))
+  expect(screen.queryByRole('menuitem', { name: /Resend/ })).toBeNull()
+  await user.keyboard('{Escape}')
+  await user.click(screen.getByRole('button', { name: 'Actions for Ben' }))
+  expect(await screen.findByRole('menuitem', { name: /Resend/ })).toBeVisible()
+  await user.keyboard('{Escape}')
+  await user.click(screen.getByRole('button', { name: 'Filter members by state: All states' }))
+  await user.click(await screen.findByRole('menuitemradio', { name: 'Active' }))
+  expect(listedNames()).toEqual(['Ada'])
+})
 
 // Catches: two States sharing one icon shape, the Members filter missing State,
 // or a State option failing to narrow rows.

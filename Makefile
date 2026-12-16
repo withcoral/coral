@@ -1,4 +1,4 @@
-.PHONY: install docker-build reef-docker-build docker-test rust-lint rust-checks script-tests
+.PHONY: install docker-build reef-docker-build docker-test image-scan rust-lint rust-checks script-tests
 .PHONY: postgres-start postgres-url postgres-stop postgres-clean postgres-tests load-test
 .PHONY: dependency-check advisory-check lint-migrations lint-proto protocol-level proto-compat reef-image-checks ee-boundary
 .PHONY: chart-checks
@@ -51,9 +51,12 @@ install:
 # Images
 # ----------------------------------------------------------------------------
 # docker-build compiles this checkout into the runtime image. docker-test
-# builds both images and starts them together on fresh state.
+# builds both images and starts them together on fresh state. image-scan
+# builds nothing: it fails on a fixable critical vulnerability in the images
+# that docker-test built.
 #
 #   make docker-test
+#   make image-scan
 #   DOCKER_IMAGE=coral:test make docker-build
 #   DOCKER_NO_CACHE=1 make docker-build
 #   CONTAINER_ENGINE=podman make docker-test
@@ -74,6 +77,11 @@ reef-docker-build: reef-image-checks
 docker-test: docker-build reef-docker-build
 	CONTAINER_ENGINE="$(CONTAINER_ENGINE)" CORAL_IMAGE="$(DOCKER_IMAGE)" \
 	  CORAL_WEB_IMAGE="$(CORAL_WEB_DOCKER_IMAGE)" docker/image-test.sh
+
+# Scans the images that docker-build and reef-docker-build tag. It builds
+# nothing: run it after them, as CI does after docker-test.
+image-scan:
+	CONTAINER_ENGINE="$(CONTAINER_ENGINE)" scripts/scan-images.sh "$(DOCKER_IMAGE)" "$(CORAL_WEB_DOCKER_IMAGE)"
 
 rust-lint: lint-migrations lint-proto protocol-level proto-compat dependency-check ee-boundary
 	scripts/check-migrations.sh
