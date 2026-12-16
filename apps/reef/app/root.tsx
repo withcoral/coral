@@ -33,6 +33,8 @@ export const links = () => [
   // declares its size, so a linked favicon.ico would replace the SVG, which
   // follows the color scheme. Browsers that cannot show it fetch /favicon.ico.
   { href: '/favicon.svg', rel: 'icon', type: 'image/svg+xml' },
+  // Safari asks for this icon at fixed paths unless a link names it.
+  { href: '/apple-touch-icon.png', rel: 'apple-touch-icon' },
 ]
 
 export function Layout({ children }: { children: React.ReactNode }) {

@@ -69,12 +69,19 @@ impl Fixture {
     }
 
     fn owner_recipient(&self, approval: &str) -> deliveries::Recipient {
+        let mut recipient = Self::recipient(&self.owner, &format!("approval/{approval}"));
+        recipient.stamp = UnixNanos::new(1);
+        recipient
+    }
+
+    /// A User's own request, as `kind/id`.
+    fn recipient(who: &SignedIn, request: &str) -> deliveries::Recipient {
         deliveries::Recipient {
             workspace: coral_workspace::WorkspaceId::parse("11111111-1111-4111-8111-111111111111")
                 .unwrap(),
-            approval: coral_run::approval::ApprovalId::parse(approval).unwrap(),
-            user: self.owner.user.user_id().clone(),
-            membership: UnixNanos::new(1),
+            request: coral_run::RequiredActionRequest::parse(request).unwrap(),
+            user: who.user.user_id().clone(),
+            stamp: UnixNanos::new(0),
         }
     }
 }
@@ -105,6 +112,8 @@ async fn first_use_across_instances_and_recovery_agree_on_one_public_key() {
 const P256DH: &str =
     "BLn9b-VR0ca83knDNZ32dCHGyjJp-1riX9ZTN40MqV8K_LpQmLqxC_DoHvqvFXO_nGdAB4W9dogZb_sM-uV4JbY";
 const AUTH: &str = "_ordMnz7uTCmrpBTeUV4Bw";
+/// A hold that the tests pass in: any length does.
+const HOLD: Duration = Duration::from_secs(10);
 
 #[tokio::test]
 async fn only_the_idle_browser_expires_at_thirty_days() {
@@ -429,12 +438,12 @@ async fn only_the_live_claim_can_complete_an_observed_delivery() {
     let url = "https://fcm.googleapis.com/send/phone";
     f.owner.register(&first, url, now.get()).await.unwrap();
     let recipient = f.owner_recipient("22222222-2222-4222-8222-222222222222");
-    first.observe_approval(&recipient, now).await.unwrap();
+    first.observe_approval(&recipient, now, now).await.unwrap();
     f.owner
         .register(&first, "https://fcm.googleapis.com/send/late", now.get())
         .await
         .unwrap();
-    second.observe_approval(&recipient, now).await.unwrap();
+    second.observe_approval(&recipient, now, now).await.unwrap();
     let outstanding =
         async |push: &WebPush, at| deliveries::due(&push.database, at, 2).await.unwrap();
     let mut due = outstanding(&first, now).await;
@@ -464,10 +473,10 @@ async fn only_the_live_claim_can_complete_an_observed_delivery() {
     assert!(holder.finish(&first.database, now).await.unwrap());
     clock.advance(Duration::from_mins(1));
     let now = clock.now();
-    first.observe_approval(&recipient, now).await.unwrap();
+    first.observe_approval(&recipient, now, now).await.unwrap();
     assert!(outstanding(&first, now).await.is_empty());
     f.member.register(&second, url, now.get()).await.unwrap();
-    first.observe_approval(&recipient, now).await.unwrap();
+    first.observe_approval(&recipient, now, now).await.unwrap();
     let mut due = outstanding(&first, now).await;
     assert!(due.pop().is_some(), "no original subscription remains");
     assert!(
@@ -486,7 +495,7 @@ async fn an_owner_whose_membership_changed_is_notified_again() {
     let mut recipient = f.owner_recipient("33333333-3333-4333-8333-333333333333");
     let outstanding = async || deliveries::due(&push.database, now, 2).await.unwrap();
 
-    push.observe_approval(&recipient, now).await.unwrap();
+    push.observe_approval(&recipient, now, now).await.unwrap();
     let sent = outstanding().await.pop().unwrap();
     let until = now.saturating_add(ApprovalDeliveries::LEASE);
     let claim = deliveries::claim(&push.database, sent, now, until)
@@ -495,15 +504,15 @@ async fn an_owner_whose_membership_changed_is_notified_again() {
         .unwrap();
     assert!(claim.finish(&push.database, now).await.unwrap());
 
-    push.observe_approval(&recipient, now).await.unwrap();
+    push.observe_approval(&recipient, now, now).await.unwrap();
     assert!(
         outstanding().await.is_empty(),
         "the same Membership was already notified"
     );
 
     // Demoted and promoted again: no cleanup ran in between.
-    recipient.membership = UnixNanos::new(2);
-    push.observe_approval(&recipient, now).await.unwrap();
+    recipient.stamp = UnixNanos::new(2);
+    push.observe_approval(&recipient, now, now).await.unwrap();
     assert_eq!(
         outstanding().await.len(),
         1,
@@ -523,7 +532,7 @@ async fn cleanup_reaches_every_page_even_with_web_push_disabled() {
     // than a page holds.
     for _ in 0..=deliveries::CLEANUP_PAGE {
         let recipient = fixture.owner_recipient(&uuid::Uuid::new_v4().to_string());
-        push.observe_approval(&recipient, now).await.unwrap();
+        push.observe_approval(&recipient, now, now).await.unwrap();
     }
     assert!(
         !deliveries::due(&push.database, now, 1)
@@ -540,4 +549,130 @@ async fn cleanup_reaches_every_page_even_with_web_push_disabled() {
             .is_empty()
     );
     assert!(push.remove(&fixture.owner.user, url).await.unwrap());
+}
+
+/// A send before the hold ends interrupts a User who is answering in the
+/// assistant. A browser enabled during the hold must not get the backlog.
+#[tokio::test]
+async fn a_held_request_is_due_only_when_its_hold_ends_and_skips_a_late_browser() {
+    let f = Fixture::new().await;
+    let push = f.push();
+    let clock = ManualClock::starting_at(UnixNanos::new(1));
+    let seen = clock.now();
+    let phone = "https://fcm.googleapis.com/send/phone";
+    f.member.register(&push, phone, seen.get()).await.unwrap();
+    let requests = [
+        "approval/22222222-2222-4222-8222-222222222222",
+        "connection/33333333-3333-4333-8333-333333333333",
+    ];
+    let observe = async |at: UnixNanos| {
+        for request in requests {
+            let recipient = Fixture::recipient(&f.member, request);
+            push.observe_approval(&recipient, at, at.saturating_add(HOLD))
+                .await
+                .unwrap();
+        }
+    };
+    let due = async |at| {
+        let mut due: Vec<_> = deliveries::due(&push.database, at, 8)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|due| due.recipient.request.to_string())
+            .collect();
+        due.sort();
+        due
+    };
+    let next = async |at| deliveries::next_due(&push.database, at).await.unwrap();
+
+    observe(seen).await;
+    assert_eq!(due(seen).await, [""; 0]);
+    assert_eq!(next(seen).await, Some(seen.saturating_add(HOLD)));
+
+    clock.advance(Duration::from_secs(4));
+    let late = "https://fcm.googleapis.com/send/late";
+    f.member
+        .register(&push, late, clock.now().get())
+        .await
+        .unwrap();
+    // A later look at the same request restarts nothing.
+    observe(clock.now()).await;
+    assert_eq!(next(clock.now()).await, Some(seen.saturating_add(HOLD)));
+
+    clock.advance(Duration::from_secs(6) - Duration::from_nanos(1));
+    assert_eq!(due(clock.now()).await, [""; 0]);
+    clock.advance(Duration::from_nanos(1));
+    assert_eq!(
+        due(clock.now()).await,
+        requests,
+        "one delivery for each request: the late browser has none"
+    );
+    assert_eq!(next(clock.now()).await, None);
+}
+
+/// A connection request keeps its id when it leaves and returns. If its
+/// delivery stayed, the returned request would send on the old hold, or,
+/// once sent, never again.
+#[tokio::test]
+async fn a_request_that_left_is_dropped_at_once_and_starts_anew_when_it_returns() {
+    let f = Fixture::new().await;
+    let push = f.push();
+    let clock = Arc::new(ManualClock::starting_at(UnixNanos::new(1)));
+    let phone = "https://fcm.googleapis.com/send/phone";
+    f.member
+        .register(&push, phone, clock.now().get())
+        .await
+        .unwrap();
+    push.public_key(&f.member.user).await.unwrap();
+    // No Run waits on this request: it has left the queue.
+    let gone = Fixture::recipient(&f.member, "connection/44444444-4444-4444-8444-444444444444");
+    let observe = async |at: UnixNanos| {
+        push.observe_approval(&gone, at, at.saturating_add(HOLD))
+            .await
+            .unwrap();
+    };
+    let next = async |at| deliveries::next_due(&push.database, at).await.unwrap();
+    let passes = ApprovalDeliveries::new(push.clone(), clock.clone());
+
+    // It leaves during its hold.
+    let seen = clock.now();
+    observe(seen).await;
+    assert_eq!(next(seen).await, Some(seen.saturating_add(HOLD)));
+    clock.advance(Duration::from_secs(1));
+    assert!(!passes.batch(clock.now()).await.unwrap());
+    assert_eq!(next(seen).await, None, "the held delivery left with it");
+
+    // It returns before the first hold would have ended.
+    clock.advance(Duration::from_secs(8));
+    let returned = clock.now();
+    observe(returned).await;
+    assert_eq!(
+        next(returned).await,
+        Some(returned.saturating_add(HOLD)),
+        "the returned request starts a new hold"
+    );
+
+    // It is sent, then leaves and returns again.
+    clock.advance(HOLD);
+    let now = clock.now();
+    let sent = deliveries::due(&push.database, now, 1)
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    let until = now.saturating_add(ApprovalDeliveries::LEASE);
+    let claim = deliveries::claim(&push.database, sent, now, until)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(claim.finish(&push.database, now).await.unwrap());
+    observe(now).await;
+    assert_eq!(next(now).await, None, "a sent request is not sent again");
+    assert!(!passes.batch(now).await.unwrap());
+    observe(now).await;
+    assert_eq!(
+        next(now).await,
+        Some(now.saturating_add(HOLD)),
+        "the request that returned after its send notifies again"
+    );
 }

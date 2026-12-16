@@ -31,6 +31,7 @@ test('Only the enabled Owners receive the exact Agent approval while Reef is clo
     body: 'Ledger: coral.providers.ledger.charge · Invoices',
     navigate: target.baseURL + '/' + approval,
     tag: `${workspace}/approval/${approval.split('/').at(-1)}`,
+    icon: target.baseURL + '/notification-icon.png',
   }
   expect(service.requests.toSorted()).toEqual(['/send/Alex', '/send/owner'])
   for (const { message, ttl, urgency } of service.deliveries) {

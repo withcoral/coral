@@ -1,4 +1,4 @@
-//! Web Push delivery for approvals and browser tests.
+//! Web Push delivery for Required Actions and browser tests.
 use super::{BrowserKeys, Error, SecretKey, URL_SAFE_NO_PAD, WebPush, repository};
 use crate::approval_repository as deliveries;
 use base64::Engine as _;
@@ -45,6 +45,7 @@ impl Notification<'_> {
                     "title": title, "body": body,
                     "navigate": format!("{reef}{}", self.path),
                     "tag": self.tag,
+                    "icon": format!("{reef}/notification-icon.png"),
                 }
             }))
             .map_err(|_failure| Error::Unavailable)?;
@@ -97,8 +98,9 @@ impl Notification<'_> {
     }
 }
 
-/// Approval Web Push for one Coral Instance. A pass waits for its own sends.
-/// If it is cut off, their claims lapse and any Coral Instance retries them.
+/// Web Push of Approval Requests and Account Connection Requests for one
+/// Coral Instance. A pass waits for its own sends. If it is cut off, their
+/// claims lapse and any Coral Instance retries them.
 #[derive(Clone)]
 pub struct ApprovalDeliveries {
     push: WebPush,
@@ -112,8 +114,9 @@ impl ApprovalDeliveries {
     /// Maximum wait of an idle pass, so lapsed claims retry.
     const BACKSTOP: Duration = Duration::from_secs(3);
 
-    /// How often cleanup checks every delivery. It only frees storage: a
-    /// delivery that no longer matches the queue already counts for nothing.
+    /// How often cleanup checks every delivery. It only frees storage: each
+    /// batch already drops a delivery whose request left the queue, and one
+    /// of a browser that ended counts for nothing.
     pub const CLEANUP_INTERVAL: Duration = Duration::from_mins(1);
 
     /// How long a claim holds a delivery: five seconds to prepare the message,
@@ -126,9 +129,9 @@ impl ApprovalDeliveries {
         Self { push, clock }
     }
 
-    /// Send one batch, then wait for a committed change or the backstop. A
-    /// full batch returns at once, so the next pass follows at the interval.
-    /// A failure returns after the backstop.
+    /// Send one batch, then wait for a committed change, the end of the next
+    /// hold or claim, or the backstop. A full batch returns at once, so the
+    /// next pass follows at the interval. A failure returns after the backstop.
     /// # Errors
     /// Returns a storage or setup failure without inferring any missing requests.
     pub async fn pass(&self) -> Result<(), Error> {
@@ -138,41 +141,67 @@ impl ApprovalDeliveries {
             .push
             .database
             .wait_for_changes(read_at + Self::BACKSTOP);
-        match self.batch().await {
-            Ok(true) => Ok(()),
-            Ok(false) => {
-                changes.pause(read_at).await;
-                Ok(())
+        // One reading decides what is due now and what is due next.
+        let now = self.clock.now();
+        let wake = async {
+            if self.batch(now).await? {
+                return Ok(None);
+            }
+            // A hold ends with no commit to announce it. With Web Push off,
+            // nothing is held.
+            let next = match self.push.client {
+                Some(_) => deliveries::next_due(&self.push.database, now).await?,
+                None => None,
+            };
+            Ok::<_, Error>(Some(
+                next.map_or(Self::BACKSTOP, |due| due.saturating_duration_since(now)),
+            ))
+        };
+        match wake.await {
+            Ok(None) => {}
+            Ok(Some(wake)) => {
+                let _changed =
+                    tokio::time::timeout_at(read_at + wake, changes.pause(read_at)).await;
             }
             Err(error) => {
                 tokio::time::sleep(Self::BACKSTOP).await;
-                Err(error)
+                return Err(error);
             }
         }
+        Ok(())
     }
 
-    /// Observe new requests, then send one batch and wait for all of it.
+    /// Drop deliveries of requests that left, observe new requests, then send
+    /// one batch and wait for all of it.
     /// Returns whether a full batch left more to do.
-    async fn batch(&self) -> Result<bool, Error> {
+    pub(super) async fn batch(&self, now: UnixNanos) -> Result<bool, Error> {
         const DISCOVERY: u64 = 16;
         const PARALLEL: u64 = 8;
+        const DEPARTED: u64 = 64;
         if self.push.client.is_none() {
             return Ok(false);
         }
-        let now = self.clock.now();
+        // Before discovery, so a request that left and returned is seen as new.
+        let departed =
+            deliveries::discard_departed(&self.push.database, now, DEPARTED).await? == DEPARTED;
         let mut due = deliveries::due(&self.push.database, now, PARALLEL).await?;
-        let mut more = due.len() as u64 == PARALLEL;
+        let mut more = departed || due.len() as u64 == PARALLEL;
         // A full batch is already waiting: observe nothing new, so that
         // unsent deliveries stay below one batch and one discovery.
         if !more {
             let unseen = deliveries::unseen(&self.push.database, now, DISCOVERY).await?;
-            for recipient in &unseen {
-                match self.push.observe_approval(recipient, now).await {
+            let mut unheld = false;
+            for seen in &unseen {
+                let hold = seen.recipient.request.notification_delay(seen.principal);
+                unheld |= hold.is_zero();
+                let due = now.saturating_add(hold);
+                match self.push.observe_approval(&seen.recipient, now, due).await {
                     Ok(()) | Err(Error::PermissionDenied) => (),
                     Err(error) => return Err(error),
                 }
             }
-            if !unseen.is_empty() {
+            // A held request is not due in the pass that first sees it.
+            if unheld {
                 due = deliveries::due(&self.push.database, now, PARALLEL).await?;
             }
             more = unseen.len() as u64 == DISCOVERY || due.len() as u64 == PARALLEL;
@@ -307,11 +336,11 @@ impl WebPush {
         now: UnixNanos,
     ) -> Result<Preparation, Error> {
         let recipient = &claim.due.recipient;
-        let Some(action) = RequiredActionNotification::agent_approval_in_transaction(
+        let Some(action) = RequiredActionNotification::current_in_transaction(
             tx,
             &recipient.user,
             &recipient.workspace,
-            &recipient.approval,
+            &recipient.request,
             now,
         )
         .await?
@@ -379,13 +408,15 @@ impl WebPush {
         }
     }
 
+    /// Record the first observation. The first send is due at `due`.
     pub(super) async fn observe_approval(
         &self,
         recipient: &deliveries::Recipient,
         now: UnixNanos,
+        due: UnixNanos,
     ) -> Result<(), Error> {
         let mut tx = self.begin(&recipient.user).await?;
-        deliveries::observe(&mut tx, recipient, now).await?;
+        deliveries::observe(&mut tx, recipient, now, due).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -581,7 +612,8 @@ mod tests {
             serde_json::json!({
                 "web_push": 8030,
                 "notification": { "title": "Test", "body": "Hello", "tag": "test",
-                    "navigate": "https://reef.example.test/settings/notifications" }
+                    "navigate": "https://reef.example.test/settings/notifications",
+                    "icon": "https://reef.example.test/notification-icon.png" }
             })
         );
         let long_body = "🌊\"".repeat(512);

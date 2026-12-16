@@ -31,11 +31,12 @@ function worker() {
 
 it('displays the supplied notification offline and opens its Reef destination on click', async () => {
   const { dispatch, showNotification, openWindow } = worker()
-  const notification = { title: 'A test', body: 'Hello', tag: 'test', navigate }
+  const icon = origin + '/notification-icon.png'
+  const notification = { title: 'A test', body: 'Hello', tag: 'test', navigate, icon }
   await dispatch('push', { data: { json: () => ({ web_push: 8030, notification }) } })
   expect(showNotification).toHaveBeenCalledExactlyOnceWith(
     'A test',
-    expect.objectContaining({ body: 'Hello', tag: 'test' }),
+    expect.objectContaining({ body: 'Hello', tag: 'test', icon }),
   )
   expect(openWindow).not.toHaveBeenCalled()
   const close = vi.fn()
