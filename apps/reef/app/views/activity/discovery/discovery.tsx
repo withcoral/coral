@@ -1,7 +1,7 @@
 import classNames from 'classnames'
 import { useId } from 'react'
 import { Banner, Button, List, Typography } from '@/wax/components'
-import { CodeBlock } from '@/wax/components/code-block'
+import { CodeBlock, PrettyButton, usePrettySource } from '@/wax/components/code-block'
 import { CodeChip } from '@/wax/components/code-chip'
 import * as DescriptionList from '@/wax/components/description-list'
 import { Disclosure } from '@/wax/components/disclosure'
@@ -460,6 +460,7 @@ function DescribeDetails({
   record?: string | null
 }) {
   const authoredTool = description.authoredTool
+  const source = usePrettySource(authoredTool?.source ?? '')
   return (
     <Disclosure title="Details">
       {description.tool?.guidance && (
@@ -478,15 +479,28 @@ function DescribeDetails({
       {authoredTool && (
         <>
           <Typography.HeadingXSmall as="h4">Source</Typography.HeadingXSmall>
-          <CodeBlock
-            value={authoredTool.source}
-            format="typescript"
-            framed
-            maxLines={DECLARATION_LINES}
-          />
+          <div ref={source.ref}>
+            {source.canFormat && (
+              <div className={styles.prettyBar}>
+                <PrettyButton view={source} />
+              </div>
+            )}
+            <CodeBlock
+              value={source.shown}
+              format="typescript"
+              framed
+              wrap={source.pretty}
+              maxLines={DECLARATION_LINES}
+            />
+          </div>
           {(authoredTool.diagnostics.length > 0 || authoredTool.diagnosticsTruncated) && (
             <>
               <Typography.HeadingXSmall as="h4">Diagnostics</Typography.HeadingXSmall>
+              {source.pretty && (
+                <Typography.BodySmall variant="tertiary">
+                  Lines and columns refer to the original source.
+                </Typography.BodySmall>
+              )}
               <ul className={styles.diagnostics}>
                 {authoredTool.diagnostics.map((diagnostic, index) => (
                   <li key={index} className={styles.row}>

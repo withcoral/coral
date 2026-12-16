@@ -280,3 +280,7 @@ export const revisionCell = style({
   gap: 8,
   minWidth: 0,
 })
+
+// A source and the row above it that holds its pretty-print button.
+export const prettySource = style({ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 })
+export const prettyBar = style({ display: 'flex', justifyContent: 'flex-end' })

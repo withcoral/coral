@@ -74,7 +74,7 @@ function useSourceView(source: Source, initialPretty: boolean) {
  * An explicit "no recorded location" message replaces a guessed one when the
  * selected record has a call but no mapped range.
  *
- * Show one-line programs formatted by default. The dialog starts in the current view and
+ * Show one-line programs and saved tools formatted by default. The dialog starts in the current view and
  * keeps its own setting. Copy and Download always use the original source.
  */
 export function SourcePane({
@@ -96,7 +96,9 @@ export function SourcePane({
   )
   const source = { document, title, formatted, location, revealKey }
   const singleLine = useMemo(() => sourceLines(document.code.trim()).length === 1, [document.code])
-  const view = useSourceView(source, singleLine)
+  // A saved tool always ends with `export default`, so it is never one line: it opens
+  // formatted whenever Prettier changes it. The accepted program keeps its one-line rule.
+  const view = useSourceView(source, document.label ? true : singleLine)
   const missing = missingLocationMessage && (
     <div className={styles.missing} role="status">
       <Icon name="MapPinOff" size="14" color="inherit" />

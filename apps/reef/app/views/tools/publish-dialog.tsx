@@ -10,7 +10,7 @@ import { Fields } from '@/views/management/forms'
 import { SavedAt } from '@/views/management/saved-at'
 import type { ActionResult, FormContext } from '@/views/management/types'
 import { Banner, Button, Dialog, Inputs, Tabs, Typography } from '@/wax/components'
-import { CodeBlock } from '@/wax/components/code-block'
+import { CodeBlock, PrettyButton, useFitWidth, useFormatted } from '@/wax/components/code-block'
 import { DiffView } from '@/wax/components/diff-view'
 import { Icon, type IconColor, type IconName } from '@/wax/components/icon'
 import { Markdown } from '@/wax/components/markdown'
@@ -479,9 +479,24 @@ function Code({ review }: { review: PublishReviewView }) {
   const { previous } = review
   const [view, setView] = useState<'changes' | 'full'>(previous ? 'changes' : 'full')
   const changes = previous !== null && view === 'changes'
+  // The review opens on the original source. The button shows both sides at
+  // the width of the code pane, formatted; the form still posts the original.
+  const [formattedView, setFormattedView] = useState(false)
+  const paneRef = useRef<HTMLDivElement>(null)
+  const width = useFitWidth(paneRef)
+  const formattedSource = useFormatted(review.source, width)
+  const formattedPrevious = useFormatted(previous?.source ?? '', previous ? width : null)
+  const canFormat = typeof formattedSource === 'string'
+  const formatted = formattedView && canFormat
+  // An unchanged side is already formatted, and so is one Prettier cannot parse.
+  const afterSource = formatted ? formattedSource : review.source
+  const beforeSource =
+    previous && formatted ? (formattedPrevious ?? previous.source.trimEnd()) : previous?.source
+  const sameFormatted =
+    formatted && changes && beforeSource === afterSource && previous.source !== review.source
   return (
     <Tabs.Root defaultValue="source" className={styles.stack}>
-      <div className={styles.codeTabs}>
+      <div ref={paneRef} className={styles.codeTabs}>
         <Tabs.List inset="none" className={styles.codeTabList}>
           <Tabs.Tab value="source">Source</Tabs.Tab>
           <Tabs.Tab value="declaration">Declaration</Tabs.Tab>
@@ -511,6 +526,26 @@ function Code({ review }: { review: PublishReviewView }) {
         )}
       </div>
       <Tabs.Panel value="source" className={styles.stack}>
+        {canFormat && (
+          <div className={styles.prettySource}>
+            <div className={styles.prettyBar}>
+              <PrettyButton
+                view={{
+                  pretty: formatted,
+                  pending: false,
+                  canFormat,
+                  toggle: () => setFormattedView(!formatted),
+                }}
+                label="Show formatted view"
+              />
+            </div>
+            {formatted && (
+              <Typography.BodySmall as="p" variant="secondary">
+                Formatted view. Publishing sends the original source.
+              </Typography.BodySmall>
+            )}
+          </div>
+        )}
         {review.origin.kind === 'private' && (
           <Fact icon="TriangleAlert" color="warning">
             Every member can read this source. Remove tokens and IDs that only you should see.
@@ -519,13 +554,23 @@ function Code({ review }: { review: PublishReviewView }) {
         {changes ? (
           <DiffView
             label="Source changes"
-            before={previous.source}
-            after={review.source}
+            before={beforeSource!}
+            after={afterSource}
             maxLines={REVIEW_LINES}
-            unchanged="The source does not change."
+            unchanged={
+              sameFormatted
+                ? 'The formatted code is the same. Show the original source to see the exact changes.'
+                : 'The source does not change.'
+            }
           />
         ) : (
-          <CodeBlock value={review.source} format="typescript" framed maxLines={REVIEW_LINES} />
+          <CodeBlock
+            value={afterSource}
+            format="typescript"
+            framed
+            wrap={formatted}
+            maxLines={REVIEW_LINES}
+          />
         )}
       </Tabs.Panel>
       <Tabs.Panel value="declaration">

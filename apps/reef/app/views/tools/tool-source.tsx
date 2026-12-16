@@ -1,5 +1,5 @@
 import { Typography } from '@/wax/components'
-import { CodeBlock } from '@/wax/components/code-block'
+import { CodeBlock, PrettyButton, usePrettySource } from '@/wax/components/code-block'
 import { Section } from '@/views/management/layout'
 import type { ToolDiagnosticView, ToolSourceView } from './types'
 import * as styles from './tools.css'
@@ -74,16 +74,35 @@ export function ToolSource({
   /** Says which save or publish the diagnostics are from. */
   diagnosticsNote: string
 }) {
+  const view = usePrettySource(source.source)
   return (
     <>
       <Section title="Declaration">
         <CodeBlock value={source.declaration} format="typescript" framed />
       </Section>
       <Section title="Source">
-        <CodeBlock value={source.source} format="typescript" framed maxLines={SOURCE_LINES} />
+        <div ref={view.ref} className={styles.prettySource}>
+          {view.canFormat && (
+            <div className={styles.prettyBar}>
+              <PrettyButton view={view} />
+            </div>
+          )}
+          <CodeBlock
+            value={view.shown}
+            format="typescript"
+            framed
+            wrap={view.pretty}
+            maxLines={SOURCE_LINES}
+          />
+        </div>
       </Section>
       {source.diagnostics.length > 0 && (
         <Section title="Diagnostics" description={diagnosticsNote}>
+          {view.pretty && (
+            <Typography.BodySmall as="p" variant="secondary">
+              Lines and columns refer to the original source.
+            </Typography.BodySmall>
+          )}
           <Diagnostics
             diagnostics={source.diagnostics}
             truncated={source.diagnosticsTruncated}

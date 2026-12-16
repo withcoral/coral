@@ -152,6 +152,42 @@ test('publishes the reviewed content with the chosen policy, then closes', async
   })
 })
 
+// Catches: a review that opens on code the owner does not publish, a formatted
+// view that goes unlabelled, a claim that only formatting changed, or a publish
+// of the formatted text instead of the exact reviewed source.
+test('opens on the original source, shows a labelled formatted view, and publishes the original', async () => {
+  const oneLine = 'const t=1;export default async function f(){return t}'
+  const { posted } = open({ reviews: [review({ source: oneLine })] })
+  await publishable()
+  const sourceTab = screen.getByRole('tabpanel', { name: 'Source' })
+  expect(sourceTab).toHaveTextContent(oneLine)
+  expect(within(sourceTab).queryByText(/^Formatted view/)).toBeNull()
+  await user.click(await within(sourceTab).findByRole('button', { name: 'Show formatted view' }))
+  expect(
+    within(sourceTab).getByText('Formatted view. Publishing sends the original source.'),
+  ).toBeVisible()
+  expect(sourceTab).toHaveTextContent('const t = 1;')
+  await user.click(await publishable())
+  await waitFor(() => expect(posted).toHaveLength(1))
+  expect(JSON.parse(posted[0]!.get('reviewed') as string).source).toBe(oneLine)
+})
+
+test('says the formatted code is the same when only the original text differs', async () => {
+  const previous = { ...published(1), source: 'const t = 1;\nexport default t;\n' }
+  open({
+    reviews: [review({ source: 'const t=1;export default t', previous })],
+  })
+  await publishable()
+  const sourceTab = screen.getByRole('tabpanel', { name: 'Source' })
+  await user.click(await within(sourceTab).findByRole('button', { name: 'Show formatted view' }))
+  expect(
+    within(sourceTab).getByText(
+      'The formatted code is the same. Show the original source to see the exact changes.',
+    ),
+  ).toBeVisible()
+  expect(within(sourceTab).queryByText(/only the formatting/i)).toBeNull()
+})
+
 // Catches: a refused publish that closes the dialog or hides the reason, or
 // a dialog that still offers the stale review, so the next publish would be
 // refused again or would replace a revision the owner never saw.

@@ -537,6 +537,29 @@ export const TreePrivateToolSelected: Story = {
   ),
   parameters: { initialEntry: '/workspaces/demo/tools/private/finance.monthlyTotals' },
 }
+// A tool an agent saved on one line opens formatted; the button shows it as written.
+export const TreePrivateToolOneLineSelected: Story = {
+  render: () => (
+    <ToolsPage
+      {...treeProps}
+      providers={[coral, github, privateTools]}
+      selectedProvider="prov-private"
+      selectedTool="finance.monthlyTotals"
+      selectedToolDetail={{
+        ...monthlyTotals,
+        source:
+          'const totals: Record<string, number> = {};export default async function monthlyTotals({ month }: { month: string }) { const { data } = await coral.providers.stripe.invoices.list({ status: "paid", month }); for (const invoice of data) totals[invoice.currency] = (totals[invoice.currency] ?? 0) + invoice.total; return totals }',
+      }}
+    />
+  ),
+  parameters: { initialEntry: '/workspaces/demo/tools/private/finance.monthlyTotals' },
+  play: async () => {
+    const button = await screen.findByRole('button', {
+      name: 'Pretty-print source',
+    })
+    await waitFor(() => expect(button).toHaveAttribute('aria-pressed', 'true'))
+  },
+}
 // An agent's private tool, which only an owner opens.
 export const TreeAgentPrivateToolSelected: Story = {
   render: () => (
@@ -933,7 +956,7 @@ export const TreeToolSelected: Story = {
     await expect(shown(row('issues.create'))).toEqual(['Open world'])
     // The drawer renders in a portal outside the canvas.
     const drawer = within(
-      await within(canvasElement.ownerDocument.body).findByRole('dialog', {
+      await screen.findByRole('dialog', {
         name: 'issues.create',
       }),
     )
@@ -1005,7 +1028,7 @@ export const TreeSearchIndexFailed: Story = {
     const table = within(within(canvasElement).getByRole('table', { name: 'Tools' }))
     await expect(table.getAllByText('Not in search', { exact: true })).toHaveLength(1)
     const drawer = within(
-      await within(canvasElement.ownerDocument.body).findByRole('dialog', {
+      await screen.findByRole('dialog', {
         name: 'issues.create',
       }),
     )
@@ -1045,7 +1068,7 @@ export const TreeSearchIndexPending: Story = {
     await expect(table.getAllByText('Indexing…', { exact: true })).toHaveLength(1)
     await expect(within(canvasElement).queryByText('Not in search', { exact: true })).toBeNull()
     const drawer = within(
-      await within(canvasElement.ownerDocument.body).findByRole('dialog', {
+      await screen.findByRole('dialog', {
         name: 'issues.create',
       }),
     )
@@ -1128,7 +1151,7 @@ export const TreeBulkPending: Story = {
     const bulk = canvas.getByRole('form', { name: 'Bulk policy' })
     await userEvent.click(within(bulk).getByRole('button', { name: 'Ask' }))
     // The menu renders in a portal outside the canvas.
-    const body = within(canvasElement.ownerDocument.body)
+    const body = screen
     await userEvent.click(await body.findByRole('menuitemradio', { name: 'Block' }))
     await userEvent.click(within(bulk).getByRole('button', { name: 'Apply' }))
     await expect(canvas.getByRole('checkbox', { name: 'Select GitHub tools' })).toBeDisabled()

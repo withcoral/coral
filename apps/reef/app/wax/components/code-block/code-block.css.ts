@@ -61,3 +61,12 @@ export const token = styleVariants({
   string: { color: syntax.string },
   type: { color: syntax.type },
 })
+
+/** The row above a block that holds its pretty-print button, at the block's end. */
+export const prettyBar = style({
+  display: 'flex',
+  justifyContent: 'flex-end',
+  alignItems: 'center',
+  gap: 8,
+  minWidth: 0,
+})
