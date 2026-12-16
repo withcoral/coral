@@ -79,6 +79,7 @@ export function MembersTable({
   currentUser,
   rows,
   states,
+  enabledLabel = 'Enabled',
   titleInfo,
   action,
   list,
@@ -89,6 +90,7 @@ export function MembersTable({
   rows: MemberRow[]
   /** When set, adds a State filter menu with these choices. */
   states?: readonly [MemberState, ...MemberState[]]
+  enabledLabel?: 'Active' | 'Enabled'
   /** An info tip beside the title. */
   titleInfo?: ReactNode
   /** The page's main action, at the end of the toolbar. */
@@ -131,12 +133,13 @@ export function MembersTable({
     onUpdate: update,
   })
 
+  const stateLabel = (value: MemberState) => (value === 'Enabled' ? enabledLabel : value)
   const stateFilters: readonly PickerOption<'all' | MemberState>[] | null = states
     ? [
         { value: 'all', label: 'All states', icon: 'ListFilter' },
         ...states.map((value) => ({
           value,
-          label: value,
+          label: stateLabel(value),
           icon: MEMBER_STATES[value].icon,
         })),
       ]
@@ -253,7 +256,7 @@ export function MembersTable({
               <Table.Cell>
                 <Pill color={MEMBER_STATES[row.state].color} title={row.stateTitle}>
                   <Icon color="inherit" name={MEMBER_STATES[row.state].icon} size="14" />
-                  {row.state}
+                  {stateLabel(row.state)}
                 </Pill>
               </Table.Cell>
               <Table.Cell actions>{row.actions}</Table.Cell>

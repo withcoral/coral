@@ -1,7 +1,7 @@
 //! Organization persistence mechanics. All operations join the caller's transaction;
 //! authority policy, sequencing, and commit/rollback belong to `OrganizationModule`.
 
-use coral_db::{Transaction, UnixNanos, Version};
+use coral_db::{DatabaseSystem, Transaction, UnixNanos, Version};
 use sea_query::{CaseStatement, Expr, ExprTrait as _, Iden, IntoColumnRef, OnConflict, Query};
 
 use super::{
@@ -329,7 +329,11 @@ pub async fn current_memberships_query(
             ))
             .eq(0_i64),
         );
-    let needs_profile = query.order != MemberOrder::UserId || query.query.is_some();
+    let check_directory =
+        invite_mode == InviteMode::IdentityProvider && !query.active_directory_emails.is_empty();
+    let needs_profile = query.order != MemberOrder::UserId
+        || query.query.is_some()
+        || (check_directory && query.state.is_some());
     if needs_profile {
         crate::profile_repository::left_join(&mut statement, user_col);
     }
@@ -345,21 +349,17 @@ pub async fn current_memberships_query(
     let state_rank_expr = if query.state.is_some()
         || matches!(query.order, MemberOrder::StateAsc | MemberOrder::StateDesc)
     {
-        let joined = joined_predicate(Expr::col(user_col));
-        let unjoined_rank = i64::from(OrganizationMemberState::unjoined_rank(invite_mode));
-        let expr: Expr = CaseStatement::new()
-            .case(
-                Expr::col((
-                    OrganizationAuthorityRecords::Table,
-                    OrganizationAuthorityRecords::UpstreamDisabled,
-                ))
-                .ne(0_i64),
-                i64::from(OrganizationMemberState::Disabled.rank()),
-            )
-            .case(joined.not(), unjoined_rank)
-            .finally(i64::from(OrganizationMemberState::Enabled.rank()))
-            .into();
-        Some(expr)
+        let mut joined = joined_predicate(Expr::col(user_col));
+        // Rank accepted invitations before filtering and applying the cursor.
+        // Their sign-in identity remains unlinked until the first sign-in.
+        if check_directory {
+            joined = joined.or(directory_match(
+                system,
+                crate::profile_repository::email_sort_expr(system, user_col),
+                serde_json::to_string(&query.active_directory_emails)?,
+            ));
+        }
+        Some(member_state_rank(invite_mode, joined))
     } else {
         None
     };
@@ -396,6 +396,32 @@ pub async fn current_memberships_query(
     )?;
     statement.limit(query.size.lookahead_limit());
     fetch_memberships(tx, statement).await
+}
+
+// The state expression can appear in the filter, cursor and sort. Bind one
+// JSON array each time so the number of parameters is independent of size.
+fn directory_match(system: DatabaseSystem, email: Expr, emails_json: String) -> Expr {
+    let sql = match system {
+        DatabaseSystem::Sqlite => "? IN (SELECT value FROM json_each(?))",
+        DatabaseSystem::Postgres => "$1 IN (SELECT jsonb_array_elements_text($2::jsonb))",
+    };
+    Expr::cust_with_exprs(sql, [email, Expr::val(emails_json)])
+}
+
+fn member_state_rank(invite_mode: InviteMode, joined: Expr) -> Expr {
+    let unjoined_rank = i64::from(OrganizationMemberState::unjoined_rank(invite_mode));
+    CaseStatement::new()
+        .case(
+            Expr::col((
+                OrganizationAuthorityRecords::Table,
+                OrganizationAuthorityRecords::UpstreamDisabled,
+            ))
+            .ne(0_i64),
+            i64::from(OrganizationMemberState::Disabled.rank()),
+        )
+        .case(joined.not(), unjoined_rank)
+        .finally(i64::from(OrganizationMemberState::Enabled.rank()))
+        .into()
 }
 
 /// SQL predicate: whether `user_id_col` holds an enabled current Organization

@@ -25,6 +25,7 @@ const member = (
     upstreamDisabled?: boolean
     hasSignInCredential?: boolean
     hasUserIdentifier?: boolean
+    activeInDirectory?: boolean
     displayName?: string
     email?: string
   } = {},
@@ -41,6 +42,7 @@ const member = (
   upstreamDisabled: flags.upstreamDisabled,
   hasSignInCredential: flags.hasSignInCredential,
   hasUserIdentifier: flags.hasUserIdentifier,
+  activeInDirectory: flags.activeInDirectory,
 })
 let inviteMode: InviteMode
 let canChangeEmail: boolean
@@ -51,6 +53,7 @@ let resent: { name: string; requestId: string }[]
 let madeLinks: { name: string; requestId: string }[]
 let emailChanges: { name: string; etag: string; email: string }[]
 let lastListRequest: {
+  includeDirectoryStatus: boolean
   pageToken: string
   orderBy: OrganizationMembershipOrder
   role: OrganizationRole
@@ -104,9 +107,16 @@ beforeEach(() => {
   currentLookupFailure = false
   coral.transport = fakeManagementTransport({
     organizationMemberships: {
-      listOrganizationMemberships: ({ pageToken, orderBy, role, state, query }) => {
+      listOrganizationMemberships: ({
+        pageToken,
+        orderBy,
+        role,
+        state,
+        query,
+        includeDirectoryStatus,
+      }) => {
         if (!lastListRequest) {
-          lastListRequest = { pageToken, orderBy, role, state, query }
+          lastListRequest = { pageToken, orderBy, role, state, query, includeDirectoryStatus }
         }
         if (pageToken === 'page-2') {
           return {
@@ -346,6 +356,20 @@ it.each([
     expectedMode: 'identity_provider',
     emailEditable: false,
     rows: [
+      [
+        member('accepted', true, OrganizationRole.MEMBER, {
+          hasUserIdentifier: false,
+          activeInDirectory: true,
+        }),
+        { state: 'Enabled', canMakeCredentialLink: false, hasSignInCredential: false },
+      ],
+      [
+        member('disabled', false, OrganizationRole.MEMBER, {
+          hasUserIdentifier: false,
+          activeInDirectory: true,
+        }),
+        { state: 'Disabled', canMakeCredentialLink: false, hasSignInCredential: false },
+      ],
       [
         member('joined', true, OrganizationRole.OWNER, {
           hasSignInCredential: false,
@@ -989,6 +1013,7 @@ it('forwards sort and filter params to Coral and detects legacy servers via appl
     ),
   )
   expect(lastListRequest).toEqual({
+    includeDirectoryStatus: true,
     pageToken: 'c1',
     orderBy: OrganizationMembershipOrder.EMAIL_DESC,
     role: OrganizationRole.OWNER,

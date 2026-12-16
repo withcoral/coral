@@ -1501,7 +1501,9 @@ impl UserDirectory {
                 !item.membership.enabled(),
                 invite_mode,
                 item.has_sign_in_credential,
-                item.has_user_identifier,
+                item.has_user_identifier
+                    || (invite_mode == coral_workspace::InviteMode::IdentityProvider
+                        && query.active_in_directory(&item.profile)),
             );
             coral_workspace::MemberCursor::for_organization_member(
                 query.order,

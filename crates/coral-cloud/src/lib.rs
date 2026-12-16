@@ -10,9 +10,10 @@
     )
 )]
 
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use coral_db::{Clock, Database, Transaction, UnixNanos};
@@ -716,6 +717,70 @@ impl CloudModule {
         tx.commit().await?;
         self.install_in_memory(&stored, Some(synced_at), true);
         Ok(())
+    }
+
+    /// Reads active directory emails for the Owner's Members page. These are
+    /// display hints only, never evidence for admission or linking a User.
+    ///
+    /// # Errors
+    ///
+    /// Denies non-Owners before any HTTP call. Returns no partial list if
+    /// the Control Plane fails or repeats a continuation.
+    pub async fn active_member_emails(
+        &self,
+        actor: &AuthenticatedUser,
+    ) -> Result<HashSet<String>, CloudError> {
+        self.active_member_emails_with_clock(actor, Instant::now)
+            .await
+    }
+
+    async fn active_member_emails_with_clock(
+        &self,
+        actor: &AuthenticatedUser,
+        now: impl Fn() -> Instant,
+    ) -> Result<HashSet<String>, CloudError> {
+        #[derive(Deserialize)]
+        struct ActiveMembers {
+            emails: Vec<String>,
+            after: Option<String>,
+        }
+
+        self.inner.organization.check_owner(actor).await?;
+        let mut emails = HashSet::new();
+        let mut cursors = HashSet::new();
+        let mut after = None;
+        // All pages share one timeout so a directory outage cannot block the
+        // Members page for a full request timeout per page.
+        let deadline = now() + REQUEST_TIMEOUT;
+        loop {
+            let remaining = deadline
+                .checked_duration_since(now())
+                .filter(|duration| !duration.is_zero())
+                .ok_or(CloudError::ControlPlaneUnavailable)?;
+            let mut request =
+                self.request_control_plane(reqwest::Method::GET, "memberships/active")?;
+            if let Some(cursor) = after {
+                request = request.query(&[("after", cursor)]);
+            }
+            let response = request
+                .timeout(remaining)
+                .send()
+                .await
+                .map_err(|_error| CloudError::ControlPlaneUnavailable)?;
+            let page: ActiveMembers = decode_control_plane_json(response).await?;
+            emails.extend(
+                page.emails
+                    .into_iter()
+                    .map(|email| email.trim().to_ascii_lowercase()),
+            );
+            let Some(cursor) = page.after else {
+                return Ok(emails);
+            };
+            if !cursors.insert(cursor.clone()) {
+                return Err(CloudError::ControlPlaneUnavailable);
+            }
+            after = Some(cursor);
+        }
     }
 
     /// Reads the Organization's billing summary from `GET ${cloud.url}/billing` (Owner-only).

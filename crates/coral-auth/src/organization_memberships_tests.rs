@@ -1,6 +1,8 @@
 //! Listing Organization Memberships with their Sign-in Credential and User
 //! Identifier presence.
 
+use std::collections::HashSet;
+
 use coral_db::UnixNanos;
 use coral_test_support::{TestDatabase, change};
 use coral_workspace::{
@@ -322,6 +324,7 @@ async fn walk_org_members(
                 owner,
                 invite_mode,
                 &coral_workspace::OrganizationMembershipQuery {
+                    active_directory_emails: HashSet::new(),
                     order,
                     after,
                     size: coral_db::PageSize::new(2).unwrap(),
@@ -538,6 +541,79 @@ async fn organization_memberships_query_sorts_and_pages_across_orders() {
     .await;
 }
 
+// Catches: an accepted invitation still being filtered as Invited before
+// first sign-in, or a cursor ranking it differently from the database.
+#[tokio::test]
+async fn accepted_invitation_is_active_before_first_sign_in() {
+    use coral_workspace::{
+        InviteMode, MemberOrder, OrganizationMemberState, OrganizationMembershipQuery,
+    };
+    let f = org_member_query_fixture().await;
+    let mut query = OrganizationMembershipQuery {
+        active_directory_emails: [
+            "brad@withcoral.com".to_owned(),
+            "ludo@withcoral.com".to_owned(),
+        ]
+        .into(),
+        order: MemberOrder::StateAsc,
+        after: None,
+        size: coral_db::PageSize::new(1).unwrap(),
+        role: None,
+        state: None,
+        query: None,
+    };
+    let mut rows = Vec::new();
+    loop {
+        let page = f
+            .directory
+            .list_organization_memberships_query(&f.owner, InviteMode::IdentityProvider, &query)
+            .await
+            .unwrap();
+        for item in page.items {
+            if item.membership.user_id() == &f.brad_id {
+                assert!(!item.has_user_identifier);
+                assert!(query.active_in_directory(&item.profile));
+            }
+            rows.push(item.membership.user_id().clone());
+        }
+        query.after = page.next_after;
+        if query.after.is_none() {
+            break;
+        }
+        assert!(rows.len() <= 5, "cursor repeated a member");
+    }
+    assert_eq!(rows.len(), 5);
+    assert_eq!(rows.iter().collect::<HashSet<_>>().len(), 5);
+    let position = |id: &UserId| rows.iter().position(|row| row == id).unwrap();
+    assert!(position(&f.brad_id) < position(&f.anna_id));
+    assert_eq!(rows.last(), Some(&f.ludo_id));
+    // Both the filter and the ordering repeat the directory predicate. One
+    // bind per email would exceed the backend parameter limit on this page.
+    query
+        .active_directory_emails
+        .extend((0..33_000).map(|id| format!("member{id}@example.test")));
+    query.size = coral_db::PageSize::new(10).unwrap();
+    for (state, expect_brad) in [
+        (OrganizationMemberState::Enabled, true),
+        (OrganizationMemberState::Invited, false),
+    ] {
+        query.state = Some(state);
+        let page = f
+            .directory
+            .list_organization_memberships_query(&f.owner, InviteMode::IdentityProvider, &query)
+            .await
+            .unwrap();
+        let contains = |id: &UserId| {
+            page.items
+                .iter()
+                .any(|item| item.membership.user_id() == id)
+        };
+        assert_eq!(contains(&f.brad_id), expect_brad);
+        assert_eq!(contains(&f.anna_id), !expect_brad);
+        assert!(!contains(&f.ludo_id));
+    }
+}
+
 // Catches: organization membership role/state/query filters misbehaving across
 // invite modes or SQLite/Postgres, or accepting a mismatched cursor shape.
 #[tokio::test]
@@ -605,6 +681,7 @@ async fn organization_memberships_query_filters_and_rejects_mismatched_cursors()
                 &f.owner,
                 InviteMode::CredentialLink,
                 &OrganizationMembershipQuery {
+                    active_directory_emails: HashSet::new(),
                     order: MemberOrder::NameAsc,
                     after: Some(MemberCursor::UserId(f.owner_id)),
                     size: coral_db::PageSize::new(2).unwrap(),

@@ -63,6 +63,10 @@ message OrganizationMembership {
   optional bool has_user_identifier = 9;
   // How an Organization Owner invites people in this deployment.
   InviteMode invite_mode = 10;
+  // Whether the Member's email matches an active directory membership.
+  // Unset when directory status was not requested or was unavailable.
+  // Display only. This does not link a sign-in identity or grant access.
+  optional bool active_in_directory = 11;
 }
 
 // Inspects the authenticated User's own current Membership and profile.
@@ -94,9 +98,11 @@ enum OrganizationMembershipOrder {
 enum OrganizationMemberState {
   // No state filter; include every current Member.
   ORGANIZATION_MEMBER_STATE_UNSPECIFIED = 0;
-  // Enabled and joined (or no join step required).
+  // Enabled and joined. Includes accepted invitations before sign-in when
+  // include_directory_status is true and the directory confirms membership.
   ORGANIZATION_MEMBER_STATE_ENABLED = 1;
-  // Enabled and awaiting first sign-in under an active invite mode.
+  // Enabled but awaiting first sign-in. Excludes confirmed acceptances when
+  // include_directory_status is true and directory status is available.
   ORGANIZATION_MEMBER_STATE_INVITED = 2;
   // Enabled with no external identifier while invites are off.
   ORGANIZATION_MEMBER_STATE_NOT_JOINED = 3;
@@ -118,6 +124,9 @@ message ListOrganizationMembershipsRequest {
   OrganizationMemberState state = 5;
   // Optional case-insensitive substring filter on display name or email.
   string query = 6;
+  // Include accepted invitations in the enabled state before first sign-in.
+  // Older servers and deployments without a Cloud directory use local state.
+  bool include_directory_status = 7;
 }
 
 // One page of current Organization Memberships.
