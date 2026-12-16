@@ -1,7 +1,5 @@
 import type { CloudPausedReason } from '@/lib/edition'
 
-export type CloudPlanId = 'team' | 'enterprise'
-
 export type CloudSubscriptionStateId =
   | 'trialing'
   | 'active'
@@ -13,20 +11,34 @@ export type CloudSubscriptionStateId =
 
 export type CloudCollectionMethodId = 'charge_automatically' | 'send_invoice'
 
+export interface BillingOption {
+  name: string
+  price: string
+  cadence: string
+  allowance: string
+  lead: string
+  highlights: string[]
+  current: boolean
+  contactSales: boolean
+  change: { id: string; label: string; confirmation: string; primary: boolean } | null
+}
+
 export interface CloudBillingView {
-  plan: CloudPlanId
-  scheduledPlan: CloudPlanId | null
+  plans: BillingOption[]
+  scheduledChange: string | null
+  overageRate: string | null
+  portalLabel: string | null
+  canSetSpendLimit: boolean
   state: CloudSubscriptionStateId
   trialEndsAt: string | null
   trialDaysLeft: number | null
   currentPeriodStart: string
   currentPeriodEnd: string
-  selfServe: boolean
   collectionMethod: CloudCollectionMethodId
   executions: {
     used: number
-    included: number
-    estimatedOverageCents: number
+    included: number | null
+    estimatedOverageCents: number | null
   }
   monthlySpendLimitCents: number | null
   executionsPausedReason: CloudPausedReason | null

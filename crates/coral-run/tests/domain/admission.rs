@@ -1283,8 +1283,7 @@ async fn the_deadline_counts_the_time_limit_from_the_start() {
 )]
 async fn cloud_execution_gate_blocks_upfront_when_paused_and_counts_only_committed_program_runs() {
     use coral_cloud::{
-        CloudBootConfig, CloudModule, CloudPlan, CloudStateSnapshot, CloudToken,
-        ExecutionsPausedReason,
+        CloudBootConfig, CloudModule, CloudStateSnapshot, CloudToken, ExecutionsPausedReason,
     };
     use coral_edition::EditionCheck;
     use coral_outbound::{Configured, EndpointUrl};
@@ -1347,7 +1346,7 @@ async fn cloud_execution_gate_blocks_upfront_when_paused_and_counts_only_committ
         cloud
             .apply_pushed_state(
                 CloudStateSnapshot {
-                    plan: CloudPlan::Team,
+                    edition: coral_edition::Edition::Community,
                     features: Vec::new(),
                     executions_paused_reason: Some(reason),
                 },
@@ -1381,7 +1380,7 @@ async fn cloud_execution_gate_blocks_upfront_when_paused_and_counts_only_committ
     cloud
         .apply_pushed_state(
             CloudStateSnapshot {
-                plan: CloudPlan::Enterprise,
+                edition: coral_edition::Edition::Enterprise,
                 features: vec!["external-secret-stores".to_owned()],
                 executions_paused_reason: None,
             },

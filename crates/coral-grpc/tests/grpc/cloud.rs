@@ -1,5 +1,5 @@
 use super::*;
-use coral_cloud::{CloudPlan, CloudStateSnapshot, CloudToken, ExecutionsPausedReason};
+use coral_cloud::{CloudStateSnapshot, CloudToken, ExecutionsPausedReason};
 use coral_edition::{
     EditionCheck, EditionInspection, EnterpriseFeature, EnterpriseFeatureId, EnterpriseFeatures,
     test_fixtures::SwitchedEdition,
@@ -48,38 +48,45 @@ async fn cloud_service_is_unregistered_and_edition_reports_unmanaged_when_cloud_
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
-    reason = "exercises Owner billing/plan/spend-cap/portal/delete wire projection and Member/enum denials on one mock Control Plane"
+    reason = "exercises Owner billing/plan/spend-cap/portal/delete wire projection and Member and invalid ID denials on one mock Control Plane"
 )]
 async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_state() {
     let cp = MockServer::start().await;
     let bearer = "cell_tok_0123456789abcdef0123456789abcdef";
     let expected_auth = format!("Bearer {bearer}");
 
-    let billing_payload = |plan: &str,
+    let billing_payload = |edition: &str,
                            features: Vec<&str>,
                            state: &str,
                            trial_ends_at: Option<&str>,
                            used: u64,
-                           included: u64,
+                           included: Option<u64>,
                            spend_limit: Option<u64>,
                            paused: Option<&str>| {
         json!({
-            "plan": plan,
-            "features": features,
-            "scheduledPlan": null,
+            "grant": {"edition": edition, "features": features, "executionsPausedReason": paused},
+            "display": {
+                "plans": [
+                    {"name":"Research", "price":"$10", "cadence":"/ month", "allowance":"1,000 runs", "lead":"Includes", "highlights":["Samples"], "current": edition == "community", "contactSales":false},
+                    {"name":"Research Plus", "price":"$20", "cadence":"/ month", "allowance":"2,000 runs", "lead":"Includes", "highlights":["Reports"], "current":edition == "enterprise", "contactSales":false,
+                        "change": {"id":"offer_411", "label":"Change to Research Plus", "confirmation":"Starts today.", "primary":true}}
+                ],
+                "portalLabel": "Manage payments",
+                "canSetSpendLimit": included.is_some(),
+                "overageRate": included.map(|_| "$2 per 1,000 runs"),
+                "scheduledChange": spend_limit.map(|_| "Switches in March.")
+            },
             "state": state,
             "trialEndsAt": trial_ends_at,
             "currentPeriodStart": "2026-12-10T00:00:00Z",
             "currentPeriodEnd": "2027-01-10T00:00:00Z",
-            "selfServe": true,
             "collectionMethod": "charge_automatically",
             "executions": {
                 "used": used,
                 "included": included,
-                "estimatedOverageCents": 0
+                "estimatedOverageCents": included.map(|_| 0)
             },
-            "monthlySpendLimitCents": spend_limit,
-            "executionsPausedReason": paused
+            "monthlySpendLimitCents": spend_limit
         })
     };
 
@@ -87,12 +94,12 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
         .and(path("/internal/v1/cell/billing"))
         .and(header("authorization", expected_auth.as_str()))
         .respond_with(ResponseTemplate::new(200).set_body_json(billing_payload(
-            "team",
+            "community",
             vec![],
             "trialing",
             Some("2026-12-24T00:00:00Z"),
             1200,
-            25_000,
+            None,
             None,
             None,
         )))
@@ -103,14 +110,14 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
     Mock::given(method("POST"))
         .and(path("/internal/v1/cell/billing/plan"))
         .and(header("authorization", expected_auth.as_str()))
-        .and(body_json(json!({ "plan": "enterprise" })))
+        .and(body_json(json!({ "changeId": "offer_411" })))
         .respond_with(ResponseTemplate::new(200).set_body_json(billing_payload(
             "enterprise",
             vec!["external-secret-stores"],
             "active",
             None,
             1200,
-            100_000,
+            Some(100_000),
             Some(60_000),
             None,
         )))
@@ -128,7 +135,7 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
             "active",
             None,
             100_000,
-            100_000,
+            Some(100_000),
             Some(0),
             Some("spend_limit_reached"),
         )))
@@ -146,7 +153,7 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
             "active",
             None,
             100_000,
-            100_000,
+            Some(100_000),
             Some(25_000_000),
             None,
         )))
@@ -164,7 +171,7 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
             "active",
             None,
             100_000,
-            100_000,
+            Some(100_000),
             None,
             None,
         )))
@@ -232,19 +239,16 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
         DENIED
     );
 
-    // Invalid plan enums fail closed with INVALID_ARGUMENT.
-    for bad_plan in [management::CloudPlan::Unspecified as i32, 999] {
-        let invalid = f
-            .cloud_service()
-            .switch_cloud_plan(request(
-                management::SwitchCloudPlanRequest { plan: bad_plan },
-                &owner_token,
-                "reef",
-            ))
-            .await
-            .unwrap_err();
-        assert_eq!((invalid.code(), error_reason(&invalid).as_str()), INVALID);
-    }
+    let invalid = f
+        .cloud_service()
+        .switch_cloud_plan(request(
+            management::SwitchCloudPlanRequest::default(),
+            &owner_token,
+            "reef",
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!((invalid.code(), error_reason(&invalid).as_str()), INVALID);
 
     // Owner GetCloudBilling, SwitchCloudPlan, SetCloudSpendLimit, Portal, Delete.
     let initial = f
@@ -257,7 +261,21 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(initial.plan, management::CloudPlan::Team as i32);
+    let display = initial.display.unwrap();
+    assert_eq!(display.portal_label, "Manage payments");
+    assert!(!display.can_set_spend_limit);
+    assert_eq!(display.scheduled_change, "");
+    assert_eq!(display.overage_rate, "");
+    let usage = initial.executions.unwrap();
+    assert_eq!(usage.used, 1200);
+    assert_eq!(usage.included, None);
+    assert_eq!(usage.estimated_overage_cents, None);
+    let [current, offered] = display.plans.as_slice() else {
+        panic!("expected both cards")
+    };
+    assert_eq!(current.name, "Research");
+    assert!(current.current);
+    assert_eq!(offered.change.as_ref().unwrap().id, "offer_411");
     assert_eq!(
         initial.state,
         management::CloudSubscriptionState::Trialing as i32
@@ -269,7 +287,7 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
         .cloud_service()
         .switch_cloud_plan(request(
             management::SwitchCloudPlanRequest {
-                plan: management::CloudPlan::Enterprise as i32,
+                change_id: "offer_411".to_owned(),
             },
             &owner_token,
             "reef",
@@ -277,7 +295,14 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(upgraded.plan, management::CloudPlan::Enterprise as i32);
+    let display = upgraded.display.unwrap();
+    assert!(display.plans.last().unwrap().current);
+    assert!(display.can_set_spend_limit);
+    assert_eq!(display.scheduled_change, "Switches in March.");
+    assert_eq!(display.overage_rate, "$2 per 1,000 runs");
+    let usage = upgraded.executions.unwrap();
+    assert_eq!(usage.included, Some(100_000));
+    assert_eq!(usage.estimated_overage_cents, Some(0));
     assert_eq!(upgraded.monthly_spend_limit_cents, Some(60_000));
 
     let capped = f
@@ -378,7 +403,7 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
         .unwrap()
         .apply_pushed_state(
             CloudStateSnapshot {
-                plan: CloudPlan::Enterprise,
+                edition: coral_edition::Edition::Enterprise,
                 features: vec!["external-secret-stores".to_owned()],
                 executions_paused_reason: Some(ExecutionsPausedReason::PaymentRequired),
             },
