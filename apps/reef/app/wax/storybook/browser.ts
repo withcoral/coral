@@ -151,6 +151,9 @@ export async function unhover(element: Element) {
   return true
 }
 
+/** The test id `paintedPixels` gives the area it takes a screenshot of, while it takes it. */
+const SCREENSHOT_AREA = 'painted-pixels-area'
+
 /**
  * What the test browser paints inside each of `parts`, an element or a box on the
  * page, as RGBA bytes, from one screenshot of `area`, which holds them all.
@@ -158,7 +161,22 @@ export async function unhover(element: Element) {
 export async function paintedPixels(area: Element, parts: (Element | DOMRectReadOnly)[]) {
   const context = await browser()
   if (!context) return null
-  const base64 = await context.page.screenshot({ element: area, save: false })
+  // The test browser finds the area by a selector after this call. Vitest turns an element
+  // into a path of tag names that gives a position only to an element with a same-tag
+  // sibling at the call. A sibling that mounts meanwhile, such as a scroll area's
+  // scrollbar once its rows overflow, then matches too, and the screenshot fails.
+  const testId = area.getAttribute('data-testid')
+  area.setAttribute('data-testid', SCREENSHOT_AREA)
+  let base64: string
+  try {
+    base64 = await context.page.screenshot({
+      element: context.page.getByTestId(SCREENSHOT_AREA),
+      save: false,
+    })
+  } finally {
+    if (testId === null) area.removeAttribute('data-testid')
+    else area.setAttribute('data-testid', testId)
+  }
   const png = Uint8Array.from(atob(base64), (character) => character.charCodeAt(0))
   const image = await createImageBitmap(new Blob([png], { type: 'image/png' }))
   const canvas = new OffscreenCanvas(image.width, image.height)
