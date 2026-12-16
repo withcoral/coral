@@ -3,7 +3,7 @@ use super::{BrowserKeys, Error, SecretKey, URL_SAFE_NO_PAD, WebPush, repository}
 use crate::approval_repository as deliveries;
 use base64::Engine as _;
 use coral_db::{Clock, Transaction, UnixNanos};
-use coral_outbound::{EndpointUrl, PushAnswer, PushClient, PushEndpoint, PushFailure, PushHosts};
+use coral_outbound::{EndpointUrl, PushClient, PushEndpoint, PushFailure, PushHosts};
 use coral_run::RequiredActionNotification;
 use coral_telemetry::metric::{self, WebPushFailure};
 use coral_telemetry::safe;
@@ -170,29 +170,29 @@ impl ApprovalDeliveries {
         tokio::select! {
             _changed = tokio::time::timeout_at(read_at + wake, changes.pause(read_at)) => Ok(()),
             // Its place is free, and the next pass reads when its retry is due.
-            sent = self.next_ended() => sent,
+            sent = self.next_send_outcome() => sent,
         }
     }
 
     /// The result of the next send to end. Never returns with no send in flight.
-    async fn next_ended(&self) -> Result<(), Error> {
+    async fn next_send_outcome(&self) -> Result<(), Error> {
         match self.sends.lock().await.join_next().await {
-            Some(sent) => Self::ended(sent),
+            Some(sent) => Self::send_outcome(sent),
             None => std::future::pending().await,
         }
     }
 
     /// A send that panicked or was canceled reads as unavailable.
-    fn ended(sent: Result<Result<(), Error>, tokio::task::JoinError>) -> Result<(), Error> {
+    fn send_outcome(sent: Result<Result<(), Error>, tokio::task::JoinError>) -> Result<(), Error> {
         sent.map_err(|_join| Error::Unavailable)?
     }
 
     /// Collect the sends that ended, and return how many more may start.
-    async fn collect(&self) -> (Result<(), Error>, u64) {
+    async fn collect_ended_sends(&self) -> (Result<(), Error>, u64) {
         let mut sends = self.sends.lock().await;
         let mut outcome = Ok(());
         while let Some(sent) = sends.try_join_next() {
-            outcome = outcome.and(Self::ended(sent));
+            outcome = outcome.and(Self::send_outcome(sent));
         }
         let free = Self::PARALLEL.saturating_sub(sends.len() as u64);
         (outcome, free)
@@ -208,18 +208,19 @@ impl ApprovalDeliveries {
         if self.push.client.is_none() {
             return Ok(false);
         }
-        let (outcome, free) = self.collect().await;
+        let (outcome, free) = self.collect_ended_sends().await;
         // Before discovery, so a request that left and returned is seen as new.
         let departed =
             deliveries::discard_departed(&self.push.database, now, DEPARTED).await? == DEPARTED;
-        // With every place taken, the pass waits for a send to end.
-        let full = |due: &[deliveries::Due]| free > 0 && due.len() as u64 == free;
+        // A read that fills every free place may have left more behind.
+        // With no place free, the pass waits for a send to end instead.
+        let fills_free_places = |due: &[deliveries::Due]| free > 0 && due.len() as u64 == free;
         let mut due = if free == 0 {
             Vec::new()
         } else {
             deliveries::due(&self.push.database, now, free).await?
         };
-        let mut more = departed || full(&due);
+        let mut more = departed || fills_free_places(&due);
         // A full batch is already waiting: observe nothing new, so that
         // unsent deliveries stay below one batch and one discovery.
         if !more {
@@ -238,7 +239,7 @@ impl ApprovalDeliveries {
             if unheld && free > 0 {
                 due = deliveries::due(&self.push.database, now, free).await?;
             }
-            more = unseen.len() as u64 == DISCOVERY || full(&due);
+            more = unseen.len() as u64 == DISCOVERY || fills_free_places(&due);
         }
         if due.is_empty() {
             return outcome.map(|()| more);
@@ -282,20 +283,31 @@ struct Rejection {
 }
 
 impl Rejection {
-    /// The service is busy or failing on 429, 408 and 5xx. The Windows push
-    /// service is also busy on 406, its answer to too many notifications.
-    /// Any other status refuses this request for good.
-    fn refused(answer: PushAnswer, windows: bool) -> Self {
-        let status = answer.status;
+    /// Why the service did not accept the POST, from a status that is no
+    /// success. A 404 or 410 ends the subscription. The service is busy or
+    /// failing on 429, 408 and 5xx. The Windows push service is also busy on
+    /// 406, its answer to too many notifications. Any other status refuses
+    /// this request for good.
+    fn reason(status: StatusCode, windows: bool) -> WebPushFailure {
+        let busy = status.is_server_error()
+            || matches!(
+                status,
+                StatusCode::TOO_MANY_REQUESTS | StatusCode::REQUEST_TIMEOUT
+            )
+            || (windows && status == StatusCode::NOT_ACCEPTABLE);
+        match status {
+            StatusCode::NOT_FOUND | StatusCode::GONE => WebPushFailure::Gone,
+            _ if busy => WebPushFailure::Busy,
+            _ => WebPushFailure::Refused,
+        }
+    }
+
+    /// Only a busy service may accept a later POST.
+    fn refused(reason: WebPushFailure, retry_after: Option<Duration>) -> Self {
         Self {
             error: Error::Refused,
-            retry: status.is_server_error()
-                || matches!(
-                    status,
-                    StatusCode::TOO_MANY_REQUESTS | StatusCode::REQUEST_TIMEOUT
-                )
-                || (windows && status == StatusCode::NOT_ACCEPTABLE),
-            retry_after: answer.retry_after,
+            retry: reason == WebPushFailure::Busy,
+            retry_after,
         }
     }
 
@@ -554,13 +566,7 @@ impl WebPush {
         if status.is_success() {
             return Ok(());
         }
-        let rejection = Rejection::refused(answer, endpoint.is_windows());
-        let gone = matches!(status, StatusCode::NOT_FOUND | StatusCode::GONE);
-        let reason = match (gone, rejection.retry) {
-            (true, _) => WebPushFailure::Gone,
-            (false, true) => WebPushFailure::Busy,
-            (false, false) => WebPushFailure::Refused,
-        };
+        let reason = Rejection::reason(status, endpoint.is_windows());
         metric::web_push_failed(reason);
         tracing::warn!(
             http.response.status_code = safe::number(status.as_u16()),
@@ -568,10 +574,10 @@ impl WebPush {
             "Web Push failed"
         );
         // Only tell Reef to unsubscribe if this response ended its registration.
-        if gone && self.remove_gone(user, endpoint).await? {
+        if reason == WebPushFailure::Gone && self.remove_gone(user, endpoint).await? {
             return Err(Error::Gone.into());
         }
-        Err(rejection)
+        Err(Rejection::refused(reason, answer.retry_after))
     }
 
     async fn remove_gone(
@@ -597,13 +603,8 @@ mod tests {
     /// One repeated after a final answer never stops.
     #[test]
     fn only_a_busy_or_unconfirmed_service_is_asked_again() {
-        let refused = |status, windows| {
-            let answer = PushAnswer {
-                status,
-                retry_after: None,
-            };
-            Rejection::refused(answer, windows)
-        };
+        let refused =
+            |status, windows| Rejection::refused(Rejection::reason(status, windows), None);
         for (status, windows, retry) in [
             (StatusCode::TOO_MANY_REQUESTS, false, true),
             (StatusCode::REQUEST_TIMEOUT, false, true),
@@ -640,11 +641,7 @@ mod tests {
     #[test]
     fn waits_double_from_ten_seconds_to_five_minutes_and_obey_the_service_up_to_an_hour() {
         let busy = |asked: Option<u64>| {
-            let answer = PushAnswer {
-                status: StatusCode::TOO_MANY_REQUESTS,
-                retry_after: asked.map(Duration::from_secs),
-            };
-            Rejection::refused(answer, false)
+            Rejection::refused(WebPushFailure::Busy, asked.map(Duration::from_secs))
         };
         for (failed, wait) in [
             (0, 10),
