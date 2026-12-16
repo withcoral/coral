@@ -275,12 +275,22 @@ export const SeparateRenewalAndUsage: Story = {
         {
           ...team,
           current: false,
-          change: { ...switchAtPeriodEnd, id: 'opaque_month', label: 'Choose monthly billing' },
+          change: {
+            ...switchAtPeriodEnd,
+            id: 'opaque_month',
+            label: 'Choose monthly billing',
+            confirmation: 'Switch to Team ($99/month) on Dec 10, 2027.',
+          },
         },
         {
           ...business,
           current: false,
-          change: { ...switchAtPeriodEnd, id: 'opaque_next', label: 'Switch at renewal' },
+          change: {
+            ...switchAtPeriodEnd,
+            id: 'opaque_next',
+            label: 'Switch at renewal',
+            confirmation: 'Switch to Business ($499/month) on Dec 10, 2027.',
+          },
         },
         { ...team, price: '$990', cadence: '/ year · Renews Dec 10, 2027' },
         {
