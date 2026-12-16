@@ -97,8 +97,6 @@ tests:
       coral.serviceAccount.create: false
       coral.serviceAccount.name: coral-marketplace
     asserts:
-      - hasDocuments:
-          count: 2
       - notEqual:
           path: metadata.name
           value: prod

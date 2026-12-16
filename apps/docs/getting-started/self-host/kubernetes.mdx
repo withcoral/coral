@@ -368,7 +368,12 @@ Each of `coral` and `web` takes these values, as Kubernetes writes them:
 
 An `extraEnv` entry cannot set a variable that the chart sets, such as `CORAL_ENDPOINT`. Use the chart's value for it instead.
 
-To run the `coral` pods as a ServiceAccount that you made, such as with `eksctl create iamserviceaccount`, set `coral.serviceAccount.create: false` and give its name in `coral.serviceAccount.name`. The chart then makes no ServiceAccount for `coral`, and refuses `coral.serviceAccount.annotations`: put them on your ServiceAccount. The name cannot be one of the chart's other ServiceAccounts, such as `coral-web`. With `create: true`, `coral.serviceAccount.name` names the ServiceAccount that the chart makes.
+To change the `coral` pods' ServiceAccount:
+
+- To give the ServiceAccount that the chart makes another name, set `coral.serviceAccount.name`.
+- To run the pods as a ServiceAccount that you made, such as with `eksctl create iamserviceaccount`, set `coral.serviceAccount.create: false` and give its name in `coral.serviceAccount.name`. The chart then makes no ServiceAccount for `coral`. Put its annotations on your ServiceAccount: the chart refuses `coral.serviceAccount.annotations`.
+
+The name cannot be one of the chart's other ServiceAccounts, such as `coral-web`. If you change the name, use it in place of `coral` in the steps below.
 
 Run Executors take only `extraEnv`, with a `name` and a `value`. They run as their own ServiceAccount, `coral-run-executor`, with no annotations. A Run Executor reads no Secret but its token's, and has no volume. Do not put a secret in its `extraEnv`.
 

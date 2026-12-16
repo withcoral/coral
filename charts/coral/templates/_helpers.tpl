@@ -14,6 +14,8 @@ name may not have, so the render fails on one.
 {{/*
 The ServiceAccount the coral pods run as: coral.serviceAccount.name, or the
 release name. With coral.serviceAccount.create false, the install made it.
+The render fails on web's or the Run Executors' name, so that cloud access
+meant for coral reaches only coral.
 */}}
 {{- define "coral.serviceAccountName" -}}
 {{- $fullname := include "coral.fullname" . -}}
