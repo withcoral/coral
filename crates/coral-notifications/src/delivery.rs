@@ -177,9 +177,14 @@ impl ApprovalDeliveries {
     /// The result of the next send to end. Never returns with no send in flight.
     async fn next_ended(&self) -> Result<(), Error> {
         match self.sends.lock().await.join_next().await {
-            Some(sent) => sent.map_err(|_join| Error::Unavailable)?,
+            Some(sent) => Self::ended(sent),
             None => std::future::pending().await,
         }
+    }
+
+    /// A send that panicked or was canceled reads as unavailable.
+    fn ended(sent: Result<Result<(), Error>, tokio::task::JoinError>) -> Result<(), Error> {
+        sent.map_err(|_join| Error::Unavailable)?
     }
 
     /// Collect the sends that ended, and return how many more may start.
@@ -187,10 +192,7 @@ impl ApprovalDeliveries {
         let mut sends = self.sends.lock().await;
         let mut outcome = Ok(());
         while let Some(sent) = sends.try_join_next() {
-            outcome = outcome.and(
-                sent.map_err(|_join| Error::Unavailable)
-                    .and_then(|sent| sent),
-            );
+            outcome = outcome.and(Self::ended(sent));
         }
         let free = Self::PARALLEL.saturating_sub(sends.len() as u64);
         (outcome, free)
@@ -212,7 +214,11 @@ impl ApprovalDeliveries {
             deliveries::discard_departed(&self.push.database, now, DEPARTED).await? == DEPARTED;
         // With every place taken, the pass waits for a send to end.
         let full = |due: &[deliveries::Due]| free > 0 && due.len() as u64 == free;
-        let mut due = deliveries::due(&self.push.database, now, free).await?;
+        let mut due = if free == 0 {
+            Vec::new()
+        } else {
+            deliveries::due(&self.push.database, now, free).await?
+        };
         let mut more = departed || full(&due);
         // A full batch is already waiting: observe nothing new, so that
         // unsent deliveries stay below one batch and one discovery.
@@ -229,7 +235,7 @@ impl ApprovalDeliveries {
                 }
             }
             // A held request is not due in the pass that first sees it.
-            if unheld {
+            if unheld && free > 0 {
                 due = deliveries::due(&self.push.database, now, free).await?;
             }
             more = unseen.len() as u64 == DISCOVERY || full(&due);
@@ -324,14 +330,6 @@ impl From<Error> for Rejection {
     }
 }
 
-/// How one send of a claimed delivery ended.
-enum Sent {
-    /// The service accepted it, or no later send can succeed.
-    Complete,
-    /// The service may accept a later send, after this wait.
-    Retry(Duration),
-}
-
 enum Preparation {
     Obsolete,
     Blocked,
@@ -372,10 +370,10 @@ impl WebPush {
                 if now.saturating_add(PushClient::TIMEOUT) >= until {
                     return Ok(());
                 }
-                let sent = self
+                let retry = self
                     .send_approval(client, &claim, &approval, key, now)
                     .await?;
-                if let Sent::Retry(wait) = sent {
+                if let Some(wait) = retry {
                     // A result that arrives after the claim lapsed changes
                     // nothing: the holder of the next claim decides.
                     let now = clock.now();
@@ -433,6 +431,8 @@ impl WebPush {
         })))
     }
 
+    /// Returns the wait before the next send. None completes the delivery:
+    /// the service accepted it, or no later send can succeed.
     /// A failed removal of a gone browser keeps the claim, so the send
     /// repeats once it lapses.
     async fn send_approval(
@@ -442,12 +442,12 @@ impl WebPush {
         approval: &PreparedApproval,
         key: &SecretKey,
         now: UnixNanos,
-    ) -> Result<Sent, Error> {
+    ) -> Result<Option<Duration>, Error> {
         let user = &claim.due.recipient.user;
         let action = &approval.action;
         let ttl = action.deadline.saturating_duration_since(now);
         if ttl.is_zero() {
-            return Ok(Sent::Complete);
+            return Ok(None);
         }
         let message = Notification {
             title: &action.title,
@@ -460,14 +460,12 @@ impl WebPush {
             .post(client, user, &approval.browser, key, &message, now)
             .await
         {
-            Ok(()) => Ok(Sent::Complete),
+            Ok(()) => Ok(None),
             Err(Rejection {
                 error: error @ Error::Database(_),
                 ..
             }) => Err(error),
-            Err(rejection) => Ok(rejection
-                .wait(claim.due.attempts)
-                .map_or(Sent::Complete, Sent::Retry)),
+            Err(rejection) => Ok(rejection.wait(claim.due.attempts)),
         }
     }
 
@@ -556,11 +554,7 @@ impl WebPush {
         if status.is_success() {
             return Ok(());
         }
-        let windows = endpoint
-            .as_url()
-            .host_str()
-            .is_some_and(|host| host.ends_with(".notify.windows.com"));
-        let rejection = Rejection::refused(answer, windows);
+        let rejection = Rejection::refused(answer, endpoint.is_windows());
         let gone = matches!(status, StatusCode::NOT_FOUND | StatusCode::GONE);
         let reason = match (gone, rejection.retry) {
             (true, _) => WebPushFailure::Gone,
