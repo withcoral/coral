@@ -59,7 +59,7 @@ export async function approvalPush(context: TestContext) {
       'ledger',
       { authentication: 'No authentication' },
     )
-    await page.goto(path)
+    expect((await page.goto(path))?.status()).toBe(200)
     await setToolPolicy(page, 'charge', 'Ask')
   })
   await api.activity.getWebPushKey({})
