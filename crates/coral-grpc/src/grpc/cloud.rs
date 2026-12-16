@@ -2,7 +2,7 @@ use super::status::{self, invalid, safe_status};
 use super::{GrpcServices, management as wire};
 use coral_cloud::{
     CloudBilling, CloudCollectionMethod, CloudError, CloudModule, CloudSubscriptionState,
-    ExecutionsPausedReason, PlanChange,
+    ExecutionsPausedReason,
 };
 use tonic::{Code, Request, Response, Status};
 
@@ -17,27 +17,6 @@ pub(super) const fn paused_reason(
         Some(ExecutionsPausedReason::SpendLimitReached) => {
             wire::CloudExecutionsPausedReason::SpendLimitReached
         }
-    }
-}
-
-// Keep the previous Reef release working through a rolling update (ADR 0046).
-fn legacy_plan(plan: Option<&str>) -> wire::CloudPlan {
-    match plan {
-        Some("team") => wire::CloudPlan::Team,
-        Some("enterprise") => wire::CloudPlan::Enterprise,
-        _ => wire::CloudPlan::Unspecified,
-    }
-}
-
-fn plan_change(request: &wire::SwitchCloudPlanRequest) -> Result<PlanChange<'_>, Status> {
-    match (
-        wire::CloudPlan::try_from(request.plan),
-        request.change_id.as_str(),
-    ) {
-        (Ok(wire::CloudPlan::Team), "") => Ok(PlanChange::Plan("team")),
-        (Ok(wire::CloudPlan::Enterprise), "") => Ok(PlanChange::Plan("enterprise")),
-        (Ok(wire::CloudPlan::Unspecified), id) if !id.is_empty() => Ok(PlanChange::ChangeId(id)),
-        _ => Err(invalid()),
     }
 }
 
@@ -62,21 +41,29 @@ const fn collection_method(method: CloudCollectionMethod) -> wire::CloudCollecti
 }
 
 fn billing_wire(summary: CloudBilling) -> wire::CloudBilling {
+    let display = summary.display;
     wire::CloudBilling {
-        plan: legacy_plan(summary.grant.plan.as_deref()).into(),
-        features: summary.grant.features,
-        scheduled_plan: legacy_plan(summary.scheduled_plan.as_deref()).into(),
-        display: summary.display.map(|display| wire::CloudBillingDisplay {
-            plan_label: display.plan_label,
+        display: Some(wire::CloudBillingDisplay {
             scheduled_change: display.scheduled_change.unwrap_or_default(),
             overage_rate: display.overage_rate.unwrap_or_default(),
-            available_changes: display
-                .available_changes
+            plans: display
+                .plans
                 .into_iter()
-                .map(|change| wire::CloudBillingChange {
-                    id: change.id,
-                    label: change.label,
-                    confirmation: change.confirmation,
+                .map(|plan| wire::CloudBillingOption {
+                    name: plan.name,
+                    price: plan.price,
+                    cadence: plan.cadence,
+                    allowance: plan.allowance,
+                    lead: plan.lead,
+                    highlights: plan.highlights,
+                    current: plan.current,
+                    contact_sales: plan.contact_sales,
+                    change: plan.change.map(|change| wire::CloudBillingChange {
+                        id: change.id,
+                        label: change.label,
+                        confirmation: change.confirmation,
+                        primary: change.primary,
+                    }),
                 })
                 .collect(),
             portal_label: display.portal_label.unwrap_or_default(),
@@ -86,7 +73,6 @@ fn billing_wire(summary: CloudBilling) -> wire::CloudBilling {
         trial_ends_at: summary.trial_ends_at.unwrap_or_default(),
         current_period_start: summary.current_period_start,
         current_period_end: summary.current_period_end,
-        self_serve: summary.self_serve,
         collection_method: collection_method(summary.collection_method).into(),
         executions: Some(wire::CloudExecutionUsage {
             used: summary.executions.used,
@@ -140,9 +126,8 @@ impl wire::cloud_service_server::CloudService for GrpcServices {
     ) -> Result<Response<wire::CloudBilling>, Status> {
         let actor = self.management_user(&request).await?;
         let cloud = self.require_cloud()?;
-        let change = plan_change(request.get_ref())?;
         let summary = cloud
-            .switch_plan(&actor, change)
+            .switch_plan(&actor, &request.get_ref().change_id)
             .await
             .map_err(|failure| error(&failure))?;
         Ok(Response::new(billing_wire(summary)))

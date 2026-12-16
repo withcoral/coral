@@ -1154,3 +1154,44 @@ async fn assert_each_row<const N: usize>(
         assert_eq!(rows, [(a, b, c)], "{query}");
     }
 }
+
+// A Cell can restart before the Control Plane is reachable. Keep access, pause
+// state and the revision that protects a newer push from a stale poll.
+#[tokio::test]
+async fn upgrade_preserves_the_last_cloud_grant() {
+    let before = coral_test_support::migration_plan_before(step_named("cloud grant"));
+    for (plan, edition, features) in [
+        ("team", "community", "[]"),
+        ("enterprise", "enterprise", r#"["external-secret-stores"]"#),
+    ] {
+        let fixture = TestDatabase::new(&before).await.unwrap();
+        fixture
+            .execute_fixture_sql(&format!(
+                "INSERT INTO cloud_state (singleton, revision, plan, features_json, executions_paused_reason, synced_at)
+                 VALUES (1, 7, '{plan}', '{features}', 'payment_required', 42)"
+            ))
+            .await
+            .unwrap();
+        fixture.upgrade().await.unwrap();
+        let db = fixture.database();
+        let mut tx = db.begin_read_snapshot().await.unwrap();
+        let grants: Vec<(i64, String, String, String, i64)> = tx
+            .fetch_all_sql(
+                "SELECT revision, edition, features_json, executions_paused_reason, synced_at FROM cloud_grant",
+                Values(vec![]),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            grants,
+            [(
+                7,
+                edition.into(),
+                features.into(),
+                "payment_required".into(),
+                42
+            )]
+        );
+        tx.commit().await.unwrap();
+    }
+}

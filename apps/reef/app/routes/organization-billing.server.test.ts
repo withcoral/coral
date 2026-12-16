@@ -7,7 +7,6 @@ import { csrfTokenForRequest } from '@/auth/csrf.server'
 import {
   CloudBillingSchema,
   CloudCollectionMethod,
-  CloudPlan,
   CloudSubscriptionState,
 } from '@/generated/coral/management/v1/cloud_pb'
 import { CloudExecutionsPausedReason } from '@/generated/coral/management/v1/edition_pb'
@@ -18,6 +17,17 @@ const coral = vi.hoisted(() => ({ transport: undefined as unknown }))
 vi.mock('@/lib/coral-request.server', () => ({
   managementTransportForRequest: () => coral.transport,
 }))
+
+const research = {
+  name: 'Research',
+  price: '£270',
+  cadence: '/ year',
+  allowance: '15,000 runs',
+  lead: 'Includes',
+  highlights: ['Sample reports'],
+  current: true,
+  contactSales: false,
+}
 
 let billing: MessageInitShape<typeof CloudBillingSchema>
 let portalUrl = 'https://billing.stripe.com/p/session/test_123'
@@ -30,14 +40,11 @@ beforeEach(() => {
   vi.resetAllMocks()
   portalUrl = 'https://billing.stripe.com/p/session/test_123'
   billing = {
-    plan: CloudPlan.TEAM,
-    features: [],
-    scheduledPlan: CloudPlan.UNSPECIFIED,
+    display: { plans: [research], portalLabel: 'Manage card & invoices' },
     state: CloudSubscriptionState.TRIALING,
     trialEndsAt: '2026-12-24T00:00:00Z',
     currentPeriodStart: '2026-12-10T00:00:00Z',
     currentPeriodEnd: '2027-01-10T00:00:00Z',
-    selfServe: true,
     collectionMethod: CloudCollectionMethod.CHARGE_AUTOMATICALLY,
     executions: {
       used: 1200n,
@@ -118,9 +125,8 @@ it('projects current plan, trial state, usage, and optional spend limit', async 
     billing.executionsPausedReason = CloudExecutionsPausedReason.SPEND_LIMIT_REACHED
     const result = await load()
     expect(result.data.view).toEqual({
-      planLabel: 'Team',
+      plans: [{ ...research, change: null }],
       scheduledChange: null,
-      availableChanges: [],
       overageRate: null,
       portalLabel: 'Manage card & invoices',
       canSetSpendLimit: false,
@@ -129,7 +135,6 @@ it('projects current plan, trial state, usage, and optional spend limit', async 
       trialDaysLeft: 14,
       currentPeriodStart: '2026-12-10T00:00:00Z',
       currentPeriodEnd: '2027-01-10T00:00:00Z',
-      selfServe: true,
       collectionMethod: 'charge_automatically',
       executions: {
         used: 1200,
@@ -144,26 +149,30 @@ it('projects current plan, trial state, usage, and optional spend limit', async 
   }
 })
 
-it('keeps scheduled changes visible when the previous Coral has no display terms', async () => {
-  billing.plan = CloudPlan.ENTERPRISE
-  billing.scheduledPlan = CloudPlan.TEAM
-  expect((await load()).data.view).toMatchObject({
-    scheduledChange: 'Switches to Team on Jan 10, 2027.',
-    availableChanges: [],
-  })
+it('refuses missing or ambiguous current terms', async () => {
+  for (const display of [undefined, { plans: [] }, { plans: [research, research] }]) {
+    billing.display = display
+    await expect(load()).rejects.toMatchObject({ status: 503 })
+  }
 })
 
 it('uses the offered terms even for a Plan unknown to Reef and submits only the change ID', async () => {
-  billing.plan = CloudPlan.UNSPECIFIED
   billing.display = {
-    planLabel: 'Research (annual)',
+    plans: [
+      {
+        ...research,
+        change: {
+          id: 'opaque_411',
+          label: 'Keep Research',
+          confirmation: 'Keep your current terms.',
+          primary: false,
+        },
+      },
+    ],
     scheduledChange: 'Switches in March.',
     overageRate: '$2 per 1,000 runs',
     portalLabel: 'View invoices',
     canSetSpendLimit: true,
-    availableChanges: [
-      { id: 'opaque_411', label: 'Keep Research', confirmation: 'Keep your current terms.' },
-    ],
   }
   expect((await load()).data.view).toMatchObject(billing.display)
   const updated = await post({ intent: 'switchPlan', changeId: 'opaque_411' })

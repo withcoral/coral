@@ -1,4 +1,4 @@
-//! Persistence for `cloud_state` and `cloud_execution_buckets`.
+//! Persistence for `cloud_grant` and `cloud_execution_buckets`.
 
 use std::time::Duration;
 
@@ -6,7 +6,6 @@ use coral_db::{Transaction, UnixNanos};
 use sea_query::{Cond, Expr, ExprTrait as _, Iden, OnConflict, Order, Query};
 
 use crate::{CloudError, CloudStateSnapshot, ExecutionsPausedReason};
-use coral_edition::Edition;
 
 pub(crate) const BUCKET_SPAN: Duration = Duration::from_mins(5);
 /// Control Plane rejects buckets older than 35 days (`840` hours; `coral-cloud#618`).
@@ -17,11 +16,11 @@ const BUCKET_SPAN_NANOS: i64 = 300_000_000_000;
 const _: () = assert!(BUCKET_SPAN.as_secs() * 1_000_000_000 == 300_000_000_000);
 
 #[derive(Iden)]
-enum CloudState {
+enum CloudGrant {
     Table,
     Singleton,
     Revision,
-    Plan,
+    Edition,
     FeaturesJson,
     ExecutionsPausedReason,
     SyncedAt,
@@ -169,15 +168,6 @@ pub(crate) async fn prune_buckets(
     Ok(())
 }
 
-// Keep the two existing storage spellings while the previous release shares this
-// database. They encode Edition alone, regardless of the Subscription's Plan.
-const fn stored_edition(edition: Edition) -> &'static str {
-    match edition {
-        Edition::Community => "team",
-        Edition::Enterprise => "enterprise",
-    }
-}
-
 pub(crate) struct StoredCloudState {
     pub revision: i64,
     pub snapshot: CloudStateSnapshot,
@@ -187,7 +177,7 @@ pub(crate) struct StoredCloudState {
 #[derive(sqlx::FromRow)]
 struct CloudStateRow {
     revision: i64,
-    plan: String,
+    edition: String,
     features_json: String,
     executions_paused_reason: Option<String>,
     synced_at: UnixNanos,
@@ -198,19 +188,16 @@ impl TryFrom<CloudStateRow> for StoredCloudState {
 
     fn try_from(row: CloudStateRow) -> Result<Self, Self::Error> {
         if row.revision < 1 {
-            return Err(CloudError::CorruptData("invalid cloud_state.revision"));
+            return Err(CloudError::CorruptData("invalid cloud_grant.revision"));
         }
-        let edition = match row.plan.as_str() {
-            "team" => Edition::Community,
-            "enterprise" => Edition::Enterprise,
-            _ => return Err(CloudError::CorruptData("unrecognized cloud_state.plan")),
-        };
+        let edition = crate::parse_edition(&row.edition)
+            .ok_or(CloudError::CorruptData("unrecognized cloud_grant.edition"))?;
         let features: Vec<String> = serde_json::from_str(&row.features_json)
-            .map_err(|_error| CloudError::CorruptData("invalid cloud_state.features_json"))?;
+            .map_err(|_error| CloudError::CorruptData("invalid cloud_grant.features_json"))?;
         let executions_paused_reason = match row.executions_paused_reason.as_deref() {
             None => None,
             Some(raw) => Some(ExecutionsPausedReason::parse(raw).ok_or(
-                CloudError::CorruptData("unrecognized cloud_state.executions_paused_reason"),
+                CloudError::CorruptData("unrecognized cloud_grant.executions_paused_reason"),
             )?),
         };
         Ok(Self {
@@ -232,14 +219,14 @@ pub(crate) async fn load_state(
         .fetch_optional(
             Query::select()
                 .columns([
-                    CloudState::Revision,
-                    CloudState::Plan,
-                    CloudState::FeaturesJson,
-                    CloudState::ExecutionsPausedReason,
-                    CloudState::SyncedAt,
+                    CloudGrant::Revision,
+                    CloudGrant::Edition,
+                    CloudGrant::FeaturesJson,
+                    CloudGrant::ExecutionsPausedReason,
+                    CloudGrant::SyncedAt,
                 ])
-                .from(CloudState::Table)
-                .and_where(Expr::col(CloudState::Singleton).eq(1_i64))
+                .from(CloudGrant::Table)
+                .and_where(Expr::col(CloudGrant::Singleton).eq(1_i64))
                 .to_owned(),
         )
         .await?;
@@ -252,40 +239,40 @@ pub(crate) async fn upsert_authoritative_state(
     synced_at: UnixNanos,
 ) -> Result<StoredCloudState, CloudError> {
     let features_json = serde_json::to_string(&snapshot.features)
-        .map_err(|_error| CloudError::CorruptData("failed to encode cloud_state.features_json"))?;
+        .map_err(|_error| CloudError::CorruptData("failed to encode cloud_grant.features_json"))?;
     let paused = snapshot
         .executions_paused_reason
         .map(ExecutionsPausedReason::as_str);
     tx.execute(
         Query::insert()
-            .into_table(CloudState::Table)
+            .into_table(CloudGrant::Table)
             .columns([
-                CloudState::Singleton,
-                CloudState::Revision,
-                CloudState::Plan,
-                CloudState::FeaturesJson,
-                CloudState::ExecutionsPausedReason,
-                CloudState::SyncedAt,
+                CloudGrant::Singleton,
+                CloudGrant::Revision,
+                CloudGrant::Edition,
+                CloudGrant::FeaturesJson,
+                CloudGrant::ExecutionsPausedReason,
+                CloudGrant::SyncedAt,
             ])
             .values_panic([
                 Expr::val(1_i64),
                 Expr::val(1_i64),
-                Expr::val(stored_edition(snapshot.edition)),
+                Expr::val(snapshot.edition.as_str()),
                 Expr::val(features_json),
                 Expr::val(paused),
                 Expr::val(synced_at),
             ])
             .on_conflict(
-                OnConflict::column(CloudState::Singleton)
+                OnConflict::column(CloudGrant::Singleton)
                     .value(
-                        CloudState::Revision,
-                        Expr::col((CloudState::Table, CloudState::Revision)).add(1_i64),
+                        CloudGrant::Revision,
+                        Expr::col((CloudGrant::Table, CloudGrant::Revision)).add(1_i64),
                     )
                     .update_columns([
-                        CloudState::Plan,
-                        CloudState::FeaturesJson,
-                        CloudState::ExecutionsPausedReason,
-                        CloudState::SyncedAt,
+                        CloudGrant::Edition,
+                        CloudGrant::FeaturesJson,
+                        CloudGrant::ExecutionsPausedReason,
+                        CloudGrant::SyncedAt,
                     ])
                     .to_owned(),
             )
@@ -293,7 +280,7 @@ pub(crate) async fn upsert_authoritative_state(
     )
     .await?;
     load_state(tx).await?.ok_or(CloudError::CorruptData(
-        "missing cloud_state row after upsert",
+        "missing cloud_grant row after upsert",
     ))
 }
 
@@ -304,7 +291,7 @@ pub(crate) async fn upsert_polled_state(
     observed_revision: Option<i64>,
 ) -> Result<StoredCloudState, CloudError> {
     let features_json = serde_json::to_string(&snapshot.features)
-        .map_err(|_error| CloudError::CorruptData("failed to encode cloud_state.features_json"))?;
+        .map_err(|_error| CloudError::CorruptData("failed to encode cloud_grant.features_json"))?;
     let paused = snapshot
         .executions_paused_reason
         .map(ExecutionsPausedReason::as_str);
@@ -312,25 +299,25 @@ pub(crate) async fn upsert_polled_state(
         None => {
             tx.execute(
                 Query::insert()
-                    .into_table(CloudState::Table)
+                    .into_table(CloudGrant::Table)
                     .columns([
-                        CloudState::Singleton,
-                        CloudState::Revision,
-                        CloudState::Plan,
-                        CloudState::FeaturesJson,
-                        CloudState::ExecutionsPausedReason,
-                        CloudState::SyncedAt,
+                        CloudGrant::Singleton,
+                        CloudGrant::Revision,
+                        CloudGrant::Edition,
+                        CloudGrant::FeaturesJson,
+                        CloudGrant::ExecutionsPausedReason,
+                        CloudGrant::SyncedAt,
                     ])
                     .values_panic([
                         Expr::val(1_i64),
                         Expr::val(1_i64),
-                        Expr::val(stored_edition(snapshot.edition)),
+                        Expr::val(snapshot.edition.as_str()),
                         Expr::val(features_json),
                         Expr::val(paused),
                         Expr::val(synced_at),
                     ])
                     .on_conflict(
-                        OnConflict::column(CloudState::Singleton)
+                        OnConflict::column(CloudGrant::Singleton)
                             .do_nothing()
                             .to_owned(),
                     )
@@ -341,28 +328,25 @@ pub(crate) async fn upsert_polled_state(
         Some(revision) => {
             tx.execute(
                 Query::update()
-                    .table(CloudState::Table)
+                    .table(CloudGrant::Table)
                     .values([
                         (
-                            CloudState::Revision,
-                            Expr::col((CloudState::Table, CloudState::Revision)).add(1_i64),
+                            CloudGrant::Revision,
+                            Expr::col((CloudGrant::Table, CloudGrant::Revision)).add(1_i64),
                         ),
-                        (
-                            CloudState::Plan,
-                            Expr::val(stored_edition(snapshot.edition)),
-                        ),
-                        (CloudState::FeaturesJson, Expr::val(features_json)),
-                        (CloudState::ExecutionsPausedReason, Expr::val(paused)),
-                        (CloudState::SyncedAt, Expr::val(synced_at)),
+                        (CloudGrant::Edition, Expr::val(snapshot.edition.as_str())),
+                        (CloudGrant::FeaturesJson, Expr::val(features_json)),
+                        (CloudGrant::ExecutionsPausedReason, Expr::val(paused)),
+                        (CloudGrant::SyncedAt, Expr::val(synced_at)),
                     ])
-                    .and_where(Expr::col(CloudState::Singleton).eq(1_i64))
-                    .and_where(Expr::col(CloudState::Revision).eq(revision))
+                    .and_where(Expr::col(CloudGrant::Singleton).eq(1_i64))
+                    .and_where(Expr::col(CloudGrant::Revision).eq(revision))
                     .to_owned(),
             )
             .await?;
         }
     }
     load_state(tx).await?.ok_or(CloudError::CorruptData(
-        "missing cloud_state row after polled upsert",
+        "missing cloud_grant row after polled upsert",
     ))
 }

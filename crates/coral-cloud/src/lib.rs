@@ -84,10 +84,12 @@ impl ExecutionsPausedReason {
     }
 }
 
-/// Runtime grant persisted in `cloud_state`. Commercial Plans never enter the cache.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Runtime grant persisted in `cloud_grant`. Commercial Plans never enter the cache.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CloudStateSnapshot {
     /// Edition the Control Plane grants to this Cell.
+    #[serde(deserialize_with = "deserialize_edition")]
     pub edition: Edition,
     /// Enabled Enterprise Feature IDs.
     pub features: Vec<String>,
@@ -103,39 +105,19 @@ impl CloudStateSnapshot {
     }
 }
 
-/// Grant fields shared by polling, billing responses and lifecycle pushes.
-/// A previous Control Plane sends only `plan`. Only its two known values are valid.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GrantResponse {
-    /// Explicit runtime Edition, independent of the product name.
-    pub edition: Option<String>,
-    /// Previous wire format, also projected to previous Reef releases.
-    pub plan: Option<String>,
-    /// Enabled Enterprise Feature IDs.
-    pub features: Vec<String>,
-    /// Why new runs are paused.
-    pub executions_paused_reason: Option<ExecutionsPausedReason>,
+fn parse_edition(value: &str) -> Option<Edition> {
+    match value {
+        "community" => Some(Edition::Community),
+        "enterprise" => Some(Edition::Enterprise),
+        _ => None,
+    }
 }
 
-impl GrantResponse {
-    /// Decode the runtime grant without inferring access from an unfamiliar Plan.
-    ///
-    /// # Errors
-    ///
-    /// Rejects missing or unrecognized Editions.
-    pub fn snapshot(&self) -> Result<CloudStateSnapshot, CloudError> {
-        let edition = match (self.edition.as_deref(), self.plan.as_deref()) {
-            (Some("community"), _) | (None, Some("team")) => Edition::Community,
-            (Some("enterprise"), _) | (None, Some("enterprise")) => Edition::Enterprise,
-            _ => return Err(CloudError::ControlPlaneUnavailable),
-        };
-        Ok(CloudStateSnapshot {
-            edition,
-            features: self.features.clone(),
-            executions_paused_reason: self.executions_paused_reason,
-        })
-    }
+fn deserialize_edition<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Edition, D::Error> {
+    parse_edition(&String::deserialize(deserializer)?)
+        .ok_or_else(|| serde::de::Error::custom("unknown cloud edition"))
 }
 
 /// Subscription lifecycle state reported by `GET ${cloud.url}/billing`.
@@ -178,32 +160,44 @@ pub struct CloudExecutionUsage {
     pub estimated_overage_cents: u64,
 }
 
-/// A submitted offer, or a request from the previous Reef release (ADR 0046).
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum PlanChange<'a> {
-    /// Opaque identifier from the Control Plane.
-    ChangeId(&'a str),
-    /// Compatibility with the previous management protobuf.
-    Plan(&'a str),
-}
-
 /// Commercial terms and allowed actions, rendered as plain text in Reef.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BillingDisplay {
-    /// Current Plan and price or contract label.
-    pub plan_label: String,
+    /// Plan comparisons, with exactly one current Plan.
+    pub plans: Vec<BillingOption>,
     /// Pending change and effective date.
     pub scheduled_change: Option<String>,
     /// Rate description for additional runs.
     pub overage_rate: Option<String>,
-    /// Changes the Owner can currently confirm.
-    pub available_changes: Vec<BillingChange>,
     /// Action to open the payment portal, if available.
     pub portal_label: Option<String>,
     /// Whether the Owner can edit the overage limit.
     pub can_set_spend_limit: bool,
+}
+
+/// One Plan on the comparison page. Only the Control Plane interprets its terms.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BillingOption {
+    /// Display name.
+    pub name: String,
+    /// Formatted price or contract label.
+    pub price: String,
+    /// Billing frequency, empty for custom pricing.
+    pub cadence: String,
+    /// Included runs or contract duration.
+    pub allowance: String,
+    /// Introduction to the highlights.
+    pub lead: String,
+    /// Included benefits.
+    pub highlights: Vec<String>,
+    /// This is the Organization's current Plan.
+    pub current: bool,
+    /// Offer a link to contact sales.
+    pub contact_sales: bool,
+    /// Change the Owner can currently confirm, if any.
+    pub change: Option<BillingChange>,
 }
 
 /// An offer to change the Subscription.
@@ -216,19 +210,18 @@ pub struct BillingChange {
     pub label: String,
     /// Terms the Owner confirms.
     pub confirmation: String,
+    /// Emphasize this action in the comparison.
+    pub primary: bool,
 }
 
 /// Organization billing summary returned by Control Plane `/billing*` endpoints.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudBilling {
-    /// Absent on the previous Control Plane.
-    pub display: Option<BillingDisplay>,
+    /// Commercial terms for the Owner.
+    pub display: BillingDisplay,
     /// Runtime grant returned with the view to apply changes immediately.
-    #[serde(flatten)]
-    pub grant: GrantResponse,
-    /// Previous Reef releases display this field.
-    pub scheduled_plan: Option<String>,
+    pub grant: CloudStateSnapshot,
     /// Current Subscription state.
     pub state: CloudSubscriptionState,
     /// ISO-8601 trial end timestamp when `state == Trialing`.
@@ -237,8 +230,6 @@ pub struct CloudBilling {
     pub current_period_start: String,
     /// ISO-8601 current billing-period end timestamp.
     pub current_period_end: String,
-    /// Whether Owners can self-serve Plan switches and card management.
-    pub self_serve: bool,
     /// Payment collection method (`Card` vs `Invoice`).
     pub collection_method: CloudCollectionMethod,
     /// Current billing-period Execution counts and estimated overage.
@@ -256,7 +247,7 @@ pub enum CloudBootError {
     /// Outbound HTTP client construction failed.
     #[error("failed to build [cloud] HTTP client: {0}")]
     HttpClient(#[source] reqwest::Error),
-    /// Reading persisted `cloud_state` failed.
+    /// Reading persisted `cloud_grant` failed.
     #[error(transparent)]
     Cloud(#[from] CloudError),
 }
@@ -282,7 +273,7 @@ pub enum CloudError {
     /// Organization authority could not be verified.
     #[error("Organization authority is unavailable")]
     Unavailable,
-    /// Stored `cloud_state` or `cloud_execution_buckets` data does not match Coral's schema.
+    /// Stored `cloud_grant` or `cloud_execution_buckets` data does not match Coral's schema.
     #[error("cloud state is corrupt: {0}")]
     CorruptData(&'static str),
     /// Database error.
@@ -379,7 +370,7 @@ pub struct CloudBootConfig {
     pub human_interface: Url,
 }
 
-/// Deep module owning `[cloud]` Control Plane communication, durable `cloud_state`
+/// Deep module owning `[cloud]` Control Plane communication, durable `cloud_grant`
 /// caching, live [`EditionCheck`] updates, Execution bucket metering, and
 /// Organization Owner billing and deletion workflows.
 #[derive(Clone)]
@@ -419,12 +410,12 @@ impl fmt::Debug for CloudModule {
 }
 
 impl CloudModule {
-    /// Loads any persisted `cloud_state` snapshot, configures `edition` for `[cloud]`,
+    /// Loads any persisted `cloud_grant` snapshot, configures `edition` for `[cloud]`,
     /// and initializes [`CloudModule`] with cached Enterprise Features and pause state.
     ///
     /// # Errors
     ///
-    /// Fails if `edition` refuses `url`, if persisted `cloud_state` cannot be read,
+    /// Fails if `edition` refuses `url`, if persisted `cloud_grant` cannot be read,
     /// or if the outbound HTTP client cannot be constructed.
     pub async fn boot(config: CloudBootConfig) -> Result<Self, CloudBootError> {
         let CloudBootConfig {
@@ -583,7 +574,7 @@ impl CloudModule {
     ///
     /// # Errors
     ///
-    /// Returns a database error if `cloud_state` cannot be persisted.
+    /// Returns a database error if `cloud_grant` cannot be persisted.
     pub async fn apply_pushed_state(
         &self,
         snapshot: CloudStateSnapshot,
@@ -596,11 +587,11 @@ impl CloudModule {
         Ok(())
     }
 
-    /// Refreshes [`EditionCheck`] and cached pause state from persisted `cloud_state`.
+    /// Refreshes [`EditionCheck`] and cached pause state from persisted `cloud_grant`.
     ///
     /// # Errors
     ///
-    /// Returns a database or corruption error if `cloud_state` cannot be read or decoded.
+    /// Returns a database or corruption error if `cloud_grant` cannot be read or decoded.
     pub async fn refresh_from_database(&self) -> Result<(), CloudError> {
         let _revision = self.observe_database_revision().await?;
         Ok(())
@@ -616,7 +607,7 @@ impl CloudModule {
         Ok(stored.map(|state| state.revision))
     }
 
-    /// Runs one periodic `[cloud]` pass: refreshes in-memory state from `cloud_state`
+    /// Runs one periodic `[cloud]` pass: refreshes in-memory state from `cloud_grant`
     /// and syncs dirty Execution buckets or due polls with `POST ${cloud.url}/usage`.
     ///
     /// # Errors
@@ -709,15 +700,12 @@ impl CloudModule {
 
         let response = self
             .request_control_plane(reqwest::Method::POST, "usage")?
-            .header("x-coral-grant", "1")
             .json(&UsagePayload { buckets })
             .send()
             .await
             .map_err(|_error| CloudError::ControlPlaneUnavailable)?;
 
-        let snapshot = decode_control_plane_json::<GrantResponse>(response)
-            .await?
-            .snapshot()?;
+        let snapshot = decode_control_plane_json::<CloudStateSnapshot>(response).await?;
         let synced_at = self.inner.clock.now();
         let mut tx = self.inner.database.begin().await?;
         repository::advance_synced_buckets(&mut tx, dirty).await?;
@@ -751,21 +739,22 @@ impl CloudModule {
     ///
     /// # Errors
     ///
-    /// Denies non-Owners, maps Control Plane conflicts, and updates `cloud_state` + [`EditionCheck`] before returning.
+    /// Denies non-Owners, maps Control Plane conflicts, and updates `cloud_grant` + [`EditionCheck`] before returning.
     pub async fn switch_plan(
         &self,
         actor: &AuthenticatedUser,
-        change: PlanChange<'_>,
+        change_id: &str,
     ) -> Result<CloudBilling, CloudError> {
         self.inner.organization.check_owner(actor).await?;
-        if let PlanChange::ChangeId(id) = change
-            && (id.is_empty() || id.len() > 128 || !id.bytes().all(|b| b.is_ascii_graphic()))
+        if change_id.is_empty()
+            || change_id.len() > 128
+            || !change_id.bytes().all(|b| b.is_ascii_graphic())
         {
             return Err(CloudError::InvalidInput("invalid change ID"));
         }
         let response = self
             .request_control_plane(reqwest::Method::POST, "billing/plan")?
-            .json(&change)
+            .json(&serde_json::json!({"changeId": change_id}))
             .send()
             .await
             .map_err(|_error| CloudError::ControlPlaneUnavailable)?;
@@ -906,10 +895,9 @@ impl CloudModule {
     ) -> Result<CloudBilling, CloudError> {
         let billing: CloudBilling = decode_control_plane_json(response).await?;
         let synced_at = self.inner.clock.now();
-        let snapshot = billing.grant.snapshot()?;
         let mut tx = self.inner.database.begin().await?;
         let stored =
-            repository::upsert_polled_state(&mut tx, &snapshot, synced_at, observed_revision)
+            repository::upsert_polled_state(&mut tx, &billing.grant, synced_at, observed_revision)
                 .await?;
         tx.commit().await?;
         self.install_in_memory(&stored, Some(synced_at), true);
@@ -922,9 +910,9 @@ impl CloudModule {
     ) -> Result<CloudBilling, CloudError> {
         let billing: CloudBilling = decode_control_plane_json(response).await?;
         let synced_at = self.inner.clock.now();
-        let snapshot = billing.grant.snapshot()?;
         let mut tx = self.inner.database.begin().await?;
-        let stored = repository::upsert_authoritative_state(&mut tx, &snapshot, synced_at).await?;
+        let stored =
+            repository::upsert_authoritative_state(&mut tx, &billing.grant, synced_at).await?;
         tx.commit().await?;
         self.install_in_memory(&stored, Some(synced_at), true);
         Ok(billing)

@@ -1188,7 +1188,7 @@ async fn lifecycle_http_bearer_authentication_rotation_and_status_mapping() {
         .post(format!("{base}/lifecycle/v1/cloud/state"))
         .bearer_auth(token_primary)
         .json(&serde_json::json!({
-            "plan": "enterprise",
+            "edition": "enterprise",
             "features": [],
             "executionsPausedReason": null
         }))
@@ -1253,7 +1253,7 @@ async fn lifecycle_cloud_state_push_authenticates_validates_and_updates_live_edi
     let unauth = client
         .post(&endpoint)
         .json(&serde_json::json!({
-            "plan": "enterprise",
+            "edition": "enterprise",
             "features": ["external-secret-stores"],
             "executionsPausedReason": null
         }))
@@ -1267,7 +1267,7 @@ async fn lifecycle_cloud_state_push_authenticates_validates_and_updates_live_edi
         .post(&endpoint)
         .bearer_auth(token)
         .json(&serde_json::json!({
-            "plan": "enterprise",
+            "edition": "enterprise",
             "features": [],
             "unexpected": true
         }))

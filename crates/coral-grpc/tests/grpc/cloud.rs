@@ -48,14 +48,14 @@ async fn cloud_service_is_unregistered_and_edition_reports_unmanaged_when_cloud_
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
-    reason = "exercises Owner billing/plan/spend-cap/portal/delete wire projection and Member/enum denials on one mock Control Plane"
+    reason = "exercises Owner billing/plan/spend-cap/portal/delete wire projection and Member and invalid ID denials on one mock Control Plane"
 )]
 async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_state() {
     let cp = MockServer::start().await;
     let bearer = "cell_tok_0123456789abcdef0123456789abcdef";
     let expected_auth = format!("Bearer {bearer}");
 
-    let billing_payload = |plan: &str,
+    let billing_payload = |edition: &str,
                            features: Vec<&str>,
                            state: &str,
                            trial_ends_at: Option<&str>,
@@ -64,29 +64,27 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
                            spend_limit: Option<u64>,
                            paused: Option<&str>| {
         json!({
-            "plan": plan,
-            "edition": if plan == "team" { "community" } else { "enterprise" },
+            "grant": {"edition": edition, "features": features, "executionsPausedReason": paused},
             "display": {
-                "planLabel": "Research",
-                "availableChanges": [{"id":"offer_411", "label":"Change to Research Plus", "confirmation":"Starts today."}],
+                "plans": [
+                    {"name":"Research", "price":"$10", "cadence":"/ month", "allowance":"1,000 runs", "lead":"Includes", "highlights":["Samples"], "current": edition == "community", "contactSales":false},
+                    {"name":"Research Plus", "price":"$20", "cadence":"/ month", "allowance":"2,000 runs", "lead":"Includes", "highlights":["Reports"], "current":edition == "enterprise", "contactSales":false,
+                        "change": {"id":"offer_411", "label":"Change to Research Plus", "confirmation":"Starts today.", "primary":true}}
+                ],
                 "portalLabel": "Manage payments",
                 "canSetSpendLimit": false
             },
-            "features": features,
-            "scheduledPlan": null,
             "state": state,
             "trialEndsAt": trial_ends_at,
             "currentPeriodStart": "2026-12-10T00:00:00Z",
             "currentPeriodEnd": "2027-01-10T00:00:00Z",
-            "selfServe": true,
             "collectionMethod": "charge_automatically",
             "executions": {
                 "used": used,
                 "included": included,
                 "estimatedOverageCents": 0
             },
-            "monthlySpendLimitCents": spend_limit,
-            "executionsPausedReason": paused
+            "monthlySpendLimitCents": spend_limit
         })
     };
 
@@ -94,7 +92,7 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
         .and(path("/internal/v1/cell/billing"))
         .and(header("authorization", expected_auth.as_str()))
         .respond_with(ResponseTemplate::new(200).set_body_json(billing_payload(
-            "team",
+            "community",
             vec![],
             "trialing",
             Some("2026-12-24T00:00:00Z"),
@@ -107,31 +105,12 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
         .mount(&cp)
         .await;
 
-    // The previous Reef sends only the target enum (ADR 0046).
-    Mock::given(method("POST"))
-        .and(path("/internal/v1/cell/billing/plan"))
-        .and(header("authorization", expected_auth.as_str()))
-        .and(body_json(json!({ "plan": "enterprise" })))
-        .respond_with(ResponseTemplate::new(200).set_body_json(billing_payload(
-            "enterprise",
-            vec!["external-secret-stores"],
-            "active",
-            None,
-            1200,
-            100_000,
-            None,
-            None,
-        )))
-        .expect(1)
-        .mount(&cp)
-        .await;
-
     Mock::given(method("POST"))
         .and(path("/internal/v1/cell/billing/plan"))
         .and(header("authorization", expected_auth.as_str()))
         .and(body_json(json!({ "changeId": "offer_411" })))
         .respond_with(ResponseTemplate::new(200).set_body_json(billing_payload(
-            "research-plus",
+            "enterprise",
             vec!["external-secret-stores"],
             "active",
             None,
@@ -258,14 +237,12 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
         DENIED
     );
 
-    // Invalid plan enums fail closed with INVALID_ARGUMENT.
-    for bad_plan in [management::CloudPlan::Unspecified as i32, 999] {
+    for change_id in ["", "two words", &"x".repeat(129)] {
         let invalid = f
             .cloud_service()
             .switch_cloud_plan(request(
                 management::SwitchCloudPlanRequest {
-                    plan: bad_plan,
-                    ..Default::default()
+                    change_id: change_id.to_owned(),
                 },
                 &owner_token,
                 "reef",
@@ -286,10 +263,13 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(initial.plan, management::CloudPlan::Team as i32);
     let display = initial.display.unwrap();
-    assert_eq!(display.plan_label, "Research");
-    assert_eq!(display.available_changes.first().unwrap().id, "offer_411");
+    let [current, offered] = display.plans.as_slice() else {
+        panic!("expected both cards")
+    };
+    assert_eq!(current.name, "Research");
+    assert!(current.current);
+    assert_eq!(offered.change.as_ref().unwrap().id, "offer_411");
     assert_eq!(
         initial.state,
         management::CloudSubscriptionState::Trialing as i32
@@ -302,7 +282,6 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
         .switch_cloud_plan(request(
             management::SwitchCloudPlanRequest {
                 change_id: "offer_411".to_owned(),
-                ..Default::default()
             },
             &owner_token,
             "reef",
@@ -310,40 +289,8 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(upgraded.plan, management::CloudPlan::Unspecified as i32);
+    assert!(upgraded.display.unwrap().plans.last().unwrap().current);
     assert_eq!(upgraded.monthly_spend_limit_cents, Some(60_000));
-
-    let legacy = f
-        .cloud_service()
-        .switch_cloud_plan(request(
-            management::SwitchCloudPlanRequest {
-                plan: management::CloudPlan::Enterprise as i32,
-                ..Default::default()
-            },
-            &owner_token,
-            "reef",
-        ))
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(legacy.plan, management::CloudPlan::Enterprise as i32);
-
-    let ambiguous = f
-        .cloud_service()
-        .switch_cloud_plan(request(
-            management::SwitchCloudPlanRequest {
-                plan: management::CloudPlan::Enterprise as i32,
-                change_id: "offer_411".to_owned(),
-            },
-            &owner_token,
-            "reef",
-        ))
-        .await
-        .unwrap_err();
-    assert_eq!(
-        (ambiguous.code(), error_reason(&ambiguous).as_str()),
-        INVALID
-    );
 
     let capped = f
         .cloud_service()

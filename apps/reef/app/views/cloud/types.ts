@@ -11,11 +11,22 @@ export type CloudSubscriptionStateId =
 
 export type CloudCollectionMethodId = 'charge_automatically' | 'send_invoice'
 
+export interface BillingOption {
+  name: string
+  price: string
+  cadence: string
+  allowance: string
+  lead: string
+  highlights: string[]
+  current: boolean
+  contactSales: boolean
+  change: { id: string; label: string; confirmation: string; primary: boolean } | null
+}
+
 export interface CloudBillingView {
-  planLabel: string
+  plans: BillingOption[]
   scheduledChange: string | null
   overageRate: string | null
-  availableChanges: { id: string; label: string; confirmation: string }[]
   portalLabel: string | null
   canSetSpendLimit: boolean
   state: CloudSubscriptionStateId
@@ -23,7 +34,6 @@ export interface CloudBillingView {
   trialDaysLeft: number | null
   currentPeriodStart: string
   currentPeriodEnd: string
-  selfServe: boolean
   collectionMethod: CloudCollectionMethodId
   executions: {
     used: number

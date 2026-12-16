@@ -32,9 +32,10 @@ message GetCloudBillingRequest {}
 
 // Switches the Organization's self-serve Subscription Plan.
 message SwitchCloudPlanRequest {
-  // Legacy target used only by the previous Reef release (ADR 0046).
-  CloudPlan plan = 1;
-  // Opaque ID offered in the billing view. Mutually exclusive with plan.
+  reserved 1;
+  reserved "plan";
+
+  // Opaque ID offered in the billing view.
   string change_id = 2;
 }
 
@@ -67,12 +68,9 @@ message DeleteCloudOrganizationResponse {}
 
 // Current billing summary and Execution usage of a managed Cloud Organization.
 message CloudBilling {
-  // Legacy Plan for the previous Reef release (ADR 0046).
-  CloudPlan plan = 1;
-  // Enabled Enterprise Feature ids granted by the Control Plane.
-  repeated string features = 2;
-  // Scheduled period-end Plan switch, or `CLOUD_PLAN_UNSPECIFIED` when none is scheduled.
-  CloudPlan scheduled_plan = 3;
+  reserved 1, 2, 3, 8;
+  reserved "plan", "features", "scheduled_plan", "self_serve";
+
   // Current Subscription lifecycle state.
   CloudSubscriptionState state = 4;
   // ISO-8601 trial end timestamp when `state` is `CLOUD_SUBSCRIPTION_STATE_TRIALING`.
@@ -81,8 +79,6 @@ message CloudBilling {
   string current_period_start = 6;
   // ISO-8601 current billing-period end timestamp.
   string current_period_end = 7;
-  // True when Organization Owners can self-serve Plan switches and card management.
-  bool self_serve = 8;
   // Payment collection method (`Card` vs `Invoice`).
   CloudCollectionMethod collection_method = 9;
   // Current billing-period Execution counts and estimated overage.
@@ -91,24 +87,44 @@ message CloudBilling {
   optional uint64 monthly_spend_limit_cents = 11;
   // Current Execution pause reason, or `CLOUD_EXECUTIONS_PAUSED_REASON_UNSPECIFIED` when live.
   CloudExecutionsPausedReason executions_paused_reason = 12;
-  // Absent when a previous release serves this request.
+  // Commercial terms and available actions.
   CloudBillingDisplay display = 13;
 }
 
 // Commercial terms as plain text, with the actions available to this Organization.
 message CloudBillingDisplay {
-  // Current Plan and price, or contract label.
-  string plan_label = 1;
+  // Comparison cards in display order. Exactly one is current.
+  repeated CloudBillingOption plans = 1;
   // Pending change and effective date, if any.
   string scheduled_change = 2;
   // Overage rate, if applicable.
   string overage_rate = 3;
-  // Changes currently offered. Empty for contracts and other read-only states.
-  repeated CloudBillingChange available_changes = 4;
   // Label for opening the payment portal, empty when unavailable.
-  string portal_label = 5;
+  string portal_label = 4;
   // Whether monthly overage limits can be edited.
-  bool can_set_spend_limit = 6;
+  bool can_set_spend_limit = 5;
+}
+
+// Commercial terms of a Plan, for display only.
+message CloudBillingOption {
+  // Display name.
+  string name = 1;
+  // Formatted price or contract label.
+  string price = 2;
+  // Billing frequency, empty for custom pricing.
+  string cadence = 3;
+  // Included runs or contract duration.
+  string allowance = 4;
+  // Introduction to the highlights.
+  string lead = 5;
+  // Included benefits.
+  repeated string highlights = 6;
+  // This is the Organization's current Plan.
+  bool current = 7;
+  // Offer a link to contact sales.
+  bool contact_sales = 8;
+  // Change the Owner can currently confirm, if any.
+  CloudBillingChange change = 9;
 }
 
 // One change. The server validates the ID against current terms on submission.
@@ -119,6 +135,8 @@ message CloudBillingChange {
   string label = 2;
   // Price and consequences to confirm before submitting.
   string confirmation = 3;
+  // Emphasize this action in the comparison.
+  bool primary = 4;
 }
 
 // Current billing-period Execution usage and estimated overage.
@@ -129,16 +147,6 @@ message CloudExecutionUsage {
   uint64 included = 2;
   // Estimated overage charges in cents.
   uint64 estimated_overage_cents = 3;
-}
-
-// Legacy Plan values retained for one-release compatibility.
-enum CloudPlan {
-  // Unknown or unset Plan.
-  CLOUD_PLAN_UNSPECIFIED = 0;
-  // Legacy Team Plan.
-  CLOUD_PLAN_TEAM = 1;
-  // Legacy Enterprise Plan.
-  CLOUD_PLAN_ENTERPRISE = 2;
 }
 
 // Managed Cloud Subscription lifecycle state.

@@ -12671,10 +12671,7 @@ pub struct GetCloudBillingRequest {}
 /// Switches the Organization's self-serve Subscription Plan.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SwitchCloudPlanRequest {
-    /// Legacy target used only by the previous Reef release (ADR 0046).
-    #[prost(enumeration = "CloudPlan", tag = "1")]
-    pub plan: i32,
-    /// Opaque ID offered in the billing view. Mutually exclusive with plan.
+    /// Opaque ID offered in the billing view.
     #[prost(string, tag = "2")]
     pub change_id: ::prost::alloc::string::String,
 }
@@ -12712,15 +12709,6 @@ pub struct DeleteCloudOrganizationResponse {}
 /// Current billing summary and Execution usage of a managed Cloud Organization.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct CloudBilling {
-    /// Legacy Plan for the previous Reef release (ADR 0046).
-    #[prost(enumeration = "CloudPlan", tag = "1")]
-    pub plan: i32,
-    /// Enabled Enterprise Feature ids granted by the Control Plane.
-    #[prost(string, repeated, tag = "2")]
-    pub features: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
-    /// Scheduled period-end Plan switch, or `CLOUD_PLAN_UNSPECIFIED` when none is scheduled.
-    #[prost(enumeration = "CloudPlan", tag = "3")]
-    pub scheduled_plan: i32,
     /// Current Subscription lifecycle state.
     #[prost(enumeration = "CloudSubscriptionState", tag = "4")]
     pub state: i32,
@@ -12733,9 +12721,6 @@ pub struct CloudBilling {
     /// ISO-8601 current billing-period end timestamp.
     #[prost(string, tag = "7")]
     pub current_period_end: ::prost::alloc::string::String,
-    /// True when Organization Owners can self-serve Plan switches and card management.
-    #[prost(bool, tag = "8")]
-    pub self_serve: bool,
     /// Payment collection method (`Card` vs `Invoice`).
     #[prost(enumeration = "CloudCollectionMethod", tag = "9")]
     pub collection_method: i32,
@@ -12748,31 +12733,59 @@ pub struct CloudBilling {
     /// Current Execution pause reason, or `CLOUD_EXECUTIONS_PAUSED_REASON_UNSPECIFIED` when live.
     #[prost(enumeration = "CloudExecutionsPausedReason", tag = "12")]
     pub executions_paused_reason: i32,
-    /// Absent when a previous release serves this request.
+    /// Commercial terms and available actions.
     #[prost(message, optional, tag = "13")]
     pub display: ::core::option::Option<CloudBillingDisplay>,
 }
 /// Commercial terms as plain text, with the actions available to this Organization.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct CloudBillingDisplay {
-    /// Current Plan and price, or contract label.
-    #[prost(string, tag = "1")]
-    pub plan_label: ::prost::alloc::string::String,
+    /// Comparison cards in display order. Exactly one is current.
+    #[prost(message, repeated, tag = "1")]
+    pub plans: ::prost::alloc::vec::Vec<CloudBillingOption>,
     /// Pending change and effective date, if any.
     #[prost(string, tag = "2")]
     pub scheduled_change: ::prost::alloc::string::String,
     /// Overage rate, if applicable.
     #[prost(string, tag = "3")]
     pub overage_rate: ::prost::alloc::string::String,
-    /// Changes currently offered. Empty for contracts and other read-only states.
-    #[prost(message, repeated, tag = "4")]
-    pub available_changes: ::prost::alloc::vec::Vec<CloudBillingChange>,
     /// Label for opening the payment portal, empty when unavailable.
-    #[prost(string, tag = "5")]
+    #[prost(string, tag = "4")]
     pub portal_label: ::prost::alloc::string::String,
     /// Whether monthly overage limits can be edited.
-    #[prost(bool, tag = "6")]
+    #[prost(bool, tag = "5")]
     pub can_set_spend_limit: bool,
+}
+/// Commercial terms of a Plan, for display only.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CloudBillingOption {
+    /// Display name.
+    #[prost(string, tag = "1")]
+    pub name: ::prost::alloc::string::String,
+    /// Formatted price or contract label.
+    #[prost(string, tag = "2")]
+    pub price: ::prost::alloc::string::String,
+    /// Billing frequency, empty for custom pricing.
+    #[prost(string, tag = "3")]
+    pub cadence: ::prost::alloc::string::String,
+    /// Included runs or contract duration.
+    #[prost(string, tag = "4")]
+    pub allowance: ::prost::alloc::string::String,
+    /// Introduction to the highlights.
+    #[prost(string, tag = "5")]
+    pub lead: ::prost::alloc::string::String,
+    /// Included benefits.
+    #[prost(string, repeated, tag = "6")]
+    pub highlights: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// This is the Organization's current Plan.
+    #[prost(bool, tag = "7")]
+    pub current: bool,
+    /// Offer a link to contact sales.
+    #[prost(bool, tag = "8")]
+    pub contact_sales: bool,
+    /// Change the Owner can currently confirm, if any.
+    #[prost(message, optional, tag = "9")]
+    pub change: ::core::option::Option<CloudBillingChange>,
 }
 /// One change. The server validates the ID against current terms on submission.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -12786,6 +12799,9 @@ pub struct CloudBillingChange {
     /// Price and consequences to confirm before submitting.
     #[prost(string, tag = "3")]
     pub confirmation: ::prost::alloc::string::String,
+    /// Emphasize this action in the comparison.
+    #[prost(bool, tag = "4")]
+    pub primary: bool,
 }
 /// Current billing-period Execution usage and estimated overage.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -12799,39 +12815,6 @@ pub struct CloudExecutionUsage {
     /// Estimated overage charges in cents.
     #[prost(uint64, tag = "3")]
     pub estimated_overage_cents: u64,
-}
-/// Legacy Plan values retained for one-release compatibility.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
-#[repr(i32)]
-pub enum CloudPlan {
-    /// Unknown or unset Plan.
-    Unspecified = 0,
-    /// Legacy Team Plan.
-    Team = 1,
-    /// Legacy Enterprise Plan.
-    Enterprise = 2,
-}
-impl CloudPlan {
-    /// String value of the enum field names used in the ProtoBuf definition.
-    ///
-    /// The values are not transformed in any way and thus are considered stable
-    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
-    pub fn as_str_name(&self) -> &'static str {
-        match self {
-            Self::Unspecified => "CLOUD_PLAN_UNSPECIFIED",
-            Self::Team => "CLOUD_PLAN_TEAM",
-            Self::Enterprise => "CLOUD_PLAN_ENTERPRISE",
-        }
-    }
-    /// Creates an enum from field names used in the ProtoBuf definition.
-    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
-        match value {
-            "CLOUD_PLAN_UNSPECIFIED" => Some(Self::Unspecified),
-            "CLOUD_PLAN_TEAM" => Some(Self::Team),
-            "CLOUD_PLAN_ENTERPRISE" => Some(Self::Enterprise),
-            _ => None,
-        }
-    }
 }
 /// Managed Cloud Subscription lifecycle state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]

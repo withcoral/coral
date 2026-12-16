@@ -2,7 +2,6 @@ import { Code, ConnectError } from '@connectrpc/connect'
 import {
   type CloudBilling,
   CloudCollectionMethod,
-  CloudPlan,
   CloudSubscriptionState,
 } from '@/generated/coral/management/v1/cloud_pb'
 import { cloudPausedReason } from '@/lib/edition.server'
@@ -10,22 +9,8 @@ import { actionFailure } from '@/lib/management.server'
 import {
   type CloudBillingView,
   type CloudSubscriptionStateId,
-  formatUtcDate,
   trialDaysRemaining,
 } from '@/views/cloud/types'
-
-// During a rolling upgrade the previous Coral has no display terms. Keep usage
-// and the portal accessible, but never invent an offer or price (ADR 0046).
-function legacyLabel(plan: CloudPlan) {
-  switch (plan) {
-    case CloudPlan.TEAM:
-      return 'Team'
-    case CloudPlan.ENTERPRISE:
-      return 'Enterprise'
-    default:
-      return 'Unavailable'
-  }
-}
 
 function subscriptionStateId(state: CloudSubscriptionState): CloudSubscriptionStateId {
   switch (state) {
@@ -57,36 +42,37 @@ function safeUint64Number(value: bigint, fieldName: string): number {
 export function cloudBillingView(billing: CloudBilling, nowMs = Date.now()): CloudBillingView {
   const trialEndsAt = billing.trialEndsAt || null
   const display = billing.display
-  const portalLabel = display
-    ? display.portalLabel
-    : billing.selfServe
-      ? 'Manage card & invoices'
-      : billing.collectionMethod === CloudCollectionMethod.SEND_INVOICE &&
-          billing.state !== CloudSubscriptionState.EXEMPT
-        ? 'View invoices'
-        : null
+  if (!display || display.plans.filter((plan) => plan.current).length !== 1) {
+    throw new ConnectError('Missing or ambiguous current plan', Code.Unavailable)
+  }
   return {
-    planLabel: display?.planLabel ?? legacyLabel(billing.plan),
-    scheduledChange: display
-      ? display.scheduledChange || null
-      : billing.scheduledPlan === CloudPlan.TEAM || billing.scheduledPlan === CloudPlan.ENTERPRISE
-        ? `Switches to ${legacyLabel(billing.scheduledPlan)} on ${formatUtcDate(billing.currentPeriodEnd)}.`
+    plans: display.plans.map((plan) => ({
+      name: plan.name,
+      price: plan.price,
+      cadence: plan.cadence,
+      allowance: plan.allowance,
+      lead: plan.lead,
+      highlights: plan.highlights,
+      current: plan.current,
+      contactSales: plan.contactSales,
+      change: plan.change
+        ? {
+            id: plan.change.id,
+            label: plan.change.label,
+            confirmation: plan.change.confirmation,
+            primary: plan.change.primary,
+          }
         : null,
-    overageRate: display?.overageRate || null,
-    availableChanges:
-      display?.availableChanges.map(({ id, label, confirmation }) => ({
-        id,
-        label,
-        confirmation,
-      })) ?? [],
-    portalLabel: portalLabel || null,
-    canSetSpendLimit: display?.canSetSpendLimit ?? false,
+    })),
+    scheduledChange: display.scheduledChange || null,
+    overageRate: display.overageRate || null,
+    portalLabel: display.portalLabel || null,
+    canSetSpendLimit: display.canSetSpendLimit,
     state: subscriptionStateId(billing.state),
     trialEndsAt,
     trialDaysLeft: trialDaysRemaining(trialEndsAt, nowMs),
     currentPeriodStart: billing.currentPeriodStart,
     currentPeriodEnd: billing.currentPeriodEnd,
-    selfServe: billing.selfServe,
     collectionMethod:
       billing.collectionMethod === CloudCollectionMethod.SEND_INVOICE
         ? 'send_invoice'

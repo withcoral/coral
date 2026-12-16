@@ -10,19 +10,79 @@ import { PageLayout } from '@/wax/components/page-layout'
 import { ToastContainer } from '@/wax/components/toast'
 import { Typography } from '@/wax/components/typography'
 import { PausedExecutionsBanner } from './paused-executions-banner'
-import { type CloudBillingView, parseSpendLimitCents } from './types'
+import { type BillingOption, type CloudBillingView, parseSpendLimitCents } from './types'
 
 const FORM = { csrf: 'storybook-csrf', requestId: '00000000-0000-4000-8000-000000000001' }
 
+const team: BillingOption = {
+  name: 'Team',
+  price: '$99',
+  cadence: '/ month',
+  allowance: '25,000 runs a month',
+  lead: 'Includes',
+  highlights: ['Unlimited users and workspaces', 'Approvals, roles and groups'],
+  current: true,
+  contactSales: false,
+  change: null,
+}
+
+const business: BillingOption = {
+  ...team,
+  name: 'Business',
+  price: '$499',
+  allowance: '100,000 runs a month',
+  lead: 'Everything in Team, plus',
+  highlights: ['External secret stores', 'Priority email support'],
+}
+
+const enterprise: BillingOption = {
+  ...team,
+  name: 'Enterprise',
+  price: 'Custom',
+  cadence: '',
+  allowance: 'Annual contract',
+  lead: 'Everything in Business, plus',
+  highlights: ['An account manager'],
+  current: false,
+  contactSales: true,
+}
+
+const upgrade = {
+  id: 'offer_a',
+  label: 'Upgrade to Business',
+  confirmation: 'Switch to Business ($499/month) immediately. Your trial end date stays the same.',
+  primary: true,
+}
+
+const switchAtPeriodEnd = {
+  id: 'offer_b',
+  label: 'Switch to Team',
+  confirmation: 'Switch to Team ($99/month) on Jan 10, 2027.',
+  primary: false,
+}
+
+const keep = {
+  id: 'offer_c',
+  label: 'Keep Business',
+  confirmation: 'Cancel the scheduled change and keep Business ($499/month).',
+  primary: false,
+}
+
+const businessPlans = [{ ...team, current: false, change: switchAtPeriodEnd }, business, enterprise]
+const scheduledChange = 'Switches to Team ($99/month) on Jan 10, 2027.'
+const scheduledPlans = [{ ...team, current: false }, { ...business, change: keep }, enterprise]
+
 const teamTrialFixture: CloudBillingView = {
-  plan: 'team',
-  scheduledPlan: null,
+  plans: [team, { ...business, current: false, change: upgrade }, enterprise],
+  scheduledChange: null,
+  overageRate: '$4.00 per 1,000 runs',
+  portalLabel: 'Manage card & invoices',
+  canSetSpendLimit: true,
   state: 'trialing',
   trialEndsAt: '2026-12-24T12:00:00Z',
   trialDaysLeft: 14,
   currentPeriodStart: '2026-12-10T00:00:00Z',
   currentPeriodEnd: '2027-01-10T00:00:00Z',
-  selfServe: true,
   collectionMethod: 'charge_automatically',
   executions: {
     used: 1200,
@@ -70,23 +130,22 @@ async function stubAction(
     return { error: null }
   }
   if (intent === 'switchPlan') {
-    const plan = form.get('plan')
-    if (plan !== 'team' && plan !== 'enterprise')
-      throw new Response('Invalid form', { status: 400 })
-    if (plan === 'enterprise') {
-      store.view = { ...store.view, plan, scheduledPlan: null }
-      return { error: null, message: 'Updated plan to Business.' }
-    }
-    // Coral switches a trial at once, and a paid Business plan at the period's end.
-    if (store.view.state !== 'trialing') {
-      store.view = { ...store.view, scheduledPlan: 'team' }
-      return {
-        error: null,
-        message: 'Scheduled switch to Team at the end of this billing period.',
-      }
-    }
-    store.view = { ...store.view, plan, scheduledPlan: null }
-    return { error: null, message: 'Updated plan to Team.' }
+    const id = form.get('changeId')
+    const selected = store.view.plans.find((plan) => plan.change?.id === id)
+    if (!selected || form.has('plan')) throw new Response('Invalid form', { status: 400 })
+    store.view =
+      id === switchAtPeriodEnd.id
+        ? { ...store.view, plans: scheduledPlans, scheduledChange }
+        : {
+            ...store.view,
+            plans: store.view.plans.map((plan) => ({
+              ...plan,
+              current: plan === selected,
+              change: null,
+            })),
+            scheduledChange: null,
+          }
+    return { error: null, message: 'Updated subscription.' }
   }
   return { error: 'Storybook does not open Stripe.' }
 }
@@ -161,11 +220,48 @@ export const TeamFreeTrialSelfServe: Story = {
   },
 }
 
+export const AnnualOffer: Story = {
+  args: {
+    view: {
+      ...teamTrialFixture,
+      plans: [
+        team,
+        {
+          ...business,
+          name: 'Research',
+          price: '£270',
+          cadence: '/ year',
+          current: false,
+          change: {
+            id: 'opaque_411',
+            label: 'Choose Research',
+            confirmation: 'Pay £270 for the next year.',
+            primary: true,
+          },
+        },
+      ],
+      portalLabel: null,
+      canSetSpendLimit: false,
+      overageRate: null,
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    expect(canvas.queryByRole('button', { name: 'Manage card & invoices' })).toBeNull()
+    await userEvent.click(canvas.getByRole('button', { name: 'Choose Research' }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'Choose Research' }))
+    await waitFor(() => expect(dialog.getByText('Pay £270 for the next year.')).toBeVisible())
+    await userEvent.click(dialog.getByRole('button', { name: 'Choose Research' }))
+    await expect(await canvas.findByRole('heading', { name: 'Research', level: 2 })).toBeVisible()
+    await expect(canvas.getByText('£270 / year')).toBeVisible()
+  },
+}
+
 export const EnterpriseActiveWithSpendLimit: Story = {
   args: {
     view: {
       ...teamTrialFixture,
-      plan: 'enterprise',
+      plans: businessPlans,
       state: 'active',
       trialEndsAt: null,
       trialDaysLeft: null,
@@ -192,8 +288,8 @@ export const EnterpriseScheduledDowngrade: Story = {
   args: {
     view: {
       ...teamTrialFixture,
-      plan: 'enterprise',
-      scheduledPlan: 'team',
+      plans: scheduledPlans,
+      scheduledChange,
       state: 'active',
       trialEndsAt: null,
       trialDaysLeft: null,
@@ -229,7 +325,20 @@ export const EnterpriseTrialImmediateDowngrade: Story = {
   args: {
     view: {
       ...teamTrialFixture,
-      plan: 'enterprise',
+      plans: [
+        {
+          ...team,
+          current: false,
+          change: {
+            ...switchAtPeriodEnd,
+            id: 'offer_d',
+            confirmation:
+              'Switch immediately to Team ($99/month). Your trial end date stays the same.',
+          },
+        },
+        business,
+        enterprise,
+      ],
       executions: {
         used: 2000,
         included: 100000,
@@ -244,7 +353,7 @@ export const EnterpriseTrialImmediateDowngrade: Story = {
     await waitFor(() =>
       expect(
         within(dialog).getByText(
-          'Switch immediately to Team ($99/month) with 25,000 runs a month. Enterprise features turn off immediately.',
+          'Switch immediately to Team ($99/month). Your trial end date stays the same.',
         ),
       ).toBeVisible(),
     )
@@ -255,11 +364,13 @@ export const EnterpriseInvoiced: Story = {
   args: {
     view: {
       ...teamTrialFixture,
-      plan: 'enterprise',
+      plans: [{ ...enterprise, current: true }],
       state: 'active',
       trialEndsAt: null,
       trialDaysLeft: null,
-      selfServe: false,
+      portalLabel: 'View invoices',
+      overageRate: null,
+      canSetSpendLimit: false,
       collectionMethod: 'send_invoice',
       executions: {
         used: 15000,
@@ -271,6 +382,8 @@ export const EnterpriseInvoiced: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     await expect(canvas.getByText('Payment: Invoice')).toBeVisible()
+    expect(canvas.queryByRole('button', { name: 'Set overage limit' })).toBeNull()
+    expect(canvas.queryByText(/Extra runs above/)).toBeNull()
     await expect(canvas.getByRole('button', { name: 'View invoices' })).toBeVisible()
     await expect(canvas.getByRole('link', { name: 'Contact us' })).toBeVisible()
     expect(canvas.queryByRole('button', { name: /Switch to Team|Upgrade to Business/ })).toBeNull()
@@ -281,7 +394,7 @@ export const BusinessOverageLimitReached: Story = {
   args: {
     view: {
       ...teamTrialFixture,
-      plan: 'enterprise',
+      plans: businessPlans,
       state: 'active',
       trialEndsAt: null,
       trialDaysLeft: null,
@@ -409,7 +522,7 @@ function InApp({
 
 const limitReachedView: CloudBillingView = {
   ...teamTrialFixture,
-  plan: 'enterprise',
+  plans: businessPlans,
   state: 'active',
   trialEndsAt: null,
   trialDaysLeft: null,
