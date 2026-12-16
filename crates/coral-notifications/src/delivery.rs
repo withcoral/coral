@@ -418,10 +418,12 @@ impl WebPush {
             Some(wait) => {
                 claim
                     .retry(&self.database, now, now.saturating_add(wait))
-                    .await?
+                    .await?;
             }
-            None => claim.finish(&self.database, now).await?,
-        };
+            None => {
+                claim.finish(&self.database, now).await?;
+            }
+        }
         Ok(())
     }
 

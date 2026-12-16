@@ -455,26 +455,25 @@ impl Claim {
     }
 
     /// Release the claim after an attempt that the push service did not
-    /// accept. The next attempt is due at `due`. Returns false, and changes
-    /// nothing, once the claim is lost.
+    /// accept. The next attempt is due at `due`. Changes nothing once the
+    /// claim is lost.
     pub(super) async fn retry(
         &self,
         db: &Database,
         now: UnixNanos,
         due: UnixNanos,
-    ) -> Result<bool, Error> {
-        let changed = db
-            .execute(
-                Query::update()
-                    .table(D::Table)
-                    .value(D::DueAtUnixNanos, due)
-                    .value(D::ClaimId, Option::<String>::None)
-                    .value(D::Attempts, Expr::col(D::Attempts).add(1))
-                    .and_where(self.held(now))
-                    .to_owned(),
-            )
-            .await?;
-        Ok(changed == 1)
+    ) -> Result<(), Error> {
+        db.execute(
+            Query::update()
+                .table(D::Table)
+                .value(D::DueAtUnixNanos, due)
+                .value(D::ClaimId, Option::<String>::None)
+                .value(D::Attempts, Expr::col(D::Attempts).add(1))
+                .and_where(self.held(now))
+                .to_owned(),
+        )
+        .await?;
+        Ok(())
     }
 
     pub(super) async fn discard(&self, db: &Database, now: UnixNanos) -> Result<(), Error> {
