@@ -15,7 +15,8 @@ const spoken = { removed: 'Removed: ', added: 'Added: ' } as const
  * What changed between two texts, line by line: each removed line, then each
  * added one, with `context` unchanged lines around them and the rest folded.
  * A sign marks each changed line, so its colour is not the only cue. Lines do
- * not wrap; the diff scrolls sideways. With `maxLines` it grows to that many
+ * not wrap by default and the diff scrolls sideways; with `wrap` a long line wraps
+ * in its column instead. With `maxLines` it grows to that many
  * lines, then scrolls inside itself. Two equal texts show `unchanged`; two
  * whose lines are equal but whose line breaks differ show `lineBreaksOnly`.
  */

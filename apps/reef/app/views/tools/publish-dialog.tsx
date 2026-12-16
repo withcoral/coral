@@ -258,7 +258,10 @@ function PublishDialogBody({
               </div>
             )}
           </div>
-          {reviewed && <Code key={reviewed.path} review={reviewed} />}
+          {reviewed && (
+            // A review of another revision starts on its exact Changes, even when its text is the same.
+            <Code key={`${reviewed.path}:${reviewed.previous?.revision ?? 0}`} review={reviewed} />
+          )}
         </div>
         <Fields form={submission} intent="publishSharedTool" />
         {reviewed && <PublishFields review={reviewed} access={access} />}

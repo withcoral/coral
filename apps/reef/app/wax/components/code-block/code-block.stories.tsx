@@ -127,10 +127,14 @@ export const PrettySourceFitsItsBox: Story = {
     await waitFor(() => expect(lines()).toBeGreaterThan(8))
     const narrow = lines()
     await userEvent.click(canvas.getByRole('button', { name: 'Widen' }))
-    await waitFor(() =>
-      expect(canvasElement.querySelector('pre')!.textContent!.split('\n').length).toBeLessThan(
-        narrow,
-      ),
-    )
+    // Pending shows the one-line original, so the formatted view must hold together with fewer lines.
+    await waitFor(() => {
+      expect(canvas.getByRole('button', { name: 'Pretty-print source' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      expect(lines()).toBeGreaterThan(1)
+      expect(lines()).toBeLessThan(narrow)
+    })
   },
 }

@@ -159,6 +159,7 @@ const formattedButton = async () => {
   return button
 }
 const sourcePanel = () => screen.getByRole('tabpanel', { name: 'Source' })
+const changes = () => within(sourcePanel()).getByRole('group', { name: 'Source changes' })
 const ONE_LINE = 'const t=1;export default async function f(){return t}'
 
 // Catches: a review that opens on code the owner does not publish, a formatted
@@ -214,27 +215,41 @@ test.each([
   await waitFor(() =>
     expect(screen.queryByRole('button', { name: 'Show formatted view' })).toBeNull(),
   )
+  expect(sourcePanel()).toHaveTextContent(source.trim())
 })
 
-// Catches: a formatted choice that outlives the sources it was made on, so a review
-// after a refused publish opens formatted instead of exact.
-test('a new review of the same path opens on the exact source again', async () => {
+// Catches: a formatted choice or a Full view that outlives the revision it was made on, so a
+// retry after another owner's publish opens formatted, or not on Changes, though only the revision moved.
+test('a review of another revision with the same text opens on the exact Changes again', async () => {
   const refusal = 'Another owner published this shared tool first. Review the changes again.'
+  const first = { ...published(1), source: 'const u=2' }
   const { reviewed } = open({
     reviews: [
-      review({ source: ONE_LINE }),
-      review({ source: ONE_LINE, previous: { ...published(1), source: 'const u=2' } }),
+      review({ source: ONE_LINE, previous: first }),
+      review({ source: ONE_LINE, previous: { ...first, revision: 2 } }),
     ],
     publish: async () => data({ error: refusal }, { status: 409 }),
   })
   await user.click(await formattedButton())
+  await user.click(screen.getByRole('radio', { name: 'Full' }))
   await user.click(await publishable())
   await waitFor(() => expect(reviewed).toHaveLength(2))
   expect(await screen.findByText(refusal)).toBeVisible()
-  // The second review, which names the revision it replaces, has replaced the first.
-  expect(await screen.findByText('Changes from revision 1')).toBeVisible()
+  expect(await screen.findByRole('radio', { name: 'Changes from revision 2' })).toBeChecked()
   expect(screen.queryByText(/^Formatted view/)).toBeNull()
   expect(await formattedButton()).toHaveAttribute('aria-pressed', 'false')
+})
+
+// Catches: Changes that compare the originals while the formatted view shows, so a formatted
+// line never appears in the diff.
+test('the formatted Changes show the formatted lines', async () => {
+  const previous = { ...published(1), source: 'const t=1' }
+  open({ reviews: [review({ source: ONE_LINE, previous })] })
+  await publishable()
+  expect(changes()).toHaveTextContent(ONE_LINE)
+  await user.click(await formattedButton())
+  expect(changes()).toHaveTextContent('const t = 1;')
+  expect(changes()).not.toHaveTextContent(ONE_LINE)
 })
 
 // Catches: a refused publish that closes the dialog or hides the reason, or

@@ -774,6 +774,23 @@ test('the drawer waits for Prettier, then offers no button for a source it leave
   expect(drawer).toHaveTextContent('export default async () => 1;')
 })
 
+// Catches: a source Prettier cannot parse that loses its text, or keeps a button that does nothing.
+test('the drawer shows a source Prettier cannot parse as written, with no button', async () => {
+  const broken = 'export default async () => {{{'
+  renderPage({
+    providers: [github, mine],
+    entry: '/workspaces/demo/tools/private/people.greet',
+    selectedTool: mine.tools[0]!,
+    selectedToolDetail: { ...greet, source: broken },
+  })
+  const drawer = screen.getByRole('dialog')
+  expect(within(drawer).getByRole('button', { name: 'Pretty-print source' })).toBeDisabled()
+  await waitFor(() =>
+    expect(within(drawer).queryByRole('button', { name: 'Pretty-print source' })).toBeNull(),
+  )
+  expect(drawer).toHaveTextContent(broken)
+})
+
 // Catches: a shared tool's source left on one line, or a button that does not switch it.
 test('the shared drawer opens a one-line source formatted, and the button shows it as written', async () => {
   const oneLine = 'const t=1;export default async function f(){return t}'
