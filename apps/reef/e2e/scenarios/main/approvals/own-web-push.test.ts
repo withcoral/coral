@@ -94,7 +94,8 @@ test(
       await page.waitForURL((url) => url.pathname === account)
       await waitForNoAccount(page)
     })
-    await delay(5_000)
+    // A wrong second push would come only after a full hold.
+    await delay(HOLD + 2_000)
     expect(service.requests).toEqual(['/send/owner', '/send/owner'])
   },
 )

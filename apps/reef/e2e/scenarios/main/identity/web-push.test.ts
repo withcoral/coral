@@ -158,11 +158,12 @@ function displayedNotifications(page: Page) {
   return page.evaluate(async () => {
     const registration = await navigator.serviceWorker.ready
     const notifications = await registration.getNotifications()
-    return notifications.map(({ title, body, tag, data }) => ({
+    return notifications.map(({ title, body, tag, icon, data }) => ({
       title,
       body,
       tag,
       navigate: data?.navigate,
+      icon,
     }))
   })
 }
