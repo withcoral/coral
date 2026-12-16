@@ -145,8 +145,6 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
   const current = v.plans.find((plan) => plan.current)!
   const status = statusMeta(v.state, v.trialDaysLeft)
   const paymentMethod = v.collectionMethod === 'send_invoice' ? 'Invoice' : 'Card'
-  const periodEndFormatted = formatUtcDate(v.currentPeriodEnd)
-  const billingWindow = `${formatUtcDate(v.currentPeriodStart)} – ${periodEndFormatted}`
 
   const { used, included, estimatedOverageCents } = v.executions
   const usedRuns = used.toLocaleString('en-US')
@@ -186,7 +184,7 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
                 Payment: {paymentMethod}
               </Typography.BodySmall>
               <Typography.BodySmall as="span" variant="tertiary">
-                Current billing period: {billingWindow}
+                Usage resets {formatUtcDate(v.currentPeriodEnd)}
               </Typography.BodySmall>
             </div>
             {v.scheduledChange && (
@@ -217,7 +215,10 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
         <Card.Container flush>
           <div className={styles.plans}>
             {v.plans.map((plan) => (
-              <div className={styles.planColumn} key={plan.name}>
+              <div
+                className={styles.planColumn}
+                key={JSON.stringify([plan.name, plan.price, plan.cadence])}
+              >
                 <div className={styles.planHead}>
                   <Typography.BodyLargeStrong as="h3">{plan.name}</Typography.BodyLargeStrong>
                   {plan.current && (
