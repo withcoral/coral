@@ -16,6 +16,8 @@ interface ButtonLinkProps {
   to: To
   preventScrollReset?: boolean
   wrap?: boolean
+  /** Marks the link as its row's or card's own, for `Table.useRowCursor` to step between. */
+  rowLink?: boolean
   variant?: ButtonVariant
   'aria-current'?: React.AriaAttributes['aria-current']
   'aria-label'?: string
@@ -35,6 +37,7 @@ export function InternalLink(props: ButtonLinkProps) {
     preventScrollReset,
     variant = 'linkSubtle',
     wrap = false,
+    rowLink = false,
     'aria-current': ariaCurrent,
     'aria-label': ariaLabel,
   } = props
@@ -61,6 +64,7 @@ export function InternalLink(props: ButtonLinkProps) {
       preventScrollReset={preventScrollReset}
       variant={variant}
       aria-current={ariaCurrent}
+      data-row-link={rowLink || undefined}
       ariaLabel={ariaLabel}
     >
       {iconName && <Button.Icon name={iconName} />}

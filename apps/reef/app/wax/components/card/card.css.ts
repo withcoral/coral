@@ -45,6 +45,14 @@ export const cardButton = style({
   },
 })
 
+// The whole border in the selected row's dark mark, on its subtle grey tint. The thicker dark
+// border is a shape, so the card reads as open without colour alone.
+export const cardSelected = style({
+  background: theme.surface.onMainContent,
+  borderColor: theme.content.primary,
+  boxShadow: `0 0 0 1px ${theme.content.primary}, ${theme.elevation.e1}`,
+})
+
 export const header = style({
   alignItems: 'center',
   display: 'flex',
@@ -93,6 +101,9 @@ export const title = style({
   flexShrink: 1,
   minWidth: 0,
 })
+
+// A title that wraps over several lines, where a single line would cut a request's question.
+export const titleClamp = style({ ...utils.boxClamp(2) })
 
 export const headerPill = styleVariants({
   end: { flexShrink: 0, marginLeft: 'auto' },

@@ -701,7 +701,7 @@ test('Current Run and tool actions settle live while exact review stays selected
           // An Owner finds the Agent's request on the Approvals page, then opens it in activity.
           await page.goto(`/workspaces/${id}/approvals`)
           await page
-            .getByRole('table', { name: 'Pending approvals', exact: true })
+            .getByRole('list', { name: 'Pending approvals', exact: true })
             .getByRole('link', { name: /^Review: / })
             .first()
             .click()
