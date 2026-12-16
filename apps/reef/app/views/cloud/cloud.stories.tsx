@@ -48,7 +48,7 @@ async function stubAction(
   if (intent === 'setSpendLimit') {
     if (form.get('limitMode') === 'clear') {
       store.view = { ...store.view, monthlySpendLimitCents: null, executionsPausedReason: null }
-      return { error: null, message: 'Removed monthly overage limit.' }
+      return { error: null }
     }
     const text = String(form.get('dollars') ?? '').trim()
     const dollars = Number(text)
@@ -62,7 +62,7 @@ async function stubAction(
       monthlySpendLimitCents: cents,
       executionsPausedReason: reached ? 'spend_limit_reached' : null,
     }
-    return { error: null, message: 'Saved monthly overage limit.' }
+    return { error: null }
   }
   if (intent === 'switchPlan') {
     const plan = form.get('plan') as CloudPlanId
@@ -305,7 +305,8 @@ export const SetOverageLimit: Story = {
     await userEvent.type(field, '100')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(canvas.getByText('$0 of $100 overage limit used')).toBeVisible())
-    await waitFor(() => expect(screen.getByText('Saved monthly overage limit.')).toBeVisible())
+    // The row shows the new limit, so no toast confirms it.
+    expect(screen.queryByText(/overage limit\./)).toBeNull()
     await expect(canvas.getByRole('button', { name: 'Remove limit' })).toBeVisible()
   },
 }

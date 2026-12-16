@@ -72,7 +72,7 @@ export async function action({ request, context }: Route.ActionArgs) {
     try {
       if (mode === 'clear') {
         await api.setCloudSpendLimit({})
-        return data({ error: null, message: 'Removed monthly overage limit.' })
+        return data({ error: null })
       }
       const cents = parseSpendLimitCents(field(form, 'dollars', 32))
       if (cents === null) {
@@ -84,7 +84,7 @@ export async function action({ request, context }: Route.ActionArgs) {
         )
       }
       await api.setCloudSpendLimit({ monthlySpendLimitCents: cents })
-      return data({ error: null, message: 'Saved monthly overage limit.' })
+      return data({ error: null })
     } catch (error) {
       return cloudActionFailure(error, 'Coral could not save your monthly overage limit. ')
     }
