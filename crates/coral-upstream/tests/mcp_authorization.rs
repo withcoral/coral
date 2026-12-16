@@ -460,7 +460,7 @@ async fn a_refused_well_known_lookup_is_told_apart_from_missing_and_unavailable_
 }
 
 #[tokio::test]
-async fn issuer_paths_and_multiple_issuers_follow_the_specification_order() {
+async fn issuer_discovery_keeps_the_specification_order_across_issuers_and_redirects() {
     let server = MockServer::start().await;
     let mcp = format!("{}/mcp", server.uri());
     let broken = format!("{}/broken", server.uri());
@@ -478,7 +478,16 @@ async fn issuer_paths_and_multiple_issuers_follow_the_specification_order() {
         &authorization_server("https://elsewhere.example", &json!({})),
     )
     .await;
-    // The tenant issuer answers only at the OpenID path-suffix location.
+    // The tenant redirects to the last OpenID location. Discovery must still
+    // try the intervening location, without following the redirect.
+    Mock::given(method("GET"))
+        .and(path("/.well-known/oauth-authorization-server/tenant"))
+        .respond_with(ResponseTemplate::new(302).insert_header(
+            "location",
+            format!("{tenant}/.well-known/openid-configuration"),
+        ))
+        .mount(&server)
+        .await;
     mount_json(
         &server,
         "/tenant/.well-known/openid-configuration",
