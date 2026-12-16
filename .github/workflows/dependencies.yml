@@ -30,8 +30,8 @@ jobs:
           tool: cargo-deny
       - run: make advisory-check
 
-  # A failed run means the latest release's images have a fixable critical
-  # vulnerability (see scripts/scan-images.sh): release a fix.
+  # A failed run can mean a fixable critical finding or a failed release lookup
+  # or scan (see scripts/scan-images.sh); inspect the logs before releasing a fix.
   images:
     name: Release images
     runs-on: blacksmith-2vcpu-ubuntu-2404
