@@ -108,7 +108,7 @@ pub struct ApprovalDeliveries {
 }
 
 impl ApprovalDeliveries {
-    /// How soon a pass that sent a full batch, or failed, runs again.
+    /// How soon a pass that sent a full batch runs again.
     pub const INTERVAL: Duration = Duration::from_millis(100);
 
     /// Maximum wait of an idle pass, so lapsed claims retry.
@@ -131,7 +131,7 @@ impl ApprovalDeliveries {
 
     /// Send one batch, then wait for a committed change, the end of the next
     /// hold or claim, or the backstop. A full batch returns at once, so the
-    /// next pass follows at the interval.
+    /// next pass follows at the interval. A failure returns after the backstop.
     /// # Errors
     /// Returns a storage or setup failure without inferring any missing requests.
     pub async fn pass(&self) -> Result<(), Error> {
@@ -143,17 +143,31 @@ impl ApprovalDeliveries {
             .wait_for_changes(read_at + Self::BACKSTOP);
         // One reading decides what is due now and what is due next.
         let now = self.clock.now();
-        if self.batch(now).await? {
-            return Ok(());
-        }
-        // A hold ends with no commit to announce it. With Web Push off,
-        // nothing is held.
-        let next = match self.push.client {
-            Some(_) => deliveries::next_due(&self.push.database, now).await?,
-            None => None,
+        let wake = async {
+            if self.batch(now).await? {
+                return Ok(None);
+            }
+            // A hold ends with no commit to announce it. With Web Push off,
+            // nothing is held.
+            let next = match self.push.client {
+                Some(_) => deliveries::next_due(&self.push.database, now).await?,
+                None => None,
+            };
+            Ok::<_, Error>(Some(
+                next.map_or(Self::BACKSTOP, |due| due.saturating_duration_since(now)),
+            ))
         };
-        let wake = next.map_or(Self::BACKSTOP, |due| due.saturating_duration_since(now));
-        let _changed = tokio::time::timeout_at(read_at + wake, changes.pause(read_at)).await;
+        match wake.await {
+            Ok(None) => {}
+            Ok(Some(wake)) => {
+                let _changed =
+                    tokio::time::timeout_at(read_at + wake, changes.pause(read_at)).await;
+            }
+            Err(error) => {
+                tokio::time::sleep(Self::BACKSTOP).await;
+                return Err(error);
+            }
+        }
         Ok(())
     }
 
