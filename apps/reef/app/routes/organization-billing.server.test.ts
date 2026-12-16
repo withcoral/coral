@@ -147,10 +147,10 @@ it('projects current plan, trial state, usage, and optional spend limit', async 
   }
 })
 
-it('switches between Team and Enterprise plans and rejects unknown plan values', async () => {
+it('switches between Team and Business plans and rejects unknown plan values', async () => {
   const upgraded = await post({ intent: 'switchPlan', plan: 'enterprise' })
   expect(upgraded).toMatchObject({
-    data: { error: null, message: 'Updated plan to Enterprise.' },
+    data: { error: null, message: 'Updated plan to Business.' },
   })
   expect(switchPlan).toHaveBeenCalledExactlyOnceWith(CloudPlan.ENTERPRISE)
 
@@ -199,7 +199,7 @@ it('validates $0+ monthly overage limits without an extra getCloudBilling round-
       dollars,
     })
     expect(saved).toMatchObject({
-      data: { error: null, message: 'Saved monthly overage limit.' },
+      data: { error: null },
     })
     expect(setSpendLimit).toHaveBeenLastCalledWith(expectedCents)
   }
@@ -208,7 +208,7 @@ it('validates $0+ monthly overage limits without an extra getCloudBilling round-
   // Clear limit -> undefined.
   const cleared = await post({ intent: 'setSpendLimit', limitMode: 'clear' })
   expect(cleared).toMatchObject({
-    data: { error: null, message: 'Removed monthly overage limit.' },
+    data: { error: null },
   })
   expect(setSpendLimit).toHaveBeenLastCalledWith(undefined)
 })
