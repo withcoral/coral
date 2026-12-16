@@ -8,7 +8,8 @@ name: Release
 # staged build to xtask, which owns packaging, signing, notarization and
 # verification. Every Desktop asset goes to a draft release in the feed
 # repository, which updaters ignore. The images are pushed by digest only,
-# which no tag reaches. Before anything is published, the chart gates prove
+# which no tag reaches, and are tested and scanned for fixable critical
+# vulnerabilities before they are signed. Before anything is published, the chart gates prove
 # the release's chart: its checks, an install on kind on the oldest and the
 # newest Kubernetes it supports, an air-gap rehearsal from images.txt, and
 # an upgrade from the last stable release's chart under load, then a
@@ -928,6 +929,20 @@ jobs:
           CORAL_IMAGE="${CORAL_IMAGE}@${CORAL_DIGEST}" \
             CORAL_WEB_IMAGE="${CORAL_WEB_IMAGE}@${CORAL_WEB_DIGEST}" \
             docker/image-test.sh
+
+      # Before anything signs or tags them: AWS Marketplace scans each
+      # version, and an image with a fixable critical vulnerability must not
+      # be released. CI's images job and the daily dependency check run the
+      # same scan, so this one only stops what landed since.
+      - name: Scan both images for fixable critical vulnerabilities
+        env:
+          CORAL_DIGEST: ${{ steps.build.outputs.coral }}
+          CORAL_WEB_DIGEST: ${{ steps.build.outputs.coral-web }}
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          scripts/scan-images.sh "${CORAL_IMAGE}@${CORAL_DIGEST}" \
+            "${CORAL_WEB_IMAGE}@${CORAL_WEB_DIGEST}"
 
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 

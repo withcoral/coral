@@ -4,6 +4,8 @@ name: Dependencies
 # yanked releases. Either can appear with no change to Cargo.lock, so pull
 # requests do not run this check: a new advisory would fail an unrelated one.
 # `make rust-checks` checks licences, bans and sources on every pull request.
+# It also scans the latest release's images, which can gain a fixable critical
+# vulnerability with no change here.
 on:
   schedule:
     - cron: "43 5 * * *"
@@ -27,3 +29,24 @@ jobs:
         with:
           tool: cargo-deny
       - run: make advisory-check
+
+  # AWS Marketplace scans each listed version and does not show us what it
+  # finds. A failed run here means the latest release's images have a fixable
+  # critical vulnerability: release a fix.
+  images:
+    name: Release images
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Scan the latest release's images
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
+          version="${tag#v}"
+          scripts/scan-images.sh "ghcr.io/withcoral/coral:${version}" \
+            "ghcr.io/withcoral/coral-web:${version}"

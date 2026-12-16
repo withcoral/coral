@@ -280,8 +280,10 @@ jobs:
       - run: npm run build --prefix apps/reef
       - run: npm run test:server --prefix apps/reef
 
-  # Builds the runtime and Reef images from this checkout and starts them on
-  # fresh state. release.yml runs the same tests on the images it publishes.
+  # Builds the runtime and Reef images from this checkout, starts them on
+  # fresh state and scans them for fixable critical vulnerabilities.
+  # release.yml runs the same tests and scan on the images it publishes, so a
+  # release is not the first to fail them.
   images:
     name: Images / Tests
     needs: changes
@@ -304,6 +306,7 @@ jobs:
         with:
           cache-key: images
       - run: make docker-test
+      - run: make image-scan
       # The helm-install suite loads both images into its kind cluster.
       - if: ${{ needs.changes.outputs.helm-install != 'false' }}
         run: docker save coral:local coral-web:local | zstd -T0 -3 > helm-install-images.tar.zst
