@@ -18,6 +18,7 @@ import type {
   OrganizationPersonView,
   PersonView,
 } from './types'
+import { useEdition } from '@/lib/edition'
 import * as styles from './management.css'
 
 export interface OrganizationMembershipView {
@@ -84,6 +85,7 @@ export function OrganizationMembersPage({
   form: FormContext
 }) {
   const { pageHref } = useListSearchParams(['page'])
+  const cloudManaged = useEdition()?.cloudManaged
   const [inviteOpen, setInviteOpen] = useState(false)
   const inviteTrigger = useRef<HTMLButtonElement>(null)
   const [newLinkTarget, setNewLinkTarget] = useState<NewLinkTarget | null>(null)
@@ -116,6 +118,7 @@ export function OrganizationMembersPage({
       <ActionNotice result={resendFetcher.data} />
       <MembersTable
         ariaLabel="Members"
+        enabledLabel={cloudManaged ? 'Active' : 'Enabled'}
         currentUser={currentUser}
         states={organizationStates(inviteMode, memberships, list?.state)}
         list={list}

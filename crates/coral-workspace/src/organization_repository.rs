@@ -329,7 +329,11 @@ pub async fn current_memberships_query(
             ))
             .eq(0_i64),
         );
-    let needs_profile = query.order != MemberOrder::UserId || query.query.is_some();
+    let check_directory =
+        invite_mode == InviteMode::IdentityProvider && !query.active_directory_emails.is_empty();
+    let needs_profile = query.order != MemberOrder::UserId
+        || query.query.is_some()
+        || (check_directory && query.state.is_some());
     if needs_profile {
         crate::profile_repository::left_join(&mut statement, user_col);
     }
@@ -345,21 +349,14 @@ pub async fn current_memberships_query(
     let state_rank_expr = if query.state.is_some()
         || matches!(query.order, MemberOrder::StateAsc | MemberOrder::StateDesc)
     {
-        let joined = joined_predicate(Expr::col(user_col));
-        let unjoined_rank = i64::from(OrganizationMemberState::unjoined_rank(invite_mode));
-        let expr: Expr = CaseStatement::new()
-            .case(
-                Expr::col((
-                    OrganizationAuthorityRecords::Table,
-                    OrganizationAuthorityRecords::UpstreamDisabled,
-                ))
-                .ne(0_i64),
-                i64::from(OrganizationMemberState::Disabled.rank()),
-            )
-            .case(joined.not(), unjoined_rank)
-            .finally(i64::from(OrganizationMemberState::Enabled.rank()))
-            .into();
-        Some(expr)
+        let mut joined = joined_predicate(Expr::col(user_col));
+        // Rank accepted invitations before filtering and applying the cursor.
+        // Their sign-in identity remains unlinked until the first sign-in.
+        if check_directory {
+            joined = joined.or(crate::profile_repository::email_sort_expr(system, user_col)
+                .is_in(query.active_directory_emails.iter().map(String::as_str)));
+        }
+        Some(member_state_rank(invite_mode, joined))
     } else {
         None
     };
@@ -396,6 +393,22 @@ pub async fn current_memberships_query(
     )?;
     statement.limit(query.size.lookahead_limit());
     fetch_memberships(tx, statement).await
+}
+
+fn member_state_rank(invite_mode: InviteMode, joined: Expr) -> Expr {
+    let unjoined_rank = i64::from(OrganizationMemberState::unjoined_rank(invite_mode));
+    CaseStatement::new()
+        .case(
+            Expr::col((
+                OrganizationAuthorityRecords::Table,
+                OrganizationAuthorityRecords::UpstreamDisabled,
+            ))
+            .ne(0_i64),
+            i64::from(OrganizationMemberState::Disabled.rank()),
+        )
+        .case(joined.not(), unjoined_rank)
+        .finally(i64::from(OrganizationMemberState::Enabled.rank()))
+        .into()
 }
 
 /// SQL predicate: whether `user_id_col` holds an enabled current Organization

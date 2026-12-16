@@ -633,6 +633,76 @@ async fn current_memberships(
     .memberships
 }
 
+// Catches: looking up directory status for other lists, linking an identity
+// for display, or failing the Members page against an older Control Plane.
+#[tokio::test]
+async fn cloud_members_list_uses_directory_status_only_when_requested_and_available() {
+    use coral_edition::{EditionCheck, test_fixtures::SwitchedEdition};
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers};
+    let server = MockServer::start().await;
+    let f = Fixture::from_options(FixtureOptions {
+        invite_mode: coral_workspace::InviteMode::IdentityProvider,
+        cloud_boot: Some(CloudFixtureBoot {
+            url: coral_outbound::EndpointUrl::<coral_outbound::Configured>::parse(&format!(
+                "{}/internal/v1/cell",
+                server.uri()
+            ))
+            .unwrap(),
+            token: coral_cloud::CloudToken::new(zeroize::Zeroizing::new(DIRECTORY_TOKEN.into()))
+                .unwrap(),
+            edition_check: EditionCheck::new(Arc::new(SwitchedEdition::default())),
+            human_interface: url::Url::parse("https://acme.example.test").unwrap(),
+        }),
+        ..FixtureOptions::default()
+    })
+    .await;
+    let owner = f.token(&f.owner, "reef");
+    let mut org = f.organization_memberships();
+    let invited = invite_call(
+        &mut org,
+        &owner,
+        "ada@example.test",
+        &uuid::Uuid::new_v4().to_string(),
+    )
+    .await
+    .unwrap();
+    let local = current_memberships(&mut org, &owner).await;
+    assert!(!local.iter().any(|m| m.active_in_directory));
+    assert!(server.received_requests().await.unwrap().is_empty());
+
+    Mock::given(matchers::method("GET"))
+        .and(matchers::path("/internal/v1/cell/memberships/active"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "emails": ["ada@example.test"], "after": null
+        })))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    // The second request sees the 404 from an older Control Plane.
+    for expected in [true, false] {
+        let response = org
+            .list_organization_memberships(request(
+                management::ListOrganizationMembershipsRequest {
+                    include_directory_status: true,
+                    ..Default::default()
+                },
+                &owner,
+                "reef",
+            ))
+            .await
+            .unwrap()
+            .into_inner();
+        let ada = response
+            .memberships
+            .iter()
+            .find(|m| m.name == invited.name)
+            .unwrap();
+        assert_eq!(ada.active_in_directory, expected);
+        assert_eq!(ada.has_user_identifier, Some(false));
+    }
+}
+
 // Catches: `InviteOrganizationMember` omitting the trimmed profile or directory
 // flags on the created `OrganizationMembership`, setting `credential_link` in
 // `identity_provider` mode, omitting or failing to store a 7-day consumable

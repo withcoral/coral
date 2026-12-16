@@ -67,6 +67,72 @@ fn boot_config(
     }
 }
 
+// Catches: reading another member's directory data without Owner authority,
+// losing accepted invitations beyond the first page, or accepting a partial list.
+#[tokio::test]
+async fn only_owners_can_read_all_active_member_email_pages() {
+    let db = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let owner = provision_user(db.database(), "owner", OrganizationRole::Owner).await;
+    let member = provision_user(db.database(), "member", OrganizationRole::Member).await;
+    let server = MockServer::start().await;
+    let url =
+        EndpointUrl::<Configured>::parse(&format!("{}/internal/v1/cell", server.uri())).unwrap();
+    let (_source, check) = edition_pair();
+    let cloud = CloudModule::boot(boot_config(
+        db.database(),
+        &ManualClock::starting_at(instant(0, 0)),
+        loopback_policy(),
+        url,
+        check,
+    ))
+    .await
+    .unwrap();
+    assert!(matches!(
+        cloud.active_member_emails(&member).await,
+        Err(CloudError::PermissionDenied)
+    ));
+    assert!(server.received_requests().await.unwrap().is_empty());
+    let request = || {
+        Mock::given(method("GET"))
+            .and(path("/internal/v1/cell/memberships/active"))
+            .and(header("authorization", &format!("Bearer {VALID_TOKEN}")))
+    };
+    request()
+        .and(wiremock::matchers::query_param("after", "next"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"emails": ["ben@example.com"], "after": null})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    request()
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"emails": ["ada@example.com"], "after": "next"})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    assert_eq!(
+        cloud.active_member_emails(&owner).await.unwrap(),
+        ["ada@example.com".to_owned(), "ben@example.com".to_owned()].into()
+    );
+    server.reset().await;
+    request()
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"emails": ["ada@example.com"], "after": "same"})),
+        )
+        .expect(2)
+        .mount(&server)
+        .await;
+    assert!(matches!(
+        cloud.active_member_emails(&owner).await,
+        Err(CloudError::ControlPlaneUnavailable)
+    ));
+}
+
 // Only an explicit, recognized Edition can grant access.
 #[test]
 fn grants_require_an_edition_and_reject_commercial_fields() {
