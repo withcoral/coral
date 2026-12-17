@@ -65,8 +65,8 @@ secrets:
   webSessionSecret:
     secretName: ""
     key: CORAL_WEB_SESSION_SECRET
-  # Without a License or a Marketplace Agreement
-  # (config.license.aws_marketplace), Coral runs as the Community Edition.
+  # Without a License, and with config.license.aws_marketplace unset, Coral
+  # runs as the Community Edition.
   license:
     enabled: false
     secretName: ""
