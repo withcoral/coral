@@ -39,9 +39,7 @@ it('names the desktop switch, and asks for no key, where sign-in is off', async 
   ])
   render(<SignInOff />)
   expect(
-    await screen.findByText(
-      'Browser notifications need sign-in. In the desktop app, use Show notifications in the menu.',
-    ),
+    await screen.findByText('Use Show notifications in the desktop app menu to get notifications.'),
   ).toBeVisible()
   expect(screen.queryByRole('switch')).toBeNull()
   expect(resource).not.toHaveBeenCalled()

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
-import { expect, it, vi } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 
 const origin = 'https://reef.example.test'
 const navigate = origin + '/settings/notifications'
@@ -97,10 +97,45 @@ it.each([
   expect(showNotification).toHaveBeenCalledExactlyOnceWith(
     'Ledger',
     expect.objectContaining({
-      body: stale ? 'This request needs no answer now.' : 'Charge',
+      body: stale ? "You don't need to answer this request now." : 'Charge',
       tag: 'work/approval/1',
       data: { navigate },
     }),
+  )
+})
+
+it('aborts a stalled queue read after three seconds and shows the original push', async () => {
+  vi.useFakeTimers()
+  // Node's AbortSignal.timeout uses a real timer even under fake timers.
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation((delay) => {
+    const controller = new AbortController()
+    setTimeout(() => controller.abort(), delay)
+    return controller.signal
+  })
+  onTestFinished(() => {
+    timeout.mockRestore()
+    vi.useRealTimers()
+  })
+  const fetch = vi.fn(
+    (_path: string, { signal }: RequestInit) =>
+      new Promise<Response>((_, reject) => {
+        signal?.addEventListener('abort', () => reject(signal.reason))
+      }),
+  )
+  const { dispatch, showNotification } = worker(fetch)
+  const notification = { title: 'Ledger', body: 'Charge', tag: 'work/approval/1', navigate }
+  const push = dispatch('push', { data: { json: () => ({ web_push: 8030, notification }) } })
+  const signal = fetch.mock.calls[0]?.[1].signal
+
+  await vi.advanceTimersByTimeAsync(2999)
+  expect(signal?.aborted).toBe(false)
+  expect(showNotification).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(signal?.aborted).toBe(true)
+  await push
+  expect(showNotification).toHaveBeenCalledExactlyOnceWith(
+    'Ledger',
+    expect.objectContaining({ body: 'Charge', tag: notification.tag, data: { navigate } }),
   )
 })
 

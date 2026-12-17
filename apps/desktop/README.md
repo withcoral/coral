@@ -62,6 +62,12 @@ turn off **Show notifications** in the tray, the Coral menu on macOS or the
 File menu elsewhere. The switch starts on and affects only this Desktop
 profile. A separate browser keeps its own settings.
 
+On the macOS Dock and Linux launchers that support badges, the Coral icon
+shows how many requests still need your attention. Each request counts
+once its notification is due. The count replaces the update badge.
+Turning off **Show notifications** clears the count. If an update is ready,
+its badge returns.
+
 Desktop saves your **Show notifications** setting in `desktop.json`. It keeps
 the list of requests it has shown in memory. After a restart, you may see
 another notification for a request that still needs your attention.
@@ -238,10 +244,12 @@ The release GitHub App needs contents write access to `withcoral/coral-releases`
 A release package checks the feed at launch and every four hours, and
 downloads a new version in the background. When the download is ready, a
 notification says so, and the update menu item becomes Restart to Update. The
-item is in the Coral menu on macOS and in the Help menu elsewhere. While the
-update waits, the Dock icon shows a badge on macOS while Coral is in the Dock,
-as do Linux launchers that support badges. The tray menu starts with Restart to Update, the tray tooltip
-names the version, and the macOS menu bar item shows a dot.
+item is in the Coral menu on macOS and in the Help menu elsewhere.
+
+When there is no [request count](#notifications), a ready update adds a dot
+to the Coral icon in the macOS Dock or a **1** on Linux launchers that
+support badges. The tray menu starts with Restart to Update, the tray
+tooltip names the version, and the macOS menu bar item shows a dot.
 
 - Choose Restart to Update, or select the notification, to install now.
   Desktop stops the runtime and Reef, hands the update to the platform
