@@ -225,6 +225,8 @@ export const chipWarning = style({
   color: theme.pill.amber.color,
 })
 
+export const chipIcon = style({ display: 'inline-flex', flexShrink: 0 })
+
 export const chipLabel = style({
   display: 'block',
   flex: '1 1 auto',

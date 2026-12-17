@@ -30,6 +30,10 @@ let invited: { email: string; requestId: string }[]
 let calls: string[]
 let refuse: Set<string>
 let refuseInvite: Set<string>
+// Emails Coral already holds, so it refuses to invite them again.
+let held: Set<string>
+// The workspace was deleted, or you lost access to it, after the page loaded.
+let workspaceGone: boolean
 // People Coral cannot find in the organization.
 let unknown: Set<string>
 let inviteMode: InviteMode
@@ -49,6 +53,8 @@ beforeEach(() => {
   calls = []
   refuse = new Set()
   refuseInvite = new Set()
+  held = new Set()
+  workspaceGone = false
   unknown = new Set()
   inviteMode = InviteMode.UNSPECIFIED
   currentRole = OrganizationRole.MEMBER
@@ -65,12 +71,15 @@ beforeEach(() => {
   })
   coral.transport = fakeManagementTransport({
     workspaces: {
-      getWorkspace: ({ name }) => ({
-        name,
-        effectiveRole: WorkspaceRole.OWNER,
-        state: WorkspaceState.ACTIVE,
-        inviteMode,
-      }),
+      getWorkspace: ({ name }) => {
+        if (workspaceGone) throw new ConnectError('not found', Code.NotFound)
+        return {
+          name,
+          effectiveRole: WorkspaceRole.OWNER,
+          state: WorkspaceState.ACTIVE,
+          inviteMode,
+        }
+      },
     },
     memberships: {
       // Ada is on the first page of members and Ben on the second.
@@ -118,6 +127,7 @@ beforeEach(() => {
       inviteOrganizationMember: (request) => {
         const { email } = request
         if (refuseInvite.has(email)) throw new ConnectError('denied', Code.PermissionDenied)
+        if (held.has(email)) throw new ConnectError('EMAIL_HELD', Code.AlreadyExists)
         invited.push({ email, requestId: request.requestId })
         calls.push(`invite ${email}`)
         return {}
@@ -258,6 +268,34 @@ it('does not add someone whose invite fails', async () => {
   })
 })
 
+// Catches: someone invited meanwhile, in another tab or by another owner,
+// reported as a failed invite and never added.
+it('adds someone whose email the organization already holds', async () => {
+  held = new Set(['new@example.com'])
+  const result = await addAndInvite(['new@example.com'], ['new@example.com'])
+  expect(calls).toEqual(['add new@example.com'])
+  expect(result).toMatchObject({ data: { error: null } })
+})
+
+// Catches: one person sent twice, in two cases, so the second invite or add
+// replays the first one's key and fails.
+it('adds an email once whatever its case', async () => {
+  await addAndInvite(['New@example.com', 'new@example.com'], ['new@example.com'])
+  expect(calls).toEqual(['invite New@example.com', 'add New@example.com'])
+})
+
+// Catches: a workspace you can no longer reach shown as people who are not in
+// the organization, with their chips marked.
+it('reports a workspace you can no longer reach as an error, not as missing people', async () => {
+  unknown = new Set(['ana@example.com', 'bo@example.com'])
+  workspaceGone = true
+  const result = await add('ana@example.com', 'bo@example.com')
+  expect(result).toMatchObject({
+    data: { refused: ['ana@example.com', 'bo@example.com'], notFound: [] },
+  })
+  expect(result).not.toMatchObject({ data: { warning: true } })
+})
+
 // Catches: people Coral cannot find shown as an error, left unmarked, or told
 // to do what their organization role or invite mode does not allow.
 it.each([
@@ -284,6 +322,8 @@ it.each([
   inviteMode = mode
   unknown = new Set(['ana@example.com', 'bo@example.com'])
   const result = await add('ben@example.com', 'ana@example.com', 'bo@example.com')
+  // Nothing failed, so the answer is not an error status.
+  expect(result).toMatchObject({ init: null })
   expect(result).toMatchObject({
     data: {
       error: `Coral added ben. 2 people are not in your organization. Check their emails. ${hint}`,

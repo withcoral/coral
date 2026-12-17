@@ -2202,9 +2202,9 @@ const invitingMembers: WorkspaceMembersPageProps = {
     'riley@example.com',
   ],
 }
-// A recipient line with two people in the organization and two outside it.
+// A recipient line and a sentence: two people in the organization and two outside it.
 const pastedList =
-  'Sam Rivera <sam@example.com>, ana@example.com; bo@example.com\nriley@example.com'
+  'Sam Rivera <sam@example.com>, ana@example.com; mailto:bo@example.com\nand riley@example.com.'
 async function pasteList(dialog: ReturnType<typeof within>) {
   const input = dialog.getByRole('combobox', { name: 'People' })
   await userEvent.click(input)
@@ -2223,11 +2223,22 @@ async function askToInvite(dialog: ReturnType<typeof within>, root: HTMLElement)
   await waitFor(() => expect(ask).toBeVisible())
   return within(ask)
 }
+// Catches: a pasted `mailto:` or full stop kept in an email, or the text you
+// were typing lost to the paste.
 export const AddMembersPasted: Story = {
   render: () => <WorkspaceMembersPage {...invitingMembers} />,
   play: async ({ canvas, canvasElement }) => {
     const dialog = await openAddMembers(canvas, canvasElement)
-    const submit = await pasteList(dialog)
+    const input = dialog.getByRole('combobox', { name: 'People' })
+    await userEvent.type(input, 'pri')
+    await userEvent.paste(pastedList)
+    await expect(input).toHaveValue('pri')
+    // The open list hides the rest of the dialog; close it as a person would.
+    if (input.getAttribute('aria-expanded') === 'true') await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(input).toHaveAttribute('aria-expanded', 'false'))
+    const submit = (await dialog.findByRole('button', {
+      name: 'Add 4 members',
+    })) as HTMLButtonElement
     await expect(new FormData(submit.form!).getAll('email')).toEqual([
       'sam@example.com',
       'ana@example.com',
@@ -2301,6 +2312,10 @@ export const AddMembersInviteRemovedAll: Story = {
     await userEvent.click(ask.getByRole('button', { name: 'Remove ana@example.com' }))
     const body = within(canvasElement.ownerDocument.body)
     const one = within(await body.findByRole('dialog', { name: 'Invite this person?' }))
+    // The keyboard keeps its place in the list.
+    await waitFor(() =>
+      expect(one.getByRole('button', { name: 'Remove bo@example.com' })).toHaveFocus(),
+    )
     await userEvent.click(one.getByRole('button', { name: 'Remove bo@example.com' }))
     await waitFor(() => expect(body.queryByRole('dialog', { name: /^Invite / })).toBeNull())
     await expect(await dialog.findByRole('button', { name: 'Add 2 members' })).toBeEnabled()
@@ -2365,7 +2380,7 @@ export const AddMembersNotInOrganization: Story = {
     )
     await expect(banner).toHaveAttribute('role', 'status')
     await expect(await dialog.findByRole('button', { name: 'Add 2 members' })).toBeEnabled()
-    await expect(dialog.getAllByRole('img', { name: 'Not added' })).toHaveLength(2)
+    await expect(dialog.getAllByRole('img', { name: 'Not in your organization' })).toHaveLength(2)
   },
 }
 export const MembershipRoleSelection: Story = {

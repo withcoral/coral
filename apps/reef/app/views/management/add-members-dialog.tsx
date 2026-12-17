@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { Button, Typography } from '@/wax/components'
 import { Picker } from '@/wax/components/picker'
@@ -30,8 +30,8 @@ export function AddMembersDialog({
   /** Organization members who are not in the workspace, or null when you cannot list them. */
   candidates: PersonView[] | null
   /**
-   * The email of every organization member, in any state, or null when you
-   * cannot list them. An email outside it is someone to invite.
+   * The email of every organization member, in any state, when you can invite
+   * people from this dialog, or null. An email outside it is someone to invite.
    */
   organizationEmails?: string[] | null
   currentUser: string
@@ -49,13 +49,21 @@ export function AddMembersDialog({
   const trigger = useRef<HTMLButtonElement>(null)
   const noun = role === 'owner' ? 'owner' : 'member'
 
-  const canInvite =
-    inviteMode === 'identity_provider' && candidates !== null && organizationEmails !== null
-  const known = new Set(
-    [...(organizationEmails ?? []), ...(candidates ?? []).map((p) => p.email)].map(key),
-  )
+  const canInvite = organizationEmails !== null
+  const known = new Set((organizationEmails ?? []).map(key))
   const outsiders = canInvite ? emails.filter((e) => !known.has(key(e))) : []
   const one = outsiders.length === 1
+  // After you remove a person from the question, the next one takes the focus,
+  // so the keyboard keeps its place in the list.
+  const questionList = useRef<HTMLUListElement>(null)
+  const refocus = useRef<number | null>(null)
+  useEffect(() => {
+    const index = refocus.current
+    if (index === null) return
+    refocus.current = null
+    const buttons = questionList.current?.querySelectorAll('button')
+    if (buttons?.length) buttons[Math.min(index, buttons.length - 1)].focus()
+  })
 
   return (
     <>
@@ -94,8 +102,12 @@ export function AddMembersDialog({
                   ? 'This person is not in your organization. Invite them to add them to this workspace.'
                   : 'These people are not in your organization. Invite them to add them to this workspace.',
                 children: (
-                  <ul className={styles.questionList} aria-label="People to invite">
-                    {outsiders.map((e) => (
+                  <ul
+                    ref={questionList}
+                    className={styles.questionList}
+                    aria-label="People to invite"
+                  >
+                    {outsiders.map((e, index) => (
                       <li key={e} className={styles.questionRow}>
                         <Typography.BodySmall>{e}</Typography.BodySmall>
                         <Button.IconButton
@@ -103,9 +115,10 @@ export function AddMembersDialog({
                           variant="bare"
                           size="22"
                           ariaLabel={`Remove ${e}`}
-                          onClick={() =>
+                          onClick={() => {
+                            refocus.current = index
                             setEmails((current) => current.filter((c) => key(c) !== key(e)))
-                          }
+                          }}
                         />
                       </li>
                     ))}
@@ -126,7 +139,9 @@ export function AddMembersDialog({
             value={emails}
             onChange={setEmails}
             acceptTyped={(text) => (EMAIL.test(text) ? text : null)}
-            flagged={notFound}
+            warning={(value) =>
+              notFound.some((n) => key(n) === key(value)) ? 'Not in your organization' : null
+            }
           />
           <div className={styles.addField}>
             <Typography.BodySmallStrong as="span">Role</Typography.BodySmallStrong>

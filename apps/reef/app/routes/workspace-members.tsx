@@ -5,6 +5,7 @@ import {
   actionFailure,
   assertPeopleManagement,
   collectPages,
+  coralErrorStatus,
   failureReason,
   field,
   formContext,
@@ -102,7 +103,10 @@ export async function action({ request, context, params }: Route.ActionArgs) {
           [...fields, ...inviteFields].some((e) => typeof e !== 'string' || e.length > 320)
         )
           throw new Response('Invalid form', { status: 400 })
-        const emails = [...new Set(fields as string[])]
+        // One person per email, whatever its case, as Coral matches emails.
+        const emails = (fields as string[]).filter(
+          (e, i, all) => all.findIndex((f) => f.toLowerCase() === e.toLowerCase()) === i,
+        )
         // The people to invite to the organization first. Each is also someone to add.
         const invites = new Set((inviteFields as string[]).map((e) => e.toLowerCase()))
         if ([...invites].some((i) => !emails.some((e) => e.toLowerCase() === i)))
@@ -118,9 +122,12 @@ export async function action({ request, context, params }: Route.ActionArgs) {
                 requestId: requestIdFor(requestId, `invite\0${email.toLowerCase()}`),
               })
             } catch (error) {
-              const [status, message] = failureReason(error, INVITE_FAILED)
-              refused.push({ email, status, message, notFound: false })
-              continue
+              // Someone else invited them meanwhile, or this invite already ran: add them.
+              if (!alreadyInvited(error)) {
+                const [status, message] = failureReason(error, INVITE_FAILED)
+                refused.push({ email, status, message, notFound: false })
+                continue
+              }
             }
           }
           try {
@@ -137,19 +144,22 @@ export async function action({ request, context, params }: Route.ActionArgs) {
             refused.push({ email, status, message, notFound })
           }
         }
-        const missing = refused.filter((r) => r.notFound).map((r) => r.email)
+        // Coral says NotFound both for a person it cannot find and for a
+        // workspace you can no longer reach, so only a workspace you still
+        // reach makes NotFound a missing person.
+        const missing =
+          refused.some((r) => r.notFound) && (await reachable(api, name))
+            ? refused.filter((r) => r.notFound).map((r) => r.email)
+            : []
         // People Coral cannot find are a warning: nothing failed, and the dialog
         // marks them for you to fix or remove.
         if (refused.length > 0 && missing.length === refused.length)
-          return data(
-            {
-              error: await notFoundWarning(api, added, missing),
-              warning: true,
-              refused: missing,
-              notFound: missing,
-            },
-            { status: refused[0].status },
-          )
+          return data({
+            error: await notFoundWarning(api, added, missing),
+            warning: true,
+            refused: missing,
+            notFound: missing,
+          })
         if (refused.length === 0)
           return data({
             error: null,
@@ -259,6 +269,29 @@ async function directoryFor(api: ManagementApi, workspace: string) {
   }
 }
 
+/** An invite that Coral refuses because the person is already invited, or because it already ran. */
+function alreadyInvited(error: unknown) {
+  return (
+    error instanceof ConnectError &&
+    ((error.code === Code.AlreadyExists && error.rawMessage === 'EMAIL_HELD') ||
+      (error.code === Code.FailedPrecondition && error.rawMessage === 'REQUEST_ALREADY_APPLIED'))
+  )
+}
+
+/**
+ * Whether you can still reach the workspace. When Coral cannot say, the
+ * refusals stay errors, which keep the people for a retry.
+ */
+async function reachable(api: ManagementApi, workspace: string) {
+  try {
+    await api.workspaces.getWorkspace({ name: workspace })
+    return true
+  } catch (error) {
+    if (error instanceof ConnectError) return false
+    throw error
+  }
+}
+
 /**
  * Says which people Coral cannot find in the organization, and how to add
  * someone new, which depends on your organization role and how the
@@ -280,8 +313,9 @@ async function addSomeoneNew(api: ManagementApi) {
   let current
   try {
     current = await api.organizationMemberships.getCurrentOrganizationMembership({})
-  } catch {
-    // The hint is extra: the warning stands without it.
+  } catch (error) {
+    // The hint is extra: the warning stands without it. A defect in Reef is logged.
+    coralErrorStatus(error, { logDefect: 'Unexpected failure in a Reef action:' })
     return ''
   }
   if (inviteModeView(current.inviteMode) === 'none')

@@ -234,8 +234,6 @@ export const addFields = style({
 // The role menu alone, as wide as the role column in the add dialog.
 export const roleField = style({ display: 'flex', flexDirection: 'column', gap: 8, width: 140 })
 export const addField = style({ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 })
-// The mark on a refused chip, in line with its name.
-export const chipIcon = style({ display: 'inline-flex', flexShrink: 0 })
 // The people a stacked question is about; a long list scrolls.
 export const questionList = style({
   display: 'flex',
