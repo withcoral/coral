@@ -49,81 +49,92 @@ export const metaRow = style({
   rowGap: 2,
 })
 
-export const plans = style({
-  display: 'grid',
-  gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 256px), 1fr))',
-  overflow: 'hidden',
+export const section = style({
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 12,
+  paddingTop: 8,
 })
 
-/**
- * Each column spans the grid's five rows (name, price, runs, action, features)
- * as a subgrid, so a row has one height across the columns and the
- * features' top border lines up.
- */
-export const planColumn = style({
-  alignContent: 'start',
-  borderInlineStart: `1px solid ${theme.stroke.secondary}`,
+export const planSection = style([section, { containerType: 'inline-size' }])
+
+export const plans = style({
   display: 'grid',
-  gridRow: 'span 5',
-  gridTemplateRows: 'subgrid',
-  marginInlineStart: -1,
-  padding: 24,
-  rowGap: 8,
+  gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 340px), 1fr))',
+  gap: 12,
+})
+
+// Share the heading, price and benefit rows when a long action wraps.
+export const planCard = style({
+  selectors: {
+    [`${plans} > &`]: {
+      display: 'grid',
+      gridRow: 'span 3',
+      gridTemplateRows: 'subgrid',
+      rowGap: 14,
+      padding: 20,
+    },
+  },
 })
 
 export const planHead = style({
-  flexWrap: 'wrap',
   alignItems: 'center',
   display: 'flex',
-  gap: 10,
-  marginBlockEnd: 8,
+  flexWrap: 'wrap',
+  gap: 8,
+  justifyContent: 'space-between',
+  minHeight: 32,
 })
 
 export const price = style({
-  flexWrap: 'wrap',
-  alignItems: 'baseline',
   display: 'flex',
+  flexDirection: 'column',
+  fontVariantNumeric: 'tabular-nums',
   gap: 2,
-  margin: 0,
-})
-
-export const planAction = style({
-  alignItems: 'center',
-  display: 'flex',
-  paddingBlock: 8,
 })
 
 export const highlights = style({
   borderTop: `1px solid ${theme.stroke.secondary}`,
   display: 'flex',
   flexDirection: 'column',
-  gap: 10,
-  marginTop: 8,
-  paddingTop: 16,
-  alignSelf: 'start',
+  gap: 6,
+  paddingTop: 14,
 })
 
 export const highlightList = style({
   display: 'flex',
   flexDirection: 'column',
-  gap: 8,
+  gap: 6,
   listStyle: 'none',
   margin: 0,
   padding: 0,
 })
 
 export const highlightItem = style({
-  alignItems: 'flex-start',
+  alignItems: 'center',
   color: theme.content.secondary,
   display: 'flex',
   gap: 8,
 })
 
-export const section = style({
-  display: 'flex',
-  flexDirection: 'column',
+export const contactRow = style({
+  alignItems: 'center',
+  display: 'grid',
+  gridTemplateColumns: '1fr 1.15fr .9fr auto',
   gap: 12,
-  paddingTop: 8,
+  padding: '14px 20px',
+  '@container': {
+    '(max-width: 690px)': {
+      gridTemplateColumns: '1fr auto',
+      justifyItems: 'start',
+    },
+  },
+})
+
+export const contactLead = style({
+  '@container': {
+    '(max-width: 690px)': { gridColumn: 1, gridRow: 2 },
+  },
 })
 
 export const usageRow = style({

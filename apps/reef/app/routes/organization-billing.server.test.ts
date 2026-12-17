@@ -170,6 +170,14 @@ it('uses the offered terms even for a Plan unknown to Reef and submits only the 
     plans: [
       {
         ...research,
+        comparison: {
+          period: 'Yearly',
+          savings: 'Save £30',
+          name: 'Research',
+          price: '£22.50',
+          unit: 'per month',
+          billing: '£270 billed yearly',
+        },
         change: {
           id: 'opaque_411',
           label: 'Keep Research',

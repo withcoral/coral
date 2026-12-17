@@ -9,6 +9,7 @@ import { InfoTip } from '@/wax/components/tooltip'
 import { Icon, type IconName } from '@/wax/components/icon'
 import { PageLayout } from '@/wax/components/page-layout'
 import { Pill, type PillColor } from '@/wax/components/pill'
+import { BillingPlans } from './billing-plans'
 import { BillingPortalForm } from './billing-portal-form'
 import * as styles from './cloud.css'
 import {
@@ -52,24 +53,6 @@ function statusMeta(state: CloudSubscriptionStateId, trialDaysLeft: number | nul
     default:
       return { label: 'Unknown', color: 'gray', icon: 'CircleAlert' }
   }
-}
-
-function Highlights({ lead, items }: { lead: string; items: string[] }) {
-  return (
-    <div className={styles.highlights}>
-      <Typography.BodySmall as="p" variant="tertiary">
-        {lead}
-      </Typography.BodySmall>
-      <ul className={styles.highlightList}>
-        {items.map((item) => (
-          <li className={styles.highlightItem} key={item}>
-            <Icon color="inherit" name="Check" size="14" />
-            <Typography.BodySmall as="span">{item}</Typography.BodySmall>
-          </li>
-        ))}
-      </ul>
-    </div>
-  )
 }
 
 interface LimitState {
@@ -156,7 +139,6 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
     v.canSetSpendLimit && estimatedOverageCents !== null
       ? limitState(limitCents, estimatedOverageCents, limitReached)
       : null
-  const plansHeadingId = useId()
 
   return (
     <PageLayout
@@ -207,86 +189,6 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
           </div>
         </div>
       </Card.Container>
-
-      <section aria-labelledby={plansHeadingId} className={styles.section}>
-        <Typography.HeadingXSmall as="h2" id={plansHeadingId}>
-          Plans
-        </Typography.HeadingXSmall>
-        <Card.Container flush>
-          <div className={styles.plans}>
-            {v.plans.map((plan) => (
-              <div
-                className={styles.planColumn}
-                key={JSON.stringify([plan.name, plan.price, plan.cadence])}
-              >
-                <div className={styles.planHead}>
-                  <Typography.BodyLargeStrong as="h3">{plan.name}</Typography.BodyLargeStrong>
-                  {plan.current && (
-                    <Pill as="span" color="gray" variant="outline">
-                      Current
-                    </Pill>
-                  )}
-                </div>
-                <div className={styles.price}>
-                  <Typography.HeadingMedium as="span">{plan.price}</Typography.HeadingMedium>
-                  {plan.cadence && (
-                    <Typography.Body as="span" variant="tertiary">
-                      {' '}
-                      {plan.cadence}
-                    </Typography.Body>
-                  )}
-                </div>
-                <Typography.Body as="p" variant="tertiary">
-                  {plan.allowance}
-                </Typography.Body>
-                <div className={styles.planAction}>
-                  {plan.change && (
-                    <Button.TextButton
-                      type="button"
-                      variant={plan.change.primary ? 'primary' : 'secondary'}
-                      disabled={pending}
-                      onClick={() => setChange(plan.change)}
-                    >
-                      {plan.change.label}
-                    </Button.TextButton>
-                  )}
-                  {plan.contactSales && !plan.current && (
-                    <Button.ExternalLink
-                      href={CONTACT_BILLING_URL}
-                      size="large"
-                      variant="secondary"
-                    >
-                      Contact us
-                    </Button.ExternalLink>
-                  )}
-                </div>
-                <Highlights lead={plan.lead} items={plan.highlights} />
-              </div>
-            ))}
-          </div>
-        </Card.Container>
-      </section>
-
-      {change && (
-        <ActionDialog
-          open
-          onOpenChange={(open) => {
-            if (!open) setChange(null)
-          }}
-          title={change.label}
-          submit={change.label}
-          description={change.confirmation}
-          form={form}
-          intent="switchPlan"
-          onSuccess={report}
-          onError={(failure) => {
-            setChange(null)
-            report(failure)
-          }}
-        >
-          <input type="hidden" name="changeId" value={change.id} />
-        </ActionDialog>
-      )}
 
       <section aria-labelledby={usageHeadingId} className={styles.section}>
         <Typography.HeadingXSmall as="h2" id={usageHeadingId}>
@@ -412,6 +314,37 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
           )}
         </Card.Container>
       </section>
+
+      {/* A new subscription or schedule returns the comparison to the current
+          period so the Owner can see the offer to keep the current plan. */}
+      <BillingPlans
+        key={JSON.stringify([current.comparison?.period, v.scheduledChange])}
+        plans={v.plans}
+        pending={pending}
+        onChoose={setChange}
+        contactUrl={CONTACT_BILLING_URL}
+      />
+
+      {change && (
+        <ActionDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setChange(null)
+          }}
+          title={change.label}
+          submit={change.label}
+          description={change.confirmation}
+          form={form}
+          intent="switchPlan"
+          onSuccess={report}
+          onError={(failure) => {
+            setChange(null)
+            report(failure)
+          }}
+        >
+          <input type="hidden" name="changeId" value={change.id} />
+        </ActionDialog>
+      )}
     </PageLayout>
   )
 }

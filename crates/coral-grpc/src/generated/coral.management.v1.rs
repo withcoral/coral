@@ -12786,6 +12786,31 @@ pub struct CloudBillingOption {
     /// Change the Owner can currently confirm, if any.
     #[prost(message, optional, tag = "9")]
     pub change: ::core::option::Option<CloudBillingChange>,
+    /// Optional comparison terms. The current subscription still uses the full terms above.
+    #[prost(message, optional, tag = "10")]
+    pub comparison: ::core::option::Option<CloudBillingComparison>,
+}
+/// Text for comparing prices across billing periods. No field identifies an offer.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CloudBillingComparison {
+    /// Options with the same period label appear together.
+    #[prost(string, tag = "1")]
+    pub period: ::prost::alloc::string::String,
+    /// Optional savings shown beside the period label.
+    #[prost(string, tag = "2")]
+    pub savings: ::prost::alloc::string::String,
+    /// Short display name within the period.
+    #[prost(string, tag = "3")]
+    pub name: ::prost::alloc::string::String,
+    /// Price for comparison.
+    #[prost(string, tag = "4")]
+    pub price: ::prost::alloc::string::String,
+    /// Unit of the comparison price.
+    #[prost(string, tag = "5")]
+    pub unit: ::prost::alloc::string::String,
+    /// Amount and frequency actually billed.
+    #[prost(string, tag = "6")]
+    pub billing: ::prost::alloc::string::String,
 }
 /// One change. The server validates the ID against current terms on submission.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]

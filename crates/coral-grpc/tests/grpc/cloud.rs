@@ -68,7 +68,8 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
             "display": {
                 "plans": [
                     {"name":"Research", "price":"$10", "cadence":"/ month", "allowance":"1,000 runs", "lead":"Includes", "highlights":["Samples"], "current": edition == "community", "contactSales":false},
-                    {"name":"Research Plus", "price":"$20", "cadence":"/ month", "allowance":"2,000 runs", "lead":"Includes", "highlights":["Reports"], "current":edition == "enterprise", "contactSales":false,
+                    {"comparison": {"period":"Quarterly","savings":"Save 10%","name":"Plus","price":"$18","unit":"/ month","billing":"$54 billed quarterly"},
+                     "name":"Research Plus", "price":"$54", "cadence":"/ quarter", "allowance":"2,000 runs", "lead":"Includes", "highlights":["Reports"], "current":edition == "enterprise", "contactSales":false,
                         "change": {"id":"offer_411", "label":"Change to Research Plus", "confirmation":"Starts today.", "primary":true}}
                 ],
                 "portalLabel": "Manage payments",
@@ -275,6 +276,14 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
     };
     assert_eq!(current.name, "Research");
     assert!(current.current);
+    assert!(current.comparison.is_none());
+    let terms = offered.comparison.as_ref().unwrap();
+    assert_eq!(terms.period, "Quarterly");
+    assert_eq!(terms.savings, "Save 10%");
+    assert_eq!(terms.name, "Plus");
+    assert_eq!(terms.price, "$18");
+    assert_eq!(terms.unit, "/ month");
+    assert_eq!(terms.billing, "$54 billed quarterly");
     assert_eq!(offered.change.as_ref().unwrap().id, "offer_411");
     assert_eq!(
         initial.state,
