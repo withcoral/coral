@@ -60,12 +60,26 @@ const bracketWidth = 2
 const bracketStroke = `${bracketWidth}px solid ${barFill}`
 const bracketTint = `color-mix(in srgb, ${barFill} 7%, transparent)`
 const fadeOpenEnd = 'linear-gradient(to right, #000 calc(100% - 14px), transparent)'
+/**
+ * How far a bar's box may run past its track. Zoomed in, a box as wide as its whole interval
+ * is billions of px wide. Chromium caps a length at 33,554,432 px, which puts a long bar's end
+ * on the track's left edge so the bar disappears, and a gradient painted on such a box loses
+ * its stripes. 24 px lies beyond a bar's rounded, dashed or faded end, its border and its
+ * selection ring, so the track clips them and only an end the interval really has shows one.
+ * It also exceeds every bar's minimum width: a bar whose start is held at the overhang and whose
+ * end lies left of the track stays outside the track.
+ */
+const overhang = '-24px'
+/** A box as wide as its scaled time, but at most `overhang` past either side of its track. */
+const inTrack = {
+  left: `max(${overhang}, ${left})`,
+  right: `max(${overhang}, calc(100% - ${left} - ${width}))`,
+}
 const barBase = style({
   position: 'absolute',
   insetBlock: 0,
   marginBlock: 'auto',
-  left,
-  width,
+  ...inTrack,
   // A very short interval still shows. Its exact time is in its description.
   minWidth: 3,
   height: barHeight,
@@ -85,8 +99,7 @@ export const barColor = styleVariants({
 export const branchBand = style({
   position: 'absolute',
   insetBlock: '-1px 0',
-  left,
-  width,
+  ...inTrack,
   minWidth: 3,
   boxSizing: 'border-box',
   pointerEvents: 'none',
@@ -163,25 +176,12 @@ export const bar = styleVariants({
 /** A thin bar for a record that only frames others, such as a Task. */
 export const thinBar = style({ height: 4 })
 const MINIMAL_SIZE_FOR_VISIBILITY = 8
-/**
- * How far a wait's box may run past the track. A box as wide as a whole wait is millions of px
- * wide when zoomed in, a gradient painted on one loses its stripes, and Chromium caps its width
- * at 33,554,432 px. 24 px lies beyond the fade and the fill's border, so the track clips them
- * and only an end the wait really has shows a cap.
- */
-const overhang = '-24px'
-/**
- * A wait is as wide as its scaled time, even narrower than an ordinary bar's minimum width, but
- * its box runs past the track by at most `overhang`.
- */
+/** A wait is as wide as its scaled time, even narrower than an ordinary bar's minimum width. */
 export const waitBar = style({
   containerType: 'inline-size',
   containerName: 'timeline-wait',
   pointerEvents: 'none',
   backgroundColor: 'transparent',
-  left: `max(${overhang}, ${left})`,
-  width: 'auto',
-  right: `max(${overhang}, calc(100% - ${left} - ${width}))`,
   selectors: { '&[data-timeline-bar="wait"]': { minWidth: 0 } },
 })
 /** Hatch the wait only when there is room to read it. */
