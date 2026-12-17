@@ -89,3 +89,21 @@ tests:
       - notEqual:
           path: metadata.labels["app.kubernetes.io/component"]
           value: coral
+
+  - it: turns on the AWS Marketplace check with the Enterprise listing's product ID
+    template: templates/configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["config.toml"]
+          pattern: '\[license\.aws_marketplace\]\s+product_id = "prod-q653n3a26keu6"'
+
+  # The key is the listing's override parameter, so it keeps AWS's rules: dots
+  # but no underscores, 50 characters at most.
+  - it: lets the listing's config.license.awsMarketplace.productId override parameter replace the product ID
+    template: templates/configmap.yaml
+    set:
+      config.license.awsMarketplace.productId: prod-other
+    asserts:
+      - matchRegex:
+          path: data["config.toml"]
+          pattern: '\[license\.aws_marketplace\]\s+product_id = "prod-other"'

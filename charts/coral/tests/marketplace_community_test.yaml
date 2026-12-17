@@ -67,3 +67,10 @@ tests:
       - notMatchRegex:
           path: data["config.toml"]
           pattern: clientId
+
+  - it: leaves the AWS Marketplace check off
+    template: templates/configmap.yaml
+    asserts:
+      - notMatchRegex:
+          path: data["config.toml"]
+          pattern: aws_marketplace

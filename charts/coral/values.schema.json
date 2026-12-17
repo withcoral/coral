@@ -435,6 +435,36 @@
               }
             }
           }
+        },
+        "license": {
+          "type": "object",
+          "properties": {
+            "awsMarketplace": {
+              "description": "aws_marketplace without the underscore, for AWS Marketplace override parameters.",
+              "type": "object",
+              "properties": {
+                "productId": {
+                  "description": "product_id without the underscore, for AWS Marketplace override parameters.",
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "aws_marketplace": {
+              "type": "object",
+              "properties": {
+                "productId": {
+                  "description": "product_id without the underscore, for AWS Marketplace override parameters.",
+                  "type": "string",
+                  "minLength": 1
+                },
+                "product_id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
         }
       }
     },
