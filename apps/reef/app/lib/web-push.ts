@@ -36,7 +36,7 @@ export class PushRefusal extends Error {
 // the open page. Only this private resource action receives the subscription.
 async function post(
   csrf: string,
-  intent: 'key' | 'register' | 'renew' | 'remove' | 'test' | 'current',
+  intent: 'key' | 'register' | 'renew' | 'remove' | 'test',
   fields: Record<string, string> = {},
 ) {
   // oxlint-disable-next-line no-restricted-globals -- This resource POST must reject redirects, including sign-in.
@@ -46,6 +46,10 @@ async function post(
     body: new URLSearchParams({ csrf, intent, ...fields }),
     signal: AbortSignal.timeout(intent === 'test' ? 20_000 : 10_000),
   })
+  return accepted(response)
+}
+
+async function accepted(response: Response) {
   if (!response.ok) {
     const { error } = await response.json()
     throw new PushRefusal(error, response.status)
@@ -207,7 +211,7 @@ const TEST_TAG = 'coral-test'
 /** Closes this browser's notifications of requests that left `user`'s queue.
  * Only a complete read of the current requests can call one stale: a failed
  * read rejects and closes nothing. */
-export async function closeStaleNotifications(user: string, csrf: string) {
+export async function closeStaleNotifications(user: string) {
   // Another person's notifications stay. This queue says nothing about them.
   if (unavailableReason() || !enabledFor(user)) return
   const registration = await navigator.serviceWorker.getRegistration('/')
@@ -216,7 +220,12 @@ export async function closeStaleNotifications(user: string, csrf: string) {
     ({ tag }) => tag && tag !== TEST_TAG,
   )
   if (!shown?.length) return
-  const { ids } = await (await post(csrf, 'current')).json()
+  // oxlint-disable-next-line no-restricted-globals -- This resource read must reject redirects, including sign-in.
+  const response = await fetch('/notifications/web-push', {
+    redirect: 'error',
+    signal: AbortSignal.timeout(10_000),
+  })
+  const { ids } = await (await accepted(response)).json()
   if (!Array.isArray(ids) || !ids.every((id) => typeof id === 'string'))
     throw new Error('Invalid notification list')
   const current = new Set<string>(ids)

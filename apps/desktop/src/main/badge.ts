@@ -13,10 +13,11 @@ export function createBadge(show: (badge: Badge) => void) {
   let shown = ''
 
   function sync() {
-    const text = waiting > 0 ? String(waiting) : updateReady ? '•' : ''
+    const count = waiting || Number(updateReady)
+    const text = waiting ? String(waiting) : updateReady ? '•' : ''
     if (text === shown) return
     shown = text
-    show({ text, count: waiting > 0 ? waiting : updateReady ? 1 : 0 })
+    show({ text, count })
   }
 
   return {

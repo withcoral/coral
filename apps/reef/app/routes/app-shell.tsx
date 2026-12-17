@@ -122,9 +122,8 @@ export default function AppShell({ loaderData }: Route.ComponentProps) {
   // The signal only says when to look. The read of the current requests decides
   // what is stale, so a count that is missing or behind closes nothing.
   const closeStale = useEffectEvent((currentUser: string) => {
-    const { auth } = loaderData
-    if (auth.mode === 'required')
-      void closeStaleNotifications(currentUser, auth.csrfToken).catch(() => {})
+    if (loaderData.auth.mode === 'required')
+      void closeStaleNotifications(currentUser).catch(() => {})
   })
   const queueRevision = JSON.stringify(
     Object.entries(actionSignal.counts ?? {}).map(([path, count]) => [path, count?.revisions]),

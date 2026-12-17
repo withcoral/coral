@@ -28,24 +28,27 @@ function worker(fetch?: (path: string, init: RequestInit) => Promise<Response>) 
     handlers.get(type)!({ ...event, waitUntil: (task: Promise<unknown>) => work.push(task) })
     await Promise.all(work)
   }
-  return { dispatch, showNotification, openWindow, postMessage }
+  /** Delivers Coral's push of `notification`. */
+  const push = (notification: object, event: object = {}) =>
+    dispatch('push', { ...event, data: { json: () => ({ web_push: 8030, notification }) } })
+  return { dispatch, push, showNotification, openWindow, postMessage }
 }
 
 it('leaves a notification the browser already displays alone', async () => {
   const fetch = vi.fn()
-  const { dispatch, showNotification, postMessage } = worker(fetch)
+  const { push, showNotification, postMessage } = worker(fetch)
   const notification = { title: 'Ledger', tag: 'work/approval/1', navigate }
-  await dispatch('push', { notification, data: { json: () => ({ web_push: 8030, notification }) } })
+  await push(notification, { notification })
   expect(fetch).not.toHaveBeenCalled()
   expect(showNotification).not.toHaveBeenCalled()
   expect(postMessage).not.toHaveBeenCalled()
 })
 
 it('displays the supplied notification offline and opens its Reef destination on click', async () => {
-  const { dispatch, showNotification, openWindow } = worker()
+  const { dispatch, push, showNotification, openWindow } = worker()
   const icon = origin + '/notification-icon.png'
   const notification = { title: 'A test', body: 'Hello', tag: 'test', navigate, icon }
-  await dispatch('push', { data: { json: () => ({ web_push: 8030, notification }) } })
+  await push(notification)
   expect(showNotification).toHaveBeenCalledExactlyOnceWith(
     'A test',
     expect.objectContaining({ body: 'Hello', tag: 'test', icon }),
@@ -85,9 +88,9 @@ it.each([
   ],
 ])('displays a push for %s', async (_case, answer, stale) => {
   const fetch = vi.fn(async (_path: string, _init: RequestInit) => answer())
-  const { dispatch, showNotification, postMessage } = worker(fetch)
+  const { push, showNotification, postMessage } = worker(fetch)
   const notification = { title: 'Ledger', body: 'Charge', tag: 'work/approval/1', navigate }
-  await dispatch('push', { data: { json: () => ({ web_push: 8030, notification }) } })
+  await push(notification)
   // A page that lists notifications during display can break clicks in Chrome on macOS.
   expect(postMessage).not.toHaveBeenCalled()
   expect(fetch).toHaveBeenCalledExactlyOnceWith(
@@ -122,9 +125,9 @@ it('aborts a stalled queue read after three seconds and shows the original push'
         signal?.addEventListener('abort', () => reject(signal.reason))
       }),
   )
-  const { dispatch, showNotification } = worker(fetch)
+  const { push, showNotification } = worker(fetch)
   const notification = { title: 'Ledger', body: 'Charge', tag: 'work/approval/1', navigate }
-  const push = dispatch('push', { data: { json: () => ({ web_push: 8030, notification }) } })
+  const shown = push(notification)
   const signal = fetch.mock.calls[0]?.[1].signal
 
   await vi.advanceTimersByTimeAsync(2999)
@@ -132,7 +135,7 @@ it('aborts a stalled queue read after three seconds and shows the original push'
   expect(showNotification).not.toHaveBeenCalled()
   await vi.advanceTimersByTimeAsync(1)
   expect(signal?.aborted).toBe(true)
-  await push
+  await shown
   expect(showNotification).toHaveBeenCalledExactlyOnceWith(
     'Ledger',
     expect.objectContaining({ body: 'Charge', tag: notification.tag, data: { navigate } }),
@@ -141,9 +144,9 @@ it('aborts a stalled queue read after three seconds and shows the original push'
 
 it("asks for no queue before it displays Coral's test", async () => {
   const fetch = vi.fn(async () => Response.json({ ids: [] }))
-  const { dispatch, showNotification } = worker(fetch)
+  const { push, showNotification } = worker(fetch)
   const notification = { title: 'A test', body: 'Hello', tag: 'coral-test', navigate }
-  await dispatch('push', { data: { json: () => ({ web_push: 8030, notification }) } })
+  await push(notification)
   expect(fetch).not.toHaveBeenCalled()
   expect(showNotification).toHaveBeenCalledExactlyOnceWith(
     'A test',
