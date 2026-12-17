@@ -29,6 +29,7 @@
     "electron-updater": "^6.8.11",
     "esbuild": "^0.28.2",
     "oxfmt": "^0.81.0",
+    "pngjs": "^7.0.0",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
   }
