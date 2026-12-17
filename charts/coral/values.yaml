@@ -122,7 +122,9 @@ otel:
 # Coral's config.toml, merged on top of the settings the chart writes. The
 # render fails if this sets a key the chart owns. Set at least
 # auth.provider (issuer and client_id for OIDC, or mode: saml with
-# idp_entity_id, sign_in_url and certificates for SAML).
+# idp_entity_id, sign_in_url and certificates for SAML). auth.provider.clientId
+# is client_id without the underscore, for AWS Marketplace override
+# parameters. The render fails if the two differ.
 config: {}
 
 # A PodDisruptionBudget for each component with 2 or more replicas, so a node
