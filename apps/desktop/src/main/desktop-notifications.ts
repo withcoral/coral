@@ -9,11 +9,14 @@ export async function desktopNotifications({
   desktopFile,
   open,
   onChange,
+  onWaiting,
   log,
 }: {
   desktopFile: string
   open: (url: string) => void
   onChange: () => void
+  /** The count for Coral's icon. It is zero while notifications are off. */
+  onWaiting: (count: number) => void
   log: (message: string) => void
 }) {
   let enabled = await readDesktopFile(desktopFile).then(
@@ -36,6 +39,7 @@ export async function desktopNotifications({
       failed = true
       onChange()
     },
+    waiting: (count) => onWaiting(enabled ? count : 0),
   })
 
   function setReef(origin: string | null) {
@@ -51,7 +55,10 @@ export async function desktopNotifications({
       log(`notifications: could not save setting: ${String(error)}`),
     )
     setReef(reef)
-    if (!enabled) notifications.stop()
+    if (!enabled) {
+      notifications.stop()
+      onWaiting(0)
+    }
     onChange()
   }
 

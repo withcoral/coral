@@ -25,6 +25,28 @@ afterEach(() => {
   localStorage.clear()
 })
 
+it('names the desktop switch, and asks for no key, where sign-in is off', async () => {
+  const resource = vi.fn()
+  vi.stubGlobal('fetch', resource)
+  const SignInOff = createRoutesStub([
+    {
+      id: 'routes/app-shell',
+      path: '/',
+      HydrateFallback: () => null,
+      loader: () => ({ currentUser: null, auth: { mode: 'disabled' } }),
+      Component: SettingsNotifications,
+    },
+  ])
+  render(<SignInOff />)
+  expect(
+    await screen.findByText(
+      'Browser notifications need sign-in. In the desktop app, use Show notifications in the menu.',
+    ),
+  ).toBeVisible()
+  expect(screen.queryByRole('switch')).toBeNull()
+  expect(resource).not.toHaveBeenCalled()
+})
+
 it('lets a user turn notifications off after the public key request fails', async () => {
   const user = userEvent.setup()
   const failure = 'Browser notifications are unavailable.'

@@ -41,6 +41,10 @@ export const Accepted: Story = {
       .getAllByRole('status')
       .find((status) => status.textContent?.includes('push service'))
     await expect(result).toHaveTextContent('The push service accepted your test notification.')
+    // A page cannot see that the system blocks the browser, so it says where to look.
+    await expect(result).toHaveTextContent(
+      'If you see no notification, allow notifications for your browser in your system settings.',
+    )
     await expect(result).toBeVisible()
     await expect(result).toAppearBefore(canvas.getByRole('switch'))
   },
