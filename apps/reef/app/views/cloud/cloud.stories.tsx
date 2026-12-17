@@ -264,6 +264,40 @@ export const AnnualOffer: Story = {
   },
 }
 
+export const SameNameTrialChange: Story = {
+  args: {
+    view: {
+      ...teamTrialFixture,
+      plans: [
+        team,
+        {
+          ...team,
+          price: '$990',
+          cadence: '/ year',
+          current: false,
+          change: {
+            id: 'opaque_trial_year',
+            label: 'Choose annual billing',
+            confirmation: 'Switch to Team ($990/year) today. Your trial end date stays the same.',
+            primary: false,
+          },
+        },
+      ],
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const current = within(canvas.getByRole('region', { name: 'Current plan' }))
+    await expect(current.getByText('$99 / month')).toBeVisible()
+    await userEvent.click(canvas.getByRole('button', { name: 'Choose annual billing' }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'Choose annual billing' }))
+    await waitFor(() => expect(dialog.getByText(/Switch to Team \(\$990\/year\)/)).toBeVisible())
+    await userEvent.click(dialog.getByRole('button', { name: 'Choose annual billing' }))
+    await expect(await current.findByText('$990 / year')).toBeVisible()
+    await expect(current.getByRole('heading', { name: 'Team' })).toBeVisible()
+  },
+}
+
 export const SeparateRenewalAndUsage: Story = {
   args: {
     view: {
@@ -311,13 +345,15 @@ export const SeparateRenewalAndUsage: Story = {
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await expect(canvas.getByText('$990 / year · Renews Dec 10, 2027')).toBeVisible()
-    await expect(canvas.getByText(/Usage resets Jan 10, 2027/)).toBeVisible()
+    const current = within(canvas.getByRole('region', { name: 'Current plan' }))
+    await expect(current.getByText('$990 / year · Renews Dec 10, 2027')).toBeVisible()
+    await expect(current.getByText(/Usage resets Jan 10, 2027/)).toBeVisible()
     await userEvent.click(canvas.getByRole('button', { name: 'Upgrade today' }))
     const dialog = within(await screen.findByRole('dialog', { name: 'Upgrade today' }))
     await waitFor(() => expect(dialog.getByText('Pay the difference today.')).toBeVisible())
     await userEvent.click(dialog.getByRole('button', { name: 'Upgrade today' }))
-    await expect(await canvas.findByText('$4,990 / year')).toBeVisible()
+    await expect(await current.findByRole('heading', { name: 'Business' })).toBeVisible()
+    await expect(current.getByText('$4,990 / year')).toBeVisible()
   },
 }
 
