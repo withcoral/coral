@@ -1,5 +1,6 @@
 // The browser requires an active Service Worker for PushManager. This worker
-// leaves page requests alone and reads no activity stream.
+// leaves page requests alone and reads no activity stream. Its one request
+// asks which requests still wait, before it displays a push.
 self.addEventListener('install', (event) => event.waitUntil(self.skipWaiting()))
 
 function reefDestination(value) {
@@ -8,7 +9,31 @@ function reefDestination(value) {
   if (url.origin === self.location.origin && url.protocol === 'https:') return url.href
 }
 
-function display(event) {
+const TEST_TAG = 'coral-test'
+// A browser can end its permission to receive pushes when a push shows nothing,
+// so a push for a request that left the queue still shows, and says so.
+const STALE_BODY = 'This request needs no answer now.'
+
+/** Whether the request `tag` left the signed-in person's queue. Only a complete
+ * answer can say so: offline, signed out or slow, the notification shows as sent. */
+async function stale(tag) {
+  if (!tag || tag === TEST_TAG) return false
+  try {
+    const response = await fetch('/notifications/web-push', {
+      credentials: 'same-origin',
+      redirect: 'manual',
+      cache: 'no-store',
+      signal: AbortSignal.timeout(3000),
+    })
+    if (!response.ok) return false
+    const { ids } = await response.json()
+    return Array.isArray(ids) && ids.every((id) => typeof id === 'string') && !ids.includes(tag)
+  } catch {
+    return false
+  }
+}
+
+async function display(event) {
   // A declarative browser already has a notification to display.
   if (event.notification || !event.data) return
   const payload = event.data.json()
@@ -16,20 +41,14 @@ function display(event) {
   const notification = payload.notification
   const navigate = reefDestination(notification?.navigate)
   if (!navigate || !notification.title) return
-  const { title, body, tag } = notification
+  const { title, tag } = notification
   const icon = reefDestination(notification.icon)
+  const body = (await stale(tag)) ? STALE_BODY : notification.body
   return self.registration.showNotification(title, { body, tag, icon, data: { navigate } })
 }
 
-// A push service can deliver a push after its request left the queue. Only an
-// open page can read the queue, so tell each one once the notification shows.
-async function announce() {
-  const pages = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
-  for (const page of pages) page.postMessage({ web_push: 8030 })
-}
-
 self.addEventListener('push', (event) => {
-  event.waitUntil(Promise.resolve(display(event)).then(announce))
+  event.waitUntil(display(event))
 })
 
 self.addEventListener('notificationclick', (event) => {

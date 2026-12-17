@@ -225,19 +225,6 @@ export async function closeStaleNotifications(user: string, csrf: string) {
   for (const notification of shown) if (!current.has(notification.tag)) notification.close()
 }
 
-/** Calls `listener` each time this browser's Service Worker shows a push, and
- * returns the function that stops it. A push can arrive after its request left
- * the queue, when no queue change is left to say so. */
-export function onPush(listener: () => void) {
-  const worker = navigator.serviceWorker
-  if (!worker) return () => {}
-  const heard = ({ data }: MessageEvent) => {
-    if (data?.web_push === 8030) listener()
-  }
-  worker.addEventListener('message', heard)
-  return () => worker.removeEventListener('message', heard)
-}
-
 export function disableNotifications(csrf: string) {
   return exclusive(async () => {
     const subscription = await currentSubscription()

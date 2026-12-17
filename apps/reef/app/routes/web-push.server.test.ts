@@ -5,7 +5,7 @@ import { csrfTokenForRequest } from '@/auth/csrf.server'
 import { authRouteTestArgs } from '@/auth/server-context.test-helper'
 import { hostedRuntimeConfig, requiredAuthConfig } from '@/auth/test-config'
 import { coralRefusal, fakeManagementTransport } from '@/lib/management.test-support'
-import { action } from './web-push'
+import { action, loader } from './web-push'
 
 const coral = vi.hoisted(() => ({ transport: undefined as unknown }))
 vi.mock('@/lib/coral-request.server', () => ({
@@ -223,4 +223,41 @@ it('rejects local deployments and hosted requests without a CSRF token', async (
   await expect(
     action(authRouteTestArgs(req.clone(), {}, 'token', hostedRuntimeConfig)),
   ).rejects.toMatchObject({ status: 403 })
+})
+
+// The Service Worker holds no CSRF token, so it reads the queue with a GET.
+const read = () => loader(authRouteTestArgs(new Request(url), {}, 'token', hostedRuntimeConfig))
+
+it('names the current requests to the Service Worker, and none of their text', async () => {
+  coral.transport = fakeManagementTransport({
+    activity: {
+      async *readRequiredActionNotifications() {
+        yield { id: 'work/approval/1', title: 'Billing needs approval', body: 'Ledger' }
+      },
+    },
+  })
+  const response = await read()
+  expect(response.status).toBe(200)
+  expect(response.headers.get('cache-control')).toBe('no-store')
+  expect(await response.json()).toEqual({ ids: ['work/approval/1'] })
+})
+
+it('names no request to the Service Worker after a read that fails', async () => {
+  coral.transport = fakeManagementTransport({
+    activity: {
+      async *readRequiredActionNotifications() {
+        yield { id: 'work/approval/1' }
+        throw coralRefusal(Code.Unavailable, 'UNAVAILABLE')
+      },
+    },
+  })
+  const response = await read()
+  expect(response.status).toBe(503)
+  expect(await response.json()).not.toHaveProperty('ids')
+})
+
+it('has no queue for the Service Worker of a local deployment', async () => {
+  await expect(loader(authRouteTestArgs(new Request(url), {}, null))).rejects.toMatchObject({
+    status: 404,
+  })
 })
