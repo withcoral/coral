@@ -1,6 +1,6 @@
 # Reef is compiled on the build platform. The target runtime stage is COPY-only,
 # so image assembly never executes target-architecture code.
-FROM --platform=$BUILDPLATFORM node:24.15.0-trixie-slim AS build
+FROM --platform=$BUILDPLATFORM node:24.24.0-trixie-slim AS build
 WORKDIR /src
 ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 COPY apps/reef/package.json apps/reef/package-lock.json ./apps/reef/
@@ -11,7 +11,7 @@ RUN npm run build --prefix apps/reef
 
 # Only the node binary comes from here: the Node image also ships npm, and
 # its Debian moves on only when Node does.
-FROM node:24.15.0-trixie-slim AS node
+FROM node:24.24.0-trixie-slim AS node
 
 # The runtime image is Debian's, so each build gets its current fixes. It holds
 # no npm.
