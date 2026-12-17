@@ -48,7 +48,7 @@ If the License fails the check, Coral does not start. The error names `license` 
 
 ## AWS Marketplace
 
-If you bought the Enterprise Edition on AWS Marketplace, you do not need a License. Install Coral from the Coral Enterprise Edition listing, and set [`[license.aws_marketplace]`](/reference/configuration#license-aws_marketplace) in `config.toml`.
+If you bought the Enterprise Edition on AWS Marketplace, you do not need a License. Install Coral from the Coral Enterprise Edition listing, which turns on the AWS License Manager check. Otherwise, set [`[license.aws_marketplace]`](/reference/configuration#license-aws_marketplace) in `config.toml`. With the Helm chart, set it under `config.license.aws_marketplace` in your values.
 
 When Coral starts, it checks your agreement with AWS License Manager, in the region that you set, or else the region it runs in. It saves the agreement's end date in its database, for every server to read.
 
