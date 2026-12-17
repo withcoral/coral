@@ -109,7 +109,9 @@ export function AddMembersDialog({
                   >
                     {outsiders.map((e, index) => (
                       <li key={e} className={styles.questionRow}>
-                        <Typography.BodySmall>{e}</Typography.BodySmall>
+                        <Typography.BodySmall className={styles.questionEmail}>
+                          {e}
+                        </Typography.BodySmall>
                         <Button.IconButton
                           name="X"
                           variant="bare"

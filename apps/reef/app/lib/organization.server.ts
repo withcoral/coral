@@ -24,7 +24,8 @@ export function organizationMemberships(
   api: Pick<ManagementApi, 'organizationMemberships'>,
 ): Promise<OrganizationMembership[]> {
   return collectPages(
-    (pageToken) => api.organizationMemberships.listOrganizationMemberships({ pageToken }),
+    (pageToken) =>
+      api.organizationMemberships.listOrganizationMemberships({ pageSize: 100, pageToken }),
     (page) => page.memberships,
   )
 }

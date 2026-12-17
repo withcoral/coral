@@ -157,7 +157,8 @@ export function PeopleField({
                 const added: string[] = []
                 for (const text of found) {
                   const v = acceptTyped(text)
-                  if (!v || seen.has(v.toLowerCase())) continue
+                  // The same limit as typing, which the input's maxLength sets.
+                  if (!v || v.length > 320 || seen.has(v.toLowerCase())) continue
                   seen.add(v.toLowerCase())
                   added.push(v)
                 }

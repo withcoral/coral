@@ -235,16 +235,7 @@ export const addFields = style({
 export const roleField = style({ display: 'flex', flexDirection: 'column', gap: 8, width: 140 })
 export const addField = style({ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 })
 // The people a stacked question is about; a long list scrolls.
-export const questionList = style({
-  display: 'flex',
-  flexDirection: 'column',
-  gap: 2,
-  listStyle: 'none',
-  margin: 0,
-  maxHeight: 200,
-  overflowY: 'auto',
-  padding: 0,
-})
+export const questionList = style([plainList, { gap: 2, maxHeight: 200, overflowY: 'auto' }])
 
 // A page's name as its heading, with an editor in its place while you rename it.
 export const nameHeading = style({
@@ -304,3 +295,5 @@ export const questionRow = style({
   justifyContent: 'space-between',
   minWidth: 0,
 })
+// A long email wraps anywhere, so its row keeps the remove button in reach.
+export const questionEmail = style({ minWidth: 0, overflowWrap: 'anywhere' })

@@ -30,8 +30,8 @@ let invited: { email: string; requestId: string }[]
 let calls: string[]
 let refuse: Set<string>
 let refuseInvite: Set<string>
-// Emails Coral already holds, so it refuses to invite them again.
-let held: Set<string>
+// How Coral refuses to invite someone already invited, by email.
+let alreadyInvited: Map<string, ConnectError>
 // The workspace was deleted, or you lost access to it, after the page loaded.
 let workspaceGone: boolean
 // People Coral cannot find in the organization.
@@ -53,7 +53,7 @@ beforeEach(() => {
   calls = []
   refuse = new Set()
   refuseInvite = new Set()
-  held = new Set()
+  alreadyInvited = new Map()
   workspaceGone = false
   unknown = new Set()
   inviteMode = InviteMode.UNSPECIFIED
@@ -127,7 +127,8 @@ beforeEach(() => {
       inviteOrganizationMember: (request) => {
         const { email } = request
         if (refuseInvite.has(email)) throw new ConnectError('denied', Code.PermissionDenied)
-        if (held.has(email)) throw new ConnectError('EMAIL_HELD', Code.AlreadyExists)
+        const refusal = alreadyInvited.get(email)
+        if (refusal) throw refusal
         invited.push({ email, requestId: request.requestId })
         calls.push(`invite ${email}`)
         return {}
@@ -268,10 +269,20 @@ it('does not add someone whose invite fails', async () => {
   })
 })
 
-// Catches: someone invited meanwhile, in another tab or by another owner,
-// reported as a failed invite and never added.
-it('adds someone whose email the organization already holds', async () => {
-  held = new Set(['new@example.com'])
+// Catches: someone invited meanwhile, in another tab or by another owner, or
+// an invite that already ran before a retry, reported as a failed invite and
+// never added.
+it.each([
+  [
+    'the organization already holds their email',
+    new ConnectError('EMAIL_HELD', Code.AlreadyExists),
+  ],
+  [
+    'their invite already ran',
+    new ConnectError('REQUEST_ALREADY_APPLIED', Code.FailedPrecondition),
+  ],
+])('adds someone when %s', async (_, refusal) => {
+  alreadyInvited = new Map([['new@example.com', refusal]])
   const result = await addAndInvite(['new@example.com'], ['new@example.com'])
   expect(calls).toEqual(['add new@example.com'])
   expect(result).toMatchObject({ data: { error: null } })
