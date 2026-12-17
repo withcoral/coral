@@ -18,7 +18,7 @@ tests:
     asserts:
       - matchRegex:
           path: spec.template.spec.containers[*].image
-          pattern: ^709825985650\.dkr\.ecr\.us-east-1\.amazonaws\.com/coral/enterprise/(coral|coral-web):1\.17\.0$
+          pattern: ^709825985650\.dkr\.ecr\.us-east-1\.amazonaws\.com/coral/enterprise/coral:1\.17\.0$
         template: templates/coral.yaml
       - matchRegex:
           path: spec.template.spec.containers[*].image
@@ -79,6 +79,13 @@ tests:
         documentSelector:
           path: metadata.name
           value: prod-web
+      - containsDocument:
+          kind: ServiceAccount
+          apiVersion: v1
+          name: prod-run-executor
+        documentSelector:
+          path: metadata.name
+          value: prod-run-executor
       - notEqual:
           path: metadata.labels["app.kubernetes.io/component"]
           value: coral
