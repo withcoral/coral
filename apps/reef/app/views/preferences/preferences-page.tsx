@@ -1,3 +1,5 @@
+import { CatalogToolbar } from '@/components/catalog'
+import { Section } from '@/views/management/layout'
 import { Banner, Button, Card, Typography } from '@/wax/components'
 import { Icon } from '@/wax/components/icon'
 import { Switch } from '@/wax/components/inputs/switch'
@@ -24,12 +26,11 @@ export function PreferencesPage(props: NotificationProps) {
   return (
     <PageLayout breadcrumbs={[{ id: 'current', type: 'text', text: 'Preferences' }]} titled>
       <div className={styles.column}>
-        <Typography.HeadingXLarge as="h1">Preferences</Typography.HeadingXLarge>
+        <CatalogToolbar title="Preferences" />
         <Appearance />
-        <section id="notifications" className={styles.section}>
-          <Typography.HeadingMedium as="h2">Notifications</Typography.HeadingMedium>
+        <Section id="notifications" title="Notifications">
           <NotificationSettings {...props} />
-        </section>
+        </Section>
       </div>
     </PageLayout>
   )
@@ -92,12 +93,12 @@ function NotificationSettings({
         {enabled && !blocked && (
           <div className={styles.test}>
             <div className={styles.message}>
-              <Icon name="Coral" size="24" color="orange" />
+              <Icon name="Coral" size="24" />
               <div className={styles.copy}>
                 <Typography.BodyStrong variant="primary">
                   Coral test notification
                 </Typography.BodyStrong>
-                <Typography.BodySmall>Notifications are on in this browser.</Typography.BodySmall>
+                <Typography.Body>Notifications are on in this browser.</Typography.Body>
               </div>
               <Typography.BodySmall variant="tertiary" className={styles.time}>
                 now

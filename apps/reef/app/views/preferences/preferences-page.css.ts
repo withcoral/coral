@@ -16,7 +16,6 @@ export const column = style({
   '@media': { [mobile]: { paddingTop: 0, gap: 24 } },
 })
 
-export const section = style({ display: 'flex', flexDirection: 'column', gap: 14 })
 export const copy = style({ display: 'grid', gap: 3, minWidth: 0 })
 
 export const choices = style({ containerType: 'inline-size' })

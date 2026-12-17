@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
-import { Radio, Typography } from '@/wax/components'
+import { Section } from '@/views/management/layout'
+import { Radio } from '@/wax/components'
 import { CoralMark } from '@/wax/components/brand/brand-art'
 import { getThemeClass, useTheme } from '@/wax/theme/theme-provider'
 import { theme } from '@/wax/theme/theme.css'
@@ -23,11 +24,7 @@ export function Appearance() {
     () => 'system' as const,
   )
   return (
-    <section className={styles.section}>
-      <div className={styles.copy}>
-        <Typography.HeadingMedium as="h2">Appearance</Typography.HeadingMedium>
-        <Typography.Body>Choose System to match your device’s theme.</Typography.Body>
-      </div>
+    <Section title="Appearance" description="Choose System to match your device’s theme.">
       <Radio.Group<typeof themePreference>
         aria-label="Appearance"
         layout="columns"
@@ -45,7 +42,7 @@ export function Appearance() {
           </Radio.Item>
         ))}
       </Radio.Group>
-    </section>
+    </Section>
   )
 }
 
