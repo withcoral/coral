@@ -48,6 +48,8 @@ function mount(
   } | null = null
   const shown: { reader: ReturnType<typeof useActivityTrace> } = { reader: null }
   const requests: URLSearchParams[] = []
+  // The read the page revalidates on as it arrives, before React renders that it loads.
+  let interrupting: ((query: URLSearchParams) => boolean) | null = null
   function Reader() {
     const loaded = useLoaderData<ActivityPage>()
     const [evidence, setEvidence] = useState(0)
@@ -98,6 +100,11 @@ function mount(
           const query = new URL(request.url).searchParams
           if (query.get('load') !== 'page') return list()
           requests.push(query)
+          if (interrupting?.(query)) {
+            interrupting = null
+            // React renders the router's update for this read in a later task.
+            queueMicrotask(() => void router.revalidate())
+          }
           return loadActivityPage(request, async () => {
             if (answerMs) {
               const slow = source.load(query)
@@ -129,6 +136,10 @@ function mount(
     repage: () => act(async () => repage()),
     /** The page renders again at once with nothing changed, outside the router's update. */
     renderUnchanged: () => flushSync(() => renderUnchanged()),
+    /** The page revalidates as the read `when` picks arrives, before React shows it loading. */
+    interrupt: (when: (query: URLSearchParams) => boolean) => {
+      interrupting = when
+    },
     /** You open another top-level record. */
     open: (root: string) => act(async () => open(root)),
     /** The page is concealed, as after observation lost its authority, or shows again. */
@@ -205,27 +216,39 @@ it('reads on after a render that changes nothing saw an answer first', async () 
 })
 
 // Catches: a read that a revalidation interrupted, taken as answered by what the fetcher held
-// before it, or read a third time because the router's own reload of it was ignored. React
-// Router aborts a fetcher's load when the page revalidates or submits a form, so the load ends
-// without an answer, and loads the fetcher again itself.
-it('reads on when a revalidation interrupts a read', async () => {
+// before it, read a third time because the router's own reload of it was ignored, or waited for
+// forever because a render that React bailed out of saw that reload's answer first. React Router
+// aborts a fetcher's load when the page revalidates or submits a form, so the load ends without
+// an answer, and loads the fetcher again itself. The abort can come before React renders that
+// the fetcher loads, and then the fetcher shows idle when the load ends.
+it.each([
+  { when: 'after React shows the read loading', early: false },
+  { when: 'before React shows the read loading', early: true },
+])('reads on when a revalidation interrupts a read $when', async ({ early }) => {
   const a = runRow('a')
   const source = coral({
     [task.name]: [a],
     [a.name]: Array.from({ length: 250 }, (_, index) => call(a, index)),
   })
   const view = mount(source)
-  const release = view.hold((query) => query.get(`offset.${a.name}`) === '100')
+  view.router.subscribe((state) => {
+    if (state.fetchers.get('activity-trace')?.state === 'idle') view.renderUnchanged()
+  })
+  const secondWindow = (query: URLSearchParams) => query.get(`offset.${a.name}`) === '100'
+  const release = view.hold(secondWindow)
+  if (early) view.interrupt(secondWindow)
   await waitFor(() => expect(view.requests.at(-1)?.get(`offset.${a.name}`)).toBe('100'))
   // The revalidation loads the fetcher again, and the hold keeps that load too.
-  await act(async () => {
-    void view.router.revalidate()
-  })
+  if (!early)
+    await act(async () => {
+      void view.router.revalidate()
+    })
+  await waitFor(() => expect(view.requests.filter(secondWindow)).toHaveLength(2))
   await act(async () => release())
   await view.shows('251/251 complete')
   await waitFor(() => expect(traceChildren(view.reader().store, a.name)).toHaveLength(250))
   // The interrupted read and the router's reload of it.
-  expect(view.requests.filter((query) => query.get(`offset.${a.name}`) === '100')).toHaveLength(2)
+  expect(view.requests.filter(secondWindow)).toHaveLength(2)
 })
 
 it('reads nothing without a root', async () => {

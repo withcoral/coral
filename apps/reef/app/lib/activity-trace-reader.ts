@@ -198,12 +198,12 @@ export function useActivityTrace(
     const asked = flight.current
     if (!asked || asked.endedBefore === ended) return
     // React Router stops a fetcher's load when the page revalidates or submits a form, and
-    // loads the fetcher again itself. That load answers the read, so the read waits for it.
-    if (fetchState !== 'idle') return
+    // loads the fetcher again itself. The stopped load ends with the fetcher's data as it was,
+    // and the router's load answers the read, so the read waits for new data. The fetcher's
+    // state can still read idle then, as React has not yet rendered that it loads again.
+    if (fetchData === asked.before) return
     flight.current = null
-    // A load that ends without an answer leaves the fetcher's data as it was, so the read
-    // starts again.
-    if (fetchData === asked.before || latest.current.epoch !== asked.epoch) return
+    if (latest.current.epoch !== asked.epoch) return
     // The next read waits for the store this answer makes.
     joining.current = true
     // This render came after the load ended, so the fetcher holds its answer.
@@ -222,6 +222,7 @@ export function useActivityTrace(
     // asks at the rate of the marks, so a list that never stops changing costs no more,
     // and it asks once: when the evidence stops, so do the reads.
     if (asked.marked || !samePage(asked.listed, latest.current.page)) markSoon(true)
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The fetcher's state changes in the commit that shows the router's answer. Its data, kept outside React's state, can have changed already in a render React bailed out of.
   }, [ended, fetchData, fetchState, markSoon])
 
   // One read at a time, until the trace asks for nothing more.
