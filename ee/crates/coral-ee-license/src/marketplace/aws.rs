@@ -276,9 +276,12 @@ impl LicenseManager {
                 .ok_or(Failure::Malformed)?;
             let id = license
                 .license_metadata
-                .iter()
-                .find(|metadata| metadata.name == "agreementUrl")
-                .and_then(|metadata| agreement_id(&metadata.value));
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|metadata| metadata["Name"] == "agreementUrl")
+                .and_then(|metadata| metadata["Value"].as_str())
+                .and_then(agreement_id);
             Ok(Terms { end, id })
         });
         Ok(Agreement {
@@ -487,15 +490,10 @@ struct LicenseAnswer {
 #[serde(rename_all = "PascalCase")]
 struct LicenseBody {
     validity: Validity,
+    /// Read loosely: it only names the agreement, so no shape of it may
+    /// fail the check.
     #[serde(default)]
-    license_metadata: Vec<Metadata>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct Metadata {
-    name: String,
-    value: String,
+    license_metadata: serde_json::Value,
 }
 
 #[derive(Deserialize)]
