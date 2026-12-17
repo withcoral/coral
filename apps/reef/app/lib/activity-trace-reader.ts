@@ -102,17 +102,24 @@ export function useActivityTrace(
   if (concealed ? !restoring : restoring && (!root || settled)) setRestoring(concealed)
 
   const prefer = useRef<TracePreference[]>([])
-  // The read in flight, with the fetcher's data from before it. A quick load can start and
-  // end between two renders, so only new data, not a state change, says it has answered.
-  // `listed`: what the list held when it left. `marked`: later evidence came while it was
-  // on its way.
+  // The read in flight. `ended`: how many reads had ended when it left, so its load has ended
+  // once one more has. `before`: the fetcher's data then, which a load that ends without an
+  // answer leaves. `listed`: what the list held when it left. `marked`: later evidence came
+  // while it was on its way.
   const flight = useRef<{
     epoch: number
     request: TraceRequest
+    ended: number
     before: unknown
     listed: Held['page']
     marked: boolean
   } | null>(null)
+  // How many reads have ended, counted when the promise `load` returns resolves. The count,
+  // not the fetcher's state or data, says that a read has ended. The fetcher keeps its
+  // data outside React's state, so a render that React bails out of can read an answer: React
+  // keeps that render's effect dependencies and drops its effects, and no later render
+  // changes them, so the read would wait forever.
+  const [ended, setEnded] = useState(0)
   // An answer joined the trace in this commit, so this render's store still lacks it.
   const joining = useRef(false)
   const path = activityLoaderPath(page)
@@ -190,11 +197,15 @@ export function useActivityTrace(
   // now starts its own read at once.
   useEffect(() => {
     const asked = flight.current
-    if (!asked || fetchState !== 'idle' || fetchData === asked.before) return
+    if (!asked || asked.ended === ended) return
     flight.current = null
-    if (latest.current.epoch !== asked.epoch) return
+    // React Router stops a fetcher's load when the page revalidates or submits a form. The
+    // load then ends without an answer, and the read starts again. React Router loads the
+    // fetcher once more, but what that brings joins nothing: the reader did not ask for it.
+    if (fetchData === asked.before || latest.current.epoch !== asked.epoch) return
     // The next read waits for the store this answer makes.
     joining.current = true
+    // This render came after the load ended, so the fetcher holds its answer.
     const answer = fetchedActivityPage(fetchData)
     setHeld((value) => {
       if (value?.epoch !== asked.epoch) return value
@@ -210,7 +221,7 @@ export function useActivityTrace(
     // asks at the rate of the marks, so a list that never stops changing costs no more,
     // and it asks once: when the evidence stops, so do the reads.
     if (asked.marked || !samePage(asked.listed, latest.current.page)) markSoon(true)
-  }, [fetchState, fetchData, markSoon])
+  }, [ended, fetchData, markSoon])
 
   // One read at a time, until the trace asks for nothing more.
   useEffect(() => {
@@ -221,14 +232,15 @@ export function useActivityTrace(
     flight.current = {
       epoch,
       request,
+      ended,
       before: fetchData,
       listed: latest.current.page,
       marked: false,
     }
     const query = traceQuery(store, request)
     query.set(activityPageFetchKey, 'page')
-    void load(`${path}?${query}`)
-  }, [store, epoch, concealed, load, fetchState, fetchData, path])
+    void load(`${path}?${query}`).then(() => setEnded((count) => count + 1))
+  }, [store, epoch, concealed, load, fetchState, fetchData, path, ended])
 
   const retry = useCallback(
     () =>

@@ -1,7 +1,8 @@
 /** @vitest-environment happy-dom */
 import { act, render, screen, waitFor } from '@testing-library/react'
 import { createMemoryRouter, RouterProvider, useLoaderData } from 'react-router'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useReducer, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import type { ActivityPage } from '@/views/activity/types'
 import { loadActivityPage } from './activity-page-fetch'
@@ -36,6 +37,7 @@ function mount(
   let conceal!: (hidden: boolean) => void
   let snapshot!: () => void
   let repage!: () => void
+  let rerender!: () => void
   const list = () =>
     source.load(new URLSearchParams((listed ?? []).map((name) => ['expand', name])))
   // The reads the test holds in flight until it lets them answer.
@@ -52,6 +54,9 @@ function mount(
     const [root, setRoot] = useState(first)
     const [hidden, setHidden] = useState(false)
     const [pushed, setPushed] = useState<ActivityPage | null>(null)
+    // Keeps its state, so React renders the page and then bails out, as it does when a store
+    // the page reads, such as a Jotai atom, tells it of a change that leaves its value.
+    const [, renderAgain] = useReducer((count: number) => count, 0)
     useEffect(() => {
       report = () => setEvidence((value) => value + 1)
       open = setRoot
@@ -61,6 +66,7 @@ function mount(
         setEvidence((value) => value + 1)
       }
       repage = () => setPushed(list())
+      rerender = renderAgain
     }, [])
     const shownPage = pushed ?? loaded
     // Observation lost its authority: the page hides its list.
@@ -121,6 +127,8 @@ function mount(
     snapshot: () => act(async () => snapshot()),
     /** The list's page changes for another record, with no evidence for this root. */
     repage: () => act(async () => repage()),
+    /** The page renders again at once with nothing changed, outside the router's update. */
+    rerender: () => flushSync(() => rerender()),
     /** You open another top-level record. */
     open: (root: string) => act(async () => open(root)),
     /** The page is concealed, as after observation lost its authority, or shows again. */
@@ -182,6 +190,46 @@ it('reads the root you open while a read of the root you left is in flight', asy
   expect(view.reader().store.root).toBe(other.name)
   // The answer you no longer need joined nothing.
   expect(traceChildren(view.reader().store, a.name)).toEqual([])
+})
+
+// Catches: a read whose answer a bailed-out render saw first, waited for forever. The
+// fetcher reads its data from outside React's state, so React kept that render's hooks and
+// dropped its effects, and no later render changed what the answer's effect depended on. The
+// drawer then showed a Task's runs without the records under them.
+it('reads on after a render that changes nothing saw an answer first', async () => {
+  const [a, b] = [runRow('a'), runRow('b')]
+  const source = coral({
+    [task.name]: [a, b],
+    [a.name]: Array.from({ length: 250 }, (_, index) => call(a, index)),
+    [b.name]: [call(b, 0)],
+  })
+  const view = mount(source)
+  // Each answer reaches the fetcher before React renders the router's update for it.
+  view.router.subscribe((state) => {
+    if (state.fetchers.get('activity-trace')?.state === 'idle') view.rerender()
+  })
+  await view.shows('253/253 complete')
+})
+
+// Catches: a read that a revalidation interrupted, taken as answered by what the fetcher held
+// before it. React Router aborts a fetcher's load when the page revalidates or submits a
+// form, so the load ends without an answer.
+it('reads on when a revalidation interrupts a read', async () => {
+  const a = runRow('a')
+  const source = coral({
+    [task.name]: [a],
+    [a.name]: Array.from({ length: 250 }, (_, index) => call(a, index)),
+  })
+  const view = mount(source)
+  const release = view.hold((query) => query.get(`offset.${a.name}`) === '100')
+  await waitFor(() => expect(view.requests.at(-1)?.get(`offset.${a.name}`)).toBe('100'))
+  // The revalidation loads the fetcher again, and the hold keeps that load too.
+  await act(async () => {
+    void view.router.revalidate()
+  })
+  await act(async () => release())
+  await view.shows('251/251 complete')
+  await waitFor(() => expect(traceChildren(view.reader().store, a.name)).toHaveLength(250))
 })
 
 it('reads nothing without a root', async () => {
