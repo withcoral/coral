@@ -21,10 +21,10 @@ name: AWS Marketplace
 #   MARKETPLACE_COMMUNITY_FROM, MARKETPLACE_ENTERPRISE_FROM:
 #     the listing's starting version, such as 1.18.0. It must carry the
 #     listing's overlay in charts/coral/marketplace.
-# The marketplace environment's variable MARKETPLACE_ROLE_ARN names the
-# release role, which trusts only this repository's marketplace environment
-# (withcoral/coral-cloud's infra/marketplace). The environment deploys from
-# main only.
+# The marketplace environment's variable AWS_MARKETPLACE_RELEASE_ROLE_ARN
+# names the release role, which trusts only this repository's marketplace
+# environment (withcoral/coral-cloud's infra/marketplace). The environment
+# deploys from main only.
 on:
   schedule:
     - cron: "23 * * * *"
@@ -82,7 +82,7 @@ jobs:
 
       - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
-          role-to-assume: ${{ vars.MARKETPLACE_ROLE_ARN }}
+          role-to-assume: ${{ vars.AWS_MARKETPLACE_RELEASE_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
           role-session-name: marketplace-${{ github.run_id }}
 
