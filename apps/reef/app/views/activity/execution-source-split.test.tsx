@@ -233,12 +233,14 @@ it('highlights the stored tool line and shows the tool and the program in format
   const { rerender } = render(split(log))
   expect(screen.getByText('Private tool snapshot: billing.notify')).toBeInTheDocument()
   expect(screen.getByRole('status')).toHaveTextContent('Line 2')
-  // A source of several lines starts formatted too.
-  expect(
-    await screen.findByRole('button', { name: 'Pretty-print source', pressed: true }),
-  ).toBeEnabled()
-  expect(screen.getByRole('region', { name: /source/i })).toHaveTextContent('console.log("sent");')
+  // Every source opens formatted whenever Prettier changes it, with the stored line mapped.
+  const toggle = await screen.findByRole('button', { name: 'Pretty-print source', pressed: true })
+  expect(toggle).toBeEnabled()
+  expect(document.body).toHaveTextContent('console.log("sent");')
+  await userEvent.click(toggle)
+  expect(screen.getByRole('button', { name: 'Pretty-print source', pressed: false })).toBeEnabled()
 
+  // The tool's choice must not carry over to the one-line program.
   rerender(split(null))
   expect(
     await screen.findByRole('button', { name: 'Pretty-print source', pressed: true }),

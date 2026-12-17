@@ -1,6 +1,7 @@
 import babel from 'prettier/plugins/babel'
 import estree from 'prettier/plugins/estree'
 import { formatWithCursor } from 'prettier/standalone'
+import { PRINT_WIDTH } from './print-width'
 import { LINE_TERMINATOR, sourceLines } from './lines'
 
 /** Coral stores one-based lines and columns. Prettier takes a UTF-16 offset. */
@@ -13,14 +14,19 @@ function offsetAt(source: string, line: number, column: number) {
   return start + column - 1
 }
 
-export async function formatTypeScript(source: string, line?: number, column = 1) {
+export async function formatTypeScript(
+  source: string,
+  line?: number,
+  column = 1,
+  printWidth = PRINT_WIDTH,
+) {
   if (source.length > 200_000 || !source.trim()) return null
   try {
     const { formatted, cursorOffset } = await formatWithCursor(source, {
       parser: 'babel-ts',
       plugins: [babel, estree],
       // Leave room for readable calls around 100 columns without rewrapping them.
-      printWidth: 120,
+      printWidth,
       cursorOffset: line === undefined ? -1 : offsetAt(source, line, column),
     })
     const code = formatted.trimEnd()
