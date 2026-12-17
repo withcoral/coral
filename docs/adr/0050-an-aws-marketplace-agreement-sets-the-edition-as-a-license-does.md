@@ -6,8 +6,8 @@ status: accepted
 
 This extends ADR 0038. A buyer who buys the Enterprise Edition on AWS Marketplace holds a Marketplace Agreement, not
 a License. Coral learns of it from AWS License Manager, so a self-hosted deployment has a second source of its Edition.
-The check runs only when `config.toml` turns it on, as a deployment from the Enterprise listing does; without it, Coral
-never calls AWS. Every AWS Marketplace license has the same issuer, so a released build trusts only the Enterprise
+The check runs only when the operator turns it on in `config.toml`, as a deployment from the Enterprise listing is
+meant to; without it, Coral never calls AWS. Every AWS Marketplace license has the same issuer, so a released build trusts only the Enterprise
 listing, and only License Manager itself: another listing, or a server that is not AWS, must not set the Edition. Coral
 calls as whatever AWS identity it runs as, in any account, since AWS decides by the caller's account. A check gives
 the license's one unit straight back, so that every Coral Instance can check; a check-in that fails leaves it held for
