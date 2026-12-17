@@ -36,21 +36,17 @@ test('skips prereleases and releases that promote has not shipped', () => {
 })
 
 test('skips a version whose change set failed, unless forced', () => {
-  const state = {
-    releases: [stable('1.18.0'), stable('1.18.1')],
-    listings: {
-      community: listing({
-        changeSets: [
-          // Another listing's failure, and a cancel, leave 1.18.0 to retry.
-          { name: 'coral-enterprise-1.18.0', status: 'FAILED' },
-          { name: 'coral-community-1.18.0', status: 'CANCELLED' },
-          { name: 'coral-community-1.18.0', status: 'FAILED' },
-        ],
-      }),
-    },
+  const releases = [stable('1.18.0'), stable('1.18.1')]
+  const cases = [
+    ['its own change set failed', 'coral-community-1.18.0', 'FAILED', false, '1.18.1'],
+    ['forced', 'coral-community-1.18.0', 'FAILED', true, '1.18.0'],
+    ["another listing's change set failed", 'coral-enterprise-1.18.0', 'FAILED', false, '1.18.0'],
+    ['its own change set was canceled', 'coral-community-1.18.0', 'CANCELLED', false, '1.18.0'],
+  ]
+  for (const [name, changeSet, status, force, version] of cases) {
+    const listings = { community: listing({ changeSets: [{ name: changeSet, status }] }) }
+    assert.deepEqual(nextPush({ releases, listings, force }), { listing: 'community', version }, name)
   }
-  assert.deepEqual(nextPush(state), { listing: 'community', version: '1.18.1' })
-  assert.deepEqual(nextPush({ ...state, force: true }), { listing: 'community', version: '1.18.0' })
 })
 
 test('pushes nothing to a listing while a change set runs on its product', () => {
@@ -88,5 +84,15 @@ test('pushes nothing to a listing that is switched off', () => {
   ]
   for (const [name, listings, expected] of cases) {
     assert.deepEqual(nextPush({ releases, listings }), expected, name)
+  }
+})
+
+test('refuses a starting version that is not X.Y.Z', () => {
+  for (const from of ['1.18', 'v1.18.0', '1.18.0-beta.1']) {
+    assert.throws(
+      () => nextPush({ releases: [stable('1.18.0')], listings: { community: listing({ from }) } }),
+      /starting version/,
+      from,
+    )
   }
 })

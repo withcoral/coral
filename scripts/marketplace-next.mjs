@@ -4,6 +4,8 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
+const STABLE = /^\d+\.\d+\.\d+$/
+
 const parse = (version) => version.split('.').map(Number)
 
 const compare = (a, b) => {
@@ -31,6 +33,10 @@ export function nextPush({ releases, listings, force = false }) {
   for (const name of LISTINGS) {
     const listing = listings[name]
     if (!listing?.enabled) continue
+    // Any other value would compare as NaN, and the listing would get nothing.
+    if (!STABLE.test(listing.from)) {
+      throw new Error(`The ${name} listing's starting version, "${listing.from}", is not X.Y.Z.`)
+    }
     // AWS runs one change set at a time on a product. A later run retries.
     if (listing.changeSets.some((changeSet) => RUNNING.includes(changeSet.status))) continue
     const failed = (version) =>
