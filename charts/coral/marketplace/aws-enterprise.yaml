@@ -20,8 +20,8 @@ usageReports:
   enabled: false
 
 # The `license.awsMarketplace.productId` override parameter, whose default is
-# the listing's product ID: Coral checks the buyer's agreement with AWS
-# License Manager.
+# the listing's product ID: Coral checks the buyer's Marketplace Agreement
+# with AWS License Manager.
 license:
   awsMarketplace:
     productId: prod-q653n3a26keu6
