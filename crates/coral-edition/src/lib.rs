@@ -9,6 +9,8 @@
 //! configures `[cloud]` through [`EditionCheck::configure_cloud`]), and a
 //! periodic pass asks it, through [`EditionCheck::recheck_license`], whether
 //! Coral may keep running: an Evaluation License stops Coral when it expires.
+//! Another checks the Marketplace Agreement again each hour, through
+//! [`EditionCheck::recheck_agreement`].
 //! An Enterprise Feature still asks [`EditionCheck::is_enabled`] each time it
 //! is used, not once at startup.
 //!
@@ -25,7 +27,7 @@ use url::Url;
 mod contract_ends;
 mod marketplace;
 
-pub use contract_ends::{ContractEnds, ContractKey};
+pub use contract_ends::{AGREEMENT_RECHECK_INTERVAL, ContractEnds, ContractKey};
 pub use marketplace::{AwsMarketplace, LicenseSources, Marketplace, MarketplaceCheck, ProductId};
 
 /// Whether a deployment runs as the Community Edition or the Enterprise
@@ -167,6 +169,19 @@ pub trait EditionSource: Send + Sync {
         Ok(())
     }
 
+    /// Checks the Marketplace Agreement Coral started on again, while Coral
+    /// runs, and returns what to log. A periodic pass calls it each
+    /// [`AGREEMENT_RECHECK_INTERVAL`] in every Coral Instance; one of them
+    /// calls the marketplace, and the others read the end it saves. A check
+    /// never changes the Edition: a running Coral never stops or drops to
+    /// Community because a check fails.
+    ///
+    /// The default is a source that started on no agreement: it does
+    /// nothing.
+    async fn recheck_agreement(&self) -> Vec<LicenseNotice> {
+        Vec::new()
+    }
+
     /// Configures `[cloud]` at startup with control-plane endpoint `url` and
     /// any `initial` cached state.
     ///
@@ -301,6 +316,12 @@ impl EditionCheck {
     /// Returns [`LicenseRefusal`] when Coral must stop.
     pub fn recheck_license(&self, today: chrono::NaiveDate) -> Result<(), LicenseRefusal> {
         self.0.recheck_license(today)
+    }
+
+    /// Checks the Marketplace Agreement Coral started on again. See
+    /// [`EditionSource::recheck_agreement`].
+    pub async fn recheck_agreement(&self) -> Vec<LicenseNotice> {
+        self.0.recheck_agreement().await
     }
 
     /// Whether `feature` works right now.

@@ -1,6 +1,6 @@
 //! Persistence for `edition_contract_ends`.
 
-use coral_db::{Transaction, UnixNanos};
+use coral_db::{Database, Transaction, UnixNanos};
 use sea_query::{Expr, ExprTrait as _, Iden, OnConflict, Query};
 
 #[derive(Iden)]
@@ -8,6 +8,13 @@ enum EditionContractEnds {
     Table,
     Contract,
     EndsAt,
+}
+
+#[derive(Iden)]
+enum EditionContractChecks {
+    Table,
+    Contract,
+    NextCheckAt,
 }
 
 #[derive(sqlx::FromRow)]
@@ -50,4 +57,34 @@ pub(super) async fn save(
     )
     .await?;
     Ok(())
+}
+
+/// Moves the next check of `contract` to `next` while it is due at `now`:
+/// no row yet, or a time on or before `now`. `true` when the write landed.
+/// A claim is a lease, so it wakes no observer.
+pub(super) async fn claim_check(
+    database: &Database,
+    contract: &str,
+    now: UnixNanos,
+    next: UnixNanos,
+) -> Result<bool, coral_db::Error> {
+    let mut on_conflict = OnConflict::column(EditionContractChecks::Contract);
+    on_conflict.update_column(EditionContractChecks::NextCheckAt);
+    on_conflict.action_and_where(
+        Expr::col((
+            EditionContractChecks::Table,
+            EditionContractChecks::NextCheckAt,
+        ))
+        .lte(now),
+    );
+    let upsert = Query::insert()
+        .into_table(EditionContractChecks::Table)
+        .columns([
+            EditionContractChecks::Contract,
+            EditionContractChecks::NextCheckAt,
+        ])
+        .values_panic([Expr::val(contract), Expr::val(next)])
+        .on_conflict(on_conflict)
+        .to_owned();
+    Ok(database.execute(upsert).await? == 1)
 }

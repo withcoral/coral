@@ -14,7 +14,9 @@
 //!
 //! A Marketplace Agreement covers a build the same way, up to its end, which
 //! the marketplace reports (see [`marketplace`]). With both a License and an
-//! agreement, either one that covers the build sets Enterprise.
+//! agreement, either one that covers the build sets Enterprise. A running
+//! Coral checks the agreement again each hour, to save a renewed end and warn
+//! of a near one, and never changes the Edition on what it finds.
 //!
 //! A managed cloud deployment uses `[cloud]` instead of a License, enabling
 //! strictly the Enterprise Features granted by the control plane. A released
@@ -22,7 +24,7 @@
 //! `api.staging.withcoral.com`.
 
 use std::fmt;
-use std::sync::{PoisonError, RwLock};
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use chrono::NaiveDate;
@@ -93,6 +95,9 @@ pub struct LicensedEdition {
     /// Coral Instance may have held the unit for.
     checkout_retries: Vec<Duration>,
     grant: RwLock<Grant>,
+    /// The Marketplace Agreement that covered this build at startup, which
+    /// a running Coral checks again.
+    agreement: RwLock<Option<Arc<marketplace::Recheck>>>,
 }
 
 /// What the applied License, Marketplace Agreement or `[cloud]` source
@@ -156,6 +161,7 @@ impl LicensedEdition {
             build,
             checkout_retries: marketplace::CHECKOUT_RETRIES.to_vec(),
             grant: RwLock::new(Grant::Community),
+            agreement: RwLock::new(None),
         }
     }
 
@@ -259,6 +265,7 @@ impl LicensedEdition {
         let license = sources
             .license
             .map(|license| self.decide_license(license.expose(), today));
+        let mut recheck = None;
         let marketplace = match sources.marketplace {
             Some(check) => Some(
                 Box::pin(marketplace::decide_agreement(
@@ -267,7 +274,11 @@ impl LicensedEdition {
                     today,
                     &self.checkout_retries,
                 ))
-                .await,
+                .await
+                .map(|(notices, covered)| {
+                    recheck = covered;
+                    notices
+                }),
             ),
             None => None,
         };
@@ -284,6 +295,10 @@ impl LicensedEdition {
             }
         };
         *self.grant.write().unwrap_or_else(PoisonError::into_inner) = grant;
+        *self
+            .agreement
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = recheck.map(Arc::new);
         Ok(notices)
     }
 
@@ -554,6 +569,18 @@ impl EditionSource for LicensedEdition {
 
     fn recheck_license(&self, today: NaiveDate) -> Result<(), LicenseRefusal> {
         Ok(self.recheck(today)?)
+    }
+
+    async fn recheck_agreement(&self) -> Vec<LicenseNotice> {
+        let agreement = self
+            .agreement
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        match agreement {
+            Some(agreement) => agreement.run().await,
+            None => Vec::new(),
+        }
     }
 
     fn configure_cloud(

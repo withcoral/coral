@@ -391,6 +391,7 @@ impl BootedEngine {
         let child_exits = spawn_child_exits(&modules.runs, exited_children);
         let mut passes = Passes::default();
         start_passes(&mut passes, &modules, usage_reporting);
+        start_agreement_recheck(&mut passes, license.edition.clone());
         start_license_recheck(&mut passes, license, &modules.clock);
         let search_reconcile = modules.search_index.spawn_reconcile_task();
         let (search_model, search_model_delivery) = search_model.map(SearchModel::start).unzip();
@@ -970,6 +971,25 @@ fn start_license_recheck(
                 });
             }
             std::future::ready(Ok(()))
+        },
+    );
+}
+
+/// Schedules the Marketplace Agreement recheck: each hour, and first an
+/// hour after startup, which checked already. Each Coral Instance runs it,
+/// and one of them calls the marketplace. Whatever it finds, the Edition
+/// stays as it is; it only logs.
+fn start_agreement_recheck(passes: &mut Passes, edition: coral_edition::EditionCheck) {
+    let interval = coral_edition::AGREEMENT_RECHECK_INTERVAL;
+    passes.start(
+        "agreement_recheck",
+        Schedule::every(interval).first_after(interval),
+        move || {
+            let edition = edition.clone();
+            async move {
+                super::server::trace_license_notices(&edition.recheck_agreement().await);
+                Ok(())
+            }
         },
     );
 }
