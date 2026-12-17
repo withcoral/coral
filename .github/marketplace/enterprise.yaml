@@ -1,0 +1,49 @@
+# The Helm delivery option that .github/workflows/marketplace.yml adds to the
+# AWS Marketplace Enterprise listing for each release, as AWS's
+# AddDeliveryOptions takes it. The workflow fills in Version, ContainerImages
+# and HelmChartUri. It reads this file from main, so a change reaches the
+# next version pushed, not the versions already on the listing.
+#
+# Each override parameter's key is a value in the listing's chart overlay,
+# charts/coral/marketplace/aws-enterprise.yaml. AWS limits the keys: no
+# underscores, at most 50 characters, at most 15 of them.
+DeliveryOptionTitle: Helm chart
+Details:
+  HelmDeliveryOptionDetails:
+    CompatibleServices: [EKS]
+    Description: Install Coral Enterprise Edition on Amazon EKS with Coral's Helm chart.
+    UsageInstructions: >-
+      Coral needs a PostgreSQL database, an OpenID Connect identity provider,
+      and an ingress or Gateway with TLS for its hosts. Follow
+      https://withcoral.com/docs/getting-started/self-host/kubernetes
+    QuickLaunchEnabled: false
+    # Sets no chart value: the coral.serviceAccount.name override parameter
+    # takes it from ${AWSMP_SERVICE_ACCOUNT}.
+    MarketplaceServiceAccountName: coral
+    ReleaseName: coral
+    Namespace: coral
+    OverrideParameters:
+      - Key: host
+        DefaultValue: coral.example.com
+        Metadata:
+          Label: Host
+          Description: The host name where people open Coral.
+          Obfuscate: false
+      - Key: config.auth.provider.issuer
+        DefaultValue: https://idp.example.com
+        Metadata:
+          Label: OIDC issuer
+          Description: The issuer URL of your OpenID Connect identity provider.
+          Obfuscate: false
+      - Key: config.auth.provider.clientId
+        DefaultValue: coral
+        Metadata:
+          Label: OIDC client ID
+          Description: The client ID that your identity provider gives Coral.
+          Obfuscate: false
+      - Key: coral.serviceAccount.name
+        DefaultValue: ${AWSMP_SERVICE_ACCOUNT}
+        Metadata:
+          Label: Service account
+          Description: The service account that holds Coral's IAM role.
+          Obfuscate: false
