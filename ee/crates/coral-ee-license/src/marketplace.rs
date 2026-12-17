@@ -32,6 +32,7 @@ pub(crate) const CHECKOUT_RETRIES: [Duration; 3] = [
 
 /// What one marketplace calls its agreement, and the section of
 /// `config.toml` that turns its check on, for what Coral logs and refuses.
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Listing {
     pub(crate) agreement: &'static str,
     pub(crate) section: &'static str,
@@ -43,73 +44,109 @@ const UNKNOWN: Listing = Listing {
     section: "its section",
 };
 
+/// Why a check found no end. Each marketplace's check adds its own variant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CheckFailure {
+    /// This build cannot check an agreement from that marketplace.
+    UnknownMarketplace,
+    /// AWS Marketplace's check failed.
+    Aws(aws::Failure),
+}
+
+impl fmt::Display for CheckFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownMarketplace => {
+                f.write_str("This build cannot check an agreement from that marketplace.")
+            }
+            Self::Aws(failure) => failure.fmt(f),
+        }
+    }
+}
+
+/// What the last check saved, when the check now fails and it does not
+/// cover this build.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SavedEnd {
+    /// No check has saved an end, or the settings are refused before one
+    /// is read.
+    Missing,
+    /// The saved end is before this build's Release Date.
+    Before(NaiveDate),
+    /// The database did not answer the read.
+    Unreadable(String),
+}
+
 /// Why a Marketplace Agreement does not cover this build.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum MarketplaceRefusal {
     /// The check failed, and no saved end covers this build.
     Unchecked {
-        listing: &'static str,
-        section: &'static str,
-        failure: String,
-        saved: Option<NaiveDate>,
+        listing: &'static Listing,
+        failure: CheckFailure,
+        saved: SavedEnd,
     },
     /// The agreement ended before this build was released.
     Ended {
-        listing: &'static str,
-        section: &'static str,
+        listing: &'static Listing,
         end: NaiveDate,
         release_date: NaiveDate,
     },
 }
 
-impl MarketplaceRefusal {
-    fn unchecked(listing: &Listing, failure: String, saved: Option<NaiveDate>) -> Self {
-        Self::Unchecked {
-            listing: listing.agreement,
-            section: listing.section,
-            failure,
-            saved,
-        }
-    }
-}
-
 impl fmt::Display for MarketplaceRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
+        let listing = match self {
             Self::Unchecked {
                 listing,
-                section,
                 failure,
                 saved,
             } => {
-                write!(f, "Coral could not check the {listing}. {failure} ")?;
-                if let Some(saved) = saved {
-                    write!(
+                write!(
+                    f,
+                    "Coral could not check the {}. {failure} ",
+                    listing.agreement
+                )?;
+                match saved {
+                    SavedEnd::Missing => {}
+                    SavedEnd::Before(saved) => write!(
                         f,
                         "The last check found that it ends on {saved}, before this build was \
                          released. "
-                    )?;
+                    )?,
+                    SavedEnd::Unreadable(error) => {
+                        write!(f, "Coral could not read the end it saved either: {error}. ")?;
+                    }
                 }
-                write!(
-                    f,
-                    "If Coral may not call the marketplace, ask Coral for a direct contract and \
-                     a License. To run as the Community Edition, remove {section} from \
-                     config.toml."
-                )
+                listing
             }
             Self::Ended {
                 listing,
-                section,
                 end,
                 release_date,
-            } => write!(
-                f,
-                "The {listing} ended on {end}, and this build was released on {release_date}, \
-                 so Coral does not start. Run a build released on or before {end}, or renew the \
-                 agreement. To run as the Community Edition, remove {section} from config.toml."
-            ),
-        }
+            } => {
+                write!(
+                    f,
+                    "The {} ended on {end}, and this build was released on {release_date}, so \
+                     Coral does not start. Run a build released on or before {end}, or renew \
+                     the agreement. ",
+                    listing.agreement
+                )?;
+                listing
+            }
+        };
+        write!(
+            f,
+            "If Coral may not call the marketplace, ask Coral for a direct contract and a \
+             License. To run as the Community Edition, remove {} from config.toml.",
+            listing.section
+        )
     }
+}
+
+/// The UTC date of `instant`.
+fn utc_date(instant: UnixNanos) -> NaiveDate {
+    DateTime::<Utc>::from_timestamp_nanos(instant.get()).date_naive()
 }
 
 /// Checks the Marketplace Agreement `check` names, and decides whether it
@@ -137,11 +174,11 @@ pub(crate) async fn decide_agreement(
             aws::LicenseManager::new(settings, &environment, policy, clock.clone(), build),
         ),
         _ => {
-            return Err(MarketplaceRefusal::unchecked(
-                &UNKNOWN,
-                "This build cannot check an agreement from that marketplace.".to_owned(),
-                None,
-            ));
+            return Err(MarketplaceRefusal::Unchecked {
+                listing: &UNKNOWN,
+                failure: CheckFailure::UnknownMarketplace,
+                saved: SavedEnd::Missing,
+            });
         }
     };
     let release_date = build.release_date();
@@ -149,11 +186,11 @@ pub(crate) async fn decide_agreement(
     let result = match manager {
         Ok(manager) => check_with_retries(&manager, retries).await,
         Err(failure) if failure.is_refused_setting() => {
-            return Err(MarketplaceRefusal::unchecked(
+            return Err(MarketplaceRefusal::Unchecked {
                 listing,
-                failure.to_string(),
-                None,
-            ));
+                failure: CheckFailure::Aws(failure),
+                saved: SavedEnd::Missing,
+            });
         }
         Err(failure) => Err(failure),
     };
@@ -165,23 +202,20 @@ pub(crate) async fn decide_agreement(
                      Instances cannot check it out for up to 60 minutes. {failure}"
                 )));
             }
-            let end = agreement.end;
-            if let Some(nanos) = end.timestamp_nanos_opt()
-                && let Err(error) = ends.save(&contract, UnixNanos::new(nanos)).await
-            {
+            if let Err(error) = ends.save(&contract, agreement.end).await {
                 notices.push(LicenseNotice::warning(format!(
                     "Coral could not save the {}'s end for other Coral Instances: {error}",
                     listing.agreement
                 )));
             }
-            end.date_naive()
+            utc_date(agreement.end)
         }
         Err(failure) => {
             saved_end(
                 listing,
                 &ends,
                 &contract,
-                &failure,
+                CheckFailure::Aws(failure),
                 release_date,
                 &mut notices,
             )
@@ -190,8 +224,7 @@ pub(crate) async fn decide_agreement(
     };
     if release_date > end {
         return Err(MarketplaceRefusal::Ended {
-            listing: listing.agreement,
-            section: listing.section,
+            listing,
             end,
             release_date,
         });
@@ -218,38 +251,30 @@ pub(crate) async fn decide_agreement(
 /// released on `release_date`, with a warning that this check failed with
 /// `failure`. Otherwise, the refusal that names `failure`.
 async fn saved_end(
-    listing: &Listing,
+    listing: &'static Listing,
     ends: &ContractEnds,
     contract: &ContractKey,
-    failure: &aws::Failure,
+    failure: CheckFailure,
     release_date: NaiveDate,
     notices: &mut Vec<LicenseNotice>,
 ) -> Result<NaiveDate, MarketplaceRefusal> {
-    let saved = ends
-        .read(contract)
-        .await
-        .map_err(|error| {
-            MarketplaceRefusal::unchecked(
-                listing,
-                format!("{failure} Coral could not read the end it saved either: {error}"),
-                None,
-            )
-        })?
-        .map(|nanos| DateTime::<Utc>::from_timestamp_nanos(nanos.get()).date_naive());
-    match saved {
-        Some(end) if release_date <= end => {
+    let refusal = |failure, saved| MarketplaceRefusal::Unchecked {
+        listing,
+        failure,
+        saved,
+    };
+    match ends.read(contract).await {
+        Ok(Some(end)) if release_date <= utc_date(end) => {
             notices.push(LicenseNotice::warning(format!(
                 "Coral could not check the {}, so it starts on the end the last check saved. \
                  {failure}",
                 listing.agreement
             )));
-            Ok(end)
+            Ok(utc_date(end))
         }
-        _ => Err(MarketplaceRefusal::unchecked(
-            listing,
-            failure.to_string(),
-            saved,
-        )),
+        Ok(Some(end)) => Err(refusal(failure, SavedEnd::Before(utc_date(end)))),
+        Ok(None) => Err(refusal(failure, SavedEnd::Missing)),
+        Err(error) => Err(refusal(failure, SavedEnd::Unreadable(error.to_string()))),
     }
 }
 

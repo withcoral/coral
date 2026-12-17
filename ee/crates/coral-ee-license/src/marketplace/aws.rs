@@ -11,9 +11,10 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::DateTime;
 use coral_aws::AwsIdentity;
 use coral_aws::Region;
+use coral_db::UnixNanos;
 use coral_edition::{AwsMarketplace, ContractKey, ProductId};
 
 use super::Listing;
@@ -163,7 +164,7 @@ pub(crate) fn contract(product_id: &ProductId) -> ContractKey {
 
 /// What a check found: the agreement's end, and whether the unit went back.
 pub(crate) struct Agreement {
-    pub(crate) end: DateTime<Utc>,
+    pub(crate) end: UnixNanos,
     /// Why the unit could not be checked back in, if it could not.
     pub(crate) check_in: Result<(), Failure>,
 }
@@ -266,9 +267,11 @@ impl LicenseManager {
             .end
             .as_deref()
             .and_then(|end| DateTime::parse_from_rfc3339(end).ok())
+            // An end Coral cannot keep as an instant is no answer it reads.
+            .and_then(|end| end.timestamp_nanos_opt())
             .ok_or(Failure::Malformed)?;
         Ok(Agreement {
-            end: end.with_timezone(&Utc),
+            end: UnixNanos::new(end),
             check_in,
         })
     }
