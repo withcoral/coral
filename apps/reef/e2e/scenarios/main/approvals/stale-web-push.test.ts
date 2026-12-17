@@ -135,18 +135,21 @@ test('An open Reef page closes the notification of a connection request that lef
       await api.activity.cancelActivityRun({ name: run })
       await expect.poll(() => shownTags(page), { timeout: 15_000 }).toEqual([])
     })
-    await step('Click a stale notification to open your account page', async () => {
-      // A page outside the app looks at no queue, so the stale notification stays.
-      await page.goto(target.baseURL + '/notification-icon.png')
-      const [{ notification }] = pushes()
-      await deliverPush(page, pushes()[0])
-      await expect.poll(() => shownTags(page)).toEqual([notification.tag])
-      const opened = await clickNotification(page, notification.tag)
-      expect(opened).toBe(target.baseURL + account)
-      await page.goto(opened!)
-      await page.waitForURL((url) => url.pathname === account)
-      await waitForNoAccount(page)
-      expect(await shownTags(page)).toEqual([])
-    })
+    await step(
+      'Receive a late push with Reef open and click it to open your account page',
+      async () => {
+        const [{ notification }] = pushes()
+        await deliverPush(page, pushes()[0])
+        expect(await displayedNotifications(page)).toEqual([
+          { ...notification, body: 'This request needs no answer now.' },
+        ])
+        const opened = await clickNotification(page, notification.tag)
+        expect(opened).toBe(target.baseURL + account)
+        await page.goto(opened!)
+        await page.waitForURL((url) => url.pathname === account)
+        await waitForNoAccount(page)
+        expect(await shownTags(page)).toEqual([])
+      },
+    )
   })
 })
