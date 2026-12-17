@@ -358,8 +358,19 @@
               },
               "else": {
                 "required": [
-                  "issuer",
-                  "client_id"
+                  "issuer"
+                ],
+                "anyOf": [
+                  {
+                    "required": [
+                      "client_id"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "clientId"
+                    ]
+                  }
                 ],
                 "properties": {
                   "issuer": {
@@ -367,6 +378,11 @@
                     "minLength": 1
                   },
                   "client_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "clientId": {
+                    "description": "The OIDC client ID, as client_id. AWS Marketplace override parameters refuse keys with underscores.",
                     "type": "string",
                     "minLength": 1
                   },

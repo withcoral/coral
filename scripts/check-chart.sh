@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Checks the Helm chart in charts/coral: lint, the values schema, a render of
-# each values file in ci/ and each example in examples/, kubeconform on
+# each values file in ci/, each example in examples/ and each AWS
+# Marketplace overlay in marketplace/, kubeconform on
 # the oldest and newest Kubernetes minors the chart supports, and the
 # helm-unittest suites.
 #
@@ -52,6 +53,12 @@ done
 # Each example holds only its own keys, so it goes on top of the least values.
 for example in "$chart"/examples/*.yaml; do
   check "$chart/ci/default-values.yaml" "$example"
+done
+
+# Each AWS Marketplace overlay goes on top of the defaults alone, as a push to
+# its listing merges it.
+for overlay in "$chart"/marketplace/*.yaml; do
+  check "$overlay"
 done
 
 "${unittest[@]}" "$chart"

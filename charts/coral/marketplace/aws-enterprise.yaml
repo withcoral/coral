@@ -1,0 +1,47 @@
+# The AWS Marketplace Enterprise listing. A push to the listing merges this
+# into values.yaml. Buyers set the placeholders below through the listing's
+# override parameters, whose keys AWS limits: no underscores, at most 50
+# characters, at most 15 of them. `make chart-checks` lints the chart with it.
+
+# Placeholder: the `host` override parameter.
+host: coral.example.com
+
+config:
+  auth:
+    provider:
+      # Placeholders: the `config.auth.provider.issuer` and
+      # `config.auth.provider.clientId` override parameters. clientId is
+      # client_id under a key with no underscore. OIDC only: the listing
+      # leaves Built-in Sign-in out.
+      issuer: https://idp.example.com
+      clientId: coral
+
+usageReports:
+  enabled: false
+
+# The listing's Marketplace ECR repos, by tag: AWS takes no digest. coral and
+# coral-web take the chart's appVersion, and Envoy keeps its tag in
+# values.yaml.
+coral:
+  image:
+    registry: 709825985650.dkr.ecr.us-east-1.amazonaws.com
+    repository: coral/enterprise/coral
+    digest: ""
+  # The buyer brings coral's service account, with its IAM role (IRSA or EKS
+  # Pod Identity). Placeholder: the listing's `coral.serviceAccount.name`
+  # override parameter sets it from ${AWSMP_SERVICE_ACCOUNT}, which the
+  # buyer names at launch.
+  serviceAccount:
+    create: false
+    name: coral-marketplace
+
+web:
+  image:
+    registry: 709825985650.dkr.ecr.us-east-1.amazonaws.com
+    repository: coral/enterprise/coral-web
+    digest: ""
+  envoy:
+    image:
+      registry: 709825985650.dkr.ecr.us-east-1.amazonaws.com
+      repository: coral/enterprise/envoy
+      digest: ""

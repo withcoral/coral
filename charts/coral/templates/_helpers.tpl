@@ -324,10 +324,28 @@ values as a float, and toToml would write 134217728 as 1.34217728e+08.
 {{- end -}}
 {{- end -}}
 
+{{/*
+Writes config.auth.provider.clientId as client_id, in place. AWS Marketplace
+override parameters refuse keys with underscores, so they set the alias. Call
+with a copy of config.
+*/}}
+{{- define "coral.clientIdAlias" -}}
+{{- $provider := dig "auth" "provider" dict . -}}
+{{- if hasKey $provider "clientId" -}}
+{{- $alias := toString $provider.clientId -}}
+{{- if and (hasKey $provider "client_id") (ne (toString $provider.client_id) $alias) -}}
+{{- fail (printf "config.auth.provider.clientId (%s) and config.auth.provider.client_id (%s) differ: set one of them" $alias (toString $provider.client_id)) -}}
+{{- end -}}
+{{- $_ := set $provider "client_id" $alias -}}
+{{- $_ := unset $provider "clientId" -}}
+{{- end -}}
+{{- end -}}
+
 {{/* The whole config.toml. */}}
 {{- define "coral.configToml" -}}
 {{- include "coral.checkConfig" . -}}
 {{- $user := deepCopy .Values.config -}}
+{{- include "coral.clientIdAlias" $user -}}
 {{- include "coral.integers" $user -}}
 {{- $config := mustMergeOverwrite $user (include "coral.ownedConfig" . | fromYaml) -}}
 {{- toToml $config -}}

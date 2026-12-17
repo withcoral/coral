@@ -1,0 +1,79 @@
+suite: AWS Marketplace Community listing
+release:
+  name: prod
+values:
+  - ../marketplace/aws-community.yaml
+templates:
+  - templates/coral.yaml
+  - templates/web.yaml
+  - templates/run-executor.yaml
+  - templates/configmap.yaml
+tests:
+  - it: pulls every image from the listing's Marketplace repos, by tag
+    documentSelector:
+      path: kind
+      value: Deployment
+      matchMany: true
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[*].image
+          pattern: ^709825985650\.dkr\.ecr\.us-east-1\.amazonaws\.com/coral/(coral|coral-web):1\.17\.0$
+        template: templates/coral.yaml
+      - matchRegex:
+          path: spec.template.spec.containers[*].image
+          pattern: ^709825985650\.dkr\.ecr\.us-east-1\.amazonaws\.com/coral/coral:1\.17\.0$
+        template: templates/run-executor.yaml
+      - matchRegex:
+          path: spec.template.spec.containers[*].image
+          pattern: ^709825985650\.dkr\.ecr\.us-east-1\.amazonaws\.com/coral/coral-web:1\.17\.0$
+        template: templates/web.yaml
+      - matchRegex:
+          path: spec.template.spec.initContainers[*].image
+          pattern: ^709825985650\.dkr\.ecr\.us-east-1\.amazonaws\.com/coral/envoy:[^@]+$
+        template: templates/web.yaml
+    chart:
+      appVersion: 1.17.0
+
+  - it: sends no Usage Reports
+    template: templates/coral.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CORAL_DISABLE_USAGE_DATA
+            value: "1"
+
+  - it: signs in through OIDC, not Built-in Sign-in
+    template: templates/configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["config.toml"]
+          pattern: '\[auth\.provider\][^\[]*issuer = "https://'
+      - notMatchRegex:
+          path: data["config.toml"]
+          pattern: 'mode = '
+
+  - it: takes the client ID from the listing's underscore-free override parameter
+    template: templates/configmap.yaml
+    set:
+      config.auth.provider.clientId: buyer-client
+    asserts:
+      - matchRegex:
+          path: data["config.toml"]
+          pattern: '\[auth\.provider\][^\[]*client_id = "buyer-client"'
+      - notMatchRegex:
+          path: data["config.toml"]
+          pattern: clientId
+
+  - it: keeps the pods on amd64 nodes
+    documentSelector:
+      path: kind
+      value: Deployment
+      matchMany: true
+    asserts:
+      - equal:
+          path: spec.template.spec.nodeSelector["kubernetes.io/arch"]
+          value: amd64

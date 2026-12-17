@@ -99,6 +99,23 @@ tests:
       - failedTemplate:
           errorPattern: config.auth.provider.client_secret is set by the chart
 
+  - it: accepts clientId beside client_id when both hold the same value
+    set:
+      config.auth.provider.client_id: coral
+      config.auth.provider.clientId: coral
+    asserts:
+      - matchRegex:
+          path: data["config.toml"]
+          pattern: '\[auth\.provider\][^\[]*client_id = "coral"'
+
+  - it: fails when clientId and client_id differ
+    set:
+      config.auth.provider.client_id: coral
+      config.auth.provider.clientId: other
+    asserts:
+      - failedTemplate:
+          errorPattern: config.auth.provider.clientId \(other\) and config.auth.provider.client_id \(coral\) differ
+
   - it: fails when config sets local Run Executors
     set:
       config.runtime.local_run_executors: true
