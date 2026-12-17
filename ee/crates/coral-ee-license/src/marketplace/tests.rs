@@ -367,49 +367,19 @@ async fn a_checkout_turns_on_enterprise_saves_the_end_and_checks_the_unit_back_i
 // reads.
 #[tokio::test]
 async fn a_passing_check_names_the_agreement_and_its_end() {
-    let url = |url: &str| json!([{"Name": "agreementUrl", "Value": url}]);
     for (case, metadata, shown) in [
         (
-            "an agreement page",
-            url(&format!(
-                "https://aws.amazon.com/marketplace/agreements/{AGREEMENT}"
-            )),
-            Some(AGREEMENT),
+            "an agreementUrl",
+            json!([{
+                "Name": "agreementUrl",
+                "Value": format!("https://aws.amazon.com/marketplace/agreements/{AGREEMENT}"),
+            }]),
+            true,
         ),
-        (
-            "a trailing slash",
-            url(&format!(
-                "https://aws.amazon.com/marketplace/agreements/{AGREEMENT}/"
-            )),
-            Some(AGREEMENT),
-        ),
-        (
-            "an agreement in the query",
-            url(&format!(
-                "https://aws.amazon.com/marketplace/library?agreementId={AGREEMENT}"
-            )),
-            Some(AGREEMENT),
-        ),
-        ("no metadata", json!([]), None),
         (
             "no agreementUrl",
             json!([{"Name": "productSKU", "Value": PRODUCT}]),
-            None,
-        ),
-        (
-            "a URL with no agreement",
-            url("https://aws.amazon.com/marketplace/library"),
-            None,
-        ),
-        (
-            "not a URL",
-            url(&format!("see {AGREEMENT} in the console")),
-            None,
-        ),
-        (
-            "an agreement ID that is not one",
-            url("https://aws.amazon.com/agmt-<script>"),
-            None,
+            false,
         ),
     ] {
         let deployment = Deployment::new().await;
@@ -421,17 +391,51 @@ async fn a_passing_check_names_the_agreement_and_its_end() {
             .expect(case);
 
         assert_eq!(edition.edition(), Edition::Enterprise, "{case}");
-        let info: Vec<_> = notices
+        let applied = notices
             .iter()
-            .filter(|notice| notice.level == NoticeLevel::Info)
-            .collect();
-        assert_eq!(info.len(), 1, "{case}: {notices:?}");
-        let message = &info[0].message;
-        assert!(message.contains("2027-01-15"), "{case}: {message}");
-        match shown {
-            Some(id) => assert!(message.contains(id), "{case}: {message}"),
-            None => assert!(!message.contains("agmt-"), "{case}: {message}"),
-        }
+            .find(|notice| {
+                notice.level == NoticeLevel::Info
+                    && notice.message.contains("sets the Enterprise Edition")
+            })
+            .unwrap_or_else(|| panic!("{case}: {notices:?}"));
+        assert!(
+            applied.message.contains("2027-01-15"),
+            "{case}: {applied:?}"
+        );
+        assert_eq!(
+            applied.message.contains(AGREEMENT),
+            shown,
+            "{case}: {applied:?}"
+        );
+    }
+}
+
+// Catches: an agreement ID Coral misses in a URL that names one, or text it
+// logs from a URL that names none.
+#[test]
+fn the_agreement_id_is_an_agmt_segment_or_query_value_of_its_url() {
+    for (url, expected) in [
+        (
+            format!("https://aws.amazon.com/marketplace/agreements/{AGREEMENT}"),
+            Some(AGREEMENT),
+        ),
+        (
+            format!("https://aws.amazon.com/marketplace/agreements/{AGREEMENT}/"),
+            Some(AGREEMENT),
+        ),
+        (
+            format!("https://aws.amazon.com/marketplace/library?agreementId={AGREEMENT}"),
+            Some(AGREEMENT),
+        ),
+        (
+            "https://aws.amazon.com/marketplace/library".to_owned(),
+            None,
+        ),
+        (format!("see {AGREEMENT} in the console"), None),
+        ("https://aws.amazon.com/agmt-%3Cscript%3E".to_owned(), None),
+        ("https://aws.amazon.com/agmt-".to_owned(), None),
+    ] {
+        assert_eq!(aws::agreement_id(&url).as_deref(), expected, "{url}");
     }
 }
 

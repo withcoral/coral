@@ -420,14 +420,19 @@ impl LicenseManager {
     }
 }
 
+/// The longest agreement ID, after `agmt-`, that Coral logs.
+const MAX_AGREEMENT_ID: usize = 64;
+
 /// The agreement ID in `agreement_url`: a path segment or query value of the
 /// form `agmt-` and ASCII letters and digits. Coral logs it, so it takes
 /// nothing else from the URL.
-fn agreement_id(agreement_url: &str) -> Option<String> {
+pub(crate) fn agreement_id(agreement_url: &str) -> Option<String> {
     let url = Url::parse(agreement_url).ok()?;
     let is_id = |value: &str| {
         value.strip_prefix("agmt-").is_some_and(|rest| {
-            !rest.is_empty() && rest.len() <= 64 && rest.chars().all(|c| c.is_ascii_alphanumeric())
+            !rest.is_empty()
+                && rest.len() <= MAX_AGREEMENT_ID
+                && rest.chars().all(|c| c.is_ascii_alphanumeric())
         })
     };
     let segments = url.path_segments().into_iter().flatten().map(str::to_owned);

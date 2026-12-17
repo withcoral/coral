@@ -205,11 +205,11 @@ pub(crate) async fn decide_agreement(
         });
     }
     // Only a check that passed knows the agreement's ID.
-    let named = id.map_or_else(String::new, |id| format!(" {id}"));
+    let id_suffix = id.map_or_else(String::new, |id| format!(" {id}"));
     notices.insert(
         0,
         LicenseNotice::info(format!(
-            "The {}{named} sets the Enterprise Edition. It ends on {end}: updates are covered \
+            "The {}{id_suffix} sets the Enterprise Edition. It ends on {end}: updates are covered \
              until {end}.",
             listing.agreement
         )),
