@@ -114,10 +114,9 @@ export function useActivityTrace(
     listed: Held['page']
     marked: boolean
   } | null>(null)
-  // How many reads have ended. This count, not the fetcher's state or data, says that a read
-  // has ended. The fetcher keeps its data outside React's state, so a render that React bails
-  // out of can read an answer: React keeps that render's effect dependencies and drops its
-  // effects, and no later render changes them, so the read would wait forever.
+  // How many reads have ended. Its change makes React commit a render when a read ends, so
+  // the answer effect runs then: the renders that see the fetcher's answer can be ones that
+  // React bails out of.
   const [ended, setEnded] = useState(0)
   // An answer joined the trace in this commit, so this render's store still lacks it.
   const joining = useRef(false)
@@ -193,7 +192,10 @@ export function useActivityTrace(
 
   // The answer to the read in flight joins the trace that asked for it. An answer for a
   // root you left, or from before the page was concealed, is dropped: the trace that shows
-  // now starts its own read at once.
+  // now starts its own read at once. It runs after every commit: a render that React bails
+  // out of drops its effects, and the commit after it can change nothing else this effect
+  // reads, as the fetcher keeps its data outside React's state.
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- It sets state once for each read: it clears the read in flight first.
   useEffect(() => {
     const asked = flight.current
     if (!asked || asked.endedBefore === ended) return
@@ -222,8 +224,7 @@ export function useActivityTrace(
     // asks at the rate of the marks, so a list that never stops changing costs no more,
     // and it asks once: when the evidence stops, so do the reads.
     if (asked.marked || !samePage(asked.listed, latest.current.page)) markSoon(true)
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The fetcher's state changes in the commit that shows the router's answer. Its data, kept outside React's state, can have changed already in a render React bailed out of.
-  }, [ended, fetchData, fetchState, markSoon])
+  })
 
   // One read at a time, until the trace asks for nothing more.
   useEffect(() => {

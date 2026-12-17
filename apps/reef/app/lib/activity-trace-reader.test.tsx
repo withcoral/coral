@@ -1,7 +1,7 @@
 /** @vitest-environment happy-dom */
 import { act, render, screen, waitFor } from '@testing-library/react'
-import { createMemoryRouter, RouterProvider, useLoaderData } from 'react-router'
-import { useEffect, useMemo, useReducer, useState } from 'react'
+import { createMemoryRouter, RouterProvider, useFetcher, useLoaderData } from 'react-router'
+import { use, useEffect, useMemo, useReducer, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import type { ActivityPage } from '@/views/activity/types'
@@ -14,6 +14,12 @@ import {
 } from './activity-trace-reader'
 import { call, coral, runRow, task, type Row } from './activity-trace.test-support'
 
+const never = new Promise<never>(() => {})
+function Suspending() {
+  if (useFetcher({ key: 'activity-trace' }).state === 'loading') use(never)
+  return null
+}
+
 /**
  * Mounts a trace reader on a route whose loader is `source`, as the Activity route is. The
  * first page lists the root alone, as a list that has not expanded it. `evidence` stands
@@ -25,11 +31,17 @@ function mount(
   {
     listed,
     answerMs,
+    suspends,
   }: {
     /** What the list itself expands, so its page holds those windows. */
     listed?: string[]
     /** How long each answer takes. Coral gives it when the read arrives. */
     answerMs?: number
+    /**
+     * A part of the page suspends while the trace loads, so React commits no render in which
+     * it loads: the router's update for a read shows only with the read's answer.
+     */
+    suspends?: boolean
   } = {},
 ) {
   let report!: () => void
@@ -88,6 +100,7 @@ function mount(
           : progress
             ? `${progress.loaded}/${progress.total}${progress.complete ? ' complete' : ''}`
             : 'none'}
+        {suspends && <Suspending />}
       </output>
     )
   }
@@ -220,17 +233,19 @@ it('reads on after a render that changes nothing saw an answer first', async () 
 // forever because a render that React bailed out of saw that reload's answer first. React Router
 // aborts a fetcher's load when the page revalidates or submits a form, so the load ends without
 // an answer, and loads the fetcher again itself. The abort can come before React renders that
-// the fetcher loads, and then the fetcher shows idle when the load ends.
+// the fetcher loads, and then the fetcher shows idle when the load ends. React can also show
+// the reload only with its answer, so the fetcher shows idle throughout.
 it.each([
-  { when: 'after React shows the read loading', early: false },
-  { when: 'before React shows the read loading', early: true },
-])('reads on when a revalidation interrupts a read $when', async ({ early }) => {
+  { when: 'after React shows the read loading', early: false, suspends: false },
+  { when: 'before React shows the read loading', early: true, suspends: false },
+  { when: 'that React never shows loading', early: true, suspends: true },
+])('reads on when a revalidation interrupts a read $when', async ({ early, suspends }) => {
   const a = runRow('a')
   const source = coral({
     [task.name]: [a],
     [a.name]: Array.from({ length: 250 }, (_, index) => call(a, index)),
   })
-  const view = mount(source)
+  const view = mount(source, task.name, { suspends })
   view.router.subscribe((state) => {
     if (state.fetchers.get('activity-trace')?.state === 'idle') view.renderUnchanged()
   })
