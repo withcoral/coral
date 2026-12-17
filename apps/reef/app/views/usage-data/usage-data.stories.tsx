@@ -4,6 +4,7 @@ import { createRoutesStub } from 'react-router'
 import { expect, screen, userEvent, waitFor, within } from 'storybook/test'
 import type { UsageDataView } from './types'
 import { UsageDataPage } from './usage-data-page'
+import { press } from '@/wax/storybook/browser'
 
 /**
  * A fixture shape for one daily report. Coral owns the real one and hands the page its exact JSON: a random install ID, dates, counts and
@@ -232,8 +233,10 @@ export const TurnedOffByCoralDisableUsageData: Story = {
       'You cannot turn on sharing while CORAL_DISABLE_USAGE_DATA is set on this server.'
     const toggle = within(canvasElement).getByRole('switch', { name: 'Share anonymous usage data' })
     const wrapper = toggle.closest<HTMLElement>('[tabindex="0"]')!
+    // The reason opens only on :focus-visible focus. After another story's real mouse click,
+    // Chromium does not give the focus from userEvent.tab() :focus-visible, but a real Tab does.
     for (let step = 0; step < 10 && document.activeElement !== wrapper; step++)
-      await userEvent.tab()
+      if (!(await press('{Tab}'))) await userEvent.tab()
     await expect(wrapper).toHaveFocus()
     // The popover renders outside the canvas, apart from the reason kept for screen readers.
     await waitFor(() => {
