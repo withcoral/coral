@@ -366,7 +366,7 @@ impl Fetcher {
             }
         };
         match response.status().as_u16() {
-            301 | 302 | 303 | 307 | 308 => return Ok(MetadataAnswer::Redirect),
+            300..=303 | 307 | 308 => return Ok(MetadataAnswer::Redirect),
             404 | 410 => return Ok(MetadataAnswer::Missing),
             401 => return Ok(MetadataAnswer::Unauthorized),
             _ => {}
