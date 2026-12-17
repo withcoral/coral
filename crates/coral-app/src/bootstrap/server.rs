@@ -818,7 +818,7 @@ pub(crate) fn utc_date(clock: &dyn coral_db::Clock) -> chrono::NaiveDate {
 
 /// Records each License notice on the host. Its text names the customer, so
 /// it stays in a `coral.local.*` field that never leaves the host.
-fn trace_license_notices(notices: &[coral_edition::LicenseNotice]) {
+pub(crate) fn trace_license_notices(notices: &[coral_edition::LicenseNotice]) {
     for notice in notices {
         match notice.level {
             coral_edition::NoticeLevel::Info => {

@@ -16,9 +16,9 @@ use chrono::NaiveDate;
 use coral_credentials::Secret;
 use coral_db::UnixNanos;
 use coral_edition::{
-    AwsMarketplace, ContractEnds, ContractKey, Edition, EditionSource, EnterpriseFeature,
-    EnterpriseFeatureId, FeatureState, LicenseNotice, LicenseSources, Marketplace,
-    MarketplaceCheck, NoticeLevel, ProductId,
+    AGREEMENT_RECHECK_INTERVAL, AwsMarketplace, ContractEnds, ContractKey, Edition, EditionSource,
+    EnterpriseFeature, EnterpriseFeatureId, FeatureState, LicenseNotice, LicenseSources,
+    Marketplace, MarketplaceCheck, NoticeLevel, ProductId,
 };
 use coral_outbound::{DestinationPolicy, NetworkAccess};
 use coral_test_support::{ManualClock, TestDatabase};
@@ -115,6 +115,8 @@ impl Signer {
 struct Deployment {
     db: TestDatabase,
     aws: MockServer,
+    /// The clock every Coral Instance of the deployment reads.
+    clock: Arc<ManualClock>,
 }
 
 impl Deployment {
@@ -122,6 +124,7 @@ impl Deployment {
         Self {
             db: TestDatabase::new(coral_db::migration_plan()).await.unwrap(),
             aws: MockServer::start().await,
+            clock: Arc::new(ManualClock::starting_at(instant("2026-12-17T09:00:00Z"))),
         }
     }
 
@@ -154,7 +157,7 @@ impl Deployment {
             },
             ends: self.ends(),
             policy: DestinationPolicy::new(NetworkAccess::HttpAndHttps, NetworkAccess::Deny),
-            clock: Arc::new(ManualClock::starting_at(instant("2026-12-17T09:00:00Z"))),
+            clock: self.clock.clone(),
         }
     }
 
@@ -204,6 +207,41 @@ impl Deployment {
         // AWS documents CheckInLicense's answer as an empty body.
         self.answer("CheckInLicense", ResponseTemplate::new(200))
             .await;
+    }
+
+    /// License Manager reports `end` from now on, as after a renewal.
+    async fn renewed(&self, end: &str) {
+        self.answer_first(
+            "GetLicense",
+            ResponseTemplate::new(200).set_body_json(json!({
+                "License": {"Validity": {"Begin": "2026-01-15T12:30:00.000Z", "End": end}}
+            })),
+            None,
+        )
+        .await;
+    }
+
+    /// License Manager answers `operation` with `response`, `times` times
+    /// or else always, before any answer [`Self::answer`] mounted.
+    async fn answer_first(&self, operation: &str, response: ResponseTemplate, times: Option<u64>) {
+        let mock = Mock::given(method("POST"))
+            .and(header(
+                "x-amz-target",
+                format!("AWSLicenseManager.{operation}").as_str(),
+            ))
+            .respond_with(response)
+            .with_priority(1);
+        let mock = match times {
+            Some(times) => mock.up_to_n_times(times),
+            None => mock,
+        };
+        mock.mount(&self.aws).await;
+    }
+
+    /// The next hour's recheck is due. Returns the instant it reads.
+    fn next_hour(&self) -> UnixNanos {
+        self.clock.advance(AGREEMENT_RECHECK_INTERVAL);
+        coral_db::Clock::now(self.clock.as_ref())
     }
 
     /// License Manager answers `operation` with `response`.
@@ -902,4 +940,198 @@ async fn a_license_alone_sets_the_edition_without_calling_a_marketplace() {
     );
     assert!(deployment.aws.received_requests().await.unwrap().is_empty());
     assert_eq!(deployment.ends().read(&contract()).await.unwrap(), None);
+}
+
+// Catches: a renewal that a running Coral does not save until it restarts,
+// so that a later start refuses on the old end, or a recheck that keeps the
+// license's one unit.
+#[tokio::test]
+async fn an_hourly_recheck_saves_a_renewed_end_and_checks_the_unit_back_in() {
+    let deployment = Deployment::new().await;
+    deployment.entitled().await;
+    let edition = build("2027-01-15", &Signer::new());
+    apply(&edition, None, Some(deployment.check()))
+        .await
+        .expect("covered");
+    deployment.renewed("2028-01-15T12:30:00.000Z").await;
+    let checkouts = deployment.calls("CheckoutLicense").await.len();
+    let check_ins = deployment.calls("CheckInLicense").await.len();
+
+    let now = deployment.next_hour();
+    let notices = edition.recheck_agreement(now).await;
+
+    assert_eq!(
+        deployment.ends().read(&contract()).await.unwrap(),
+        Some(instant("2028-01-15T12:30:00.000Z"))
+    );
+    assert!(
+        !notices
+            .iter()
+            .any(|notice| notice.level == NoticeLevel::Warning),
+        "{notices:?}"
+    );
+    assert_eq!(edition.edition(), Edition::Enterprise);
+    assert_eq!(
+        deployment.calls("CheckoutLicense").await.len(),
+        checkouts + 1
+    );
+    assert_eq!(
+        deployment.calls("CheckInLicense").await.len(),
+        check_ins + 1
+    );
+}
+
+// Catches: Coral Instances that each call License Manager every hour, and
+// race for the one unit, or a recheck that no Coral Instance makes.
+#[tokio::test]
+async fn one_coral_instance_calls_license_manager_per_recheck() {
+    let deployment = Deployment::new().await;
+    deployment.entitled().await;
+    let one = build("2027-01-15", &Signer::new());
+    let two = build("2027-01-15", &Signer::new());
+    apply(&one, None, Some(deployment.check()))
+        .await
+        .expect("covered");
+    let mut peer = deployment.check();
+    peer.ends = ContractEnds::new(Arc::new(deployment.db.connect_peer().await.unwrap()));
+    apply(&two, None, Some(peer)).await.expect("covered");
+    let at_startup = deployment.calls("CheckoutLicense").await.len();
+
+    for hour in 1..=2 {
+        let now = deployment.next_hour();
+        let (first, second) = tokio::join!(one.recheck_agreement(now), two.recheck_agreement(now));
+
+        assert_eq!(
+            deployment.calls("CheckoutLicense").await.len(),
+            at_startup + hour,
+            "hour {hour}: {first:?} {second:?}"
+        );
+    }
+    assert_eq!(
+        deployment.calls("CheckInLicense").await.len(),
+        at_startup + 2
+    );
+}
+
+// Catches: a recheck that gives up because another Coral Instance held the
+// license's one unit for the moment of its checkout.
+#[tokio::test]
+async fn a_recheck_refused_while_the_unit_is_held_is_retried() {
+    let deployment = Deployment::new().await;
+    deployment.entitled().await;
+    let edition = build("2027-01-15", &Signer::new());
+    apply(&edition, None, Some(deployment.check()))
+        .await
+        .expect("covered");
+    deployment
+        .answer_first(
+            "CheckoutLicense",
+            failure(
+                400,
+                "NoEntitlementsAllowedException",
+                "maximum count reached",
+            ),
+            Some(1),
+        )
+        .await;
+    deployment.renewed("2028-01-15T12:30:00.000Z").await;
+    let checkouts = deployment.calls("CheckoutLicense").await.len();
+    let check_ins = deployment.calls("CheckInLicense").await.len();
+
+    let now = deployment.next_hour();
+    let notices = edition.recheck_agreement(now).await;
+
+    assert_eq!(
+        deployment.ends().read(&contract()).await.unwrap(),
+        Some(instant("2028-01-15T12:30:00.000Z")),
+        "{notices:?}"
+    );
+    // The refused checkout, then one that passed and went back.
+    assert_eq!(
+        deployment.calls("CheckoutLicense").await.len(),
+        checkouts + 2
+    );
+    assert_eq!(
+        deployment.calls("CheckInLicense").await.len(),
+        check_ins + 1
+    );
+}
+
+// Catches: a running Coral that stops or drops to Community because a
+// recheck failed, or a failure it does not log with its reason.
+#[tokio::test]
+async fn a_failing_recheck_keeps_enterprise_and_warns_with_the_reason() {
+    let deployment = Deployment::new().await;
+    deployment.entitled().await;
+    let edition = build("2027-01-15", &Signer::new());
+    apply(&edition, None, Some(deployment.check()))
+        .await
+        .expect("covered");
+    deployment
+        .answer_first(
+            "CheckoutLicense",
+            failure(400, "AccessDeniedException", "not authorized"),
+            None,
+        )
+        .await;
+
+    let now = deployment.next_hour();
+    let notices = edition.recheck_agreement(now).await;
+
+    assert_eq!(edition.edition(), Edition::Enterprise);
+    assert!(
+        says(
+            &notices,
+            NoticeLevel::Warning,
+            "AWSLicenseManagerConsumptionPolicy"
+        ),
+        "{notices:?}"
+    );
+    assert!(
+        says(
+            &notices,
+            NoticeLevel::Warning,
+            "keeps the Enterprise Edition"
+        ),
+        "{notices:?}"
+    );
+    assert_eq!(
+        deployment.ends().read(&contract()).await.unwrap(),
+        Some(instant(END)),
+        "the end the last check saved"
+    );
+}
+
+// Catches: a recheck that never warns that the end is near, one that warns
+// while the end is far off, or Coral Instances that each repeat the warning
+// though only one of them checked.
+#[tokio::test]
+async fn the_instance_that_rechecks_warns_when_the_end_is_60_days_away() {
+    // The clock reads 2026-12-17 09:00, then 10:00 at the recheck.
+    for (case, end, warns) in [
+        ("61 days away", "2027-02-16T00:00:00Z", false),
+        ("60 days away", "2027-02-15T00:00:00Z", true),
+    ] {
+        let deployment = Deployment::new().await;
+        deployment.entitled().await;
+        deployment.renewed(end).await;
+        let checker = build("2026-12-01", &Signer::new());
+        let other = build("2026-12-01", &Signer::new());
+        for edition in [&checker, &other] {
+            apply(edition, None, Some(deployment.check()))
+                .await
+                .expect(case);
+        }
+
+        let now = deployment.next_hour();
+        let from_checker = checker.recheck_agreement(now).await;
+        let from_other = other.recheck_agreement(now).await;
+
+        assert_eq!(
+            says(&from_checker, NoticeLevel::Warning, "Renew the agreement"),
+            warns,
+            "{case}: {from_checker:?}"
+        );
+        assert_eq!(from_other, [], "{case}");
+    }
 }
