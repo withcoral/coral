@@ -1,6 +1,6 @@
 //! The `coral` process: starts the runtime, runs a Run Executor, recovers an
-//! Organization Owner, or reports its version. A hidden `embed-check` times
-//! the embedding model.
+//! Organization Owner, checks readiness, or reports its version. A hidden
+//! `embed-check` times the embedding model.
 //!
 //! Application composition belongs to `coral-app`. This process parses its
 //! arguments, reports where the runtime listens, and maps signals and errors
@@ -32,7 +32,10 @@ use clap::Parser;
 use coral_app::bootstrap::is_loopback_ip;
 use tokio::sync::oneshot;
 
+#[cfg(unix)]
+mod container;
 mod embed_check;
+mod health_check;
 mod recover_owner;
 
 /// This binary's version and the commit it was built from.
@@ -42,12 +45,18 @@ const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("CORAL_GIT_SH
 #[command(name = "coral", version = VERSION)]
 /// Starts the Coral runtime process.
 struct ProcessArgs {
+    /// Prepare the container volume before opening the runtime configuration.
+    #[cfg(unix)]
+    #[arg(long, hide = true)]
+    container: bool,
     #[command(subcommand)]
     command: Option<Command>,
 }
 
 #[derive(Debug, clap::Subcommand)]
 enum Command {
+    /// Checks gRPC readiness and exits unsuccessfully unless the service is ready.
+    HealthCheck(health_check::Args),
     /// Runs a Run Executor, which dials Coral and holds its pull stream.
     RunExecutor(RunExecutorArgs),
     /// Issues a one-time Credential Link for an Organization Owner.
@@ -151,8 +160,17 @@ impl coral_app::RunErrorTelemetry for ProcessError {
 /// Panics if the async runtime cannot start.
 #[tokio::main]
 pub async fn run(extensions: coral_app::Extensions) -> ExitCode {
-    let ProcessArgs { command } = ProcessArgs::parse();
-    let result = match command {
+    let args = ProcessArgs::parse();
+    #[cfg(unix)]
+    if args.container
+        && matches!(args.command, None | Some(Command::RecoverOwner(_)))
+        && let Err(error) = container::prepare()
+    {
+        eprintln!("coral-entrypoint: FATAL: {error:#}");
+        return ExitCode::FAILURE;
+    }
+    let result = match args.command {
+        Some(Command::HealthCheck(args)) => Some(health_check::check(args).await),
         Some(Command::RunExecutor(args)) => {
             let result = run_executor(args).await;
             let _flushed = tokio::task::spawn_blocking(coral_app::shutdown_tracing).await;

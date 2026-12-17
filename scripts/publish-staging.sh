@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds, pushes and keylessly cosign-signs the Staging runtime and Reef images
+# Builds, pushes and keylessly cosign-signs the Staging runtime, Run Executor and Reef images
 # for COMMIT_SHA on main, then dispatches withcoral/coral-cloud's Staging
 # rollout workflow when CORAL_CLOUD_DISPATCH_APP_ID is configured.
 #
@@ -53,6 +53,7 @@ coral_version="${workspace_version}-main.${commit_sha:0:7}"
 build_arg_git_sha="$(git rev-parse --short HEAD)"
 
 coral_image="ghcr.io/withcoral/coral-staging"
+executor_image="ghcr.io/withcoral/coral-run-executor-staging"
 reef_image="ghcr.io/withcoral/coral-web-staging"
 tag="sha-${commit_sha}"
 signer_identity="https://github.com/withcoral/coral/.github/workflows/ci.yml@refs/heads/main"
@@ -95,12 +96,19 @@ build_and_push "$coral_image" --file docker/Dockerfile \
   --label "org.opencontainers.image.revision=${commit_sha}"
 coral_digest="$built_digest"
 
+build_and_push "$executor_image" --target run-executor --file docker/Dockerfile \
+  --build-arg "CORAL_GIT_SHA=${build_arg_git_sha}" \
+  --label "org.opencontainers.image.source=https://github.com/withcoral/coral" \
+  --label "org.opencontainers.image.version=${coral_version}" \
+  --label "org.opencontainers.image.revision=${commit_sha}"
+executor_digest="$built_digest"
+
 build_and_push "$reef_image" --file docker/Dockerfile.reef \
   --build-arg "CORAL_WEB_VERSION=${coral_version}" \
   --build-arg "CORAL_WEB_REVISION=${commit_sha}"
 reef_digest="$built_digest"
 
-for ref in "${coral_image}@${coral_digest}" "${reef_image}@${reef_digest}"; do
+for ref in "${coral_image}@${coral_digest}" "${reef_image}@${reef_digest}" "${executor_image}@${executor_digest}"; do
   cosign sign --yes "$ref"
   cosign verify \
     --certificate-identity "$signer_identity" \
@@ -118,6 +126,7 @@ write_summary() {
 - \`coral_version\`: \`${coral_version}\`
 - \`coral_digest\`: \`${coral_digest}\`
 - \`reef_digest\`: \`${reef_digest}\`
+- \`executor_digest\`: \`${executor_digest}\`
 - \`dispatch\`: ${dispatch_status}
 EOF
 }
@@ -134,5 +143,6 @@ gh workflow run deploy-coral-staging.yml \
   -f "commit_sha=${commit_sha}" \
   -f "coral_version=${coral_version}" \
   -f "coral_digest=${coral_digest}" \
-  -f "reef_digest=${reef_digest}"
+  -f "reef_digest=${reef_digest}" \
+  -f "executor_digest=${executor_digest}"
 write_summary "dispatched \`deploy-coral-staging.yml\` on \`withcoral/coral-cloud\` (\`main\`)"

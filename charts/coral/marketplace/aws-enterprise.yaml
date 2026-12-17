@@ -27,7 +27,7 @@ usageReports:
   enabled: false
 
 # The listing's Marketplace ECR repositories, by tag: AWS takes no digest.
-# coral and coral-web take the chart's appVersion. Envoy keeps
+# Coral, Reef and the Run Executor take the chart's appVersion. Envoy keeps
 # web.envoy.image.tag from values.yaml, so the push copies Envoy under that
 # tag.
 coral:
@@ -42,6 +42,11 @@ coral:
   serviceAccount:
     create: false
     name: coral-marketplace
+
+runExecutors:
+  image:
+    registry: 709825985650.dkr.ecr.us-east-1.amazonaws.com
+    repository: coral/enterprise/coral-run-executor
 
 web:
   image:

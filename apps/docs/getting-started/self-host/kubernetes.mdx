@@ -112,11 +112,11 @@ Render again from the new chart for each upgrade.
 
 ### Verify the chart and images
 
-Coral's release workflow signs the chart and the `coral` and `coral-web` images with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/). It signs them keylessly, with the workflow's GitHub identity. To check that they came from that workflow, install cosign and run:
+Coral's release workflow signs the chart and the `coral`, `coral-web` and `coral-run-executor` images with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/). It signs them keylessly, with the workflow's GitHub identity. To check that they came from that workflow, install cosign and run:
 
 ```shell
 identity=https://github.com/withcoral/coral/.github/workflows/release.yml@refs/tags/v<version>
-for artifact in charts/coral coral coral-web; do
+for artifact in charts/coral coral coral-web coral-run-executor; do
   cosign verify ghcr.io/withcoral/$artifact:<version> \
     --certificate-identity "$identity" \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com
@@ -431,6 +431,8 @@ The chart sets the [Run Executor settings](/reference/configuration#run-executor
 
 A Run Executor pod stops when an upgrade rolls it, a node drain moves it, or the autoscaler removes it. It then takes no new runs, and finishes the runs it holds before it exits. After `terminationGracePeriodSeconds`, Kubernetes stops the pod and any runs it still holds. If you lower the grace period, a long run can end early.
 
+The chart pulls the dedicated `coral-run-executor` image. If you override image repositories or digests, set `runExecutors.image` alongside `coral.image` and `web.image`. Local Run Executors use the binary in the `coral` container.
+
 ### Limit Run Executor egress
 
 A Run Executor needs to reach only `coral` and DNS, and your Collector if you send it telemetry. To block everything else, turn on the Run Executors' egress NetworkPolicy. Then a program that escapes its sandbox cannot reach your database, your other Services or the cloud's metadata address.
@@ -740,7 +742,7 @@ You can run Coral in a cluster that cannot reach the internet. Pull the images f
    helm install coral ./coral-<version>.tgz --namespace coral -f values.yaml --wait --timeout 20m
    ```
 
-`global.imageRegistry` replaces only the registry host of each image. To change the path, the tag or the digest of one image, set `repository`, `tag` or `digest` under `coral.image` or `web.image`. When you set a digest, the chart pulls by the digest and ignores the tag.
+`global.imageRegistry` replaces only the registry host of each image. To change the path, the tag or the digest of one image, set `repository`, `tag` or `digest` under `coral.image`, `web.image` or `runExecutors.image`. When you set a digest, the chart pulls by the digest and ignores the tag.
 
 ### What needs outside access
 

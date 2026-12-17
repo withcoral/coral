@@ -149,7 +149,13 @@ test(
       setup = startInstall({
         kubernetes: 'newest',
         chart: 'charts/coral',
-        images: { load: { coral: 'coral:local', web: 'coral-web:local' } },
+        images: {
+          load: {
+            coral: 'coral:local',
+            web: 'coral-web:local',
+            executor: 'coral-run-executor:local',
+          },
+        },
         keep: false,
         evidence,
         signal: cancel.signal,

@@ -22,7 +22,7 @@ on:
         description: This run's part of the suite, such as 1of4
         type: string
         default: ""
-      # The helm-install suite's coral and coral-web images, which the images job
+      # The helm-install suite's three images, which the images job
       # saves in this run.
       images-artifact:
         type: string

@@ -27,6 +27,8 @@ export PATH="$work/bin:$PATH"
 export DOCKER_LOG="$work/docker.log"
 
 coral_digest="sha256:$(printf 'a%.0s' {1..64})"
+executor_digest="sha256:$(printf 'd%.0s' {1..64})"
+executor="ghcr.io/withcoral/coral-run-executor:1.2.3@$executor_digest"
 web_digest="sha256:$(printf 'b%.0s' {1..64})"
 envoy="docker.io/envoyproxy/envoy@sha256:$(printf 'c%.0s' {1..64})"
 coral="ghcr.io/withcoral/coral:1.2.3@$coral_digest"
@@ -84,14 +86,27 @@ refuse() {
 }
 
 release coral-1.2.3.tgz -- "$envoy" "$web" "$coral"
+refuse 'missing executor digest' 'coral-run-executor' "$work/release"
+legacy="$(scripts/release-image-digests.sh "$work/release/images.txt" --allow-legacy)"
+[[ "$legacy" == "ghcr.io/withcoral/coral@$coral_digest
+ghcr.io/withcoral/coral-web@$web_digest" ]]
+release coral-1.2.3.tgz -- "$web" "$coral" "ghcr.io/withcoral/coral-run-executor:1.2.3"
+if scripts/release-image-digests.sh "$work/release/images.txt" --allow-legacy >/dev/null 2>&1; then
+  echo 'FAIL: accepted an unpinned Run Executor as a legacy release' >&2
+  exit 1
+fi
+release coral-1.2.3.tgz -- "$envoy" "$web" "$coral" "$executor"
 expect 'loads the images images.txt pins' \
   "REEL_INSTALL_CHART=$work/release/coral-1.2.3.tgz
 REEL_INSTALL_CORAL_IMAGE=coral:release
-REEL_INSTALL_WEB_IMAGE=coral-web:release" \
+REEL_INSTALL_WEB_IMAGE=coral-web:release
+REEL_INSTALL_EXECUTOR_IMAGE=coral-run-executor:release" \
   "docker pull --quiet ghcr.io/withcoral/coral@$coral_digest
 docker tag ghcr.io/withcoral/coral@$coral_digest coral:release
 docker pull --quiet ghcr.io/withcoral/coral-web@$web_digest
-docker tag ghcr.io/withcoral/coral-web@$web_digest coral-web:release" \
+docker tag ghcr.io/withcoral/coral-web@$web_digest coral-web:release
+docker pull --quiet ghcr.io/withcoral/coral-run-executor@$executor_digest
+docker tag ghcr.io/withcoral/coral-run-executor@$executor_digest coral-run-executor:release" \
   "$work/release"
 expect 'air-gapped, leaves images.txt to the suite' \
   "REEL_INSTALL_CHART=$work/release/coral-1.2.3.tgz
@@ -113,6 +128,7 @@ release coral-1.2.3.tgz -- "$envoy" "$web" "$coral"
 rm "$work/release/images.txt"
 refuse 'no images.txt' 'images.txt' "$work/release" --air-gapped
 release coral-1.2.3.tgz -- "$envoy" "$web" "$coral"
+release coral-1.2.3.tgz -- "$envoy" "$web" "$coral" "$executor"
 DOCKER_FAIL=coral-web refuse 'a pull that fails' 'cannot pull' "$work/release"
 refuse 'an unknown option' 'Usage' "$work/release" --airgapped
 

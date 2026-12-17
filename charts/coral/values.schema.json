@@ -783,6 +783,7 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
+        "image",
         "enabled",
         "replicas",
         "autoscaling",
@@ -802,6 +803,9 @@
         "topologySpreadConstraints"
       ],
       "properties": {
+        "image": {
+          "$ref": "#/definitions/image"
+        },
         "enabled": {
           "type": "boolean"
         },

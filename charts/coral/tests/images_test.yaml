@@ -18,7 +18,7 @@ tests:
     asserts:
       - matchRegex:
           path: spec.template.spec.containers[*].image
-          pattern: ^registry\.internal:5000/withcoral/coral(-web)?:[^:@/]+$
+          pattern: ^registry\.internal:5000/withcoral/coral(-web|-run-executor)?:[^:@/]+$
 
   - it: pulls each image from its own repository and tag
     documentSelector:
@@ -28,6 +28,9 @@ tests:
       coral.image.registry: registry.internal
       coral.image.repository: mirror/coral
       coral.image.tag: 1.10.0-patched
+      runExecutors.image.registry: registry.internal
+      runExecutors.image.repository: mirror/executor
+      runExecutors.image.tag: 1.10.0-executor
       web.image.registry: registry.internal
       web.image.repository: mirror/coral-web
       web.image.tag: 1.10.0-web
@@ -38,7 +41,7 @@ tests:
         template: templates/coral.yaml
       - equal:
           path: spec.template.spec.containers[0].image
-          value: registry.internal/mirror/coral:1.10.0-patched
+          value: registry.internal/mirror/executor:1.10.0-executor
         template: templates/run-executor.yaml
       - equal:
           path: spec.template.spec.containers[0].image
@@ -54,12 +57,13 @@ tests:
       global.imageRegistry: registry.internal
       coral.image.tag: 1.10.0
       coral.image.digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
+      runExecutors.image.digest: sha256:3333333333333333333333333333333333333333333333333333333333333333
       web.image.tag: 1.10.0
       web.image.digest: sha256:2222222222222222222222222222222222222222222222222222222222222222
     asserts:
       - matchRegex:
           path: spec.template.spec.containers[*].image
-          pattern: ^registry\.internal/withcoral/coral(@sha256:1{64}|-web@sha256:2{64})$
+          pattern: ^registry\.internal/withcoral/coral(@sha256:1{64}|-web@sha256:2{64}|-run-executor@sha256:3{64})$
 
   - it: gives every pod the pull secrets
     documentSelector:

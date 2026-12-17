@@ -1,0 +1,18 @@
+# Generated once by the Coral image on a first start without CORAL_CONFIG.
+# The image does not modify this file again: edit it and restart the
+# container, or set CORAL_CONFIG to replace it on every start.
+#
+# Sign-in is off, so Coral accepts only loopback listeners. Add [auth] before
+# you bind a listener to another address.
+
+[listeners.grpc]
+bind = "127.0.0.1:14555"
+
+[listeners.mcp]
+bind = "127.0.0.1:14556"
+
+[listeners.auth]
+bind = "127.0.0.1:8779"
+
+[listeners.web]
+public_url = "http://127.0.0.1:3000"

@@ -285,7 +285,7 @@ rather than relabeling host artifact directories; no host CA or interface change
 
 Supported host options are `REEL_CONTAINER_ENGINE` (`docker` or `podman`),
 `REEL_SELF_CHECK=1`, and `E2E_FILM=1`, and for the helm-install suite
-`REEL_INSTALL_CORAL_IMAGE`, `REEL_INSTALL_WEB_IMAGE`, `REEL_INSTALL_KUBERNETES`,
+`REEL_INSTALL_CORAL_IMAGE`, `REEL_INSTALL_WEB_IMAGE`, `REEL_INSTALL_EXECUTOR_IMAGE`, `REEL_INSTALL_KUBERNETES`,
 `REEL_INSTALL_CHART`, `REEL_INSTALL_IMAGES_TXT`, `REEL_INSTALL_UPGRADE_FROM`,
 `REEL_INSTALL_UPGRADE_FROM_VERSION` and `REEL_KEEP_INSTALL=1` (see
 [The Helm chart on kind](#the-helm-chart-on-kind)), and on EKS
@@ -411,8 +411,8 @@ It runs in the container only, with Docker. Before the container starts,
   that address.
 - A test-only Postgres with pgvector, which Coral reaches with
   `sslmode=verify-full`.
-- The chart, with the images it is given: `coral:local` and `coral-web:local`
-  by default, or `REEL_INSTALL_CORAL_IMAGE` and `REEL_INSTALL_WEB_IMAGE`. Build
+- The chart, with the images it is given: `coral:local`, `coral-web:local` and `coral-run-executor:local`
+  by default, or `REEL_INSTALL_CORAL_IMAGE`, `REEL_INSTALL_WEB_IMAGE` and `REEL_INSTALL_EXECUTOR_IMAGE`. Build
   them with `make docker-build reef-docker-build`. `REEL_INSTALL_CHART` names
   another chart to install, such as a release's packaged `.tgz`.
 
@@ -491,7 +491,7 @@ it: it runs your branch's code with the account's role.
 - An upgrade rehearsal first installs the chart in `REEL_INSTALL_UPGRADE_FROM`,
   a `.tgz` on disk, never an `oci://` reference, with the images that
   `REEL_INSTALL_UPGRADE_FROM_IMAGES_TXT` pins by digest. The job pulls that
-  chart and checks it and both images with cosign against the earlier
+  chart and checks it and every Coral image with cosign against the earlier
   release's identity first.
 - Once the ALB exists, an A and an AAAA alias in the zone point each of
   `chart-test-<run>`, `chart-test-<run>-auth` and `chart-test-<run>-mcp` at

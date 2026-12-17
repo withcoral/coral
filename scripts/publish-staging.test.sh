@@ -33,6 +33,8 @@ if [[ "${1:-}" == buildx && "${2:-}" == build ]]; then
     printf '{"containerimage.digest":"%s"}\n' "$FAKE_CORAL_DIGEST" >"$metadata"
   elif [[ "$tag" == ghcr.io/withcoral/coral-web-staging:* ]]; then
     printf '{"containerimage.digest":"%s"}\n' "$FAKE_REEF_DIGEST" >"$metadata"
+  elif [[ "$tag" == ghcr.io/withcoral/coral-run-executor-staging:* ]]; then
+    printf '{"containerimage.digest":"%s"}\n' "$FAKE_EXECUTOR_DIGEST" >"$metadata"
   else
     echo "docker stand-in: unexpected image tag: $tag" >&2
     exit 1
@@ -104,13 +106,16 @@ commit_sha="$(git -C "$work/repo" rev-parse HEAD)"
 expected_version="1.15.0-main.${commit_sha:0:7}"
 coral_manifest="coral-staging-manifest"
 reef_manifest="coral-web-staging-manifest"
+executor_manifest="coral-run-executor-staging-manifest"
 coral_digest="$(digest_of "$coral_manifest")"
 reef_digest="$(digest_of "$reef_manifest")"
+executor_digest="$(digest_of "$executor_manifest")"
 
 reset_manifests() {
   cat >"$work/manifests" <<EOF
 ghcr.io/withcoral/coral-staging:sha-${commit_sha} ${coral_manifest}
 ghcr.io/withcoral/coral-web-staging:sha-${commit_sha} ${reef_manifest}
+ghcr.io/withcoral/coral-run-executor-staging:sha-${commit_sha} ${executor_manifest}
 EOF
 }
 reset_manifests
@@ -119,6 +124,7 @@ export CALL_LOG="$work/calls.log"
 export MANIFEST_TABLE="$work/manifests"
 export FAKE_CORAL_DIGEST="$coral_digest"
 export FAKE_REEF_DIGEST="$reef_digest"
+export FAKE_EXECUTOR_DIGEST="$executor_digest"
 summary="$work/summary.md"
 
 # run_publish [ENV...] -- [ARG...]: runs publish-staging.sh in $work/repo with a
@@ -152,19 +158,24 @@ assert_published_and_signed() {
   grep -qF -- "--build-arg CORAL_WEB_VERSION=${expected_version}" <<<"$calls"
   grep -qF -- "--build-arg CORAL_WEB_REVISION=${commit_sha}" <<<"$calls"
   grep -qF -- "--tag ghcr.io/withcoral/coral-web-staging:sha-${commit_sha}" <<<"$calls"
-  if grep -qE 'CORAL_RELEASE_BUILD|:latest|ghcr\.io/withcoral/coral[:@ ]|ghcr\.io/withcoral/coral-web[:@ ]' <<<"$calls"; then
+  grep -qF -- "--tag ghcr.io/withcoral/coral-run-executor-staging:sha-${commit_sha}" <<<"$calls"
+  grep -qF -- "--target run-executor" <<<"$calls"
+  if grep -qE 'CORAL_RELEASE_BUILD|:latest|ghcr\.io/withcoral/coral(-web|-run-executor)?[:@ ]' <<<"$calls"; then
     echo "FAIL: unexpected production repository, :latest tag, or CORAL_RELEASE_BUILD in calls:" >&2
     echo "$calls" >&2
     exit 1
   fi
   grep -qF "cosign sign --yes ghcr.io/withcoral/coral-staging@${coral_digest}" <<<"$calls"
   grep -qF "cosign sign --yes ghcr.io/withcoral/coral-web-staging@${reef_digest}" <<<"$calls"
+  grep -qF "cosign sign --yes ghcr.io/withcoral/coral-run-executor-staging@${executor_digest}" <<<"$calls"
   grep -qF "cosign verify --certificate-identity https://github.com/withcoral/coral/.github/workflows/ci.yml@refs/heads/main --certificate-oidc-issuer https://token.actions.githubusercontent.com ghcr.io/withcoral/coral-staging@${coral_digest}" <<<"$calls"
   grep -qF "cosign verify --certificate-identity https://github.com/withcoral/coral/.github/workflows/ci.yml@refs/heads/main --certificate-oidc-issuer https://token.actions.githubusercontent.com ghcr.io/withcoral/coral-web-staging@${reef_digest}" <<<"$calls"
+  grep -qF "cosign verify --certificate-identity https://github.com/withcoral/coral/.github/workflows/ci.yml@refs/heads/main --certificate-oidc-issuer https://token.actions.githubusercontent.com ghcr.io/withcoral/coral-run-executor-staging@${executor_digest}" <<<"$calls"
   grep -qF "$commit_sha" "$summary"
   grep -qF "$expected_version" "$summary"
   grep -qF "$coral_digest" "$summary"
   grep -qF "$reef_digest" "$summary"
+  grep -qF "$executor_digest" "$summary"
 }
 
 out="$(run_publish -- "$commit_sha")"
@@ -185,7 +196,7 @@ if grep -q '::notice' <<<"$out"; then
   echo "$out" >&2
   exit 1
 fi
-grep -qF "gh workflow run deploy-coral-staging.yml --repo withcoral/coral-cloud --ref main -f commit_sha=${commit_sha} -f coral_version=${expected_version} -f coral_digest=${coral_digest} -f reef_digest=${reef_digest}" "$CALL_LOG"
+grep -qF "gh workflow run deploy-coral-staging.yml --repo withcoral/coral-cloud --ref main -f commit_sha=${commit_sha} -f coral_version=${expected_version} -f coral_digest=${coral_digest} -f reef_digest=${reef_digest} -f executor_digest=${executor_digest}" "$CALL_LOG"
 grep -q 'dispatched `deploy-coral-staging.yml`' "$summary"
 echo "ok: dispatches deploy-coral-staging.yml on withcoral/coral-cloud when CORAL_CLOUD_DISPATCH_APP_ID is set"
 

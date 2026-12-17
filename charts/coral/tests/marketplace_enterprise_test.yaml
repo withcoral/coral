@@ -22,7 +22,7 @@ tests:
         template: templates/coral.yaml
       - matchRegex:
           path: spec.template.spec.containers[*].image
-          pattern: ^709825985650\.dkr\.ecr\.us-east-1\.amazonaws\.com/coral/enterprise/coral:1\.17\.0$
+          pattern: ^709825985650\.dkr\.ecr\.us-east-1\.amazonaws\.com/coral/enterprise/coral-run-executor:1\.17\.0$
         template: templates/run-executor.yaml
       - matchRegex:
           path: spec.template.spec.containers[*].image
