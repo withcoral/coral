@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, NaiveDate, Utc};
 use coral_db::UnixNanos;
-use coral_edition::{ContractEnds, LicenseNotice, Marketplace, MarketplaceCheck};
+use coral_edition::{ContractEnds, ContractKey, LicenseNotice, Marketplace, MarketplaceCheck};
 
 use crate::{Build, EXPIRY_WARNING};
 
@@ -36,6 +36,12 @@ pub(crate) struct Listing {
     pub(crate) agreement: &'static str,
     pub(crate) section: &'static str,
 }
+
+/// The words for a marketplace this build does not know.
+const UNKNOWN: Listing = Listing {
+    agreement: "Marketplace Agreement",
+    section: "its section",
+};
 
 /// Why a Marketplace Agreement does not cover this build.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,7 +114,7 @@ impl fmt::Display for MarketplaceRefusal {
 
 /// Checks the Marketplace Agreement `check` names, and decides whether it
 /// covers `build` on `today`.
-pub(crate) async fn decide(
+pub(crate) async fn decide_agreement(
     check: MarketplaceCheck,
     build: Build,
     today: NaiveDate,
@@ -120,26 +126,35 @@ pub(crate) async fn decide(
         policy,
         clock,
     } = check;
-    let Marketplace::Aws {
-        settings,
-        environment,
-    } = marketplace
-    else {
-        return Err(MarketplaceRefusal::Unchecked {
-            listing: "Marketplace Agreement",
-            section: "the marketplace's section",
-            failure: "This build cannot check an agreement from that marketplace.".to_owned(),
-            saved: None,
-        });
+    // The one place each marketplace's check plugs in.
+    let (listing, contract, manager) = match marketplace {
+        Marketplace::Aws {
+            settings,
+            environment,
+        } => (
+            &aws::LISTING,
+            aws::contract(&settings.product_id),
+            aws::LicenseManager::new(settings, &environment, policy, clock.clone(), build),
+        ),
+        _ => {
+            return Err(MarketplaceRefusal::unchecked(
+                &UNKNOWN,
+                "This build cannot check an agreement from that marketplace.".to_owned(),
+                None,
+            ));
+        }
     };
-    let listing = &aws::LISTING;
     let release_date = build.release_date();
-    aws::check_settings(&settings, build)
-        .map_err(|failure| MarketplaceRefusal::unchecked(listing, failure.to_string(), None))?;
-    let contract = aws::contract(&settings.product_id);
     let mut notices = Vec::new();
-    let result = match aws::LicenseManager::new(settings, &environment, policy, clock.clone()) {
+    let result = match manager {
         Ok(manager) => check_with_retries(&manager, retries).await,
+        Err(failure) if failure.is_refused_setting() => {
+            return Err(MarketplaceRefusal::unchecked(
+                listing,
+                failure.to_string(),
+                None,
+            ));
+        }
         Err(failure) => Err(failure),
     };
     let end = match result {
@@ -152,9 +167,7 @@ pub(crate) async fn decide(
             }
             let end = agreement.end;
             if let Some(nanos) = end.timestamp_nanos_opt()
-                && let Err(error) = ends
-                    .save(&contract, UnixNanos::new(nanos), clock.now())
-                    .await
+                && let Err(error) = ends.save(&contract, UnixNanos::new(nanos)).await
             {
                 notices.push(LicenseNotice::warning(format!(
                     "Coral could not save the {}'s end for other Coral Instances: {error}",
@@ -207,7 +220,7 @@ pub(crate) async fn decide(
 async fn saved_end(
     listing: &Listing,
     ends: &ContractEnds,
-    contract: &str,
+    contract: &ContractKey,
     failure: &aws::Failure,
     release_date: NaiveDate,
     notices: &mut Vec<LicenseNotice>,

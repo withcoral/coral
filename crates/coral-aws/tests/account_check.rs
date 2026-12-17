@@ -5,7 +5,7 @@ mod support;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use coral_aws::{AwsIdentity, Error, Settings};
+use coral_aws::{AwsIdentity, Error, Region, Settings};
 use support::{ACCOUNT, OTHER_ACCOUNT, caller_identity, environment, identity_checks, request};
 use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -356,7 +356,7 @@ async fn an_identity_for_any_account_signs_without_asking_sts() {
     let profile = Profile::new();
     profile.issue("AKIDANY");
     let identity = AwsIdentity::new(
-        Settings::in_any_account("eu-west-2").unwrap(),
+        Settings::in_any_account(&Region::parse("eu-west-2").unwrap()),
         "license-manager",
         &environment(
             &sts,

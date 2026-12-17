@@ -107,19 +107,45 @@ impl Settings {
     /// `region`. Signing asks STS nothing: for a caller, such as AWS License
     /// Manager's check, that has no account to name, because AWS decides by
     /// the caller's account itself.
-    ///
-    /// # Errors
-    /// Returns [`SettingsError::Region`] when `region` is not a region name.
-    pub fn in_any_account(region: &str) -> Result<Self, SettingsError> {
-        if !is_region(region) {
-            return Err(SettingsError::Region);
-        }
-        Ok(Self {
+    #[must_use]
+    pub fn in_any_account(region: &Region) -> Self {
+        Self {
             aws_account_id: None,
-            region: region.to_owned(),
+            region: region.0.clone(),
             profile: None,
             role_arn: None,
-        })
+        }
+    }
+}
+
+/// An AWS region's name, checked for its shape, such as `eu-west-2`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Region(String);
+
+impl Region {
+    /// `value`, trimmed, as a region.
+    ///
+    /// # Errors
+    /// Returns [`SettingsError::Region`] when `value` is not a region name.
+    pub fn parse(value: &str) -> Result<Self, SettingsError> {
+        let value = value.trim();
+        if is_region(value) {
+            Ok(Self(value.to_owned()))
+        } else {
+            Err(SettingsError::Region)
+        }
+    }
+
+    /// The region's name.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for Region {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
     }
 }
 

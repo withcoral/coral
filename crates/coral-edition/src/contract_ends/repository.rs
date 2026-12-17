@@ -8,7 +8,6 @@ enum EditionContractEnds {
     Table,
     Contract,
     EndsAt,
-    CheckedAt,
 }
 
 #[derive(sqlx::FromRow)]
@@ -36,20 +35,15 @@ pub(super) async fn save(
     tx: &mut Transaction<'_>,
     contract: &str,
     end: UnixNanos,
-    checked_at: UnixNanos,
 ) -> Result<(), coral_db::Error> {
-    tx.execute(
+    tx.execute_change(
         Query::insert()
             .into_table(EditionContractEnds::Table)
-            .columns([
-                EditionContractEnds::Contract,
-                EditionContractEnds::EndsAt,
-                EditionContractEnds::CheckedAt,
-            ])
-            .values_panic([Expr::val(contract), Expr::val(end), Expr::val(checked_at)])
+            .columns([EditionContractEnds::Contract, EditionContractEnds::EndsAt])
+            .values_panic([Expr::val(contract), Expr::val(end)])
             .on_conflict(
                 OnConflict::column(EditionContractEnds::Contract)
-                    .update_columns([EditionContractEnds::EndsAt, EditionContractEnds::CheckedAt])
+                    .update_column(EditionContractEnds::EndsAt)
                     .to_owned(),
             )
             .to_owned(),

@@ -806,7 +806,7 @@ async fn configure_license(
     launcher
         .extensions
         .edition
-        .apply_license(sources, utc_date(clock.as_ref()))
+        .apply_license_sources(sources, utc_date(clock.as_ref()))
         .await
         .map_err(|refusal| AppError::config("license", refusal.to_string()))
 }

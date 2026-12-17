@@ -95,10 +95,20 @@ pub struct LicensedEdition {
     grant: RwLock<Grant>,
 }
 
-/// What the applied License or `[cloud]` source grants.
+/// What the applied License, Marketplace Agreement or `[cloud]` source
+/// grants.
 enum Grant {
-    /// No License, or one that does not set Enterprise on this build.
+    /// No source, or none that sets Enterprise on this build.
     Community,
+    /// Enterprise with every Enterprise Feature, on `Basis`.
+    Enterprise(Basis),
+    /// A managed cloud deployment whose Edition and active features come from
+    /// the control plane over `[cloud]`.
+    Cloud(CloudEdition),
+}
+
+/// What sets a self-hosted deployment's Enterprise Edition.
+enum Basis {
     /// A Commercial License that covers this build.
     Commercial,
     /// A Marketplace Agreement that ended on or after this build's Release
@@ -108,16 +118,13 @@ enum Grant {
     /// `expiry`. Until Coral stops, the Edition stays Enterprise, so no
     /// Enterprise Feature breaks while Coral still serves.
     Evaluation { customer: String, expiry: NaiveDate },
-    /// A managed cloud deployment whose Edition and active features come from
-    /// the control plane over `[cloud]`.
-    Cloud(CloudEdition),
 }
 
 impl Grant {
     const fn edition(&self) -> Edition {
         match self {
             Self::Community => Edition::Community,
-            Self::Commercial | Self::Marketplace | Self::Evaluation { .. } => Edition::Enterprise,
+            Self::Enterprise(_) => Edition::Enterprise,
             Self::Cloud(state) => state.edition(),
         }
     }
@@ -125,7 +132,7 @@ impl Grant {
     fn feature_state(&self, feature: EnterpriseFeatureId) -> FeatureState {
         match self {
             Self::Community => FeatureState::NeedsEnterprise,
-            Self::Commercial | Self::Marketplace | Self::Evaluation { .. } => FeatureState::Enabled,
+            Self::Enterprise(_) => FeatureState::Enabled,
             Self::Cloud(state) => state.feature_state(feature),
         }
     }
@@ -163,11 +170,11 @@ impl LicensedEdition {
     }
 
     /// Decides what `license` grants this build.
-    fn decide(
+    fn decide_license(
         &self,
         license: &str,
         today: NaiveDate,
-    ) -> Result<(Grant, Vec<LicenseNotice>), Refusal> {
+    ) -> Result<(Basis, Vec<LicenseNotice>), Refusal> {
         let license = self.keys.verify(license)?;
         match license.kind {
             Kind::Commercial => self.decide_commercial(&license, today),
@@ -182,7 +189,7 @@ impl LicensedEdition {
         &self,
         license: &License,
         today: NaiveDate,
-    ) -> Result<(Grant, Vec<LicenseNotice>), Refusal> {
+    ) -> Result<(Basis, Vec<LicenseNotice>), Refusal> {
         let release_date = self.build.release_date();
         let expiry = license.exp_date;
         let customer = &license.customer;
@@ -203,7 +210,7 @@ impl LicensedEdition {
                  License before you upgrade to one."
             )));
         }
-        Ok((Grant::Commercial, notices))
+        Ok((Basis::Commercial, notices))
     }
 
     /// An Evaluation License sets Enterprise only while the clock is on or
@@ -213,7 +220,7 @@ impl LicensedEdition {
         &self,
         license: License,
         today: NaiveDate,
-    ) -> Result<(Grant, Vec<LicenseNotice>), Refusal> {
+    ) -> Result<(Basis, Vec<LicenseNotice>), Refusal> {
         let expiry = license.exp_date;
         let customer = license.customer;
         let release_date = self.build.release_date();
@@ -237,13 +244,13 @@ impl LicensedEdition {
                  Coral for a Commercial License before then."
             )),
         ];
-        Ok((Grant::Evaluation { customer, expiry }, notices))
+        Ok((Basis::Evaluation { customer, expiry }, notices))
     }
 
     /// Takes the License and the Marketplace Agreement the deployment
     /// configures. Either one that covers this build sets Enterprise; the
     /// other's refusal is then only a warning. See
-    /// [`EditionSource::apply_license`].
+    /// [`EditionSource::apply_license_sources`].
     async fn apply_sources(
         &self,
         sources: LicenseSources<'_>,
@@ -251,18 +258,30 @@ impl LicensedEdition {
     ) -> Result<Vec<LicenseNotice>, Refusal> {
         let license = sources
             .license
-            .map(|license| self.decide(license.expose(), today));
+            .map(|license| self.decide_license(license.expose(), today));
         let marketplace = match sources.marketplace {
-            Some(check) => {
-                Some(marketplace::decide(check, self.build, today, &self.checkout_retries).await)
-            }
+            Some(check) => Some(
+                Box::pin(marketplace::decide_agreement(
+                    check,
+                    self.build,
+                    today,
+                    &self.checkout_retries,
+                ))
+                .await,
+            ),
             None => None,
         };
         let (grant, notices) = match (license, marketplace) {
             (None, None) => (Grant::Community, Vec::new()),
-            (Some(license), None) => license?,
-            (None, Some(marketplace)) => (Grant::Marketplace, marketplace?),
-            (Some(license), Some(marketplace)) => either(license, marketplace)?,
+            (Some(license), None) => {
+                let (basis, notices) = license?;
+                (Grant::Enterprise(basis), notices)
+            }
+            (None, Some(marketplace)) => (Grant::Enterprise(Basis::Marketplace), marketplace?),
+            (Some(license), Some(marketplace)) => {
+                let (basis, notices) = license_or_agreement(license, marketplace)?;
+                (Grant::Enterprise(basis), notices)
+            }
         };
         *self.grant.write().unwrap_or_else(PoisonError::into_inner) = grant;
         Ok(notices)
@@ -272,17 +291,13 @@ impl LicensedEdition {
     /// [`EditionSource::recheck_license`].
     fn recheck(&self, today: NaiveDate) -> Result<(), Refusal> {
         match &*self.grant.read().unwrap_or_else(PoisonError::into_inner) {
-            Grant::Evaluation { customer, expiry } if today > *expiry => {
+            Grant::Enterprise(Basis::Evaluation { customer, expiry }) if today > *expiry => {
                 Err(Refusal::EvaluationStopped {
                     customer: customer.clone(),
                     expiry: *expiry,
                 })
             }
-            Grant::Community
-            | Grant::Commercial
-            | Grant::Marketplace
-            | Grant::Evaluation { .. }
-            | Grant::Cloud(_) => Ok(()),
+            Grant::Community | Grant::Enterprise(_) | Grant::Cloud(_) => Ok(()),
         }
     }
 
@@ -303,12 +318,12 @@ impl LicensedEdition {
 /// What a License and a Marketplace Agreement grant together: whichever
 /// covers the build, with the other's refusal as a warning. An agreement
 /// outlasts an Evaluation License, which would stop Coral.
-fn either(
-    license: Result<(Grant, Vec<LicenseNotice>), Refusal>,
+fn license_or_agreement(
+    license: Result<(Basis, Vec<LicenseNotice>), Refusal>,
     marketplace: Result<Vec<LicenseNotice>, MarketplaceRefusal>,
-) -> Result<(Grant, Vec<LicenseNotice>), Refusal> {
+) -> Result<(Basis, Vec<LicenseNotice>), Refusal> {
     match (license, marketplace) {
-        (Ok((Grant::Evaluation { .. }, _)), Ok(notices)) => Ok((Grant::Marketplace, notices)),
+        (Ok((Basis::Evaluation { .. }, _)), Ok(notices)) => Ok((Basis::Marketplace, notices)),
         (Ok((grant, mut notices)), Ok(more)) => {
             notices.extend(more);
             Ok((grant, notices))
@@ -325,7 +340,7 @@ fn either(
                 "The Marketplace Agreement sets the Edition, since the License does not \
                  cover this build: {refusal}"
             )));
-            Ok((Grant::Marketplace, notices))
+            Ok((Basis::Marketplace, notices))
         }
         (Err(license), Err(marketplace)) => Err(Refusal::Neither {
             license: Box::new(license),
@@ -526,7 +541,7 @@ impl EditionSource for LicensedEdition {
         EditionReport::from_features(grant.edition(), features, |id| grant.feature_state(id))
     }
 
-    async fn apply_license(
+    async fn apply_license_sources(
         &self,
         sources: LicenseSources<'_>,
         today: NaiveDate,

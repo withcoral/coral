@@ -6,8 +6,7 @@ use coral_db::{Database, UnixNanos};
 
 mod repository;
 
-/// The end of each Marketplace Agreement, such as an AWS Marketplace
-/// Agreement, as a check last read it from the marketplace. Every Coral
+/// The end of each Marketplace Agreement, as a check last read it from the marketplace. Every Coral
 /// Instance shares it, so one that cannot reach the marketplace still starts
 /// on the end another saved.
 #[derive(Clone)]
@@ -27,28 +26,43 @@ impl ContractEnds {
     /// # Errors
     ///
     /// Returns the database's error.
-    pub async fn read(&self, contract: &str) -> Result<Option<UnixNanos>, coral_db::Error> {
+    pub async fn read(&self, contract: &ContractKey) -> Result<Option<UnixNanos>, coral_db::Error> {
         let mut tx = self.database.begin_read_snapshot().await?;
-        let end = repository::read(&mut tx, contract).await?;
+        let end = repository::read(&mut tx, contract.as_str()).await?;
         tx.commit().await?;
         Ok(end)
     }
 
-    /// Saves `end` as the end of `contract`, read from the marketplace at
-    /// `checked_at`, in place of any end saved before: the marketplace is the
-    /// record of the contract.
+    /// Saves `end` as the end of `contract`, in place of any end saved
+    /// before: the marketplace is the record of the agreement.
     ///
     /// # Errors
     ///
     /// Returns the database's error.
     pub async fn save(
         &self,
-        contract: &str,
+        contract: &ContractKey,
         end: UnixNanos,
-        checked_at: UnixNanos,
     ) -> Result<(), coral_db::Error> {
         let mut tx = self.database.begin().await?;
-        repository::save(&mut tx, contract, end, checked_at).await?;
+        repository::save(&mut tx, contract.as_str(), end).await?;
         tx.commit().await
+    }
+}
+
+/// The name a Marketplace Agreement's end is saved under: its marketplace,
+/// then the listing, such as `aws-marketplace:prod-q653n3a26keu6`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContractKey(String);
+
+impl ContractKey {
+    /// The key of the agreement for `listing` on `marketplace`.
+    #[must_use]
+    pub fn new(marketplace: &str, listing: &str) -> Self {
+        Self(format!("{marketplace}:{listing}"))
+    }
+
+    fn as_str(&self) -> &str {
+        &self.0
     }
 }

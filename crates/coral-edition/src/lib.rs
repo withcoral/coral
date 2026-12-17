@@ -5,7 +5,7 @@
 //! such as a License or a managed cloud control plane, lives elsewhere and
 //! plugs in as an [`EditionSource`]. Startup hands the source the License and
 //! the Marketplace Agreement the deployment configures, once, through
-//! [`EditionCheck::apply_license`] (or
+//! [`EditionCheck::apply_license_sources`] (or
 //! configures `[cloud]` through [`EditionCheck::configure_cloud`]), and a
 //! periodic pass asks it, through [`EditionCheck::recheck_license`], whether
 //! Coral may keep running: an Evaluation License stops Coral when it expires.
@@ -25,8 +25,8 @@ use url::Url;
 mod contract_ends;
 mod marketplace;
 
-pub use contract_ends::ContractEnds;
-pub use marketplace::{AwsMarketplace, LicenseSources, Marketplace, MarketplaceCheck};
+pub use contract_ends::{ContractEnds, ContractKey};
+pub use marketplace::{AwsMarketplace, LicenseSources, Marketplace, MarketplaceCheck, ProductId};
 
 /// Whether a deployment runs as the Community Edition or the Enterprise
 /// Edition.
@@ -134,7 +134,7 @@ pub trait EditionSource: Send + Sync {
     /// # Errors
     ///
     /// Returns [`LicenseRefusal`] when Coral must not start with `sources`.
-    async fn apply_license(
+    async fn apply_license_sources(
         &self,
         sources: LicenseSources<'_>,
         today: chrono::NaiveDate,
@@ -280,17 +280,17 @@ impl EditionCheck {
     }
 
     /// Hands the source the License and the Marketplace Agreement the
-    /// deployment configures, once at startup. See [`EditionSource::apply_license`].
+    /// deployment configures, once at startup. See [`EditionSource::apply_license_sources`].
     ///
     /// # Errors
     ///
     /// Returns [`LicenseRefusal`] when Coral must not start with `sources`.
-    pub async fn apply_license(
+    pub async fn apply_license_sources(
         &self,
         sources: LicenseSources<'_>,
         today: chrono::NaiveDate,
     ) -> Result<Vec<LicenseNotice>, LicenseRefusal> {
-        self.0.apply_license(sources, today).await
+        self.0.apply_license_sources(sources, today).await
     }
 
     /// Whether Coral may keep running with its License on `today`. See
@@ -618,7 +618,7 @@ mod tests {
                 marketplace: None,
             };
             let notices = check
-                .apply_license(sources, today)
+                .apply_license_sources(sources, today)
                 .await
                 .expect("never refused");
             check.recheck_license(today).expect("never stops Coral");

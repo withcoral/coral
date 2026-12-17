@@ -16,8 +16,9 @@ use chrono::NaiveDate;
 use coral_credentials::Secret;
 use coral_db::UnixNanos;
 use coral_edition::{
-    AwsMarketplace, ContractEnds, Edition, EditionSource, EnterpriseFeature, EnterpriseFeatureId,
-    FeatureState, LicenseNotice, LicenseSources, Marketplace, MarketplaceCheck, NoticeLevel,
+    AwsMarketplace, ContractEnds, ContractKey, Edition, EditionSource, EnterpriseFeature,
+    EnterpriseFeatureId, FeatureState, LicenseNotice, LicenseSources, Marketplace,
+    MarketplaceCheck, NoticeLevel, ProductId,
 };
 use coral_outbound::{DestinationPolicy, NetworkAccess};
 use coral_test_support::{ManualClock, TestDatabase};
@@ -31,13 +32,17 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use crate::{Build, Keys, LicensedEdition};
 
 const PRODUCT: &str = "prod-q653n3a26keu6";
-const CONTRACT: &str = "aws-marketplace:prod-q653n3a26keu6";
 const LICENSE_ARN: &str =
     "arn:aws:license-manager::294406891311:license:l-0123456789abcdef0123456789abcdef";
 const TOKEN: &str = "consumption-token";
 
 /// 2027-01-15, the end of the agreement License Manager reports.
 const END: &str = "2027-01-15T12:30:00.000Z";
+
+/// The key the Enterprise listing's agreement is saved under.
+fn contract() -> ContractKey {
+    ContractKey::new("aws-marketplace", PRODUCT)
+}
 
 fn date(text: &str) -> NaiveDate {
     NaiveDate::parse_from_str(text, "%Y-%m-%d").expect(text)
@@ -134,8 +139,8 @@ impl Deployment {
         MarketplaceCheck {
             marketplace: Marketplace::Aws {
                 settings: AwsMarketplace {
-                    product_id: PRODUCT.to_owned(),
-                    region: "eu-west-2".to_owned(),
+                    product_id: ProductId::parse(PRODUCT).unwrap(),
+                    region: coral_aws::Region::parse("eu-west-2").unwrap(),
                     endpoint: Some(url::Url::parse(endpoint).unwrap()),
                 },
                 environment: coral_aws::Environment::snapshot(
@@ -234,7 +239,7 @@ async fn apply(
     check: Option<MarketplaceCheck>,
 ) -> Result<Vec<LicenseNotice>, coral_edition::LicenseRefusal> {
     edition
-        .apply_license(
+        .apply_license_sources(
             LicenseSources {
                 license,
                 marketplace: check,
@@ -277,7 +282,7 @@ async fn a_checkout_turns_on_enterprise_saves_the_end_and_checks_the_unit_back_i
             .all(|(_, state)| *state == FeatureState::Enabled)
     );
     assert_eq!(
-        deployment.ends().read(CONTRACT).await.unwrap(),
+        deployment.ends().read(&contract()).await.unwrap(),
         Some(instant(END))
     );
     assert!(
@@ -322,7 +327,7 @@ async fn a_checkout_replaces_the_saved_end() {
     deployment.entitled().await;
     deployment
         .ends()
-        .save(CONTRACT, instant("2026-12-31T00:00:00Z"), UnixNanos::new(1))
+        .save(&contract(), instant("2026-12-31T00:00:00Z"))
         .await
         .unwrap();
     let edition = build("2027-01-01", &Signer::new());
@@ -332,7 +337,7 @@ async fn a_checkout_replaces_the_saved_end() {
         .expect("renewed");
 
     assert_eq!(
-        deployment.ends().read(CONTRACT).await.unwrap(),
+        deployment.ends().read(&contract()).await.unwrap(),
         Some(instant(END))
     );
 }
@@ -344,7 +349,7 @@ async fn a_saved_end_that_covers_the_build_starts_enterprise_while_aws_is_unreac
     let deployment = Deployment::new().await;
     deployment
         .ends()
-        .save(CONTRACT, instant(END), UnixNanos::new(1))
+        .save(&contract(), instant(END))
         .await
         .unwrap();
     let edition = build("2027-01-15", &Signer::new());
@@ -417,7 +422,7 @@ async fn with_no_covering_end_coral_refuses_to_start_and_names_the_fix() {
         if let Some(saved) = saved {
             deployment
                 .ends()
-                .save(CONTRACT, instant(saved), UnixNanos::new(1))
+                .save(&contract(), instant(saved))
                 .await
                 .unwrap();
         }
@@ -612,7 +617,7 @@ async fn a_released_build_takes_only_the_enterprise_listing_from_aws_itself() {
         let Marketplace::Aws { settings, .. } = &mut check.marketplace else {
             unreachable!("the check is AWS's")
         };
-        settings.product_id = product_id.to_owned();
+        settings.product_id = ProductId::parse(product_id).unwrap();
         if !endpoint {
             settings.endpoint = None;
         }
@@ -647,5 +652,5 @@ async fn a_license_alone_sets_the_edition_without_calling_a_marketplace() {
 
     assert_eq!(edition.edition(), Edition::Enterprise);
     assert!(deployment.aws.received_requests().await.unwrap().is_empty());
-    assert_eq!(deployment.ends().read(CONTRACT).await.unwrap(), None);
+    assert_eq!(deployment.ends().read(&contract()).await.unwrap(), None);
 }

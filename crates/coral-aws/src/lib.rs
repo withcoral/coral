@@ -11,4 +11,4 @@ mod settings;
 
 pub use environment::Environment;
 pub use identity::{AwsIdentity, Error};
-pub use settings::{Settings, SettingsError};
+pub use settings::{Region, Settings, SettingsError};

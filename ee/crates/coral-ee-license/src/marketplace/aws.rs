@@ -13,7 +13,8 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use coral_aws::AwsIdentity;
-use coral_edition::AwsMarketplace;
+use coral_aws::Region;
+use coral_edition::{AwsMarketplace, ContractKey, ProductId};
 
 use super::Listing;
 use crate::Build;
@@ -62,7 +63,7 @@ pub(crate) enum Failure {
     /// Coral could not reach License Manager, or it failed or throttled.
     Unreachable { endpoint: String },
     /// The account holds no entitlement free to check out.
-    NoEntitlement { product_id: String },
+    NoEntitlement { product_id: ProductId },
     /// License Manager refused the call for another reason, by AWS's code.
     Refused { code: String },
     /// License Manager answered in a form Coral does not read.
@@ -70,7 +71,7 @@ pub(crate) enum Failure {
     /// Coral knows no License Manager endpoint for the region.
     NoEndpoint { region: String },
     /// A released build was given another listing's product ID.
-    OtherProduct { product_id: String },
+    OtherProduct { product_id: ProductId },
     /// A released build was given an endpoint, which is for tests.
     TestEndpoint,
 }
@@ -80,6 +81,12 @@ impl Failure {
     /// the moment of its own check, so a checkout soon after may pass.
     pub(crate) const fn may_be_held(&self) -> bool {
         matches!(self, Self::NoEntitlement { .. })
+    }
+
+    /// Whether the settings themselves are refused, so that no end, saved
+    /// or not, may set the Edition with them.
+    pub(crate) const fn is_refused_setting(&self) -> bool {
+        matches!(self, Self::OtherProduct { .. } | Self::TestEndpoint)
     }
 }
 
@@ -134,11 +141,11 @@ impl fmt::Display for Failure {
 
 /// Refuses, in a released build, settings that would let a server other than
 /// AWS's, or a listing other than Coral's, set the Edition.
-pub(crate) fn check_settings(settings: &AwsMarketplace, build: Build) -> Result<(), Failure> {
+fn check_settings(settings: &AwsMarketplace, build: Build) -> Result<(), Failure> {
     if !matches!(build, Build::Released(_)) {
         return Ok(());
     }
-    if settings.product_id != ENTERPRISE_PRODUCT {
+    if settings.product_id.as_str() != ENTERPRISE_PRODUCT {
         return Err(Failure::OtherProduct {
             product_id: settings.product_id.clone(),
         });
@@ -149,9 +156,9 @@ pub(crate) fn check_settings(settings: &AwsMarketplace, build: Build) -> Result<
     Ok(())
 }
 
-/// The name the end of the contract for `product_id` is saved under.
-pub(crate) fn contract(product_id: &str) -> String {
-    format!("aws-marketplace:{product_id}")
+/// The key the end of the agreement for `product_id` is saved under.
+pub(crate) fn contract(product_id: &ProductId) -> ContractKey {
+    ContractKey::new("aws-marketplace", product_id.as_str())
 }
 
 /// What a check found: the agreement's end, and whether the unit went back.
@@ -165,20 +172,23 @@ pub(crate) struct Agreement {
 pub(crate) struct LicenseManager {
     client: coral_outbound::Client,
     endpoint: Url,
-    region: String,
-    product_id: String,
+    region: Region,
+    product_id: ProductId,
     identity: AwsIdentity,
     clock: Arc<dyn coral_db::Clock>,
 }
 
 impl LicenseManager {
-    /// License Manager for `settings`. Nothing is sent until [`Self::check`].
+    /// License Manager for `settings`, as `build` may call it. Nothing is
+    /// sent until [`Self::check`].
     pub(crate) fn new(
         settings: AwsMarketplace,
         environment: &coral_aws::Environment,
         policy: coral_outbound::DestinationPolicy,
         clock: Arc<dyn coral_db::Clock>,
+        build: Build,
     ) -> Result<Self, Failure> {
+        check_settings(&settings, build)?;
         let AwsMarketplace {
             product_id,
             region,
@@ -187,12 +197,18 @@ impl LicenseManager {
         let endpoint = match endpoint {
             Some(endpoint) => endpoint,
             None => regional_endpoint(&region).ok_or_else(|| Failure::NoEndpoint {
-                region: region.clone(),
+                region: region.to_string(),
             })?,
         };
-        let identity = coral_aws::Settings::in_any_account(&region)
-            .and_then(|settings| AwsIdentity::new(settings, SERVICE, environment))
-            .map_err(|_unusable| Failure::Permission)?;
+        // A proxy that is not a URL is the one setting that fails here.
+        let identity = AwsIdentity::new(
+            coral_aws::Settings::in_any_account(&region),
+            SERVICE,
+            environment,
+        )
+        .map_err(|_unusable_proxy| Failure::Unreachable {
+            endpoint: endpoint.to_string(),
+        })?;
         let client = coral_outbound::Client::new(policy, REQUEST_TIMEOUT).map_err(|_error| {
             Failure::Unreachable {
                 endpoint: endpoint.to_string(),
@@ -215,7 +231,7 @@ impl LicenseManager {
             .call(
                 "CheckoutLicense",
                 &CheckoutLicense {
-                    product_sku: &self.product_id,
+                    product_sku: self.product_id.as_str(),
                     checkout_type: "PROVISIONAL",
                     key_fingerprint: MARKETPLACE_ISSUER,
                     entitlements: [EntitlementData {
@@ -276,7 +292,7 @@ impl LicenseManager {
             .sign(
                 &mut request,
                 SERVICE,
-                &self.region,
+                self.region.as_str(),
                 self.clock.now().to_system_time(),
             )
             .await
@@ -380,8 +396,8 @@ impl LicenseManager {
 /// AWS's License Manager endpoint for `region`, in the `aws`, `aws-cn` and
 /// `aws-us-gov` partitions. `None` for a region of an isolated partition,
 /// whose endpoint has another domain.
-fn regional_endpoint(region: &str) -> Option<Url> {
-    let mut parts = region.split('-');
+fn regional_endpoint(region: &Region) -> Option<Url> {
+    let mut parts = region.as_str().split('-');
     let (Some(area), Some(location)) = (parts.next(), parts.next()) else {
         return None;
     };

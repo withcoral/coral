@@ -515,10 +515,7 @@ impl DeploymentConfig {
         };
         let region = match (&config.region, aws.region()) {
             (Some(region), _) => region.clone(),
-            (None, Some(region)) => {
-                check_region(region)?;
-                region.to_owned()
-            }
+            (None, Some(region)) => parse_region(region)?,
             (None, None) => {
                 return Err(refused(
                     AWS_MARKETPLACE_REGION,
@@ -868,24 +865,21 @@ struct LicenseConfig {
 
 /// `[license.aws_marketplace]`, checked, before the region is known.
 struct AwsMarketplaceConfig {
-    product_id: String,
-    region: Option<String>,
+    product_id: coral_edition::ProductId,
+    region: Option<coral_aws::Region>,
     endpoint: Option<url::Url>,
 }
 
 impl RawAwsMarketplace {
     fn validate(self) -> Result<AwsMarketplaceConfig, AppError> {
-        let product_id = self.product_id.as_deref().map_or("", str::trim);
-        if !is_product_id(product_id) {
-            return Err(refused(
-                AWS_MARKETPLACE_PRODUCT_ID,
-                "must be the listing's product ID, such as prod-q653n3a26keu6",
-            ));
-        }
-        let region = self.region.map(|region| region.trim().to_owned());
-        if let Some(region) = &region {
-            check_region(region)?;
-        }
+        let product_id = coral_edition::ProductId::parse(self.product_id.as_deref().unwrap_or(""))
+            .ok_or_else(|| {
+                refused(
+                    AWS_MARKETPLACE_PRODUCT_ID,
+                    "must be the listing's product ID, such as prod-q653n3a26keu6",
+                )
+            })?;
+        let region = self.region.as_deref().map(parse_region).transpose()?;
         let endpoint = self
             .endpoint
             .map(|endpoint| {
@@ -909,33 +903,21 @@ impl RawAwsMarketplace {
             })
             .transpose()?;
         Ok(AwsMarketplaceConfig {
-            product_id: product_id.to_owned(),
+            product_id,
             region,
             endpoint,
         })
     }
 }
 
-/// Whether `value` has the shape of an AWS Marketplace product ID:
-/// `prod-` and lowercase letters and digits.
-fn is_product_id(value: &str) -> bool {
-    value.strip_prefix("prod-").is_some_and(|rest| {
-        !rest.is_empty()
-            && rest
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+/// `region` as an AWS region, from the setting or the environment alike.
+fn parse_region(region: &str) -> Result<coral_aws::Region, AppError> {
+    coral_aws::Region::parse(region).map_err(|_not_a_region| {
+        refused(
+            AWS_MARKETPLACE_REGION,
+            "must be an AWS region name, such as eu-west-2",
+        )
     })
-}
-
-fn check_region(region: &str) -> Result<(), AppError> {
-    coral_aws::Settings::in_any_account(region)
-        .map(drop)
-        .map_err(|_not_a_region| {
-            refused(
-                AWS_MARKETPLACE_REGION,
-                "must be an AWS region name, such as eu-west-2",
-            )
-        })
 }
 
 const LICENSE_KEY_ENV: &str = "license.key_env";
@@ -2750,8 +2732,8 @@ client_secret = 'test-secret'
             assert_eq!(
                 marketplace,
                 expected.map(|(region, endpoint)| coral_edition::AwsMarketplace {
-                    product_id: "prod-q653n3a26keu6".to_owned(),
-                    region: region.to_owned(),
+                    product_id: coral_edition::ProductId::parse("prod-q653n3a26keu6").unwrap(),
+                    region: coral_aws::Region::parse(region).unwrap(),
                     endpoint: endpoint.map(|url| url::Url::parse(url).unwrap()),
                 }),
                 "{raw:?} {vars:?}"

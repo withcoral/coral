@@ -3,6 +3,5 @@
 -- Instance reads it, so one that cannot reach the marketplace still starts.
 CREATE TABLE edition_contract_ends (
     contract TEXT NOT NULL PRIMARY KEY,
-    ends_at BIGINT NOT NULL,
-    checked_at BIGINT NOT NULL
+    ends_at BIGINT NOT NULL
 );
