@@ -327,16 +327,16 @@ fn license_or_agreement(
     match (license, marketplace) {
         (_, Err(refusal)) if refusal.is_refused_setting() => Err(Refusal::Marketplace(refusal)),
         (Ok((Basis::Evaluation { .. }, _)), Ok(notices)) => Ok((Basis::Marketplace, notices)),
-        (Ok((grant, mut notices)), Ok(more)) => {
+        (Ok((basis, mut notices)), Ok(more)) => {
             notices.extend(more);
-            Ok((grant, notices))
+            Ok((basis, notices))
         }
-        (Ok((grant, mut notices)), Err(refusal)) => {
+        (Ok((basis, mut notices)), Err(refusal)) => {
             notices.push(LicenseNotice::warning(format!(
                 "The License sets the Edition, since the Marketplace Agreement does not \
                  cover this build: {refusal}"
             )));
-            Ok((grant, notices))
+            Ok((basis, notices))
         }
         (Err(refusal), Ok(mut notices)) => {
             notices.push(LicenseNotice::warning(format!(
