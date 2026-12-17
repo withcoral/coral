@@ -20,7 +20,8 @@ async fn a_saved_end_is_read_back_by_another_instance_and_replaced_by_the_next()
     saver.save(&aws, UnixNanos::new(2_000)).await.unwrap();
     assert_eq!(peer.read(&aws).await.unwrap(), Some(UnixNanos::new(2_000)));
 
-    saver.save(&aws, UnixNanos::new(3_000)).await.unwrap();
-    assert_eq!(peer.read(&aws).await.unwrap(), Some(UnixNanos::new(3_000)));
+    // An earlier end replaces a later one too: the check's answer wins.
+    saver.save(&aws, UnixNanos::new(1_000)).await.unwrap();
+    assert_eq!(peer.read(&aws).await.unwrap(), Some(UnixNanos::new(1_000)));
     assert_eq!(peer.read(&other).await.unwrap(), None);
 }

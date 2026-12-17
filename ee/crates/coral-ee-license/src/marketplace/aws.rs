@@ -87,7 +87,10 @@ impl Failure {
     /// Whether the settings themselves are refused, so that no end, saved
     /// or not, may set the Edition with them.
     pub(crate) const fn is_refused_setting(&self) -> bool {
-        matches!(self, Self::OtherProduct { .. } | Self::TestEndpoint)
+        matches!(
+            self,
+            Self::OtherProduct { .. } | Self::TestEndpoint | Self::NoEndpoint { .. }
+        )
     }
 }
 
@@ -133,8 +136,9 @@ impl fmt::Display for Failure {
             ),
             Self::NoEndpoint { region } => write!(
                 f,
-                "Coral knows no AWS License Manager endpoint for region {region}. Set \
-                 license.aws_marketplace.endpoint."
+                "Coral knows no AWS License Manager endpoint for region {region}, which is in \
+                 an isolated AWS partition. Run Coral in a commercial, China or GovCloud region, \
+                 or set one in license.aws_marketplace.region."
             ),
         }
     }
@@ -162,9 +166,11 @@ pub(crate) fn contract(product_id: &ProductId) -> ContractKey {
     ContractKey::new("aws-marketplace", product_id.as_str())
 }
 
-/// What a check found: the agreement's end, and whether the unit went back.
+/// What a check that checked the unit out found: the agreement's end, and
+/// whether the unit went back.
 pub(crate) struct Agreement {
-    pub(crate) end: UnixNanos,
+    /// The end, or why Coral could not read it.
+    pub(crate) end: Result<UnixNanos, Failure>,
     /// Why the unit could not be checked back in, if it could not.
     pub(crate) check_in: Result<(), Failure>,
 }
@@ -258,19 +264,21 @@ impl LicenseManager {
             Box::pin(self.call::<_, LicenseAnswer>("GetLicense", &get_license)),
             Box::pin(self.call::<_, serde::de::IgnoredAny>("CheckInLicense", &check_in)),
         );
-        let check_in = check_in.map(drop);
-        let end = license?
-            .license
-            .validity
-            .end
-            .as_deref()
-            .and_then(|end| DateTime::parse_from_rfc3339(end).ok())
-            // An end Coral cannot keep as an instant is no answer it reads.
-            .and_then(|end| end.timestamp_nanos_opt())
-            .ok_or(Failure::Malformed)?;
+        let end = license.and_then(|license| {
+            license
+                .license
+                .validity
+                .end
+                .as_deref()
+                .and_then(|end| DateTime::parse_from_rfc3339(end).ok())
+                // An end Coral cannot keep as an instant is no answer it reads.
+                .and_then(|end| end.timestamp_nanos_opt())
+                .map(UnixNanos::new)
+                .ok_or(Failure::Malformed)
+        });
         Ok(Agreement {
-            end: UnixNanos::new(end),
-            check_in,
+            end,
+            check_in: check_in.map(drop),
         })
     }
 
@@ -334,6 +342,7 @@ impl LicenseManager {
         if status.is_server_error()
             || status.is_redirection()
             || status == StatusCode::TOO_MANY_REQUESTS
+            || status == StatusCode::REQUEST_TIMEOUT
         {
             return Err(unreachable());
         }

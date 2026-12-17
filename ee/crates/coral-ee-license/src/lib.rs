@@ -317,12 +317,15 @@ impl LicensedEdition {
 
 /// What a License and a Marketplace Agreement grant together: whichever
 /// covers the build, with the other's refusal as a warning. An agreement
-/// outlasts an Evaluation License, which would stop Coral.
+/// outlasts an Evaluation License, which would stop Coral. Agreement
+/// settings that are refused refuse the start, as a configuration error in
+/// either source does (ADR 0050).
 fn license_or_agreement(
     license: Result<(Basis, Vec<LicenseNotice>), Refusal>,
     marketplace: Result<Vec<LicenseNotice>, MarketplaceRefusal>,
 ) -> Result<(Basis, Vec<LicenseNotice>), Refusal> {
     match (license, marketplace) {
+        (_, Err(refusal)) if refusal.is_refused_setting() => Err(Refusal::Marketplace(refusal)),
         (Ok((Basis::Evaluation { .. }, _)), Ok(notices)) => Ok((Basis::Marketplace, notices)),
         (Ok((grant, mut notices)), Ok(more)) => {
             notices.extend(more);

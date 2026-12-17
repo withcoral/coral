@@ -6,9 +6,9 @@ use coral_db::{Database, UnixNanos};
 
 mod repository;
 
-/// The end of each Marketplace Agreement, as a check last read it from the marketplace. Every Coral
-/// Instance shares it, so one that cannot reach the marketplace still starts
-/// on the end another saved.
+/// The end of each Marketplace Agreement, as a check last read it from the
+/// marketplace. Every Coral Instance shares it, so one that cannot reach the
+/// marketplace still starts on the end another Coral Instance saved.
 #[derive(Clone)]
 pub struct ContractEnds {
     database: Arc<Database>,

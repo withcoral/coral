@@ -68,6 +68,14 @@ pub(crate) enum MarketplaceRefusal {
     },
 }
 
+impl MarketplaceRefusal {
+    /// Whether the settings themselves are refused: an operator's mistake,
+    /// which a covering License must not hide.
+    pub(crate) const fn is_refused_setting(&self) -> bool {
+        matches!(self, Self::Unchecked { failure, .. } if failure.is_refused_setting())
+    }
+}
+
 impl fmt::Display for MarketplaceRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let listing = match self {
@@ -154,21 +162,25 @@ pub(crate) async fn decide_agreement(
         Ok(manager) => check_with_retries(&manager, retries).await,
         Err(failure) => Err(failure),
     };
+    // A unit that did not go back is worth its warning whatever else failed.
+    let result = result.and_then(|agreement| {
+        if let Err(failure) = agreement.check_in {
+            notices.push(LicenseNotice::warning(format!(
+                "Coral could not check the license's unit back in, so other Coral \
+                 Instances cannot check it out for up to 60 minutes. {failure}"
+            )));
+        }
+        agreement.end
+    });
     let end = match result {
-        Ok(agreement) => {
-            if let Err(failure) = agreement.check_in {
-                notices.push(LicenseNotice::warning(format!(
-                    "Coral could not check the license's unit back in, so other Coral \
-                     Instances cannot check it out for up to 60 minutes. {failure}"
-                )));
-            }
-            if let Err(error) = ends.save(&contract, agreement.end).await {
+        Ok(end) => {
+            if let Err(error) = ends.save(&contract, end).await {
                 notices.push(LicenseNotice::warning(format!(
                     "Coral could not save the {}'s end for other Coral Instances: {error}",
                     listing.agreement
                 )));
             }
-            utc_date(agreement.end)
+            utc_date(end)
         }
         // Settings that are refused may set the Edition by no end, saved or not.
         Err(failure) if failure.is_refused_setting() => {

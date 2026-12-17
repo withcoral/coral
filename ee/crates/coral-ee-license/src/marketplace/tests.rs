@@ -426,6 +426,15 @@ async fn with_no_covering_end_coral_refuses_to_start_and_names_the_fix() {
             &saved_before,
             "network access",
         ),
+        (
+            "a timeout with no error code",
+            Some(ResponseTemplate::new(408)),
+            None,
+            None,
+            is_unreachable,
+            &SavedEnd::Missing,
+            "network access",
+        ),
     ] {
         let deployment = Deployment::new().await;
         if let Some(answer) = answer {
@@ -488,6 +497,72 @@ async fn an_end_coral_cannot_keep_is_refused_as_a_malformed_answer() {
     assert_eq!(edition.edition(), Edition::Community);
     assert_eq!(deployment.ends().read(&contract()).await.unwrap(), None);
     assert_eq!(deployment.calls("CheckInLicense").await.len(), 1);
+}
+
+// Catches: a refusal that hides that the saved end could not be read, so the
+// operator looks for a missing end instead of a database fault.
+#[tokio::test]
+async fn a_saved_end_that_cannot_be_read_refuses_and_says_so() {
+    let deployment = Deployment::new().await;
+    deployment
+        .db
+        .execute_fixture_sql("DROP TABLE edition_contract_ends")
+        .await
+        .unwrap();
+    let edition = build("2027-01-15", &Signer::new());
+
+    let refusal = apply(&edition, None, Some(deployment.check_at(&closed_origin())))
+        .await
+        .expect_err("no end to start on");
+
+    let (failure, saved) = unchecked(&refusal);
+    assert!(
+        matches!(failure, Failure::Unreachable { .. }),
+        "{failure:?}"
+    );
+    assert!(matches!(saved, SavedEnd::Unreadable(_)), "{saved:?}");
+    assert!(
+        refusal
+            .to_string()
+            .contains("could not read the end it saved"),
+        "{refusal}"
+    );
+    assert_eq!(edition.edition(), Edition::Community);
+}
+
+// Catches: a unit left checked out that gives no warning because GetLicense
+// failed too.
+#[tokio::test]
+async fn a_unit_left_checked_out_warns_when_the_end_cannot_be_read() {
+    let deployment = Deployment::new().await;
+    for operation in ["GetLicense", "CheckInLicense"] {
+        Mock::given(method("POST"))
+            .and(header(
+                "x-amz-target",
+                format!("AWSLicenseManager.{operation}"),
+            ))
+            .respond_with(ResponseTemplate::new(503))
+            .with_priority(1)
+            .mount(&deployment.aws)
+            .await;
+    }
+    deployment.entitled().await;
+    deployment
+        .ends()
+        .save(&contract(), instant(END))
+        .await
+        .unwrap();
+    let edition = build("2027-01-15", &Signer::new());
+
+    let notices = apply(&edition, None, Some(deployment.check()))
+        .await
+        .expect("the saved end covers the build");
+
+    assert!(
+        says(&notices, NoticeLevel::Warning, "60 minutes"),
+        "{notices:?}"
+    );
+    assert_eq!(edition.edition(), Edition::Enterprise);
 }
 
 // Catches: a build released after the agreement ended that starts as
@@ -676,30 +751,36 @@ async fn a_released_build_takes_only_the_enterprise_listing_from_aws_itself() {
             "license.aws_marketplace.endpoint",
         ),
     ] {
-        let deployment = Deployment::new().await;
-        deployment.entitled().await;
-        let mut check = deployment.check();
-        let Marketplace::Aws { settings, .. } = &mut check.marketplace;
-        settings.product_id = ProductId::parse(product_id).unwrap();
-        if !endpoint {
-            settings.endpoint = None;
+        let signer = Signer::new();
+        // A covering License does not hide settings that are refused.
+        for license in [None, Some(signer.license("2027-06-30"))] {
+            let deployment = Deployment::new().await;
+            deployment.entitled().await;
+            let mut check = deployment.check();
+            let Marketplace::Aws { settings, .. } = &mut check.marketplace;
+            settings.product_id = ProductId::parse(product_id).unwrap();
+            if !endpoint {
+                settings.endpoint = None;
+            }
+            let edition = build_as(Build::Released(date("2027-01-01")), &signer);
+
+            let refusal = apply(&edition, license.as_ref(), Some(check))
+                .await
+                .expect_err(case);
+
+            assert_eq!(
+                unchecked(&refusal),
+                (&expected, &SavedEnd::Missing),
+                "{case}"
+            );
+            let message = refusal.to_string();
+            assert!(message.contains(says), "{case}: {says:?} in {message}");
+            assert_eq!(edition.edition(), Edition::Community, "{case}");
+            assert!(
+                deployment.aws.received_requests().await.unwrap().is_empty(),
+                "{case}: nothing calls AWS"
+            );
         }
-        let edition = build_as(Build::Released(date("2027-01-01")), &Signer::new());
-
-        let refusal = apply(&edition, None, Some(check)).await.expect_err(case);
-
-        assert_eq!(
-            unchecked(&refusal),
-            (&expected, &SavedEnd::Missing),
-            "{case}"
-        );
-        let message = refusal.to_string();
-        assert!(message.contains(says), "{case}: {says:?} in {message}");
-        assert_eq!(edition.edition(), Edition::Community, "{case}");
-        assert!(
-            deployment.aws.received_requests().await.unwrap().is_empty(),
-            "{case}: nothing calls AWS"
-        );
     }
 }
 

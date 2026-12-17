@@ -90,7 +90,8 @@ stops, and does not start again with it. _Avoid_: trial license
 **Marketplace Agreement**: A purchase of the Enterprise Edition through a cloud marketplace, such as AWS Marketplace,
 which sets a self-hosted deployment's Edition to Enterprise in place of a License. Like a Commercial License, it covers
 every build whose Release Date is on or before its end. The marketplace keeps the agreement; Coral keeps only its end,
-as the last check read it. `config.toml` turns on its check as `[license.aws_marketplace]`. _Avoid_: AWS license,
+as the last check read it. AWS Marketplace is the only marketplace Coral checks; `config.toml` turns on its check as
+`[license.aws_marketplace]`. _Avoid_: AWS license,
 marketplace license, entitlement
 
 **Release Date**: The date a Coral build counts as released, fixed into the build when it is made. A License compares
