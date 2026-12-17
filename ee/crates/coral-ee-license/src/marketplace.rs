@@ -38,6 +38,15 @@ pub(crate) struct Listing {
     pub(crate) section: &'static str,
 }
 
+/// What the license says of its agreement.
+pub(crate) struct Terms {
+    /// The agreement's end.
+    pub(crate) end: UnixNanos,
+    /// The agreement's ID, when the license names one Coral reads. An
+    /// operator gives it to support.
+    pub(crate) id: Option<String>,
+}
+
 /// What the last check saved, when the check now fails and it does not
 /// cover this build.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -174,8 +183,8 @@ pub(crate) async fn decide_agreement(
         }
         Err(failure) => Err(failure.clone()),
     };
-    let end = match result {
-        Ok(end) => utc_date(end),
+    let (end, id) = match result {
+        Ok(Terms { end, id }) => (utc_date(end), id),
         // With refused settings, no end sets the Edition, saved or not.
         Err(failure) if failure.is_refused_setting() => {
             return Err(MarketplaceRefusal::Unchecked {
@@ -188,7 +197,7 @@ pub(crate) async fn decide_agreement(
             let (end, warning) =
                 saved_end(listing, &ends, &contract, failure, release_date).await?;
             notices.push(warning);
-            end
+            (end, None)
         }
     };
     if release_date > end {
@@ -198,11 +207,13 @@ pub(crate) async fn decide_agreement(
             release_date,
         });
     }
+    // Only a check that passed knows the agreement's ID.
+    let id_suffix = id.map_or_else(String::new, |id| format!(" {id}"));
     notices.insert(
         0,
         LicenseNotice::info(format!(
-            "The {} sets the Enterprise Edition. It ends on {end}: updates are covered until \
-             {end}.",
+            "The {}{id_suffix} sets the Enterprise Edition. It ends on {end}: updates are covered \
+             until {end}.",
             listing.agreement
         )),
     );
@@ -248,7 +259,7 @@ impl Recheck {
         )
         .await;
         let end = match checked {
-            Ok(end) => Some(end),
+            Ok(terms) => Some(terms.end),
             Err(failure) => {
                 notices.push(LicenseNotice::warning(format!(
                     "Coral could not check the {} again. It keeps the Enterprise Edition, and \
@@ -282,7 +293,7 @@ impl Recheck {
 
 /// Checks the agreement with the marketplace, warns in `notices` of a unit
 /// that did not go back, and saves the end for every Coral Instance. The
-/// end, or why the check failed.
+/// agreement's terms, or why the check failed.
 async fn check_and_save(
     manager: &aws::LicenseManager,
     retries: &[Duration],
@@ -290,18 +301,18 @@ async fn check_and_save(
     ends: &ContractEnds,
     contract: &ContractKey,
     notices: &mut Vec<LicenseNotice>,
-) -> Result<UnixNanos, aws::Failure> {
+) -> Result<Terms, aws::Failure> {
     let agreement = check_with_retries(manager, retries).await?;
     // A unit that did not go back is worth its warning whatever else failed.
     notices.extend(unit_held(agreement.check_in));
-    let end = agreement.end?;
-    if let Err(error) = ends.save(contract, end).await {
+    let terms = agreement.terms?;
+    if let Err(error) = ends.save(contract, terms.end).await {
         notices.push(LicenseNotice::warning(format!(
             "Coral could not save the {}'s end for other Coral Instances: {error}",
             listing.agreement
         )));
     }
-    Ok(end)
+    Ok(terms)
 }
 
 /// The warning that the license's unit did not go back, if it did not.

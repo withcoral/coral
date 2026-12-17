@@ -41,6 +41,9 @@ const TOKEN: &str = "consumption-token";
 /// 2027-01-15, the end of the agreement License Manager reports.
 const END: &str = "2027-01-15T12:30:00.000Z";
 
+/// The agreement License Manager's license names in its `agreementUrl`.
+const AGREEMENT: &str = "agmt-4vtgkb0rpmczw9mxd9nfg8xwm";
+
 /// The key the Enterprise listing's agreement is saved under.
 fn contract() -> ContractKey {
     ContractKey::new("aws-marketplace", PRODUCT)
@@ -164,6 +167,19 @@ impl Deployment {
 
     /// License Manager answers each call as an entitled account's would.
     async fn entitled(&self) {
+        self.entitled_with(json!([
+            {"Name": "productSKU", "Value": PRODUCT},
+            {
+                "Name": "agreementUrl",
+                "Value": format!("https://aws.amazon.com/marketplace/agreements/{AGREEMENT}"),
+            },
+        ]))
+        .await;
+    }
+
+    /// License Manager answers each call as an entitled account's would,
+    /// with `metadata` as the license's `LicenseMetadata`.
+    async fn entitled_with(&self, metadata: serde_json::Value) {
         self.answer(
             "CheckoutLicense",
             ResponseTemplate::new(200).set_body_json(json!({
@@ -183,6 +199,7 @@ impl Deployment {
                     "LicenseArn": LICENSE_ARN,
                     "ProductSKU": PRODUCT,
                     "Validity": {"Begin": "2026-01-15T12:30:00.000Z", "End": END},
+                    "LicenseMetadata": metadata,
                 }
             })),
         )
@@ -306,10 +323,10 @@ fn says(notices: &[LicenseNotice], level: NoticeLevel, text: &str) -> bool {
 }
 
 // Catches: a checkout that does not turn on Enterprise and every Enterprise
-// Feature, an end date not saved for the other Coral Instances, a renewal
-// that keeps the end it replaced, a unit kept
-// for an hour so that no other Coral Instance can check, or a checkout AWS
-// would not accept for the listing.
+// Feature, a notice that does not name the agreement and its end, an end
+// date not saved for the other Coral Instances, a renewal that keeps the end
+// it replaced, a unit kept for an hour so that no other Coral Instance can
+// check, or a checkout AWS would not accept for the listing.
 #[tokio::test]
 async fn a_checkout_turns_on_enterprise_saves_the_end_and_checks_the_unit_back_in() {
     let deployment = Deployment::new().await;
@@ -342,10 +359,12 @@ async fn a_checkout_turns_on_enterprise_saves_the_end_and_checks_the_unit_back_i
         deployment.ends().read(&contract()).await.unwrap(),
         Some(instant(END))
     );
+    // The operator can name the agreement and its end to support.
     assert!(
         says(&notices, NoticeLevel::Info, "2027-01-15"),
         "{notices:?}"
     );
+    assert!(says(&notices, NoticeLevel::Info, AGREEMENT), "{notices:?}");
     // The unit went back, so nothing warns that it is held.
     assert!(
         !says(&notices, NoticeLevel::Warning, "60 minutes"),
@@ -382,6 +401,86 @@ async fn a_checkout_turns_on_enterprise_saves_the_end_and_checks_the_unit_back_i
     }));
 }
 
+// Catches: a check that fails because the license names no agreement Coral
+// reads: metadata only names the agreement, so it must not decide the
+// Edition.
+#[tokio::test]
+async fn a_license_with_no_agreement_url_coral_reads_still_sets_the_edition() {
+    for (case, metadata) in [
+        (
+            "no agreementUrl",
+            json!([{"Name": "productSKU", "Value": PRODUCT}]),
+        ),
+        ("no metadata", serde_json::Value::Null),
+        (
+            "entries without a value",
+            json!([{"Name": "agreementUrl"}, {"Name": "other", "Value": null}, "odd"]),
+        ),
+        (
+            "an agreementUrl that is not text",
+            json!([{"Name": "agreementUrl", "Value": 7}]),
+        ),
+    ] {
+        let deployment = Deployment::new().await;
+        deployment.entitled_with(metadata).await;
+        let edition = build("2027-01-15", &Signer::new());
+
+        let notices = apply(&edition, None, Some(deployment.check()))
+            .await
+            .expect(case);
+
+        assert_eq!(edition.edition(), Edition::Enterprise, "{case}");
+        assert!(
+            says(&notices, NoticeLevel::Info, "2027-01-15"),
+            "{case}: {notices:?}"
+        );
+        assert!(
+            !says(&notices, NoticeLevel::Warning, "could not check"),
+            "{case}: {notices:?}"
+        );
+        assert!(
+            !says(&notices, NoticeLevel::Info, "agmt-"),
+            "{case}: {notices:?}"
+        );
+    }
+}
+
+// Catches: an agreement ID Coral misses in a URL that names one, or text it
+// logs from a URL that names none.
+#[test]
+fn the_agreement_id_is_an_agmt_segment_or_query_value_of_its_url() {
+    // The longest ID Coral logs: `agmt-` and 64 letters and digits.
+    let longest = format!("agmt-{}", "a".repeat(64));
+    for (url, expected) in [
+        (
+            format!("https://aws.amazon.com/marketplace/agreements/{AGREEMENT}"),
+            Some(AGREEMENT),
+        ),
+        (
+            format!("https://aws.amazon.com/marketplace/agreements/{AGREEMENT}/"),
+            Some(AGREEMENT),
+        ),
+        (
+            format!("https://aws.amazon.com/marketplace/library?agreementId={AGREEMENT}"),
+            Some(AGREEMENT),
+        ),
+        (
+            "https://aws.amazon.com/marketplace/library".to_owned(),
+            None,
+        ),
+        (format!("see {AGREEMENT} in the console"), None),
+        ("https://aws.amazon.com/agmt-%3Cscript%3E".to_owned(), None),
+        ("https://aws.amazon.com/agmt-".to_owned(), None),
+        (
+            format!("https://aws.amazon.com/{longest}"),
+            Some(longest.as_str()),
+        ),
+        (format!("https://aws.amazon.com/{longest}a"), None),
+    ] {
+        assert_eq!(aws::agreement_id(&url).as_deref(), expected, "{url}");
+    }
+}
+
 // Catches: a Coral Instance that refuses to start while AWS is down, though
 // another saved an end that covers its build.
 #[tokio::test]
@@ -403,6 +502,12 @@ async fn a_saved_end_that_covers_the_build_starts_enterprise_while_aws_is_unreac
         says(&notices, NoticeLevel::Warning, "network access"),
         "{notices:?}"
     );
+    // Only the end is saved, so a start on it names no agreement.
+    assert!(
+        says(&notices, NoticeLevel::Info, "2027-01-15"),
+        "{notices:?}"
+    );
+    assert!(!says(&notices, NoticeLevel::Info, "agmt-"), "{notices:?}");
 }
 
 // Catches: a refusal that does not name the fix for its failure, or one that
@@ -834,11 +939,18 @@ async fn a_license_alone_sets_the_edition_without_calling_a_marketplace() {
     let signer = Signer::new();
     let edition = build("2027-01-01", &signer);
 
-    apply(&edition, Some(&signer.license("2027-06-30")), None)
+    let notices = apply(&edition, Some(&signer.license("2027-06-30")), None)
         .await
         .expect("a covering License");
 
     assert_eq!(edition.edition(), Edition::Enterprise);
+    // Nothing about AWS is shown.
+    assert!(
+        notices.iter().all(|notice| !notice.message.contains("AWS")
+            && !notice.message.contains("Marketplace")
+            && !notice.message.contains("agmt-")),
+        "{notices:?}"
+    );
     assert!(deployment.aws.received_requests().await.unwrap().is_empty());
     assert_eq!(deployment.ends().read(&contract()).await.unwrap(), None);
 }
