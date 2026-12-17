@@ -41,16 +41,16 @@ function postingPage(request: Request) {
   return pathname + search
 }
 
-export async function action(args: Route.ActionArgs) {
-  const result = await resolve(args)
-  const page = postingPage(args.request)
+export async function action({ request, context }: Route.ActionArgs) {
+  const form = await mutationForm(request, context)
+  const result = await resolve(form, context)
+  const page = postingPage(request)
   // Thrown, so that a fetcher still reads this action's data alone.
   if (page) throw redirect(page, 303)
   return result
 }
 
-async function resolve({ request, context }: Route.ActionArgs) {
-  const form = await mutationForm(request, context)
+async function resolve(form: FormData, context: Route.ActionArgs['context']) {
   try {
     const api = management(context).activity
     const name = field(form, 'name')
