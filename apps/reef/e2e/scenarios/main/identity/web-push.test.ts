@@ -79,11 +79,14 @@ const menu = (page: Page) => page.getByRole('button', { name: /^Open account men
 const accepted = (page: Page) =>
   page.getByRole('status').filter({ hasText: 'The push service accepted your test notification.' })
 
-async function openNotifications(page: Page) {
+const offer = (page: Page) =>
+  page.getByRole('status').filter({ hasText: 'Get a notification when a request needs you.' })
+
+async function openNotifications(page: Page, enabled = false) {
   await menu(page).click()
   await page.getByRole('menuitem', { name: 'Settings' }).click()
   await toggle(page).waitFor()
-  expect(await toggle(page).isChecked()).toBe(false)
+  expect(await toggle(page).isChecked()).toBe(enabled)
 }
 
 test('A member manages Web Push separately in two browsers', async (context) => {
@@ -92,33 +95,45 @@ test('A member manages Web Push separately in two browsers', async (context) => 
   const member = await newUser(context, 'Sam', true, undefined, target)
   const before = await registered()
 
-  async function enable(page: Page, name: string, permission: NotificationPermission) {
+  async function supply(page: Page, name: string, permission: NotificationPermission) {
     await supplyBrowser(
       page,
       [service.browser(name), service.browser(name + '-new'), service.browser(name + '-fresh')],
       permission,
     )
     await signIn(page, member, target)
-    await openNotifications(page)
+    await offer(page).waitFor()
     expect(await prompts(page)).toBe(0)
-    await toggle(page).click()
-    await expect.poll(() => toggle(page).isChecked()).toBe(true)
-    expect(await prompts(page)).toBe(permission === 'default' ? 1 : 0)
   }
 
   await withBrowserSession(
     context,
     async ({ page, step }) => {
-      await step('Allow notifications in this browser', async () => {
-        await enable(page, 'first', 'default')
+      await step('Decline the offer, then allow notifications with the switch', async () => {
+        await supply(page, 'first', 'default')
+        await offer(page).getByRole('button', { name: 'Not now' }).click()
+        await offer(page).waitFor({ state: 'detached' })
+        await page.reload()
+        // The switch and the bar wait for the same key, so an offer would show by now.
+        await openNotifications(page)
+        expect(await offer(page).count()).toBe(0)
+        expect(await prompts(page)).toBe(0)
+        expect(await registered()).toBe(before)
+        await toggle(page).click()
+        await expect.poll(() => toggle(page).isChecked()).toBe(true)
+        expect(await prompts(page)).toBe(1)
         expect(await registered()).toBe(before + 1)
       })
       await withBrowserSession(
         context,
         async ({ page: other, step: otherStep }) => {
-          await otherStep('Use an existing permission in the other browser', async () => {
-            await enable(other, 'second', 'granted')
-            expect(await registered()).toBe(before + 2)
+          await otherStep('Accept the offer with an existing permission', async () => {
+            await supply(other, 'second', 'granted')
+            await offer(other).getByRole('button', { name: 'Turn on' }).click()
+            await expect.poll(registered).toBe(before + 2)
+            await offer(other).waitFor({ state: 'detached' })
+            expect(await prompts(other)).toBe(0)
+            await openNotifications(other, true)
           })
           await step('Send one encrypted test to the first browser only', async () => {
             await page.getByRole('button', { name: 'Send a test' }).click()
@@ -178,6 +193,7 @@ test('A member manages Web Push separately in two browsers', async (context) => 
             // The identity provider still has its session and skips the account picker.
             await page.getByRole('button', { name: 'Sign in', exact: true }).click()
             await openNotifications(page)
+            expect(await offer(page).count()).toBe(0)
           })
           await otherStep('Replace a gone subscription even if another tab renews it', async () => {
             const tab = await other.context().newPage()

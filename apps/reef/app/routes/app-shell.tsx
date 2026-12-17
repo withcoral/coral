@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent } from 'react'
+import { useEffect, useEffectEvent, useState, useSyncExternalStore } from 'react'
 import { OrganizationRole } from '@/generated/coral/management/v1/organization_membership_pb'
 import {
   data,
@@ -12,7 +12,17 @@ import type { Route } from './+types/app-shell'
 import { requestAuthContext } from '@/auth/server-context'
 import type { BrowserAuth, RequestAuth } from '@/auth/types'
 import { Sidebar } from '@/components/sidebar'
-import { closeStaleNotifications, onPush, renewNotifications } from '@/lib/web-push'
+import {
+  answerOffer,
+  closeStaleNotifications,
+  enableNotifications,
+  offersNotifications,
+  onBrowserChange,
+  onPush,
+  publicKey,
+  PushRefusal,
+  renewNotifications,
+} from '@/lib/web-push'
 import { loadActionCounts } from '@/lib/action-count.server'
 import { LocalDeploymentContext } from '@/lib/deployment'
 import { EditionContext } from '@/lib/edition'
@@ -22,8 +32,9 @@ import { ActionSignalContext, useActionSignal } from '@/lib/use-action-signal'
 import { memberWorkspaces } from '@/lib/workspace-route.server'
 import { InviteMode, WorkspaceState } from '@/generated/coral/management/v1/workspace_pb'
 import { ShellFormContext } from '@/views/management/forms'
+import { NotificationOfferBar } from '@/views/notifications/notification-offer'
 import { PausedExecutionsBanner } from '@/views/cloud/paused-executions-banner'
-import { ToastContainer } from '@/wax/components/toast'
+import { addToast, ToastContainer } from '@/wax/components/toast'
 import { BreadcrumbRoot } from '@/wax/components/breadcrumbs/breadcrumbs'
 import { AppFrame } from '@/wax/components/app-frame'
 import { formContext, management, managementFailure } from '@/lib/management.server'
@@ -106,6 +117,47 @@ function browserAuth(auth: RequestAuth): BrowserAuth {
     ? { csrfToken: auth.csrfToken, mode: 'required' }
     : { mode: 'disabled' }
 }
+/** Asks `user` once in this browser to turn notifications on. */
+function NotificationOffer({ user, csrf }: { user: string; csrf: string }) {
+  const open = useSyncExternalStore(
+    onBrowserChange,
+    () => offersNotifications(user),
+    () => false,
+  )
+  // An operator can turn Web Push off. Only Coral's key says that it is on.
+  const [available, setAvailable] = useState(false)
+  const readKey = useEffectEvent(() => publicKey(csrf))
+  useEffect(() => {
+    if (!open || available) return
+    let active = true
+    void readKey().then(
+      () => active && setAvailable(true),
+      () => {},
+    )
+    return () => {
+      active = false
+    }
+  }, [open, available])
+
+  async function turnOn() {
+    try {
+      // The answer counts even if the person then dismisses the browser's prompt.
+      answerOffer()
+      await enableNotifications(user, csrf)
+    } catch (failure) {
+      addToast('error', {
+        title:
+          failure instanceof PushRefusal
+            ? failure.message
+            : 'Cannot turn on notifications. Try again in Settings.',
+      })
+    }
+  }
+
+  if (!open || !available) return null
+  return <NotificationOfferBar onTurnOn={turnOn} onDismiss={answerOffer} />
+}
+
 export default function AppShell({ loaderData }: Route.ComponentProps) {
   // CSRF masks change on every loader revalidation. Renew once per signed-in
   // document, without making notification availability a condition of opening it.
@@ -179,6 +231,9 @@ export default function AppShell({ loaderData }: Route.ComponentProps) {
                 organizationOwner={loaderData.organizationOwner}
                 form={loaderData.form}
               />
+            )}
+            {loaderData.currentUser && loaderData.auth.mode === 'required' && (
+              <NotificationOffer user={loaderData.currentUser} csrf={loaderData.auth.csrfToken} />
             )}
             {/* Every page in a workspace names it first in its breadcrumb. */}
             <BreadcrumbRoot

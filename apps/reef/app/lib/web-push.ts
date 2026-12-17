@@ -3,15 +3,47 @@
 // The endpoint and keys stay in the browser's PushManager.
 const preference = 'coral:notifications:browser'
 
-export function unavailableReason() {
-  if (!window.isSecureContext) return 'Notifications require a secure connection.'
-  if (
+// Either answer to the offer lasts for the browser, whoever signs in next.
+const offer = 'coral:notifications:offer'
+
+function lacksWebPush() {
+  return (
     !navigator.serviceWorker ||
     !window.PushManager ||
     !window.Notification ||
     typeof Notification.requestPermission !== 'function'
   )
+}
+
+/** Where an iPhone or iPad stands with Web Push, or nothing on another system. */
+function appleMobile() {
+  const agent = navigator.userAgent ?? ''
+  // An iPad that asks for desktop sites calls itself a Mac. Only it has touch.
+  const desktopSite = /Macintosh/.test(agent) && navigator.maxTouchPoints > 1
+  if (!/iPhone|iPad|iPod/.test(agent) && !desktopSite) return
+  // Some browsers on such an iPad name no version. Take those as current.
+  const version = (desktopSite ? /Version\/(\d+)\.(\d+)/ : /OS (\d+)_(\d+)/).exec(agent)
+  const [major, minor] = version ? [Number(version[1]), Number(version[2])] : [Infinity, 0]
+  if (major < 16 || (major === 16 && minor < 4)) return 'old'
+  const installed =
+    (navigator as { standalone?: boolean }).standalone === true ||
+    window.matchMedia?.('(display-mode: standalone)').matches
+  return installed ? 'installed' : 'tab'
+}
+
+/** True on an iPhone or iPad that gets Web Push only from its Home Screen. */
+export function needsHomeScreen() {
+  return window.isSecureContext && lacksWebPush() && appleMobile() === 'tab'
+}
+
+export function unavailableReason() {
+  if (!window.isSecureContext) return 'Notifications require a secure connection.'
+  if (lacksWebPush()) {
+    const apple = appleMobile()
+    if (apple === 'tab') return 'Add Coral to your Home Screen to get notifications.'
+    if (apple === 'old') return 'Notifications require iOS or iPadOS 16.4 or later.'
     return 'This browser does not support Web Push.'
+  }
   try {
     localStorage.getItem(preference)
   } catch {
@@ -21,6 +53,40 @@ export function unavailableReason() {
 
 export function enabledFor(user: string) {
   return localStorage.getItem(preference) === user
+}
+
+const changes = new EventTarget()
+function changed() {
+  changes.dispatchEvent(new Event('change'))
+}
+
+/** Calls `listener` when this browser's switch, permission or offer may have
+ * changed, in this tab or another. Returns the function that stops it. */
+export function onBrowserChange(listener: () => void) {
+  changes.addEventListener('change', listener)
+  window.addEventListener('storage', listener)
+  window.addEventListener('focus', listener)
+  return () => {
+    changes.removeEventListener('change', listener)
+    window.removeEventListener('storage', listener)
+    window.removeEventListener('focus', listener)
+  }
+}
+
+/** True while this browser can still ask `user` once to turn notifications on. */
+export function offersNotifications(user: string) {
+  return (
+    !unavailableReason() &&
+    Notification.permission !== 'denied' &&
+    !enabledFor(user) &&
+    !localStorage.getItem(offer)
+  )
+}
+
+/** Records an answer to the offer, so this browser never asks again. */
+export function answerOffer() {
+  localStorage.setItem(offer, 'answered')
+  changed()
 }
 
 export class PushRefusal extends Error {
@@ -149,15 +215,21 @@ async function save(
   }
 }
 
+/** Turns this browser's switch on. Without `key`, reads Coral's current one. */
 export async function enableNotifications(
   user: string,
   csrf: string,
-  key: Uint8Array<ArrayBuffer>,
+  key?: Uint8Array<ArrayBuffer>,
 ) {
-  // Ask directly in the click handler, before waiting for the worker or lock.
-  if (Notification.permission === 'default') await Notification.requestPermission()
-  if (Notification.permission !== 'granted') return
-  await exclusive(() => save(user, csrf, key, 'register'))
+  try {
+    // Ask directly in the click handler, before waiting for the key, worker or lock.
+    if (Notification.permission === 'default') await Notification.requestPermission()
+    if (Notification.permission !== 'granted') return
+    const current = key ?? (await publicKey(csrf))
+    await exclusive(() => save(user, csrf, current, 'register'))
+  } finally {
+    changed()
+  }
 }
 
 export async function renewNotifications(user: string, csrf: string) {
@@ -243,6 +315,7 @@ export function disableNotifications(csrf: string) {
     const subscription = await currentSubscription()
     if (subscription) await post(csrf, 'remove', { endpoint: subscription.endpoint })
     localStorage.removeItem(preference)
+    changed()
     // Coral has already stopped delivery even if the push service is down.
     await subscription?.unsubscribe().catch(() => {})
   })

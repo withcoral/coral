@@ -2,6 +2,7 @@
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import {
+  answerOffer,
   closeStaleNotifications,
   disableNotifications,
   PushRefusal,
@@ -9,6 +10,9 @@ import {
   signOutNotifications,
   enabledFor,
   enableNotifications,
+  needsHomeScreen,
+  offersNotifications,
+  onBrowserChange,
   onPush,
   publicKey,
   renewNotifications,
@@ -332,4 +336,80 @@ it('reads no queue while the browser shows no request', async () => {
   show('coral-test')
   await closeStaleNotifications(user, csrf)
   expect(requests).toEqual([])
+})
+
+const iPhone = (os: string) =>
+  `Mozilla/5.0 (iPhone; CPU iPhone OS ${os} like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1`
+const iPadAsMac = (safari: string) =>
+  `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/${safari} Safari/605.1.15`
+const install = 'Add Coral to your Home Screen to get notifications.'
+const update = 'Notifications require iOS or iPadOS 16.4 or later.'
+const unsupported = 'This browser does not support Web Push.'
+
+it.each([
+  ['an iPhone tab on 16.4', iPhone('16_4'), 5, false, true, install],
+  ['an iPhone tab on 18', iPhone('18_6'), 5, false, true, install],
+  ['an iPad tab that asks for desktop sites', iPadAsMac('17.2'), 5, false, true, install],
+  ['an iPhone tab on 16.3', iPhone('16_3_1'), 5, false, false, update],
+  ['an iPhone tab on 15', iPhone('15_7'), 5, false, false, update],
+  ['a Mac without Web Push', iPadAsMac('15.6'), 0, false, false, unsupported],
+  ['the Home Screen web app', iPhone('17_4'), 5, true, false, undefined],
+  ['an iPad browser that names no version', iPadAsMac('x'), 5, false, true, install],
+])('guides %s', (_name, userAgent, maxTouchPoints, push, guide, reason) => {
+  vi.stubGlobal('navigator', { ...navigator, userAgent, maxTouchPoints })
+  if (!push) vi.stubGlobal('PushManager', undefined)
+  expect(needsHomeScreen()).toBe(guide)
+  expect(unavailableReason()).toBe(reason)
+})
+
+it('shows no guide to a Home Screen web app that still lacks Web Push', () => {
+  vi.stubGlobal('navigator', { ...navigator, userAgent: iPhone('17_4'), standalone: true })
+  vi.stubGlobal('PushManager', undefined)
+  expect(needsHomeScreen()).toBe(false)
+  expect(unavailableReason()).toBe(unsupported)
+})
+
+it.each<[string, NotificationPermission, () => unknown, boolean]>([
+  ['a browser that was never asked', 'default', () => {}, true],
+  ['a browser that already allows notifications', 'granted', () => {}, true],
+  ['a browser that blocks notifications', 'denied', () => {}, false],
+  ['a browser without Web Push', 'default', () => vi.stubGlobal('PushManager', undefined), false],
+  ['a browser with the switch on', 'granted', () => enableNotifications(user, csrf, key), false],
+  [
+    'a browser whose switch went on and off with no answer',
+    'granted',
+    async () => {
+      await enableNotifications(user, csrf, key)
+      await disableNotifications(csrf)
+    },
+    true,
+  ],
+  ['a browser that answered the offer', 'default', answerOffer, false],
+  [
+    'a browser that answered before another person signed in',
+    'default',
+    async () => {
+      answerOffer()
+      await signOutNotifications(csrf)
+    },
+    false,
+  ],
+])('decides the offer for %s', async (_name, permission, arrange, offered) => {
+  vi.stubGlobal('Notification', { permission, requestPermission: vi.fn() })
+  await arrange()
+  expect(offersNotifications(user)).toBe(offered)
+})
+
+it('tells this tab each time its switch or its answer changes, until it stops', async () => {
+  const heard = vi.fn()
+  const stop = onBrowserChange(heard)
+  answerOffer()
+  expect(heard).toHaveBeenCalledTimes(1)
+  await enableNotifications(user, csrf, key)
+  expect(heard).toHaveBeenCalledTimes(2)
+  await disableNotifications(csrf)
+  expect(heard).toHaveBeenCalledTimes(3)
+  stop()
+  answerOffer()
+  expect(heard).toHaveBeenCalledTimes(3)
 })

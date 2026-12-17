@@ -5,6 +5,8 @@ import {
   disableNotifications,
   enabledFor,
   enableNotifications,
+  needsHomeScreen,
+  onBrowserChange,
   publicKey,
   PushRefusal,
   sendTestNotification,
@@ -12,7 +14,10 @@ import {
 } from '@/lib/web-push'
 import { NotificationsPage } from '@/views/notifications/notifications-page'
 
-type Support = { unavailable: string } | { key: Uint8Array<ArrayBuffer> } | { keyError: string }
+type Support =
+  | { unavailable: string; homeScreenGuide?: boolean }
+  | { key: Uint8Array<ArrayBuffer> }
+  | { keyError: string }
 
 export default function SettingsNotifications() {
   const { auth, currentUser } = useRouteLoaderData<typeof loader>('routes/app-shell')!
@@ -25,7 +30,7 @@ export default function SettingsNotifications() {
   const checkKey = useEffectEvent(async (): Promise<Support> => {
     if (!currentUser || !csrf) return { unavailable: 'Notifications require a signed-in browser.' }
     const reason = unavailableReason()
-    if (reason) return { unavailable: reason }
+    if (reason) return { unavailable: reason, homeScreenGuide: needsHomeScreen() }
     try {
       return { key: await publicKey(csrf) }
     } catch (failure) {
@@ -50,12 +55,10 @@ export default function SettingsNotifications() {
       if (!('unavailable' in result)) refresh()
       setSupport(result)
     })
-    window.addEventListener('storage', refresh)
-    window.addEventListener('focus', refresh)
+    const stop = onBrowserChange(refresh)
     return () => {
       active = false
-      window.removeEventListener('storage', refresh)
-      window.removeEventListener('focus', refresh)
+      stop()
     }
   }, [refresh])
 
@@ -102,6 +105,7 @@ export default function SettingsNotifications() {
       blocked={browser.blocked}
       status={status}
       onTest={sendTest}
+      homeScreenGuide={'unavailable' in support && support.homeScreenGuide}
       unavailable={
         'unavailable' in support
           ? support.unavailable
