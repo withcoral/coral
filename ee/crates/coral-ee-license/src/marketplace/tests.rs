@@ -401,9 +401,9 @@ async fn a_checkout_turns_on_enterprise_saves_the_end_and_checks_the_unit_back_i
     }));
 }
 
-// Catches: a check that refuses to start, or falls back to the saved end,
-// because the license names no agreement Coral reads: metadata only names
-// the agreement, so it must not decide the Edition.
+// Catches: a check that fails because the license names no agreement Coral
+// reads: metadata only names the agreement, so it must not decide the
+// Edition.
 #[tokio::test]
 async fn a_license_with_no_agreement_url_coral_reads_still_sets_the_edition() {
     for (case, metadata) in [
@@ -449,6 +449,8 @@ async fn a_license_with_no_agreement_url_coral_reads_still_sets_the_edition() {
 // logs from a URL that names none.
 #[test]
 fn the_agreement_id_is_an_agmt_segment_or_query_value_of_its_url() {
+    // The longest ID Coral logs: `agmt-` and 64 letters and digits.
+    let longest = format!("agmt-{}", "a".repeat(64));
     for (url, expected) in [
         (
             format!("https://aws.amazon.com/marketplace/agreements/{AGREEMENT}"),
@@ -469,6 +471,11 @@ fn the_agreement_id_is_an_agmt_segment_or_query_value_of_its_url() {
         (format!("see {AGREEMENT} in the console"), None),
         ("https://aws.amazon.com/agmt-%3Cscript%3E".to_owned(), None),
         ("https://aws.amazon.com/agmt-".to_owned(), None),
+        (
+            format!("https://aws.amazon.com/{longest}"),
+            Some(longest.as_str()),
+        ),
+        (format!("https://aws.amazon.com/{longest}a"), None),
     ] {
         assert_eq!(aws::agreement_id(&url).as_deref(), expected, "{url}");
     }
@@ -495,6 +502,12 @@ async fn a_saved_end_that_covers_the_build_starts_enterprise_while_aws_is_unreac
         says(&notices, NoticeLevel::Warning, "network access"),
         "{notices:?}"
     );
+    // Only the end is saved, so a start on it names no agreement.
+    assert!(
+        says(&notices, NoticeLevel::Info, "2027-01-15"),
+        "{notices:?}"
+    );
+    assert!(!says(&notices, NoticeLevel::Info, "agmt-"), "{notices:?}");
 }
 
 // Catches: a refusal that does not name the fix for its failure, or one that
