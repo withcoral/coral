@@ -47,3 +47,9 @@ Details:
           Label: Service account
           Description: The service account that holds Coral's IAM role.
           Obfuscate: false
+      - Key: config.license.awsMarketplace.productId
+        DefaultValue: prod-q653n3a26keu6
+        Metadata:
+          Label: Product ID
+          Description: The Coral Enterprise Edition product ID. Coral checks your AWS Marketplace Agreement for it.
+          Obfuscate: false
