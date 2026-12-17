@@ -493,23 +493,22 @@ test('production entry serves static files, delegates SSR, and shuts down cleanl
     assert.equal(manifestResponse.status, 200)
     assert.equal(manifestResponse.headers.get('content-type'), 'application/manifest+json')
     const { icons, ...manifest } = await manifestResponse.json()
-    for (const [key, value] of Object.entries({
+    assert.deepEqual(manifest, {
       name: 'Coral',
+      short_name: 'Coral',
       id: '/',
       scope: '/',
       start_url: '/',
       display: 'standalone',
-    }))
-      assert.equal(manifest[key], value, key)
-    for (const [sizes, purpose] of [
-      ['192x192', undefined],
-      ['512x512', undefined],
-      ['512x512', 'maskable'],
-    ])
-      assert.ok(
-        icons.some((entry) => entry.sizes === sizes && entry.purpose === purpose),
-        `${sizes} ${purpose ?? 'any'}`,
-      )
+    })
+    assert.deepEqual(
+      icons.map(({ sizes, purpose }) => [sizes, purpose]),
+      [
+        ['192x192', undefined],
+        ['512x512', undefined],
+        ['512x512', 'maskable'],
+      ],
+    )
     for (const { src, sizes } of [...icons, { src: '/apple-touch-icon.png', sizes: '180x180' }]) {
       const png = await fetch(origin + src)
       assert.equal(png.status, 200, src)
