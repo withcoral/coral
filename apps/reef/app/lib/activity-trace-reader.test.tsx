@@ -89,12 +89,13 @@ function mount(
       [shownPage, hidden],
     )
     const reader = useActivityTrace(page, root, evidence)
+    const fetching = useFetcher({ key: 'activity-trace' }).state
     useEffect(() => {
       shown.reader = reader
     })
     const progress = reader && traceProgress(reader.store)
     return (
-      <output>
+      <output data-fetcher={fetching}>
         {reader?.store.failed
           ? 'failed'
           : progress
@@ -254,10 +255,16 @@ it.each([
   if (early) view.interrupt(secondWindow)
   await waitFor(() => expect(view.requests.at(-1)?.get(`offset.${a.name}`)).toBe('100'))
   // The revalidation loads the fetcher again, and the hold keeps that load too.
-  if (!early)
+  if (!early) {
+    // This row's order: React has rendered the read loading. The router's own state shows it
+    // loading before React renders it.
+    await waitFor(() =>
+      expect(screen.getByRole('status')).toHaveAttribute('data-fetcher', 'loading'),
+    )
     await act(async () => {
       void view.router.revalidate()
     })
+  }
   await waitFor(() => expect(view.requests.filter(secondWindow)).toHaveLength(2))
   await act(async () => release())
   await view.shows('251/251 complete')
