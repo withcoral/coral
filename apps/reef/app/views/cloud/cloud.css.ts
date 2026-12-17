@@ -111,11 +111,13 @@ export const highlightList = style({
 })
 
 export const highlightItem = style({
-  alignItems: 'center',
+  alignItems: 'flex-start',
   color: theme.content.secondary,
   display: 'flex',
   gap: 8,
 })
+
+export const highlightCheck = style({ marginBlockStart: 2 })
 
 export const contactRow = style({
   alignItems: 'center',

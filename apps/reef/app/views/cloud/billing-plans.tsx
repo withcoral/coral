@@ -58,7 +58,7 @@ function PlanCard({
         <ul className={styles.highlightList}>
           {[plan.allowance, ...plan.highlights].filter(Boolean).map((text) => (
             <li className={styles.highlightItem} key={text}>
-              <Icon color="inherit" name="Check" size="14" />
+              <Icon className={styles.highlightCheck} color="inherit" name="Check" size="14" />
               <Typography.BodySmall>{text}</Typography.BodySmall>
             </li>
           ))}
@@ -114,6 +114,7 @@ export function BillingPlans({ plans, pending, onChoose, contactUrl }: BillingPl
   const current = cards.find((plan) => plan.current)?.comparison?.period
   const period =
     selection && periods.has(selection) ? selection : current || periods.keys().next().value
+  const singlePeriodSavings = periods.size === 1 && period && periods.get(period)
   // Older servers omit comparison terms. Keep all their offers accessible.
   const visible = cards.filter(
     (plan) => !plan.comparison?.period || plan.comparison.period === period,
@@ -124,6 +125,14 @@ export function BillingPlans({ plans, pending, onChoose, contactUrl }: BillingPl
         <Typography.HeadingXSmall as="h2" id={headingId}>
           Plans
         </Typography.HeadingXSmall>
+        {singlePeriodSavings && (
+          <Typography.BodySmall>
+            {period}{' '}
+            <Typography.BodySmallStrong variant="success">
+              {singlePeriodSavings}
+            </Typography.BodySmallStrong>
+          </Typography.BodySmall>
+        )}
         {period && periods.size > 1 && (
           <SegmentedControl
             label="Billing period"

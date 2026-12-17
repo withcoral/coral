@@ -318,7 +318,12 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
       {/* A new subscription or schedule returns the comparison to the current
           period so the Owner can see the offer to keep the current plan. */}
       <BillingPlans
-        key={JSON.stringify([current.comparison?.period, v.scheduledChange])}
+        key={JSON.stringify([
+          current.name,
+          current.price,
+          current.comparison?.period,
+          v.scheduledChange,
+        ])}
         plans={v.plans}
         pending={pending}
         onChoose={setChange}

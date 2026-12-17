@@ -136,7 +136,11 @@ async function stubAction(
     const selected = store.view.plans.find((plan) => plan.change?.id === id)
     if (!selected || form.has('plan')) throw new Response('Invalid form', { status: 400 })
     if (id === 'expired') {
-      store.view = teamTrialFixture
+      // Another owner changed the plan but kept the same billing period.
+      store.view = {
+        ...teamTrialFixture,
+        plans: [...teamTrialFixture.plans, { ...annual(team, '$948', '$79'), current: false }],
+      }
       return { error: 'Reload the page to get the latest billing settings.' }
     }
     store.view =
@@ -407,22 +411,47 @@ export const SeparateRenewalAndUsage: Story = {
   },
 }
 
+export const SinglePeriodSavings: Story = {
+  args: {
+    view: {
+      ...teamTrialFixture,
+      plans: [
+        annual(team, '$948', '$79'),
+        { ...annual(business, '$4,788', '$399'), current: false },
+        enterprise,
+      ],
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const plans = within(within(canvasElement).getByRole('region', { name: 'Plans' }))
+    expect(plans.queryByRole('radiogroup')).toBeNull()
+    await expect(plans.getByText('Annual')).toBeVisible()
+    await expect(plans.getByText('Save 20%')).toBeVisible()
+  },
+}
+
 export const StaleOffer: Story = {
   args: {
     view: {
       ...teamTrialFixture,
       plans: [
-        team,
+        monthly(business),
         {
-          ...business,
+          ...annual(business, '$4,788', '$399'),
           current: false,
-          change: { ...upgrade, id: 'expired', label: 'Accept old terms' },
+          change: {
+            ...upgrade,
+            id: 'expired',
+            label: 'Accept old terms',
+            confirmation: 'Switch to Business Annual.',
+          },
         },
       ],
     },
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
+    await userEvent.click(canvas.getByRole('radio', { name: 'Annual Save 20%' }))
     await userEvent.click(canvas.getByRole('button', { name: 'Accept old terms' }))
     const dialog = within(await screen.findByRole('dialog', { name: 'Accept old terms' }))
     await waitFor(() =>
@@ -430,6 +459,7 @@ export const StaleOffer: Story = {
     )
     await userEvent.click(dialog.getByRole('button', { name: 'Accept old terms' }))
     await expect(await canvas.findByRole('button', { name: 'Upgrade to Business' })).toBeVisible()
+    await expect(canvas.getByRole('radio', { name: 'Monthly' })).toBeChecked()
     await waitFor(() =>
       expect(screen.getByText('Reload the page to get the latest billing settings.')).toBeVisible(),
     )
