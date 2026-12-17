@@ -225,7 +225,7 @@ impl AwsIdentity {
 
     async fn load(&self) -> Result<Loaded, Error> {
         let region = Region::new(self.settings.region.clone());
-        let mut loader = aws_config::defaults(BehaviorVersion::v2026_11_17())
+        let mut loader = aws_config::defaults(BehaviorVersion::v2026_12_14())
             .env(self.env.to_aws())
             .http_client(self.http_client.clone())
             .region(region.clone())

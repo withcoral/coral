@@ -217,7 +217,7 @@ lint-migrations:
 #   cargo run -p xtask -- generate-proto   # write the bindings again
 
 # CI has no Buf on PATH and installs this one.
-BUF_VERSION ?= 1.75.0
+BUF_VERSION ?= 1.76.0
 
 lint-proto:
 	buf --version >/dev/null 2>&1 || npm install --global @bufbuild/buf@$(BUF_VERSION)

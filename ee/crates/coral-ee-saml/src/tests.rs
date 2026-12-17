@@ -1016,6 +1016,14 @@ async fn checks_each_fault() {
         ("an empty document", field(""), Refused(MALFORMED)),
         ("not XML", form("not XML"), Refused(MALFORMED)),
         (
+            "two default namespace declarations on one element",
+            edited(&[(
+                "<samlp:Response ",
+                r#"<samlp:Response xmlns="urn:1" xmlns="urn:2" "#,
+            )]),
+            Refused(MALFORMED),
+        ),
+        (
             "cut short",
             form(response().trim_end_matches("</samlp:Response>")),
             Refused(MALFORMED),
