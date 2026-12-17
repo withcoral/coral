@@ -141,6 +141,35 @@ impl Region {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The origin of AWS's `service` endpoint in the region, in the `aws`,
+    /// `aws-cn` and `aws-us-gov` partitions, such as
+    /// `https://secretsmanager.eu-west-2.amazonaws.com/`. `None` in an
+    /// isolated partition, whose endpoints have another domain.
+    #[must_use]
+    pub fn endpoint(&self, service: &str) -> Option<String> {
+        let mut parts = self.0.split('-');
+        let (Some(area), Some(location)) = (parts.next(), parts.next()) else {
+            return None;
+        };
+        if location.starts_with("iso") {
+            return None;
+        }
+        let domain = if area == "cn" {
+            "amazonaws.com.cn"
+        } else {
+            "amazonaws.com"
+        };
+        Some(format!("https://{service}.{}.{domain}/", self.0))
+    }
+}
+
+/// The bare error code in an AWS error type, which may carry a namespace
+/// before `#` and a URL after `:`.
+#[must_use]
+pub fn error_code(error_type: &str) -> &str {
+    let code = error_type.rsplit('#').next().unwrap_or(error_type);
+    code.split(':').next().unwrap_or(code)
 }
 
 impl std::fmt::Display for Region {

@@ -38,32 +38,6 @@ pub(crate) struct Listing {
     pub(crate) section: &'static str,
 }
 
-/// The words for a marketplace this build does not know.
-const UNKNOWN: Listing = Listing {
-    agreement: "Marketplace Agreement",
-    section: "its section",
-};
-
-/// Why a check found no end. Each marketplace's check adds its own variant.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum CheckFailure {
-    /// This build cannot check an agreement from that marketplace.
-    UnknownMarketplace,
-    /// AWS Marketplace's check failed.
-    Aws(aws::Failure),
-}
-
-impl fmt::Display for CheckFailure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::UnknownMarketplace => {
-                f.write_str("This build cannot check an agreement from that marketplace.")
-            }
-            Self::Aws(failure) => failure.fmt(f),
-        }
-    }
-}
-
 /// What the last check saved, when the check now fails and it does not
 /// cover this build.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,7 +57,7 @@ pub(crate) enum MarketplaceRefusal {
     /// The check failed, and no saved end covers this build.
     Unchecked {
         listing: &'static Listing,
-        failure: CheckFailure,
+        failure: aws::Failure,
         saved: SavedEnd,
     },
     /// The agreement ended before this build was released.
@@ -173,25 +147,11 @@ pub(crate) async fn decide_agreement(
             aws::contract(&settings.product_id),
             aws::LicenseManager::new(settings, &environment, policy, clock.clone(), build),
         ),
-        _ => {
-            return Err(MarketplaceRefusal::Unchecked {
-                listing: &UNKNOWN,
-                failure: CheckFailure::UnknownMarketplace,
-                saved: SavedEnd::Missing,
-            });
-        }
     };
     let release_date = build.release_date();
     let mut notices = Vec::new();
     let result = match manager {
         Ok(manager) => check_with_retries(&manager, retries).await,
-        Err(failure) if failure.is_refused_setting() => {
-            return Err(MarketplaceRefusal::Unchecked {
-                listing,
-                failure: CheckFailure::Aws(failure),
-                saved: SavedEnd::Missing,
-            });
-        }
         Err(failure) => Err(failure),
     };
     let end = match result {
@@ -210,16 +170,19 @@ pub(crate) async fn decide_agreement(
             }
             utc_date(agreement.end)
         }
-        Err(failure) => {
-            saved_end(
+        // Settings that are refused may set the Edition by no end, saved or not.
+        Err(failure) if failure.is_refused_setting() => {
+            return Err(MarketplaceRefusal::Unchecked {
                 listing,
-                &ends,
-                &contract,
-                CheckFailure::Aws(failure),
-                release_date,
-                &mut notices,
-            )
-            .await?
+                failure,
+                saved: SavedEnd::Missing,
+            });
+        }
+        Err(failure) => {
+            let (end, warning) =
+                saved_end(listing, &ends, &contract, failure, release_date).await?;
+            notices.push(warning);
+            end
         }
     };
     if release_date > end {
@@ -254,24 +217,23 @@ async fn saved_end(
     listing: &'static Listing,
     ends: &ContractEnds,
     contract: &ContractKey,
-    failure: CheckFailure,
+    failure: aws::Failure,
     release_date: NaiveDate,
-    notices: &mut Vec<LicenseNotice>,
-) -> Result<NaiveDate, MarketplaceRefusal> {
+) -> Result<(NaiveDate, LicenseNotice), MarketplaceRefusal> {
     let refusal = |failure, saved| MarketplaceRefusal::Unchecked {
         listing,
         failure,
         saved,
     };
     match ends.read(contract).await {
-        Ok(Some(end)) if release_date <= utc_date(end) => {
-            notices.push(LicenseNotice::warning(format!(
+        Ok(Some(end)) if release_date <= utc_date(end) => Ok((
+            utc_date(end),
+            LicenseNotice::warning(format!(
                 "Coral could not check the {}, so it starts on the end the last check saved. \
                  {failure}",
                 listing.agreement
-            )));
-            Ok(utc_date(end))
-        }
+            )),
+        )),
         Ok(Some(end)) => Err(refusal(failure, SavedEnd::Before(utc_date(end)))),
         Ok(None) => Err(refusal(failure, SavedEnd::Missing)),
         Err(error) => Err(refusal(failure, SavedEnd::Unreadable(error.to_string()))),

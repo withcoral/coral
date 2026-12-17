@@ -30,7 +30,7 @@ use wiremock::matchers::{header, method};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::aws::{self, Failure};
-use super::{CheckFailure, MarketplaceRefusal, SavedEnd};
+use super::{MarketplaceRefusal, SavedEnd};
 use crate::{Build, Keys, LicensedEdition, Refusal};
 
 const PRODUCT: &str = "prod-q653n3a26keu6";
@@ -256,7 +256,7 @@ fn unchecked(refusal: &Refusal) -> (&Failure, &SavedEnd) {
     match refusal {
         Refusal::Marketplace(MarketplaceRefusal::Unchecked {
             listing,
-            failure: CheckFailure::Aws(failure),
+            failure,
             saved,
         }) if **listing == aws::LISTING => (failure, saved),
         other => panic!("not a failed AWS check: {other:?}"),
@@ -679,9 +679,7 @@ async fn a_released_build_takes_only_the_enterprise_listing_from_aws_itself() {
         let deployment = Deployment::new().await;
         deployment.entitled().await;
         let mut check = deployment.check();
-        let Marketplace::Aws { settings, .. } = &mut check.marketplace else {
-            unreachable!("the check is AWS's")
-        };
+        let Marketplace::Aws { settings, .. } = &mut check.marketplace;
         settings.product_id = ProductId::parse(product_id).unwrap();
         if !endpoint {
             settings.endpoint = None;

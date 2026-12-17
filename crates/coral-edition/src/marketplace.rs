@@ -33,7 +33,6 @@ pub struct MarketplaceCheck {
 }
 
 /// The marketplace a deployment bought the Enterprise Edition through.
-#[non_exhaustive]
 pub enum Marketplace {
     /// AWS Marketplace, whose agreements AWS License Manager holds.
     Aws {

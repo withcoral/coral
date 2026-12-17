@@ -197,9 +197,12 @@ impl LicenseManager {
         } = settings;
         let endpoint = match endpoint {
             Some(endpoint) => endpoint,
-            None => regional_endpoint(&region).ok_or_else(|| Failure::NoEndpoint {
-                region: region.to_string(),
-            })?,
+            None => region
+                .endpoint(SERVICE)
+                .and_then(|endpoint| Url::parse(&endpoint).ok())
+                .ok_or_else(|| Failure::NoEndpoint {
+                    region: region.to_string(),
+                })?,
         };
         // A proxy that is not a URL is the one setting that fails here.
         let identity = AwsIdentity::new(
@@ -244,23 +247,18 @@ impl LicenseManager {
                 },
             )
             .await?;
-        let license = self
-            .call::<_, LicenseAnswer>(
-                "GetLicense",
-                &GetLicense {
-                    license_arn: &checkout.license_arn,
-                },
-            )
-            .await;
-        let check_in = self
-            .call::<_, serde::de::IgnoredAny>(
-                "CheckInLicense",
-                &CheckInLicense {
-                    license_consumption_token: &checkout.license_consumption_token,
-                },
-            )
-            .await
-            .map(drop);
+        // Each needs only the checkout's answer.
+        let get_license = GetLicense {
+            license_arn: &checkout.license_arn,
+        };
+        let check_in = CheckInLicense {
+            license_consumption_token: &checkout.license_consumption_token,
+        };
+        let (license, check_in) = tokio::join!(
+            Box::pin(self.call::<_, LicenseAnswer>("GetLicense", &get_license)),
+            Box::pin(self.call::<_, serde::de::IgnoredAny>("CheckInLicense", &check_in)),
+        );
+        let check_in = check_in.map(drop);
         let end = license?
             .license
             .validity
@@ -357,7 +355,7 @@ impl LicenseManager {
             return Failure::ServiceLinkedRole;
         }
         let from_body = error.as_ref().and_then(|error| error.error_type.as_deref());
-        match header.or(from_body).map(error_code) {
+        match header.or(from_body).map(coral_aws::error_code) {
             Some(
                 "ThrottlingException"
                 | "Throttling"
@@ -394,32 +392,6 @@ impl LicenseManager {
             _ => Failure::Malformed,
         }
     }
-}
-
-/// AWS's License Manager endpoint for `region`, in the `aws`, `aws-cn` and
-/// `aws-us-gov` partitions. `None` for a region of an isolated partition,
-/// whose endpoint has another domain.
-fn regional_endpoint(region: &Region) -> Option<Url> {
-    let mut parts = region.as_str().split('-');
-    let (Some(area), Some(location)) = (parts.next(), parts.next()) else {
-        return None;
-    };
-    if location.starts_with("iso") {
-        return None;
-    }
-    let domain = if area == "cn" {
-        "amazonaws.com.cn"
-    } else {
-        "amazonaws.com"
-    };
-    Url::parse(&format!("https://{SERVICE}.{region}.{domain}/")).ok()
-}
-
-/// The bare error code in an AWS error type, which may carry a namespace
-/// before `#` and a URL after `:`.
-fn error_code(error_type: &str) -> &str {
-    let code = error_type.rsplit('#').next().unwrap_or(error_type);
-    code.split(':').next().unwrap_or(code)
 }
 
 /// Whether `code` looks like an AWS error code, so that a refusal may repeat
