@@ -2,9 +2,9 @@ import type { Meta, StoryObj } from '@storybook/react-vite'
 import { useState } from 'react'
 import { createRoutesStub } from 'react-router'
 import { expect, screen, userEvent, waitFor, within } from 'storybook/test'
+import { press } from '@/wax/storybook/browser'
 import type { UsageDataView } from './types'
 import { UsageDataPage } from './usage-data-page'
-import { press } from '@/wax/storybook/browser'
 
 /**
  * A fixture shape for one daily report. Coral owns the real one and hands the page its exact JSON: a random install ID, dates, counts and
@@ -233,8 +233,9 @@ export const TurnedOffByCoralDisableUsageData: Story = {
       'You cannot turn on sharing while CORAL_DISABLE_USAGE_DATA is set on this server.'
     const toggle = within(canvasElement).getByRole('switch', { name: 'Share anonymous usage data' })
     const wrapper = toggle.closest<HTMLElement>('[tabindex="0"]')!
-    // The reason opens only on :focus-visible focus. After another story's real mouse click,
-    // Chromium does not give the focus from userEvent.tab() :focus-visible, but a real Tab does.
+    // Focus opens the reason only when it matches :focus-visible. After another story's real
+    // mouse click, the focus that userEvent.tab() moves does not match it in Chromium; a real
+    // Tab's does.
     for (let step = 0; step < 10 && document.activeElement !== wrapper; step++)
       if (!(await press('{Tab}'))) await userEvent.tab()
     await expect(wrapper).toHaveFocus()
