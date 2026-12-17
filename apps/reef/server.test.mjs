@@ -487,6 +487,38 @@ test('production entry serves static files, delegates SSR, and shuts down cleanl
     const icon = await fetch(`${origin}/notification-icon.png`)
     assert.equal(icon.status, 200)
     assert.equal(icon.headers.get('content-type'), 'image/png')
+    // A browser installs Reef as Coral from this manifest, and reads it before
+    // sign-in. Each icon must be a PNG of the size the manifest declares.
+    const manifestResponse = await fetch(`${origin}/manifest.webmanifest`)
+    assert.equal(manifestResponse.status, 200)
+    assert.equal(manifestResponse.headers.get('content-type'), 'application/manifest+json')
+    const { icons, ...manifest } = await manifestResponse.json()
+    for (const [key, value] of Object.entries({
+      name: 'Coral',
+      id: '/',
+      scope: '/',
+      start_url: '/',
+      display: 'standalone',
+    }))
+      assert.equal(manifest[key], value, key)
+    for (const [sizes, purpose] of [
+      ['192x192', undefined],
+      ['512x512', undefined],
+      ['512x512', 'maskable'],
+    ])
+      assert.ok(
+        icons.some((entry) => entry.sizes === sizes && entry.purpose === purpose),
+        `${sizes} ${purpose ?? 'any'}`,
+      )
+    for (const { src, sizes } of [...icons, { src: '/apple-touch-icon.png', sizes: '180x180' }]) {
+      const png = await fetch(origin + src)
+      assert.equal(png.status, 200, src)
+      assert.equal(png.headers.get('content-type'), 'image/png', src)
+      // A PNG states its width and height at bytes 16 and 20.
+      const header = Buffer.from(await png.arrayBuffer())
+      assert.equal(`${header.readUInt32BE(16)}x${header.readUInt32BE(20)}`, sizes, src)
+    }
+
     const traversal = await fetch(`${origin}/assets%2f..%2ffavicon.svg`)
     assert.equal(traversal.status, 200)
     assert.equal(traversal.headers.get('cache-control'), 'no-cache')

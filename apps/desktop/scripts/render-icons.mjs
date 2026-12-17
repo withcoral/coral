@@ -1,6 +1,6 @@
-// Regenerate Desktop's flat icons from Reef's app icon, and Reef's favicon.ico
-// from its favicon, with electron-builder's own icon converter. Run
-// `npm run icons` in apps/desktop after changing either.
+// Regenerate Desktop's flat icons and Reef's web app icons from Reef's app
+// icon, and Reef's favicon.ico from its favicon, with electron-builder's own
+// icon converter. Run `npm run icons` in apps/desktop after changing either.
 import { runIconsTool } from 'app-builder-lib/out/toolsets/icons.js'
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -24,6 +24,12 @@ const trayTemplate = favicon
   .replace(/\s*<rect[^>]*\/>/, '')
   .replace('translate(5.2 5.2) scale(1.08)', 'translate(3.33 3.33) scale(1.2667)')
   .replace('fill="#111111"', 'fill="#000000"')
+// A Home Screen crops a web app's icon to its own shape, so the tile fills the
+// square. A maskable icon keeps only the middle 80%, so it keeps the smaller
+// mark of the app icon.
+const square = (svg) => svg.replace(' rx="6"', '')
+if (square(source) === source)
+  throw new Error('Reef\'s app icon no longer rounds its tile with rx="6"; update this script')
 const macArtwork = (svg) =>
   svg
     .replace(
@@ -62,6 +68,16 @@ try {
   // Electron reads the `Template` suffix, and `@2x` for Retina displays.
   await copyFile(join(tray, '24x24.png'), join(directory, 'trayTemplate.png'))
   await copyFile(join(tray, '48x48.png'), join(directory, 'trayTemplate@2x.png'))
+  for (const [name, artwork] of [
+    ['icon-512.png', square(favicon)],
+    ['icon-maskable-512.png', square(source)],
+  ]) {
+    const web = join(scratch, name)
+    await mkdir(web)
+    await writeFile(join(web, 'source.svg'), artwork)
+    await runIconsTool({ inputFile: join(web, 'source.svg'), outputFormat: 'set', outDir: web })
+    await copyFile(join(web, '512x512.png'), join(reefPublic, name))
+  }
   const legacy = join(scratch, 'favicon')
   await mkdir(legacy)
   await writeFile(join(legacy, 'source.svg'), reefFavicon)

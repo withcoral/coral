@@ -152,7 +152,10 @@ entry is "Coral". Uninstalling keeps the user's data. Run the installer with
 Desktop's icons use Reef's `public/app-icon.svg` as their source. Run
 `npm run icons --prefix apps/desktop` to regenerate the PNG, ICO and ICNS files,
 and the macOS menu bar's template images (`trayTemplate.png`). It also writes
-Reef's `public/favicon.ico` from `public/favicon.svg`.
+Reef's `public/favicon.ico` from `public/favicon.svg`, and the web app icons
+`public/icon-512.png` and `public/icon-maskable-512.png`. The converter writes
+no 192 pixel image: scale `icon-512.png` down to `public/icon-192.png`, for
+example with `sips -z 192 192`.
 Desktop enlarges the mark by 35% within the same tile. The macOS icons add
 transparent padding around the flat artwork.
 
