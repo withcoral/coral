@@ -97,6 +97,13 @@ mod agent;
 pub use access_removal::{AccessRemovalTarget, LostWorkspaceAccess, PreparedAccessRemoval};
 mod governance;
 pub use governance::{OrganizationWorkspace, WorkspaceOwner};
+mod list_query;
+pub use list_query::{
+    AgentCursor, AgentOrder, AgentQuery, AgentStatusFilter, MAX_LIST_QUERY_BYTES, MemberCursor,
+    MemberOrder, OrganizationMemberState, OrganizationMembershipQuery, OrganizationWorkspaceCursor,
+    OrganizationWorkspaceOrder, OrganizationWorkspaceQuery, WorkspaceMembershipQuery,
+    WorkspaceOwnerQuery, parse_list_query,
+};
 mod list_repository;
 mod management;
 mod management_repository;
@@ -118,7 +125,7 @@ pub use organization::{
 /// Narrow repository facet for authorized Organization Member directory reads.
 /// Only owning repositories compose SQL with this facet; domain callers receive typed records.
 pub mod organization_member_repository {
-    pub use crate::organization::restrict_current_members;
+    pub use crate::organization::{current_memberships_query, restrict_current_members};
     pub use crate::profile_repository::restrict_current_members_with_email;
 }
 #[cfg(test)]

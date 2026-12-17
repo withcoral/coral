@@ -520,7 +520,7 @@ pub enum Error {
     #[error("the server is shutting down and accepts no new Program Run; retry")]
     ShuttingDown,
     /// Managed-service (`[cloud]`) Executions are paused due to overdue payment
-    /// or a reached monthly spend limit.
+    /// or a reached monthly overage limit.
     #[error("{}", executions_paused_message(*reason, billing_url))]
     ExecutionsPaused {
         /// Why Executions are paused.
@@ -759,7 +759,7 @@ fn executions_paused_message(
             "Executions are paused because a payment is overdue. Ask an organization owner to update the payment method at {billing_url}."
         ),
         coral_cloud::ExecutionsPausedReason::SpendLimitReached => format!(
-            "Executions are paused because this organization reached its monthly spend limit. Ask an organization owner to adjust the spend limit at {billing_url}."
+            "Executions are paused because this organization reached its monthly overage limit. Ask an organization owner to adjust the overage limit at {billing_url}."
         ),
     }
 }

@@ -139,6 +139,7 @@ struct CloudFixtureBoot {
 
 struct FixtureOptions {
     enabled: bool,
+    issuer: &'static str,
     releases: Option<coral_release::ReleaseCheck>,
     secret_stores: coral_secret_store::SecretStores,
     clock: Arc<dyn coral_db::Clock>,
@@ -152,6 +153,7 @@ impl Default for FixtureOptions {
     fn default() -> Self {
         Self {
             enabled: true,
+            issuer: "https://auth.example.test",
             releases: None,
             secret_stores: coral_secret_store::SecretStores::default(),
             clock: Arc::new(coral_db::SystemClock),
@@ -268,6 +270,7 @@ impl Fixture {
     async fn from_options(options: FixtureOptions) -> Self {
         let FixtureOptions {
             enabled,
+            issuer: issuer_url,
             releases,
             secret_stores,
             clock,
@@ -296,7 +299,7 @@ impl Fixture {
             None => None,
         };
         let issuer = SessionTokenIssuer::new(
-            Some("https://auth.example.test"),
+            Some(issuer_url),
             coral_test_support::p256_pkcs8(),
             std::time::Duration::from_hours(1),
         )
@@ -374,6 +377,14 @@ impl Fixture {
             vault.clone(),
             DestinationPolicy::default(),
         );
+        let web_push = coral_notifications::WebPush::new(
+            database.clone(),
+            vault.clone(),
+            Some(coral_outbound::PushHosts::default()),
+            "https://reef.example.test",
+            coral_outbound::DestinationPolicy::default(),
+        )
+        .unwrap();
         let accounts = coral_provider::account::AccountModule::new(providers.clone(), vault)
             .with_secret_stores(secret_stores.clone())
             .with_client_id_metadata_document(
@@ -430,6 +441,7 @@ impl Fixture {
         );
         let server = TestServer::start(coral_grpc::routes(
             coral_grpc::Dependencies {
+                web_push,
                 organization: OrganizationModule::new(database.clone()),
                 user_directory,
                 organization_people,
@@ -1125,6 +1137,7 @@ async fn an_agent_is_blocked_as_expired_once_the_servers_clock_reaches_its_regis
                         parent: parent.clone(),
                         page_size: 0,
                         page_token: String::new(),
+                        ..Default::default()
                     },
                     &token,
                     "reef",

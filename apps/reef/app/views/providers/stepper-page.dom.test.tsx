@@ -191,3 +191,117 @@ it.each([
   await userEvent.type(fields.displayName, 'Paddle Billing')
   expect(fields.namespace).toHaveValue(row.expected)
 })
+
+const githubOAuthClient = {
+  defaultClientId: 'Iv23liJHis6Bs8NO1DAI',
+  hintMarkdown:
+    "[Install Coral's GitHub App](https://github.com/apps/coral) on your GitHub account or organization to grant repository access. Or enter your own GitHub App client ID.",
+}
+
+// Catches: someone choosing a GitHub recipe and following their nose past Setup
+// onto Discovery (MCP) or Account (OpenAPI) without ever seeing that they must
+// install Coral's GitHub App, or seeing that hint after replacing Client ID.
+it.each([
+  {
+    step: 'MCP discovery sign-in with the recipe client ID',
+    kind: 'mcp' as const,
+    state: 'awaiting_authorization' as const,
+    configure: false,
+    toolsAccepted: false,
+    clientId: 'Iv23liJHis6Bs8NO1DAI',
+    showsHint: true,
+  },
+  {
+    step: 'OpenAPI account sign-in with the recipe client ID',
+    kind: 'openapi' as const,
+    state: 'ready' as const,
+    configure: false,
+    toolsAccepted: true,
+    clientId: 'Iv23liJHis6Bs8NO1DAI',
+    showsHint: true,
+  },
+  {
+    step: 'revisiting confirmed Setup via Back',
+    kind: 'openapi' as const,
+    state: 'ready' as const,
+    configure: true,
+    toolsAccepted: false,
+    clientId: 'Iv23liJHis6Bs8NO1DAI',
+    showsHint: true,
+  },
+  {
+    step: 'OpenAPI account sign-in with a custom client ID',
+    kind: 'openapi' as const,
+    state: 'ready' as const,
+    configure: false,
+    toolsAccepted: true,
+    clientId: 'Iv23liOwnerGitHubApp1',
+    showsHint: false,
+  },
+])('surfaces the recipe OAuth client hint on $step', (row) => {
+  const githubSetup: SetupView = {
+    ...document,
+    kind: row.kind,
+    state: row.state,
+    credentialMethod: 'device',
+    allowedRoutes: ['caller', 'fixed'],
+    connectAvailable: true,
+    connectLaterAvailable: true,
+    configuration: {
+      ...document.configuration!,
+      confirmed: true,
+      authenticationMethods: ['device', 'bearer'],
+      automaticClientAvailable: false,
+      values: {
+        ...document.configuration!.values,
+        displayName: 'GitHub',
+        authentication: 'device',
+        authorizationUrl: 'https://github.com/login/device/code',
+        tokenUrl: 'https://github.com/login/oauth/access_token',
+      },
+      application: {
+        mode: 'manual',
+        clientId: row.clientId,
+        authentication: 'none',
+        pkce: 's256',
+        parameters: '',
+      },
+    },
+  }
+  renderRoute(
+    <StepperPage
+      workspace={{
+        name: 'workspaces/demo',
+        displayName: 'Demo',
+        state: 'active',
+        etag: 'workspace-etag',
+        effectiveRole: 'owner',
+        currentUser: 'users/test',
+        profile: { user: 'users/test', name: 'Test', email: '', local: true },
+        mcpEndpoint: '',
+        connectEndpoint: '',
+        path: '/workspaces/demo',
+      }}
+      basePath={basePath}
+      cancelPath="/workspaces/demo/providers"
+      setup={githubSetup}
+      recipeOAuthClient={githubOAuthClient}
+      attempt={{
+        state: 'draft',
+        kind: 'workspace',
+        setupId: githubSetup.id,
+        recipe: 'github',
+        configure: row.configure,
+        toolsAccepted: row.toolsAccepted,
+        account: null,
+        namespace: 'github',
+      }}
+      callbackUrl="https://coral.test/callback"
+      form={{ csrf: 'test-csrf', requestId: 'test-request' }}
+    />,
+    { entry: `${basePath}?setup=${githubSetup.id}` },
+  )
+  const link = screen.queryByRole('link', { name: "Install Coral's GitHub App" })
+  expect(link !== null).toBe(row.showsHint)
+  if (link) expect(link).toHaveAttribute('href', 'https://github.com/apps/coral')
+})

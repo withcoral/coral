@@ -7,6 +7,7 @@ import { Picker } from '@/wax/components/picker'
 import { addToast } from '@/wax/components/toast'
 import { ActionDialog, ActionDialogContent, ActionNotice, ROLE_OPTIONS } from './forms'
 import { ManagementLayout, trail } from './layout'
+import { useListSearchParams, type MemberListQuery } from './list-controls'
 import { MembersTable } from './members-table'
 import { personLabel, personName } from './person'
 import type {
@@ -17,6 +18,7 @@ import type {
   OrganizationPersonView,
   PersonView,
 } from './types'
+import { useEdition } from '@/lib/edition'
 import * as styles from './management.css'
 
 export interface OrganizationMembershipView {
@@ -42,9 +44,16 @@ interface NewLinkTarget {
 function organizationStates(
   inviteMode: InviteModeView,
   memberships: readonly OrganizationMembershipView[],
+  activeState?: 'all' | MemberState,
 ): readonly [MemberState, ...MemberState[]] {
-  const showInvited = inviteMode !== 'none' || memberships.some((m) => m.state === 'Invited')
-  const showNotJoined = inviteMode === 'none' || memberships.some((m) => m.state === 'Not joined')
+  const showInvited =
+    inviteMode !== 'none' ||
+    activeState === 'Invited' ||
+    memberships.some((m) => m.state === 'Invited')
+  const showNotJoined =
+    inviteMode === 'none' ||
+    activeState === 'Not joined' ||
+    memberships.some((m) => m.state === 'Not joined')
   return [
     'Enabled',
     ...(showInvited ? (['Invited'] as const) : []),
@@ -61,6 +70,7 @@ export function OrganizationMembersPage({
   candidates,
   currentUser,
   nextPage,
+  list,
   form,
 }: {
   inviteMode: InviteModeView
@@ -71,8 +81,11 @@ export function OrganizationMembersPage({
   candidates: OrganizationPersonView[]
   currentUser: string
   nextPage: string
+  list?: MemberListQuery
   form: FormContext
 }) {
+  const { pageHref } = useListSearchParams(['page'])
+  const cloudManaged = useEdition()?.cloudManaged
   const [inviteOpen, setInviteOpen] = useState(false)
   const inviteTrigger = useRef<HTMLButtonElement>(null)
   const [newLinkTarget, setNewLinkTarget] = useState<NewLinkTarget | null>(null)
@@ -105,8 +118,10 @@ export function OrganizationMembersPage({
       <ActionNotice result={resendFetcher.data} />
       <MembersTable
         ariaLabel="Members"
+        enabledLabel={cloudManaged ? 'Active' : 'Enabled'}
         currentUser={currentUser}
-        states={organizationStates(inviteMode, memberships)}
+        states={organizationStates(inviteMode, memberships, list?.state)}
+        list={list}
         action={
           inviteMode !== 'none' ? (
             <Button.Container ref={inviteTrigger} onClick={() => setInviteOpen(true)}>
@@ -147,9 +162,7 @@ export function OrganizationMembersPage({
         }))}
       />
       {nextPage && (
-        <Button.InternalLink to={`?page=${encodeURIComponent(nextPage)}`}>
-          Next members
-        </Button.InternalLink>
+        <Button.InternalLink to={pageHref('page', nextPage)}>Next members</Button.InternalLink>
       )}
     </ManagementLayout>
   )

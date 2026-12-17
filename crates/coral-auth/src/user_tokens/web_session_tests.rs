@@ -55,6 +55,34 @@ fn claims(token: &WebSessionToken) -> serde_json::Value {
         .claims
 }
 
+#[tokio::test]
+async fn a_web_session_can_be_held_until_sign_out() {
+    let fixture = Fixture::new().await;
+    let handle = fixture.web_session(HOUR).await;
+    let digest = super::digest(&handle).unwrap();
+    let db = fixture.database.database();
+    for signed_out in [false, true] {
+        if signed_out {
+            fixture
+                .tokens
+                .end_web_session(&handle, &fixture.client)
+                .await
+                .unwrap();
+        }
+        let mut tx = db.begin().await.unwrap();
+        let held = super::hold_web_session_in_transaction(
+            &mut tx,
+            fixture.user.user_id(),
+            &digest,
+            coral_db::UnixNanos::new(NOW + 2 * SECOND),
+        )
+        .await
+        .unwrap();
+        assert_eq!(held, !signed_out);
+        tx.commit().await.unwrap();
+    }
+}
+
 /// A web session mints Reef access tokens for its User on every request, and
 /// ending it stops them.
 #[tokio::test]

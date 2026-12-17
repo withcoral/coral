@@ -7,6 +7,16 @@ import { TruncatedList } from '@/components/truncated-list'
 import { StatePill } from './access'
 import { ActionDialog } from './forms'
 import { ManagementLayout, trail } from './layout'
+import {
+  useDebouncedQuery,
+  useListSearchParams,
+  useTableSort,
+  WORKSPACE_STATE_RANK,
+  type SortDirection,
+  type WorkspaceListQuery,
+  type WorkspaceSortColumn,
+  type WorkspaceStateFilter,
+} from './list-controls'
 import { PeopleField } from './people-field'
 import { personLabel, personName } from './person'
 import { filterQuery } from '@/wax/utils/filter-query'
@@ -17,15 +27,31 @@ import type {
   OwnerView,
 } from './types'
 
-type StateFilter = 'all' | OrganizationWorkspaceView['state']
-
-const STATE_FILTERS: readonly PickerOption<StateFilter>[] = [
+const STATE_FILTERS: readonly PickerOption<WorkspaceStateFilter>[] = [
   { value: 'all', label: 'All states', icon: 'ListFilter' },
   { value: 'active', label: 'Active', icon: 'CircleCheck' },
   { value: 'archived', label: 'Archived', icon: 'Archive' },
 ]
 
 const FILTER_ID = 'workspaces-filter'
+
+function sortWorkspaces(
+  rows: readonly OrganizationWorkspaceView[],
+  column: WorkspaceSortColumn,
+  direction: SortDirection,
+): OrganizationWorkspaceView[] {
+  const way = direction === 'ascending' ? 1 : -1
+  return rows.toSorted((a, b) => {
+    if (column === 'state') {
+      return (
+        way * (WORKSPACE_STATE_RANK[a.state] - WORKSPACE_STATE_RANK[b.state]) ||
+        Table.compareText(a.displayName, b.displayName) ||
+        a.name.localeCompare(b.name)
+      )
+    }
+    return way * Table.compareText(a.displayName, b.displayName) || a.name.localeCompare(b.name)
+  })
+}
 
 /**
  * Every workspace in the organization, for an organization owner. It shows
@@ -36,6 +62,7 @@ export function OrganizationWorkspacesPage({
   candidates,
   currentUser,
   nextPage,
+  list,
   form,
 }: {
   workspaces: OrganizationWorkspaceView[]
@@ -43,20 +70,53 @@ export function OrganizationWorkspacesPage({
   candidates: OrganizationPersonView[]
   currentUser: string
   nextPage: string
+  list?: WorkspaceListQuery
   form: FormContext
 }) {
-  const [input, setInput] = useState('')
-  const [state, setState] = useState<StateFilter>('all')
-  const query = filterQuery(useDeferredValue(input))
-  // The filter matches the workspace name and its owners' names and emails.
-  const shown = workspaces.filter(
-    (w) =>
-      (state === 'all' || w.state === state) &&
-      query.matches(
-        w.displayName,
-        ...w.owners.flatMap((o) => [personLabel(o.profile), o.profile.email]),
-      ),
+  const [localInput, setLocalInput] = useState('')
+  const [localState, setLocalState] = useState<WorkspaceStateFilter>('all')
+
+  const { update, pageHref } = useListSearchParams(['page'])
+  const [serverInput, onServerInputChange] = useDebouncedQuery(
+    list?.query ?? '',
+    list ? (next) => update({ q: next.trim() || null }) : null,
   )
+
+  const input = list ? serverInput : localInput
+  const setInput = list ? onServerInputChange : setLocalInput
+  const state = list ? list.state : localState
+  const setState = (next: WorkspaceStateFilter) => {
+    if (list) update({ state: next === 'all' ? null : next })
+    else setLocalState(next)
+  }
+  const {
+    column: sortColumn,
+    direction: sortDirection,
+    control: sort,
+  } = useTableSort<WorkspaceSortColumn>({
+    defaultColumn: 'name',
+    server: list,
+    onUpdate: update,
+  })
+
+  const query = filterQuery(useDeferredValue(input))
+  const serverApplied = list?.serverApplied === true
+  const hasActiveFilter = state !== 'all' || Boolean(query.text)
+  // The filter matches the workspace name and its owners' names and emails.
+  const shown = serverApplied
+    ? workspaces
+    : sortWorkspaces(
+        workspaces.filter(
+          (w) =>
+            (state === 'all' || w.state === state) &&
+            query.matches(
+              w.displayName,
+              ...w.owners.flatMap((o) => [personLabel(o.profile), o.profile.email]),
+            ),
+        ),
+        sortColumn,
+        sortDirection,
+      )
   return (
     <ManagementLayout breadcrumbs={trail([], 'Workspaces')} titled compact>
       {/* The toolbar holds the page's title, so it stays when no rows do. */}
@@ -85,15 +145,28 @@ export function OrganizationWorkspacesPage({
         // Organization owners manage a workspace from its actions, not a page.
         staticRows
         columns={[
-          { label: 'Name', width: { fill: 2 } },
-          { label: 'State', width: 'fill' },
-          { label: 'Owners', width: { fill: 2 } },
+          { width: { fill: 2 } },
+          { width: 'fill' },
+          { width: { fill: 2 } },
           { ariaLabel: 'Actions', width: 48 },
         ]}
       >
-        <Table.Head />
-        {workspaces.length === 0 && <Table.Status>No workspaces on this page.</Table.Status>}
-        {workspaces.length > 0 && shown.length === 0 && (
+        <Table.Head>
+          <Table.Row>
+            <Table.SortHeading sort={sort} column="name">
+              Name
+            </Table.SortHeading>
+            <Table.SortHeading sort={sort} column="state">
+              State
+            </Table.SortHeading>
+            <Table.Heading>Owners</Table.Heading>
+            <Table.Heading ariaLabel="Actions" />
+          </Table.Row>
+        </Table.Head>
+        {shown.length === 0 && !hasActiveFilter && (
+          <Table.Status>No workspaces on this page.</Table.Status>
+        )}
+        {shown.length === 0 && hasActiveFilter && (
           <Table.Status>
             {query.text ? `No workspaces match “${query.text}”.` : 'No workspaces match.'}
           </Table.Status>
@@ -125,9 +198,7 @@ export function OrganizationWorkspacesPage({
         </Table.Body>
       </Table.Container>
       {nextPage && (
-        <Button.InternalLink to={`?page=${encodeURIComponent(nextPage)}`}>
-          Next workspaces
-        </Button.InternalLink>
+        <Button.InternalLink to={pageHref('page', nextPage)}>Next workspaces</Button.InternalLink>
       )}
     </ManagementLayout>
   )

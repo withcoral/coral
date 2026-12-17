@@ -53,6 +53,8 @@ fn candidates(now: i64) -> SelectStatement {
         )
         .expr_as(col("r", "workspace_id"), Alias::new("workspace"))
         .expr_as(col("r", "id"), Alias::new("run"))
+        .expr_as(col("r", "principal_id"), Alias::new("principal_id"))
+        .expr_as(col("r", "principal_kind"), Alias::new("principal_kind"))
         .expr_as(
             coral_workspace::history_repository::invoker_deadline(
                 column("r", "workspace_id"),
@@ -85,7 +87,7 @@ fn candidates(now: i64) -> SelectStatement {
         )
         .expr_as(
             Expr::case(
-                col("r", "principal_kind").eq("user"),
+                user_run("r"),
                 coral_provider::account::history_repository::pending_connection_deadline(
                     column("i", "workspace_id"),
                     column("r", "principal_id"),
@@ -105,6 +107,11 @@ fn requests(candidates: &SelectStatement) -> SelectStatement {
             .from_subquery(candidates.clone(), Alias::new("candidate"))
             .expr_as(col("candidate", "workspace"), Alias::new("workspace"))
             .expr_as(col("candidate", "run"), Alias::new("run"))
+            .expr_as(col("candidate", "principal_id"), Alias::new("principal_id"))
+            .expr_as(
+                col("candidate", "principal_kind"),
+                Alias::new("principal_kind"),
+            )
             .expr_as(Expr::val(kind), Alias::new("kind"))
             .expr_as(col("candidate", kind), Alias::new("request"))
             .expr_as(col("candidate", "call_path"), Alias::new("call_path"))
@@ -455,4 +462,206 @@ pub(crate) async fn queue(
         })
         .collect::<Result<Vec<_>, Error>>()?;
     Ok((queued, has_more))
+}
+
+/// Rings when a write may add a request to [`notification_recipients`] or
+/// remove one: a new Approval Request or one that left `pending`, and a
+/// `pending` Invocation that starts to wait for a connection, stops, or ends.
+/// A write of another module that changes the queue (a connection request's
+/// end, a Membership, a rule) rings nothing: a reader keeps a backstop.
+pub const NOTIFICATION_QUEUE: coral_db::Signal = coral_db::Signal::new("notification_queue");
+
+/// The columns of [`notification_recipients`] that a caller may name.
+pub mod notification_recipient_column {
+    /// The Workspace of the request.
+    pub const WORKSPACE: &str = "workspace";
+    /// The request's kind, as [`RequiredActionRequest::kind`](crate::RequiredActionRequest::kind) spells it.
+    pub const KIND: &str = "kind";
+    /// The request's id.
+    pub const REQUEST: &str = "request";
+    /// A User who can act on it.
+    pub const USER: &str = "user_id";
+    /// When the request expires.
+    pub const DEADLINE: &str = "deadline";
+    /// A Workspace Owner's Membership `updated_at`, which differs after a
+    /// change of role. Zero for the invoking User, whose role decides nothing.
+    pub const STAMP: &str = "recipient_stamp";
+    /// The kind of Principal that invoked, as `PrincipalKind` stores it.
+    /// [`RequiredActionRequest::notification_delay`](crate::RequiredActionRequest::notification_delay)
+    /// reads the wait from it.
+    pub const PRINCIPAL: &str = "principal_kind";
+}
+
+fn user_run(table: &str) -> sea_query::SimpleExpr {
+    col(table, "principal_kind").eq(coral_workspace::PrincipalKind::User.as_storage_str())
+}
+
+fn agent_run(table: &str) -> sea_query::SimpleExpr {
+    col(table, "principal_kind").eq(coral_workspace::PrincipalKind::Agent.as_storage_str())
+}
+
+/// Every current request with each User who can act on it: the same audience
+/// as the queue Reef reads. A User's own Approval Requests and Account
+/// Connection Requests name that User. An Agent's Approval Request names each
+/// Workspace Owner. One row for each request and User, however many Runs wait
+/// on a shared connection request.
+#[must_use]
+pub fn notification_recipients(now: coral_db::UnixNanos) -> SelectStatement {
+    use notification_recipient_column as c;
+    let fields = [
+        c::WORKSPACE,
+        c::KIND,
+        c::REQUEST,
+        c::USER,
+        c::STAMP,
+        c::PRINCIPAL,
+    ];
+    Query::select()
+        .from_subquery(notification_recipient_waits(now), Alias::new("waits"))
+        .columns(fields.map(Alias::new))
+        .expr_as(
+            Expr::col(Alias::new("expires")).min(),
+            Alias::new(c::DEADLINE),
+        )
+        .group_by_columns(fields.map(Alias::new))
+        .to_owned()
+}
+
+/// [`notification_recipients`] before its grouping: one row for each waiting
+/// Invocation and User, with every column of it but
+/// [`DEADLINE`](notification_recipient_column::DEADLINE). For a check that a
+/// recipient is queued: with no grouping between them, the database can
+/// carry the check's Workspace, request and User into the read, which it
+/// cannot carry through the grouped queue.
+#[must_use]
+pub fn notification_recipient_waits(now: coral_db::UnixNanos) -> SelectStatement {
+    use notification_recipient_column as c;
+    Query::select()
+        .from_subquery(requests(&candidates(now.get())), Alias::new("requests"))
+        .join_subquery(
+            JoinType::LeftJoin,
+            coral_workspace::history_repository::action_owners(),
+            Alias::new("owner"),
+            col("owner", "workspace_id")
+                .eq(col("requests", "workspace"))
+                .and(agent_run("requests")),
+        )
+        .expr_as(col("requests", "workspace"), Alias::new(c::WORKSPACE))
+        .expr_as(col("requests", "kind"), Alias::new(c::KIND))
+        .expr_as(col("requests", "request"), Alias::new(c::REQUEST))
+        .expr_as(
+            Expr::case(user_run("requests"), col("requests", "principal_id"))
+                .finally(col("owner", "user_id")),
+            Alias::new(c::USER),
+        )
+        .expr_as(
+            Expr::case(user_run("requests"), Expr::val(0_i64)).finally(col("owner", "updated_at")),
+            Alias::new(c::STAMP),
+        )
+        .expr_as(col("requests", "principal_kind"), Alias::new(c::PRINCIPAL))
+        .expr_as(col("requests", "request_deadline"), Alias::new("expires"))
+        .and_where(user_run("requests").or(col("owner", "user_id").is_not_null()))
+        .to_owned()
+}
+
+/// One current request as one recipient sees it, with the Run shown beside it.
+pub(crate) struct NotifiedRequest {
+    pub action: ActionEvidence,
+    pub workspace_label: String,
+    pub principal: coral_workspace::PrincipalKind,
+    pub agent_label: Option<String>,
+    pub provider: coral_provider::ProviderId,
+}
+
+/// The request, if `user` is one of its [`notification_recipients`] now. A
+/// shared connection request is read with the waiting Run whose deadline
+/// comes first, as the queue shows it.
+pub(crate) async fn notified_request(
+    tx: &mut Transaction<'_>,
+    user: &coral_workspace::UserId,
+    workspace: &WorkspaceId,
+    request: &RequiredActionRequest,
+    now: coral_db::UnixNanos,
+) -> Result<Option<NotifiedRequest>, Error> {
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        call_path: String,
+        provider_id: String,
+        provider_label: Option<String>,
+        principal_kind: String,
+        agent_label: Option<String>,
+        workspace_label: String,
+        run_deadline: i64,
+        request_deadline: i64,
+    }
+    // Only this one-row read needs the labels, not the queue scans.
+    let query = Query::select()
+        .from_subquery(requests(&candidates(now.get())), Alias::new("requests"))
+        .join_subquery(
+            JoinType::LeftJoin,
+            coral_workspace::history_repository::action_owners(),
+            Alias::new("owner"),
+            col("owner", "workspace_id")
+                .eq(col("requests", "workspace"))
+                .and(col("owner", "user_id").eq(user.as_str()))
+                .and(agent_run("requests")),
+        )
+        .columns(
+            [
+                "call_path",
+                "provider_id",
+                "provider_label",
+                "principal_kind",
+                "run_deadline",
+                "request_deadline",
+            ]
+            .map(|name| (Alias::new("requests"), Alias::new(name))),
+        )
+        .expr_as(
+            coral_workspace::history_repository::workspace_label(column("requests", "workspace")),
+            Alias::new("workspace_label"),
+        )
+        .expr_as(
+            coral_workspace::history_repository::agent_label(
+                column("requests", "workspace"),
+                column("requests", "principal_id"),
+            ),
+            Alias::new("agent_label"),
+        )
+        .and_where(col("requests", "workspace").eq(workspace.to_string()))
+        .and_where(col("requests", "kind").eq(request.kind()))
+        .and_where(col("requests", "request").eq(request.id()))
+        .and_where(
+            user_run("requests")
+                .and(col("requests", "principal_id").eq(user.as_str()))
+                .or(col("owner", "user_id").is_not_null()),
+        )
+        .order_by(
+            (Alias::new("requests"), Alias::new("run_deadline")),
+            sea_query::Order::Asc,
+        )
+        .order_by(
+            (Alias::new("requests"), Alias::new("run")),
+            sea_query::Order::Asc,
+        )
+        .limit(1)
+        .to_owned();
+    let row: Option<Row> = tx.fetch_optional(query).await?;
+    row.map(|row| {
+        Ok(NotifiedRequest {
+            action: ActionEvidence {
+                request: request.clone(),
+                first_call_path: row.call_path.clone(),
+                last_call_path: row.call_path,
+                provider_label: row.provider_label,
+                run_deadline: row.run_deadline,
+                request_deadline: row.request_deadline,
+            },
+            workspace_label: row.workspace_label,
+            principal: coral_workspace::PrincipalKind::from_storage_str(&row.principal_kind)?,
+            agent_label: row.agent_label,
+            provider: coral_provider::ProviderId::parse(&row.provider_id)?,
+        })
+    })
+    .transpose()
 }

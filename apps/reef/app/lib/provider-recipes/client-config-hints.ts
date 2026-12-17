@@ -32,4 +32,6 @@ export const CLIENT_CONFIG_HINT_GENERATORS: Record<
     `[Create a Slack app](${slackAppCreateLink(callbackUrl)}), then copy its client ID and client secret here. For help, read the [Slack setup guide](https://withcoral.com/docs/guides/providers/slack).`,
   datadog_mcp_redirect_allowlist: ({ signInUrl }) =>
     `Before you sign in, ask a Datadog admin to add the callback URL in ${datadogMcpSettingsLink(signInUrl)}.`,
+  github_app_install_link: () =>
+    "[Install Coral's GitHub App](https://github.com/apps/coral) on your GitHub account or organization to grant repository access. Or enter your own GitHub App client ID.",
 }

@@ -79,6 +79,7 @@ flate2 = "1"
 futures-util = "0.3"
 http = "1"
 http-body = "1"
+httpdate = "1"
 hyper-util = "0.1"
 indexmap = "2"
 jsonschema = { version = "0.64.0", default-features = false }
@@ -158,6 +159,7 @@ url = "2"
 unicode-general-category = "1.1"
 unicode-id-start = "1"
 unicode-normalization = "0.1"
+web-push-native = { version = "0.6", default-features = false }
 uuid = { version = "1", features = ["serde", "v4"] }
 # The build downloads V8 as a prebuilt archive. A new version needs new
 # digests in [workspace.metadata.v8-archive] below.
@@ -183,6 +185,7 @@ coral-tools = { path = "crates/coral-tools" }
 coral-grpc = { path = "crates/coral-grpc" }
 coral-identifier = { path = "crates/coral-identifier" }
 coral-mcp = { path = "crates/coral-mcp" }
+coral-notifications = { path = "crates/coral-notifications" }
 coral-outbound = { path = "crates/coral-outbound" }
 coral-policy = { path = "crates/coral-policy" }
 coral-provider = { path = "crates/coral-provider" }

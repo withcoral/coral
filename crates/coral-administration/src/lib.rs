@@ -46,6 +46,7 @@
 //! Tools removes current Private Tools and writes private deletion evidence;
 //! Policy removes the exact rules that name those Private Tools;
 //! Auth retires the Refresh Grants for the access being removed.
+//! Notifications removes subscriptions when Organization Membership ends.
 //! Workspace then removes authority in the caller's transaction. Standalone
 //! commands open and commit that transaction; [`AccessLifecycleModule::apply_in_transaction`]
 //! joins an existing one without committing. Any failed facet or lifecycle event
@@ -62,11 +63,12 @@
 //! Owner the stores granted to their Workspace.
 //!
 //! This Module depends on Workspace (with its Organization governance), Provider,
-//! Tools, Policy, Auth, Secret Store, and the private database foundation. It
+//! Tools, Policy, Auth, Notifications, Secret Store, and the private database foundation. It
 //! never calls Run or Task, deletes retained history, initializes a compiler, or
 //! performs network revocation. For access removal, current authority at the
 //! commit is sufficient to block later dispatch at the Policy Enforcement Point;
 //! no post-commit cleanup is required.
+mod credentials;
 mod logins;
 mod people_directory;
 mod private_tools;
@@ -76,8 +78,10 @@ mod shared_tools;
 mod sub_agent_model;
 mod tool_rules;
 mod upstream_lifecycle;
+mod web_push;
 mod workspaces;
 
+pub use credentials::{change_web_session_password, consume_credential_link};
 pub use logins::LoginWorkflow;
 pub use people_directory::{
     DIRECTORY_REQUEST_TIMEOUT, DirectoryHook, DirectoryToken, InvitedOrganizationMember,
@@ -94,6 +98,7 @@ pub use upstream_lifecycle::{
     DesignateOwner, DesignatedOwner, LifecycleError, LifecycleTarget, MemberSyncOutcome,
     SyncMember, UpstreamLifecycleWorkflow,
 };
+pub use web_push::{SubscriptionChange, update_web_push};
 pub use workspaces::WorkspaceWorkflow;
 
 use coral_db::{Database, Transaction};
@@ -244,6 +249,9 @@ impl AccessLifecycleModule {
             tx, context, &prepared,
         )
         .await?;
+        if let Some(user) = prepared.departing_organization_member() {
+            coral_notifications::remove_user_subscriptions_in_transaction(tx, user).await?;
+        }
         self.workspaces
             .apply_access_removal_in_transaction(tx, context, prepared)
             .await?;

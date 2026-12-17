@@ -25,6 +25,8 @@ export const container = style({
   display: 'flex',
   flexDirection: 'column',
   height: '100%',
+  // Below a notice in a column, the page shrinks to the height that is left.
+  minHeight: 0,
   minWidth: 0,
   overflow: 'hidden',
 })
@@ -117,14 +119,14 @@ export const frame = recipe({
       false: {},
       true: { height: '100%', minHeight: 0 },
     },
-    // Beside a panel, the content ends at the split, as wide as a form. The
-    // page's other gutters stay.
+    // Beside a panel, the content ends at the split, 560px wide: room for a
+    // form, or for two cards side by side. The page's other gutters stay.
     beside: {
       false: {},
       true: {
         justifySelf: 'end',
         marginInline: 0,
-        maxWidth: 480,
+        maxWidth: 560 + 2 * PANEL_GUTTER_PX,
         paddingInline: PANEL_GUTTER_PX,
         '@media': {
           [stacked]: { justifySelf: 'stretch', maxWidth: 'none', paddingInline: 24 },

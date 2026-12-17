@@ -76,11 +76,14 @@ async function startProcess(
   log: string,
   {
     privateValues = [],
+    privateReplacements = [],
     reserved = [],
     note,
   }: {
     /** Values that never leave this process: each copy of the output redacts them. */
     privateValues?: string[]
+    /** Pattern replacements applied before output leaves this process, to logs or errors. */
+    privateReplacements?: readonly [RegExp, string][]
     reserved?: PortReservation[]
     /** A line for the log before the child's own output. */
     note?: string
@@ -97,9 +100,12 @@ async function startProcess(
   let failed: Error | undefined
   // Every copy of the output that leaves this process, to the log or in an error.
   const redact = (text: string) =>
-    privateValues.reduce(
-      (redacted, value) => (value ? redacted.replaceAll(value, '[redacted]') : redacted),
-      text,
+    privateReplacements.reduce(
+      (redacted, [pattern, replacement]) => redacted.replace(pattern, replacement),
+      privateValues.reduce(
+        (redacted, value) => (value ? redacted.replaceAll(value, '[redacted]') : redacted),
+        text,
+      ),
     )
   let writes = Promise.resolve()
   child.on('error', (error) => {
@@ -151,6 +157,10 @@ async function startProcess(
     pid: child.pid,
     /** Throws if the child has exited, as `match` does. */
     running,
+    /** Returns the first capture of `pattern` in output already read, without waiting. */
+    matched(pattern: RegExp) {
+      return output.match(pattern)?.[1]
+    },
     async match(pattern: RegExp) {
       const deadline = Date.now() + 30_000
       while (Date.now() < deadline) {
@@ -236,6 +246,10 @@ interface StackOptions {
   sessionLifetimes?: SessionLifetimes
   /** Configures SAML 2.0 sign-in instead of OIDC on a scenario's own stack. */
   saml?: boolean
+  /** The Web Push scenario serves Reef behind HTTPS and drives directory sync. */
+  webPush?: { origin: string; host: string; enabled: boolean }
+  /** Configures Built-in Sign-in instead of OIDC on a scenario's own stack. */
+  builtIn?: boolean
 }
 
 const STARTUP_ATTEMPTS = 3
@@ -256,6 +270,15 @@ export async function startStack(options: StackOptions) {
   }
   if (options.multiInstance && !options.postgresURL) {
     throw new Error('Several Coral Instances share one Postgres database')
+  }
+  if (options.builtIn && !options.authenticated) {
+    throw new Error('Built-in Sign-in requires an authenticated stack')
+  }
+  if (options.saml && !options.authenticated) {
+    throw new Error('SAML Sign-in requires an authenticated stack')
+  }
+  if (options.saml && options.builtIn) {
+    throw new Error('SAML and Built-in Sign-in cannot both be configured')
   }
   const attempts = options.postgresURL ? 1 : STARTUP_ATTEMPTS
   for (let attempt = 1; ; attempt++) {
@@ -346,11 +369,18 @@ async function startStackOnce(options: StackOptions, attempt: number) {
         stateDirs,
         proxy,
         options.sessionLifetimes,
-        options.saml ? { tlsFixtures: samlTlsFixtures } : undefined,
+        options.saml
+          ? { kind: 'saml', tlsFixtures: samlTlsFixtures }
+          : options.builtIn
+            ? { kind: 'built-in' }
+            : { kind: 'oidc' },
+        options.webPush?.origin,
       )
     } else localWeb = await reservePort()
     // The address provider fixtures use, so `[outbound]` treats the store as it treats them.
-    if (options.authenticated && options.fixtures)
+    // Built-in Sign-in runs in every Edition without an Enterprise License; omit the
+    // enterprise KV v2 Secret Store fixture so builtIn stacks start unlicensed.
+    if (options.authenticated && options.fixtures && !options.builtIn)
       secretStore = await startSecretStoreFixture(options.fixtures)
     // The covering test License sets the Enterprise Edition, so enterprise features
     // (the KV v2 Secret Store and SAML sign-in) run. Only a build without a Release
@@ -387,6 +417,7 @@ async function startStackOnce(options: StackOptions, attempt: number) {
     const instances: Backend[] = []
     // The Coral Instance id each printed, which the Runs it holds record.
     const instanceIds: string[] = []
+    let claimURL: string | undefined
     for (const [index, stateDir] of stateDirs.entries()) {
       await writeFile(
         join(stateDir, 'config.toml'),
@@ -400,6 +431,13 @@ async function startStackOnce(options: StackOptions, attempt: number) {
           // With semantic search on, each instance downloads the model
           // (133 MB) from GitHub and runs the Embedder.
           '[search]\nsemantic_search_enabled = false\n' +
+          (options.webPush
+            ? '[notifications]\nweb_push = ' +
+              options.webPush.enabled +
+              '\npush_hosts = [' +
+              JSON.stringify(options.webPush.host) +
+              ']\n'
+            : '') +
           (options.privateNetworkAccess
             ? `[outbound]\nprivate_networks = "${options.privateNetworkAccess}"\n`
             : '') +
@@ -434,6 +472,9 @@ bind = '127.0.0.1:0'
             ...(authentication ? Object.values(authentication.coralEnv) : []),
             ...(secretStore ? [secretStore.secretId, ...Object.values(envSecretStore.env)] : []),
           ],
+          privateReplacements: options.builtIn
+            ? [[/(\/claim\?value=)[^\s]+/g, '$1[redacted]']]
+            : [],
           reserved: authentication?.coralPorts(index),
           note,
         },
@@ -441,6 +482,18 @@ bind = '127.0.0.1:0'
       processes.push(coral)
       if (coral.pid !== undefined) coralPids.push(coral.pid)
       instanceIds.push(await coral.match(/Coral Instance (\S+) started/))
+      if (options.builtIn) {
+        // Coral prints the first-Owner claim link (when unclaimed) before
+        // `Coral Instance <id> started`, so reading synchronously never blocks
+        // on an already-claimed database.
+        claimURL ??= coral.matched(
+          /^No organization owner yet\. To claim this Coral, open: (https?:\/\/\S+)\r?\n/m,
+        )
+        const mode = await coral.match(/^Coral sign-in mode: (\S+)\r?\n/m)
+        if (mode !== 'built-in') {
+          throw new Error(`Expected Coral sign-in mode 'built-in', got '${mode}'`)
+        }
+      }
       const grpcURL = await coral.match(
         /Coral gRPC server listening on (http:\/\/127\.0\.0\.1:\d+)/,
       )
@@ -510,11 +563,10 @@ bind = '127.0.0.1:0'
     )
     processes.push(reef)
     const port = await reef.match(/Coral web listening on .*:(\d+)/)
-    const baseURL = `http://127.0.0.1:${port}`
-    const expectedWebURL = authentication?.webEnv.CORAL_WEB_PUBLIC_URL ?? localWeb?.url
-    if (baseURL !== expectedWebURL)
-      throw new Error('Reef did not bind its configured handoff origin')
-    await ready(baseURL)
+    const reefURL = `http://127.0.0.1:${port}`
+    if (reefURL !== webPort?.url) throw new Error('Reef did not bind its configured handoff origin')
+    await ready(reefURL)
+    const baseURL = authentication?.webEnv.CORAL_WEB_PUBLIC_URL ?? reefURL
     const target: Target = {
       name: options.probes
         ? 'harness'
@@ -541,7 +593,11 @@ bind = '127.0.0.1:0'
     }
     return {
       target,
+      reefURL,
+      lifecycle: authentication?.lifecycle,
+      sqliteFile: join(stateDirs[0], 'coral.db'),
       saml: authentication?.saml,
+      claimURL,
       stop,
       pids: processes.map((child) => child.pid),
     }

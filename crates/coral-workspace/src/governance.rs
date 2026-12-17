@@ -135,22 +135,32 @@ impl WorkspaceModule {
             &crate::organization::current_user(&mut tx, actor.user_id()).await?,
         )?;
         let page = crate::repository::workspaces_page(&mut tx, request).await?;
-        let workspace_ids: Vec<&WorkspaceId> = page.items.iter().map(Workspace::id).collect();
-        let mut owners = owners_for_workspaces(&mut tx, &workspace_ids).await?;
+        let projected = project_organization_workspace_page(&mut tx, page).await?;
         tx.commit().await?;
-        let items = page
-            .items
-            .into_iter()
-            .map(|workspace| OrganizationWorkspace {
-                metadata: workspace.metadata(),
-                owners: owners.remove(workspace.id()).unwrap_or_default(),
-                workspace,
-            })
-            .collect();
-        Ok(Page {
-            items,
-            next_after: page.next_after,
-        })
+        Ok(projected)
+    }
+
+    /// Lists one sorted, filtered forward page of every Workspace in the
+    /// Organization, with its state and designated Owners.
+    ///
+    /// # Errors
+    ///
+    /// Rejects oversized page requests or mismatched cursors, or requires
+    /// current Organization Owner authority.
+    pub async fn list_organization_workspaces_query(
+        &self,
+        actor: &AuthenticatedUser,
+        query: &crate::OrganizationWorkspaceQuery,
+    ) -> Result<Page<OrganizationWorkspace, crate::OrganizationWorkspaceCursor>, Error> {
+        crate::management::require_page_size(query.size)?;
+        let mut tx = self.database.begin_read_snapshot().await?;
+        require_organization_owner(
+            &crate::organization::current_user(&mut tx, actor.user_id()).await?,
+        )?;
+        let page = crate::repository::workspaces_query(&mut tx, query).await?;
+        let projected = project_organization_workspace_page(&mut tx, page).await?;
+        tx.commit().await?;
+        Ok(projected)
     }
 
     /// Inspects one Workspace as an Organization Owner sees it.
@@ -289,6 +299,27 @@ impl WorkspaceModule {
         tx.commit().await?;
         Ok(())
     }
+}
+
+async fn project_organization_workspace_page<C>(
+    tx: &mut Transaction<'_>,
+    page: Page<Workspace, C>,
+) -> Result<Page<OrganizationWorkspace, C>, Error> {
+    let workspace_ids: Vec<&WorkspaceId> = page.items.iter().map(Workspace::id).collect();
+    let mut owners = owners_for_workspaces(tx, &workspace_ids).await?;
+    let items = page
+        .items
+        .into_iter()
+        .map(|workspace| OrganizationWorkspace {
+            metadata: workspace.metadata(),
+            owners: owners.remove(workspace.id()).unwrap_or_default(),
+            workspace,
+        })
+        .collect();
+    Ok(Page {
+        items,
+        next_after: page.next_after,
+    })
 }
 
 async fn organization_workspace(

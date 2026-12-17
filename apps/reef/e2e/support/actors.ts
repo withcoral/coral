@@ -28,8 +28,9 @@ export async function newUser(
   label: string,
   emailVerified = true,
   email?: string,
+  target = authenticatedTarget(),
 ): Promise<SyntheticUser> {
-  const { authentication } = authenticatedTarget()
+  const { authentication } = target
   const response = await fetch(`${authentication.oidcURL}/fixture/accounts`, {
     method: 'POST',
     signal: test.signal,
@@ -201,8 +202,7 @@ export async function browserOAuthIdentity(
 }
 
 /** A genuine User OAuth grant for the exact Workspace MCP resource, not a Reef token. */
-export async function mcpToken(page: Page, workspace: string) {
-  const target = authenticatedTarget()
+export async function mcpToken(page: Page, workspace: string, target = authenticatedTarget()) {
   // Public HTTP validates the exact resource audience. coral_audience=mcp
   // instead selects the private first-party MCP audience, not this endpoint.
   return oauthToken(page, `${target.mcpURL}/workspaces/${workspace}/mcp`, undefined, target)

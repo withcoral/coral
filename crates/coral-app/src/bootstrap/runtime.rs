@@ -31,9 +31,10 @@ pub struct Extensions {
     /// The Secret Store kinds this binary adds to the `env` kind every build
     /// has. A store of any other kind shows as a kind the build lacks.
     pub secret_store_kinds: coral_secret_store::SecretStoreKinds,
-    /// The sign-in modes this binary adds to the `oidc` mode every build
-    /// has. A `mode` in `[auth.provider]` that names no mode refuses the start.
-    /// `oidc` is the build's own: a mode registered under that name never runs.
+    /// The sign-in modes this binary adds to the `oidc` and `built-in` modes
+    /// every build has. A `mode` in `[auth.provider]` that names no mode
+    /// refuses the start. `oidc` and `built-in` are the build's own: a mode
+    /// registered under either name never runs.
     pub sign_in_modes: coral_sign_in::SignInModes,
     /// The Enterprise Features this binary contains, which Reef shows with
     /// their state. Core registers none.

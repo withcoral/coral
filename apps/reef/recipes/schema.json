@@ -162,15 +162,15 @@
     "servers": {
       "type": "object",
       "propertyNames": {
-        "$ref": "#/$defs/__schema51"
+        "$ref": "#/$defs/__schema54"
       },
       "additionalProperties": {
         "anyOf": [
           {
-            "$ref": "#/$defs/__schema52"
+            "$ref": "#/$defs/__schema55"
           },
           {
-            "$ref": "#/$defs/__schema53"
+            "$ref": "#/$defs/__schema56"
           }
         ],
         "description": "The server for one servers declaration in the OpenAPI document: a base_url, or one of its declared URLs with values for its variables."
@@ -179,7 +179,7 @@
     "request_headers": {
       "type": "object",
       "propertyNames": {
-        "$ref": "#/$defs/__schema55"
+        "$ref": "#/$defs/__schema58"
       },
       "additionalProperties": {
         "$ref": "#/$defs/__schema13"
@@ -193,19 +193,19 @@
         "servers": {
           "type": "object",
           "propertyNames": {
-            "$ref": "#/$defs/__schema51"
+            "$ref": "#/$defs/__schema54"
           },
           "additionalProperties": {
             "type": "object",
             "properties": {
               "label": {
-                "$ref": "#/$defs/__schema56"
+                "$ref": "#/$defs/__schema59"
               },
               "description": {
-                "$ref": "#/$defs/__schema57"
+                "$ref": "#/$defs/__schema60"
               },
               "documentation_url": {
-                "$ref": "#/$defs/__schema58"
+                "$ref": "#/$defs/__schema61"
               }
             },
             "additionalProperties": false,
@@ -540,6 +540,9 @@
             },
             "authorization_parameters": {
               "$ref": "#/$defs/__schema42"
+            },
+            "client_config_hint_generator": {
+              "$ref": "#/$defs/__schema45"
             }
           },
           "required": [
@@ -556,7 +559,7 @@
           "type": "object",
           "properties": {
             "method": {
-              "$ref": "#/$defs/__schema45"
+              "$ref": "#/$defs/__schema47"
             },
             "label": {
               "$ref": "#/$defs/__schema1"
@@ -581,6 +584,9 @@
             },
             "scope_format": {
               "$ref": "#/$defs/__schema40"
+            },
+            "client_config_hint_generator": {
+              "$ref": "#/$defs/__schema48"
             }
           },
           "required": [
@@ -597,7 +603,7 @@
           "type": "object",
           "properties": {
             "method": {
-              "$ref": "#/$defs/__schema46"
+              "$ref": "#/$defs/__schema49"
             },
             "label": {
               "$ref": "#/$defs/__schema1"
@@ -609,22 +615,22 @@
               "$ref": "#/$defs/__schema18"
             },
             "flow": {
-              "$ref": "#/$defs/__schema47"
+              "$ref": "#/$defs/__schema50"
             },
             "client": {
               "$ref": "#/$defs/__schema35"
             },
             "scopes": {
-              "$ref": "#/$defs/__schema48"
+              "$ref": "#/$defs/__schema51"
             },
             "scope_format": {
               "$ref": "#/$defs/__schema40"
             },
             "authorization_parameters": {
-              "$ref": "#/$defs/__schema49"
+              "$ref": "#/$defs/__schema52"
             },
             "client_config_hint_generator": {
-              "$ref": "#/$defs/__schema50"
+              "$ref": "#/$defs/__schema53"
             }
           },
           "required": [
@@ -1027,40 +1033,50 @@
       "$ref": "#/$defs/__schema0"
     },
     "__schema45": {
-      "type": "string",
-      "const": "oauth_device_code"
+      "$ref": "#/$defs/__schema46"
     },
     "__schema46": {
       "type": "string",
-      "const": "oauth_discovery"
+      "enum": [
+        "slack_app_create_link",
+        "datadog_mcp_redirect_allowlist",
+        "github_app_install_link"
+      ],
+      "description": "A Reef helper that writes help below the client ID field, such as a link that creates an OAuth application or installs a GitHub App."
     },
     "__schema47": {
+      "type": "string",
+      "const": "oauth_device_code"
+    },
+    "__schema48": {
+      "$ref": "#/$defs/__schema46"
+    },
+    "__schema49": {
+      "type": "string",
+      "const": "oauth_discovery"
+    },
+    "__schema50": {
       "type": "string",
       "enum": [
         "authorization_code",
         "device_code"
       ]
     },
-    "__schema48": {
+    "__schema51": {
       "$ref": "#/$defs/__schema38"
     },
-    "__schema49": {
+    "__schema52": {
       "$ref": "#/$defs/__schema43"
     },
-    "__schema50": {
-      "type": "string",
-      "enum": [
-        "slack_app_create_link",
-        "datadog_mcp_redirect_allowlist"
-      ],
-      "description": "A Reef helper that writes help below the client ID field, such as a link that creates the OAuth application."
+    "__schema53": {
+      "$ref": "#/$defs/__schema46"
     },
-    "__schema51": {
+    "__schema54": {
       "type": "string",
       "maxLength": 1024,
       "pattern": "^#\\/(?:servers|(?:paths|components\\/pathItems)\\/.+\\/servers)$"
     },
-    "__schema52": {
+    "__schema55": {
       "type": "object",
       "properties": {
         "base_url": {
@@ -1072,7 +1088,7 @@
       ],
       "additionalProperties": false
     },
-    "__schema53": {
+    "__schema56": {
       "type": "object",
       "properties": {
         "declared_url": {
@@ -1108,7 +1124,7 @@
                     "$ref": "#/$defs/__schema0"
                   },
                   "values": {
-                    "$ref": "#/$defs/__schema54"
+                    "$ref": "#/$defs/__schema57"
                   }
                 },
                 "required": [
@@ -1127,7 +1143,7 @@
       ],
       "additionalProperties": false
     },
-    "__schema54": {
+    "__schema57": {
       "type": "object",
       "propertyNames": {
         "$ref": "#/$defs/__schema8"
@@ -1138,7 +1154,7 @@
       "minProperties": 1,
       "maxProperties": 100
     },
-    "__schema55": {
+    "__schema58": {
       "type": "string",
       "minLength": 1,
       "maxLength": 256,
@@ -1165,13 +1181,13 @@
       },
       "$ref": "#/$defs/__schema24"
     },
-    "__schema56": {
+    "__schema59": {
       "$ref": "#/$defs/__schema1"
     },
-    "__schema57": {
+    "__schema60": {
       "$ref": "#/$defs/__schema2"
     },
-    "__schema58": {
+    "__schema61": {
       "$ref": "#/$defs/__schema7"
     }
   },

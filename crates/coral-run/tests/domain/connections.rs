@@ -224,6 +224,25 @@ impl WaitingConnection {
     }
 }
 
+/// Catches: an Invocation that stops waiting for a connection with no ring
+/// of the notification queue signal, so that its delivery waits for a
+/// backstop. The ring is the Run's own write, not the connection's.
+#[tokio::test]
+async fn an_invocation_whose_connection_completes_rings_the_notification_queue() {
+    let waiting = WaitingConnection::new().await;
+    let mut queue = waiting
+        .fixture
+        .database
+        .subscribe_signal(crate::history_repository::NOTIFICATION_QUEUE)
+        .expect("subscribe to the notification queue signal");
+    let authorization = waiting.start_connecting().await;
+    waiting.submit(&authorization, "caller-canary").await;
+    tokio::time::timeout(EVENTUALLY, queue.changed())
+        .await
+        .expect("the Invocation that got its credentials rings the signal")
+        .expect("the signal is available");
+}
+
 /// What ends a connection request while an Invocation waits on it.
 #[derive(Debug, Clone, Copy)]
 enum GateLoss {

@@ -1,6 +1,7 @@
 import {
   MousePointerClick,
   Activity,
+  Braces,
   BrainCog,
   ChartNoAxesColumn,
   Circle,
@@ -47,6 +48,7 @@ import {
 export const lucideIcons = {
   MousePointerClick,
   Activity,
+  Braces,
   BrainCog,
   ChartNoAxesColumn,
   Circle,

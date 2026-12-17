@@ -11,6 +11,7 @@ import { listAllProviders, providerPath } from '@/lib/providers.server'
 import {
   recipeConfiguration,
   recipeDocumentationUrl,
+  recipeOAuthClient,
 } from '@/lib/provider-recipes/configuration.server'
 import {
   loadAttempt,
@@ -86,6 +87,8 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
       // The chosen recipe fills in a first configuration, checked against what Coral read.
       recipeConfiguration:
         setup && chosen ? recipeConfiguration(chosen, setup, { callbackUrl }) : null,
+      // What the recipe says about its OAuth application across configuration and sign-in.
+      recipeOAuthClient: setup && chosen ? recipeOAuthClient(chosen, setup, { callbackUrl }) : null,
       // Where to find the credentials the account step asks for.
       recipeDocumentationUrl:
         setup && chosen ? recipeDocumentationUrl(chosen, setup.credentialMethod) : null,

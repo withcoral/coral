@@ -14,7 +14,7 @@ export interface PausedExecutionsBannerProps {
 }
 
 /**
- * Global banner shown across Reef when managed Cloud program executions are
+ * Global banner shown across Reef when managed Cloud program runs are
  * paused (`payment_required` or `spend_limit_reached`), while keeping Reef open.
  */
 export function PausedExecutionsBanner({
@@ -27,7 +27,7 @@ export function PausedExecutionsBanner({
     reason === 'payment_required' ? (
       <Banner
         variant="error"
-        title="Program executions are paused: payment required"
+        title="Program runs are paused: payment required"
         action={
           organizationOwner ? (
             <BillingPortalForm action={settingsPath.organizationBilling} csrf={form.csrf} size="32">
@@ -37,13 +37,13 @@ export function PausedExecutionsBanner({
         }
       >
         {organizationOwner
-          ? 'Update your payment method in Stripe to resume program executions.'
+          ? 'Update your payment method in Stripe to resume program runs.'
           : 'Ask an organization owner to update the payment method in Billing & Usage.'}
       </Banner>
     ) : (
       <Banner
         variant="warning"
-        title="Program executions are paused: monthly spend limit reached"
+        title="Program runs are paused: monthly overage limit reached"
         action={
           organizationOwner ? (
             <Button.InternalLink
@@ -51,14 +51,14 @@ export function PausedExecutionsBanner({
               to={`${settingsPath.organizationBilling}#spend-limit`}
               variant="secondary"
             >
-              Adjust spend limit
+              Adjust overage limit
             </Button.InternalLink>
           ) : undefined
         }
       >
         {organizationOwner
-          ? 'Increase or remove your monthly spend limit to resume program executions.'
-          : 'Ask an organization owner to increase or remove the monthly spend limit.'}
+          ? 'Increase or remove your monthly overage limit to resume program runs.'
+          : 'Ask an organization owner to increase or remove the monthly overage limit.'}
       </Banner>
     )
 

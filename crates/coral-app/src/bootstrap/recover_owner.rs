@@ -12,7 +12,6 @@ use std::sync::Arc;
 
 use coral_auth::credential_links::{self, OwnerRecoveryError};
 use coral_db::{Clock, Database, SystemClock, UnixNanos};
-use url::Url;
 use zeroize::Zeroizing;
 
 use super::env::AppEnvironment;
@@ -20,7 +19,6 @@ use super::error::AppError;
 use super::runtime::Extensions;
 use super::server::resolve_database_config_with;
 use super::server_config::LoadedServerConfig;
-use crate::auth::BuiltInAvailability;
 use crate::state::{SchemaCheck, check_exact_database_schema};
 
 /// Inputs for [`recover_owner`].
@@ -33,9 +31,6 @@ pub struct OwnerRecovery {
     extensions: Extensions,
     /// The clock this command reads. Without one, the host's clock.
     clock: Option<Arc<dyn Clock>>,
-    /// Enables `mode = "built-in"` in test configurations before #3608 opens
-    /// it in every build.
-    built_in_sign_in: BuiltInAvailability,
 }
 
 impl OwnerRecovery {
@@ -180,10 +175,7 @@ async fn recover_owner_with_env(
         .map_err(RecoverOwnerError::Config)?;
     let captured = LoadedServerConfig::load(&layout).map_err(RecoverOwnerError::Config)?;
     let Some(auth_public_url) = captured
-        .built_in_auth_public_url(
-            &recovery.extensions.sign_in_modes,
-            recovery.built_in_sign_in,
-        )
+        .built_in_auth_public_url(&recovery.extensions.sign_in_modes)
         .map_err(RecoverOwnerError::Config)?
     else {
         return Err(RecoverOwnerError::NotBuiltInSignIn);
@@ -204,7 +196,8 @@ async fn recover_owner_with_env(
     let issued = credential_links::recover_owner(&database, email, now).await;
     database.close().await;
     let issued = issued.map_err(map_recovery_error)?;
-    let url = credential_link_url(&auth_public_url, &issued.value);
+    let url = credential_links::credential_link_url(&auth_public_url, issued.value.expose())
+        .into_zeroizing();
     Ok(RecoveredOwnerLink {
         url,
         expires_at: issued.expires_at,
@@ -225,18 +218,6 @@ fn map_recovery_error(error: OwnerRecoveryError) -> RecoverOwnerError {
             RecoverOwnerError::Organization(org_error)
         }
     }
-}
-
-/// Builds `<listeners.auth.public_url>/credential-link?value=<value>`.
-fn credential_link_url(
-    auth_public_url: &Url,
-    value: &credential_links::CredentialLinkValue,
-) -> Zeroizing<String> {
-    let mut url = auth_public_url.clone();
-    url.set_path("/credential-link");
-    url.set_query(None);
-    url.query_pairs_mut().append_pair("value", value.expose());
-    Zeroizing::new(url.into())
 }
 
 #[cfg(test)]
@@ -261,7 +242,6 @@ mod tests {
         OwnerRecovery, RecoverOwnerError, RecoveredOwnerLink, recover_owner_with_env,
         resolve_database_config_with,
     };
-    use crate::auth::BuiltInAvailability;
     use crate::auth::test_config::test_modes;
     use crate::bootstrap::{AppError, Extensions};
     use crate::state::{AppStateLayout, initialize_state};
@@ -310,12 +290,9 @@ mod tests {
     }
 
     fn test_recovery(config_dir: &Path, clock: Arc<ManualClock>) -> OwnerRecovery {
-        OwnerRecovery {
-            config_dir: Some(config_dir.to_path_buf()),
-            clock: Some(clock),
-            built_in_sign_in: BuiltInAvailability::Enabled,
-            ..OwnerRecovery::default()
-        }
+        OwnerRecovery::new()
+            .with_config_dir(config_dir)
+            .with_clock(clock)
     }
 
     async fn seed_email(db: &Arc<Database>, user: &coral_workspace::UserId, email: &str) {
@@ -660,38 +637,29 @@ mod tests {
             );
         }
 
-        // Disabled built-in mode (default before #3608) and unknown/misspelled modes
-        // surface auth configuration refusals rather than NotBuiltInSignIn.
-        for (case, config, enabled_build) in [
-            (
-                "disabled built-in build",
-                built_in_config(AUTH_PUBLIC_URL, &db_section),
-                false,
-            ),
-            (
-                "misspelled mode",
-                built_in_config(AUTH_PUBLIC_URL, &db_section)
-                    .replace("mode = 'built-in'", "mode = 'builtin'"),
-                true,
-            ),
-        ] {
-            let dir = TempDir::new().unwrap();
-            coral_test_support::write_server_config(dir.path(), &config);
-            let recovery = if enabled_build {
-                test_recovery(dir.path(), Arc::clone(&clock))
-            } else {
-                OwnerRecovery::new()
-                    .with_config_dir(dir.path())
-                    .with_clock(Arc::clone(&clock) as Arc<dyn coral_db::Clock>)
-            };
-            let err = recover_owner_with_env("owner@example.test", recovery, &read_env)
-                .await
-                .expect_err(case);
-            assert!(
-                matches!(err, RecoverOwnerError::Config(AppError::Auth(_))),
-                "{case}: {err:?}"
-            );
-        }
+        // Unknown/misspelled modes surface auth configuration refusals rather
+        // than NotBuiltInSignIn.
+        let dir = TempDir::new().unwrap();
+        coral_test_support::write_server_config(
+            dir.path(),
+            &built_in_config(AUTH_PUBLIC_URL, &db_section)
+                .replace("mode = 'built-in'", "mode = 'builtin'"),
+        );
+        let err = recover_owner_with_env(
+            "owner@example.test",
+            test_recovery(dir.path(), Arc::clone(&clock)),
+            &read_env,
+        )
+        .await
+        .expect_err("misspelled mode");
+        assert!(
+            matches!(err, RecoverOwnerError::Config(AppError::Auth(_))),
+            "misspelled mode: {err:?}"
+        );
+        assert!(
+            err.to_string().contains("`built-in`"),
+            "misspelled mode error must list `built-in`: {err}"
+        );
         assert_eq!(credential_link_rows(&db).await, links_before);
         assert_eq!(ledger_rows(&db).await, ledger_before);
     }

@@ -1,7 +1,5 @@
 import type { CloudPausedReason } from '@/lib/edition'
 
-export type CloudPlanId = 'team' | 'enterprise'
-
 export type CloudSubscriptionStateId =
   | 'trialing'
   | 'active'
@@ -13,50 +11,73 @@ export type CloudSubscriptionStateId =
 
 export type CloudCollectionMethodId = 'charge_automatically' | 'send_invoice'
 
+export interface BillingOption {
+  name: string
+  price: string
+  cadence: string
+  allowance: string
+  lead: string
+  highlights: string[]
+  current: boolean
+  contactSales: boolean
+  change: { id: string; label: string; confirmation: string; primary: boolean } | null
+}
+
 export interface CloudBillingView {
-  plan: CloudPlanId
-  scheduledPlan: CloudPlanId | null
+  plans: BillingOption[]
+  scheduledChange: string | null
+  overageRate: string | null
+  portalLabel: string | null
+  canSetSpendLimit: boolean
   state: CloudSubscriptionStateId
   trialEndsAt: string | null
   trialDaysLeft: number | null
   currentPeriodStart: string
   currentPeriodEnd: string
-  selfServe: boolean
   collectionMethod: CloudCollectionMethodId
   executions: {
     used: number
-    included: number
-    estimatedOverageCents: number
+    included: number | null
+    estimatedOverageCents: number | null
   }
   monthlySpendLimitCents: number | null
   executionsPausedReason: CloudPausedReason | null
 }
 
-export function minSpendLimitDollars(plan: CloudPlanId): number {
-  return plan === 'enterprise' ? 499 : 99
-}
+const MAX_SAFE_CENTS = BigInt(Number.MAX_SAFE_INTEGER)
 
 /**
- * Parses an owner-entered USD amount (for example `150` or `150.50`) into integer
- * cents, or returns `null` when malformed or below the plan's base fee (`$99` / `$499`).
+ * Parses an owner-entered USD overage limit (for example `0`, `25`, `1,000`, or `150.50`)
+ * into non-negative integer cents, or returns `null` when malformed or out of safe-integer range.
  */
-export function parseSpendLimitCents(raw: string, plan: CloudPlanId): bigint | null {
+export function parseSpendLimitCents(raw: string): bigint | null {
   const withoutSymbol = raw.trim().replace(/^\$/, '')
   if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(withoutSymbol)) return null
   const cleaned = withoutSymbol.replaceAll(',', '')
   const [wholePart, fractionPart = ''] = cleaned.split('.')
-  const whole = Number(wholePart)
-  const cents = whole * 100 + Number(fractionPart.padEnd(2, '0'))
-  const minimumCents = minSpendLimitDollars(plan) * 100
-  if (!Number.isSafeInteger(cents) || cents < minimumCents) return null
-  return BigInt(cents)
+  const cents = BigInt(wholePart) * 100n + BigInt(fractionPart.padEnd(2, '0'))
+  if (cents < 0n || cents > MAX_SAFE_CENTS) {
+    return null
+  }
+  return cents
+}
+
+export function formatDollarsInputFromCents(cents: number): string {
+  const total = BigInt(cents)
+  const whole = total / 100n
+  const remainder = total % 100n
+  return remainder === 0n
+    ? whole.toString()
+    : `${whole.toString()}.${remainder.toString().padStart(2, '0')}`
 }
 
 export function formatUsdFromCents(cents: number): string {
-  const dollars = cents / 100
-  return Number.isInteger(dollars)
-    ? `$${dollars.toLocaleString('en-US')}`
-    : `$${dollars.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+  const total = BigInt(cents)
+  const whole = total / 100n
+  const remainder = total % 100n
+  return remainder === 0n
+    ? `$${whole.toLocaleString('en-US')}`
+    : `$${whole.toLocaleString('en-US')}.${remainder.toString().padStart(2, '0')}`
 }
 
 export function formatUtcDate(iso: string): string {

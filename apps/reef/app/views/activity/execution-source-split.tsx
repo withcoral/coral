@@ -159,8 +159,9 @@ export function ExecutionSourceSplit({
           style={{ flexGrow: 1 - splitRatio, flexBasis: 0 }}
         >
           <SourcePane
+            key={document.id}
             document={document}
-            highlight={location?.highlight ?? null}
+            location={location}
             missingLocationMessage={missingLocationMessage}
             // Each record has its own location, so selecting another one reveals it again.
             revealKey={`${context.run.name}:${selectedRow?.name ?? ''}`}

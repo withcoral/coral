@@ -26,6 +26,7 @@ async fn listed(client: &mut Client, token: &str, name: &str) -> management::Org
                 management::ListOrganizationWorkspacesRequest {
                     page_size: 1,
                     page_token,
+                    ..Default::default()
                 },
                 token,
                 "reef",

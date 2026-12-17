@@ -137,6 +137,8 @@ export async function withBrowserSession(
     open?: OpenSurface
     /** SPKI SHA-256 hashes (base64) trusted for ephemeral native HTTPS fixtures. */
     spkiPins?: readonly string[]
+    /** The headless shell denies notifications even when Playwright grants permission. */
+    channel?: 'chromium'
   } = {},
 ) {
   const shared = inject('reel')
@@ -298,7 +300,7 @@ export async function withBrowserSession(
     await mkdir(dir, { recursive: true })
     await snapshotSource(source, join(dir, 'scenario.ts'))
     active()
-    const open = options.open ?? openChromium(options.storageState, options.spkiPins)
+    const open = options.open ?? openChromium(options)
     surface = await open({
       baseURL: config.target.baseURL,
       videoDir: join(dir, '.video'),
@@ -365,10 +367,14 @@ function normalizeSpkiPins(spkiPins?: readonly string[]): string[] {
   return spkiPins?.length ? [...new Set(spkiPins)].toSorted() : []
 }
 
-async function acquireChromium(film: boolean, spkiPins?: readonly string[]): Promise<Browser> {
+async function acquireChromium(
+  film: boolean,
+  spkiPins?: readonly string[],
+  channel?: 'chromium',
+): Promise<Browser> {
   registerSharedBrowserCleanup()
   const pins = normalizeSpkiPins(spkiPins)
-  const key = JSON.stringify([film, pins])
+  const key = JSON.stringify([film, pins, channel])
   const existing = sharedBrowsers.get(key)
   if (existing) {
     const browser = await existing.catch(() => undefined)
@@ -376,6 +382,7 @@ async function acquireChromium(film: boolean, spkiPins?: readonly string[]): Pro
     if (sharedBrowsers.get(key) === existing) sharedBrowsers.delete(key)
   }
   const launching = chromium.launch({
+    channel,
     headless: true,
     slowMo: film ? 400 : 0,
     timeout: 15_000,
@@ -398,21 +405,27 @@ async function createChromiumContext(
   options: BrowserContextOptions,
   film: boolean,
   spkiPins?: readonly string[],
+  channel?: 'chromium',
 ) {
-  const browser = await acquireChromium(film, spkiPins)
+  const browser = await acquireChromium(film, spkiPins, channel)
   try {
     return { browser, context: await browser.newContext(options) }
   } catch (error) {
     if (browser.isConnected()) throw error
-    const relaunched = await acquireChromium(film, spkiPins)
+    const relaunched = await acquireChromium(film, spkiPins, channel)
     return { browser: relaunched, context: await relaunched.newContext(options) }
   }
 }
 
-function openChromium(
-  storageState: BrowserContextOptions['storageState'],
-  spkiPins?: readonly string[],
-): OpenSurface {
+function openChromium({
+  storageState,
+  spkiPins,
+  channel,
+}: {
+  storageState?: BrowserContextOptions['storageState']
+  spkiPins?: readonly string[]
+  channel?: 'chromium'
+}): OpenSurface {
   return async ({ baseURL, videoDir, size, film }) => {
     const { browser, context } = await createChromiumContext(
       {
@@ -424,6 +437,7 @@ function openChromium(
       },
       film,
       spkiPins,
+      channel,
     )
     let contextClosed = false
     context.once('close', () => {

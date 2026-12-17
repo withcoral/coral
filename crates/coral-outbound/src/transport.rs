@@ -135,6 +135,117 @@ impl Client {
     }
 }
 
+/// A failed Web Push attempt never exposes a URL, headers or service response.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PushFailure {
+    /// The host or an address is no longer permitted.
+    Blocked,
+    /// The service did not answer within ten seconds.
+    Timeout,
+    /// No HTTP status was received.
+    Network,
+}
+
+/// What a push service answered. Never its untrusted body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PushAnswer {
+    /// The status of the POST.
+    pub status: reqwest::StatusCode,
+    /// How long the service asked the sender to wait, from `Retry-After`.
+    pub retry_after: Option<Duration>,
+}
+
+/// `Retry-After` as a wait: seconds, or a date measured from the answer's
+/// own `Date`, so that no local clock is read.
+fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    let text = |name| headers.get(name)?.to_str().ok().map(str::trim);
+    let value = text(reqwest::header::RETRY_AFTER)?;
+    if value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return value.parse().ok().map(Duration::from_secs);
+    }
+    let until = httpdate::parse_http_date(value).ok()?;
+    let sent = httpdate::parse_http_date(text(reqwest::header::DATE)?).ok()?;
+    Some(until.duration_since(sent).unwrap_or_default())
+}
+
+/// Sends encrypted notifications only to approved HTTPS push services.
+#[derive(Clone)]
+pub struct PushClient {
+    hosts: crate::PushHosts,
+    vendor: Client,
+    operator: Client,
+}
+
+impl PushClient {
+    /// The deadline of one push POST.
+    pub const TIMEOUT: Duration = Duration::from_secs(10);
+
+    /// Builds separate clients so an operator allowance never relaxes vendor DNS checks.
+    /// # Errors
+    /// Returns a client initialization error.
+    pub fn new(hosts: crate::PushHosts, policy: DestinationPolicy) -> Result<Self, reqwest::Error> {
+        Self::with_resolver(hosts, policy, Arc::new(SystemResolver))
+    }
+
+    fn with_resolver(
+        hosts: crate::PushHosts,
+        policy: DestinationPolicy,
+        resolver: Arc<dyn Resolve>,
+    ) -> Result<Self, reqwest::Error> {
+        let client = |policy, resolver| {
+            Client::with_resolver(policy, Self::TIMEOUT, resolver, IdleConnections::Close)
+        };
+        Ok(Self {
+            hosts,
+            vendor: client(DestinationPolicy::default(), resolver.clone())?,
+            operator: client(policy, resolver)?,
+        })
+    }
+
+    /// The same allowlist governs registration and each delivery attempt.
+    #[must_use]
+    pub fn hosts(&self) -> &crate::PushHosts {
+        &self.hosts
+    }
+
+    /// POST once. Return only the status and the wait that the service asked
+    /// for, never its untrusted body.
+    /// # Errors
+    /// Refuses changed destinations and reports bounded network failures.
+    pub async fn post(
+        &self,
+        endpoint: &EndpointUrl<crate::PushEndpoint>,
+        headers: reqwest::header::HeaderMap,
+        encrypted: Vec<u8>,
+    ) -> Result<PushAnswer, PushFailure> {
+        let url = endpoint.as_url();
+        self.hosts
+            .endpoint(url.as_str())
+            .map_err(|_failure| PushFailure::Blocked)?;
+        let client = if url.host_str().is_some_and(crate::push::vendor) {
+            &self.vendor
+        } else {
+            &self.operator
+        };
+        client
+            .post(url)
+            .map_err(|_failure| PushFailure::Blocked)?
+            .headers(headers)
+            .body(encrypted)
+            .send()
+            .await
+            .map(|response| PushAnswer {
+                status: response.status(),
+                retry_after: retry_after(response.headers()),
+            })
+            .map_err(|error| match FetchError::from(error) {
+                FetchError::DestinationRejected => PushFailure::Blocked,
+                FetchError::Http(error) if error.is_timeout() => PushFailure::Timeout,
+                FetchError::Http(_) => PushFailure::Network,
+            })
+    }
+}
+
 /// HTTP client for OAuth client metadata documents.
 ///
 /// The deployment's private-network setting is for Provider destinations
@@ -278,6 +389,62 @@ mod tests {
         fn resolve(&self, _name: Name) -> Resolving {
             let answers = self.0.clone();
             Box::pin(async move { Ok(Box::new(answers.into_iter()) as Addrs) })
+        }
+    }
+
+    /// A wait read wrongly retries too soon, or holds a delivery for no reason.
+    #[test]
+    fn retry_after_is_seconds_or_a_date_after_the_answers_own_date() {
+        use reqwest::header::{DATE, HeaderMap, HeaderValue, RETRY_AFTER};
+        const SENT: &str = "Wed, 16 Dec 2026 10:00:00 GMT";
+        for (wait, date, expected) in [
+            (Some("120"), None, Some(120)),
+            (Some(" 0 "), None, Some(0)),
+            (Some("Wed, 16 Dec 2026 10:02:00 GMT"), Some(SENT), Some(120)),
+            (Some("Wed, 16 Dec 2026 09:00:00 GMT"), Some(SENT), Some(0)),
+            (Some("Wed, 16 Dec 2026 10:02:00 GMT"), None, None),
+            (Some("-5"), None, None),
+            (Some("soon"), Some(SENT), None),
+            (None, Some(SENT), None),
+        ] {
+            let mut headers = HeaderMap::new();
+            for (name, value) in [(RETRY_AFTER, wait), (DATE, date)] {
+                if let Some(value) = value {
+                    headers.insert(name, HeaderValue::from_static(value));
+                }
+            }
+            assert_eq!(
+                retry_after(&headers),
+                expected.map(Duration::from_secs),
+                "{wait:?} {date:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn push_rechecks_the_host_and_rejects_mixed_vendor_dns_even_for_operator_hosts() {
+        use crate::NetworkAccess::Https;
+        let hosts =
+            crate::PushHosts::new(&["web.push.apple.com".into(), "push.test".into()]).unwrap();
+        let vendor = hosts.endpoint("https://web.push.apple.com/send").unwrap();
+        let custom = hosts.endpoint("https://push.test/send").unwrap();
+        let mixed = Arc::new(Answers(vec![
+            "8.8.8.8:443".parse().unwrap(),
+            "10.0.0.1:443".parse().unwrap(),
+        ]));
+        let permissive = DestinationPolicy::new(Https, Https);
+        for (endpoint, allowed, policy) in [
+            (&vendor, hosts.clone(), permissive),
+            (&custom, hosts, DestinationPolicy::default()),
+            (&custom, crate::PushHosts::default(), permissive),
+        ] {
+            let client = PushClient::with_resolver(allowed, policy, mixed.clone()).unwrap();
+            assert_eq!(
+                client
+                    .post(endpoint, reqwest::header::HeaderMap::new(), vec![])
+                    .await,
+                Err(PushFailure::Blocked)
+            );
         }
     }
 

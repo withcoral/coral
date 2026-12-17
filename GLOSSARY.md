@@ -18,12 +18,13 @@ _Avoid_: Mutable Organization resource, inherited Workspace authority, Organizat
 private work
 
 **Organization Membership**: The Coral-owned relationship that gives a User an `owner` or `member` role and an `enabled`
-or `disabled` state in one Organization. An eligible first sign-in makes the User an enabled Member. With Built-in
-Sign-in, an Organization Owner's invite makes the User an enabled Member before any sign-in. Later sign-ins do not
-overwrite the current role and do not re-enable a disabled Membership. Organization Owners manage roles and end access
-by removing a Membership, and Coral protects the last enabled Organization Owner from demotion and removal. An upstream
-identity directory can suspend a Membership, including the last enabled Owner's, and an operator or external control
-plane can designate an Organization Owner to recover. Workspace authority needs an enabled Membership, but the
+or `disabled` state in one Organization. An eligible first sign-in or an Organization Owner's invitation can make the
+User an enabled Member. A Directory can create a Member before sign-in, enabled or suspended. Later sign-ins preserve
+the current role and cannot lift a suspension. Organization Owners manage roles and remove Memberships. While SCIM
+Provisioning is configured, an Organization Owner can remove a User the Directory manages only after suspension.
+Coral protects the last enabled Organization Owner from demotion and removal. An upstream directory can suspend a
+Membership, including the last enabled Owner's. An operator or external control plane can designate an Organization
+Owner to recover. Workspace authority needs an enabled Organization Membership, but the
 Membership never grants that authority. The `owner` role adds only Organization administration and Workspace governance.
 
 Removing a Membership removes the User's Workspace Memberships, stored Provider Account credentials, and current Private
@@ -34,11 +35,12 @@ Owner of every such Workspace in the same change.
 
 _Avoid_: Workspace Membership, administrator, inherited Workspace authority, role inferred from login metadata
 
-**User Disablement**: The suspension of a User's Organization Membership from an upstream identity directory;
-Organization Owners end access by removing the Membership rather than disabling it in Coral. Disablement prevents new
-authenticated requests and later upstream dispatches by that User, including those from already accepted Runs, and ends
-the User's Refresh Grants and Web Sessions. It does not delete the User's stable identity, Workspace Memberships,
-current Private Tools, or retained history. A disabled designated Owner is still the Owner on record. Disablement is
+**User Disablement**: The suspension of a User's Organization Membership by an upstream directory. The lifecycle
+listener and SCIM Provisioning set or clear the same suspension. A SCIM delete suspends the User just as deactivation
+does. Disablement prevents new authenticated requests and later upstream dispatches by that User, including those
+from already accepted Runs. It ends the User's Refresh Grants, Web Sessions and Notification Subscriptions.
+Reactivation restores none of them. Disablement preserves the User's stable identity, Workspace Memberships,
+current Private Tools and retained history. A disabled designated Owner is still the Owner on record. Disablement is
 distinct from Membership removal, and signing in again cannot undo it. It does not disable a Workspace-owned Agent
 merely because the User created the Agent or provisioned its Provider Accounts. _Avoid_: User deletion, manual Coral
 disablement, automatic session-based reactivation, Agent disablement
@@ -121,42 +123,51 @@ password from that session. Only a Reef grant can back one. _Avoid_: session tok
 _In Reef_: never named
 
 **User**: A person in the Organization, known by a Coral-issued User ID that never changes. A User holds a User Profile,
-at most one current Organization Membership, and either User Identifiers from an Identity Provider, a Sign-in
-Credential, or neither before their first sign-in. A User is created by an eligible first sign-in, an Organization
-Owner's invite, or an operator or control-plane Owner designation (or implicitly as the local Organization Owner in
-local mode). At sign-in, an email never finds a User who already holds a User Identifier, and an email never merges two
-Users.
+at most one current Organization Membership and zero or more User Identifiers. Directory identifiers can coexist with
+a Sign-in Credential. An eligible first sign-in, invitation, SCIM Provisioning, first Owner claim or Owner designation
+can create a User. Local mode creates the Organization Owner implicitly. An email never merges two Users.
 _Avoid_: account (a Provider Account), member (a role), identity
 
-**User Profile**: A User's mutable name and email. A name is never guaranteed unique, and an email is unique only with
-Built-in Sign-in, as below. The profile is distinct from the stable User identity and never grants authority.
+**User Profile**: A User's mutable name and email. A name is never guaranteed unique.
+The profile is distinct from the stable User identity and never grants authority.
 Conflicting emails do not merge Users or transfer access. Workspace Owners can see names and emails in authorized people
 and Agent-creator views. Members can see their own profile and the names and emails of the designated Owners, but not
 the profiles or private work of other Members. Organization Owners can see the designated Owners of every Workspace.
 
-With Built-in Sign-in, the first Organization Owner sets their own email when they claim the deployment, and an
-Organization Owner sets the email of every other person when they invite them. Only an Organization Owner changes one,
-and Coral does not check that the person holds it. The email is what a person types to sign in, so no two Users with a
-current Organization Membership, enabled or disabled, hold the same one. Coral compares emails without regard to case.
-The User sets their own name.
+While SCIM Provisioning is configured, the Directory alone sets each managed User's name and email. A Directory
+write cannot give a User an email that another User with a current Organization Membership holds, enabled or
+disabled. The primary email supplied by the Directory counts as verified. Signing in leaves that profile unchanged.
 
-When a person first signs in through an Identity Provider, the email of that sign-in can find a User with a current
-Organization Membership who has not joined yet. A User who never signed in joins on it, if the email counts as verified:
-an OIDC provider states so or the operator trusts its emails, and a SAML email always counts. A User who holds a Sign-in
-Credential joins once the person types that User's email and password. An email never finds a User who holds a User
-Identifier from an Identity Provider, and it never finds a removed User: an invite creates a new one.
+With Built-in Sign-in, the email is what a person types to sign in. No two Users with a current Organization
+Membership, enabled or disabled, hold the same one. Coral compares emails without regard to case. The first
+Organization Owner sets their email at the claim. For profiles under local control, an Organization Owner sets the
+email on invitation and only an Owner can change it. Coral does not check that the person holds that address. The User
+sets their own name while the profile is under local control.
+
+At first sign-in through an Identity Provider, a verified email alone can join only a current invitation with
+neither a User Identifier nor a Sign-in Credential. An OIDC provider states that the email is verified or the
+operator trusts its emails. A SAML email counts as verified. A password join uses the Coral email the person
+types, which can differ from the sign-in email. Email alone never finds a removed User.
 
 _Avoid_: Email as identity, authentication record, Organization-wide directory access through Workspace Membership
 
-**Identity Provider**: The Organization's directory of people, as one Coral deployment knows it. A deployment has at
-most one, and when configured it signs people in by one protocol, OIDC or SAML; a deployment using Built-in Sign-in or
-local mode has none. Coral treats the one it is configured with as the Identity Provider, and does not know what stands
-behind it. It is not a Provider.
+**Identity Provider**: The system that signs the Organization's people in to Coral through OIDC or SAML. A deployment
+has at most one. Built-in Sign-in and local mode have none. Coral knows only the configured Identity Provider,
+which is distinct from a Provider.
 _Avoid_: IdP (outside code), SSO provider, broker, tenant
 
-**User Identifier**: One name that an Identity Provider uses for a User. Its kinds are the Subject, which is the `sub`
-of an OIDC sign-in, and the NameID, which is the value of a SAML NameID. One User Identifier belongs to at most one
-User, and a User holds at most one of each kind. It finds its User and grants no authority.
+**Directory**: The system that supplies the Organization's people to Coral through SCIM Provisioning. In an
+OIDC or SAML deployment the Identity Provider is the Directory, while with Built-in Sign-in the Directory
+signs nobody in.
+_Avoid_: Provider, sign-in mode
+
+**SCIM Provisioning**: The Enterprise Feature through which one Directory creates, changes, suspends and
+reactivates people in Coral using SCIM 2.0. The Directory manages a User who holds either of its User Identifiers.
+_Avoid_: password provisioning, group sync
+
+**User Identifier**: One name for a User in one channel. The Subject (OIDC `sub`) and SAML NameID identify the
+person at sign-in. The Directory supplies `userName` and optionally `externalId`. Each User Identifier belongs to
+at most one User, and a User holds at most one of each kind. It finds its User and grants no authority.
 _Avoid_: external ID, login, username, email as identity
 
 **Built-in Sign-in**: A way of signing in where Coral checks a Sign-in Credential itself, with no Identity Provider. A
@@ -170,19 +181,20 @@ _Avoid_: SSO (an OIDC sign-in is single sign-on too), SAML SSO, enterprise login
 
 **Sign-in Credential**: A password that one User sets and that Coral checks itself when the User signs in. Coral keeps a
 one-way hash of the password, never the password. Only Built-in Sign-in signs a User in with one, and a User there holds
-none or one. After a deployment moves to an Identity Provider, a Sign-in Credential signs nobody in. The person types
-the password once more, to join their User to their first sign-in through the Identity Provider, and Coral then deletes
-it. It is distinct from a Provider Account's credentials and from an Agent Registration's credential. It grants no
-authority: the Organization Membership and the Workspace Memberships do. Removing the Organization Membership deletes
-it, and User Disablement keeps it.
+none or one. After a deployment moves to an Identity Provider, a Sign-in Credential signs nobody in. A Directory
+match can join the User without password proof. On a miss, an eligible person can still join with their password.
+Either join retires the credential. It is distinct from a Provider Account's credentials and from an Agent
+Registration's credential. It grants no authority. The Organization Membership and Workspace Memberships do.
+Removing the Organization Membership deletes it, and User Disablement keeps it.
 _Avoid_: local account, user account, login
 _In Reef_: "password"
 
-**Credential Link**: A link that lets one User set a Sign-in Credential, once. An Organization Owner makes it for a
-person they invite or for a person who lost their password, and hands it to the person, because Coral sends no email.
-When no Organization Owner can sign in, the operator makes one for an Organization Owner, from the host. Coral shows the
-link once, when it is made. It works for a limited time, and a User has one live link. A password that the User already
-has works until the link is used.
+**Credential Link**: A link that lets one User set a Sign-in Credential, once. An Organization Owner makes it for an
+eligible invited or provisioned person or for someone who lost their password. The Owner hands it to the person
+because Coral sends no email. Using the link leaves a Directory-controlled name intact. Joining through an
+Identity Provider retires any unused link. When no Organization Owner can sign in, the operator makes one from
+the host for an Organization Owner. Coral shows the link once, when it is made. It works for a limited time,
+and a User has one live link. A password that the User already has works until the link is used.
 _Avoid_: invite link, reset link, magic link
 
 **Workspace**: The ownership root, confidentiality boundary, and execution boundary for Coral data and agent work within
@@ -304,6 +316,7 @@ _Avoid_: MCP clientInfo, Program identity, secret URL, recoverable credential, a
 that can affect future authority, configuration, or code. It covers these changes:
 
 - Organization Membership
+- Changes a Directory makes to a User's identifiers, profile or other retained attributes
 - Workspace and Workspace Membership changes
 - Agents and Agent Registrations
 - Provider setup, publication, Credential Route and lifecycle changes
@@ -319,12 +332,15 @@ outcome, changed field paths, timestamp, and trace identifier. It does not copy 
 Invocation arguments. It also records whether a Workspace Membership or Organization Owner governance authorized the
 change.
 
-Organization Owners can inspect Organization Membership events and the events for their own governance actions: Owner
-assignment, archive, restore, and Secret Store grants and revocations. A Workspace Owner can inspect that Workspace's
-Workspace, Membership, Agent, Agent Private Tool, Provider, Credential Route, policy, and shared or Agent Provider
-Account events. A User can inspect events for their own Provider Accounts, Membership, and Private Tools. Every Member
-User can inspect Shared Tool events. Ownership does not expose another User's private work, and Agents cannot browse
-these events.
+When a Directory changes a User, Coral acts and the User is the target. The event names the channel through which
+the change arrived. For SCIM Provisioning it also names the request method. The Directory holds no Organization role.
+
+Organization Owners can inspect Organization Membership events, events for Directory changes to Users, and the events
+for their own governance actions: Owner assignment, archive, restore, and Secret Store grants and revocations. A
+Workspace Owner can inspect that Workspace's Workspace, Membership, Agent, Agent Private Tool, Provider, Credential
+Route, policy, and shared or Agent Provider Account events. A User can inspect events for their own Provider Accounts,
+Membership, and Private Tools. Every Member User can inspect Shared Tool events. Ownership does not expose another
+User's private work, and Agents cannot browse these events.
 
 Each event belongs to the domain that owns the changed state. It is not reconstructed from telemetry or duplicated as a
 Program Run Event.

@@ -14,6 +14,7 @@
 //! - [`ClientMetadata`] — a CIMD URL. Public HTTPS follows the same hardened
 //!   rule, while an exact operator-derived loopback URL is admitted only when
 //!   the configured authorization-server issuer also uses loopback HTTP.
+//! - [`PushEndpoint`] — a browser's HTTPS push URL. [`PushHosts`] checks the host.
 //! - [`ResourceIdentifier`] — an RFC 8707 `resource`, compared and recorded.
 //! - [`BrowserRedirect`] — an OAuth redirect target, handed to a browser. Also
 //!   admits a native app's reverse-domain URI scheme.
@@ -30,6 +31,8 @@
 //! decision to fetch a value. Never classify remote input as [`Configured`]:
 //! its private and loopback access is sound only because an operator chose it.
 
+mod push;
+pub use push::{PushEndpoint, PushError, PushHosts};
 mod destination;
 pub use destination::{
     AddressClass, DestinationPolicy, DestinationRejected, NetworkAccess, classify_address,
@@ -38,7 +41,7 @@ pub use destination::{
 #[cfg(feature = "transport")]
 mod transport;
 #[cfg(feature = "transport")]
-pub use transport::{Client, FetchError, MetadataClient};
+pub use transport::{Client, FetchError, MetadataClient, PushAnswer, PushClient, PushFailure};
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -540,6 +543,8 @@ pub enum OutboundUrlPolicyError {
     ConfiguredEndpointTransport,
     /// A discovered endpoint used a transport the configured issuer cannot authorize.
     DiscoveredEndpointTransport,
+    /// A push endpoint did not use HTTPS.
+    PushEndpointTransport,
     /// Public metadata did not use HTTPS.
     PublicMetadataTransport,
     /// Client metadata used neither public HTTPS nor the contextual local exception.
@@ -1311,6 +1316,7 @@ impl fmt::Display for OutboundUrlPolicyError {
             Self::MissingHost => f.write_str("URL must include a host"),
             Self::ConfiguredEndpointTransport => f.write_str("configured endpoint must use HTTPS or explicit loopback HTTP"),
             Self::DiscoveredEndpointTransport => f.write_str("discovered endpoint must use HTTPS unless the configured issuer uses explicit loopback HTTP"),
+            Self::PushEndpointTransport => f.write_str("push endpoints require HTTPS"),
             Self::PublicMetadataTransport => f.write_str("public metadata URL must use HTTPS"),
             Self::ClientMetadataTransport => f.write_str("OAuth client metadata URL must use public HTTPS or an authorized explicit-loopback HTTP endpoint"),
             Self::ResourceIdentifierTransport => f.write_str("resource identifier must use HTTPS or explicit loopback HTTP"),

@@ -11,6 +11,9 @@ use crate::{
     WorkspaceModule, WorkspaceRole,
 };
 
+/// Display name projected for the implicit local User (`coral:local`).
+pub(crate) const LOCAL_USER_DISPLAY_NAME: &str = "Local user";
+
 /// The longest name accepted by [`ProfileName::parse`], in Unicode scalar values.
 pub const MAX_PROFILE_NAME_CHARS: usize = 256;
 
@@ -300,7 +303,7 @@ fn profile(user: &UserId, stored: Option<&repository::ProfileRow>) -> UserProfil
     UserProfile {
         user_id: user.clone(),
         name: if local {
-            Some("Local user".into())
+            Some(LOCAL_USER_DISPLAY_NAME.into())
         } else {
             name
         },

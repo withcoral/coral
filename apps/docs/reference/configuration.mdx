@@ -67,6 +67,23 @@ During a rotation, Coral accepts a token from either variable. For example, `tok
 
 To switch an existing install to `key_env`, set the variable to the base64 encoding of the configuration folder's `credentials.key` file, then delete the file. For example, `base64 < credentials.key` prints the value. Coral does not start while both exist.
 
+### `[notifications]`
+
+Browser registration for Web Push requires sign-in and an HTTPS `listeners.web.public_url`. Web Push is available in the Community Edition.
+
+| Key | Description | Required | Default |
+| --- | --- | --- | --- |
+| `web_push` | Set to `false` to disable Web Push. Coral refuses new registrations and keeps existing subscriptions. | No | `true` |
+| `push_hosts` | Additional exact push service hosts, for example `["push.example.com"]`. Omit schemes, ports, paths and wildcards. | No | `[]` |
+
+At registration, Coral checks that the push endpoint uses HTTPS and its host is allowed. Coral allows `fcm.googleapis.com`, `updates.push.services.mozilla.com`, `*.push.apple.com` and `*.notify.windows.com` by default. Coral does not contact the push service during registration.
+
+At delivery time, built-in push hosts must resolve to public IP addresses. Hosts you add to `push_hosts` follow your [outbound policies](#network-policies).
+
+Allow direct access to the browser's push service. Web Push does not support an outbound proxy.
+
+Coral creates one signing key pair when a browser first requests the public key. All instances must use the same [credentials key](#credentials). If Coral cannot decrypt the private key, it logs a warning and replaces the pair. Browsers need to subscribe again.
+
 ### `[outbound]`
 
 This section controls how Coral calls providers.
@@ -442,6 +459,7 @@ With `endpoint` set, you receive the `coral.*` metrics below. Their names, units
 - A run executor exports its own metrics. Coral gives its endpoint to the run executors that it starts. A run executor that you start with `coral run-executor` reads `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_HEADERS` from its environment.
 - `coral.run.start.wait` is the time from the acceptance of a program run to its start on a run executor, with `run_executor.kind` of that run executor. The trace of the run shows the same wait in two spans: `coral.run.queue` until a run executor takes the run, and `coral.run.start` from the take to the start.
 - `coral.run.put_backs` counts the program runs that a run executor took but did not start in time, or that a run executor held when it went away. Each run waits again for a run executor. `coral.run.reconnects` counts the run streams that this Coral process reopened for a run that had already started. Both carry `run_executor.kind` of the run executor that held the run.
+- `coral.web_push.failures` counts the Web Push attempts that did not reach a push service or that it did not accept. `failure.code` is `gone` when the browser's subscription ended, `refused` for a status that Coral does not retry, `busy` for a status that it retries, `blocked` when the destination is not allowed, and `timeout` or `network` when no answer came.
 - `coral.compile.relayed` counts the compiler calls that this Coral process sends through the database. It sends them there while no run executor is connected to it. A wait for room is not counted.
 - The trace of a request that compiles shows each compile in one `coral.compile` span, from the wait for a compiler to the answer. The span names the run executor that answered the last compiler call, with `coral.run_executor.id` and `coral.run_executor.kind`. `coral.compile.relayed` on the span is `true` when that call went through the database.
 
@@ -481,6 +499,7 @@ With `endpoint` set, you receive the `coral.*` metrics below. Their names, units
 | `coral.output.size`                      | Histogram | `output.kind`                                                                |
 | `coral.output.rejections`                | Counter   | `output.kind`                                                                |
 | `coral.secret_store.read.duration`       | Histogram | `secret_store.kind`, `outcome`                                               |
+| `coral.web_push.failures`                | Counter   | `failure.code`                                                               |
 | `coral.telemetry.dropped`                | Counter   | `signal.kind`, `drop.reason`                                                 |
 
 No metric names a secret store. To find the store behind a slow or failing read, use the log records. Each read logs `coral.secret_store.name`, `coral.secret_store.kind` and `coral.secret_store.read_ms`. A failed read logs at `warn` and adds `error.type`.
@@ -724,7 +743,7 @@ The image's Docker health check asks Coral's gRPC listener whether Coral is read
 
 ## Run executors
 
-Run executors run programs. By default, Coral starts its own. To run them apart from Coral, for example in their own containers, set `local_run_executors = false` under [`[runtime]`](#runtime). Then start each run executor with `coral run-executor`. It connects to Coral's [`[listeners.run_executor]`](#listenersrun_executor).
+Run executors run programs. By default, Coral starts its own. To run them apart from Coral, for example in their own containers, set `local_run_executors = false` under [`[runtime]`](#runtime). Then start each run executor with `coral run-executor`. It connects to Coral's [`[listeners.run_executor]`](#listeners-run_executor).
 
 Each flag below also reads an environment variable. A run executor does not start when a value is not valid. Coral passes `--token-stdin` to the run executors that it starts itself. Do not use it.
 

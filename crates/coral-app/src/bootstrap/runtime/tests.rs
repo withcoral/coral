@@ -1188,7 +1188,7 @@ async fn lifecycle_http_bearer_authentication_rotation_and_status_mapping() {
         .post(format!("{base}/lifecycle/v1/cloud/state"))
         .bearer_auth(token_primary)
         .json(&serde_json::json!({
-            "plan": "enterprise",
+            "edition": "enterprise",
             "features": [],
             "executionsPausedReason": null
         }))
@@ -1253,7 +1253,7 @@ async fn lifecycle_cloud_state_push_authenticates_validates_and_updates_live_edi
     let unauth = client
         .post(&endpoint)
         .json(&serde_json::json!({
-            "plan": "enterprise",
+            "edition": "enterprise",
             "features": ["external-secret-stores"],
             "executionsPausedReason": null
         }))
@@ -1267,7 +1267,7 @@ async fn lifecycle_cloud_state_push_authenticates_validates_and_updates_live_edi
         .post(&endpoint)
         .bearer_auth(token)
         .json(&serde_json::json!({
-            "plan": "enterprise",
+            "edition": "enterprise",
             "features": [],
             "unexpected": true
         }))
@@ -1281,7 +1281,7 @@ async fn lifecycle_cloud_state_push_authenticates_validates_and_updates_live_edi
         .post(&endpoint)
         .bearer_auth(token)
         .json(&serde_json::json!({
-            "plan": "enterprise",
+            "edition": "enterprise",
             "features": ["external-secret-stores"],
             "executionsPausedReason": "payment_required"
         }))
@@ -1321,7 +1321,6 @@ async fn runtime_reports_the_configured_sign_in_mode_in_every_mode() {
             "local mode without [auth]",
             None,
             false,
-            false,
             None,
             InviteMode::None,
         ),
@@ -1332,7 +1331,6 @@ async fn runtime_reports_the_configured_sign_in_mode_in_every_mode() {
                  client_id = 'upstream-client'\nclient_secret = 'test-secret'\n",
             ),
             false,
-            false,
             Some("oidc"),
             InviteMode::None,
         ),
@@ -1342,7 +1340,6 @@ async fn runtime_reports_the_configured_sign_in_mode_in_every_mode() {
                 "mode = 'oidc'\nissuer = 'https://accounts.example.test'\n\
                  client_id = 'upstream-client'\nclient_secret = 'test-secret'\n",
             ),
-            false,
             false,
             Some("oidc"),
             InviteMode::None,
@@ -1355,7 +1352,6 @@ async fn runtime_reports_the_configured_sign_in_mode_in_every_mode() {
                  client_id = 'upstream-client'\nclient_secret = 'test-secret'\n",
             ),
             false,
-            false,
             Some("oidc"),
             InviteMode::IdentityProvider,
         ),
@@ -1363,7 +1359,6 @@ async fn runtime_reports_the_configured_sign_in_mode_in_every_mode() {
             "registered sign-in mode",
             Some("mode = 'test'\nsign_in_url = 'https://idp.example.test/start'\n"),
             true,
-            false,
             Some("test"),
             InviteMode::None,
         ),
@@ -1371,15 +1366,12 @@ async fn runtime_reports_the_configured_sign_in_mode_in_every_mode() {
             "Built-in Sign-in",
             Some("mode = 'built-in'\n"),
             false,
-            true,
             Some("built-in"),
             InviteMode::CredentialLink,
         ),
     ];
 
-    for (case, provider, register_test_mode, enable_built_in, expected_mode, expected_invite) in
-        cases
-    {
+    for (case, provider, register_test_mode, expected_mode, expected_invite) in cases {
         let temp = TempDir::new().unwrap();
         match provider {
             Some(provider_toml) => write_auth_config_with_provider(temp.path(), provider_toml),
@@ -1391,9 +1383,6 @@ async fn runtime_reports_the_configured_sign_in_mode_in_every_mode() {
                 sign_in_modes: crate::auth::test_config::test_modes(),
                 ..super::Extensions::default()
             });
-        }
-        if enable_built_in {
-            builder = builder.with_built_in_sign_in();
         }
         let server = start(builder)
             .await
@@ -1415,13 +1404,9 @@ async fn built_in_sign_in_starts_when_no_user_holds_a_user_identifier() {
     let now = UnixNanos::new(1_800_000_000_000_000_000);
     let temp = TempDir::new().unwrap();
     write_auth_config_with_provider(temp.path(), "mode = 'built-in'\n");
-    let server = start(
-        ServerBuilder::new()
-            .with_built_in_sign_in()
-            .with_config_dir(temp.path()),
-    )
-    .await
-    .expect("fresh database starts with built-in");
+    let server = start(ServerBuilder::new().with_config_dir(temp.path()))
+        .await
+        .expect("fresh database starts with built-in");
     assert_eq!(server.sign_in_mode(), Some("built-in"));
     let directory = UserDirectory::new(server.grpc.database());
     let owner = directory
@@ -1450,13 +1435,9 @@ async fn built_in_sign_in_starts_when_no_user_holds_a_user_identifier() {
         .unwrap();
     server.shutdown().await.unwrap();
 
-    let restarted = start(
-        ServerBuilder::new()
-            .with_built_in_sign_in()
-            .with_config_dir(temp.path()),
-    )
-    .await
-    .expect("Built-in Users without User Identifiers still start with built-in");
+    let restarted = start(ServerBuilder::new().with_config_dir(temp.path()))
+        .await
+        .expect("Built-in Users without User Identifiers still start with built-in");
     assert_eq!(restarted.sign_in_mode(), Some("built-in"));
     restarted.shutdown().await.unwrap();
 }
@@ -1499,13 +1480,7 @@ async fn built_in_sign_in_refuses_to_start_while_a_user_holds_a_user_identifier(
         assert_eq!(recorded_user_id, user_id.as_str(), "{case}");
 
         write_auth_config_with_provider(temp.path(), "mode = 'built-in'\n");
-        let Err(error) = start(
-            ServerBuilder::new()
-                .with_built_in_sign_in()
-                .with_config_dir(temp.path()),
-        )
-        .await
-        else {
+        let Err(error) = start(ServerBuilder::new().with_config_dir(temp.path())).await else {
             panic!("{case}: built-in must refuse to start while a User holds a User Identifier");
         };
         assert!(
@@ -1576,13 +1551,9 @@ async fn runtime_exposes_claim_url_only_for_unclaimed_built_in_sign_in() {
              [auth.provider]\nmode = 'built-in'\n"
         ),
     );
-    let unclaimed = start(
-        ServerBuilder::new()
-            .with_config_dir(built_in_dir.path())
-            .with_built_in_sign_in(),
-    )
-    .await
-    .unwrap();
+    let unclaimed = start(ServerBuilder::new().with_config_dir(built_in_dir.path()))
+        .await
+        .unwrap();
     let claim_url = unclaimed
         .first_owner_claim_url()
         .expect("unclaimed built-in runtime exposes claim URL");
@@ -1610,13 +1581,9 @@ async fn runtime_exposes_claim_url_only_for_unclaimed_built_in_sign_in() {
         .unwrap();
     unclaimed.shutdown().await.unwrap();
 
-    let claimed = start(
-        ServerBuilder::new()
-            .with_config_dir(built_in_dir.path())
-            .with_built_in_sign_in(),
-    )
-    .await
-    .unwrap();
+    let claimed = start(ServerBuilder::new().with_config_dir(built_in_dir.path()))
+        .await
+        .unwrap();
     assert_eq!(claimed.first_owner_claim_url(), None);
     claimed.shutdown().await.unwrap();
 }

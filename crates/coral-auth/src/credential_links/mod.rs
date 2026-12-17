@@ -21,6 +21,7 @@ use coral_workspace::{
 };
 use ring::rand::{SecureRandom as _, SystemRandom};
 use sha2::{Digest as _, Sha256};
+use url::Url;
 use zeroize::Zeroizing;
 
 use crate::sign_in_credentials::{self, NewPassword, SignInCredentialError};
@@ -29,7 +30,44 @@ use crate::{ListedOrganizationMember, UserDirectory, UserId, user_tokens};
 /// How long a Credential Link remains usable after creation: 7 days, fixed.
 pub const CREDENTIAL_LINK_LIFETIME: Duration = Duration::from_hours(24 * 7);
 
+/// Canonical path on the authorization server for the page behind a Credential Link.
+pub const CREDENTIAL_LINK_PATH: &str = "/credential-link";
+
 const CREDENTIAL_LINK_PREFIX: &str = "coral_cl_";
+
+/// The full URL behind a Credential Link, carrying its secret value once.
+pub struct CredentialLinkUrl(Zeroizing<String>);
+
+impl CredentialLinkUrl {
+    /// Exposes the complete URL string (`<auth_public_url>/credential-link?value=<value>`).
+    #[must_use]
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+
+    /// Consumes this wrapper and returns the complete URL inside a [`Zeroizing`] string.
+    #[must_use]
+    pub fn into_zeroizing(self) -> Zeroizing<String> {
+        self.0
+    }
+}
+
+impl fmt::Debug for CredentialLinkUrl {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("CredentialLinkUrl(<redacted>)")
+    }
+}
+
+/// Builds the full URL behind a Credential Link for an authorization server at
+/// `auth_public_url` (`<auth_public_url>/credential-link?value=<value>`).
+#[must_use]
+pub fn credential_link_url(auth_public_url: &Url, value: &str) -> CredentialLinkUrl {
+    let mut url = auth_public_url.clone();
+    url.set_path(CREDENTIAL_LINK_PATH);
+    url.set_fragment(None);
+    url.query_pairs_mut().clear().append_pair("value", value);
+    CredentialLinkUrl(Zeroizing::new(url.into()))
+}
 
 /// The secret value of a newly created Credential Link, returned once.
 pub struct CredentialLinkValue(Zeroizing<String>);
@@ -498,6 +536,7 @@ pub async fn inspect(
 /// Refuses unknown, expired, used, replaced, or removed-User links with
 /// [`CredentialLinkError::InvalidLink`], or returns hashing, corrupt-data,
 /// organization, or database errors. Every denial writes nothing.
+#[cfg(any(test, feature = "test-support"))]
 pub async fn consume(
     database: &Database,
     link: &str,
@@ -516,18 +555,8 @@ pub async fn consume(
     .await
 }
 
-/// Consumes a live Credential Link once under `eligibility`, in one
-/// transaction: enforces mode eligibility atomically against concurrent
-/// identity-provider joins, deletes the link, sets the User's Sign-in
-/// Credential (clearing failed attempts), sets the User's profile name, and
-/// ends all of the User's Refresh Grants.
-///
-/// # Errors
-///
-/// Refuses unknown, expired, used, replaced, removed-User, or ineligible links
-/// with [`CredentialLinkError::InvalidLink`], or returns hashing, corrupt-data,
-/// organization, or database errors. Every denial writes nothing.
-pub async fn consume_with_eligibility(
+#[cfg(any(test, feature = "test-support"))]
+async fn consume_with_eligibility(
     database: &Database,
     link: &str,
     name: &ProfileName,
@@ -535,6 +564,24 @@ pub async fn consume_with_eligibility(
     eligibility: CredentialLinkEligibility,
     now: UnixNanos,
 ) -> Result<UserId, CredentialLinkError> {
+    let change = begin_consumption(database, link, name, password, eligibility, now).await?;
+    change.transaction.commit().await?;
+    Ok(change.user_id)
+}
+
+/// Consume a live Credential Link, set the credential and profile name,
+/// and end all Refresh Grants. The caller owns the final commit.
+///
+/// # Errors
+/// Refuses invalid or ineligible links and reports hashing or storage failures.
+pub async fn begin_consumption<'db>(
+    database: &'db Database,
+    link: &str,
+    name: &ProfileName,
+    password: &NewPassword,
+    eligibility: CredentialLinkEligibility,
+    now: UnixNanos,
+) -> Result<sign_in_credentials::CredentialChange<'db>, CredentialLinkError> {
     let verifier = Verifier::parse_link(link).ok_or(CredentialLinkError::InvalidLink)?;
     let mut read_tx = database.begin_read_snapshot().await?;
     let Some(user_id) = repository::find_live_user(&mut read_tx, &verifier, now).await? else {
@@ -570,8 +617,10 @@ pub async fn consume_with_eligibility(
         .map_err(map_credential_error)?;
     OrganizationModule::set_profile_name_in_transaction(&mut tx, &user_id, name).await?;
     user_tokens::retire_user_grants_in_transaction(&mut tx, &user_id).await?;
-    tx.commit().await?;
-    Ok(user_id)
+    Ok(sign_in_credentials::CredentialChange {
+        user_id,
+        transaction: tx,
+    })
 }
 
 impl CredentialLinkEligibility {

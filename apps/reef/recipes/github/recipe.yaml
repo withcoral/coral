@@ -26,6 +26,7 @@ authentication:
       label: Sign in with GitHub
       device_authorization_url: https://github.com/login/device/code
       token_url: https://github.com/login/oauth/access_token
+      client_config_hint_generator: github_app_install_link
       client:
         # Coral's public GitHub App: an editable default the owner confirms.
         # Callback registration and any application secret stay host-owned.

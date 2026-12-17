@@ -13,8 +13,8 @@ use super::secret_store_config::{self, SecretStoreDefinitions};
 use super::sub_agent::SubAgentToolsFactory;
 use super::{AppError, is_loopback_ip};
 use crate::auth::{
-    AuthListenerSettings, AuthServerError, AuthSettings, BuiltInAvailability,
-    CoralAuthorizationServer, RawAuthSettings, ResolvedAuthSettings, WebSettings,
+    AuthListenerSettings, AuthServerError, AuthSettings, CoralAuthorizationServer, RawAuthSettings,
+    ResolvedAuthSettings, WebSettings,
 };
 use crate::config_toml::Document;
 use crate::oauth_resource::CanonicalOauthUrl;
@@ -31,6 +31,7 @@ struct ServerConfigFile {
     listeners: ListenerSettings,
     runtime: RuntimeSettings,
     outbound: OutboundSettings,
+    notifications: NotificationSettings,
     search: SearchSettings,
     credentials: CredentialSettings,
     updates: UpdateSettings,
@@ -43,6 +44,22 @@ struct ServerConfigFile {
     /// The state fence reads this section before anything here is decoded.
     #[serde(rename = "database")]
     _database: IgnoredAny,
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct NotificationSettings {
+    web_push: bool,
+    push_hosts: Vec<String>,
+}
+
+impl Default for NotificationSettings {
+    fn default() -> Self {
+        Self {
+            web_push: true,
+            push_hosts: Vec::new(),
+        }
+    }
 }
 
 impl ServerConfigFile {
@@ -58,14 +75,12 @@ impl ServerConfigFile {
     fn auth_settings(
         &mut self,
         modes: &coral_sign_in::SignInModes,
-        built_in: BuiltInAvailability,
     ) -> Result<Option<AuthSettings>, AppError> {
         AuthSettings::from_sections(
             self.auth.take(),
             &self.listeners.auth,
             self.listeners.web.as_ref(),
             modes,
-            built_in,
         )
         .map_err(AppError::Auth)
     }
@@ -107,9 +122,6 @@ pub(crate) struct Launcher {
     pub(crate) migration_report: Option<super::runtime::MigrationReport>,
     /// The clock a test drives. Without one, the host's clock.
     pub(crate) clock: Option<std::sync::Arc<dyn coral_db::Clock>>,
-    /// Enables `mode = "built-in"` in test configurations before #3608 opens
-    /// it in every build.
-    pub(crate) built_in_sign_in: BuiltInAvailability,
 }
 
 impl Launcher {
@@ -164,12 +176,11 @@ impl LoadedServerConfig {
     pub(crate) fn built_in_auth_public_url(
         &self,
         modes: &coral_sign_in::SignInModes,
-        built_in: BuiltInAvailability,
     ) -> Result<Option<url::Url>, AppError> {
         let document = Document::parse(&self.raw).map_err(AppError::ConfigDecode)?;
         let mut file = ServerConfigFile::decode(document)?;
         Ok(file
-            .auth_settings(modes, built_in)?
+            .auth_settings(modes)?
             .and_then(|settings| settings.built_in_issuer_url()))
     }
 
@@ -194,14 +205,12 @@ impl LoadedServerConfig {
         let document = Document::parse(&self.raw).map_err(AppError::ConfigDecode)?;
         let named_variables = secret_store_config::named_variables(document.table());
         let mut file = ServerConfigFile::decode(document)?;
-        let auth = file.auth_settings(
-            &launcher.extensions.sign_in_modes,
-            launcher.built_in_sign_in,
-        )?;
+        let auth = file.auth_settings(&launcher.extensions.sign_in_modes)?;
         let ServerConfigFile {
             mut listeners,
             runtime,
             outbound,
+            notifications,
             search,
             credentials,
             updates,
@@ -240,7 +249,19 @@ impl LoadedServerConfig {
             session_auth.is_some(),
             launcher.local_web_url.clone(),
         )?;
+        let hosts =
+            coral_outbound::PushHosts::new(&notifications.push_hosts).map_err(|_invalid| {
+                refused(
+                    "notifications.push_hosts",
+                    "must contain exact host names or IP addresses",
+                )
+            })?;
+        // Auth registers a web client only for an HTTPS public URL.
+        let https = session_auth
+            .as_ref()
+            .is_some_and(|auth| auth.web_public_url.is_some());
         Ok(DeploymentConfig {
+            push_hosts: (notifications.web_push && https).then_some(hosts),
             config_path: self.config_path.clone(),
             grpc_bind: grpc_bind.unwrap_or(listeners.grpc.bind),
             mcp_http,
@@ -286,6 +307,7 @@ pub(crate) struct DeploymentConfig {
     local_run_executors: Option<LocalRunExecutorSettings>,
     runtime_limits: coral_run::RuntimeLimits,
     outbound: OutboundSettings,
+    pub(super) push_hosts: Option<coral_outbound::PushHosts>,
     search_reconcile_interval: std::time::Duration,
     semantic_search_enabled: bool,
     embedder_cores: std::num::NonZeroUsize,
@@ -1658,7 +1680,7 @@ pub(super) mod tests {
     use super::{
         DeploymentConfig, Launcher, LoadedServerConfig, McpHttpServeConfig, ServeSettings,
     };
-    use crate::auth::{AuthServerError, BuiltInAvailability};
+    use crate::auth::AuthServerError;
     use crate::bootstrap::AppError;
     use crate::state::AppStateLayout;
 
@@ -1722,34 +1744,15 @@ pub(super) mod tests {
         auth_settings_with(raw, &coral_sign_in::SignInModes::default())
     }
 
-    /// [`auth_settings`] in a test configuration that enables `built-in`.
-    pub(crate) fn auth_settings_with_built_in(
-        raw: &str,
-    ) -> Result<Option<crate::auth::AuthSettings>, String> {
-        decode_auth_settings(
-            raw,
-            &coral_sign_in::SignInModes::default(),
-            BuiltInAvailability::Enabled,
-        )
-    }
-
     /// [`auth_settings`] in a build whose binary adds `modes`.
     pub(crate) fn auth_settings_with(
         raw: &str,
         modes: &coral_sign_in::SignInModes,
     ) -> Result<Option<crate::auth::AuthSettings>, String> {
-        decode_auth_settings(raw, modes, BuiltInAvailability::Disabled)
-    }
-
-    fn decode_auth_settings(
-        raw: &str,
-        modes: &coral_sign_in::SignInModes,
-        built_in: BuiltInAvailability,
-    ) -> Result<Option<crate::auth::AuthSettings>, String> {
         super::Document::parse(raw)
             .map_err(AppError::ConfigDecode)
             .and_then(super::ServerConfigFile::decode)
-            .and_then(|mut file| file.auth_settings(modes, built_in))
+            .and_then(|mut file| file.auth_settings(modes))
             .map_err(|error| match error {
                 AppError::Auth(error) => error.to_string(),
                 AppError::ConfigDecode(error) => {
@@ -1797,20 +1800,11 @@ pub(super) mod tests {
             "mode = 'test'\nsign_in_url = 'https://idp.example.test/start'\n",
             "mode = 'built-in'\n",
         );
-        let Err(error) = validated(&built_in_raw) else {
-            panic!("a production launch refuses `mode = 'built-in'`");
-        };
-        assert!(
-            matches!(&error, AppError::Auth(_))
-                && error.to_string().contains("auth.provider.mode: "),
-            "{error}"
-        );
-        let built_in_launcher = Launcher {
-            built_in_sign_in: BuiltInAvailability::Enabled,
-            ..Launcher::default()
-        };
-        if let Err(error) = validated_launched(&built_in_raw, &built_in_launcher) {
-            panic!("a test launch with `built-in` enabled starts with it: {error}");
+        if let Err(error) = validated(&built_in_raw) {
+            panic!("every build starts with `mode = 'built-in'`: {error}");
+        }
+        if let Err(error) = validated_launched(&built_in_raw, &launcher) {
+            panic!("a build with extra modes also starts with `mode = 'built-in'`: {error}");
         }
     }
 
@@ -1973,6 +1967,56 @@ client_id = 'upstream-client'
 client_secret = 'test-secret'
 "
         )
+    }
+
+    #[test]
+    fn web_push_requires_signed_in_https_and_defaults_to_vendors_only() {
+        let web = |url, settings| {
+            authenticated(
+                &format!(
+                    "[listeners.mcp]\npublic_url = 'https://mcp.example.test'\n[listeners.web]\npublic_url = '{url}'\n{settings}"
+                ),
+                "",
+            )
+        };
+        let https = "https://reef.example.test";
+        for raw in [
+            WEB.to_owned(),
+            web("http://127.0.0.1:5173", ""),
+            web(https, "[notifications]\nweb_push = false"),
+        ] {
+            assert!(
+                validated(&raw)
+                    .expect("valid configuration")
+                    .push_hosts
+                    .is_none()
+            );
+        }
+        let custom = "https://push.example.test/123";
+        let defaults = validated(&web(https, ""))
+            .expect("defaults")
+            .push_hosts
+            .expect("on");
+        defaults
+            .endpoint("https://fcm.googleapis.com/123")
+            .expect("default host");
+        assert_eq!(
+            defaults.endpoint(custom),
+            Err(coral_outbound::PushError::Host)
+        );
+        let settings = "[notifications]\npush_hosts = ['push.example.test']";
+        validated(&web(https, settings))
+            .expect("added host")
+            .push_hosts
+            .expect("on")
+            .endpoint(custom)
+            .expect("operator host");
+        assert!(
+            validated(&web(https, "[notifications]\npush_hosts = ['*']"))
+                .expect_err("wildcard")
+                .to_string()
+                .contains("notifications.push_hosts")
+        );
     }
 
     #[test]

@@ -372,15 +372,6 @@ struct DesignateOwnerResponse {
     enabled: bool,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct PushCloudStateRequest {
-    plan: coral_cloud::CloudPlan,
-    features: Vec<String>,
-    #[serde(default)]
-    executions_paused_reason: Option<coral_cloud::ExecutionsPausedReason>,
-}
-
 #[derive(Serialize)]
 struct PushCloudStateResponse {
     outcome: &'static str,
@@ -618,17 +609,12 @@ async fn push_cloud_state(State(state): State<LifecycleHttpState>, request: Requ
             "request body must be at most 16 KiB",
         );
     };
-    let Ok(payload) = serde_json::from_slice::<PushCloudStateRequest>(&body) else {
+    let Ok(snapshot) = serde_json::from_slice::<coral_cloud::CloudStateSnapshot>(&body) else {
         return error_response(
             StatusCode::BAD_REQUEST,
             "invalid_request",
             "request body must be valid JSON matching the cloud-state schema",
         );
-    };
-    let snapshot = coral_cloud::CloudStateSnapshot {
-        plan: payload.plan,
-        features: payload.features,
-        executions_paused_reason: payload.executions_paused_reason,
     };
     match cloud.apply_pushed_state(snapshot, state.clock.now()).await {
         Ok(()) => (

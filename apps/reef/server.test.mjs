@@ -9,10 +9,12 @@ import { createServer as createHttp2Server } from 'node:http2'
 import { gunzipSync } from 'node:zlib'
 
 import { BinaryReader, BinaryWriter, WireType } from '@bufbuild/protobuf/wire'
+import { SpanStatusCode } from '@opentelemetry/api'
 import { chromium } from 'playwright'
 import { createCookie } from 'react-router'
 
 import { createRequestListener, createWebRequest, startServer } from './server.js'
+import { createRequestTracing } from './server-tracing.js'
 
 try {
   await Promise.all([
@@ -261,6 +263,177 @@ test('aborts Fetch requests only for actual Node client disconnects', () => {
   completed.release()
 })
 
+// Catches: client disconnects logging ERR_STREAM_UNABLE_TO_PIPE or
+// ERR_STREAM_PREMATURE_CLOSE, or a server-side body failure being hidden as a
+// client disconnect.
+test('stays quiet when a client disconnects, and still reports response body failures', async () => {
+  const errors = []
+  const originalError = console.error
+  console.error = (...args) => errors.push(args)
+  try {
+    const runCase = async (handler, drive) => {
+      errors.length = 0
+      const spans = []
+      const tracing = createRequestTracing({
+        env: {},
+        spanExporter: {
+          export(batch, done) {
+            spans.push(...batch)
+            done({ code: 0 })
+          },
+          shutdown: async () => undefined,
+        },
+      })
+      let settled
+      const done = new Promise((resolve) => (settled = resolve))
+      const server = createServer((request, response) => {
+        const listener = createRequestListener({
+          handler,
+          requireListenerHost: false,
+          traceRequest: async (webRequest, respond) => {
+            try {
+              return await tracing.traceRequest(webRequest, respond)
+            } finally {
+              // Let handleNodeRequest's catch/finally run before asserting.
+              setImmediate(settled)
+            }
+          },
+        })
+        listener(request, response)
+      })
+      server.listen(0, '127.0.0.1')
+      await once(server, 'listening')
+      try {
+        await drive(server.address().port)
+        await done
+      } finally {
+        await new Promise((resolve) => server.close(resolve))
+        await tracing.shutdown()
+      }
+      return { errors: [...errors], spans }
+    }
+
+    // 1. Client disconnects before sendWebResponse (ERR_STREAM_UNABLE_TO_PIPE).
+    let cancelledBeforePipe = false
+    let handlerReached
+    const reachedBeforePipe = new Promise((resolve) => (handlerReached = resolve))
+    const beforePipe = await runCase(
+      async (request) => {
+        handlerReached()
+        await new Promise((resolve) => request.signal.addEventListener('abort', resolve))
+        return new Response(
+          new ReadableStream({
+            cancel() {
+              cancelledBeforePipe = true
+            },
+            pull() {
+              return new Promise(() => undefined)
+            },
+          }),
+          { status: 500, headers: { 'Content-Type': 'text/x-script' } },
+        )
+      },
+      async (port) => {
+        const client = httpRequest({ host: '127.0.0.1', port, path: '/workspaces/1.data' })
+        client.on('error', () => undefined)
+        client.end()
+        await reachedBeforePipe
+        client.destroy()
+      },
+    )
+    assert.equal(cancelledBeforePipe, true, 'response body should be cancelled on early disconnect')
+    assert.deepEqual(beforePipe.errors, [])
+    assert.equal(beforePipe.spans.length, 1)
+    assert.equal(beforePipe.spans[0].status.code, SpanStatusCode.UNSET)
+    assert.equal(beforePipe.spans[0].attributes['error.type'], undefined)
+
+    // 2. Client disconnects mid-stream (ERR_STREAM_PREMATURE_CLOSE).
+    const midStream = await runCase(
+      async () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('data: ping\n\n'))
+            },
+            pull() {
+              return new Promise(() => undefined)
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+        ),
+      async (port) => {
+        await new Promise((resolve) => {
+          const client = httpRequest(
+            { host: '127.0.0.1', port, method: 'POST', path: '/activity/count' },
+            (response) => {
+              response.once('data', () => {
+                client.destroy()
+                resolve()
+              })
+            },
+          )
+          client.on('error', () => undefined)
+          client.end()
+        })
+      },
+    )
+    assert.deepEqual(midStream.errors, [])
+    assert.equal(midStream.spans.length, 1)
+    assert.equal(midStream.spans[0].status.code, SpanStatusCode.UNSET)
+    assert.equal(midStream.spans[0].attributes['error.type'], undefined)
+
+    // 3. Server-side response body error while the client is still connected.
+    const bodyError = await runCase(
+      async () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('partial'))
+            },
+            pull() {
+              throw new Error('stream broke')
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'text/plain' } },
+        ),
+      async (port) => {
+        await assert.rejects(async () => {
+          const response = await fetch(`http://127.0.0.1:${port}/stream`)
+          await response.text()
+        })
+      },
+    )
+    assert.equal(bodyError.errors.length, 1)
+    assert.equal(bodyError.errors[0][0], 'Coral web request failed:')
+    assert.equal(bodyError.spans.length, 1)
+    assert.equal(bodyError.spans[0].status.code, SpanStatusCode.ERROR)
+    assert.equal(bodyError.spans[0].attributes['error.type'], '_OTHER')
+
+    // 4. Unrelated handler failure thrown after client disconnect still logs.
+    let unrelatedReached
+    const reachedUnrelated = new Promise((resolve) => (unrelatedReached = resolve))
+    const unrelatedError = await runCase(
+      async (request) => {
+        unrelatedReached()
+        await new Promise((resolve) => request.signal.addEventListener('abort', resolve))
+        throw new TypeError('unexpected handler bug')
+      },
+      async (port) => {
+        const client = httpRequest({ host: '127.0.0.1', port, path: '/workspaces/1' })
+        client.on('error', () => undefined)
+        client.end()
+        await reachedUnrelated
+        client.destroy()
+      },
+    )
+    assert.equal(unrelatedError.errors.length, 1)
+    assert.equal(unrelatedError.errors[0][0], 'Coral web request failed:')
+    assert.ok(unrelatedError.errors[0][1] instanceof TypeError)
+  } finally {
+    console.error = originalError
+  }
+})
+
 test('does not listen when the runtime probe throws or returns non-2xx', async () => {
   for (const handler of [
     async () => {
@@ -310,6 +483,10 @@ test('production entry serves static files, delegates SSR, and shuts down cleanl
     const favicon = await fetch(`${origin}/favicon.svg`)
     assert.equal(favicon.status, 200)
     assert.equal(favicon.headers.get('cache-control'), 'no-cache')
+    // A browser downloads a file of an unknown type, and shows an image.
+    const icon = await fetch(`${origin}/notification-icon.png`)
+    assert.equal(icon.status, 200)
+    assert.equal(icon.headers.get('content-type'), 'image/png')
     const traversal = await fetch(`${origin}/assets%2f..%2ffavicon.svg`)
     assert.equal(traversal.status, 200)
     assert.equal(traversal.headers.get('cache-control'), 'no-cache')
@@ -722,6 +899,145 @@ test('one Reef request is one trace, rooted at Reef, that Coral calls join', asy
   }
 })
 
+// Catches: a client disconnecting mid-request in the bundled production server
+// producing a false 500 span or logging ERR_STREAM_UNABLE_TO_PIPE /
+// ERR_STREAM_PREMATURE_CLOSE.
+test('production entry does not record a 500 span or error log when a client disconnects', async () => {
+  const collector = await startCollector()
+  const authorization = await startSessionPeer()
+  const sessions = new Set()
+  let providerReady
+  let summaryReady
+  let summaryDone
+  let watchDone
+  const providerHeld = new Promise((resolve) => (providerReady = resolve))
+  const summaryHeld = new Promise((resolve) => (summaryReady = resolve))
+  const summaryClosed = new Promise((resolve) => (summaryDone = resolve))
+  const watchClosed = new Promise((resolve) => (watchDone = resolve))
+  let heldProvider
+  const peer = createHttp2Server()
+  peer.on('session', (session) => {
+    sessions.add(session)
+    session.on('close', () => sessions.delete(session))
+  })
+  peer.on('stream', (stream, headers) => {
+    stream.on('error', () => undefined)
+    stream.resume()
+    const path = headers[':path']
+    if (path.endsWith('/GetWorkspace')) {
+      grpcReply(
+        stream,
+        new BinaryWriter()
+          .tag(1, WireType.LengthDelimited)
+          .string('workspaces/00000000-0000-4000-8000-000000000001')
+          .tag(2, WireType.LengthDelimited)
+          .string('Disconnected workspace')
+          .tag(3, WireType.Varint)
+          .int32(1)
+          .tag(4, WireType.LengthDelimited)
+          .string('etag')
+          .tag(7, WireType.Varint)
+          .int32(1)
+          .finish(),
+      )
+      return
+    }
+    if (path.endsWith('/ListProviders')) {
+      heldProvider = stream
+      providerReady()
+      return
+    }
+    if (path.endsWith('/SummarizeActivity')) {
+      stream.once('close', summaryDone)
+      summaryReady()
+      return
+    }
+    if (path.endsWith('/WatchActivity')) {
+      stream.once('close', watchDone)
+      stream.respond({ ':status': 200, 'content-type': 'application/grpc' })
+      // Send one empty gRPC message frame so the SSE route flushes its first event
+      // while keeping the stream open until the client disconnects.
+      stream.write(Buffer.from([0, 0, 0, 0, 0]))
+      return
+    }
+    grpcReply(stream, new Uint8Array())
+  })
+  peer.listen(0, '127.0.0.1')
+  await once(peer, 'listening')
+  const child = startReef({
+    CORAL_ENDPOINT: `http://127.0.0.1:${peer.address().port}`,
+    CORAL_WEB_AUTH_ISSUER: authorization.url,
+    OTEL_EXPORTER_OTLP_ENDPOINT: collector.url,
+    OTEL_SERVICE_NAME: 'reef-under-test',
+  })
+  const stderr = streamText(child.stderr)
+  const workspace = '/workspaces/00000000-0000-4000-8000-000000000001'
+  try {
+    const port = await listeningPort(child)
+    const cookie = await validSessionCookie(authorization.url)
+
+    // Disconnect while a React Router single-fetch loader is in flight. Waiting
+    // for SummarizeActivity (which takes request.signal) to close on the gRPC
+    // peer proves the server observed the disconnect before ListProviders ends.
+    const dataRequest = httpRequest({
+      host: '127.0.0.1',
+      port,
+      path: `${workspace}.data`,
+      headers: { Cookie: cookie },
+    })
+    dataRequest.on('error', () => undefined)
+    dataRequest.end()
+    await Promise.all([providerHeld, summaryHeld])
+    dataRequest.destroy()
+    await summaryClosed
+    if (!heldProvider.destroyed) grpcReply(heldProvider, new Uint8Array())
+
+    // Disconnect while an event stream response is open, and wait until the
+    // server cancels the backing WatchActivity stream.
+    await new Promise((resolve) => {
+      const streamRequest = httpRequest(
+        {
+          host: '127.0.0.1',
+          port,
+          method: 'POST',
+          path: '/activity/count',
+          headers: { Cookie: cookie, Origin: REQUIRED_ENV.CORAL_WEB_PUBLIC_URL },
+        },
+        (response) => {
+          response.once('data', () => {
+            streamRequest.destroy()
+            resolve()
+          })
+        },
+      )
+      streamRequest.on('error', () => undefined)
+      streamRequest.end()
+    })
+    await watchClosed
+
+    await stopChild(child)
+
+    assert.equal(await stderr, '')
+    const requests = exportedSpans(collector.bodies).filter((span) => span.kind === SERVER_SPAN)
+    const dataSpan = requests.find((span) => span.name === 'GET /workspaces/:workspace')
+    const streamSpan = requests.find((span) => span.name === 'POST /activity/count')
+    assert.ok(dataSpan, 'expected GET /workspaces/:workspace span')
+    assert.ok(streamSpan, 'expected POST /activity/count span')
+    assert.equal(dataSpan.attributes['error.type'], undefined)
+    assert.equal(dataSpan.attributes['http.response.status_code'], undefined)
+    assert.notEqual(dataSpan.statusCode, 2)
+    assert.equal(streamSpan.attributes['error.type'], undefined)
+    assert.notEqual(streamSpan.statusCode, 2)
+  } finally {
+    for (const session of sessions) session.destroy()
+    await stopChild(child)
+    await stderr
+    await new Promise((resolve) => peer.close(resolve))
+    await authorization.close()
+    await collector.close()
+  }
+})
+
 test('production entry names an invalid sampler and exits without listening', async () => {
   const child = startReef({
     OTEL_EXPORTER_OTLP_ENDPOINT: 'http://127.0.0.1:9',
@@ -933,6 +1249,8 @@ function exportedSpans(bodies) {
         for (const span of protoFields(scopeSpans, 2)) {
           const text = (field) => (protoFields(span, field)[0] ?? Buffer.alloc(0)).toString()
           const hex = (field) => (protoFields(span, field)[0] ?? Buffer.alloc(0)).toString('hex')
+          const [status] = protoFields(span, 15)
+          const statusCode = status ? Number(protoFields(status, 3)[0] ?? 0) : 0
           spans.push({
             attributes: protoAttributes(span, 9),
             kind: Number(protoFields(span, 6)[0]),
@@ -940,6 +1258,7 @@ function exportedSpans(bodies) {
             parentSpanId: hex(4),
             resource: protoAttributes(resource, 1),
             spanId: hex(2),
+            statusCode,
             traceId: hex(1),
           })
         }

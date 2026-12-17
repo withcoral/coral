@@ -26,7 +26,7 @@
 //! and a set commit one at a time and a removed User keeps no Sign-in
 //! Credential. No password and no hash reaches a `Debug` output or an error.
 
-mod repository;
+pub(crate) mod repository;
 #[cfg(test)]
 mod tests;
 
@@ -202,6 +202,16 @@ pub enum SignInCheck {
     /// Too many failed attempts in a row; wait the given span before trying
     /// again.
     Wait(Duration),
+}
+
+/// A successful credential replacement awaiting the caller's remaining writes.
+/// Dropping the transaction rolls back the entire change.
+#[must_use]
+pub struct CredentialChange<'db> {
+    /// The User whose credential was set.
+    pub user_id: UserId,
+    /// Holds the User's Organization Membership through commit.
+    pub transaction: Transaction<'db>,
 }
 
 /// Sets or replaces the Sign-in Credential of `user`, and clears the count of

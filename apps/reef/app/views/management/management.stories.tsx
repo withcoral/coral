@@ -803,10 +803,10 @@ export const ManyAgents: Story = {
       agents={Array.from({ length: 40 }, (_, i) => ({
         ...agent,
         name: `${agent.name}-${i}`,
-        // One name is too long for its column, so it truncates.
+        // One name is too long for its column, so it truncates at the top of the A–Z list.
         displayName:
           i === 0
-            ? `${agent.displayName} for every payments, billing and reconciliation queue in each region`
+            ? `All-region ${agent.displayName.toLowerCase()} for every payments, billing and reconciliation queue in each region`
             : `${agent.displayName} ${i + 1}`,
         settingsPath: `/${agent.name}-${i}/settings`,
       }))}

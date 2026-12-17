@@ -1,7 +1,11 @@
 import { Code, ConnectError } from '@connectrpc/connect'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { authRouteTestArgs } from '@/auth/server-context.test-helper'
-import { OrganizationRole } from '@/generated/coral/management/v1/organization_membership_pb'
+import {
+  OrganizationMembershipOrder,
+  OrganizationMemberState,
+  OrganizationRole,
+} from '@/generated/coral/management/v1/organization_membership_pb'
 import { InviteMode, WorkspaceState } from '@/generated/coral/management/v1/workspace_pb'
 import { coralRefusal, fakeManagementTransport } from '@/lib/management.test-support'
 import { requestIdFor } from '@/lib/management.server'
@@ -21,6 +25,7 @@ const member = (
     upstreamDisabled?: boolean
     hasSignInCredential?: boolean
     hasUserIdentifier?: boolean
+    activeInDirectory?: boolean
     displayName?: string
     email?: string
   } = {},
@@ -37,6 +42,7 @@ const member = (
   upstreamDisabled: flags.upstreamDisabled,
   hasSignInCredential: flags.hasSignInCredential,
   hasUserIdentifier: flags.hasUserIdentifier,
+  activeInDirectory: flags.activeInDirectory,
 })
 let inviteMode: InviteMode
 let canChangeEmail: boolean
@@ -46,6 +52,15 @@ let invited: { email: string; requestId: string }[]
 let resent: { name: string; requestId: string }[]
 let madeLinks: { name: string; requestId: string }[]
 let emailChanges: { name: string; etag: string; email: string }[]
+let lastListRequest: {
+  includeDirectoryStatus: boolean
+  pageToken: string
+  orderBy: OrganizationMembershipOrder
+  role: OrganizationRole
+  state: OrganizationMemberState
+  query: string
+} | null
+let appliedOrder: OrganizationMembershipOrder
 let credentialLink: string | undefined
 let madeCredentialLink: string
 let inviteError: Error | null
@@ -78,6 +93,8 @@ beforeEach(() => {
   resent = []
   madeLinks = []
   emailChanges = []
+  lastListRequest = null
+  appliedOrder = OrganizationMembershipOrder.NAME_ASC
   credentialLink = undefined
   madeCredentialLink = ''
   inviteError = null
@@ -90,13 +107,24 @@ beforeEach(() => {
   currentLookupFailure = false
   coral.transport = fakeManagementTransport({
     organizationMemberships: {
-      listOrganizationMemberships: ({ pageToken }) => {
+      listOrganizationMemberships: ({
+        pageToken,
+        orderBy,
+        role,
+        state,
+        query,
+        includeDirectoryStatus,
+      }) => {
+        if (!lastListRequest) {
+          lastListRequest = { pageToken, orderBy, role, state, query, includeDirectoryStatus }
+        }
         if (pageToken === 'page-2') {
           return {
             inviteMode,
             canChangeEmail,
             canResendInvitation,
             memberships: extraMembershipsPage,
+            appliedOrder,
           }
         }
         return {
@@ -105,6 +133,7 @@ beforeEach(() => {
           canResendInvitation,
           memberships: listedMemberships,
           nextPageToken: extraMembershipsPage.length > 0 ? 'page-2' : '',
+          appliedOrder,
         }
       },
       inviteOrganizationMember: ({ email, requestId }) => {
@@ -327,6 +356,20 @@ it.each([
     expectedMode: 'identity_provider',
     emailEditable: false,
     rows: [
+      [
+        member('accepted', true, OrganizationRole.MEMBER, {
+          hasUserIdentifier: false,
+          activeInDirectory: true,
+        }),
+        { state: 'Enabled', canMakeCredentialLink: false, hasSignInCredential: false },
+      ],
+      [
+        member('disabled', false, OrganizationRole.MEMBER, {
+          hasUserIdentifier: false,
+          activeInDirectory: true,
+        }),
+        { state: 'Disabled', canMakeCredentialLink: false, hasSignInCredential: false },
+      ],
       [
         member('joined', true, OrganizationRole.OWNER, {
           hasSignInCredential: false,
@@ -957,4 +1000,37 @@ it.each([
   expect(resent).toEqual([])
   expect(madeLinks).toEqual([])
   expect(emailChanges).toEqual([])
+})
+
+// Catches: URL sort/filter/query params not forwarded to Coral, or an older
+// Coral Instance leaving applied_order unset during a rolling upgrade (ADR 0046).
+it('forwards sort and filter params to Coral and detects legacy servers via appliedOrder', async () => {
+  appliedOrder = OrganizationMembershipOrder.EMAIL_DESC
+  const sorted = await loader(
+    authRouteTestArgs(
+      new Request(`${url}?sort=email&dir=desc&role=owner&state=invited&q=brad&page=c1`),
+      {},
+    ),
+  )
+  expect(lastListRequest).toEqual({
+    includeDirectoryStatus: true,
+    pageToken: 'c1',
+    orderBy: OrganizationMembershipOrder.EMAIL_DESC,
+    role: OrganizationRole.OWNER,
+    state: OrganizationMemberState.INVITED,
+    query: 'brad',
+  })
+  expect(sorted.data.list).toEqual({
+    column: 'email',
+    direction: 'descending',
+    role: 'Owner',
+    state: 'Invited',
+    query: 'brad',
+    serverApplied: true,
+  })
+
+  lastListRequest = null
+  appliedOrder = OrganizationMembershipOrder.UNSPECIFIED
+  const legacy = await loader(authRouteTestArgs(new Request(url), {}))
+  expect(legacy.data.list.serverApplied).toBe(false)
 })

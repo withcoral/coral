@@ -81,6 +81,12 @@ pub(crate) struct SessionTokenVerifier {
     access_token_ttl: Duration,
 }
 
+impl SessionTokenVerifier {
+    pub(crate) fn issuer(&self) -> &str {
+        &self.issuer
+    }
+}
+
 impl fmt::Debug for SessionTokenVerifier {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SessionTokenVerifier")

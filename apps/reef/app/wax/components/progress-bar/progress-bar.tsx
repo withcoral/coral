@@ -13,10 +13,19 @@ export interface ProgressBarProps {
   max: number
   /** Visual fill tone; pair with distinct text beside the bar (WCAG 1.4.1). */
   tone?: ProgressBarTone
+  /** What screen readers announce in place of the raw numbers, such as "$34 of $600". */
+  valueText?: string
   className?: string
 }
 
-export function ProgressBar({ label, value, max, tone = 'accent', className }: ProgressBarProps) {
+export function ProgressBar({
+  label,
+  value,
+  max,
+  tone = 'accent',
+  valueText,
+  className,
+}: ProgressBarProps) {
   const safeMax = Math.max(0, max)
   const clamped = safeMax > 0 ? Math.min(Math.max(0, value), safeMax) : 0
   const percent = safeMax > 0 ? Math.round((clamped / safeMax) * 100) : 0
@@ -27,6 +36,7 @@ export function ProgressBar({ label, value, max, tone = 'accent', className }: P
       aria-valuemax={safeMax}
       aria-valuemin={0}
       aria-valuenow={clamped}
+      aria-valuetext={valueText}
       className={classNames(styles.track, className)}
       role="progressbar"
     >

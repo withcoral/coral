@@ -352,6 +352,40 @@ pub(super) async fn insert_token(
     Ok(())
 }
 
+/// Holds the User's live Reef Web Session through commit. Sign-out deletes
+/// the grant, so it must either finish before this check or wait for the write.
+/// # Errors
+/// Returns a persistence error if the database cannot check the session.
+pub async fn hold_web_session_in_transaction(
+    tx: &mut Transaction<'_>,
+    user: &UserId,
+    session_digest: &str,
+    now: UnixNanos,
+) -> Result<bool, coral_db::Error> {
+    use Grants as G;
+    use Sessions as S;
+    let session = Query::select()
+        .column(S::GrantId)
+        .from(S::Table)
+        .and_where(Expr::col(S::SessionDigest).eq(session_digest))
+        .and_where(Expr::col(S::ExpiresAtUnixNanos).gt(now))
+        .to_owned();
+    let held: Option<(i32,)> = tx
+        .fetch_optional_locked(
+            Query::select()
+                .expr(Expr::val(1_i32))
+                .from(G::Table)
+                .and_where(Expr::col(G::GrantId).in_subquery(session))
+                .and_where(Expr::col(G::UserId).eq(user.as_str()))
+                .and_where(Expr::col(G::PrivateAudience).eq(PrivateAudience::Reef.as_str()))
+                .and_where(Expr::col(G::ExpiresAtUnixNanos).gt(now))
+                .to_owned(),
+            coral_db::RowLock::Shared,
+        )
+        .await?;
+    Ok(held.is_some())
+}
+
 /// Holds an unexpired grant's row until the commit; reports whether it exists.
 pub(super) async fn hold_live_grant(
     tx: &mut Transaction<'_>,

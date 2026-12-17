@@ -56,6 +56,7 @@ function StepperAttemptPage({
   recipe = null,
   recipes = [],
   recipeConfiguration = null,
+  recipeOAuthClient = null,
   recipeDocumentationUrl = null,
   secretStores = [],
   form,
@@ -110,6 +111,7 @@ function StepperAttemptPage({
       takenDisplayNames={takenDisplayNames}
       suggestedName={answers.displayName ?? local.suggestedName}
       recipe={recipeConfiguration}
+      recipeOAuthClient={recipeOAuthClient}
       retry={<Button.InternalLink to={basePath}>Choose a source</Button.InternalLink>}
     />
   ) : stage === 'discovery' || stage === 'tools' ? (
@@ -126,6 +128,7 @@ function StepperAttemptPage({
       pending={pending}
       result={result}
       callbackUrl={callbackUrl}
+      recipeOAuthClient={recipeOAuthClient}
     />
   ) : stage === 'account' || stage === 'publish' ? (
     // The account question and the button that acts on it are one step: the
@@ -143,6 +146,7 @@ function StepperAttemptPage({
       callbackUrl={callbackUrl}
       backPath={toolsPath}
       documentationUrl={recipeDocumentationUrl}
+      recipeOAuthClient={recipeOAuthClient}
       secretStores={secretStores}
       disabled={local.kind === 'workspace' && !NAMESPACE.test(local.namespace)}
     />

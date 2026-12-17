@@ -15,12 +15,14 @@ import {
   withRecipe,
   type RecipeAnswers,
 } from '@/lib/provider-recipes/fill-inputs'
+import { inputReference } from '@/lib/provider-recipes/input-reference'
 import type {
   CredentialBindingValue,
   CredentialSourceValue,
   ConfigurationValues,
   FormContext,
   RecipeConfigurationView,
+  RecipeOAuthClientView,
   SetupView,
   StepperResult,
 } from './types'
@@ -58,6 +60,7 @@ import * as styles from './providers.css'
 /** Names that differ only in case or surrounding space read as the same provider. */
 // The host's locale would let the server and the browser disagree, so case folds the same everywhere.
 const nameKey = (name: string) => name.trim().toLowerCase()
+const hasInputReference = new RegExp(inputReference.source)
 
 /** A value the source fixed: shaped like the fields beside it, never editable. */
 function ReadField({ label, value }: { label: string; value: string }) {
@@ -144,6 +147,7 @@ export function ConfigurationStep({
   takenDisplayNames = [],
   suggestedName,
   recipe = null,
+  recipeOAuthClient = null,
   title = 'Setup',
   actions,
   confirmLabel = 'Next',
@@ -170,6 +174,8 @@ export function ConfigurationStep({
   suggestedName?: string
   /** What the chosen recipe fills in; it applies only before the first confirmation. */
   recipe?: RecipeConfigurationView | null
+  /** What the chosen recipe says about its OAuth application, even after confirmation. */
+  recipeOAuthClient?: RecipeOAuthClientView | null
   title?: string
   /** Actions before the confirm button, such as Cancel. */
   actions?: ReactNode
@@ -703,7 +709,17 @@ export function ConfigurationStep({
                   review.application
                 }
                 callbackUrl={callbackUrl}
-                clientConfigHintMarkdown={applied?.clientConfigHintMarkdown}
+                defaultClientId={
+                  recipeOAuthClient?.defaultClientId ??
+                  (applied?.application?.mode === 'manual' &&
+                  applied.application.clientId &&
+                  !hasInputReference.test(applied.application.clientId)
+                    ? applied.application.clientId
+                    : undefined)
+                }
+                clientConfigHintMarkdown={
+                  applied?.clientConfigHintMarkdown ?? recipeOAuthClient?.hintMarkdown
+                }
                 applicationError={errors.application}
                 clientIdRefused={Boolean(errors['application.client_id'])}
                 configuring

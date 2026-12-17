@@ -65,6 +65,7 @@ pub(crate) struct EngineParts {
     pub(crate) sub_agent: bool,
     /// Reef's origin, where a Run's Built-in Tools link a person.
     pub(crate) human_interface: coral_mcp::HumanInterfaceUrl,
+    pub(crate) push_hosts: Option<coral_outbound::PushHosts>,
     pub(crate) credentials: CredentialParts,
     pub(crate) search: SearchParts,
     pub(crate) run_executors: RunExecutorParts,
@@ -321,6 +322,7 @@ struct Modules {
     releases: Option<coral_release::ReleaseCheck>,
     edition: coral_edition::EditionInspection,
     usage: Option<coral_usage::UsageData>,
+    web_push: coral_notifications::WebPush,
     agent_models: coral_agent_model::AgentModels,
     directory_hook: Option<coral_administration::DirectoryHook>,
     cloud: Option<coral_cloud::CloudModule>,
@@ -388,15 +390,7 @@ impl BootedEngine {
         let take_loop = spawn_take_loop(&modules, pull_streams);
         let child_exits = spawn_child_exits(&modules.runs, exited_children);
         let mut passes = Passes::default();
-        start_passes(
-            &mut passes,
-            &modules.runs,
-            &modules.accounts,
-            modules.releases.clone(),
-            usage_reporting,
-            modules.cloud.clone(),
-            &modules.clock,
-        );
+        start_passes(&mut passes, &modules, usage_reporting);
         start_license_recheck(&mut passes, license, &modules.clock);
         let search_reconcile = modules.search_index.spawn_reconcile_task();
         let (search_model, search_model_delivery) = search_model.map(SearchModel::start).unzip();
@@ -467,6 +461,7 @@ impl Engine {
             runtime_limits,
             sub_agent,
             human_interface,
+            push_hosts,
             credentials,
             search,
             run_executors,
@@ -497,6 +492,14 @@ impl Engine {
         } else {
             providers
         };
+        let web_push = coral_notifications::WebPush::new(
+            database.clone(),
+            credentials.vault.clone(),
+            push_hosts,
+            human_interface.as_str(),
+            policy,
+        )
+        .map_err(|error| AppError::engine_boot(error.to_string()))?;
         let agent_models = coral_agent_model::AgentModels::new(
             database.clone(),
             credentials.vault.clone(),
@@ -573,6 +576,7 @@ impl Engine {
                 releases,
                 edition,
                 usage: usage.as_ref().map(|usage| usage.data.clone()),
+                web_push,
                 agent_models,
                 directory_hook,
                 cloud,
@@ -659,6 +663,7 @@ impl Engine {
             self.modules.directory_hook.clone(),
         );
         coral_grpc::Dependencies {
+            web_push: self.modules.web_push.clone(),
             organization,
             user_directory,
             organization_people,
@@ -825,17 +830,10 @@ async fn install_coral_providers(
 
 /// Schedules the periodic passes. A pass that takes the time reads `clock`,
 /// the instance's one clock, when it runs.
-fn start_passes(
-    passes: &mut Passes,
-    runs: &coral_run::RunModule,
-    accounts: &coral_provider::account::AccountModule,
-    releases: Option<coral_release::ReleaseCheck>,
-    usage: Option<UsageReporting>,
-    cloud: Option<coral_cloud::CloudModule>,
-    clock: &Arc<dyn coral_db::Clock>,
-) {
+fn start_passes(passes: &mut Passes, modules: &Modules, usage: Option<UsageReporting>) {
+    let clock = &modules.clock;
     {
-        let runs = runs.clone();
+        let runs = modules.runs.clone();
         let interval = coral_run::RUN_SWEEP_INTERVAL;
         // The boot pass was the first, so this one waits a cadence.
         let schedule = Schedule::every(interval).first_after(interval);
@@ -845,7 +843,7 @@ fn start_passes(
         });
     }
     {
-        let runs = runs.clone();
+        let runs = modules.runs.clone();
         let clock = Arc::clone(clock);
         let schedule = Schedule::every(coral_run::RUN_QUEUE_INTERVAL);
         passes.start("run_queue", schedule, move || {
@@ -857,7 +855,23 @@ fn start_passes(
             }
         });
     }
-    let accounts = accounts.clone();
+    start_approval_notifications(passes, modules);
+    {
+        let push = modules.web_push.clone();
+        let clock = Arc::clone(clock);
+        let schedule = Schedule::every(std::time::Duration::from_mins(1));
+        passes.start("web_push_expiry", schedule, move || {
+            let push = push.clone();
+            let now = clock.now();
+            async move {
+                push.expire_idle(now)
+                    .await
+                    .map(drop)
+                    .map_err(|error| error.code())
+            }
+        });
+    }
+    let accounts = modules.accounts.clone();
     let schedule = Schedule::every(DEVICE_RECOVERY_INTERVAL);
     let recovery_clock = Arc::clone(clock);
     passes.start("device_authorization_recovery", schedule, move || {
@@ -871,7 +885,7 @@ fn start_passes(
             Ok(())
         }
     });
-    if let Some(releases) = releases {
+    if let Some(releases) = modules.releases.clone() {
         let schedule = Schedule::every(coral_release::CHECK_INTERVAL);
         passes.start("release_check", schedule, move || {
             let releases = releases.clone();
@@ -897,13 +911,37 @@ fn start_passes(
             }
         });
     }
-    if let Some(cloud) = cloud {
+    if let Some(cloud) = modules.cloud.clone() {
         let schedule = Schedule::every(coral_cloud::SYNC_PASS_INTERVAL);
         passes.start("cloud_sync", schedule, move || {
             let cloud = cloud.clone();
             async move { cloud.sync_pass().await.map_err(|error| error.code()) }
         });
     }
+}
+
+fn start_approval_notifications(passes: &mut Passes, modules: &Modules) {
+    use coral_notifications::ApprovalDeliveries;
+
+    let deliveries = ApprovalDeliveries::new(modules.web_push.clone(), Arc::clone(&modules.clock));
+    {
+        let deliveries = deliveries.clone();
+        let schedule = Schedule::every(ApprovalDeliveries::INTERVAL);
+        passes.start("approval_notifications", schedule, move || {
+            let deliveries = deliveries.clone();
+            async move { deliveries.pass().await.map_err(|error| error.code()) }
+        });
+    }
+    let schedule = Schedule::every(ApprovalDeliveries::CLEANUP_INTERVAL);
+    passes.start("approval_notification_cleanup", schedule, move || {
+        let deliveries = deliveries.clone();
+        async move {
+            deliveries
+                .discard_obsolete()
+                .await
+                .map_err(|error| error.code())
+        }
+    });
 }
 
 /// Schedules the License recheck. When it finds that Coral must stop, it

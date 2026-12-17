@@ -107,15 +107,14 @@ pub(super) async fn post(
         Some(OpenedPendingPasswordChange::Expired) => return invalid_ticket_response(&state),
         None => return submission_error(),
     };
-    let notice = match state
-        .tokens
-        .change_web_session_password(
-            &pending.binding,
-            &submission.current_password,
-            &submission.new_password,
-            now,
-        )
-        .await
+    let notice = match coral_administration::change_web_session_password(
+        &state.tokens,
+        &pending.binding,
+        &submission.current_password,
+        &submission.new_password,
+        now,
+    )
+    .await
     {
         Ok(PasswordChangeOutcome::Changed) => return completed_response(&state),
         Ok(PasswordChangeOutcome::SessionInactive) => return invalid_ticket_response(&state),

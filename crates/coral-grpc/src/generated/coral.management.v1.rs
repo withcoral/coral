@@ -5702,6 +5702,75 @@ pub(crate) mod provider_account_service_server {
         const NAME: &'static str = SERVICE_NAME;
     }
 }
+/// No browser information is needed to get the public key.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GetWebPushKeyRequest {}
+/// The VAPID key shared by every Coral Instance.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GetWebPushKeyResponse {
+    /// Base64url uncompressed P-256 public point, without padding.
+    #[prost(string, tag = "1")]
+    pub public_key: ::prost::alloc::string::String,
+}
+/// Values from PushSubscription.toJSON(). Never log these fields.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct WebPushSubscription {
+    /// The browser's secret HTTPS push service URL.
+    #[prost(string, tag = "1")]
+    pub endpoint: ::prost::alloc::string::String,
+    /// The browser's base64url P-256 public key.
+    #[prost(string, tag = "2")]
+    pub p256dh: ::prost::alloc::string::String,
+    /// The base64url authentication secret.
+    #[prost(string, tag = "3")]
+    pub auth: ::prost::alloc::string::String,
+}
+/// An explicit request to enable notifications from a live Reef Web Session.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct RegisterWebPushRequest {
+    /// Browser details supplied when enabling notifications.
+    #[prost(message, optional, tag = "1")]
+    pub subscription: ::core::option::Option<WebPushSubscription>,
+    /// Base64url SHA-256 of the requesting Web Session handle, computed by Reef.
+    #[prost(string, tag = "2")]
+    pub web_session_digest: ::prost::alloc::string::String,
+}
+/// The caller now owns the subscription.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct RegisterWebPushResponse {}
+/// A signed-in page load never takes another User's subscription.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct RenewWebPushRequest {
+    /// The browser's current subscription.
+    #[prost(message, optional, tag = "1")]
+    pub subscription: ::core::option::Option<WebPushSubscription>,
+    /// Base64url SHA-256 of the requesting Web Session handle, computed by Reef.
+    #[prost(string, tag = "2")]
+    pub web_session_digest: ::prost::alloc::string::String,
+}
+/// Does not reveal whether the browser is registered or who owns it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct RenewWebPushResponse {}
+/// Identifies the caller's browser.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct RemoveWebPushRequest {
+    /// The secret HTTPS endpoint of the subscription.
+    #[prost(string, tag = "1")]
+    pub endpoint: ::prost::alloc::string::String,
+}
+/// Does not reveal whether another User owns the endpoint.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct RemoveWebPushResponse {}
+/// Selects a registered browser without replacing its keys.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SendWebPushTestRequest {
+    /// The secret HTTPS endpoint of the subscription.
+    #[prost(string, tag = "1")]
+    pub endpoint: ::prost::alloc::string::String,
+}
+/// The push service accepted the message. Display is not guaranteed.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SendWebPushTestResponse {}
 /// Watches the calling User's activity. The request has no options.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct WatchActivityRequest {}
@@ -7682,6 +7751,156 @@ pub mod activity_service_client {
             self.inner = self.inner.max_encoding_message_size(limit);
             self
         }
+        /// Gets the deployment's public application server key, creating it on first use.
+        pub async fn get_web_push_key(
+            &mut self,
+            request: impl tonic::IntoRequest<super::GetWebPushKeyRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::GetWebPushKeyResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/coral.management.v1.ActivityService/GetWebPushKey",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "coral.management.v1.ActivityService",
+                        "GetWebPushKey",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        /// Explicitly enables this browser for the signed-in User across Workspaces.
+        pub async fn register_web_push(
+            &mut self,
+            request: impl tonic::IntoRequest<super::RegisterWebPushRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::RegisterWebPushResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/coral.management.v1.ActivityService/RegisterWebPush",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "coral.management.v1.ActivityService",
+                        "RegisterWebPush",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        /// Renews or restores the caller's subscription without transferring ownership.
+        pub async fn renew_web_push(
+            &mut self,
+            request: impl tonic::IntoRequest<super::RenewWebPushRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::RenewWebPushResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/coral.management.v1.ActivityService/RenewWebPush",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "coral.management.v1.ActivityService",
+                        "RenewWebPush",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        /// Removes this browser only if the caller owns it.
+        pub async fn remove_web_push(
+            &mut self,
+            request: impl tonic::IntoRequest<super::RemoveWebPushRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::RemoveWebPushResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/coral.management.v1.ActivityService/RemoveWebPush",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "coral.management.v1.ActivityService",
+                        "RemoveWebPush",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        /// Asks the push service to accept one test for the caller's browser. Never replay.
+        pub async fn send_web_push_test(
+            &mut self,
+            request: impl tonic::IntoRequest<super::SendWebPushTestRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::SendWebPushTestResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/coral.management.v1.ActivityService/SendWebPushTest",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "coral.management.v1.ActivityService",
+                        "SendWebPushTest",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
         /// Streams hints that activity changed, with no content.
         pub async fn watch_activity(
             &mut self,
@@ -8216,6 +8435,46 @@ pub(crate) mod activity_service_server {
     /// Generated trait containing gRPC methods that should be implemented for use with ActivityServiceServer.
     #[async_trait]
     pub trait ActivityService: std::marker::Send + std::marker::Sync + 'static {
+        /// Gets the deployment's public application server key, creating it on first use.
+        async fn get_web_push_key(
+            &self,
+            request: tonic::Request<super::GetWebPushKeyRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::GetWebPushKeyResponse>,
+            tonic::Status,
+        >;
+        /// Explicitly enables this browser for the signed-in User across Workspaces.
+        async fn register_web_push(
+            &self,
+            request: tonic::Request<super::RegisterWebPushRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::RegisterWebPushResponse>,
+            tonic::Status,
+        >;
+        /// Renews or restores the caller's subscription without transferring ownership.
+        async fn renew_web_push(
+            &self,
+            request: tonic::Request<super::RenewWebPushRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::RenewWebPushResponse>,
+            tonic::Status,
+        >;
+        /// Removes this browser only if the caller owns it.
+        async fn remove_web_push(
+            &self,
+            request: tonic::Request<super::RemoveWebPushRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::RemoveWebPushResponse>,
+            tonic::Status,
+        >;
+        /// Asks the push service to accept one test for the caller's browser. Never replay.
+        async fn send_web_push_test(
+            &self,
+            request: tonic::Request<super::SendWebPushTestRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::SendWebPushTestResponse>,
+            tonic::Status,
+        >;
         /// Server streaming response type for the WatchActivity method.
         type WatchActivityStream: tonic::codegen::tokio_stream::Stream<
                 Item = std::result::Result<super::WatchActivityResponse, tonic::Status>,
@@ -8457,6 +8716,236 @@ pub(crate) mod activity_service_server {
         }
         fn call(&mut self, req: http::Request<B>) -> Self::Future {
             match req.uri().path() {
+                "/coral.management.v1.ActivityService/GetWebPushKey" => {
+                    #[allow(non_camel_case_types)]
+                    struct GetWebPushKeySvc<T: ActivityService>(pub Arc<T>);
+                    impl<
+                        T: ActivityService,
+                    > tonic::server::UnaryService<super::GetWebPushKeyRequest>
+                    for GetWebPushKeySvc<T> {
+                        type Response = super::GetWebPushKeyResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::GetWebPushKeyRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as ActivityService>::get_web_push_key(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = GetWebPushKeySvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/coral.management.v1.ActivityService/RegisterWebPush" => {
+                    #[allow(non_camel_case_types)]
+                    struct RegisterWebPushSvc<T: ActivityService>(pub Arc<T>);
+                    impl<
+                        T: ActivityService,
+                    > tonic::server::UnaryService<super::RegisterWebPushRequest>
+                    for RegisterWebPushSvc<T> {
+                        type Response = super::RegisterWebPushResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::RegisterWebPushRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as ActivityService>::register_web_push(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = RegisterWebPushSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/coral.management.v1.ActivityService/RenewWebPush" => {
+                    #[allow(non_camel_case_types)]
+                    struct RenewWebPushSvc<T: ActivityService>(pub Arc<T>);
+                    impl<
+                        T: ActivityService,
+                    > tonic::server::UnaryService<super::RenewWebPushRequest>
+                    for RenewWebPushSvc<T> {
+                        type Response = super::RenewWebPushResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::RenewWebPushRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as ActivityService>::renew_web_push(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = RenewWebPushSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/coral.management.v1.ActivityService/RemoveWebPush" => {
+                    #[allow(non_camel_case_types)]
+                    struct RemoveWebPushSvc<T: ActivityService>(pub Arc<T>);
+                    impl<
+                        T: ActivityService,
+                    > tonic::server::UnaryService<super::RemoveWebPushRequest>
+                    for RemoveWebPushSvc<T> {
+                        type Response = super::RemoveWebPushResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::RemoveWebPushRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as ActivityService>::remove_web_push(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = RemoveWebPushSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/coral.management.v1.ActivityService/SendWebPushTest" => {
+                    #[allow(non_camel_case_types)]
+                    struct SendWebPushTestSvc<T: ActivityService>(pub Arc<T>);
+                    impl<
+                        T: ActivityService,
+                    > tonic::server::UnaryService<super::SendWebPushTestRequest>
+                    for SendWebPushTestSvc<T> {
+                        type Response = super::SendWebPushTestResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::SendWebPushTestRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as ActivityService>::send_web_push_test(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = SendWebPushTestSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
                 "/coral.management.v1.ActivityService/WatchActivity" => {
                     #[allow(non_camel_case_types)]
                     struct WatchActivitySvc<T: ActivityService>(pub Arc<T>);
@@ -10329,6 +10818,15 @@ pub struct ListAgentsRequest {
     /// Non-authorizing opaque continuation.
     #[prost(string, tag = "3")]
     pub page_token: ::prost::alloc::string::String,
+    /// Sort order; unspecified keeps legacy Agent ID order.
+    #[prost(enumeration = "AgentOrder", tag = "4")]
+    pub order_by: i32,
+    /// Optional readiness filter; unspecified includes all Agents.
+    #[prost(enumeration = "AgentStatusFilter", tag = "5")]
+    pub status: i32,
+    /// Optional case-insensitive substring filter on Agent display name.
+    #[prost(string, tag = "6")]
+    pub query: ::prost::alloc::string::String,
 }
 /// Current Agents, including disabled but excluding deleted Agents.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -10339,6 +10837,9 @@ pub struct ListAgentsResponse {
     /// Empty at end.
     #[prost(string, tag = "2")]
     pub next_page_token: ::prost::alloc::string::String,
+    /// The order this server applied, or unspecified when legacy ID order ran.
+    #[prost(enumeration = "AgentOrder", tag = "3")]
+    pub applied_order: i32,
 }
 /// Exact Agent lookup.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -10467,6 +10968,88 @@ impl AgentAccessBlocker {
             "AGENT_ACCESS_BLOCKER_AGENT_DISABLED" => Some(Self::AgentDisabled),
             "AGENT_ACCESS_BLOCKER_API_SUSPENDED" => Some(Self::ApiSuspended),
             "AGENT_ACCESS_BLOCKER_EXPIRED" => Some(Self::Expired),
+            _ => None,
+        }
+    }
+}
+/// Sort order for Workspace Agents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum AgentOrder {
+    /// Unspecified; keeps legacy Agent ID byte order for rolling-upgrade callers.
+    Unspecified = 0,
+    /// Display name A–Z, then Agent ID.
+    NameAsc = 1,
+    /// Display name Z–A, then Agent ID.
+    NameDesc = 2,
+    /// Blocked first, then Ready; ties break by display name ascending.
+    StatusAsc = 3,
+    /// Ready first, then Blocked; ties break by display name ascending.
+    StatusDesc = 4,
+    /// Creator name A–Z (named first, then unnamed by email); ties break by Agent name ascending.
+    CreatorAsc = 5,
+    /// Creator name Z–A (named first, then unnamed by email); ties break by Agent name ascending.
+    CreatorDesc = 6,
+}
+impl AgentOrder {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "AGENT_ORDER_UNSPECIFIED",
+            Self::NameAsc => "AGENT_ORDER_NAME_ASC",
+            Self::NameDesc => "AGENT_ORDER_NAME_DESC",
+            Self::StatusAsc => "AGENT_ORDER_STATUS_ASC",
+            Self::StatusDesc => "AGENT_ORDER_STATUS_DESC",
+            Self::CreatorAsc => "AGENT_ORDER_CREATOR_ASC",
+            Self::CreatorDesc => "AGENT_ORDER_CREATOR_DESC",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "AGENT_ORDER_UNSPECIFIED" => Some(Self::Unspecified),
+            "AGENT_ORDER_NAME_ASC" => Some(Self::NameAsc),
+            "AGENT_ORDER_NAME_DESC" => Some(Self::NameDesc),
+            "AGENT_ORDER_STATUS_ASC" => Some(Self::StatusAsc),
+            "AGENT_ORDER_STATUS_DESC" => Some(Self::StatusDesc),
+            "AGENT_ORDER_CREATOR_ASC" => Some(Self::CreatorAsc),
+            "AGENT_ORDER_CREATOR_DESC" => Some(Self::CreatorDesc),
+            _ => None,
+        }
+    }
+}
+/// Filter on an Agent's live readiness at the request's instant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum AgentStatusFilter {
+    /// No status filter; include both Ready and Blocked Agents.
+    Unspecified = 0,
+    /// Only Agents with no current access blockers.
+    Ready = 1,
+    /// Only Agents with at least one current access blocker.
+    Blocked = 2,
+}
+impl AgentStatusFilter {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "AGENT_STATUS_FILTER_UNSPECIFIED",
+            Self::Ready => "AGENT_STATUS_FILTER_READY",
+            Self::Blocked => "AGENT_STATUS_FILTER_BLOCKED",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "AGENT_STATUS_FILTER_UNSPECIFIED" => Some(Self::Unspecified),
+            "AGENT_STATUS_FILTER_READY" => Some(Self::Ready),
+            "AGENT_STATUS_FILTER_BLOCKED" => Some(Self::Blocked),
             _ => None,
         }
     }
@@ -12086,16 +12669,16 @@ pub(crate) mod edition_service_server {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GetCloudBillingRequest {}
 /// Switches the Organization's self-serve Subscription Plan.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SwitchCloudPlanRequest {
-    /// Target Plan (`CLOUD_PLAN_TEAM` or `CLOUD_PLAN_ENTERPRISE`).
-    #[prost(enumeration = "CloudPlan", tag = "1")]
-    pub plan: i32,
+    /// Opaque ID offered in the billing view.
+    #[prost(string, tag = "2")]
+    pub change_id: ::prost::alloc::string::String,
 }
-/// Sets or clears the Organization's optional monthly spend cap.
+/// Sets or clears the Organization's optional monthly overage spend limit.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SetCloudSpendLimitRequest {
-    /// Total monthly spend cap in cents, or unset to remove the cap.
+    /// Monthly overage spend limit in cents (`0` or more), or unset to remove the limit.
     #[prost(uint64, optional, tag = "1")]
     pub monthly_spend_limit_cents: ::core::option::Option<u64>,
 }
@@ -12124,17 +12707,8 @@ pub struct DeleteCloudOrganizationRequest {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct DeleteCloudOrganizationResponse {}
 /// Current billing summary and Execution usage of a managed Cloud Organization.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct CloudBilling {
-    /// Current active Plan.
-    #[prost(enumeration = "CloudPlan", tag = "1")]
-    pub plan: i32,
-    /// Enabled Enterprise Feature ids granted by the Control Plane.
-    #[prost(string, repeated, tag = "2")]
-    pub features: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
-    /// Scheduled period-end Plan switch, or `CLOUD_PLAN_UNSPECIFIED` when none is scheduled.
-    #[prost(enumeration = "CloudPlan", tag = "3")]
-    pub scheduled_plan: i32,
     /// Current Subscription lifecycle state.
     #[prost(enumeration = "CloudSubscriptionState", tag = "4")]
     pub state: i32,
@@ -12147,21 +12721,87 @@ pub struct CloudBilling {
     /// ISO-8601 current billing-period end timestamp.
     #[prost(string, tag = "7")]
     pub current_period_end: ::prost::alloc::string::String,
-    /// True when Organization Owners can self-serve Plan switches and card management.
-    #[prost(bool, tag = "8")]
-    pub self_serve: bool,
     /// Payment collection method (`Card` vs `Invoice`).
     #[prost(enumeration = "CloudCollectionMethod", tag = "9")]
     pub collection_method: i32,
     /// Current billing-period Execution counts and estimated overage.
     #[prost(message, optional, tag = "10")]
     pub executions: ::core::option::Option<CloudExecutionUsage>,
-    /// Optional total monthly spend cap in cents; unset when uncapped.
+    /// Optional monthly overage spend limit in cents (`0` or more); unset when uncapped.
     #[prost(uint64, optional, tag = "11")]
     pub monthly_spend_limit_cents: ::core::option::Option<u64>,
     /// Current Execution pause reason, or `CLOUD_EXECUTIONS_PAUSED_REASON_UNSPECIFIED` when live.
     #[prost(enumeration = "CloudExecutionsPausedReason", tag = "12")]
     pub executions_paused_reason: i32,
+    /// Commercial terms and available actions.
+    #[prost(message, optional, tag = "13")]
+    pub display: ::core::option::Option<CloudBillingDisplay>,
+}
+/// Commercial terms as plain text, with the actions available to this Organization.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct CloudBillingDisplay {
+    /// Comparison cards in display order. Exactly one is current.
+    #[prost(message, repeated, tag = "1")]
+    pub plans: ::prost::alloc::vec::Vec<CloudBillingOption>,
+    /// Pending change and effective date, if any.
+    #[prost(string, tag = "2")]
+    pub scheduled_change: ::prost::alloc::string::String,
+    /// Overage rate, if applicable.
+    #[prost(string, tag = "3")]
+    pub overage_rate: ::prost::alloc::string::String,
+    /// Label for opening the payment portal, empty when unavailable.
+    #[prost(string, tag = "4")]
+    pub portal_label: ::prost::alloc::string::String,
+    /// Whether monthly overage limits can be edited.
+    #[prost(bool, tag = "5")]
+    pub can_set_spend_limit: bool,
+}
+/// Commercial terms of a Plan, for display only.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CloudBillingOption {
+    /// Display name.
+    #[prost(string, tag = "1")]
+    pub name: ::prost::alloc::string::String,
+    /// Formatted price or contract label.
+    #[prost(string, tag = "2")]
+    pub price: ::prost::alloc::string::String,
+    /// Billing frequency, empty for custom pricing.
+    #[prost(string, tag = "3")]
+    pub cadence: ::prost::alloc::string::String,
+    /// Included runs or contract duration.
+    #[prost(string, tag = "4")]
+    pub allowance: ::prost::alloc::string::String,
+    /// Introduction to the highlights.
+    #[prost(string, tag = "5")]
+    pub lead: ::prost::alloc::string::String,
+    /// Included benefits.
+    #[prost(string, repeated, tag = "6")]
+    pub highlights: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// This is the Organization's current Plan.
+    #[prost(bool, tag = "7")]
+    pub current: bool,
+    /// Offer a link to contact sales.
+    #[prost(bool, tag = "8")]
+    pub contact_sales: bool,
+    /// Change the Owner can currently confirm, if any.
+    #[prost(message, optional, tag = "9")]
+    pub change: ::core::option::Option<CloudBillingChange>,
+}
+/// One change. The server validates the ID against current terms on submission.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CloudBillingChange {
+    /// Opaque change ID to send back unchanged.
+    #[prost(string, tag = "1")]
+    pub id: ::prost::alloc::string::String,
+    /// Button and dialog title.
+    #[prost(string, tag = "2")]
+    pub label: ::prost::alloc::string::String,
+    /// Price and consequences to confirm before submitting.
+    #[prost(string, tag = "3")]
+    pub confirmation: ::prost::alloc::string::String,
+    /// Emphasize this action in the comparison.
+    #[prost(bool, tag = "4")]
+    pub primary: bool,
 }
 /// Current billing-period Execution usage and estimated overage.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -12169,45 +12809,12 @@ pub struct CloudExecutionUsage {
     /// Executions used in the current billing period.
     #[prost(uint64, tag = "1")]
     pub used: u64,
-    /// Executions pre-paid in the Plan's base fee (`25,000` Team / `100,000` Enterprise).
-    #[prost(uint64, tag = "2")]
-    pub included: u64,
-    /// Estimated overage charges in cents (`$4.00 / 1,000` above `included`).
-    #[prost(uint64, tag = "3")]
-    pub estimated_overage_cents: u64,
-}
-/// Managed Cloud Subscription Plan.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
-#[repr(i32)]
-pub enum CloudPlan {
-    /// Unknown or unset Plan.
-    Unspecified = 0,
-    /// Team Plan (`$99/month`, Community Edition).
-    Team = 1,
-    /// Enterprise Plan (`$499/month`, Enterprise Edition).
-    Enterprise = 2,
-}
-impl CloudPlan {
-    /// String value of the enum field names used in the ProtoBuf definition.
-    ///
-    /// The values are not transformed in any way and thus are considered stable
-    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
-    pub fn as_str_name(&self) -> &'static str {
-        match self {
-            Self::Unspecified => "CLOUD_PLAN_UNSPECIFIED",
-            Self::Team => "CLOUD_PLAN_TEAM",
-            Self::Enterprise => "CLOUD_PLAN_ENTERPRISE",
-        }
-    }
-    /// Creates an enum from field names used in the ProtoBuf definition.
-    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
-        match value {
-            "CLOUD_PLAN_UNSPECIFIED" => Some(Self::Unspecified),
-            "CLOUD_PLAN_TEAM" => Some(Self::Team),
-            "CLOUD_PLAN_ENTERPRISE" => Some(Self::Enterprise),
-            _ => None,
-        }
-    }
+    /// Included Executions, unset when the allowance is unknown.
+    #[prost(uint64, optional, tag = "2")]
+    pub included: ::core::option::Option<u64>,
+    /// Estimated overage in cents, unset when the price is unknown.
+    #[prost(uint64, optional, tag = "3")]
+    pub estimated_overage_cents: ::core::option::Option<u64>,
 }
 /// Managed Cloud Subscription lifecycle state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
@@ -12387,7 +12994,7 @@ pub mod cloud_service_client {
             self
         }
         /// Reads the Organization's current Plan, Subscription state, Execution usage,
-        /// and monthly spend limit, refreshing Coral's cached Cloud state.
+        /// and monthly overage spend limit, refreshing Coral's cached Cloud state.
         pub async fn get_cloud_billing(
             &mut self,
             request: impl tonic::IntoRequest<super::GetCloudBillingRequest>,
@@ -12414,8 +13021,7 @@ pub mod cloud_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
-        /// Switches a self-serve Subscription between Team and Enterprise, or cancels
-        /// a scheduled period-end downgrade.
+        /// Accepts a change offered by the Control Plane.
         pub async fn switch_cloud_plan(
             &mut self,
             request: impl tonic::IntoRequest<super::SwitchCloudPlanRequest>,
@@ -12442,7 +13048,7 @@ pub mod cloud_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
-        /// Sets or clears the Organization's optional monthly spend limit.
+        /// Sets or clears the Organization's optional monthly overage spend limit.
         pub async fn set_cloud_spend_limit(
             &mut self,
             request: impl tonic::IntoRequest<super::SetCloudSpendLimitRequest>,
@@ -12548,18 +13154,17 @@ pub(crate) mod cloud_service_server {
     #[async_trait]
     pub trait CloudService: std::marker::Send + std::marker::Sync + 'static {
         /// Reads the Organization's current Plan, Subscription state, Execution usage,
-        /// and monthly spend limit, refreshing Coral's cached Cloud state.
+        /// and monthly overage spend limit, refreshing Coral's cached Cloud state.
         async fn get_cloud_billing(
             &self,
             request: tonic::Request<super::GetCloudBillingRequest>,
         ) -> std::result::Result<tonic::Response<super::CloudBilling>, tonic::Status>;
-        /// Switches a self-serve Subscription between Team and Enterprise, or cancels
-        /// a scheduled period-end downgrade.
+        /// Accepts a change offered by the Control Plane.
         async fn switch_cloud_plan(
             &self,
             request: tonic::Request<super::SwitchCloudPlanRequest>,
         ) -> std::result::Result<tonic::Response<super::CloudBilling>, tonic::Status>;
-        /// Sets or clears the Organization's optional monthly spend limit.
+        /// Sets or clears the Organization's optional monthly overage spend limit.
         async fn set_cloud_spend_limit(
             &self,
             request: tonic::Request<super::SetCloudSpendLimitRequest>,
@@ -13294,6 +13899,15 @@ pub struct ListWorkspaceMembershipsRequest {
     /// Non-authorizing opaque continuation.
     #[prost(string, tag = "3")]
     pub page_token: ::prost::alloc::string::String,
+    /// Sort order; unspecified keeps legacy User ID order.
+    #[prost(enumeration = "WorkspaceMembershipOrder", tag = "4")]
+    pub order_by: i32,
+    /// Optional Workspace role filter; unspecified includes all roles.
+    #[prost(enumeration = "WorkspaceRole", tag = "5")]
+    pub role: i32,
+    /// Optional case-insensitive substring filter on display name or email.
+    #[prost(string, tag = "6")]
+    pub query: ::prost::alloc::string::String,
 }
 /// One page of designated Memberships.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -13304,6 +13918,9 @@ pub struct ListWorkspaceMembershipsResponse {
     /// Empty at end.
     #[prost(string, tag = "2")]
     pub next_page_token: ::prost::alloc::string::String,
+    /// The order this server applied, or unspecified when legacy ID order ran.
+    #[prost(enumeration = "WorkspaceMembershipOrder", tag = "3")]
+    pub applied_order: i32,
 }
 /// Exact Membership inspection.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -13361,6 +13978,12 @@ pub struct ListWorkspaceOwnersRequest {
     /// Non-authorizing opaque continuation.
     #[prost(string, tag = "3")]
     pub page_token: ::prost::alloc::string::String,
+    /// Sort order; unspecified keeps legacy User ID order.
+    #[prost(enumeration = "WorkspaceMembershipOrder", tag = "4")]
+    pub order_by: i32,
+    /// Optional case-insensitive substring filter on display name or email.
+    #[prost(string, tag = "5")]
+    pub query: ::prost::alloc::string::String,
 }
 /// Designated Owners on record.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -13371,6 +13994,9 @@ pub struct ListWorkspaceOwnersResponse {
     /// Empty at end.
     #[prost(string, tag = "2")]
     pub next_page_token: ::prost::alloc::string::String,
+    /// The order this server applied, or unspecified when legacy ID order ran.
+    #[prost(enumeration = "WorkspaceMembershipOrder", tag = "3")]
+    pub applied_order: i32,
 }
 /// Safe designated Owner attribution.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -13385,6 +14011,63 @@ pub struct WorkspaceOwner {
     /// is still the Owner on record.
     #[prost(bool, tag = "4")]
     pub enabled: bool,
+}
+/// Sort order for Workspace Memberships and Workspace Owners.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum WorkspaceMembershipOrder {
+    /// Unspecified; keeps legacy User ID byte order for rolling-upgrade callers.
+    Unspecified = 0,
+    /// Named Members A–Z first, then unnamed Members A–Z by email.
+    NameAsc = 1,
+    /// Named Members Z–A first, then unnamed Members Z–A by email.
+    NameDesc = 2,
+    /// Email A–Z, empty emails last.
+    EmailAsc = 3,
+    /// Email Z–A, empty emails last.
+    EmailDesc = 4,
+    /// Owners first, then Members; ties break by name ascending.
+    RoleAsc = 5,
+    /// Members first, then Owners; ties break by name ascending.
+    RoleDesc = 6,
+    /// Enabled first, then Disabled; ties break by name ascending.
+    StateAsc = 7,
+    /// Disabled first, then Enabled; ties break by name ascending.
+    StateDesc = 8,
+}
+impl WorkspaceMembershipOrder {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "WORKSPACE_MEMBERSHIP_ORDER_UNSPECIFIED",
+            Self::NameAsc => "WORKSPACE_MEMBERSHIP_ORDER_NAME_ASC",
+            Self::NameDesc => "WORKSPACE_MEMBERSHIP_ORDER_NAME_DESC",
+            Self::EmailAsc => "WORKSPACE_MEMBERSHIP_ORDER_EMAIL_ASC",
+            Self::EmailDesc => "WORKSPACE_MEMBERSHIP_ORDER_EMAIL_DESC",
+            Self::RoleAsc => "WORKSPACE_MEMBERSHIP_ORDER_ROLE_ASC",
+            Self::RoleDesc => "WORKSPACE_MEMBERSHIP_ORDER_ROLE_DESC",
+            Self::StateAsc => "WORKSPACE_MEMBERSHIP_ORDER_STATE_ASC",
+            Self::StateDesc => "WORKSPACE_MEMBERSHIP_ORDER_STATE_DESC",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "WORKSPACE_MEMBERSHIP_ORDER_UNSPECIFIED" => Some(Self::Unspecified),
+            "WORKSPACE_MEMBERSHIP_ORDER_NAME_ASC" => Some(Self::NameAsc),
+            "WORKSPACE_MEMBERSHIP_ORDER_NAME_DESC" => Some(Self::NameDesc),
+            "WORKSPACE_MEMBERSHIP_ORDER_EMAIL_ASC" => Some(Self::EmailAsc),
+            "WORKSPACE_MEMBERSHIP_ORDER_EMAIL_DESC" => Some(Self::EmailDesc),
+            "WORKSPACE_MEMBERSHIP_ORDER_ROLE_ASC" => Some(Self::RoleAsc),
+            "WORKSPACE_MEMBERSHIP_ORDER_ROLE_DESC" => Some(Self::RoleDesc),
+            "WORKSPACE_MEMBERSHIP_ORDER_STATE_ASC" => Some(Self::StateAsc),
+            "WORKSPACE_MEMBERSHIP_ORDER_STATE_DESC" => Some(Self::StateDesc),
+            _ => None,
+        }
+    }
 }
 /// Generated client implementations.
 pub mod workspace_membership_service_client {
@@ -14187,6 +14870,11 @@ pub struct OrganizationMembership {
     /// How an Organization Owner invites people in this deployment.
     #[prost(enumeration = "InviteMode", tag = "10")]
     pub invite_mode: i32,
+    /// Whether the Member's email matches an active directory membership.
+    /// Unset when directory status was not requested or was unavailable.
+    /// Display only. This does not link a sign-in identity or grant access.
+    #[prost(bool, optional, tag = "11")]
+    pub active_in_directory: ::core::option::Option<bool>,
 }
 /// Inspects the authenticated User's own current Membership and profile.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -14200,6 +14888,22 @@ pub struct ListOrganizationMembershipsRequest {
     /// Non-authorizing opaque continuation.
     #[prost(string, tag = "2")]
     pub page_token: ::prost::alloc::string::String,
+    /// Sort order; unspecified keeps legacy User ID order.
+    #[prost(enumeration = "OrganizationMembershipOrder", tag = "3")]
+    pub order_by: i32,
+    /// Optional Organization role filter; unspecified includes all roles.
+    #[prost(enumeration = "OrganizationRole", tag = "4")]
+    pub role: i32,
+    /// Optional state filter; unspecified includes all states.
+    #[prost(enumeration = "OrganizationMemberState", tag = "5")]
+    pub state: i32,
+    /// Optional case-insensitive substring filter on display name or email.
+    #[prost(string, tag = "6")]
+    pub query: ::prost::alloc::string::String,
+    /// Include accepted invitations in the enabled state before first sign-in.
+    /// Older servers and deployments without a Cloud directory use local state.
+    #[prost(bool, tag = "7")]
+    pub include_directory_status: bool,
 }
 /// One page of current Organization Memberships.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -14219,6 +14923,9 @@ pub struct ListOrganizationMembershipsResponse {
     /// Whether an Organization Owner can resend an invitation to an unjoined Member.
     #[prost(bool, tag = "5")]
     pub can_resend_invitation: bool,
+    /// The order this server applied, or unspecified when legacy ID order ran.
+    #[prost(enumeration = "OrganizationMembershipOrder", tag = "6")]
+    pub applied_order: i32,
 }
 /// Invites a person by email to become an enabled Organization Member.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -14343,6 +15050,106 @@ impl OrganizationRole {
             "ORGANIZATION_ROLE_UNSPECIFIED" => Some(Self::Unspecified),
             "ORGANIZATION_ROLE_OWNER" => Some(Self::Owner),
             "ORGANIZATION_ROLE_MEMBER" => Some(Self::Member),
+            _ => None,
+        }
+    }
+}
+/// Sort order for Organization Memberships.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum OrganizationMembershipOrder {
+    /// Unspecified; keeps legacy User ID byte order for rolling-upgrade callers.
+    Unspecified = 0,
+    /// Named Members A–Z first, then unnamed Members A–Z by email.
+    NameAsc = 1,
+    /// Named Members Z–A first, then unnamed Members Z–A by email.
+    NameDesc = 2,
+    /// Email A–Z, empty emails last.
+    EmailAsc = 3,
+    /// Email Z–A, empty emails last.
+    EmailDesc = 4,
+    /// Owners first, then Members; ties break by name ascending.
+    RoleAsc = 5,
+    /// Members first, then Owners; ties break by name ascending.
+    RoleDesc = 6,
+    /// Enabled, Invited, Not joined, Disabled; ties break by name ascending.
+    StateAsc = 7,
+    /// Reverse of STATE_ASC; ties break by name ascending.
+    StateDesc = 8,
+}
+impl OrganizationMembershipOrder {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "ORGANIZATION_MEMBERSHIP_ORDER_UNSPECIFIED",
+            Self::NameAsc => "ORGANIZATION_MEMBERSHIP_ORDER_NAME_ASC",
+            Self::NameDesc => "ORGANIZATION_MEMBERSHIP_ORDER_NAME_DESC",
+            Self::EmailAsc => "ORGANIZATION_MEMBERSHIP_ORDER_EMAIL_ASC",
+            Self::EmailDesc => "ORGANIZATION_MEMBERSHIP_ORDER_EMAIL_DESC",
+            Self::RoleAsc => "ORGANIZATION_MEMBERSHIP_ORDER_ROLE_ASC",
+            Self::RoleDesc => "ORGANIZATION_MEMBERSHIP_ORDER_ROLE_DESC",
+            Self::StateAsc => "ORGANIZATION_MEMBERSHIP_ORDER_STATE_ASC",
+            Self::StateDesc => "ORGANIZATION_MEMBERSHIP_ORDER_STATE_DESC",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "ORGANIZATION_MEMBERSHIP_ORDER_UNSPECIFIED" => Some(Self::Unspecified),
+            "ORGANIZATION_MEMBERSHIP_ORDER_NAME_ASC" => Some(Self::NameAsc),
+            "ORGANIZATION_MEMBERSHIP_ORDER_NAME_DESC" => Some(Self::NameDesc),
+            "ORGANIZATION_MEMBERSHIP_ORDER_EMAIL_ASC" => Some(Self::EmailAsc),
+            "ORGANIZATION_MEMBERSHIP_ORDER_EMAIL_DESC" => Some(Self::EmailDesc),
+            "ORGANIZATION_MEMBERSHIP_ORDER_ROLE_ASC" => Some(Self::RoleAsc),
+            "ORGANIZATION_MEMBERSHIP_ORDER_ROLE_DESC" => Some(Self::RoleDesc),
+            "ORGANIZATION_MEMBERSHIP_ORDER_STATE_ASC" => Some(Self::StateAsc),
+            "ORGANIZATION_MEMBERSHIP_ORDER_STATE_DESC" => Some(Self::StateDesc),
+            _ => None,
+        }
+    }
+}
+/// Effective display state filter for Organization Memberships.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum OrganizationMemberState {
+    /// No state filter; include every current Member.
+    Unspecified = 0,
+    /// Enabled and joined. Includes accepted invitations before sign-in when
+    /// include_directory_status is true and the directory confirms membership.
+    Enabled = 1,
+    /// Enabled but awaiting first sign-in. Excludes confirmed acceptances when
+    /// include_directory_status is true and directory status is available.
+    Invited = 2,
+    /// Enabled with no external identifier while invites are off.
+    NotJoined = 3,
+    /// Suspended by an upstream identity directory.
+    Disabled = 4,
+}
+impl OrganizationMemberState {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "ORGANIZATION_MEMBER_STATE_UNSPECIFIED",
+            Self::Enabled => "ORGANIZATION_MEMBER_STATE_ENABLED",
+            Self::Invited => "ORGANIZATION_MEMBER_STATE_INVITED",
+            Self::NotJoined => "ORGANIZATION_MEMBER_STATE_NOT_JOINED",
+            Self::Disabled => "ORGANIZATION_MEMBER_STATE_DISABLED",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "ORGANIZATION_MEMBER_STATE_UNSPECIFIED" => Some(Self::Unspecified),
+            "ORGANIZATION_MEMBER_STATE_ENABLED" => Some(Self::Enabled),
+            "ORGANIZATION_MEMBER_STATE_INVITED" => Some(Self::Invited),
+            "ORGANIZATION_MEMBER_STATE_NOT_JOINED" => Some(Self::NotJoined),
+            "ORGANIZATION_MEMBER_STATE_DISABLED" => Some(Self::Disabled),
             _ => None,
         }
     }
@@ -15427,6 +16234,15 @@ pub struct ListOrganizationWorkspacesRequest {
     /// Non-authorizing opaque continuation.
     #[prost(string, tag = "2")]
     pub page_token: ::prost::alloc::string::String,
+    /// Sort order; unspecified keeps legacy Workspace ID order.
+    #[prost(enumeration = "OrganizationWorkspaceOrder", tag = "3")]
+    pub order_by: i32,
+    /// Optional Workspace state filter; unspecified includes active and archived.
+    #[prost(enumeration = "WorkspaceState", tag = "4")]
+    pub state: i32,
+    /// Optional case-insensitive substring filter on Workspace display name or Owner name/email.
+    #[prost(string, tag = "5")]
+    pub query: ::prost::alloc::string::String,
 }
 /// One page of Workspaces.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -15437,6 +16253,9 @@ pub struct ListOrganizationWorkspacesResponse {
     /// Empty at end.
     #[prost(string, tag = "2")]
     pub next_page_token: ::prost::alloc::string::String,
+    /// The order this server applied, or unspecified when legacy ID order ran.
+    #[prost(enumeration = "OrganizationWorkspaceOrder", tag = "3")]
+    pub applied_order: i32,
 }
 /// Owner assignment. A current Member is promoted; a current Owner is unchanged.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -15470,6 +16289,47 @@ pub struct RestoreOrganizationWorkspaceRequest {
     /// Required current etag.
     #[prost(string, tag = "2")]
     pub etag: ::prost::alloc::string::String,
+}
+/// Sort order for Organization Workspaces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum OrganizationWorkspaceOrder {
+    /// Unspecified; keeps legacy Workspace ID byte order for rolling-upgrade callers.
+    Unspecified = 0,
+    /// Display name A–Z, then Workspace ID.
+    NameAsc = 1,
+    /// Display name Z–A, then Workspace ID.
+    NameDesc = 2,
+    /// Active first, then Archived; ties break by display name ascending.
+    StateAsc = 3,
+    /// Archived first, then Active; ties break by display name ascending.
+    StateDesc = 4,
+}
+impl OrganizationWorkspaceOrder {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "ORGANIZATION_WORKSPACE_ORDER_UNSPECIFIED",
+            Self::NameAsc => "ORGANIZATION_WORKSPACE_ORDER_NAME_ASC",
+            Self::NameDesc => "ORGANIZATION_WORKSPACE_ORDER_NAME_DESC",
+            Self::StateAsc => "ORGANIZATION_WORKSPACE_ORDER_STATE_ASC",
+            Self::StateDesc => "ORGANIZATION_WORKSPACE_ORDER_STATE_DESC",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "ORGANIZATION_WORKSPACE_ORDER_UNSPECIFIED" => Some(Self::Unspecified),
+            "ORGANIZATION_WORKSPACE_ORDER_NAME_ASC" => Some(Self::NameAsc),
+            "ORGANIZATION_WORKSPACE_ORDER_NAME_DESC" => Some(Self::NameDesc),
+            "ORGANIZATION_WORKSPACE_ORDER_STATE_ASC" => Some(Self::StateAsc),
+            "ORGANIZATION_WORKSPACE_ORDER_STATE_DESC" => Some(Self::StateDesc),
+            _ => None,
+        }
+    }
 }
 /// Generated client implementations.
 pub mod organization_workspace_service_client {

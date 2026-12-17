@@ -1,4 +1,4 @@
-//! Access removal ends the Refresh Grants the removed access supported.
+//! Access removal ends the Refresh Grants and subscriptions the removed access supported.
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,6 +13,8 @@ use coral_auth::{
     LoginProvisioning, SessionTokenIssuer, UserDirectory, UserIdentifier, UserIdentifierKind,
     VerifiedLogin,
 };
+use coral_db::UnixNanos;
+use coral_notifications::WebPush;
 use coral_test_support::TestDatabase;
 use coral_workspace::{
     AuthenticatedUser, ChangeContext, IfMatch, OrganizationModule, WorkspaceDisplayName,
@@ -113,6 +115,139 @@ impl Fixture {
         };
         fixture.join_workspace().await;
         fixture
+    }
+
+    fn web_push(&self) -> (tempfile::TempDir, WebPush) {
+        let dir = tempfile::tempdir().unwrap();
+        let push = WebPush::new(
+            self.database.database(),
+            coral_credentials::CredentialVault::open(&dir.path().join("vault")).unwrap(),
+            Some(coral_outbound::PushHosts::default()),
+            "https://reef.example.test",
+            coral_outbound::DestinationPolicy::default(),
+        )
+        .unwrap();
+        (dir, push)
+    }
+
+    async fn change_password(&self, push: &WebPush, url: &str, at: UnixNanos) {
+        use coral_auth::user_tokens::PasswordChangeOutcome;
+        let session = self
+            .tokens
+            .start_web_session(
+                &self.sign_in(AccessTarget::Reef).await,
+                &self.client,
+                Duration::from_hours(1),
+                at,
+            )
+            .await
+            .unwrap();
+        let prepared = self
+            .tokens
+            .prepare_web_session_password_change(session.handle.expose(), &self.client, at)
+            .await
+            .unwrap();
+        // Even this browser loses its subscription while its Web Session survives.
+        register_browser(
+            push,
+            &self.member,
+            prepared.ticket.session_digest(),
+            url,
+            at,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            crate::change_web_session_password(
+                &self.tokens,
+                &prepared.ticket,
+                "initial password",
+                "a new password",
+                at,
+            )
+            .await
+            .unwrap(),
+            PasswordChangeOutcome::Changed
+        );
+        self.tokens
+            .web_session_token(session.handle.expose(), &self.client, at)
+            .await
+            .unwrap();
+    }
+
+    async fn reset_password(&self, at: UnixNanos) {
+        use coral_auth::credential_links::{self, CredentialLinkEligibility, CredentialLinkError};
+        use coral_auth::sign_in_credentials::{self, NewPassword, PasswordCheck};
+        let db = self.database.database();
+        let link = credential_links::create(&db, &self.owner, self.member.user_id(), at)
+            .await
+            .unwrap();
+        let name = coral_workspace::ProfileName::parse("Ada").unwrap();
+        let password = NewPassword::parse("a new password").unwrap();
+        let reset = || {
+            crate::consume_credential_link(
+                &db,
+                link.value.expose(),
+                &name,
+                &password,
+                CredentialLinkEligibility::AnyMember,
+                at,
+            )
+        };
+
+        // A failed cleanup must leave both the old password and the single-use link valid.
+        self.database
+            .execute_fixture_sql(
+                "ALTER TABLE notification_subscriptions RENAME TO subscriptions_away",
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            reset().await,
+            Err(CredentialLinkError::Database(_))
+        ));
+        self.database
+            .execute_fixture_sql(
+                "ALTER TABLE subscriptions_away RENAME TO notification_subscriptions",
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            sign_in_credentials::check(&db, self.member.user_id(), "initial password")
+                .await
+                .unwrap(),
+            PasswordCheck::Matches
+        );
+        assert_eq!(reset().await.unwrap(), *self.member.user_id());
+    }
+
+    async fn disable_and_reactivate(&self, at: coral_db::UnixNanos) {
+        use crate::{LifecycleTarget, SyncMember, UpstreamLifecycleWorkflow};
+        use coral_auth::UpstreamIdentity;
+        use coral_workspace::TraceId;
+
+        let sync =
+            UpstreamLifecycleWorkflow::new(self.database.database(), self.workspaces.clone());
+        for upstream_disabled in [true, false] {
+            let input = SyncMember {
+                target: LifecycleTarget {
+                    identity: Some(UpstreamIdentity::Oidc {
+                        issuer: "https://idp.example.test",
+                        subject: "member-sub",
+                    }),
+                    email: None,
+                },
+                upstream_disabled,
+                removed: false,
+            };
+            let result = sync
+                .sync_member(input, at, TraceId::current_or_new())
+                .await
+                .unwrap();
+            assert!(
+                matches!(result, crate::MemberSyncOutcome::Updated { enabled, .. } if enabled != upstream_disabled)
+            );
+        }
     }
 
     async fn join_workspace(&self) {
@@ -222,6 +357,211 @@ impl Fixture {
             )
             .await
             .unwrap();
+    }
+}
+
+async fn register_browser(
+    push: &WebPush,
+    user: &AuthenticatedUser,
+    session: &str,
+    url: &str,
+    now: UnixNanos,
+) -> Result<(), coral_notifications::Error> {
+    update_browser(
+        push,
+        user,
+        crate::SubscriptionChange::Register(session),
+        url,
+        now,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn only_a_live_session_can_restore_a_missing_browser() {
+    use crate::SubscriptionChange::Renew;
+    use coral_auth::user_tokens::test_web_session_digest;
+    let f = Fixture::new().await;
+    let db = f.database.database();
+    let (_dir, push) = f.web_push();
+    let now = UnixNanos::new(NOW);
+    let url = "https://fcm.googleapis.com/send/returning";
+    let owner = test_web_session_digest(&db, f.owner.user_id(), now)
+        .await
+        .unwrap();
+    let member = test_web_session_digest(&db, f.member.user_id(), now)
+        .await
+        .unwrap();
+    for (session, at) in [
+        ("", now),
+        (owner.as_str(), now),
+        (&member, now.saturating_add(Duration::from_hours(1))),
+    ] {
+        assert!(matches!(
+            update_browser(&push, &f.member, Renew(session), url, at).await,
+            Err(coral_notifications::Error::PermissionDenied)
+        ));
+        for user in [&f.member, &f.owner] {
+            assert!(!push.remove(user, url).await.unwrap());
+        }
+    }
+    update_browser(&push, &f.member, Renew(&member), url, now)
+        .await
+        .unwrap();
+    assert!(push.remove(&f.member, url).await.unwrap());
+    register_browser(&push, &f.owner, &owner, url, now)
+        .await
+        .unwrap();
+    update_browser(&push, &f.member, Renew(&member), url, now)
+        .await
+        .unwrap();
+    assert!(push.remove(&f.owner, url).await.unwrap());
+}
+
+async fn update_browser(
+    push: &WebPush,
+    user: &AuthenticatedUser,
+    change: crate::SubscriptionChange<'_>,
+    url: &str,
+    now: UnixNanos,
+) -> Result<(), coral_notifications::Error> {
+    const P256DH: &str =
+        "BLn9b-VR0ca83knDNZ32dCHGyjJp-1riX9ZTN40MqV8K_LpQmLqxC_DoHvqvFXO_nGdAB4W9dogZb_sM-uV4JbY";
+    crate::update_web_push(
+        push,
+        user,
+        change,
+        url,
+        P256DH,
+        "_ordMnz7uTCmrpBTeUV4Bw",
+        now,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn an_ended_or_expired_session_cannot_reclaim_a_transferred_browser() {
+    use coral_auth::user_tokens::{retire_user_grants_in_transaction, test_web_session_digest};
+    let f = Fixture::new().await;
+    let db = f.database.database();
+    let (_dir, push) = f.web_push();
+    let now = UnixNanos::new(NOW);
+    let url = "https://fcm.googleapis.com/send/shared";
+    let owner = test_web_session_digest(&db, f.owner.user_id(), now)
+        .await
+        .unwrap();
+    let member = test_web_session_digest(&db, f.member.user_id(), now)
+        .await
+        .unwrap();
+    register_browser(&push, &f.owner, &owner, url, now)
+        .await
+        .unwrap();
+    register_browser(&push, &f.member, &member, url, now)
+        .await
+        .unwrap();
+    let refused = async |at| {
+        assert!(matches!(
+            register_browser(&push, &f.owner, &owner, url, at).await,
+            Err(coral_notifications::Error::PermissionDenied)
+        ));
+        assert!(!push.remove(&f.owner, url).await.unwrap());
+    };
+    refused(now.saturating_add(Duration::from_hours(1))).await;
+    let mut tx = db.begin().await.unwrap();
+    retire_user_grants_in_transaction(&mut tx, f.owner.user_id())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    refused(now).await;
+    assert!(push.remove(&f.member, url).await.unwrap());
+}
+
+#[tokio::test]
+async fn organization_access_loss_or_a_new_credential_ends_every_browser_for_one_user() {
+    use coral_db::Clock as _;
+    use coral_workspace::TraceId;
+
+    enum Change {
+        Workspace,
+        Organization,
+        Disable,
+        Password,
+        CredentialLink,
+    }
+    for change in [
+        Change::Workspace,
+        Change::Organization,
+        Change::Disable,
+        Change::Password,
+        Change::CredentialLink,
+    ] {
+        let f = Fixture::new().await;
+        let db = f.database.database();
+        let clock = coral_test_support::ManualClock::starting_at(UnixNanos::new(NOW));
+        let now = clock.now();
+        let (_dir, push) = f.web_push();
+        if matches!(change, Change::Password | Change::CredentialLink) {
+            use coral_auth::sign_in_credentials::{NewPassword, set_in_transaction};
+            let hash = NewPassword::parse("initial password")
+                .unwrap()
+                .hash()
+                .await
+                .unwrap();
+            let mut tx = db.begin().await.unwrap();
+            set_in_transaction(&mut tx, f.member.user_id(), &hash, now)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+        let phone = "https://fcm.googleapis.com/a";
+        let browsers = [phone, "https://fcm.googleapis.com/b"];
+        let member = coral_auth::user_tokens::test_web_session_digest(&db, f.member.user_id(), now)
+            .await
+            .unwrap();
+        let owner = coral_auth::user_tokens::test_web_session_digest(&db, f.owner.user_id(), now)
+            .await
+            .unwrap();
+        for url in browsers {
+            register_browser(&push, &f.member, &member, url, now)
+                .await
+                .unwrap();
+        }
+        let other = "https://fcm.googleapis.com/owner";
+        register_browser(&push, &f.owner, &owner, other, now)
+            .await
+            .unwrap();
+        clock.advance(Duration::from_secs(1));
+        let at = clock.now();
+        match change {
+            Change::Workspace => f.remove_from_workspace().await,
+            Change::Organization => {
+                let context = ChangeContext::new(f.owner.clone(), at, TraceId::current_or_new());
+                f.administration
+                    .remove_organization_member(&context, f.member.user_id(), &IfMatch::any(), None)
+                    .await
+                    .unwrap();
+                f.organization
+                    .provision_login(&ChangeContext::new(
+                        f.member.clone(),
+                        at,
+                        TraceId::current_or_new(),
+                    ))
+                    .await
+                    .unwrap();
+            }
+            Change::Password => f.change_password(&push, phone, at).await,
+            Change::CredentialLink => f.reset_password(at).await,
+            Change::Disable => {
+                f.disable_and_reactivate(at).await;
+            }
+        }
+        for url in browsers {
+            assert_eq!(
+                push.remove(&f.member, url).await.unwrap(),
+                matches!(change, Change::Workspace)
+            );
+        }
+        assert!(push.remove(&f.owner, other).await.unwrap());
     }
 }
 

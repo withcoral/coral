@@ -240,6 +240,19 @@ describe('Table row cursor', () => {
     expect(filter).toHaveFocus()
   })
 
+  // Intent: the Approvals page moves through its cards, then its history rows, with the arrows.
+  it('steps from a control in a list item to the next item, then on to the table rows', async () => {
+    const Stub = createRoutesStub([{ path: '/', Component: CardsAboveTable }])
+    render(<Stub initialEntries={['/']} />)
+    screen.getByRole('button', { name: 'Decide first' }).focus()
+    await userEvent.keyboard('{ArrowDown}')
+    expect(screen.getByRole('link', { name: 'Review second' })).toHaveFocus()
+    await userEvent.keyboard('{ArrowDown}')
+    expect(screen.getByRole('link', { name: 'history' })).toHaveFocus()
+    await userEvent.keyboard('{ArrowUp}{ArrowUp}')
+    expect(screen.getByRole('link', { name: 'Review first' })).toHaveFocus()
+  })
+
   // A tab panel kept mounted while hidden must not take the arrows from the visible one.
   it('leaves ↓ to the visible table when another table is hidden', async () => {
     const Stub = createRoutesStub([{ path: '/', Component: HiddenAndVisible }])
@@ -263,6 +276,31 @@ describe('Table row cursor', () => {
     expect(screen.getByRole('link', { name: 'second' })).toHaveFocus()
   })
 })
+
+function CardsAboveTable() {
+  const list = useRowCursor()
+  return (
+    <div ref={list}>
+      <ul>
+        {['first', 'second'].map((name) => (
+          <li key={name} data-row-item>
+            <button type="button">{`Decide ${name}`}</button>
+            <a href={`/${name}`} data-row-link>
+              {`Review ${name}`}
+            </a>
+          </li>
+        ))}
+      </ul>
+      <Container columns={[{ label: 'Name' }]}>
+        <Row to="/history">
+          <Cell>
+            <RowLink to="/history">history</RowLink>
+          </Cell>
+        </Row>
+      </Container>
+    </div>
+  )
+}
 
 function BackgroundReach() {
   const table = useRowCursor({ reach: 'background' })

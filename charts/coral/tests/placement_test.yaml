@@ -8,14 +8,18 @@ templates:
   - templates/web.yaml
   - templates/run-executor.yaml
 tests:
-  - it: places no pod by default
+  # The images are amd64 only, so a pod on an arm64 node fails with
+  # `exec format error`.
+  - it: places pods on amd64 nodes by default, and sets nothing else
     documentSelector:
       path: kind
       value: Deployment
       matchMany: true
     asserts:
-      - notExists:
+      - equal:
           path: spec.template.spec.nodeSelector
+          value:
+            kubernetes.io/arch: amd64
       - notExists:
           path: spec.template.spec.tolerations
       - notExists:
@@ -55,6 +59,7 @@ tests:
       - equal:
           path: spec.template.spec.nodeSelector
           value:
+            kubernetes.io/arch: amd64
             pool: coral
       - equal:
           path: spec.template.spec.tolerations
@@ -109,6 +114,7 @@ tests:
       - equal:
           path: spec.template.spec.nodeSelector
           value:
+            kubernetes.io/arch: amd64
             pool: web
       - equal:
           path: spec.template.spec.tolerations
@@ -163,6 +169,7 @@ tests:
       - equal:
           path: spec.template.spec.nodeSelector
           value:
+            kubernetes.io/arch: amd64
             pool: runExecutors
       - equal:
           path: spec.template.spec.tolerations
@@ -187,6 +194,22 @@ tests:
       - equal:
           path: spec.template.spec.runtimeClassName
           value: gvisor
+
+  - it: drops the amd64 default when a value clears it
+    documentSelector:
+      path: kind
+      value: Deployment
+      matchMany: true
+    set:
+      coral.nodeSelector:
+        kubernetes.io/arch: null
+      web.nodeSelector:
+        kubernetes.io/arch: null
+      runExecutors.nodeSelector:
+        kubernetes.io/arch: null
+    asserts:
+      - notExists:
+          path: spec.template.spec.nodeSelector
 
   - it: refuses a runtimeClassName that cannot name a RuntimeClass
     template: templates/run-executor.yaml

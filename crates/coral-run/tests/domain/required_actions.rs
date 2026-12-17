@@ -1650,6 +1650,284 @@ async fn required_actions_disclose_owner_work_to_agents_without_granting_approva
     assert_eq!(terminal.required_actions(), []);
 }
 
+/// The one pending approval of `update`.
+fn pending_approval(update: &crate::RunUpdate) -> crate::approval::ApprovalId {
+    let [action] = update.required_actions() else {
+        panic!("one pending approval")
+    };
+    let crate::RequiredActionRequest::InvocationApproval(id) = &action.request else {
+        panic!("the fixture Tool asks for approval")
+    };
+    id.clone()
+}
+
+/// The rows of `notification_recipients`: request, User, stamp and the
+/// invoking Principal's kind.
+async fn notification_recipients(
+    database: &coral_db::Database,
+    now: i64,
+) -> Vec<(String, String, coral_db::UnixNanos, String)> {
+    use crate::history_repository::{
+        notification_recipient_column as column, notification_recipients,
+    };
+    use coral_db::col;
+
+    let rows: Vec<(String, String, String, coral_db::UnixNanos, String)> = database
+        .fetch_all(
+            Query::select()
+                .from_subquery(
+                    notification_recipients(coral_db::UnixNanos::new(now)),
+                    Alias::new("q"),
+                )
+                .expr(col("q", column::KIND))
+                .expr(col("q", column::REQUEST))
+                .expr(col("q", column::USER))
+                .expr(col("q", column::STAMP))
+                .expr(col("q", column::PRINCIPAL))
+                .order_by(Alias::new(column::USER), sea_query::Order::Asc)
+                .order_by(Alias::new(column::KIND), sea_query::Order::Asc)
+                .order_by(Alias::new(column::REQUEST), sea_query::Order::Asc)
+                .to_owned(),
+        )
+        .await
+        .unwrap();
+    rows.into_iter()
+        .map(|(kind, request, user, stamp, principal)| {
+            (format!("{kind}/{request}"), user, stamp, principal)
+        })
+        .collect()
+}
+
+/// Web Push holds a User's own request and tells only that User. A second row
+/// for a shared connection request, or a changed identity when another Run or
+/// a new label shows beside it, would notify the User twice.
+#[tokio::test(flavor = "multi_thread")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one journey of a shared request across two Runs"
+)]
+async fn a_users_own_requests_name_that_user_once_each_with_the_hold() {
+    let mixed = Box::pin(MixedActions::new()).await;
+    let (runs, user, scope) = (&mixed.runs, mixed.user(), mixed.scope());
+    let invoker = mixed.tool.user.user_id();
+    mixed
+        .fixture
+        .workspace_user(
+            scope,
+            &mixed.tool.user,
+            "user:other-owner",
+            WorkspaceRole::Owner,
+        )
+        .await;
+    let now = mixed.fixture.clock.now_unix_nanos();
+    let recipients = async || notification_recipients(&mixed.fixture.database, now).await;
+    let queued = async || {
+        let mut queue = runs
+            .required_actions(user, None, None, 10)
+            .await
+            .unwrap()
+            .actions;
+        queue.sort_by_key(|queued| queued.action.request.to_string());
+        queue
+    };
+    let rechecked = async |who: &coral_workspace::UserId, queue: &[crate::QueuedAction]| {
+        let mut tx = mixed.fixture.database.begin_read_snapshot().await.unwrap();
+        let mut found = Vec::new();
+        for queued in queue {
+            found.push(
+                crate::RequiredActionNotification::current_in_transaction(
+                    &mut tx,
+                    who,
+                    scope,
+                    &queued.action.request,
+                    coral_db::UnixNanos::new(now),
+                )
+                .await
+                .unwrap(),
+            );
+        }
+        tx.commit().await.unwrap();
+        found
+    };
+    let sent = |queue: &[crate::QueuedAction]| {
+        queue
+            .iter()
+            .map(|queued| Some(queued.notification.clone()))
+            .collect::<Vec<_>>()
+    };
+
+    let queue = queued().await;
+    let expected: Vec<_> = queue
+        .iter()
+        .map(|queued| {
+            (
+                queued.action.request.to_string(),
+                invoker.as_str().to_owned(),
+                coral_db::UnixNanos::new(0),
+                "user".to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(expected.len(), 3);
+    assert_eq!(
+        recipients().await,
+        expected,
+        "only the invoking User, and the shared connection once"
+    );
+    assert_eq!(
+        rechecked(invoker, &queue).await,
+        sent(&queue),
+        "the send says what Reef shows"
+    );
+
+    let second = runs
+        .start(
+            user,
+            scope,
+            RunSubmission::new(
+                ProgramSource::parse(WAIT_FOR_ACCOUNT).unwrap(),
+                RunTimeout::from_millis(30_000).unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+    wait_for_actions(runs, user, scope, second.run_id(), 1, 1).await;
+    assert_eq!(
+        recipients().await,
+        expected,
+        "another waiting Run adds no recipient"
+    );
+    let changed = queued().await;
+    assert_eq!(
+        rechecked(invoker, &changed).await,
+        sent(&changed),
+        "the Run with the first deadline dates the send"
+    );
+
+    let other = coral_workspace::UserId::parse("user:other-owner").unwrap();
+    assert_eq!(
+        rechecked(&other, &changed).await,
+        [None, None, None],
+        "another Owner cannot act on a User's request"
+    );
+
+    for run in [&mixed.run, second.run_id()] {
+        runs.cancel(user, scope, run, &immediate(None, 1))
+            .await
+            .unwrap();
+    }
+    assert_eq!(recipients().await, [], "an ended Run asks for nothing");
+    assert_eq!(rechecked(invoker, &changed).await, [None, None, None]);
+}
+
+/// Web Push reads its recipients here. A Member, or an Owner's own request,
+/// in the result would send an approval to someone who cannot decide it.
+#[tokio::test]
+async fn an_agents_approval_names_each_current_owner_with_no_hold() {
+    let mut fixture = TestModules::new(v8_engine()).await;
+    fixture.serve().await;
+    let tool = fixture
+        .user_tool("user:push-owner", "Agent approval recipients")
+        .await;
+    let scope = &tool.workspace_id;
+    fixture.require_approval(&tool).await;
+    let agent = registered_agent(&fixture.workspaces, &tool.principal, scope).await;
+    let second = fixture
+        .workspace_user(scope, &tool.user, "user:push-second", WorkspaceRole::Owner)
+        .await;
+    let member = fixture
+        .workspace_user(scope, &tool.user, "user:push-member", WorkspaceRole::Member)
+        .await;
+
+    let own = fixture
+        .runs
+        .start(&tool.principal, scope, submission(INVOKE_WEATHER))
+        .await
+        .unwrap();
+    let own = pending_approval(
+        &wait_for_actions(&fixture.runs, &tool.principal, scope, own.run_id(), 1, 1).await,
+    );
+    assert_eq!(
+        notification_recipients(&fixture.database, fixture.clock.now_unix_nanos()).await,
+        [(
+            format!("approval/{own}"),
+            tool.user.user_id().as_str().to_owned(),
+            coral_db::UnixNanos::new(0),
+            "user".to_owned(),
+        )],
+        "an Owner's own request is not an Agent's: no other Owner is told"
+    );
+
+    let asked = fixture
+        .runs
+        .start(&agent, scope, submission(INVOKE_WEATHER))
+        .await
+        .unwrap();
+    let approval = pending_approval(
+        &wait_for_actions(&fixture.runs, &tool.principal, scope, asked.run_id(), 1, 1).await,
+    );
+    let owners = async || {
+        notification_recipients(&fixture.database, fixture.clock.now_unix_nanos())
+            .await
+            .into_iter()
+            .filter(|(_, _, _, principal)| principal == "agent")
+            .map(|(request, user, stamp, _)| {
+                assert_eq!(request, format!("approval/{approval}"));
+                (user, stamp)
+            })
+            .collect::<Vec<_>>()
+    };
+    let users = |rows: &[(String, coral_db::UnixNanos)]| {
+        rows.iter()
+            .map(|(user, _)| user.clone())
+            .collect::<Vec<_>>()
+    };
+    let (first, other) = (tool.user.user_id().as_str(), second.user_id().as_str());
+    let both = owners().await;
+    assert_eq!(users(&both), [first, other], "each Owner once, no Member");
+
+    let now = coral_db::UnixNanos::new(fixture.clock.now_unix_nanos());
+    let mut tx = fixture.database.begin_read_snapshot().await.unwrap();
+    for (user, id, title) in [
+        (&tool.user, &approval, Some("Worker needs approval")),
+        (&second, &approval, Some("Worker needs approval")),
+        (&member, &approval, None),
+        (&tool.user, &own, Some("Approve a tool call")),
+        (&second, &own, None),
+        (&member, &own, None),
+    ] {
+        let found = crate::RequiredActionNotification::current_in_transaction(
+            &mut tx,
+            user.user_id(),
+            scope,
+            &crate::RequiredActionRequest::InvocationApproval(id.clone()),
+            now,
+        )
+        .await
+        .unwrap();
+        assert_eq!(found.map(|found| found.title).as_deref(), title);
+    }
+    tx.commit().await.unwrap();
+
+    let set_role = async |role, at| {
+        fixture
+            .workspaces
+            .set_membership(&change(tool.user.clone(), at, '6'), scope, &second, role)
+            .await
+            .unwrap();
+    };
+    set_role(WorkspaceRole::Member, 60).await;
+    assert_eq!(users(&owners().await), [first], "a demoted Owner leaves");
+    set_role(WorkspaceRole::Owner, 70).await;
+    let again = owners().await;
+    assert_eq!(users(&again), [first, other]);
+    let ([kept, old], [same, new]) = (both.as_slice(), again.as_slice()) else {
+        panic!("two Owners before and after")
+    };
+    assert_eq!(same, kept, "an unchanged Membership keeps its stamp");
+    assert_ne!(new.1, old.1, "a new Membership is a new recipient");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[expect(
     clippy::too_many_lines,
