@@ -176,9 +176,13 @@ pub trait EditionSource: Send + Sync {
     /// never changes the Edition: a running Coral never stops or drops to
     /// Community because a check fails.
     ///
+    /// `now` is the instant the pass read from its clock: it dates the
+    /// claim on the check and the warning that the end is near.
+    ///
     /// The default is a source that started on no agreement: it does
     /// nothing.
-    async fn recheck_agreement(&self) -> Vec<LicenseNotice> {
+    async fn recheck_agreement(&self, now: coral_db::UnixNanos) -> Vec<LicenseNotice> {
+        let _ = now;
         Vec::new()
     }
 
@@ -320,8 +324,8 @@ impl EditionCheck {
 
     /// Checks the Marketplace Agreement Coral started on again. See
     /// [`EditionSource::recheck_agreement`].
-    pub async fn recheck_agreement(&self) -> Vec<LicenseNotice> {
-        self.0.recheck_agreement().await
+    pub async fn recheck_agreement(&self, now: coral_db::UnixNanos) -> Vec<LicenseNotice> {
+        self.0.recheck_agreement(now).await
     }
 
     /// Whether `feature` works right now.

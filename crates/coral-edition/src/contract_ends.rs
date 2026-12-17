@@ -15,7 +15,7 @@ pub const AGREEMENT_RECHECK_INTERVAL: Duration = Duration::from_hours(1);
 /// [`AGREEMENT_RECHECK_INTERVAL`], so that the Coral Instance that checked
 /// last hour finds its own claim lapsed when its next pass comes, though the
 /// pass's timer and the clock drift apart.
-const CLAIM_LENGTH: Duration = Duration::from_mins(55);
+const CLAIM_LENGTH: Duration = AGREEMENT_RECHECK_INTERVAL.saturating_sub(Duration::from_mins(5));
 
 /// The end of each Marketplace Agreement, as a check last read it from the
 /// marketplace. Every Coral Instance shares it, so one that cannot reach the

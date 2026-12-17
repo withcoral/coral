@@ -194,19 +194,37 @@ impl Deployment {
 
     /// License Manager reports `end` from now on, as after a renewal.
     async fn renewed(&self, end: &str) {
-        Mock::given(method("POST"))
-            .and(header("x-amz-target", "AWSLicenseManager.GetLicense"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+        self.answer_first(
+            "GetLicense",
+            ResponseTemplate::new(200).set_body_json(json!({
                 "License": {"Validity": {"Begin": "2026-01-15T12:30:00.000Z", "End": end}}
-            })))
-            .with_priority(1)
-            .mount(&self.aws)
-            .await;
+            })),
+            None,
+        )
+        .await;
     }
 
-    /// The next hour's recheck is due.
-    fn next_hour(&self) {
+    /// License Manager answers `operation` with `response`, `times` times
+    /// or else always, before any answer [`Self::answer`] mounted.
+    async fn answer_first(&self, operation: &str, response: ResponseTemplate, times: Option<u64>) {
+        let mock = Mock::given(method("POST"))
+            .and(header(
+                "x-amz-target",
+                format!("AWSLicenseManager.{operation}").as_str(),
+            ))
+            .respond_with(response)
+            .with_priority(1);
+        let mock = match times {
+            Some(times) => mock.up_to_n_times(times),
+            None => mock,
+        };
+        mock.mount(&self.aws).await;
+    }
+
+    /// The next hour's recheck is due. Returns the instant it reads.
+    fn next_hour(&self) -> UnixNanos {
         self.clock.advance(AGREEMENT_RECHECK_INTERVAL);
+        coral_db::Clock::now(self.clock.as_ref())
     }
 
     /// License Manager answers `operation` with `response`.
@@ -840,8 +858,8 @@ async fn an_hourly_recheck_saves_a_renewed_end_and_checks_the_unit_back_in() {
     let checkouts = deployment.calls("CheckoutLicense").await.len();
     let check_ins = deployment.calls("CheckInLicense").await.len();
 
-    deployment.next_hour();
-    let notices = edition.recheck_agreement().await;
+    let now = deployment.next_hour();
+    let notices = edition.recheck_agreement(now).await;
 
     assert_eq!(
         deployment.ends().read(&contract()).await.unwrap(),
@@ -881,8 +899,8 @@ async fn one_coral_instance_calls_license_manager_per_recheck() {
     let at_startup = deployment.calls("CheckoutLicense").await.len();
 
     for hour in 1..=2 {
-        deployment.next_hour();
-        let (first, second) = tokio::join!(one.recheck_agreement(), two.recheck_agreement());
+        let now = deployment.next_hour();
+        let (first, second) = tokio::join!(one.recheck_agreement(now), two.recheck_agreement(now));
 
         assert_eq!(
             deployment.calls("CheckoutLicense").await.len(),
@@ -906,23 +924,23 @@ async fn a_recheck_refused_while_the_unit_is_held_is_retried() {
     apply(&edition, None, Some(deployment.check()))
         .await
         .expect("covered");
-    Mock::given(method("POST"))
-        .and(header("x-amz-target", "AWSLicenseManager.CheckoutLicense"))
-        .respond_with(failure(
-            400,
-            "NoEntitlementsAllowedException",
-            "maximum count reached",
-        ))
-        .up_to_n_times(1)
-        .with_priority(1)
-        .mount(&deployment.aws)
+    deployment
+        .answer_first(
+            "CheckoutLicense",
+            failure(
+                400,
+                "NoEntitlementsAllowedException",
+                "maximum count reached",
+            ),
+            Some(1),
+        )
         .await;
     deployment.renewed("2028-01-15T12:30:00.000Z").await;
     let checkouts = deployment.calls("CheckoutLicense").await.len();
     let check_ins = deployment.calls("CheckInLicense").await.len();
 
-    deployment.next_hour();
-    let notices = edition.recheck_agreement().await;
+    let now = deployment.next_hour();
+    let notices = edition.recheck_agreement(now).await;
 
     assert_eq!(
         deployment.ends().read(&contract()).await.unwrap(),
@@ -950,15 +968,16 @@ async fn a_failing_recheck_keeps_enterprise_and_warns_with_the_reason() {
     apply(&edition, None, Some(deployment.check()))
         .await
         .expect("covered");
-    Mock::given(method("POST"))
-        .and(header("x-amz-target", "AWSLicenseManager.CheckoutLicense"))
-        .respond_with(failure(400, "AccessDeniedException", "not authorized"))
-        .with_priority(1)
-        .mount(&deployment.aws)
+    deployment
+        .answer_first(
+            "CheckoutLicense",
+            failure(400, "AccessDeniedException", "not authorized"),
+            None,
+        )
         .await;
 
-    deployment.next_hour();
-    let notices = edition.recheck_agreement().await;
+    let now = deployment.next_hour();
+    let notices = edition.recheck_agreement(now).await;
 
     assert_eq!(edition.edition(), Edition::Enterprise);
     assert!(
@@ -1005,9 +1024,9 @@ async fn the_instance_that_rechecks_warns_when_the_end_is_60_days_away() {
                 .expect(case);
         }
 
-        deployment.next_hour();
-        let from_checker = checker.recheck_agreement().await;
-        let from_other = other.recheck_agreement().await;
+        let now = deployment.next_hour();
+        let from_checker = checker.recheck_agreement(now).await;
+        let from_other = other.recheck_agreement(now).await;
 
         assert_eq!(
             says(&from_checker, NoticeLevel::Warning, "Renew the agreement"),

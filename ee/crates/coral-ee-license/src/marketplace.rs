@@ -12,7 +12,6 @@
 //! in [`aws`].
 
 use std::fmt;
-use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, NaiveDate, Utc};
@@ -138,8 +137,6 @@ pub(crate) struct Recheck {
     contract: ContractKey,
     manager: aws::LicenseManager,
     ends: ContractEnds,
-    clock: Arc<dyn coral_db::Clock>,
-    retries: Vec<Duration>,
 }
 
 /// Checks the Marketplace Agreement `check` names, and decides whether it
@@ -166,7 +163,7 @@ pub(crate) async fn decide_agreement(
         } => (
             &aws::LISTING,
             aws::contract(&settings.product_id),
-            aws::LicenseManager::new(settings, &environment, policy, clock.clone(), build),
+            aws::LicenseManager::new(settings, &environment, policy, clock, build),
         ),
     };
     let release_date = build.release_date();
@@ -215,8 +212,6 @@ pub(crate) async fn decide_agreement(
         contract,
         manager,
         ends,
-        clock,
-        retries: retries.to_vec(),
     });
     Ok((notices, recheck))
 }
@@ -226,9 +221,9 @@ impl Recheck {
     /// this period's check, and returns what to log. Whatever it finds, the
     /// Edition stays as it is. The Coral Instance that claims the check
     /// warns when the end, as checked or else as saved, is near; the others
-    /// log nothing.
-    pub(crate) async fn run(&self) -> Vec<LicenseNotice> {
-        let now = self.clock.now();
+    /// log nothing. `now` dates the claim and the warning; `retries` are the
+    /// waits before each retry of a checkout while the unit may be held.
+    pub(crate) async fn run(&self, now: UnixNanos, retries: &[Duration]) -> Vec<LicenseNotice> {
         let mut notices = Vec::new();
         match self.ends.claim_check(&self.contract, now).await {
             Ok(true) => {}
@@ -245,7 +240,7 @@ impl Recheck {
         }
         let checked = check_and_save(
             &self.manager,
-            &self.retries,
+            retries,
             self.listing,
             &self.ends,
             &self.contract,
@@ -260,22 +255,28 @@ impl Recheck {
                      checks again in an hour. {failure}",
                     self.listing.agreement
                 )));
-                match self.ends.read(&self.contract).await {
-                    Ok(end) => end,
-                    Err(error) => {
-                        notices.push(LicenseNotice::warning(format!(
-                            "Coral could not read the {}'s saved end: {error}",
-                            self.listing.agreement
-                        )));
-                        None
-                    }
-                }
+                self.saved_end(&mut notices).await
             }
         };
         if let Some(end) = end {
             notices.extend(ending_soon(self.listing, utc_date(end), utc_date(now)));
         }
         notices
+    }
+
+    /// The end the last check saved, or `None` with a warning in `notices`
+    /// when the database did not answer.
+    async fn saved_end(&self, notices: &mut Vec<LicenseNotice>) -> Option<UnixNanos> {
+        self.ends
+            .read(&self.contract)
+            .await
+            .unwrap_or_else(|error| {
+                notices.push(LicenseNotice::warning(format!(
+                    "Coral could not read the {}'s saved end: {error}",
+                    self.listing.agreement
+                )));
+                None
+            })
     }
 }
 
