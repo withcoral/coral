@@ -123,8 +123,8 @@ otel:
 # render fails if this sets a key the chart owns. Set at least
 # auth.provider (issuer and client_id for OIDC, or mode: saml with
 # idp_entity_id, sign_in_url and certificates for SAML). auth.provider.clientId
-# sets client_id with a key that has no underscore, as AWS Marketplace
-# override parameters need. The render fails if the two differ.
+# is client_id without the underscore, for AWS Marketplace override
+# parameters. The render fails if the two differ.
 config: {}
 
 # A PodDisruptionBudget for each component with 2 or more replicas, so a node

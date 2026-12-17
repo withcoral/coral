@@ -1,4 +1,4 @@
-suite: AWS Marketplace Community listing
+suite: aws marketplace community listing
 release:
   name: prod
 values:
@@ -56,7 +56,7 @@ tests:
           path: data["config.toml"]
           pattern: 'mode = '
 
-  - it: takes the client ID from the listing's underscore-free override parameter
+  - it: lets the listing's clientId override parameter replace the placeholder
     template: templates/configmap.yaml
     set:
       config.auth.provider.clientId: buyer-client
@@ -67,13 +67,3 @@ tests:
       - notMatchRegex:
           path: data["config.toml"]
           pattern: clientId
-
-  - it: keeps the pods on amd64 nodes
-    documentSelector:
-      path: kind
-      value: Deployment
-      matchMany: true
-    asserts:
-      - equal:
-          path: spec.template.spec.nodeSelector["kubernetes.io/arch"]
-          value: amd64

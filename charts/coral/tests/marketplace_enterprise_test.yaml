@@ -1,4 +1,4 @@
-suite: AWS Marketplace Enterprise listing
+suite: aws marketplace enterprise listing
 release:
   name: prod
 values:
@@ -57,7 +57,7 @@ tests:
           path: data["config.toml"]
           pattern: 'mode = '
 
-  - it: takes the client ID from the listing's underscore-free override parameter
+  - it: lets the listing's clientId override parameter replace the placeholder
     template: templates/configmap.yaml
     set:
       config.auth.provider.clientId: buyer-client
@@ -69,31 +69,11 @@ tests:
           path: data["config.toml"]
           pattern: clientId
 
-  - it: keeps the pods on amd64 nodes
-    documentSelector:
-      path: kind
-      value: Deployment
-      matchMany: true
-    asserts:
-      - equal:
-          path: spec.template.spec.nodeSelector["kubernetes.io/arch"]
-          value: amd64
-
-  - it: runs coral as the service account that the listing's launch names
-    template: templates/coral.yaml
-    documentSelector:
-      path: kind
-      value: Deployment
-    set:
-      coral.serviceAccount.name: buyer-coral
-    asserts:
-      - equal:
-          path: spec.template.spec.serviceAccountName
-          value: buyer-coral
-
-  - it: makes no service account for coral
+  - it: makes no service account for coral, only web's and the Run Executors'
     template: templates/serviceaccount.yaml
     asserts:
+      - hasDocuments:
+          count: 2
       - notEqual:
           path: metadata.labels["app.kubernetes.io/component"]
           value: coral

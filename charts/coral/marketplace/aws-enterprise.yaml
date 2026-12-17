@@ -19,9 +19,10 @@ config:
 usageReports:
   enabled: false
 
-# The listing's Marketplace ECR repos, by tag: AWS takes no digest. coral and
-# coral-web take the chart's appVersion, and Envoy keeps its tag in
-# values.yaml.
+# The listing's Marketplace ECR repositories, by tag: AWS takes no digest.
+# coral and coral-web take the chart's appVersion. Envoy keeps
+# web.envoy.image.tag from values.yaml, so the push copies Envoy under that
+# tag.
 coral:
   image:
     registry: 709825985650.dkr.ecr.us-east-1.amazonaws.com
