@@ -83,7 +83,17 @@ interface ActionDialogProps {
    * Asks again in a stacked dialog before the form submits, as for a change that
    * takes something away. Its button submits the form.
    */
-  confirm?: { title: string; description: string; submit: string } | null
+  confirm?: ConfirmProps | null
+}
+
+interface ConfirmProps {
+  title: string
+  description: string
+  submit: string
+  /** Shows below the description, such as the people the question is about. */
+  children?: React.ReactNode
+  /** Asks without a warning: the submit button is primary, not destructive. */
+  primary?: boolean
 }
 
 export function ActionDialog(props: ActionDialogProps) {
@@ -167,6 +177,14 @@ export function ActionDialogContent({
       ? (validateSuccess?.(fetcher.data) ?? null)
       : null
   const error = fetcher.data?.error ?? validationError
+  // A question that goes away, as when you remove everyone it asks about,
+  // closes; it does not open again by itself when it comes back.
+  const asks = Boolean(props.confirm)
+  const [asked, setAsked] = useState(asks)
+  if (asks !== asked) {
+    setAsked(asks)
+    if (!asks) setConfirming(false)
+  }
   useEffect(() => {
     onPendingChange(pending)
     return () => onPendingChange(false)
@@ -211,7 +229,11 @@ export function ActionDialogContent({
           etag={submission.etag}
         />
         {props.children}
-        {error && <Banner variant="error">{error}</Banner>}
+        {error && (
+          <Banner variant={fetcher.data?.error && fetcher.data.warning ? 'warning' : 'error'}>
+            {error}
+          </Banner>
+        )}
         <Dialog.Actions>
           <Button.TextButton
             type="button"
@@ -242,6 +264,7 @@ export function ActionDialogContent({
             <Dialog.Popup>
               <Dialog.Title>{props.confirm.title}</Dialog.Title>
               <Dialog.Description>{props.confirm.description}</Dialog.Description>
+              {props.confirm.children}
               <Dialog.Actions>
                 <Button.TextButton
                   type="button"
@@ -254,7 +277,7 @@ export function ActionDialogContent({
                 <Button.TextButton
                   type="submit"
                   form={formId}
-                  variant="destructive"
+                  variant={props.confirm.primary ? 'primary' : 'destructive'}
                   disabled={pending}
                   busy={pending}
                 >

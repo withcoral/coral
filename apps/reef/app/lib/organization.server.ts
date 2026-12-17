@@ -1,3 +1,4 @@
+import type { OrganizationMembership } from '@/generated/coral/management/v1/organization_membership_pb'
 import type { OrganizationWorkspace } from '@/generated/coral/management/v1/organization_workspace_pb'
 import { WorkspaceState } from '@/generated/coral/management/v1/workspace_pb'
 import type {
@@ -15,14 +16,27 @@ import { ownerView, profileView } from './management-views.server'
 export async function enabledOrganizationPeople(
   api: Pick<ManagementApi, 'organizationMemberships'>,
 ): Promise<OrganizationPersonView[]> {
+  return enabledPeople(await organizationMemberships(api))
+}
+
+/** Every organization member, enabled or not. Only an organization owner can list them. */
+export function organizationMemberships(
+  api: Pick<ManagementApi, 'organizationMemberships'>,
+): Promise<OrganizationMembership[]> {
+  return collectPages(
+    (pageToken) => api.organizationMemberships.listOrganizationMemberships({ pageToken }),
+    (page) => page.memberships,
+  )
+}
+
+/** The enabled people among organization memberships, by name, in name order. */
+export function enabledPeople(
+  memberships: readonly OrganizationMembership[],
+): OrganizationPersonView[] {
   const people: OrganizationPersonView[] = []
-  for await (const page of pages((pageToken) =>
-    api.organizationMemberships.listOrganizationMemberships({ pageToken }),
-  )) {
-    for (const m of page.memberships)
-      if (m.enabled && m.profile?.user)
-        people.push({ name: m.name, profile: profileView(m.profile, m.profile.user) })
-  }
+  for (const m of memberships)
+    if (m.enabled && m.profile?.user)
+      people.push({ name: m.name, profile: profileView(m.profile, m.profile.user) })
   return people.toSorted((a, b) => sortKey(a).localeCompare(sortKey(b)))
 }
 

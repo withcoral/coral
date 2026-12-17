@@ -1,6 +1,7 @@
 import { useId, useState } from 'react'
 
 import { Combobox, Typography } from '@/wax/components'
+import { Icon } from '@/wax/components/icon'
 
 import { personName } from './person'
 import type { PersonView } from './types'
@@ -24,6 +25,7 @@ export function PeopleField({
   value,
   onChange,
   acceptTyped,
+  flagged = [],
 }: {
   /** The form field name. */
   name: string
@@ -34,6 +36,8 @@ export function PeopleField({
   onChange: (values: string[]) => void
   /** Turns typed text that the list does not offer into a value, or null. Omit it to offer only the list. */
   acceptTyped?: (text: string) => string | null
+  /** Values the form refused, marked on their chips until you remove them. */
+  flagged?: string[]
 }) {
   const id = useId()
   const [query, setQuery] = useState('')
@@ -123,11 +127,17 @@ export function PeopleField({
                 Array.isArray(chosen)
                   ? chosen.map((item, _, all) => {
                       // Two chips with one name show their emails too.
-                      const { name: chipName, label: full } = entryOf(item)
+                      const { name: chipName, label: full, value: v } = entryOf(item)
                       const twin = all.some((o) => o !== item && entryOf(o).name === chipName)
                       const chip = twin ? full : chipName
+                      const refused = flagged.some((f) => f.toLowerCase() === v.toLowerCase())
                       return (
-                        <Combobox.Chip key={item}>
+                        <Combobox.Chip key={item} warning={refused}>
+                          {refused && (
+                            <span role="img" aria-label="Not added" className={styles.chipIcon}>
+                              <Icon name="TriangleAlert" size="14" color="inherit" />
+                            </span>
+                          )}
                           <Combobox.ChipLabel>{chip}</Combobox.ChipLabel>
                           <Combobox.ChipRemove aria-label={`Remove ${chip}`} />
                         </Combobox.Chip>
@@ -140,6 +150,24 @@ export function PeopleField({
               id={id}
               bare
               maxLength={320}
+              // Pasted text with more than one email adds each of them, so you
+              // can paste a list from a sheet or an email's recipients.
+              onPaste={(event) => {
+                if (!acceptTyped) return
+                const found = event.clipboardData.getData('text').match(EMAILS) ?? []
+                if (found.length < 2) return
+                event.preventDefault()
+                const seen = new Set(value.map((v) => v.toLowerCase()))
+                const added: string[] = []
+                for (const text of found) {
+                  const v = acceptTyped(text)
+                  if (!v || seen.has(v.toLowerCase())) continue
+                  seen.add(v.toLowerCase())
+                  added.push(v)
+                }
+                if (added.length > 0) onChange([...value, ...added])
+                setQuery('')
+              }}
               placeholder={value.length > 0 ? '' : placeholder}
             />
           </Combobox.Chips>
@@ -157,6 +185,10 @@ export function PeopleField({
     </div>
   )
 }
+
+// Emails in pasted text, apart from the commas, spaces, quotes and angle
+// brackets that lists and recipient lines put around them.
+const EMAILS = /[^\s,;<>"'()]+@[^\s,;<>"'()]+/g
 
 /** An item's value, its text in the list, and its name on a chip. */
 interface Entry {

@@ -219,6 +219,12 @@ export const chip = style({
   paddingInline: '6px',
 })
 
+// The warning banner's colors, so a chip and the banner that explains it match.
+export const chipWarning = style({
+  backgroundColor: theme.pill.amber.background,
+  color: theme.pill.amber.color,
+})
+
 export const chipLabel = style({
   display: 'block',
   flex: '1 1 auto',
