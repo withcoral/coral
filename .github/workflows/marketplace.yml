@@ -64,6 +64,8 @@ jobs:
       CRANE_VERSION: v0.22.1
       CRANE_SHA256: 0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
       TOOLS: ${{ github.workspace }}/../marketplace-tools
+      # Who signed the release's images and chart: release.yml, on its tag.
+      SIGNER_ISSUER: https://token.actions.githubusercontent.com
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -147,6 +149,7 @@ jobs:
       - name: Download crane
         if: ${{ steps.choose.outputs.version != '' && steps.tools.outputs.cache-hit != 'true' }}
         run: |
+          set -euo pipefail
           mkdir -p "$TOOLS"
           curl -fsSLo "$TOOLS/crane.tgz" "https://github.com/google/go-containerregistry/releases/download/$CRANE_VERSION/go-containerregistry_Linux_x86_64.tar.gz"
       - name: Check and unpack crane
@@ -185,14 +188,13 @@ jobs:
         env:
           LISTING: ${{ steps.choose.outputs.listing }}
           VERSION: ${{ steps.choose.outputs.version }}
-          SIGNER_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release.yml@refs/tags/v${{ steps.choose.outputs.version }}
-          SIGNER_ISSUER: https://token.actions.githubusercontent.com
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/marketplace"
           mkdir -p "$work/release" "$work/listing"
+          signer="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@refs/tags/v${VERSION}"
           digest="$(crane digest "${RELEASE_CHART}:${VERSION}")"
-          cosign verify --certificate-identity "$SIGNER_IDENTITY" --certificate-oidc-issuer "$SIGNER_ISSUER" \
+          cosign verify --certificate-identity "$signer" --certificate-oidc-issuer "$SIGNER_ISSUER" \
             "${RELEASE_CHART}@${digest}" > /dev/null
           helm pull "oci://${RELEASE_CHART}" --version "$VERSION" --destination "$work/release"
           tar -xzf "$work/release/coral-${VERSION}.tgz" -C "$work/listing"
@@ -210,8 +212,6 @@ jobs:
         if: ${{ steps.choose.outputs.version != '' }}
         env:
           VERSION: ${{ steps.choose.outputs.version }}
-          SIGNER_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release.yml@refs/tags/v${{ steps.choose.outputs.version }}
-          SIGNER_ISSUER: https://token.actions.githubusercontent.com
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/marketplace"
@@ -223,20 +223,24 @@ jobs:
           # The repository's last path segment: coral, coral-web or envoy.
           name() { local ref="${1%@*}"; ref="${ref##*/}"; echo "${ref%%:*}"; }
           git show "v${VERSION}:charts/coral/ci/default-values.yaml" > "$work/default-values.yaml"
-          release="$(render "$work/release/coral-${VERSION}.tgz" -f "$work/default-values.yaml")"
-          listing="$(render "$work/coral-${VERSION}.tgz")"
+          signer="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@refs/tags/v${VERSION}"
+          release_images="$(render "$work/release/coral-${VERSION}.tgz" -f "$work/default-values.yaml")"
+          listing_images="$(render "$work/coral-${VERSION}.tgz")"
           while read -r target; do
-            source="$(while read -r ref; do [ "$(name "$ref")" = "$(name "$target")" ] && echo "$ref"; done <<<"$release")"
-            if [ -z "$source" ] || [ "$(wc -l <<<"$source")" -ne 1 ] || [[ "$target" != "$MARKETPLACE_REGISTRY/"* ]]; then
-              echo "No one release image for ${target}: ${source:-none}" >&2
+            source_ref="" matches=0
+            while read -r ref; do
+              if [ "$(name "$ref")" = "$(name "$target")" ]; then source_ref="$ref" matches=$((matches + 1)); fi
+            done <<<"$release_images"
+            if [ "$matches" -ne 1 ] || [[ "$target" != "$MARKETPLACE_REGISTRY/"* ]]; then
+              echo "${matches} release images match ${target}; it needs exactly one." >&2
               exit 1
             fi
-            if [[ "$source" == *@sha256:* ]]; then
-              digest="${source#*@}"
+            if [[ "$source_ref" == *@sha256:* ]]; then
+              digest="${source_ref#*@}"
             else
-              digest="$(crane digest "$source")"
-              cosign verify --certificate-identity "$SIGNER_IDENTITY" --certificate-oidc-issuer "$SIGNER_ISSUER" \
-                "${source%:*}@${digest}" > /dev/null
+              digest="$(crane digest "$source_ref")"
+              cosign verify --certificate-identity "$signer" --certificate-oidc-issuer "$SIGNER_ISSUER" \
+                "${source_ref%:*}@${digest}" > /dev/null
             fi
             if existing="$(crane digest "$target" 2>/dev/null)"; then
               if [ "$existing" != "$digest" ]; then
@@ -246,10 +250,10 @@ jobs:
               echo "${target} is already there"
               continue
             fi
-            crane copy "${source%%@*}@${digest}" "$target"
-            echo "Copied ${source} to ${target}"
-          done <<<"$listing"
-          echo "images=$(jq -Rnc '[inputs]' <<<"$listing")" >> "$GITHUB_OUTPUT"
+            crane copy "${source_ref%%@*}@${digest}" "$target"
+            echo "Copied ${source_ref} to ${target}"
+          done <<<"$listing_images"
+          echo "images=$(jq -Rnc '[inputs]' <<<"$listing_images")" >> "$GITHUB_OUTPUT"
 
       # helm package is not reproducible, so a chart already pushed by an
       # earlier run stays as it is.

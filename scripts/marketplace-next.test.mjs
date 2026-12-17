@@ -81,13 +81,12 @@ test('pushes to Community before Enterprise', () => {
 test('pushes nothing to a listing that is switched off', () => {
   const releases = [stable('1.18.0')]
   const off = listing({ enabled: false })
-  assert.deepEqual(nextPush({ releases, listings: { community: off, enterprise: listing() } }), {
-    listing: 'enterprise',
-    version: '1.18.0',
-  })
-  assert.deepEqual(nextPush({ releases, listings: { community: listing(), enterprise: off } }), {
-    listing: 'community',
-    version: '1.18.0',
-  })
-  assert.equal(nextPush({ releases, listings: { community: off, enterprise: off } }), null)
+  const cases = [
+    ['Community off', { community: off, enterprise: listing() }, { listing: 'enterprise', version: '1.18.0' }],
+    ['Enterprise off', { community: listing(), enterprise: off }, { listing: 'community', version: '1.18.0' }],
+    ['both off', { community: off, enterprise: off }, null],
+  ]
+  for (const [name, listings, expected] of cases) {
+    assert.deepEqual(nextPush({ releases, listings }), expected, name)
+  }
 })
