@@ -57,7 +57,10 @@ export function NotificationsPage({
           )}
           {error && <Banner variant="error">{error}</Banner>}
           {enabled && !blocked && status === 'accepted' && (
-            <Banner variant="success">The push service accepted your test notification.</Banner>
+            <Banner variant="success">
+              The push service accepted your test notification. If you see no notification, allow
+              notifications for your browser in your system settings.
+            </Banner>
           )}
           <Card.Card
             title={label}

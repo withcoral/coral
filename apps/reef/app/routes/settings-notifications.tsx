@@ -28,6 +28,11 @@ export default function SettingsNotifications() {
   const [error, setError] = useState<string>()
 
   const checkKey = useEffectEvent(async (): Promise<Support> => {
+    // With sign-in off, nobody can sign in. The desktop app has its own switch.
+    if (auth.mode !== 'required')
+      return {
+        unavailable: 'Use Show notifications in the desktop app menu to get notifications.',
+      }
     if (!currentUser || !csrf) return { unavailable: 'Notifications require a signed-in browser.' }
     const reason = unavailableReason()
     if (reason) return { unavailable: reason, homeScreenGuide: needsHomeScreen() }

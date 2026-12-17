@@ -24,6 +24,8 @@ export function createNotifications(deps: {
   open: (url: string) => void
   reef: () => string | null
   failed: () => void
+  /** The count of requests that wait after their notification was due. */
+  waiting: (count: number) => void
 }) {
   const current = new Map<string, Entry>()
   // The single window follows the last click, even while Reef restarts.
@@ -100,6 +102,9 @@ export function createNotifications(deps: {
       else current.set(request.id, { request, firstSeen: now, display: { kind: 'pending' } })
     }
     const next = showConfirmed(connectedAt)
+    let waiting = 0
+    for (const { display } of current.values()) if (display.kind !== 'pending') waiting += 1
+    deps.waiting(waiting)
     return next === Infinity ? undefined : Math.max(0, next - now)
   }
 

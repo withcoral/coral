@@ -23,9 +23,10 @@ function setup() {
   const create = vi.fn(() => native)
   const open = vi.fn()
   const failed = vi.fn()
+  const waiting = vi.fn()
   const origin = vi.fn((): string | null => reef)
-  const notifications = createNotifications({ create, open, failed, reef: origin })
-  return { notifications, native, create, open, failed, origin }
+  const notifications = createNotifications({ create, open, failed, waiting, reef: origin })
+  return { notifications, native, create, open, failed, waiting, origin }
 }
 
 afterEach(() => {
@@ -63,6 +64,25 @@ function follow() {
     end: () => stream.close(),
   }
 }
+
+it('counts a request once its notification is due, and until it leaves the list', () => {
+  const { notifications, waiting } = setup()
+  const agent = { ...approval, id: 'work/approval/b', delaySeconds: 0 }
+  const connectedAt = Date.now()
+
+  // The person's own request is still held.
+  notifications.replace([approval, agent], connectedAt)
+  expect(waiting).toHaveBeenLastCalledWith(1)
+
+  vi.advanceTimersByTime(11000)
+  notifications.replace([approval, agent], Date.now())
+  expect(waiting).toHaveBeenLastCalledWith(2)
+
+  notifications.replace([approval], Date.now())
+  expect(waiting).toHaveBeenLastCalledWith(1)
+  notifications.replace([], Date.now())
+  expect(waiting).toHaveBeenLastCalledWith(0)
+})
 
 it('rechecks due requests together and skips an approval answered during a slow refresh', async () => {
   const { send, fetch, create, native } = follow()

@@ -111,8 +111,8 @@ const meta = {
     await waitFor(() => expect(opened).toBeVisible())
     for (const text of [parameters.evidence ?? []].flat())
       await expect(opened).toHaveTextContent(text)
-    // A tool, log or emission shows beside its Run's accepted program, highlighted at
-    // the line Coral stored for it, where that program makes its call. Every one has one here.
+    // The stored location points into the original program. Formatting can move
+    // the call, so check the highlight and line label in the displayed program.
     const row = args.page.selectedRow
     const detail = args.page.detail
     const call =
@@ -133,14 +133,16 @@ const meta = {
       if (typeof call === 'string') await expect(called).toBe(call)
       else await expect(called).toMatch(call)
       const source = within(opened).getByRole('region', { name: 'Accepted source' })
-      await waitFor(() =>
-        expect(
-          [...source.querySelectorAll<HTMLElement>('[data-highlighted]')].map(
-            (line) => line.dataset.line,
-          ),
-        ).toEqual([`${location.line}`]),
-      )
-      await expect(within(source).getByRole('status')).toHaveTextContent(`Line ${location.line}`)
+      await waitFor(() => {
+        const pretty = within(source).queryByRole('button', { name: 'Pretty-print source' })
+        if (pretty) expect(pretty).toBeEnabled()
+        const highlighted = source.querySelectorAll<HTMLElement>('[data-highlighted]')
+        expect(highlighted).toHaveLength(1)
+        expect(highlighted[0]).toHaveTextContent(`${called}(`)
+        expect(within(source).getByRole('status')).toHaveTextContent(
+          `Line ${highlighted[0]!.dataset.line}`,
+        )
+      })
     }
     // Beside a Run's source, a decision sits in the record pane's own footer, below the
     // scrolling evidence, so the evidence's fade never covers it. A review's one named

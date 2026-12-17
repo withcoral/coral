@@ -51,7 +51,7 @@ export const metaRow = style({
 
 export const plans = style({
   display: 'grid',
-  gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+  gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 256px), 1fr))',
   overflow: 'hidden',
 })
 
@@ -72,6 +72,7 @@ export const planColumn = style({
 })
 
 export const planHead = style({
+  flexWrap: 'wrap',
   alignItems: 'center',
   display: 'flex',
   gap: 10,
@@ -79,6 +80,7 @@ export const planHead = style({
 })
 
 export const price = style({
+  flexWrap: 'wrap',
   alignItems: 'baseline',
   display: 'flex',
   gap: 2,

@@ -102,7 +102,7 @@ export class PushRefusal extends Error {
 // the open page. Only this private resource action receives the subscription.
 async function post(
   csrf: string,
-  intent: 'key' | 'register' | 'renew' | 'remove' | 'test' | 'current',
+  intent: 'key' | 'register' | 'renew' | 'remove' | 'test',
   fields: Record<string, string> = {},
 ) {
   // oxlint-disable-next-line no-restricted-globals -- This resource POST must reject redirects, including sign-in.
@@ -112,6 +112,10 @@ async function post(
     body: new URLSearchParams({ csrf, intent, ...fields }),
     signal: AbortSignal.timeout(intent === 'test' ? 20_000 : 10_000),
   })
+  return accepted(response)
+}
+
+async function accepted(response: Response) {
   if (!response.ok) {
     const { error } = await response.json()
     throw new PushRefusal(error, response.status)
@@ -279,7 +283,7 @@ const TEST_TAG = 'coral-test'
 /** Closes this browser's notifications of requests that left `user`'s queue.
  * Only a complete read of the current requests can call one stale: a failed
  * read rejects and closes nothing. */
-export async function closeStaleNotifications(user: string, csrf: string) {
+export async function closeStaleNotifications(user: string) {
   // Another person's notifications stay. This queue says nothing about them.
   if (unavailableReason() || !enabledFor(user)) return
   const registration = await navigator.serviceWorker.getRegistration('/')
@@ -288,26 +292,18 @@ export async function closeStaleNotifications(user: string, csrf: string) {
     ({ tag }) => tag && tag !== TEST_TAG,
   )
   if (!shown?.length) return
-  const { ids } = await (await post(csrf, 'current')).json()
+  // oxlint-disable-next-line no-restricted-globals -- This resource read must reject redirects, including sign-in.
+  const response = await fetch('/notifications/web-push', {
+    redirect: 'error',
+    signal: AbortSignal.timeout(10_000),
+  })
+  const { ids } = await (await accepted(response)).json()
   if (!Array.isArray(ids) || !ids.every((id) => typeof id === 'string'))
     throw new Error('Invalid notification list')
   const current = new Set<string>(ids)
   // The browser can pass to another person during the read.
   if (!enabledFor(user)) return
   for (const notification of shown) if (!current.has(notification.tag)) notification.close()
-}
-
-/** Calls `listener` each time this browser's Service Worker shows a push, and
- * returns the function that stops it. A push can arrive after its request left
- * the queue, when no queue change is left to say so. */
-export function onPush(listener: () => void) {
-  const worker = navigator.serviceWorker
-  if (!worker) return () => {}
-  const heard = ({ data }: MessageEvent) => {
-    if (data?.web_push === 8030) listener()
-  }
-  worker.addEventListener('message', heard)
-  return () => worker.removeEventListener('message', heard)
 }
 
 export function disableNotifications(csrf: string) {

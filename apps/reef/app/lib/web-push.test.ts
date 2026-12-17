@@ -13,7 +13,6 @@ import {
   needsHomeScreen,
   offersNotifications,
   onBrowserChange,
-  onPush,
   publicKey,
   renewNotifications,
   unavailableReason,
@@ -27,7 +26,6 @@ import {
   subscribe,
   subscription,
   unregister,
-  workerSays,
 } from './web-push.test-support'
 
 const user = 'users/sam'
@@ -43,7 +41,7 @@ const requests: string[] = []
 /** Coral's answer to the next read of the current requests. */
 let currentRequests: () => Response
 const resource = vi.fn(async (_path: string, { body }: RequestInit) => {
-  const intent = (body as URLSearchParams).get('intent')!
+  const intent = (body as URLSearchParams | undefined)?.get('intent') ?? 'current'
   requests.push(intent)
   if (intent === 'current') return currentRequests()
   return intent === 'key'
@@ -97,6 +95,18 @@ it('without browser locks, users can opt in and out but a page load cannot renew
   expect(enabledFor(user)).toBe(false)
   expect(requests).toEqual(['register', 'remove'])
   expect(unsubscribe).toHaveBeenCalledOnce()
+  expect(unregister).not.toHaveBeenCalled()
+})
+
+it('keeps the worker and subscription when Coral refuses removal', async () => {
+  await enableNotifications(user, csrf, key)
+  resource.mockResolvedValueOnce(Response.json({ error: 'Unavailable' }, { status: 503 }))
+  await expect(disableNotifications(csrf)).rejects.toStrictEqual(
+    new PushRefusal('Unavailable', 503),
+  )
+  expect(enabledFor(user)).toBe(true)
+  expect(unsubscribe).not.toHaveBeenCalled()
+  expect(unregister).not.toHaveBeenCalled()
 })
 
 it('a renewal queued behind opt-out does not restore the subscription', async () => {
@@ -272,7 +282,7 @@ it('closes only the notifications whose requests left the queue', async () => {
   localStorage.setItem('coral:notifications:browser', user)
   const tags = show('work/approval/settled', 'work/approval/waiting', 'coral-test')
   currentRequests = () => Response.json({ ids: ['work/approval/waiting', 'work/approval/new'] })
-  await closeStaleNotifications(user, csrf)
+  await closeStaleNotifications(user)
   expect(tags()).toEqual(['work/approval/waiting', 'coral-test'])
 })
 
@@ -292,7 +302,7 @@ it.each([
   localStorage.setItem('coral:notifications:browser', user)
   const tags = show('work/approval/settled')
   currentRequests = answer
-  await expect(closeStaleNotifications(user, csrf)).rejects.toStrictEqual(refusal)
+  await expect(closeStaleNotifications(user)).rejects.toStrictEqual(refusal)
   expect(tags()).toEqual(['work/approval/settled'])
 })
 
@@ -300,7 +310,7 @@ it('keeps the notifications of the person who opted in when another signs in', a
   localStorage.setItem('coral:notifications:browser', 'users/alex')
   const tags = show('work/approval/theirs')
   currentRequests = () => Response.json({ ids: [] })
-  await closeStaleNotifications(user, csrf)
+  await closeStaleNotifications(user)
   expect(tags()).toEqual(['work/approval/theirs'])
   expect(requests).toEqual([])
 })
@@ -312,29 +322,15 @@ it('keeps every notification when the browser passes to another person during th
     localStorage.setItem('coral:notifications:browser', 'users/alex')
     return Response.json({ ids: [] })
   }
-  await closeStaleNotifications(user, csrf)
+  await closeStaleNotifications(user)
   expect(requests).toEqual(['current'])
   expect(tags()).toEqual(['work/approval/settled'])
-})
-
-// A late push shows after the queue change that would have closed it, so the
-// page must hear of the push itself to look again.
-it('hears each push the Service Worker shows, and nothing else, until it stops', () => {
-  const listener = vi.fn()
-  const stop = onPush(listener)
-  workerSays({ web_push: 8030 })
-  workerSays({ web_push: 1 })
-  workerSays(null)
-  expect(listener).toHaveBeenCalledOnce()
-  stop()
-  workerSays({ web_push: 8030 })
-  expect(listener).toHaveBeenCalledOnce()
 })
 
 it('reads no queue while the browser shows no request', async () => {
   localStorage.setItem('coral:notifications:browser', user)
   show('coral-test')
-  await closeStaleNotifications(user, csrf)
+  await closeStaleNotifications(user)
   expect(requests).toEqual([])
 })
 

@@ -61,9 +61,15 @@ test('Drawer policy shares optimistic state and locks with the table', async (co
       await row(page, 'first').getByRole('link', { name: 'first', exact: true }).click()
       await drawer.getByRole('radio', { name: 'Allow', exact: true, checked: true }).waitFor()
       await expect.poll(() => held.submitted.length).toBe(1)
+      const saved = page.waitForResponse(
+        (response) =>
+          new URLSearchParams(response.request().postData() ?? '').get('intent') === 'policy',
+      )
       held.release()
       await drawer.getByRole('radio', { name: 'Allow', exact: true, checked: true }).waitFor()
       expect(await policyHeight()).toBe(before)
+      // The radio is checked before Coral answers. A reload before the answer drops the save.
+      await saved
       await page.reload()
       await drawer.getByRole('radio', { name: 'Allow', exact: true, checked: true }).waitFor()
       await drawer.getByRole('button', { name: 'Close', exact: true }).click()

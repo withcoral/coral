@@ -5,7 +5,7 @@ import { csrfTokenForRequest } from '@/auth/csrf.server'
 import { authRouteTestArgs } from '@/auth/server-context.test-helper'
 import { hostedRuntimeConfig, requiredAuthConfig } from '@/auth/test-config'
 import { coralRefusal, fakeManagementTransport } from '@/lib/management.test-support'
-import { action } from './web-push'
+import { action, loader } from './web-push'
 
 const coral = vi.hoisted(() => ({ transport: undefined as unknown }))
 vi.mock('@/lib/coral-request.server', () => ({
@@ -93,7 +93,7 @@ it('selects a saved subscription for one test and sends no browser keys', async 
   expect(request).not.toHaveProperty('p256dh')
 })
 
-it.each(['key', 'register', 'renew', 'remove', 'test', 'current'])(
+it.each(['key', 'register', 'renew', 'remove', 'test'])(
   'handles an older Coral without %s',
   async (intent) => {
     coral.transport = fakeManagementTransport({ activity: {} })
@@ -162,6 +162,30 @@ it.each([
   },
 )
 
+it('rejects an unknown notification intent', async () => {
+  coral.transport = fakeManagementTransport({ activity: {} })
+  const response = await post('unknown', browser)
+  expect(response.status).toBe(400)
+  expect(await response.json()).toEqual({ error: 'Invalid notification request.' })
+})
+
+it('rejects local deployments and hosted requests without a CSRF token', async () => {
+  const req = new Request(url, {
+    method: 'POST',
+    headers: { origin },
+    body: new URLSearchParams({ intent: 'key' }),
+  })
+  await expect(action(authRouteTestArgs(req.clone(), {}, null))).rejects.toMatchObject({
+    status: 404,
+  })
+  await expect(
+    action(authRouteTestArgs(req.clone(), {}, 'token', hostedRuntimeConfig)),
+  ).rejects.toMatchObject({ status: 403 })
+})
+
+// The Service Worker holds no CSRF token, so the queue is read with a GET.
+const read = () => loader(authRouteTestArgs(new Request(url), {}, 'token', hostedRuntimeConfig))
+
 it('names the current requests and none of their text', async () => {
   coral.transport = fakeManagementTransport({
     activity: {
@@ -171,8 +195,9 @@ it('names the current requests and none of their text', async () => {
       },
     },
   })
-  const response = await post('current')
+  const response = await read()
   expect(response.status).toBe(200)
+  expect(response.headers.get('cache-control')).toBe('no-store')
   expect(await response.json()).toEqual({ ids: ['work/approval/1', 'work/connection/2'] })
 })
 
@@ -197,30 +222,16 @@ it.each([
       }),
     },
   },
+  { case: 'an older Coral without the read', status: 503, activity: {} },
 ])('names no request after $case', async ({ activity, status }) => {
   coral.transport = fakeManagementTransport({ activity })
-  const response = await post('current')
+  const response = await read()
   expect(response.status).toBe(status)
   expect(await response.json()).not.toHaveProperty('ids')
 })
 
-it('rejects an unknown notification intent', async () => {
-  coral.transport = fakeManagementTransport({ activity: {} })
-  const response = await post('unknown', browser)
-  expect(response.status).toBe(400)
-  expect(await response.json()).toEqual({ error: 'Invalid notification request.' })
-})
-
-it('rejects local deployments and hosted requests without a CSRF token', async () => {
-  const req = new Request(url, {
-    method: 'POST',
-    headers: { origin },
-    body: new URLSearchParams({ intent: 'key' }),
-  })
-  await expect(action(authRouteTestArgs(req.clone(), {}, null))).rejects.toMatchObject({
+it('has no queue for the Service Worker of a local deployment', async () => {
+  await expect(loader(authRouteTestArgs(new Request(url), {}, null))).rejects.toMatchObject({
     status: 404,
   })
-  await expect(
-    action(authRouteTestArgs(req.clone(), {}, 'token', hostedRuntimeConfig)),
-  ).rejects.toMatchObject({ status: 403 })
 })
