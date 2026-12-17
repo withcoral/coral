@@ -16,6 +16,9 @@ import {
 } from '@/views/providers/fixtures'
 import { selectionKey } from '@/views/providers/selection'
 import type { ToolCallCounts, ToolView, ProviderView, WorkspaceView } from '@/views/providers/types'
+// The drawer loads Prettier on first use. Load it here, so that the first test
+// to wait for a formatted source does not also wait for that load.
+import '@/wax/components/code-block/format-typescript'
 import { CELL_HEIGHT_PX, groupHeadingHeightPx } from '@/wax/components/table'
 import { toolPath } from './addresses'
 import { startCatalogRead } from '@/lib/catalog-reads'

@@ -40,6 +40,8 @@ apps/desktop/resources/icons/*.ico linguist-generated
 apps/desktop/resources/icons/*.icns linguist-generated
 # Reef's legacy favicon, generated from its favicon.svg by the same command.
 apps/reef/public/favicon.ico linguist-generated
+# Reef's web app icons, generated from its app icon by the same command.
+apps/reef/public/icon-*.png linguist-generated
 
 # Complete provider documents mechanically generated from upstream definitions.
 apps/reef/recipes/*/openapi.json linguist-generated
