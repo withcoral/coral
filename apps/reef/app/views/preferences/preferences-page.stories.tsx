@@ -1,11 +1,11 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { createRoutesStub } from 'react-router'
 import { expect, fn, within } from 'storybook/test'
-import { NotificationsPage } from './notifications-page'
+import { PreferencesPage } from './preferences-page'
 
 const meta = {
-  title: 'Reef/Notifications',
-  component: NotificationsPage,
+  title: 'Reef/Preferences',
+  component: PreferencesPage,
   parameters: { layout: 'fullscreen' },
   decorators: [
     (Story) => {
@@ -14,7 +14,7 @@ const meta = {
     },
   ],
   args: { enabled: false, blocked: false, onChoose: fn(), onTest: fn() },
-} satisfies Meta<typeof NotificationsPage>
+} satisfies Meta<typeof PreferencesPage>
 export default meta
 type Story = StoryObj<typeof meta>
 

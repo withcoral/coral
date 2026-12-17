@@ -45,6 +45,27 @@ export const Default: Story = {
   },
 }
 
+export const EqualColumns: Story = {
+  render: () => (
+    <div style={{ width: 320 }}>
+      <Radio.Group layout="columns" aria-label="Frequency" defaultValue="weekly">
+        <Radio.Item value="daily">Daily</Radio.Item>
+        <Radio.Item value="weekly">Weekly</Radio.Item>
+        <Radio.Item value="monthly">Monthly</Radio.Item>
+      </Radio.Group>
+    </div>
+  ),
+  play: async ({ canvas }) => {
+    const [first, ...others] = canvas
+      .getAllByRole('radio')
+      .map((radio) => radio.closest('label')!.getBoundingClientRect())
+    for (const other of others) {
+      await expect(other.top).toBe(first.top)
+      await expect(other.width).toBeCloseTo(first.width, 1)
+    }
+  },
+}
+
 export const DisabledItem: Story = {
   render: () => (
     <Radio.Group aria-label="Authentication" defaultValue="none">

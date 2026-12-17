@@ -7,7 +7,6 @@ import type { IconName } from '@/wax/components/icon'
 import { Sidebar as WaxSidebar } from '@/wax/components/sidebar'
 import { SidebarBadge, SidebarButton } from '@/wax/components/sidebar-button/sidebar-button'
 import { useCopy } from '@/wax/components/button/use-copy'
-import { useTheme } from '@/wax/theme/theme-provider'
 import { ActionDialog, NameInput } from '@/views/management/forms'
 import type { FormContext, WorkspaceView } from '@/views/management/types'
 import type { ActionCount } from '@/lib/activity-live-types'
@@ -359,14 +358,12 @@ function SidebarContents({
             {accountLabel}
           </Menu.Trigger>
           <Menu.Content align={isMinimized ? 'end' : 'start'} side={isMinimized ? 'right' : 'top'}>
-            <AppearanceMenu />
-            <Menu.Separator />
             {showProfile && (
               <Menu.Item to="/profile" icon="User">
                 Profile
               </Menu.Item>
             )}
-            <Menu.Item to={settingsPath.notifications} icon="Settings">
+            <Menu.Item to={settingsPath.preferences} icon="Settings">
               Settings
             </Menu.Item>
             {switchOrganizationUrl && (
@@ -518,30 +515,5 @@ function WorkspaceSwitcher({
         </ActionDialog>
       )}
     </>
-  )
-}
-
-const appearanceOptions = [
-  { value: 'system', label: 'System' },
-  { value: 'light', label: 'Light' },
-  { value: 'dark', label: 'Dark' },
-] as const
-
-function AppearanceMenu() {
-  const { setTheme, themePreference } = useTheme()
-
-  return (
-    <Menu.Submenu>
-      <Menu.SubmenuTrigger icon="SunMoon">Appearance</Menu.SubmenuTrigger>
-      <Menu.SubmenuContent>
-        <Menu.RadioGroup onValueChange={setTheme} value={themePreference}>
-          {appearanceOptions.map((option) => (
-            <Menu.RadioItem closeOnClick={false} key={option.value} value={option.value}>
-              {option.label}
-            </Menu.RadioItem>
-          ))}
-        </Menu.RadioGroup>
-      </Menu.SubmenuContent>
-    </Menu.Submenu>
   )
 }

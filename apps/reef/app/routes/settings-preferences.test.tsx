@@ -2,9 +2,10 @@
 
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { Provider } from 'jotai'
 import { createRoutesStub } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import SettingsNotifications from './settings-notifications'
+import SettingsPreferences from './settings-preferences'
 import { enabledFor, enableNotifications } from '@/lib/web-push'
 import { key, stubPushBrowser, subscription } from '@/lib/web-push.test-support'
 
@@ -15,7 +16,7 @@ const Stub = createRoutesStub([
     path: '/',
     HydrateFallback: () => null,
     loader: () => ({ currentUser, auth: { mode: 'required', csrfToken: 'csrf' } }),
-    Component: SettingsNotifications,
+    Component: SettingsPreferences,
   },
 ])
 
@@ -23,6 +24,22 @@ beforeEach(stubPushBrowser)
 afterEach(() => {
   vi.unstubAllGlobals()
   localStorage.clear()
+})
+
+it('saves the chosen appearance even when the browser cannot receive notifications', async () => {
+  const user = userEvent.setup()
+  vi.stubGlobal('isSecureContext', false)
+  render(
+    <Provider>
+      <Stub />
+    </Provider>,
+  )
+  expect(await screen.findByText('Notifications require a secure connection.')).toBeVisible()
+  expect(screen.getByRole('radio', { name: 'System' })).toBeChecked()
+  await user.click(screen.getByRole('radio', { name: 'Light' }))
+  expect(screen.getByRole('radio', { name: 'Light' })).toBeChecked()
+  // The pre-hydration script in root.tsx reads this key before the first paint.
+  expect(localStorage.getItem('coral:theme')).toBe('"light"')
 })
 
 it('names the desktop switch, and asks for no key, where sign-in is off', async () => {
@@ -34,7 +51,7 @@ it('names the desktop switch, and asks for no key, where sign-in is off', async 
       path: '/',
       HydrateFallback: () => null,
       loader: () => ({ currentUser: null, auth: { mode: 'disabled' } }),
-      Component: SettingsNotifications,
+      Component: SettingsPreferences,
     },
   ])
   render(<SignInOff />)

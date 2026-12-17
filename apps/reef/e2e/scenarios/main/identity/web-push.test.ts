@@ -85,6 +85,7 @@ const offer = (page: Page) =>
 async function openNotifications(page: Page, enabled = false) {
   await menu(page).click()
   await page.getByRole('menuitem', { name: 'Settings' }).click()
+  await page.getByRole('heading', { name: 'Preferences', level: 1 }).waitFor()
   await toggle(page).waitFor()
   expect(await toggle(page).isChecked()).toBe(enabled)
 }
