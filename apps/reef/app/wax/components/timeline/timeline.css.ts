@@ -66,7 +66,8 @@ const fadeOpenEnd = 'linear-gradient(to right, #000 calc(100% - 14px), transpare
  * on the track's left edge so the bar disappears, and a gradient painted on such a box loses
  * its stripes. 24 px lies beyond a bar's rounded, dashed or faded end, its border and its
  * selection ring, so the track clips them and only an end the interval really has shows one.
- * It also exceeds every bar's minimum width, so a short bar wholly outside the view stays out.
+ * It also exceeds every bar's minimum width: a bar whose start is held at the overhang and whose
+ * end lies left of the track stays outside the track.
  */
 const overhang = '-24px'
 /** A box as wide as its scaled time, but at most `overhang` past either side of its track. */
