@@ -218,12 +218,16 @@ export const WaitingHatchAtDeepZoom: Story = {
 /** A bar that covers the shown range spans its track at every zoom, down to the deepest. */
 export const BarsAtDeepZoom: Story = {
   args: {
-    spans: [{ label: 'Tool call', from: 500, to: 9_800, wait: 9_800, band: true }],
+    spans: [
+      { label: 'Tool call', from: 500, to: 9_800, wait: 9_800, band: true },
+      { label: 'Middle', from: 4_999.9975, to: 5_000.0025, color: 'green' },
+    ],
     end: 10_000,
     folded: false,
   },
   play: async ({ args, canvasElement }) => {
     const canvas = within(canvasElement)
+    const [, middle] = args.spans
     const group = canvas.getByRole('group', { name: 'Tool call' })
     const track = group.querySelector('[data-timeline-track]')!
     const boxes = [...group.querySelectorAll('[data-timeline-bar], [data-timeline-branch]')]
@@ -241,6 +245,11 @@ export const BarsAtDeepZoom: Story = {
         }
       })
     }
+    // The middle interval fills this share of its track only once the view is the shortest.
+    await waitFor(() => {
+      const [from, to] = barShares(canvas.getByRole('group', { name: middle.label }))
+      expect(to - from).toBeCloseTo((middle.to! - middle.from) / minSpan(args.end), 2)
+    })
   },
 }
 /** Where a bar starts and ends, as shares of its track's width. */
