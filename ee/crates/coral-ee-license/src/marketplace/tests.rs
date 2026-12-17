@@ -184,11 +184,9 @@ impl Deployment {
             })),
         )
         .await;
-        self.answer(
-            "CheckInLicense",
-            ResponseTemplate::new(200).set_body_json(json!({})),
-        )
-        .await;
+        // AWS documents CheckInLicense's answer as an empty body.
+        self.answer("CheckInLicense", ResponseTemplate::new(200))
+            .await;
     }
 
     /// License Manager answers `operation` with `response`.
@@ -308,6 +306,11 @@ async fn a_checkout_turns_on_enterprise_saves_the_end_and_checks_the_unit_back_i
     );
     assert!(
         says(&notices, NoticeLevel::Info, "2027-01-15"),
+        "{notices:?}"
+    );
+    // The unit went back, so nothing warns that it is held.
+    assert!(
+        !says(&notices, NoticeLevel::Warning, "60 minutes"),
         "{notices:?}"
     );
     let checkouts = deployment.calls("CheckoutLicense").await;

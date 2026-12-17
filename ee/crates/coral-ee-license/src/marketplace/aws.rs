@@ -137,7 +137,7 @@ impl fmt::Display for Failure {
             Self::NoEndpoint { region } => write!(
                 f,
                 "Coral knows no AWS License Manager endpoint for region {region}, which is in \
-                 an isolated AWS partition. Run Coral in a commercial, China or GovCloud region, \
+                 an isolated AWS partition or the European Sovereign Cloud. Run Coral in a commercial, China or GovCloud region, \
                  or set one in license.aws_marketplace.region."
             ),
         }
@@ -337,7 +337,10 @@ impl LicenseManager {
             .await
             .map_err(|_error| unreachable())?;
         if status == StatusCode::OK {
-            return serde_json::from_slice(&body).map_err(|_error| Failure::Malformed);
+            // An operation with nothing to say, such as CheckInLicense, may
+            // answer with no body at all.
+            let body: &[u8] = if body.is_empty() { b"{}" } else { &body };
+            return serde_json::from_slice(body).map_err(|_error| Failure::Malformed);
         }
         if status.is_server_error()
             || status.is_redirection()

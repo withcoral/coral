@@ -145,14 +145,15 @@ impl Region {
     /// The origin of AWS's `service` endpoint in the region, in the `aws`,
     /// `aws-cn` and `aws-us-gov` partitions, such as
     /// `https://secretsmanager.eu-west-2.amazonaws.com/`. `None` in an
-    /// isolated partition, whose endpoints have another domain.
+    /// isolated partition or the European Sovereign Cloud, whose endpoints
+    /// have other domains.
     #[must_use]
     pub fn endpoint(&self, service: &str) -> Option<String> {
         let mut parts = self.0.split('-');
         let (Some(area), Some(location)) = (parts.next(), parts.next()) else {
             return None;
         };
-        if location.starts_with("iso") {
+        if location.starts_with("iso") || area == "eusc" {
             return None;
         }
         let domain = if area == "cn" {

@@ -182,7 +182,7 @@ pub(crate) async fn decide_agreement(
             }
             utc_date(end)
         }
-        // Settings that are refused may set the Edition by no end, saved or not.
+        // With refused settings, no end sets the Edition, saved or not.
         Err(failure) if failure.is_refused_setting() => {
             return Err(MarketplaceRefusal::Unchecked {
                 listing,
