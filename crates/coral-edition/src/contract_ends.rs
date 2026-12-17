@@ -15,7 +15,7 @@ pub const AGREEMENT_RECHECK_INTERVAL: Duration = Duration::from_hours(1);
 /// [`AGREEMENT_RECHECK_INTERVAL`], so that the Coral Instance that checked
 /// last hour finds its own claim lapsed when its next pass comes, though the
 /// pass's timer and the clock drift apart.
-const CLAIM: Duration = Duration::from_mins(55);
+const CLAIM_LENGTH: Duration = Duration::from_mins(55);
 
 /// The end of each Marketplace Agreement, as a check last read it from the
 /// marketplace. Every Coral Instance shares it, so one that cannot reach the
@@ -75,7 +75,7 @@ impl ContractEnds {
         contract: &ContractKey,
         now: UnixNanos,
     ) -> Result<bool, coral_db::Error> {
-        let next = now.saturating_add(CLAIM);
+        let next = now.saturating_add(CLAIM_LENGTH);
         repository::claim_check(&self.database, contract.as_str(), now, next).await
     }
 }

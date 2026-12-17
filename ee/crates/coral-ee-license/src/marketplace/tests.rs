@@ -837,6 +837,8 @@ async fn an_hourly_recheck_saves_a_renewed_end_and_checks_the_unit_back_in() {
         .await
         .expect("covered");
     deployment.renewed("2028-01-15T12:30:00.000Z").await;
+    let checkouts = deployment.calls("CheckoutLicense").await.len();
+    let check_ins = deployment.calls("CheckInLicense").await.len();
 
     deployment.next_hour();
     let notices = edition.recheck_agreement().await;
@@ -852,8 +854,14 @@ async fn an_hourly_recheck_saves_a_renewed_end_and_checks_the_unit_back_in() {
         "{notices:?}"
     );
     assert_eq!(edition.edition(), Edition::Enterprise);
-    assert_eq!(deployment.calls("CheckoutLicense").await.len(), 2);
-    assert_eq!(deployment.calls("CheckInLicense").await.len(), 2);
+    assert_eq!(
+        deployment.calls("CheckoutLicense").await.len(),
+        checkouts + 1
+    );
+    assert_eq!(
+        deployment.calls("CheckInLicense").await.len(),
+        check_ins + 1
+    );
 }
 
 // Catches: Coral Instances that each call License Manager every hour, and
@@ -910,6 +918,8 @@ async fn a_recheck_refused_while_the_unit_is_held_is_retried() {
         .mount(&deployment.aws)
         .await;
     deployment.renewed("2028-01-15T12:30:00.000Z").await;
+    let checkouts = deployment.calls("CheckoutLicense").await.len();
+    let check_ins = deployment.calls("CheckInLicense").await.len();
 
     deployment.next_hour();
     let notices = edition.recheck_agreement().await;
@@ -919,8 +929,15 @@ async fn a_recheck_refused_while_the_unit_is_held_is_retried() {
         Some(instant("2028-01-15T12:30:00.000Z")),
         "{notices:?}"
     );
-    assert_eq!(deployment.calls("CheckoutLicense").await.len(), 3);
-    assert_eq!(deployment.calls("CheckInLicense").await.len(), 2);
+    // The refused checkout, then one that passed and went back.
+    assert_eq!(
+        deployment.calls("CheckoutLicense").await.len(),
+        checkouts + 2
+    );
+    assert_eq!(
+        deployment.calls("CheckInLicense").await.len(),
+        check_ins + 1
+    );
 }
 
 // Catches: a running Coral that stops or drops to Community because a
@@ -967,11 +984,11 @@ async fn a_failing_recheck_keeps_enterprise_and_warns_with_the_reason() {
     );
 }
 
-// Catches: a Coral Instance that did not make this hour's check and so never
-// warns that the saved end is near, or a warning given while the end is far
-// off.
+// Catches: a recheck that never warns that the end is near, one that warns
+// while the end is far off, or Coral Instances that each repeat the warning
+// though only one of them checked.
 #[tokio::test]
-async fn each_recheck_warns_when_the_saved_end_is_60_days_away() {
+async fn the_instance_that_rechecks_warns_when_the_end_is_60_days_away() {
     // The clock reads 2026-12-17 09:00, then 10:00 at the recheck.
     for (case, end, warns) in [
         ("61 days away", "2027-02-16T00:00:00Z", false),
@@ -980,27 +997,23 @@ async fn each_recheck_warns_when_the_saved_end_is_60_days_away() {
         let deployment = Deployment::new().await;
         deployment.entitled().await;
         deployment.renewed(end).await;
-        let edition = build("2026-12-01", &Signer::new());
-        apply(&edition, None, Some(deployment.check()))
-            .await
-            .expect(case);
-        // Another Coral Instance holds this hour's check.
-        deployment.next_hour();
-        assert!(
-            deployment
-                .ends()
-                .claim_check(&contract(), coral_db::Clock::now(deployment.clock.as_ref()))
+        let checker = build("2026-12-01", &Signer::new());
+        let other = build("2026-12-01", &Signer::new());
+        for edition in [&checker, &other] {
+            apply(edition, None, Some(deployment.check()))
                 .await
-                .unwrap()
-        );
+                .expect(case);
+        }
 
-        let notices = edition.recheck_agreement().await;
+        deployment.next_hour();
+        let from_checker = checker.recheck_agreement().await;
+        let from_other = other.recheck_agreement().await;
 
         assert_eq!(
-            says(&notices, NoticeLevel::Warning, "Renew the agreement"),
+            says(&from_checker, NoticeLevel::Warning, "Renew the agreement"),
             warns,
-            "{case}: {notices:?}"
+            "{case}: {from_checker:?}"
         );
-        assert_eq!(deployment.calls("CheckoutLicense").await.len(), 1, "{case}");
+        assert_eq!(from_other, [], "{case}");
     }
 }
