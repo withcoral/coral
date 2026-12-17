@@ -65,8 +65,8 @@ secrets:
   webSessionSecret:
     secretName: ""
     key: CORAL_WEB_SESSION_SECRET
-  # Without a License or a Marketplace Agreement (license.awsMarketplace), Coral
-  # runs as the Community Edition.
+  # Without a License or a Marketplace Agreement
+  # (config.license.aws_marketplace), Coral runs as the Community Edition.
   license:
     enabled: false
     secretName: ""
@@ -93,15 +93,6 @@ tls:
     configMapName: ""
     secretName: ""
     key: ""
-
-license:
-  awsMarketplace:
-    # The product ID of the Coral Enterprise Edition listing on AWS
-    # Marketplace. Set, Coral checks the buyer's Marketplace Agreement with
-    # AWS License Manager at start, and runs as the Enterprise Edition when it
-    # covers the build. Empty leaves the check off. The Enterprise listing
-    # sets it.
-    productId: ""
 
 usageReports:
   # Off stops Coral sending Usage Reports.
@@ -132,9 +123,12 @@ otel:
 # Coral's config.toml, merged on top of the settings the chart writes. The
 # render fails if this sets a key the chart owns. Set at least
 # auth.provider (issuer and client_id for OIDC, or mode: saml with
-# idp_entity_id, sign_in_url and certificates for SAML). auth.provider.clientId
-# is client_id without the underscore, for AWS Marketplace override
-# parameters. The render fails if the two differ.
+# idp_entity_id, sign_in_url and certificates for SAML). Set
+# license.aws_marketplace to check a Marketplace Agreement for the Enterprise
+# Edition. For AWS Marketplace override parameters, whose keys refuse
+# underscores, auth.provider.clientId is client_id,
+# license.awsMarketplace is license.aws_marketplace, and its productId is
+# product_id. The render fails if an alias and its key differ.
 config: {}
 
 # A PodDisruptionBudget for each component with 2 or more replicas, so a node

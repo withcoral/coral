@@ -238,15 +238,9 @@ auth:
   provider:
     client_secret_env: CORAL_OIDC_CLIENT_SECRET
   {{- end }}
-{{- if or .Values.secrets.license.enabled .Values.license.awsMarketplace.productId }}
+{{- if .Values.secrets.license.enabled }}
 license:
-  {{- if .Values.secrets.license.enabled }}
   key_env: CORAL_LICENSE
-  {{- end }}
-  {{- with .Values.license.awsMarketplace.productId }}
-  aws_marketplace:
-    product_id: {{ . | quote }}
-  {{- end }}
 {{- end }}
 {{- with .Values.otel.endpoint }}
 otel:
@@ -273,7 +267,8 @@ take the place of one the chart sets, such as `auth.provider.client_secret`.
 - auth.session.signing_key_file
 - auth.provider.client_secret_env
 - auth.provider.client_secret
-- license
+- license.key_env
+- license.key
 - otel.endpoint
 - otel.headers
 - otel.service_name
@@ -331,20 +326,66 @@ values as a float, and toToml would write 134217728 as 1.34217728e+08.
 {{- end -}}
 
 {{/*
-Writes config.auth.provider.clientId as client_id, in place. AWS Marketplace
-override parameters refuse keys with underscores, so they set the alias. They
-arrive as --set, which reads an ID of digits as a number: the alias takes one,
-and writes it as a string. Call with a copy of config, after coral.integers.
+The aliases of config.toml keys. AWS Marketplace override parameters refuse
+keys with underscores, so they set the alias. Each names the table that holds
+it. A table's alias comes before the aliases inside it.
 */}}
-{{- define "coral.clientIdAlias" -}}
-{{- $provider := dig "auth" "provider" dict . -}}
-{{- if hasKey $provider "clientId" -}}
-{{- $alias := toString $provider.clientId -}}
-{{- if and (hasKey $provider "client_id") (ne (toString $provider.client_id) $alias) -}}
-{{- fail (printf "config.auth.provider.clientId (%s) and config.auth.provider.client_id (%s) differ: set one of them" $alias (toString $provider.client_id)) -}}
+{{- define "coral.configAliases" -}}
+- table: [auth, provider]
+  alias: clientId
+  key: client_id
+- table: [license]
+  alias: awsMarketplace
+  key: aws_marketplace
+- table: [license, aws_marketplace]
+  alias: productId
+  key: product_id
 {{- end -}}
-{{- $_ := set $provider "client_id" $alias -}}
-{{- $_ := unset $provider "clientId" -}}
+
+{{/*
+Writes each alias in config under its key, in place. A table alias joins the
+table under its key. A value alias arrives as --set, which reads an ID of
+digits as a number: it takes one, and writes it as a string. The render fails
+when an alias and its key give one value two ways. Call with a copy of config,
+after coral.integers.
+*/}}
+{{- define "coral.unalias" -}}
+{{- $config := . -}}
+{{- range $alias := include "coral.configAliases" . | fromYamlArray -}}
+{{- $table := $config -}}
+{{- range $name := $alias.table -}}
+{{- if kindIs "map" $table -}}
+{{- $table = get $table $name -}}
+{{- end -}}
+{{- end -}}
+{{- if and (kindIs "map" $table) (hasKey $table $alias.alias) -}}
+{{- $from := printf "config.%s.%s" (join "." $alias.table) $alias.alias -}}
+{{- $to := printf "config.%s.%s" (join "." $alias.table) $alias.key -}}
+{{- $value := index $table $alias.alias -}}
+{{- if kindIs "map" $value -}}
+{{- $into := dict -}}
+{{- if hasKey $table $alias.key -}}
+{{- $into = index $table $alias.key -}}
+{{- if not (kindIs "map" $into) -}}
+{{- fail (printf "%s is a table, but %s is not: set one of them" $from $to) -}}
+{{- end -}}
+{{- end -}}
+{{- range $name, $item := $value -}}
+{{- if and (hasKey $into $name) (ne (toJson (index $into $name)) (toJson $item)) -}}
+{{- fail (printf "%s.%s (%v) and %s.%s (%v) differ: set one of them" $from $name $item $to $name (index $into $name)) -}}
+{{- end -}}
+{{- $_ := set $into $name $item -}}
+{{- end -}}
+{{- $_ := set $table $alias.key $into -}}
+{{- else -}}
+{{- $value = toString $value -}}
+{{- if and (hasKey $table $alias.key) (ne (toString (index $table $alias.key)) $value) -}}
+{{- fail (printf "%s (%s) and %s (%s) differ: set one of them" $from $value $to (toString (index $table $alias.key))) -}}
+{{- end -}}
+{{- $_ := set $table $alias.key $value -}}
+{{- end -}}
+{{- $_ := unset $table $alias.alias -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 
@@ -353,7 +394,7 @@ and writes it as a string. Call with a copy of config, after coral.integers.
 {{- include "coral.checkConfig" . -}}
 {{- $user := deepCopy .Values.config -}}
 {{- include "coral.integers" $user -}}
-{{- include "coral.clientIdAlias" $user -}}
+{{- include "coral.unalias" $user -}}
 {{- $config := mustMergeOverwrite $user (include "coral.ownedConfig" . | fromYaml) -}}
 {{- toToml $config -}}
 {{- end -}}

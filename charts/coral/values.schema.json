@@ -223,28 +223,6 @@
         }
       }
     },
-    "license": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "awsMarketplace"
-      ],
-      "properties": {
-        "awsMarketplace": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "productId"
-          ],
-          "properties": {
-            "productId": {
-              "type": "string",
-              "description": "The product ID of the Coral Enterprise Edition listing on AWS Marketplace. Empty leaves the AWS Marketplace check off."
-            }
-          }
-        }
-      }
-    },
     "usageReports": {
       "type": "object",
       "additionalProperties": false,
@@ -453,6 +431,36 @@
                       }
                     }
                   ]
+                }
+              }
+            }
+          }
+        },
+        "license": {
+          "type": "object",
+          "properties": {
+            "awsMarketplace": {
+              "description": "aws_marketplace without the underscore, for AWS Marketplace override parameters.",
+              "type": "object",
+              "properties": {
+                "productId": {
+                  "description": "product_id without the underscore, for AWS Marketplace override parameters.",
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "aws_marketplace": {
+              "type": "object",
+              "properties": {
+                "productId": {
+                  "description": "product_id without the underscore, for AWS Marketplace override parameters.",
+                  "type": "string",
+                  "minLength": 1
+                },
+                "product_id": {
+                  "type": "string",
+                  "minLength": 1
                 }
               }
             }

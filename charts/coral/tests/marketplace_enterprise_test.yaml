@@ -99,10 +99,10 @@ tests:
 
   # The key is the listing's override parameter, so it keeps AWS's rules: dots
   # but no underscores, 50 characters at most.
-  - it: lets the listing's license.awsMarketplace.productId override parameter replace the product ID
+  - it: lets the listing's config.license.awsMarketplace.productId override parameter replace the product ID
     template: templates/configmap.yaml
     set:
-      license.awsMarketplace.productId: prod-other
+      config.license.awsMarketplace.productId: prod-other
     asserts:
       - matchRegex:
           path: data["config.toml"]

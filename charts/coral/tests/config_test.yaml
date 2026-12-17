@@ -143,24 +143,79 @@ tests:
           path: data["config.toml"]
           pattern: aws_marketplace
 
-  - it: turns on the AWS Marketplace check, beside a License, from license.awsMarketplace.productId
+  - it: keeps config.license.aws_marketplace beside the chart's License
     set:
-      license.awsMarketplace.productId: prod-example
+      config.license.aws_marketplace.product_id: prod-example
+      config.license.aws_marketplace.region: eu-west-2
       secrets.license.enabled: true
     asserts:
       - matchRegex:
           path: data["config.toml"]
-          pattern: '\[license\.aws_marketplace\]\s+product_id = "prod-example"'
+          pattern: '\[license\.aws_marketplace\][^\[]*product_id = "prod-example"'
+      - matchRegex:
+          path: data["config.toml"]
+          pattern: '\[license\.aws_marketplace\][^\[]*region = "eu-west-2"'
       - matchRegex:
           path: data["config.toml"]
           pattern: '\[license\][^\[]*key_env = "CORAL_LICENSE"'
+
+  # AWS Marketplace override parameters refuse keys with underscores.
+  - it: writes config.license.awsMarketplace.productId as aws_marketplace.product_id
+    set:
+      config.license.awsMarketplace.productId: prod-example
+      config.license.awsMarketplace.region: eu-west-2
+    asserts:
+      - matchRegex:
+          path: data["config.toml"]
+          pattern: '\[license\.aws_marketplace\][^\[]*product_id = "prod-example"'
+      - matchRegex:
+          path: data["config.toml"]
+          pattern: '\[license\.aws_marketplace\][^\[]*region = "eu-west-2"'
+      - notMatchRegex:
+          path: data["config.toml"]
+          pattern: awsMarketplace|productId
+
+  - it: joins config.license.awsMarketplace with config.license.aws_marketplace
+    set:
+      config.license.awsMarketplace.productId: prod-example
+      config.license.aws_marketplace.region: eu-west-2
+    asserts:
+      - matchRegex:
+          path: data["config.toml"]
+          pattern: '\[license\.aws_marketplace\][^\[]*product_id = "prod-example"'
+      - matchRegex:
+          path: data["config.toml"]
+          pattern: '\[license\.aws_marketplace\][^\[]*region = "eu-west-2"'
+
+  - it: fails when awsMarketplace and aws_marketplace set a key to different values
+    set:
+      config.license.awsMarketplace.region: eu-west-1
+      config.license.aws_marketplace.region: eu-west-2
+    asserts:
+      - failedTemplate:
+          errorPattern: config.license.awsMarketplace.region \(eu-west-1\) and config.license.aws_marketplace.region \(eu-west-2\) differ
+
+  - it: fails when productId and product_id differ
+    set:
+      config.license.aws_marketplace.productId: prod-one
+      config.license.aws_marketplace.product_id: prod-two
+    asserts:
+      - failedTemplate:
+          errorPattern: config.license.aws_marketplace.productId \(prod-one\) and config.license.aws_marketplace.product_id \(prod-two\) differ
+
+  - it: fails when config sets the License key
+    set:
+      config.license.key: a-license
+    asserts:
+      - failedTemplate:
+          errorPattern: config.license.key is set by the chart
 
   - it: fails when config sets the License
     set:
       config.license.key_env: MY_LICENSE
     asserts:
       - failedTemplate:
-          errorPattern: config.license is set by the chart
+          errorPattern: config.license.key_env is set by the chart
 
   - it: keeps config.listeners.lifecycle alongside the chart's listeners
     set:
