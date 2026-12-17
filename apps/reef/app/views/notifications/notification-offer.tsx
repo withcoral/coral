@@ -1,6 +1,6 @@
 import { Banner, Button } from '@/wax/components'
 
-import * as styles from './notifications-page.css'
+import * as styles from './notification-offer.css'
 
 /** The bar that asks once, at the top of every page, to turn notifications on. */
 export function NotificationOfferBar({
@@ -11,11 +11,11 @@ export function NotificationOfferBar({
   onDismiss: () => void
 }) {
   return (
-    <div className={styles.offer}>
+    <div className={styles.bar}>
       <Banner
         title="Get a notification when a request needs you."
         action={
-          <span className={styles.offerActions}>
+          <span className={styles.actions}>
             <Button.TextButton type="button" size="22" variant="secondary" onClick={onTurnOn}>
               Turn on
             </Button.TextButton>

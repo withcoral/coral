@@ -5,12 +5,11 @@ import {
   disableNotifications,
   enabledFor,
   enableNotifications,
-  needsHomeScreen,
   onBrowserChange,
   publicKey,
   PushRefusal,
   sendTestNotification,
-  unavailableReason,
+  unavailability,
 } from '@/lib/web-push'
 import { NotificationsPage } from '@/views/notifications/notifications-page'
 
@@ -34,8 +33,8 @@ export default function SettingsNotifications() {
         unavailable: 'Use Show notifications in the desktop app menu to get notifications.',
       }
     if (!currentUser || !csrf) return { unavailable: 'Notifications require a signed-in browser.' }
-    const reason = unavailableReason()
-    if (reason) return { unavailable: reason, homeScreenGuide: needsHomeScreen() }
+    const unavailable = unavailability()
+    if (unavailable) return unavailable
     try {
       return { key: await publicKey(csrf) }
     } catch (failure) {
@@ -49,7 +48,7 @@ export default function SettingsNotifications() {
   })
 
   const refresh = useCallback(() => {
-    if (!currentUser || unavailableReason()) return
+    if (!currentUser || unavailability()) return
     setBrowser({ enabled: enabledFor(currentUser), blocked: Notification.permission === 'denied' })
   }, [currentUser])
 

@@ -124,19 +124,11 @@ function NotificationOffer({ user, csrf }: { user: string; csrf: string }) {
     () => false,
   )
   // An operator can turn Web Push off. Only Coral's key says that it is on.
-  const [available, setAvailable] = useState(false)
+  const [key, setKey] = useState<Uint8Array<ArrayBuffer>>()
   const readKey = useEffectEvent(() => publicKey(csrf))
   useEffect(() => {
-    if (!open || available) return
-    let active = true
-    void readKey().then(
-      () => active && setAvailable(true),
-      () => {},
-    )
-    return () => {
-      active = false
-    }
-  }, [open, available])
+    if (open && !key) void readKey().then(setKey, () => {})
+  }, [open, key])
 
   // Storage can be full. The answer then lasts for this page.
   const [answered, setAnswered] = useState(false)
@@ -149,11 +141,11 @@ function NotificationOffer({ user, csrf }: { user: string; csrf: string }) {
     }
   }
 
-  async function turnOn() {
+  async function turnOn(current: Uint8Array<ArrayBuffer>) {
     // The answer counts even if the person then dismisses the browser's prompt.
     answer()
     try {
-      await enableNotifications(user, csrf)
+      await enableNotifications(user, csrf, current)
     } catch (failure) {
       addToast('error', {
         title:
@@ -164,8 +156,8 @@ function NotificationOffer({ user, csrf }: { user: string; csrf: string }) {
     }
   }
 
-  if (!open || !available || answered) return null
-  return <NotificationOfferBar onTurnOn={turnOn} onDismiss={answer} />
+  if (!open || !key || answered) return null
+  return <NotificationOfferBar onTurnOn={() => turnOn(key)} onDismiss={answer} />
 }
 
 export default function AppShell({ loaderData }: Route.ComponentProps) {

@@ -31,23 +31,25 @@ function appleMobile() {
   return installed ? 'installed' : 'tab'
 }
 
-/** True on an iPhone or iPad that gets Web Push only from its Home Screen. */
-export function needsHomeScreen() {
-  return window.isSecureContext && lacksWebPush() && appleMobile() === 'tab'
-}
+const because = (unavailable: string, homeScreenGuide = false) => ({ unavailable, homeScreenGuide })
 
-export function unavailableReason() {
-  if (!window.isSecureContext) return 'Notifications require a secure connection.'
+/**
+ * Why this browser cannot get notifications, or nothing when it can. `homeScreenGuide` is true
+ * on an iPhone or iPad that gets Web Push only from its Home Screen.
+ */
+export function unavailability(): { unavailable: string; homeScreenGuide: boolean } | undefined {
+  if (!window.isSecureContext) return because('Notifications require a secure connection.')
   if (lacksWebPush()) {
     const apple = appleMobile()
-    if (apple === 'tab') return 'Add Coral to your Home Screen to get notifications.'
-    if (apple === 'old') return 'You need iOS or iPadOS 16.4 or later to get notifications.'
-    return 'This browser does not support Web Push.'
+    if (apple === 'tab') return because('Add Coral to your Home Screen to get notifications.', true)
+    if (apple === 'old')
+      return because('You need iOS or iPadOS 16.4 or later to get notifications.')
+    return because('This browser does not support Web Push.')
   }
   try {
     localStorage.getItem(preference)
   } catch {
-    return 'Allow site storage to use notifications.'
+    return because('Allow site storage to use notifications.')
   }
 }
 
@@ -76,7 +78,7 @@ export function onBrowserChange(listener: () => void) {
 /** True while this browser can still ask `user` once to turn notifications on. */
 export function offersNotifications(user: string) {
   return (
-    !unavailableReason() &&
+    !unavailability() &&
     Notification.permission !== 'denied' &&
     !enabledFor(user) &&
     !localStorage.getItem(offer)
@@ -219,18 +221,16 @@ async function save(
   }
 }
 
-/** Turns this browser's switch on. Without `key`, reads Coral's current one. */
 export async function enableNotifications(
   user: string,
   csrf: string,
-  key?: Uint8Array<ArrayBuffer>,
+  key: Uint8Array<ArrayBuffer>,
 ) {
   try {
-    // Ask directly in the click handler, before waiting for the key, worker or lock.
+    // Ask directly in the click handler, before waiting for the worker or lock.
     if (Notification.permission === 'default') await Notification.requestPermission()
     if (Notification.permission !== 'granted') return
-    const current = key ?? (await publicKey(csrf))
-    await exclusive(() => save(user, csrf, current, 'register'))
+    await exclusive(() => save(user, csrf, key, 'register'))
   } finally {
     changed()
   }
@@ -239,7 +239,7 @@ export async function enableNotifications(
 export async function renewNotifications(user: string, csrf: string) {
   // Without a cross-tab lock, a late renewal could undo an explicit opt-out.
   if (!navigator.locks) return
-  if (unavailableReason() || !enabledFor(user) || Notification.permission !== 'granted') return
+  if (unavailability() || !enabledFor(user) || Notification.permission !== 'granted') return
   const key = await publicKey(csrf)
   await exclusive(async () => {
     if (enabledFor(user) && Notification.permission === 'granted')
@@ -285,7 +285,7 @@ const TEST_TAG = 'coral-test'
  * read rejects and closes nothing. */
 export async function closeStaleNotifications(user: string) {
   // Another person's notifications stay. This queue says nothing about them.
-  if (unavailableReason() || !enabledFor(user)) return
+  if (unavailability() || !enabledFor(user)) return
   const registration = await navigator.serviceWorker.getRegistration('/')
   // List before the read, so a push that arrives during it is never judged.
   const shown = (await registration?.getNotifications())?.filter(

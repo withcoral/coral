@@ -1,6 +1,7 @@
 import { Code, ConnectError } from '@connectrpc/connect'
 import { data, redirect } from 'react-router'
 import type { Route } from './+types/activity-resolve'
+import { safeInternalPath } from '@/auth/safe-path.server'
 import { ActivityRunState } from '@/generated/coral/management/v1/activity_pb'
 import { connectionState } from '@/lib/accounts.server'
 import { actionFailure, field, management, mutationForm } from '@/lib/management.server'
@@ -36,21 +37,20 @@ function postingPage(request: Request) {
   const referer = request.headers.get('referer')
   if (!referer || !URL.canParse(referer)) return '/'
   const { origin, pathname, search } = new URL(referer)
-  // A path that starts with two slashes names another host.
-  if (origin !== request.headers.get('origin') || pathname.startsWith('//')) return '/'
-  return pathname + search
+  if (origin !== request.headers.get('origin')) return '/'
+  return safeInternalPath(pathname + search)
 }
 
 export async function action({ request, context }: Route.ActionArgs) {
   const form = await mutationForm(request, context)
-  const result = await resolve(form, context)
+  const result = await applyIntent(form, context)
   const page = postingPage(request)
   // Thrown, so that a fetcher still reads this action's data alone.
   if (page) throw redirect(page, 303)
   return result
 }
 
-async function resolve(form: FormData, context: Route.ActionArgs['context']) {
+async function applyIntent(form: FormData, context: Route.ActionArgs['context']) {
   try {
     const api = management(context).activity
     const name = field(form, 'name')

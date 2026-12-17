@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { createMemoryRouter, RouterProvider } from 'react-router'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -9,6 +9,8 @@ import {
   disableNotifications,
   enabledFor,
   enableNotifications,
+  publicKey,
+  PushRefusal,
   signOutNotifications,
 } from '@/lib/web-push'
 import { stubPushBrowser } from '@/lib/web-push.test-support'
@@ -124,8 +126,9 @@ it('offers nothing when the deployment turns Web Push off', async () => {
   keyAnswer = () => Response.json({ error: 'unavailable' }, { status: 503 })
   open()
   await waitFor(() => expect(intents).toEqual(['key']))
-  // Only the refused key request could still show the bar. Let its answer land.
-  await new Promise((resolve) => setTimeout(resolve))
+  // Only the refused key request could still show the bar. The bar waits for
+  // this same request, and it hears the refusal first.
+  await act(() => expect(publicKey('csrf')).rejects.toBeInstanceOf(PushRefusal))
   expect(screen.queryByRole('button', { name: 'Turn on' })).toBeNull()
 })
 
@@ -133,6 +136,6 @@ it('hides in this tab when the switch turns on elsewhere on the page', async () 
   permission('granted')
   open()
   await turnOn()
-  await enableNotifications(user, 'csrf')
+  await enableNotifications(user, 'csrf', new Uint8Array([4, 1, 2]))
   await gone()
 })

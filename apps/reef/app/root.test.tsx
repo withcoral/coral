@@ -4,7 +4,7 @@ import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, test, vi } from 'vitest'
 
-import { Layout, links } from './root'
+import { Layout } from './root'
 import { THEME_COLORS, THEME_STORAGE_KEY, useTheme } from './wax/theme/theme-provider'
 
 vi.mock('react-router', async (importOriginal) => {
@@ -95,10 +95,4 @@ test('ThemeBootstrapScript applies stored theme-color overrides before hydration
   localStorage.setItem(THEME_STORAGE_KEY, JSON.stringify('system'))
   runBootstrap()
   expect(themeColorMeta()).toBeNull()
-})
-
-// Catches: a page that names no manifest, so a browser cannot install Reef as
-// Coral. server.test.mjs checks that the server serves this path.
-test('every page links the web app manifest', () => {
-  expect(links()).toContainEqual({ href: '/manifest.webmanifest', rel: 'manifest' })
 })

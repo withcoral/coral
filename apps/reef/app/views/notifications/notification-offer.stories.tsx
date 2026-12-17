@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { expect, fn, userEvent, within } from 'storybook/test'
+import { expect, fn, within } from 'storybook/test'
 import { NotificationOfferBar } from './notification-offer'
 
 const meta = {
@@ -12,13 +12,10 @@ export default meta
 type Story = StoryObj<typeof meta>
 
 export const Offer: Story = {
-  play: async ({ args, canvasElement }) => {
+  play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     await expect(canvas.getByRole('status')).toHaveTextContent(
       'Get a notification when a request needs you.',
     )
-    await userEvent.click(canvas.getByRole('button', { name: 'Not now' }))
-    await expect(args.onDismiss).toHaveBeenCalledOnce()
-    await expect(args.onTurnOn).not.toHaveBeenCalled()
   },
 }

@@ -114,12 +114,11 @@ try {
     await writeFile(join(web, 'source.svg'), artwork)
     await runIconsTool({ inputFile: join(web, 'source.svg'), outputFormat: 'set', outDir: web })
     await copyFile(join(web, '512x512.png'), join(reefPublic, name))
-    if (name === 'icon-512.png')
-      await writeFile(
-        join(reefPublic, 'icon-192.png'),
-        scaleDown(await readFile(join(web, '512x512.png')), 192),
-      )
   }
+  await writeFile(
+    join(reefPublic, 'icon-192.png'),
+    scaleDown(await readFile(join(reefPublic, 'icon-512.png')), 192),
+  )
   const legacy = join(scratch, 'favicon')
   await mkdir(legacy)
   await writeFile(join(legacy, 'source.svg'), reefFavicon)

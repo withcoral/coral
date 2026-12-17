@@ -10,12 +10,11 @@ import {
   signOutNotifications,
   enabledFor,
   enableNotifications,
-  needsHomeScreen,
   offersNotifications,
   onBrowserChange,
   publicKey,
   renewNotifications,
-  unavailableReason,
+  unavailability,
 } from './web-push'
 import {
   getRegistration,
@@ -209,7 +208,7 @@ it('rolls back registration if the browser cannot save the switch', async () => 
 
 it('explains missing Web Push support before asking for permission', () => {
   vi.stubGlobal('PushManager', undefined)
-  expect(unavailableReason()).toBe('This browser does not support Web Push.')
+  expect(unavailability()?.unavailable).toBe('This browser does not support Web Push.')
   expect(Notification.requestPermission).not.toHaveBeenCalled()
 })
 
@@ -220,7 +219,7 @@ it.each(['AbortError', 'NotSupportedError'])(
     subscribe.mockRejectedValueOnce(
       new DOMException('Registration failed - push service error', name),
     )
-    expect(unavailableReason()).toBeUndefined()
+    expect(unavailability()).toBeUndefined()
     const attempt = enableNotifications(user, csrf, key)
     await expect(attempt).rejects.toThrow(PushRefusal)
     await expect(attempt).rejects.toThrow(
@@ -354,15 +353,13 @@ it.each([
 ])('guides %s', (_name, userAgent, maxTouchPoints, push, guide, reason) => {
   vi.stubGlobal('navigator', { ...navigator, userAgent, maxTouchPoints })
   if (!push) vi.stubGlobal('PushManager', undefined)
-  expect(needsHomeScreen()).toBe(guide)
-  expect(unavailableReason()).toBe(reason)
+  expect(unavailability()).toEqual(reason && { unavailable: reason, homeScreenGuide: guide })
 })
 
 it('shows no guide to a Home Screen web app that still lacks Web Push', () => {
   vi.stubGlobal('navigator', { ...navigator, userAgent: iPhone('17_4'), standalone: true })
   vi.stubGlobal('PushManager', undefined)
-  expect(needsHomeScreen()).toBe(false)
-  expect(unavailableReason()).toBe(unsupported)
+  expect(unavailability()).toEqual({ unavailable: unsupported, homeScreenGuide: false })
 })
 
 it.each<[string, NotificationPermission, () => unknown, boolean]>([

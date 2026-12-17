@@ -45,15 +45,3 @@ export const guide = style({
   margin: 0,
   paddingInlineStart: 24,
 })
-
-export const offer = style({
-  flexShrink: 0,
-  paddingBlockStart: 12,
-  paddingInline: 24,
-})
-
-export const offerActions = style({
-  alignItems: 'center',
-  display: 'flex',
-  gap: 8,
-})
