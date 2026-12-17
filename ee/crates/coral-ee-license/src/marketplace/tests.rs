@@ -285,7 +285,7 @@ fn says(notices: &[LicenseNotice], level: NoticeLevel, text: &str) -> bool {
 }
 
 // Catches: a checkout that does not turn on Enterprise and every Enterprise
-// Feature, an end date not saved for the other Coral Instances, a renewal
+// Feature, a notice that does not name the agreement and its end, an end date not saved for the other Coral Instances, a renewal
 // that keeps the end it replaced, a unit kept
 // for an hour so that no other Coral Instance can check, or a checkout AWS
 // would not accept for the listing.
@@ -321,10 +321,12 @@ async fn a_checkout_turns_on_enterprise_saves_the_end_and_checks_the_unit_back_i
         deployment.ends().read(&contract()).await.unwrap(),
         Some(instant(END))
     );
+    // The operator can name the agreement and its end to support.
     assert!(
         says(&notices, NoticeLevel::Info, "2027-01-15"),
         "{notices:?}"
     );
+    assert!(says(&notices, NoticeLevel::Info, AGREEMENT), "{notices:?}");
     // The unit went back, so nothing warns that it is held.
     assert!(
         !says(&notices, NoticeLevel::Warning, "60 minutes"),
@@ -361,53 +363,26 @@ async fn a_checkout_turns_on_enterprise_saves_the_end_and_checks_the_unit_back_i
     }));
 }
 
-// Catches: a passing check that does not tell the operator which agreement
-// Coral runs under and when it ends, so they cannot name it to support, or
-// one that refuses to start because the license names no agreement Coral
-// reads.
+// Catches: a check that refuses to start because the license names no
+// agreement Coral reads.
 #[tokio::test]
-async fn a_passing_check_names_the_agreement_and_its_end() {
-    for (case, metadata, shown) in [
-        (
-            "an agreementUrl",
-            json!([{
-                "Name": "agreementUrl",
-                "Value": format!("https://aws.amazon.com/marketplace/agreements/{AGREEMENT}"),
-            }]),
-            true,
-        ),
-        (
-            "no agreementUrl",
-            json!([{"Name": "productSKU", "Value": PRODUCT}]),
-            false,
-        ),
-    ] {
-        let deployment = Deployment::new().await;
-        deployment.entitled_with(metadata).await;
-        let edition = build("2027-01-15", &Signer::new());
+async fn a_license_with_no_agreement_url_still_sets_the_edition() {
+    let deployment = Deployment::new().await;
+    deployment
+        .entitled_with(json!([{"Name": "productSKU", "Value": PRODUCT}]))
+        .await;
+    let edition = build("2027-01-15", &Signer::new());
 
-        let notices = apply(&edition, None, Some(deployment.check()))
-            .await
-            .expect(case);
+    let notices = apply(&edition, None, Some(deployment.check()))
+        .await
+        .expect("an entitled account");
 
-        assert_eq!(edition.edition(), Edition::Enterprise, "{case}");
-        let applied = notices
-            .iter()
-            .find(|notice| {
-                notice.level == NoticeLevel::Info
-                    && notice.message.contains("sets the Enterprise Edition")
-            })
-            .unwrap_or_else(|| panic!("{case}: {notices:?}"));
-        assert!(
-            applied.message.contains("2027-01-15"),
-            "{case}: {applied:?}"
-        );
-        assert_eq!(
-            applied.message.contains(AGREEMENT),
-            shown,
-            "{case}: {applied:?}"
-        );
-    }
+    assert_eq!(edition.edition(), Edition::Enterprise);
+    assert!(
+        says(&notices, NoticeLevel::Info, "2027-01-15"),
+        "{notices:?}"
+    );
+    assert!(!says(&notices, NoticeLevel::Info, "agmt-"), "{notices:?}");
 }
 
 // Catches: an agreement ID Coral misses in a URL that names one, or text it

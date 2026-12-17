@@ -17,7 +17,7 @@ use coral_aws::Region;
 use coral_db::UnixNanos;
 use coral_edition::{AwsMarketplace, ContractKey, ProductId};
 
-use super::Listing;
+use super::{Listing, Terms};
 use crate::Build;
 use reqwest::StatusCode;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
@@ -173,15 +173,6 @@ pub(crate) struct Agreement {
     pub(crate) terms: Result<Terms, Failure>,
     /// Why the unit could not be checked back in, if it could not.
     pub(crate) check_in: Result<(), Failure>,
-}
-
-/// What the license says of its agreement.
-pub(crate) struct Terms {
-    /// The agreement's end.
-    pub(crate) end: UnixNanos,
-    /// The agreement's ID, such as `agmt-4vtgkb0rpmczw9mxd9nfg8xwm`, when the
-    /// license names one Coral reads. An operator gives it to support.
-    pub(crate) id: Option<String>,
 }
 
 /// License Manager in one region, called as the AWS identity Coral runs as.
@@ -435,9 +426,17 @@ pub(crate) fn agreement_id(agreement_url: &str) -> Option<String> {
                 && rest.chars().all(|c| c.is_ascii_alphanumeric())
         })
     };
-    let segments = url.path_segments().into_iter().flatten().map(str::to_owned);
-    let values = url.query_pairs().map(|(_, value)| value.into_owned());
-    segments.chain(values).find(|value| is_id(value))
+    let segment = url
+        .path_segments()
+        .into_iter()
+        .flatten()
+        .find(|value| is_id(value));
+    segment.map(str::to_owned).or_else(|| {
+        url.query_pairs()
+            .map(|(_, value)| value)
+            .find(|value| is_id(value))
+            .map(std::borrow::Cow::into_owned)
+    })
 }
 
 /// Whether `code` looks like an AWS error code, so that a refusal may repeat

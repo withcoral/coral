@@ -38,6 +38,15 @@ pub(crate) struct Listing {
     pub(crate) section: &'static str,
 }
 
+/// What the license says of its agreement.
+pub(crate) struct Terms {
+    /// The agreement's end.
+    pub(crate) end: UnixNanos,
+    /// The agreement's ID, when the license names one Coral reads. An
+    /// operator gives it to support.
+    pub(crate) id: Option<String>,
+}
+
 /// What the last check saved, when the check now fails and it does not
 /// cover this build.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -173,7 +182,7 @@ pub(crate) async fn decide_agreement(
         agreement.terms
     });
     let (end, id) = match result {
-        Ok(aws::Terms { end, id }) => {
+        Ok(Terms { end, id }) => {
             if let Err(error) = ends.save(&contract, end).await {
                 notices.push(LicenseNotice::warning(format!(
                     "Coral could not save the {}'s end for other Coral Instances: {error}",
