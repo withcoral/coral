@@ -233,9 +233,14 @@ it('highlights the stored tool line and switches to the one-line program in form
   const { rerender } = render(split(log))
   expect(screen.getByText('Private tool snapshot: billing.notify')).toBeInTheDocument()
   expect(screen.getByRole('status')).toHaveTextContent('Line 2')
+  // A saved tool opens formatted whenever Prettier changes it, with the stored line mapped.
+  const toggle = await screen.findByRole('button', { name: 'Pretty-print source', pressed: true })
+  expect(toggle).toBeEnabled()
+  expect(document.body).toHaveTextContent('console.log("sent");')
+  await userEvent.click(toggle)
   expect(screen.getByRole('button', { name: 'Pretty-print source', pressed: false })).toBeEnabled()
 
-  // The multiline tool's default must not carry over to the one-line program.
+  // The tool's choice must not carry over to the one-line program.
   rerender(split(null))
   expect(
     await screen.findByRole('button', { name: 'Pretty-print source', pressed: true }),

@@ -13,7 +13,11 @@ import { Icon } from '@/wax/components/icon'
 import { findMatches, lineUnits } from '@/wax/components/payload-viewer/payload-search'
 import { Typography } from '@/wax/components/typography'
 import { useActivityInspect } from './live'
-import type { SourceDocument, SourceLocation } from './source-location'
+import {
+  ACCEPTED_PROGRAM_DOCUMENT_ID,
+  type SourceDocument,
+  type SourceLocation,
+} from './source-location'
 import * as styles from './source-pane.css'
 
 function LocationLabel({ line }: { line?: number }) {
@@ -74,8 +78,8 @@ function useSourceView(source: Source, initialPretty: boolean) {
  * An explicit "no recorded location" message replaces a guessed one when the
  * selected record has a call but no mapped range.
  *
- * Show one-line programs formatted by default. The dialog starts in the current view and
- * keeps its own setting. Copy and Download always use the original source.
+ * Show one-line programs and saved tools formatted by default. The dialog starts in the
+ * current view and keeps its own setting. Copy and Download always use the original source.
  */
 export function SourcePane({
   document,
@@ -96,7 +100,11 @@ export function SourcePane({
   )
   const source = { document, title, formatted, location, revealKey }
   const singleLine = useMemo(() => sourceLines(document.code.trim()).length === 1, [document.code])
-  const view = useSourceView(source, singleLine)
+  // A saved tool opens formatted whenever Prettier changes it; the accepted program only when it is one line.
+  const view = useSourceView(
+    source,
+    document.id === ACCEPTED_PROGRAM_DOCUMENT_ID ? singleLine : true,
+  )
   const missing = missingLocationMessage && (
     <div className={styles.missing} role="status">
       <Icon name="MapPinOff" size="14" color="inherit" />

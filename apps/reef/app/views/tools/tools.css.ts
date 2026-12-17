@@ -237,7 +237,13 @@ export const codeTabs = style({
 globalStyle(`${codeTabs} > :first-child`, { flex: '1 1 auto', minWidth: 0 })
 export const codeTabList = style({ boxShadow: 'none' })
 // The tabs keep 8px under their labels, so the switch keeps it too and lines up with them.
-export const codeView = style({ flexShrink: 0, marginBlockEnd: 8 })
+export const codeView = style({
+  alignItems: 'center',
+  display: 'flex',
+  flexShrink: 0,
+  gap: 8,
+  marginBlockEnd: 8,
+})
 // One labelled part of the left pane: its label, then what it holds.
 export const publishPart = style({ display: 'grid', gap: 8, justifyItems: 'start', minWidth: 0 })
 // The publish dialog's footer stays at the popup's bottom edge, so the policy
