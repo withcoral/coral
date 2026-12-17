@@ -170,17 +170,17 @@ pub(crate) async fn decide_agreement(
                  Instances cannot check it out for up to 60 minutes. {failure}"
             )));
         }
-        agreement.end
+        agreement.terms
     });
-    let end = match result {
-        Ok(end) => {
+    let (end, id) = match result {
+        Ok(aws::Terms { end, id }) => {
             if let Err(error) = ends.save(&contract, end).await {
                 notices.push(LicenseNotice::warning(format!(
                     "Coral could not save the {}'s end for other Coral Instances: {error}",
                     listing.agreement
                 )));
             }
-            utc_date(end)
+            (utc_date(end), id)
         }
         // With refused settings, no end sets the Edition, saved or not.
         Err(failure) if failure.is_refused_setting() => {
@@ -194,7 +194,7 @@ pub(crate) async fn decide_agreement(
             let (end, warning) =
                 saved_end(listing, &ends, &contract, failure, release_date).await?;
             notices.push(warning);
-            end
+            (end, None)
         }
     };
     if release_date > end {
@@ -204,11 +204,13 @@ pub(crate) async fn decide_agreement(
             release_date,
         });
     }
+    // Only a check that passed knows the agreement's ID.
+    let named = id.map_or_else(String::new, |id| format!(" {id}"));
     notices.insert(
         0,
         LicenseNotice::info(format!(
-            "The {} sets the Enterprise Edition. It ends on {end}: updates are covered until \
-             {end}.",
+            "The {}{named} sets the Enterprise Edition. It ends on {end}: updates are covered \
+             until {end}.",
             listing.agreement
         )),
     );

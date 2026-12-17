@@ -56,6 +56,8 @@ When Coral starts, it checks your agreement with AWS License Manager, in the reg
 - Create the service-linked role of AWS License Manager in your AWS account once: `aws iam create-service-linked-role --aws-service-name license-manager.amazonaws.com`.
 - Let Coral reach AWS License Manager. On a private cluster, add its PrivateLink endpoint.
 
+When the check passes, Coral logs the agreement ID, such as `agmt-4vtgkb0rpmczw9mxd9nfg8xwm`, and the end date. Give the agreement ID to support when you ask for help.
+
 The agreement covers each build released on or before its end date, as a Commercial License does. A build released after the end date does not start.
 
 If the check fails, Coral uses the end date that the last check saved. If no saved date covers the build, Coral does not start. The error says what to fix: the service-linked role, IAM, network access, or your AWS entitlement. If you do not let Coral call AWS, ask us for a direct contract and a License.

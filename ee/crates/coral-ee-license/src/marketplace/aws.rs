@@ -166,13 +166,22 @@ pub(crate) fn contract(product_id: &ProductId) -> ContractKey {
     ContractKey::new("aws-marketplace", product_id.as_str())
 }
 
-/// What a check that checked the unit out found: the agreement's end, and
+/// What a check that checked the unit out found: the agreement's terms, and
 /// whether the unit went back.
 pub(crate) struct Agreement {
-    /// The end, or why Coral could not read it.
-    pub(crate) end: Result<UnixNanos, Failure>,
+    /// The terms, or why Coral could not read them.
+    pub(crate) terms: Result<Terms, Failure>,
     /// Why the unit could not be checked back in, if it could not.
     pub(crate) check_in: Result<(), Failure>,
+}
+
+/// What the license says of its agreement.
+pub(crate) struct Terms {
+    /// The agreement's end.
+    pub(crate) end: UnixNanos,
+    /// The agreement's ID, such as `agmt-4vtgkb0rpmczw9mxd9nfg8xwm`, when the
+    /// license names one Coral reads. An operator gives it to support.
+    pub(crate) id: Option<String>,
 }
 
 /// License Manager in one region, called as the AWS identity Coral runs as.
@@ -264,9 +273,8 @@ impl LicenseManager {
             Box::pin(self.call::<_, LicenseAnswer>("GetLicense", &get_license)),
             Box::pin(self.call::<_, serde::de::IgnoredAny>("CheckInLicense", &check_in)),
         );
-        let end = license.and_then(|license| {
-            license
-                .license
+        let terms = license.and_then(|LicenseAnswer { license }| {
+            let end = license
                 .validity
                 .end
                 .as_deref()
@@ -274,10 +282,16 @@ impl LicenseManager {
                 // An end Coral cannot keep as an instant is no answer it reads.
                 .and_then(|end| end.timestamp_nanos_opt())
                 .map(UnixNanos::new)
-                .ok_or(Failure::Malformed)
+                .ok_or(Failure::Malformed)?;
+            let id = license
+                .license_metadata
+                .iter()
+                .find(|metadata| metadata.name == "agreementUrl")
+                .and_then(|metadata| agreement_id(&metadata.value));
+            Ok(Terms { end, id })
         });
         Ok(Agreement {
-            end,
+            terms,
             check_in: check_in.map(drop),
         })
     }
@@ -406,6 +420,21 @@ impl LicenseManager {
     }
 }
 
+/// The agreement ID in `agreement_url`: a path segment or query value of the
+/// form `agmt-` and ASCII letters and digits. Coral logs it, so it takes
+/// nothing else from the URL.
+fn agreement_id(agreement_url: &str) -> Option<String> {
+    let url = Url::parse(agreement_url).ok()?;
+    let is_id = |value: &str| {
+        value.strip_prefix("agmt-").is_some_and(|rest| {
+            !rest.is_empty() && rest.len() <= 64 && rest.chars().all(|c| c.is_ascii_alphanumeric())
+        })
+    };
+    let segments = url.path_segments().into_iter().flatten().map(str::to_owned);
+    let values = url.query_pairs().map(|(_, value)| value.into_owned());
+    segments.chain(values).find(|value| is_id(value))
+}
+
 /// Whether `code` looks like an AWS error code, so that a refusal may repeat
 /// it: a short word of ASCII letters.
 fn is_error_code(code: &str) -> bool {
@@ -454,6 +483,15 @@ struct LicenseAnswer {
 #[serde(rename_all = "PascalCase")]
 struct LicenseBody {
     validity: Validity,
+    #[serde(default)]
+    license_metadata: Vec<Metadata>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Metadata {
+    name: String,
+    value: String,
 }
 
 #[derive(Deserialize)]
