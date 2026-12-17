@@ -9,7 +9,24 @@ function refused(status: number, error: string) {
   return Response.json({ error }, { status })
 }
 
-/** The first key request may create a signing key, so all operations use POST. */
+/** Names the signed-in person's current requests, for the Service Worker and
+ * the page. A worker holds no CSRF token, and this read changes nothing. Only a
+ * complete snapshot answers: a reader calls a request stale when this list
+ * lacks it. */
+export async function loader({ request, context }: Route.LoaderArgs) {
+  const auth = context.get(requestAuthContext)
+  if (auth.mode === 'disabled') throw new Response('Not found', { status: 404 })
+  const headers = { 'cache-control': 'no-store' }
+  try {
+    const notifications = await readSnapshot(management(context).activity, request.signal)
+    return Response.json({ ids: notifications.map(({ id }) => id) }, { headers })
+  } catch (error) {
+    const [status, message] = failureReason(error, '')
+    return Response.json({ error: message }, { status, headers })
+  }
+}
+
+/** The first key request may create a signing key, so all other operations use POST. */
 export async function action({ request, context }: Route.ActionArgs) {
   const auth = context.get(requestAuthContext)
   if (auth.mode === 'disabled') throw new Response('Not found', { status: 404 })
@@ -43,11 +60,6 @@ export async function action({ request, context }: Route.ActionArgs) {
         // Leave time for Coral's ten-second push timeout to return a result.
         await activity.sendWebPushTest({ endpoint: field(form, 'endpoint') }, { timeoutMs: 15_000 })
         break
-      case 'current': {
-        // Only a complete snapshot answers. The page closes what this list lacks.
-        const notifications = await readSnapshot(activity, request.signal)
-        return Response.json({ ids: notifications.map(({ id }) => id) })
-      }
       case 'remove':
         await activity.removeWebPush({ endpoint: field(form, 'endpoint') })
         break
