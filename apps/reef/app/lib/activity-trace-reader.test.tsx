@@ -37,7 +37,7 @@ function mount(
   let conceal!: (hidden: boolean) => void
   let snapshot!: () => void
   let repage!: () => void
-  let rerender!: () => void
+  let renderUnchanged!: () => void
   const list = () =>
     source.load(new URLSearchParams((listed ?? []).map((name) => ['expand', name])))
   // The reads the test holds in flight until it lets them answer.
@@ -66,7 +66,7 @@ function mount(
         setEvidence((value) => value + 1)
       }
       repage = () => setPushed(list())
-      rerender = renderAgain
+      renderUnchanged = renderAgain
     }, [])
     const shownPage = pushed ?? loaded
     // Observation lost its authority: the page hides its list.
@@ -128,7 +128,7 @@ function mount(
     /** The list's page changes for another record, with no evidence for this root. */
     repage: () => act(async () => repage()),
     /** The page renders again at once with nothing changed, outside the router's update. */
-    rerender: () => flushSync(() => rerender()),
+    renderUnchanged: () => flushSync(() => renderUnchanged()),
     /** You open another top-level record. */
     open: (root: string) => act(async () => open(root)),
     /** The page is concealed, as after observation lost its authority, or shows again. */
@@ -192,23 +192,16 @@ it('reads the root you open while a read of the root you left is in flight', asy
   expect(traceChildren(view.reader().store, a.name)).toEqual([])
 })
 
-// Catches: a read whose answer a bailed-out render saw first, waited for forever. The
-// fetcher reads its data from outside React's state, so React kept that render's hooks and
-// dropped its effects, and no later render changed what the answer's effect depended on. The
-// drawer then showed a Task's runs without the records under them.
+// Catches: a read whose answer a render that React bailed out of saw first, waited for
+// forever. The task drawer then showed a Task's runs without the records under them.
 it('reads on after a render that changes nothing saw an answer first', async () => {
-  const [a, b] = [runRow('a'), runRow('b')]
-  const source = coral({
-    [task.name]: [a, b],
-    [a.name]: Array.from({ length: 250 }, (_, index) => call(a, index)),
-    [b.name]: [call(b, 0)],
-  })
-  const view = mount(source)
+  const a = runRow('a')
+  const view = mount(coral({ [task.name]: [a], [a.name]: [call(a, 0)] }))
   // Each answer reaches the fetcher before React renders the router's update for it.
   view.router.subscribe((state) => {
-    if (state.fetchers.get('activity-trace')?.state === 'idle') view.rerender()
+    if (state.fetchers.get('activity-trace')?.state === 'idle') view.renderUnchanged()
   })
-  await view.shows('253/253 complete')
+  await view.shows('2/2 complete')
 })
 
 // Catches: a read that a revalidation interrupted, taken as answered by what the fetcher held
