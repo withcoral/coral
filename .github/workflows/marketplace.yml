@@ -46,7 +46,11 @@ concurrency:
 jobs:
   push:
     name: Push the next release to a listing
-    if: ${{ github.ref == 'refs/heads/main' }}
+    # With both listings off, as before the release role exists, it runs
+    # nothing.
+    if: >-
+      ${{ github.ref == 'refs/heads/main'
+      && (vars.MARKETPLACE_COMMUNITY_ENABLED == 'true' || vars.MARKETPLACE_ENTERPRISE_ENABLED == 'true') }}
     runs-on: blacksmith-2vcpu-ubuntu-2404
     environment: marketplace
     timeout-minutes: 30
