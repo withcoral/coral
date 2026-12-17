@@ -94,8 +94,8 @@ test('An open Reef page closes only the notifications of requests that left your
       await step('Keep the notification when the queue cannot be read', async () => {
         let failed = 0
         await page.route('**/notifications/web-push', async (route) => {
-          const form = new URLSearchParams(route.request().postData() ?? '')
-          if (form.get('intent') !== 'current') return route.fallback()
+          // The page reads its queue with a GET. Every POST changes something else.
+          if (route.request().method() !== 'GET') return route.fallback()
           await route.abort()
           failed += 1
         })
