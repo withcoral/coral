@@ -58,9 +58,13 @@ When Coral starts, it checks your agreement with AWS License Manager, in the reg
 
 The agreement covers each build released on or before its end date, as a Commercial License does. A build released after the end date does not start.
 
-If the check fails, Coral uses the end date that the last check saved. If no saved date covers the build, Coral does not start. The error says what to fix: the service-linked role, IAM, network access, or your AWS entitlement. If you do not let Coral call AWS, ask us for a direct contract and a License.
+While Coral runs, it checks the agreement again each hour. One server makes each check, and the others read the end date that it saves. When you renew the agreement, Coral saves the new end date at the next check, with no restart. If a check fails, Coral logs a warning with the reason and keeps the Enterprise Edition.
 
-From 60 days before the end date, Coral logs a warning at each startup.
+If the check at startup fails, Coral uses the end date that the last check saved. If no saved date covers the build, Coral does not start. The error says what to fix: the service-linked role, IAM, network access, or your AWS entitlement. If you do not let Coral call AWS, ask us for a direct contract and a License.
+
+A setting that Coral refuses, such as another listing's product ID, always stops the start, even with a saved date or a License. The error names the setting to change.
+
+From 60 days before the end date, Coral logs a warning at each startup and each hourly check.
 
 ## Kinds of License
 

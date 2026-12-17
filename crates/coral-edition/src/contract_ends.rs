@@ -1,14 +1,26 @@
 //! The saved end of each Marketplace Agreement that sets the Edition.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use coral_db::{Database, UnixNanos};
 
 mod repository;
 
+/// How often a running Coral checks the Marketplace Agreement it started on
+/// again. Each Coral Instance tries on this cadence, and one of them checks.
+pub const AGREEMENT_RECHECK_INTERVAL: Duration = Duration::from_hours(1);
+
+/// How long a claim of a check holds. It is shorter than
+/// [`AGREEMENT_RECHECK_INTERVAL`], so that the Coral Instance that checked
+/// last hour finds its own claim lapsed when its next pass comes, though the
+/// pass's timer and the clock drift apart.
+const CLAIM_LENGTH: Duration = AGREEMENT_RECHECK_INTERVAL.saturating_sub(Duration::from_mins(5));
+
 /// The end of each Marketplace Agreement, as a check last read it from the
 /// marketplace. Every Coral Instance shares it, so one that cannot reach the
-/// marketplace still starts on the end another Coral Instance saved.
+/// marketplace still starts on the end another Coral Instance saved. It also
+/// holds the claim on each contract's next check.
 #[derive(Clone)]
 pub struct ContractEnds {
     database: Arc<Database>,
@@ -47,6 +59,24 @@ impl ContractEnds {
         let mut tx = self.database.begin().await?;
         repository::save(&mut tx, contract.as_str(), end).await?;
         tx.commit().await
+    }
+
+    /// Claims the check of `contract` due at `now`, so that one Coral
+    /// Instance calls the marketplace in each period. `true` when this
+    /// caller holds the claim, until it lapses: no other Coral Instance, and
+    /// not this one, may claim the contract again before then. A claim holds
+    /// no lock while the check runs.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database's error.
+    pub async fn claim_check(
+        &self,
+        contract: &ContractKey,
+        now: UnixNanos,
+    ) -> Result<bool, coral_db::Error> {
+        let next = now.saturating_add(CLAIM_LENGTH);
+        repository::claim_check(&self.database, contract.as_str(), now, next).await
     }
 }
 

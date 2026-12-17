@@ -131,14 +131,24 @@ fn utc_date(instant: UnixNanos) -> NaiveDate {
     DateTime::<Utc>::from_timestamp_nanos(instant.get()).date_naive()
 }
 
+/// What a running Coral needs to check the agreement it started on again.
+pub(crate) struct Recheck {
+    listing: &'static Listing,
+    contract: ContractKey,
+    manager: aws::LicenseManager,
+    ends: ContractEnds,
+}
+
 /// Checks the Marketplace Agreement `check` names, and decides whether it
-/// covers `build` on `today`.
+/// covers `build` on `today`. When it does, it also gives what a running
+/// Coral needs to check the agreement again, unless Coral could not set up
+/// the calls.
 pub(crate) async fn decide_agreement(
     check: MarketplaceCheck,
     build: Build,
     today: NaiveDate,
     retries: &[Duration],
-) -> Result<Vec<LicenseNotice>, MarketplaceRefusal> {
+) -> Result<(Vec<LicenseNotice>, Option<Recheck>), MarketplaceRefusal> {
     let MarketplaceCheck {
         marketplace,
         ends,
@@ -153,35 +163,19 @@ pub(crate) async fn decide_agreement(
         } => (
             &aws::LISTING,
             aws::contract(&settings.product_id),
-            aws::LicenseManager::new(settings, &environment, policy, clock.clone(), build),
+            aws::LicenseManager::new(settings, &environment, policy, clock, build),
         ),
     };
     let release_date = build.release_date();
     let mut notices = Vec::new();
-    let result = match manager {
-        Ok(manager) => check_with_retries(&manager, retries).await,
-        Err(failure) => Err(failure),
+    let result = match &manager {
+        Ok(manager) => {
+            check_and_save(manager, retries, listing, &ends, &contract, &mut notices).await
+        }
+        Err(failure) => Err(failure.clone()),
     };
-    // A unit that did not go back is worth its warning whatever else failed.
-    let result = result.and_then(|agreement| {
-        if let Err(failure) = agreement.check_in {
-            notices.push(LicenseNotice::warning(format!(
-                "Coral could not check the license's unit back in, so other Coral \
-                 Instances cannot check it out for up to 60 minutes. {failure}"
-            )));
-        }
-        agreement.end
-    });
     let end = match result {
-        Ok(end) => {
-            if let Err(error) = ends.save(&contract, end).await {
-                notices.push(LicenseNotice::warning(format!(
-                    "Coral could not save the {}'s end for other Coral Instances: {error}",
-                    listing.agreement
-                )));
-            }
-            utc_date(end)
-        }
+        Ok(end) => utc_date(end),
         // With refused settings, no end sets the Edition, saved or not.
         Err(failure) if failure.is_refused_setting() => {
             return Err(MarketplaceRefusal::Unchecked {
@@ -212,14 +206,123 @@ pub(crate) async fn decide_agreement(
             listing.agreement
         )),
     );
-    if today >= end - EXPIRY_WARNING {
+    notices.extend(ending_soon(listing, end, today));
+    let recheck = manager.ok().map(|manager| Recheck {
+        listing,
+        contract,
+        manager,
+        ends,
+    });
+    Ok((notices, recheck))
+}
+
+impl Recheck {
+    /// Checks the agreement again, if no other Coral Instance has claimed
+    /// this period's check, and returns what to log. Whatever it finds, the
+    /// Edition stays as it is. The Coral Instance that claims the check
+    /// warns when the end, as checked or else as saved, is near; the others
+    /// log nothing. `now` dates the claim and the warning; `retries` are the
+    /// waits before each retry of a checkout while the unit may be held.
+    pub(crate) async fn run(&self, now: UnixNanos, retries: &[Duration]) -> Vec<LicenseNotice> {
+        let mut notices = Vec::new();
+        match self.ends.claim_check(&self.contract, now).await {
+            Ok(true) => {}
+            // Another Coral Instance checks this period.
+            Ok(false) => return notices,
+            Err(error) => {
+                notices.push(LicenseNotice::warning(format!(
+                    "Coral could not claim the check of the {}, so it does not check it this \
+                     time: {error}",
+                    self.listing.agreement
+                )));
+                return notices;
+            }
+        }
+        let checked = check_and_save(
+            &self.manager,
+            retries,
+            self.listing,
+            &self.ends,
+            &self.contract,
+            &mut notices,
+        )
+        .await;
+        let end = match checked {
+            Ok(end) => Some(end),
+            Err(failure) => {
+                notices.push(LicenseNotice::warning(format!(
+                    "Coral could not check the {} again. It keeps the Enterprise Edition, and \
+                     checks again in an hour. {failure}",
+                    self.listing.agreement
+                )));
+                self.saved_end(&mut notices).await
+            }
+        };
+        if let Some(end) = end {
+            notices.extend(ending_soon(self.listing, utc_date(end), utc_date(now)));
+        }
+        notices
+    }
+
+    /// The end the last check saved, or `None` with a warning in `notices`
+    /// when the database did not answer.
+    async fn saved_end(&self, notices: &mut Vec<LicenseNotice>) -> Option<UnixNanos> {
+        self.ends
+            .read(&self.contract)
+            .await
+            .unwrap_or_else(|error| {
+                notices.push(LicenseNotice::warning(format!(
+                    "Coral could not read the {}'s saved end: {error}",
+                    self.listing.agreement
+                )));
+                None
+            })
+    }
+}
+
+/// Checks the agreement with the marketplace, warns in `notices` of a unit
+/// that did not go back, and saves the end for every Coral Instance. The
+/// end, or why the check failed.
+async fn check_and_save(
+    manager: &aws::LicenseManager,
+    retries: &[Duration],
+    listing: &Listing,
+    ends: &ContractEnds,
+    contract: &ContractKey,
+    notices: &mut Vec<LicenseNotice>,
+) -> Result<UnixNanos, aws::Failure> {
+    let agreement = check_with_retries(manager, retries).await?;
+    // A unit that did not go back is worth its warning whatever else failed.
+    notices.extend(unit_held(agreement.check_in));
+    let end = agreement.end?;
+    if let Err(error) = ends.save(contract, end).await {
         notices.push(LicenseNotice::warning(format!(
-            "Builds released after {end} will not start with this {}. Renew the agreement \
-             before you upgrade to one.",
+            "Coral could not save the {}'s end for other Coral Instances: {error}",
             listing.agreement
         )));
     }
-    Ok(notices)
+    Ok(end)
+}
+
+/// The warning that the license's unit did not go back, if it did not.
+fn unit_held(check_in: Result<(), aws::Failure>) -> Option<LicenseNotice> {
+    check_in.err().map(|failure| {
+        LicenseNotice::warning(format!(
+            "Coral could not check the license's unit back in, so other Coral Instances \
+             cannot check it out for up to 60 minutes. {failure}"
+        ))
+    })
+}
+
+/// The warning to renew, from [`EXPIRY_WARNING`] before `end`.
+fn ending_soon(listing: &Listing, end: NaiveDate, today: NaiveDate) -> Option<LicenseNotice> {
+    (today >= end - EXPIRY_WARNING).then(|| {
+        LicenseNotice::warning(format!(
+            "Builds released after {end} will not start with this {}. Renew the agreement \
+             before you upgrade to one.",
+            listing.agreement
+        ))
+    })
 }
 
 /// The end the last check saved for `contract`, when it covers a build
