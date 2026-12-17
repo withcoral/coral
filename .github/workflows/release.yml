@@ -543,6 +543,23 @@ jobs:
           args=(--tag "$TAG_NAME" --feed-repo "$DESKTOP_FEED_OWNER/$DESKTOP_FEED_NAME" --assets release-assets)
           ./target/debug/xtask release-desktop-promote "${args[@]}"
 
+  # Starts marketplace.yml, which brings stable releases to the AWS
+  # Marketplace listings, as soon as this one is published. Its hourly run
+  # catches up if this fails, so a failure here never fails the release.
+  marketplace:
+    name: Start the push to AWS Marketplace
+    needs: promote
+    if: ${{ !cancelled() && needs.promote.result == 'success' }}
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    continue-on-error: true
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run marketplace.yml --repo "$GITHUB_REPOSITORY" --ref main
+
   # The public docs site builds from the `docs` branch. This job points it at
   # the newest shipped release once promote has published it. It also runs
   # when promote is skipped, which is what a manual dispatch of an already

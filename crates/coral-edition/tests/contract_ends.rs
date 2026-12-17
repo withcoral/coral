@@ -25,3 +25,28 @@ async fn a_saved_end_is_read_back_by_another_instance_and_replaced_by_the_next()
     assert_eq!(peer.read(&aws).await.unwrap(), Some(UnixNanos::new(1_000)));
     assert_eq!(peer.read(&other).await.unwrap(), None);
 }
+
+// Catches: two Coral Instances that both check one contract in the same
+// hour, a claim that never lapses so that no one checks again, or one
+// contract's claim that holds back another's.
+#[tokio::test]
+async fn one_instance_claims_each_check_until_the_claim_lapses() {
+    let aws = ContractKey::new("aws-marketplace", "prod-q653n3a26keu6");
+    let other = ContractKey::new("gcp-marketplace", "other");
+    let db = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let one = ContractEnds::new(db.database());
+    let two = ContractEnds::new(std::sync::Arc::new(db.connect_peer().await.unwrap()));
+    let start = UnixNanos::new(1_000_000_000_000);
+
+    assert!(one.claim_check(&aws, start).await.unwrap());
+    assert!(!two.claim_check(&aws, start).await.unwrap());
+    assert!(
+        !one.claim_check(&aws, start).await.unwrap(),
+        "its own claim too"
+    );
+    assert!(two.claim_check(&other, start).await.unwrap());
+
+    let lapsed = start.saturating_add(coral_edition::AGREEMENT_RECHECK_INTERVAL);
+    assert!(two.claim_check(&aws, lapsed).await.unwrap());
+    assert!(!one.claim_check(&aws, lapsed).await.unwrap());
+}

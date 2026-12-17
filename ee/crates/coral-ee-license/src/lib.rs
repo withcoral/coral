@@ -14,7 +14,9 @@
 //!
 //! A Marketplace Agreement covers a build the same way, up to its end, which
 //! the marketplace reports (see [`marketplace`]). With both a License and an
-//! agreement, either one that covers the build sets Enterprise.
+//! agreement, either one that covers the build sets Enterprise. A running
+//! Coral checks the agreement again each hour, to save a renewed end and warn
+//! of a near one, and never changes the Edition on what it finds.
 //!
 //! A managed cloud deployment uses `[cloud]` instead of a License, enabling
 //! strictly the Enterprise Features granted by the control plane. A released
@@ -22,10 +24,11 @@
 //! `api.staging.withcoral.com`.
 
 use std::fmt;
-use std::sync::{PoisonError, RwLock};
+use std::sync::{OnceLock, PoisonError, RwLock};
 use std::time::Duration;
 
 use chrono::NaiveDate;
+use coral_db::UnixNanos;
 use coral_edition::{
     CloudEdition, Edition, EditionReport, EditionSource, EnterpriseFeature, EnterpriseFeatureId,
     FeatureState, LicenseNotice, LicenseRefusal, LicenseSources,
@@ -93,6 +96,9 @@ pub struct LicensedEdition {
     /// Coral Instance may have held the unit for.
     checkout_retries: Vec<Duration>,
     grant: RwLock<Grant>,
+    /// The Marketplace Agreement that covered this build at startup, which
+    /// a running Coral checks again.
+    agreement: OnceLock<marketplace::Recheck>,
 }
 
 /// What the applied License, Marketplace Agreement or `[cloud]` source
@@ -156,6 +162,7 @@ impl LicensedEdition {
             build,
             checkout_retries: marketplace::CHECKOUT_RETRIES.to_vec(),
             grant: RwLock::new(Grant::Community),
+            agreement: OnceLock::new(),
         }
     }
 
@@ -259,7 +266,7 @@ impl LicensedEdition {
         let license = sources
             .license
             .map(|license| self.decide_license(license.expose(), today));
-        let marketplace = match sources.marketplace {
+        let decided = match sources.marketplace {
             Some(check) => Some(
                 Box::pin(marketplace::decide_agreement(
                     check,
@@ -270,6 +277,11 @@ impl LicensedEdition {
                 .await,
             ),
             None => None,
+        };
+        let (marketplace, recheck) = match decided {
+            None => (None, None),
+            Some(Ok((notices, recheck))) => (Some(Ok(notices)), recheck),
+            Some(Err(refusal)) => (Some(Err(refusal)), None),
         };
         let (grant, notices) = match (license, marketplace) {
             (None, None) => (Grant::Community, Vec::new()),
@@ -284,6 +296,10 @@ impl LicensedEdition {
             }
         };
         *self.grant.write().unwrap_or_else(PoisonError::into_inner) = grant;
+        if let Some(recheck) = recheck {
+            // Startup applies the sources once, so nothing set it before.
+            let _set_before = self.agreement.set(recheck);
+        }
         Ok(notices)
     }
 
@@ -554,6 +570,13 @@ impl EditionSource for LicensedEdition {
 
     fn recheck_license(&self, today: NaiveDate) -> Result<(), LicenseRefusal> {
         Ok(self.recheck(today)?)
+    }
+
+    async fn recheck_agreement(&self, now: UnixNanos) -> Vec<LicenseNotice> {
+        match self.agreement.get() {
+            Some(agreement) => agreement.run(now, &self.checkout_retries).await,
+            None => Vec::new(),
+        }
     }
 
     fn configure_cloud(
