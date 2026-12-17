@@ -172,7 +172,8 @@ pub trait EditionSource: Send + Sync {
     /// Checks the Marketplace Agreement Coral started on again, while Coral
     /// runs, and returns what to log. A periodic pass calls it each
     /// [`AGREEMENT_RECHECK_INTERVAL`] in every Coral Instance; one of them
-    /// calls the marketplace, and the others read the end it saves. A check
+    /// claims the check and calls the marketplace, and the others do
+    /// nothing. A check
     /// never changes the Edition: a running Coral never stops or drops to
     /// Community because a check fails.
     ///
