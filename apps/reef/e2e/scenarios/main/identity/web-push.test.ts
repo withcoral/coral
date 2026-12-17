@@ -73,7 +73,7 @@ function waitForRenewal(page: Page) {
   )
 }
 
-const toggle = (page: Page) => page.getByRole('switch', { name: 'Notify me in this browser' })
+const toggle = (page: Page) => page.getByRole('switch', { name: 'Notifications in this browser' })
 const prompts = (page: Page) => page.evaluate(() => Number(sessionStorage.getItem('prompts')))
 const menu = (page: Page) => page.getByRole('button', { name: /^Open account menu for / })
 const accepted = (page: Page) =>

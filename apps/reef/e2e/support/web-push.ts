@@ -338,7 +338,7 @@ export function displayedNotifications(page: Page) {
 export async function turnOnNotifications(page: Page, subscription: PushSubscriptionJSON) {
   await supplyBrowser(page, [subscription], 'granted')
   expect((await page.goto('/settings/notifications'))?.status()).toBe(200)
-  const toggle = page.getByRole('switch', { name: 'Notify me in this browser' })
+  const toggle = page.getByRole('switch', { name: 'Notifications in this browser' })
   await toggle.click()
   await expect.poll(() => toggle.isChecked()).toBe(true)
 }

@@ -65,10 +65,9 @@ export const Blocked: Story = {
   args: { blocked: true },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await expect(canvas.getByRole('switch', { name: 'Notify me in this browser' })).toHaveAttribute(
-      'aria-disabled',
-      'true',
-    )
+    await expect(
+      canvas.getByRole('switch', { name: 'Notifications in this browser' }),
+    ).toHaveAttribute('aria-disabled', 'true')
     await expect(canvas.getByRole('status')).toHaveTextContent(
       'Allow notifications in your browser settings.',
     )

@@ -73,7 +73,7 @@ it('lets a user turn notifications off after the public key request fails', asyn
   vi.stubGlobal('fetch', resource)
   await enableNotifications(currentUser, 'csrf', key)
   render(<Stub />)
-  const toggle = await screen.findByRole('switch', { name: 'Notify me in this browser' })
+  const toggle = await screen.findByRole('switch', { name: 'Notifications in this browser' })
   expect(toggle).toBeChecked()
   await user.click(toggle)
   expect(await screen.findByText(failure)).toBeVisible()
@@ -104,7 +104,7 @@ it('shows a refused opt-in, keeps the switch off and lets the user try again', a
       .mockResolvedValueOnce(new Response(null, { status: 204 })),
   )
   render(<Stub />)
-  const toggle = await screen.findByRole('switch', { name: 'Notify me in this browser' })
+  const toggle = await screen.findByRole('switch', { name: 'Notifications in this browser' })
   await user.click(toggle)
   expect(await screen.findByRole('alert')).toHaveTextContent(refusal)
   expect(toggle).not.toBeChecked()

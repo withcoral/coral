@@ -30,7 +30,7 @@ export function Appearance() {
       </div>
       <Radio.Group<typeof themePreference>
         aria-label="Appearance"
-        layout="grid"
+        layout="columns"
         value={selected}
         onValueChange={setTheme}
         className={styles.choices}

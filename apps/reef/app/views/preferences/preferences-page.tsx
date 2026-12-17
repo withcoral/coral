@@ -6,7 +6,7 @@ import { PageLayout } from '@/wax/components/page-layout'
 import { Appearance } from './appearance'
 import * as styles from './preferences-page.css'
 
-const label = 'Notify me in this browser'
+const label = 'Notifications in this browser'
 
 interface NotificationProps {
   enabled: boolean

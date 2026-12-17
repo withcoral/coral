@@ -19,12 +19,7 @@ export const column = style({
 export const section = style({ display: 'flex', flexDirection: 'column', gap: 14 })
 export const copy = style({ display: 'grid', gap: 3, minWidth: 0 })
 
-export const choices = style({
-  containerType: 'inline-size',
-  // Keep the three previews side by side even when the default radio grid stacks.
-  selectors: { '&&': { gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', padding: 0, gap: 16 } },
-  '@media': { [mobile]: { selectors: { '&&': { gap: 8 } } } },
-})
+export const choices = style({ containerType: 'inline-size' })
 
 export const choice = style({
   position: 'relative',
