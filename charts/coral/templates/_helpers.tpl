@@ -238,9 +238,15 @@ auth:
   provider:
     client_secret_env: CORAL_OIDC_CLIENT_SECRET
   {{- end }}
-{{- if .Values.secrets.license.enabled }}
+{{- if or .Values.secrets.license.enabled .Values.license.awsMarketplace.productId }}
 license:
+  {{- if .Values.secrets.license.enabled }}
   key_env: CORAL_LICENSE
+  {{- end }}
+  {{- with .Values.license.awsMarketplace.productId }}
+  aws_marketplace:
+    product_id: {{ . | quote }}
+  {{- end }}
 {{- end }}
 {{- with .Values.otel.endpoint }}
 otel:

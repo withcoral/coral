@@ -223,6 +223,28 @@
         }
       }
     },
+    "license": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "awsMarketplace"
+      ],
+      "properties": {
+        "awsMarketplace": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "productId"
+          ],
+          "properties": {
+            "productId": {
+              "type": "string",
+              "description": "The product ID of the Coral Enterprise Edition listing on AWS Marketplace. Empty leaves the AWS Marketplace check off."
+            }
+          }
+        }
+      }
+    },
     "usageReports": {
       "type": "object",
       "additionalProperties": false,

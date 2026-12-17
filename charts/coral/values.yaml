@@ -93,6 +93,14 @@ tls:
     secretName: ""
     key: ""
 
+license:
+  awsMarketplace:
+    # The product ID of the Coral Enterprise Edition listing on AWS
+    # Marketplace. Set, Coral checks the buyer's agreement with AWS License
+    # Manager at start, and runs as the Enterprise Edition when it covers the
+    # build. Empty leaves the check off. The Enterprise listing sets it.
+    productId: ""
+
 usageReports:
   # Off stops Coral sending Usage Reports.
   enabled: true

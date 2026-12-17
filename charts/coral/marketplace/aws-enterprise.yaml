@@ -19,6 +19,13 @@ config:
 usageReports:
   enabled: false
 
+# The `license.awsMarketplace.productId` override parameter, whose default is
+# the listing's product ID: Coral checks the buyer's agreement with AWS
+# License Manager.
+license:
+  awsMarketplace:
+    productId: prod-q653n3a26keu6
+
 # The listing's Marketplace ECR repositories, by tag: AWS takes no digest.
 # coral and coral-web take the chart's appVersion. Envoy keeps
 # web.envoy.image.tag from values.yaml, so the push copies Envoy under that

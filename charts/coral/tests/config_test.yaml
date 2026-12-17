@@ -137,6 +137,24 @@ tests:
       - failedTemplate:
           errorPattern: config.runtime.local_run_executors is set by the chart
 
+  - it: leaves the AWS Marketplace check off by default
+    asserts:
+      - notMatchRegex:
+          path: data["config.toml"]
+          pattern: aws_marketplace
+
+  - it: turns on the AWS Marketplace check, beside a License, from license.awsMarketplace.productId
+    set:
+      license.awsMarketplace.productId: prod-example
+      secrets.license.enabled: true
+    asserts:
+      - matchRegex:
+          path: data["config.toml"]
+          pattern: '\[license\.aws_marketplace\]\s+product_id = "prod-example"'
+      - matchRegex:
+          path: data["config.toml"]
+          pattern: '\[license\][^\[]*key_env = "CORAL_LICENSE"'
+
   - it: fails when config sets the License
     set:
       config.license.key_env: MY_LICENSE
