@@ -127,12 +127,12 @@ test('A member manages Web Push separately in two browsers', async (context) => 
       await withBrowserSession(
         context,
         async ({ page: other, step: otherStep }) => {
-          await otherStep('Accept the offer with an existing permission', async () => {
-            await supply(other, 'second', 'granted')
+          await otherStep('Accept the offer and allow notifications', async () => {
+            await supply(other, 'second', 'default')
             await offer(other).getByRole('button', { name: 'Turn on' }).click()
             await expect.poll(registered).toBe(before + 2)
             await offer(other).waitFor({ state: 'detached' })
-            expect(await prompts(other)).toBe(0)
+            expect(await prompts(other)).toBe(1)
             await openNotifications(other, true)
           })
           await step('Send one encrypted test to the first browser only', async () => {
