@@ -326,13 +326,18 @@ values as a float, and toToml would write 134217728 as 1.34217728e+08.
 
 {{/*
 Writes config.auth.provider.clientId as client_id, in place. AWS Marketplace
-override parameters refuse keys with underscores, so they set the alias. Call
-with a copy of config.
+override parameters refuse keys with underscores, so they set the alias. They
+arrive as --set, which reads an ID of digits as a number: the alias takes one,
+and writes it as a string. Call with a copy of config.
 */}}
 {{- define "coral.clientIdAlias" -}}
 {{- $provider := dig "auth" "provider" dict . -}}
 {{- if hasKey $provider "clientId" -}}
-{{- $alias := toString $provider.clientId -}}
+{{- $value := $provider.clientId -}}
+{{- if kindIs "float64" $value -}}
+{{- $value = int64 $value -}}
+{{- end -}}
+{{- $alias := toString $value -}}
 {{- if and (hasKey $provider "client_id") (ne (toString $provider.client_id) $alias) -}}
 {{- fail (printf "config.auth.provider.clientId (%s) and config.auth.provider.client_id (%s) differ: set one of them" $alias (toString $provider.client_id)) -}}
 {{- end -}}

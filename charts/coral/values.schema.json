@@ -382,8 +382,11 @@
                     "minLength": 1
                   },
                   "clientId": {
-                    "description": "The OIDC client ID, as client_id. AWS Marketplace override parameters refuse keys with underscores.",
-                    "type": "string",
+                    "description": "client_id without the underscore, for AWS Marketplace override parameters. An ID of digits may come as a number.",
+                    "type": [
+                      "string",
+                      "integer"
+                    ],
                     "minLength": 1
                   },
                   "idp_entity_id": false,

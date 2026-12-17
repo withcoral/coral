@@ -107,6 +107,20 @@ tests:
       - matchRegex:
           path: data["config.toml"]
           pattern: '\[auth\.provider\][^\[]*client_id = "coral"'
+      - notMatchRegex:
+          path: data["config.toml"]
+          pattern: clientId
+
+  # An override parameter arrives as --set, which reads an ID of digits as a
+  # number.
+  - it: writes a clientId of digits as a string
+    set:
+      config.auth.provider.client_id: "1234567890123"
+      config.auth.provider.clientId: 1234567890123
+    asserts:
+      - matchRegex:
+          path: data["config.toml"]
+          pattern: '\[auth\.provider\][^\[]*client_id = "1234567890123"'
 
   - it: fails when clientId and client_id differ
     set:
