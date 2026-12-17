@@ -106,12 +106,12 @@ export const BeforeHomeScreen: Story = {
 }
 
 export const OldIos: Story = {
-  args: { unavailable: 'Notifications require iOS or iPadOS 16.4 or later.' },
+  args: { unavailable: 'You need iOS or iPadOS 16.4 or later to get notifications.' },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     await expect(canvas.queryByRole('list', { name: 'Add Coral to your Home Screen' })).toBeNull()
     await expect(
-      canvas.getByText('Notifications require iOS or iPadOS 16.4 or later.'),
+      canvas.getByText('You need iOS or iPadOS 16.4 or later to get notifications.'),
     ).toBeVisible()
   },
 }

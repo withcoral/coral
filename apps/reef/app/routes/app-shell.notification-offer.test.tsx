@@ -65,6 +65,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   localStorage.clear()
 })
@@ -105,6 +106,17 @@ it('"Turn on" counts as an answer when the person dismisses the browser prompt',
   await gone()
   expect(enabledFor(user)).toBe(false)
   expect(intents).not.toContain('register')
+})
+
+it('"Not now" hides the bar even when the browser cannot store the answer', async () => {
+  permission('default')
+  open()
+  await turnOn()
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    throw new DOMException('full', 'QuotaExceededError')
+  })
+  await userEvent.click(screen.getByRole('button', { name: 'Not now' }))
+  await gone()
 })
 
 it('offers nothing when the deployment turns Web Push off', async () => {

@@ -339,7 +339,7 @@ const iPhone = (os: string) =>
 const iPadAsMac = (safari: string) =>
   `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/${safari} Safari/605.1.15`
 const install = 'Add Coral to your Home Screen to get notifications.'
-const update = 'Notifications require iOS or iPadOS 16.4 or later.'
+const update = 'You need iOS or iPadOS 16.4 or later to get notifications.'
 const unsupported = 'This browser does not support Web Push.'
 
 it.each([

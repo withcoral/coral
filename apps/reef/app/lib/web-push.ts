@@ -41,7 +41,7 @@ export function unavailableReason() {
   if (lacksWebPush()) {
     const apple = appleMobile()
     if (apple === 'tab') return 'Add Coral to your Home Screen to get notifications.'
-    if (apple === 'old') return 'Notifications require iOS or iPadOS 16.4 or later.'
+    if (apple === 'old') return 'You need iOS or iPadOS 16.4 or later to get notifications.'
     return 'This browser does not support Web Push.'
   }
   try {

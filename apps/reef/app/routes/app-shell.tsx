@@ -138,10 +138,21 @@ function NotificationOffer({ user, csrf }: { user: string; csrf: string }) {
     }
   }, [open, available])
 
-  async function turnOn() {
+  // Storage can be full. The answer then lasts for this page.
+  const [answered, setAnswered] = useState(false)
+  function answer() {
+    setAnswered(true)
     try {
-      // The answer counts even if the person then dismisses the browser's prompt.
       answerOffer()
+    } catch {
+      // The bar is already gone for this page.
+    }
+  }
+
+  async function turnOn() {
+    // The answer counts even if the person then dismisses the browser's prompt.
+    answer()
+    try {
       await enableNotifications(user, csrf)
     } catch (failure) {
       addToast('error', {
@@ -153,8 +164,8 @@ function NotificationOffer({ user, csrf }: { user: string; csrf: string }) {
     }
   }
 
-  if (!open || !available) return null
-  return <NotificationOfferBar onTurnOn={turnOn} onDismiss={answerOffer} />
+  if (!open || !available || answered) return null
+  return <NotificationOfferBar onTurnOn={turnOn} onDismiss={answer} />
 }
 
 export default function AppShell({ loaderData }: Route.ComponentProps) {
