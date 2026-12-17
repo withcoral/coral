@@ -205,8 +205,9 @@ it('reads on after a render that changes nothing saw an answer first', async () 
 })
 
 // Catches: a read that a revalidation interrupted, taken as answered by what the fetcher held
-// before it. React Router aborts a fetcher's load when the page revalidates or submits a
-// form, so the load ends without an answer.
+// before it, or read a third time because the router's own reload of it was ignored. React
+// Router aborts a fetcher's load when the page revalidates or submits a form, so the load ends
+// without an answer, and loads the fetcher again itself.
 it('reads on when a revalidation interrupts a read', async () => {
   const a = runRow('a')
   const source = coral({
@@ -223,6 +224,8 @@ it('reads on when a revalidation interrupts a read', async () => {
   await act(async () => release())
   await view.shows('251/251 complete')
   await waitFor(() => expect(traceChildren(view.reader().store, a.name)).toHaveLength(250))
+  // The interrupted read and the router's reload of it.
+  expect(view.requests.filter((query) => query.get(`offset.${a.name}`) === '100')).toHaveLength(2)
 })
 
 it('reads nothing without a root', async () => {

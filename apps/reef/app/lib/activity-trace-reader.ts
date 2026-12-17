@@ -197,10 +197,12 @@ export function useActivityTrace(
   useEffect(() => {
     const asked = flight.current
     if (!asked || asked.endedBefore === ended) return
-    flight.current = null
     // React Router stops a fetcher's load when the page revalidates or submits a form, and
-    // loads the fetcher again itself. The stopped load ends with the fetcher's data unchanged,
-    // so the read starts again.
+    // loads the fetcher again itself. That load answers the read, so the read waits for it.
+    if (fetchState !== 'idle') return
+    flight.current = null
+    // A load that ends without an answer leaves the fetcher's data as it was, so the read
+    // starts again.
     if (fetchData === asked.before || latest.current.epoch !== asked.epoch) return
     // The next read waits for the store this answer makes.
     joining.current = true
@@ -220,7 +222,7 @@ export function useActivityTrace(
     // asks at the rate of the marks, so a list that never stops changing costs no more,
     // and it asks once: when the evidence stops, so do the reads.
     if (asked.marked || !samePage(asked.listed, latest.current.page)) markSoon(true)
-  }, [ended, fetchData, markSoon])
+  }, [ended, fetchData, fetchState, markSoon])
 
   // One read at a time, until the trace asks for nothing more.
   useEffect(() => {
