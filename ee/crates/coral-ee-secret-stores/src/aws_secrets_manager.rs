@@ -189,21 +189,8 @@ impl SecretStore for SecretsManagerStore {
 /// has another domain.
 #[must_use]
 pub(crate) fn regional_endpoint(region: &str) -> Option<StoreAddress> {
-    let mut parts = region.split('-');
-    let (Some(area), Some(location)) = (parts.next(), parts.next()) else {
-        return None;
-    };
-    if location.starts_with("iso") {
-        return None;
-    }
-    let domain = if area == "cn" {
-        "amazonaws.com.cn"
-    } else {
-        "amazonaws.com"
-    };
-    Url::parse(&format!("https://{SERVICE}.{region}.{domain}/"))
-        .ok()
-        .map(StoreAddress)
+    let endpoint = coral_aws::Region::parse(region).ok()?.endpoint(SERVICE)?;
+    Url::parse(&endpoint).ok().map(StoreAddress)
 }
 
 /// The port's error for a 4xx answer.
@@ -216,7 +203,7 @@ fn error(status: StatusCode, header: Option<&str>, body: &[u8]) -> Error {
     let from_body = serde_json::from_slice::<Failure>(body)
         .ok()
         .and_then(|failure| failure.error_type);
-    let code = header.or(from_body.as_deref()).map(error_code);
+    let code = header.or(from_body.as_deref()).map(coral_aws::error_code);
     match code {
         Some(
             "ThrottlingException" | "Throttling" | "TooManyRequestsException" | "RequestTimeout",
@@ -244,13 +231,6 @@ fn error(status: StatusCode, header: Option<&str>, body: &[u8]) -> Error {
         }
         _ => Error::MalformedResponse,
     }
-}
-
-/// The bare error code in an AWS error type, which may carry a namespace
-/// before `#` and a URL after `:`.
-fn error_code(error_type: &str) -> &str {
-    let code = error_type.rsplit('#').next().unwrap_or(error_type);
-    code.split(':').next().unwrap_or(code)
 }
 
 #[derive(Deserialize)]

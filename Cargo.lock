@@ -1465,8 +1465,16 @@ dependencies = [
 name = "coral-edition"
 version = "1.17.0"
 dependencies = [
+ "async-trait",
  "chrono",
+ "coral-aws",
  "coral-credentials",
+ "coral-db",
+ "coral-outbound",
+ "coral-test-support",
+ "sea-query",
+ "sqlx",
+ "tokio",
  "url",
 ]
 
@@ -1488,14 +1496,23 @@ dependencies = [
 name = "coral-ee-license"
 version = "1.17.0"
 dependencies = [
+ "async-trait",
  "chrono",
+ "coral-aws",
  "coral-credentials",
+ "coral-db",
  "coral-edition",
  "coral-outbound",
+ "coral-test-support",
+ "http",
  "pasetors",
+ "reqwest",
  "serde",
  "serde_json",
+ "tokio",
  "url",
+ "uuid",
+ "wiremock",
 ]
 
 [[package]]

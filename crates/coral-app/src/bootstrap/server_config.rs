@@ -313,8 +313,9 @@ pub(crate) struct DeploymentConfig {
     embedder_cores: std::num::NonZeroUsize,
     update_check: bool,
     credential_key_env: Option<String>,
-    /// Where the License is. None without `[license]`.
-    license: Option<LicenseSource>,
+    /// Where the License is, and the AWS Marketplace Agreement to check.
+    /// None without `[license]`.
+    license: Option<LicenseConfig>,
     /// Managed cloud control-plane endpoint and Cell token variable. None without `[cloud]`.
     cloud: Option<RawCloudSettings>,
     /// None when the deployment turned Secret Stores off.
@@ -469,7 +470,11 @@ impl DeploymentConfig {
         &self,
         read_env: &dyn Fn(&str, &str) -> Result<String, AppError>,
     ) -> Result<Option<coral_credentials::Secret>, AppError> {
-        let Some(source) = &self.license else {
+        let Some(source) = self
+            .license
+            .as_ref()
+            .and_then(|config| config.license.as_ref())
+        else {
             return Ok(None);
         };
         match source {
@@ -487,6 +492,42 @@ impl DeploymentConfig {
                 })
             }
         }
+    }
+
+    /// The AWS Marketplace Agreement to check, or `None` without
+    /// `[license.aws_marketplace]`. Without a `region` setting, the region
+    /// is the one `aws` says Coral runs in.
+    ///
+    /// # Errors
+    ///
+    /// Refuses `license.aws_marketplace.region` when neither the setting nor
+    /// `aws` names a region, or `aws` names one that is not a region.
+    pub(crate) fn aws_marketplace(
+        &self,
+        aws: &coral_aws::Environment,
+    ) -> Result<Option<coral_edition::AwsMarketplace>, AppError> {
+        let Some(config) = self
+            .license
+            .as_ref()
+            .and_then(|config| config.aws_marketplace.as_ref())
+        else {
+            return Ok(None);
+        };
+        let region = match (&config.region, aws.region()) {
+            (Some(region), _) => region.clone(),
+            (None, Some(region)) => parse_region(region)?,
+            (None, None) => {
+                return Err(refused(
+                    AWS_MARKETPLACE_REGION,
+                    "is required where AWS_REGION is not set: name the region Coral runs in",
+                ));
+            }
+        };
+        Ok(Some(coral_edition::AwsMarketplace {
+            product_id: config.product_id.clone(),
+            region,
+            endpoint: config.endpoint.clone(),
+        }))
     }
 
     /// The `[cloud]` control-plane endpoint and Cell bearer token, or `None`
@@ -792,12 +833,91 @@ impl CredentialSettings {
 }
 
 /// The `[license]` section: one License, given inline or by the name of the
-/// environment variable that holds it (ADR 0038).
+/// environment variable that holds it (ADR 0038), and an AWS Marketplace
+/// contract to check, beside it or in its place.
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct LicenseSettings {
     key: Option<String>,
     key_env: Option<String>,
+    aws_marketplace: Option<RawAwsMarketplace>,
+}
+
+/// The `[license.aws_marketplace]` section, which turns on the AWS
+/// Marketplace check. Only the Enterprise listing sets it.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RawAwsMarketplace {
+    product_id: Option<String>,
+    region: Option<String>,
+    endpoint: Option<String>,
+}
+
+const AWS_MARKETPLACE_PRODUCT_ID: &str = "license.aws_marketplace.product_id";
+const AWS_MARKETPLACE_REGION: &str = "license.aws_marketplace.region";
+const AWS_MARKETPLACE_ENDPOINT: &str = "license.aws_marketplace.endpoint";
+
+/// What `[license]` configures, checked.
+struct LicenseConfig {
+    license: Option<LicenseSource>,
+    aws_marketplace: Option<AwsMarketplaceConfig>,
+}
+
+/// `[license.aws_marketplace]`, checked, before the region is known.
+struct AwsMarketplaceConfig {
+    product_id: coral_edition::ProductId,
+    region: Option<coral_aws::Region>,
+    endpoint: Option<url::Url>,
+}
+
+impl RawAwsMarketplace {
+    fn validate(self) -> Result<AwsMarketplaceConfig, AppError> {
+        let product_id = coral_edition::ProductId::parse(self.product_id.as_deref().unwrap_or(""))
+            .ok_or_else(|| {
+                refused(
+                    AWS_MARKETPLACE_PRODUCT_ID,
+                    "must be the listing's product ID, such as prod-q653n3a26keu6",
+                )
+            })?;
+        let region = self.region.as_deref().map(parse_region).transpose()?;
+        let endpoint = self
+            .endpoint
+            .map(|endpoint| {
+                url::Url::parse(endpoint.trim())
+                    .ok()
+                    .filter(|url| {
+                        matches!(url.scheme(), "http" | "https")
+                            && url.host().is_some()
+                            && url.username().is_empty()
+                            && url.password().is_none()
+                            && url.path() == "/"
+                            && url.query().is_none()
+                            && url.fragment().is_none()
+                    })
+                    .ok_or_else(|| {
+                        refused(
+                            AWS_MARKETPLACE_ENDPOINT,
+                            "must be an http or https origin, without a path, query or credentials",
+                        )
+                    })
+            })
+            .transpose()?;
+        Ok(AwsMarketplaceConfig {
+            product_id,
+            region,
+            endpoint,
+        })
+    }
+}
+
+/// `region` as an AWS region, from the setting or the environment alike.
+fn parse_region(region: &str) -> Result<coral_aws::Region, AppError> {
+    coral_aws::Region::parse(region).map_err(|_not_a_region| {
+        refused(
+            AWS_MARKETPLACE_REGION,
+            "must be an AWS region name, such as eu-west-2",
+        )
+    })
 }
 
 const LICENSE_KEY_ENV: &str = "license.key_env";
@@ -822,20 +942,38 @@ fn license_secret(text: &str) -> Result<coral_credentials::Secret, &'static str>
 }
 
 impl LicenseSettings {
-    fn validate(self) -> Result<LicenseSource, AppError> {
-        match (self.key, self.key_env) {
+    fn validate(self) -> Result<LicenseConfig, AppError> {
+        let aws_marketplace = self
+            .aws_marketplace
+            .map(RawAwsMarketplace::validate)
+            .transpose()?;
+        let license = match (self.key, self.key_env) {
             (Some(key), None) => license_secret(&key)
                 .map(LicenseSource::Inline)
-                .map_err(|message| refused("license.key", message)),
+                .map(Some)
+                .map_err(|message| refused("license.key", message))?,
             (None, Some(name)) => super::env_var_name(LICENSE_KEY_ENV, &name)
                 .map(LicenseSource::Env)
-                .map_err(|message| AppError::config(LICENSE_KEY_ENV, message)),
-            (Some(_), Some(_)) => Err(refused(
-                "license",
-                "takes one License: set key or key_env, not both",
-            )),
-            (None, None) => Err(refused("license", "must set key or key_env, or be removed")),
-        }
+                .map(Some)
+                .map_err(|message| AppError::config(LICENSE_KEY_ENV, message))?,
+            (Some(_), Some(_)) => {
+                return Err(refused(
+                    "license",
+                    "takes one License: set key or key_env, not both",
+                ));
+            }
+            (None, None) if aws_marketplace.is_none() => {
+                return Err(refused(
+                    "license",
+                    "must set key, key_env or aws_marketplace, or be removed",
+                ));
+            }
+            (None, None) => None,
+        };
+        Ok(LicenseConfig {
+            license,
+            aws_marketplace,
+        })
     }
 }
 
@@ -901,7 +1039,7 @@ impl RawCloudSettings {
 fn edition_sources(
     license: Option<LicenseSettings>,
     cloud: Option<RawCloudSettings>,
-) -> Result<(Option<LicenseSource>, Option<RawCloudSettings>), AppError> {
+) -> Result<(Option<LicenseConfig>, Option<RawCloudSettings>), AppError> {
     if license.is_some() && cloud.is_some() {
         return Err(AppError::config(
             "cloud",
@@ -2545,6 +2683,122 @@ client_secret = 'test-secret'
         assert!(
             matches!(&unset, AppError::MissingSecret { variable, .. } if variable == "CORAL_UNSET_LICENSE"),
             "{unset:?}"
+        );
+    }
+
+    // Catches: an AWS Marketplace check that calls License Manager in another
+    // region than the one Coral runs in, or that drops a License beside it.
+    #[test]
+    fn the_aws_marketplace_check_takes_a_product_id_and_the_region_coral_runs_in() {
+        let aws = |vars: &[(&str, &str)]| {
+            coral_aws::Environment::snapshot(vars.iter().map(|(name, value)| {
+                (
+                    std::ffi::OsString::from(name),
+                    std::ffi::OsString::from(value),
+                )
+            }))
+        };
+        let product = "[license.aws_marketplace]\nproduct_id = 'prod-q653n3a26keu6'";
+        for (raw, vars, expected) in [
+            ("", &[("AWS_REGION", "eu-west-2")][..], None),
+            (
+                "[license]\nkey = 'v4.public.inline'",
+                &[("AWS_REGION", "eu-west-2")][..],
+                None,
+            ),
+            (
+                product,
+                &[
+                    ("AWS_REGION", "eu-west-2"),
+                    ("AWS_DEFAULT_REGION", "us-east-1"),
+                ][..],
+                Some(("eu-west-2", None)),
+            ),
+            (
+                product,
+                &[("AWS_DEFAULT_REGION", "us-east-1")][..],
+                Some(("us-east-1", None)),
+            ),
+            (
+                "[license.aws_marketplace]\nproduct_id = 'prod-q653n3a26keu6'\nregion = 'ap-south-1'\nendpoint = 'http://127.0.0.1:9000/'",
+                &[("AWS_REGION", "eu-west-2")][..],
+                Some(("ap-south-1", Some("http://127.0.0.1:9000/"))),
+            ),
+        ] {
+            let marketplace = section(raw)
+                .expect(raw)
+                .aws_marketplace(&aws(vars))
+                .expect(raw);
+            assert_eq!(
+                marketplace,
+                expected.map(|(region, endpoint)| coral_edition::AwsMarketplace {
+                    product_id: coral_edition::ProductId::parse("prod-q653n3a26keu6").unwrap(),
+                    region: coral_aws::Region::parse(region).unwrap(),
+                    endpoint: endpoint.map(|url| url::Url::parse(url).unwrap()),
+                }),
+                "{raw:?} {vars:?}"
+            );
+        }
+        let with_license = section(&format!("[license]\nkey = 'v4.public.inline'\n{product}"))
+            .expect("a License and a contract together");
+        assert!(
+            with_license
+                .aws_marketplace(&aws(&[("AWS_REGION", "eu-west-2")]))
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    // Catches: an AWS Marketplace check accepted without the listing's
+    // product ID, in no region, with an endpoint that is not an origin, or
+    // beside `[cloud]`.
+    #[test]
+    fn the_aws_marketplace_check_refuses_what_it_cannot_call() {
+        let product = "[license.aws_marketplace]\nproduct_id = 'prod-q653n3a26keu6'";
+        for (raw, expected) in [
+            (
+                "[license.aws_marketplace]",
+                Refused::Setting("license.aws_marketplace.product_id"),
+            ),
+            (
+                "[license.aws_marketplace]\nproduct_id = 'q653n3a26keu6'",
+                Refused::Setting("license.aws_marketplace.product_id"),
+            ),
+            (
+                "[license.aws_marketplace]\nproduct_id = 'prod-Q653'",
+                Refused::Setting("license.aws_marketplace.product_id"),
+            ),
+            (
+                "[license.aws_marketplace]\nproduct_id = 'prod-q653n3a26keu6'\nregion = 'Europe'",
+                Refused::Setting("license.aws_marketplace.region"),
+            ),
+            (
+                "[license.aws_marketplace]\nproduct_id = 'prod-q653n3a26keu6'\nendpoint = 'http://127.0.0.1:9000/v1'",
+                Refused::Setting("license.aws_marketplace.endpoint"),
+            ),
+            (
+                "[license.aws_marketplace]\nproduct_id = 'prod-q653n3a26keu6'\nkey = 'x'",
+                Refused::Decode("license.aws_marketplace.key: unknown field"),
+            ),
+        ] {
+            assert_refused(&section(raw).expect_err(raw), expected, raw);
+        }
+        let with_cloud = format!(
+            "{product}\n[cloud]\nurl = 'https://api.withcoral.com/v1'\ntoken_env = 'CORAL_CONTROL_PLANE_TOKEN'"
+        );
+        assert_refused(
+            &section(&with_cloud).expect_err("with [cloud]"),
+            Refused::Setting("cloud"),
+            "with [cloud]",
+        );
+        let no_region = section(product)
+            .unwrap()
+            .aws_marketplace(&coral_aws::Environment::default())
+            .expect_err("no region");
+        assert_refused(
+            &no_region,
+            Refused::Setting("license.aws_marketplace.region"),
+            "no region",
         );
     }
 

@@ -51,12 +51,12 @@ blocks never makes or sends one, and a day that only blocked processes saw gets 
 and metrics), analytics event, ping
 
 **Edition**: Whether a Coral deployment runs as the Community Edition or the Enterprise Edition. A self-hosted
-deployment sets it from a License or an AWS Marketplace contract, while a managed cloud deployment sets it from the
+deployment sets it from a License or a Marketplace Agreement, while a managed cloud deployment sets it from the
 control plane over `[cloud]`. Since a deployment holds one Organization, the Edition is also the Organization's.
 _Avoid_: tier, plan, license (for the Edition itself)
 
 **Community Edition**: The Edition with no Enterprise Features enabled. Every build starts as Community until a
-License, an AWS Marketplace contract, or the control plane over `[cloud]` says otherwise. _Avoid_: OSS edition, core,
+License, a Marketplace Agreement, or the control plane over `[cloud]` says otherwise. _Avoid_: OSS edition, core,
 free edition
 
 **Enterprise Edition**: The Edition in which Enterprise Features a build contains can be enabled. _Avoid_: EE (outside
@@ -64,7 +64,7 @@ code paths), commercial edition, pro
 
 **Enterprise Feature**: A product feature that only the Enterprise Edition enables, such as External Secret Stores. It
 may cover several kinds of one thing, as External Secret Stores covers every Secret Store kind but `env`. A self-hosted
-deployment whose License or AWS Marketplace contract sets Enterprise enables every Enterprise Feature the build
+deployment whose License or Marketplace Agreement sets Enterprise enables every Enterprise Feature the build
 contains, while a managed cloud deployment enables the specific Enterprise Features granted by the control plane over
 `[cloud]`. A build that lacks an Enterprise Feature does not know that it exists.
 _Avoid_: capability (a Program term), entitlement, add-on
@@ -86,6 +86,13 @@ production signing key signs both kinds)
 
 **Evaluation License**: A License for a trial. It sets Enterprise only until its expiry passes on the clock. Then Coral
 stops, and does not start again with it. _Avoid_: trial license
+
+**Marketplace Agreement**: A purchase of the Enterprise Edition through a cloud marketplace, such as AWS Marketplace,
+which sets a self-hosted deployment's Edition to Enterprise in place of a License. Like a Commercial License, it covers
+every build whose Release Date is on or before its end. The marketplace keeps the agreement; Coral keeps only its end,
+as the last check read it. AWS Marketplace is the only marketplace Coral checks; `config.toml` turns on its check as
+`[license.aws_marketplace]`. _Avoid_: AWS license,
+marketplace license, entitlement
 
 **Release Date**: The date a Coral build counts as released, fixed into the build when it is made. A License compares
 its expiry with this date. Only an Evaluation License also compares it with the clock. A source or development build

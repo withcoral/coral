@@ -183,7 +183,7 @@ When the check is on, Coral reads the latest release from `api.github.com` at st
 
 ### `[license]`
 
-A License turns on the [Enterprise Edition](/reference/editions). Without this table, Coral runs as the Community Edition. Set one of the two keys.
+A License turns on the [Enterprise Edition](/reference/editions). Without this table, Coral runs as the Community Edition. Set `key`, `key_env` or [`[license.aws_marketplace]`](#license-aws_marketplace).
 
 ```toml
 [license]
@@ -198,6 +198,23 @@ key_env = "CORAL_LICENSE"
 Prefer `key_env`, so the License stays out of `config.toml`. Anyone who has the License can turn on the Enterprise Edition.
 
 Coral checks the License when it starts. If the variable is not set, or holds no License, Coral does not start, and the error names the key. If the License fails the check, Coral does not start, and the error names `license` and says what is wrong. See [Kinds of License](/reference/editions#kinds-of-license) for when a License expires.
+
+### `[license.aws_marketplace]`
+
+An AWS Marketplace Agreement for the Coral Enterprise Edition listing turns on the [Enterprise Edition](/reference/editions#aws-marketplace) without a License. Set this table to turn on the check. Without it, Coral never calls AWS.
+
+```toml
+[license.aws_marketplace]
+product_id = "prod-q653n3a26keu6"
+```
+
+| Key          | Description                                                  | Required | Default                                       |
+| ------------ | ------------------------------------------------------------ | -------- | --------------------------------------------- |
+| `product_id` | The product ID of the Coral Enterprise Edition listing       | Yes      | N/A                                           |
+| `region`     | The AWS region in which Coral calls AWS License Manager      | No       | `AWS_REGION`, else `AWS_DEFAULT_REGION`       |
+| `endpoint`   | The origin of AWS License Manager, such as a test server     | No       | The License Manager endpoint of `region`      |
+
+When Coral starts, it checks the agreement with AWS License Manager. If neither the variables nor `region` name a region, Coral does not start, and the error names `license.aws_marketplace.region`. You can set this table beside `key` or `key_env`. Coral then runs as the Enterprise Edition when either one covers the build. An error in the settings of either one still stops Coral from starting. You cannot set it with `[cloud]`. A released build takes only the product ID of the Coral Enterprise Edition listing, and refuses `endpoint`, which is for tests.
 
 ### `[[secret_stores]]`
 

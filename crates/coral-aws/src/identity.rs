@@ -204,10 +204,12 @@ impl AwsIdentity {
                 {
                     previous.in_account
                 }
-                _ => {
-                    caller_account(&loaded.config, credentials.clone()).await?
-                        == self.settings.aws_account_id
-                }
+                _ => match &self.settings.aws_account_id {
+                    Some(account) => {
+                        caller_account(&loaded.config, credentials.clone()).await? == *account
+                    }
+                    None => true,
+                },
             };
             checked.insert(Checked {
                 credentials,

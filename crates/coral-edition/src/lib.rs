@@ -3,8 +3,9 @@
 //!
 //! This crate owns the Edition's type and its check. What sets the Edition,
 //! such as a License or a managed cloud control plane, lives elsewhere and
-//! plugs in as an [`EditionSource`]. Startup hands the source the License the
-//! deployment configures, once, through [`EditionCheck::apply_license`] (or
+//! plugs in as an [`EditionSource`]. Startup hands the source the License and
+//! the Marketplace Agreement the deployment configures, once, through
+//! [`EditionCheck::apply_license_sources`] (or
 //! configures `[cloud]` through [`EditionCheck::configure_cloud`]), and a
 //! periodic pass asks it, through [`EditionCheck::recheck_license`], whether
 //! Coral may keep running: an Evaluation License stops Coral when it expires.
@@ -19,8 +20,13 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 
-use coral_credentials::Secret;
 use url::Url;
+
+mod contract_ends;
+mod marketplace;
+
+pub use contract_ends::{ContractEnds, ContractKey};
+pub use marketplace::{AwsMarketplace, LicenseSources, Marketplace, MarketplaceCheck, ProductId};
 
 /// Whether a deployment runs as the Community Edition or the Enterprise
 /// Edition.
@@ -88,6 +94,7 @@ impl CloudEdition {
 
 /// Decides the deployment's Edition and which Enterprise Features work each
 /// time it is asked.
+#[async_trait::async_trait]
 pub trait EditionSource: Send + Sync {
     /// The Edition right now.
     fn edition(&self) -> Edition;
@@ -113,33 +120,37 @@ pub trait EditionSource: Send + Sync {
         EditionReport::from_features(self.edition(), features, |id| self.feature_state(id))
     }
 
-    /// Takes the License the deployment configures, once at startup and
-    /// before anything asks for the Edition, and returns what startup should
-    /// log about it.
+    /// Takes the License and the Marketplace Agreement the deployment
+    /// configures, once at startup and before anything asks for the
+    /// Edition, and returns what startup should log about them.
     ///
     /// `today` is the UTC date startup read from its clock. Only an
-    /// Evaluation License is decided with it (ADR 0038).
+    /// Evaluation License, and the warning that a License or a contract ends
+    /// soon, are decided with it (ADR 0038).
     ///
-    /// The default is a source that reads no License: it keeps its Edition
-    /// and warns that it ignores a configured License.
+    /// The default is a source that reads neither: it keeps its Edition,
+    /// warns that it ignores each one configured, and calls no marketplace.
     ///
     /// # Errors
     ///
-    /// Returns [`LicenseRefusal`] when Coral must not start with `license`.
-    fn apply_license(
+    /// Returns [`LicenseRefusal`] when Coral must not start with `sources`.
+    async fn apply_license_sources(
         &self,
-        license: Option<&Secret>,
+        sources: LicenseSources<'_>,
         today: chrono::NaiveDate,
     ) -> Result<Vec<LicenseNotice>, LicenseRefusal> {
         let _ = today;
-        Ok(license
-            .map(|_| {
-                LicenseNotice::warning(
-                    "This build reads no License, so it ignores the configured License.",
-                )
-            })
-            .into_iter()
-            .collect())
+        let license = sources.license.map(|_| {
+            LicenseNotice::warning(
+                "This build reads no License, so it ignores the configured License.",
+            )
+        });
+        let marketplace = sources.marketplace.map(|_| {
+            LicenseNotice::warning(
+                "This build reads no Marketplace Agreement, so it ignores the configured one.",
+            )
+        });
+        Ok(license.into_iter().chain(marketplace).collect())
     }
 
     /// Whether Coral may keep running with the License it started with, on
@@ -268,18 +279,18 @@ impl EditionCheck {
         self.0.edition()
     }
 
-    /// Hands the source the License the deployment configures, once at
-    /// startup. See [`EditionSource::apply_license`].
+    /// Hands the source the License and the Marketplace Agreement the
+    /// deployment configures, once at startup. See [`EditionSource::apply_license_sources`].
     ///
     /// # Errors
     ///
-    /// Returns [`LicenseRefusal`] when Coral must not start with `license`.
-    pub fn apply_license(
+    /// Returns [`LicenseRefusal`] when Coral must not start with `sources`.
+    pub async fn apply_license_sources(
         &self,
-        license: Option<&Secret>,
+        sources: LicenseSources<'_>,
         today: chrono::NaiveDate,
     ) -> Result<Vec<LicenseNotice>, LicenseRefusal> {
-        self.0.apply_license(license, today)
+        self.0.apply_license_sources(sources, today).await
     }
 
     /// Whether Coral may keep running with its License on `today`. See
@@ -569,6 +580,7 @@ pub mod test_fixtures {
 mod tests {
     use super::test_fixtures::SwitchedEdition;
     use super::*;
+    use coral_credentials::Secret;
 
     fn id(id: &'static str) -> EnterpriseFeatureId {
         EnterpriseFeatureId::new(id)
@@ -595,14 +607,19 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_source_that_reads_no_license_keeps_its_edition() {
+    #[tokio::test]
+    async fn a_source_that_reads_no_license_keeps_its_edition() {
         let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 18).expect("date");
         for (license, warns) in [(None, false), (Some("v4.public.anything"), true)] {
             let license = license.map(|text: &str| Secret::new(text.to_owned()).expect("secret"));
             let check = EditionCheck::default();
+            let sources = LicenseSources {
+                license: license.as_ref(),
+                marketplace: None,
+            };
             let notices = check
-                .apply_license(license.as_ref(), today)
+                .apply_license_sources(sources, today)
+                .await
                 .expect("never refused");
             check.recheck_license(today).expect("never stops Coral");
             assert_eq!(check.current(), Edition::Community);

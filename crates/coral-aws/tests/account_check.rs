@@ -5,7 +5,7 @@ mod support;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use coral_aws::{AwsIdentity, Error, Settings};
+use coral_aws::{AwsIdentity, Error, Region, Settings};
 use support::{ACCOUNT, OTHER_ACCOUNT, caller_identity, environment, identity_checks, request};
 use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -346,4 +346,30 @@ async fn a_credential_source_that_is_down_is_unreachable() {
         let error = sign(&identity, before_expiry(HOUR)).await.unwrap_err();
         assert_eq!(error, expected, "{container:?} {assume_role_status:?}");
     }
+}
+
+// Catches: an identity for any account that still asks STS for its account,
+// so that a caller with no account to name cannot sign at all.
+#[tokio::test]
+async fn an_identity_for_any_account_signs_without_asking_sts() {
+    let sts = MockServer::start().await;
+    let profile = Profile::new();
+    profile.issue("AKIDANY");
+    let identity = AwsIdentity::new(
+        Settings::in_any_account(&Region::parse("eu-west-2").unwrap()),
+        "license-manager",
+        &environment(
+            &sts,
+            &[
+                ("AWS_CONFIG_FILE", &profile.config()),
+                ("AWS_PROFILE", "coral"),
+            ],
+        ),
+    )
+    .unwrap();
+
+    let signed = sign(&identity, before_expiry(HOUR)).await.unwrap();
+
+    assert_eq!(access_key(&signed), "AKIDANY");
+    assert_eq!(identity_checks(&sts).await, 0);
 }

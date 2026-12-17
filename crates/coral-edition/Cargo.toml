@@ -14,6 +14,16 @@ workspace = true
 test-fixtures = []
 
 [dependencies]
+async-trait.workspace = true
 chrono.workspace = true
+coral-aws.workspace = true
 coral-credentials.workspace = true
+coral-db.workspace = true
+coral-outbound.workspace = true
+sea-query.workspace = true
+sqlx.workspace = true
 url.workspace = true
+
+[dev-dependencies]
+coral-test-support.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }

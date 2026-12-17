@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Coral-Enterprise
 
-//! Sets the Edition and active Enterprise Features from a License (ADR 0038)
-//! or `[cloud]`.
+//! Sets the Edition and active Enterprise Features from a License (ADR 0038),
+//! a Marketplace Agreement, or `[cloud]`.
 //!
 //! A License is one line: a PASETO `v4.public` token signed under the
 //! implicit assertion `coral-license`, whose footer names the signing key by
@@ -12,6 +12,10 @@
 //! on or before `exp_date`: Coral refuses to start after that, and a running
 //! Coral stops when the periodic recheck finds it passed.
 //!
+//! A Marketplace Agreement covers a build the same way, up to its end, which
+//! the marketplace reports (see [`marketplace`]). With both a License and an
+//! agreement, either one that covers the build sets Enterprise.
+//!
 //! A managed cloud deployment uses `[cloud]` instead of a License, enabling
 //! strictly the Enterprise Features granted by the control plane. A released
 //! build requires `https` on `api.withcoral.com` or
@@ -19,12 +23,12 @@
 
 use std::fmt;
 use std::sync::{PoisonError, RwLock};
+use std::time::Duration;
 
 use chrono::NaiveDate;
-use coral_credentials::Secret;
 use coral_edition::{
     CloudEdition, Edition, EditionReport, EditionSource, EnterpriseFeature, EnterpriseFeatureId,
-    FeatureState, LicenseNotice, LicenseRefusal,
+    FeatureState, LicenseNotice, LicenseRefusal, LicenseSources,
 };
 use coral_outbound::{Configured, EndpointUrl};
 use pasetors::keys::AsymmetricPublicKey;
@@ -34,11 +38,16 @@ use pasetors::version4::{PublicToken, V4};
 use serde::Deserialize;
 use url::Url;
 
+use crate::marketplace::MarketplaceRefusal;
+
+mod marketplace;
+
 /// The implicit assertion every License is signed under, so that no other
 /// token signed with the same signing key passes as one.
 const IMPLICIT_ASSERTION: &[u8] = b"coral-license";
 
-/// How long before a License's expiry startup starts to warn about it.
+/// How long before a License's expiry, or a Marketplace Agreement's end,
+/// startup starts to warn about it.
 const EXPIRY_WARNING: chrono::Days = chrono::Days::new(60);
 
 /// The License format this build reads.
@@ -80,29 +89,42 @@ pub fn this_build() -> Build {
 pub struct LicensedEdition {
     keys: Keys,
     build: Build,
+    /// The waits before each retry of a marketplace checkout that another
+    /// Coral Instance may have held the unit for.
+    checkout_retries: Vec<Duration>,
     grant: RwLock<Grant>,
 }
 
-/// What the applied License or `[cloud]` source grants.
+/// What the applied License, Marketplace Agreement or `[cloud]` source
+/// grants.
 enum Grant {
-    /// No License, or one that does not set Enterprise on this build.
+    /// No source, or none that sets Enterprise on this build.
     Community,
+    /// Enterprise with every Enterprise Feature, on `Basis`.
+    Enterprise(Basis),
+    /// A managed cloud deployment whose Edition and active features come from
+    /// the control plane over `[cloud]`.
+    Cloud(CloudEdition),
+}
+
+/// What sets a self-hosted deployment's Enterprise Edition.
+enum Basis {
     /// A Commercial License that covers this build.
     Commercial,
+    /// A Marketplace Agreement that ended on or after this build's Release
+    /// Date.
+    Marketplace,
     /// An Evaluation License, which stops Coral once the clock passes
     /// `expiry`. Until Coral stops, the Edition stays Enterprise, so no
     /// Enterprise Feature breaks while Coral still serves.
     Evaluation { customer: String, expiry: NaiveDate },
-    /// A managed cloud deployment whose Edition and active features come from
-    /// the control plane over `[cloud]`.
-    Cloud(CloudEdition),
 }
 
 impl Grant {
     const fn edition(&self) -> Edition {
         match self {
             Self::Community => Edition::Community,
-            Self::Commercial | Self::Evaluation { .. } => Edition::Enterprise,
+            Self::Enterprise(_) => Edition::Enterprise,
             Self::Cloud(state) => state.edition(),
         }
     }
@@ -110,7 +132,7 @@ impl Grant {
     fn feature_state(&self, feature: EnterpriseFeatureId) -> FeatureState {
         match self {
             Self::Community => FeatureState::NeedsEnterprise,
-            Self::Commercial | Self::Evaluation { .. } => FeatureState::Enabled,
+            Self::Enterprise(_) => FeatureState::Enabled,
             Self::Cloud(state) => state.feature_state(feature),
         }
     }
@@ -132,16 +154,27 @@ impl LicensedEdition {
         Self {
             keys,
             build,
+            checkout_retries: marketplace::CHECKOUT_RETRIES.to_vec(),
             grant: RwLock::new(Grant::Community),
         }
     }
 
+    /// The same source, waiting `delays` before each retry of a marketplace
+    /// checkout that another Coral Instance may have held the unit for, so
+    /// that a test need not wait.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_checkout_retries(mut self, delays: Vec<Duration>) -> Self {
+        self.checkout_retries = delays;
+        self
+    }
+
     /// Decides what `license` grants this build.
-    fn decide(
+    fn decide_license(
         &self,
         license: &str,
         today: NaiveDate,
-    ) -> Result<(Grant, Vec<LicenseNotice>), Refusal> {
+    ) -> Result<(Basis, Vec<LicenseNotice>), Refusal> {
         let license = self.keys.verify(license)?;
         match license.kind {
             Kind::Commercial => self.decide_commercial(&license, today),
@@ -156,7 +189,7 @@ impl LicensedEdition {
         &self,
         license: &License,
         today: NaiveDate,
-    ) -> Result<(Grant, Vec<LicenseNotice>), Refusal> {
+    ) -> Result<(Basis, Vec<LicenseNotice>), Refusal> {
         let release_date = self.build.release_date();
         let expiry = license.exp_date;
         let customer = &license.customer;
@@ -177,7 +210,7 @@ impl LicensedEdition {
                  License before you upgrade to one."
             )));
         }
-        Ok((Grant::Commercial, notices))
+        Ok((Basis::Commercial, notices))
     }
 
     /// An Evaluation License sets Enterprise only while the clock is on or
@@ -187,7 +220,7 @@ impl LicensedEdition {
         &self,
         license: License,
         today: NaiveDate,
-    ) -> Result<(Grant, Vec<LicenseNotice>), Refusal> {
+    ) -> Result<(Basis, Vec<LicenseNotice>), Refusal> {
         let expiry = license.exp_date;
         let customer = license.customer;
         let release_date = self.build.release_date();
@@ -211,19 +244,44 @@ impl LicensedEdition {
                  Coral for a Commercial License before then."
             )),
         ];
-        Ok((Grant::Evaluation { customer, expiry }, notices))
+        Ok((Basis::Evaluation { customer, expiry }, notices))
     }
 
-    /// Takes the License the deployment configures. See
-    /// [`EditionSource::apply_license`].
-    fn apply(
+    /// Takes the License and the Marketplace Agreement the deployment
+    /// configures. Either one that covers this build sets Enterprise; the
+    /// other's refusal is then only a warning. See
+    /// [`EditionSource::apply_license_sources`].
+    async fn apply_sources(
         &self,
-        license: Option<&str>,
+        sources: LicenseSources<'_>,
         today: NaiveDate,
     ) -> Result<Vec<LicenseNotice>, Refusal> {
-        let (grant, notices) = match license {
-            None => (Grant::Community, Vec::new()),
-            Some(license) => self.decide(license, today)?,
+        let license = sources
+            .license
+            .map(|license| self.decide_license(license.expose(), today));
+        let marketplace = match sources.marketplace {
+            Some(check) => Some(
+                Box::pin(marketplace::decide_agreement(
+                    check,
+                    self.build,
+                    today,
+                    &self.checkout_retries,
+                ))
+                .await,
+            ),
+            None => None,
+        };
+        let (grant, notices) = match (license, marketplace) {
+            (None, None) => (Grant::Community, Vec::new()),
+            (Some(license), None) => {
+                let (basis, notices) = license?;
+                (Grant::Enterprise(basis), notices)
+            }
+            (None, Some(marketplace)) => (Grant::Enterprise(Basis::Marketplace), marketplace?),
+            (Some(license), Some(marketplace)) => {
+                let (basis, notices) = license_or_agreement(license, marketplace)?;
+                (Grant::Enterprise(basis), notices)
+            }
         };
         *self.grant.write().unwrap_or_else(PoisonError::into_inner) = grant;
         Ok(notices)
@@ -233,15 +291,13 @@ impl LicensedEdition {
     /// [`EditionSource::recheck_license`].
     fn recheck(&self, today: NaiveDate) -> Result<(), Refusal> {
         match &*self.grant.read().unwrap_or_else(PoisonError::into_inner) {
-            Grant::Evaluation { customer, expiry } if today > *expiry => {
+            Grant::Enterprise(Basis::Evaluation { customer, expiry }) if today > *expiry => {
                 Err(Refusal::EvaluationStopped {
                     customer: customer.clone(),
                     expiry: *expiry,
                 })
             }
-            Grant::Community | Grant::Commercial | Grant::Evaluation { .. } | Grant::Cloud(_) => {
-                Ok(())
-            }
+            Grant::Community | Grant::Enterprise(_) | Grant::Cloud(_) => Ok(()),
         }
     }
 
@@ -256,6 +312,43 @@ impl LicensedEdition {
         *self.grant.write().unwrap_or_else(PoisonError::into_inner) =
             Grant::Cloud(initial.unwrap_or_default());
         Ok(())
+    }
+}
+
+/// What a License and a Marketplace Agreement grant together: whichever
+/// covers the build, with the other's refusal as a warning. An agreement
+/// outlasts an Evaluation License, which would stop Coral. Agreement
+/// settings that are refused refuse the start, as a configuration error in
+/// either source does (ADR 0050).
+fn license_or_agreement(
+    license: Result<(Basis, Vec<LicenseNotice>), Refusal>,
+    marketplace: Result<Vec<LicenseNotice>, MarketplaceRefusal>,
+) -> Result<(Basis, Vec<LicenseNotice>), Refusal> {
+    match (license, marketplace) {
+        (_, Err(refusal)) if refusal.is_refused_setting() => Err(Refusal::Marketplace(refusal)),
+        (Ok((Basis::Evaluation { .. }, _)), Ok(notices)) => Ok((Basis::Marketplace, notices)),
+        (Ok((grant, mut notices)), Ok(more)) => {
+            notices.extend(more);
+            Ok((grant, notices))
+        }
+        (Ok((grant, mut notices)), Err(refusal)) => {
+            notices.push(LicenseNotice::warning(format!(
+                "The License sets the Edition, since the Marketplace Agreement does not \
+                 cover this build: {refusal}"
+            )));
+            Ok((grant, notices))
+        }
+        (Err(refusal), Ok(mut notices)) => {
+            notices.push(LicenseNotice::warning(format!(
+                "The Marketplace Agreement sets the Edition, since the License does not \
+                 cover this build: {refusal}"
+            )));
+            Ok((Basis::Marketplace, notices))
+        }
+        (Err(license), Err(marketplace)) => Err(Refusal::Neither {
+            license: Box::new(license),
+            marketplace,
+        }),
     }
 }
 
@@ -306,6 +399,19 @@ enum Refusal {
     InvalidCloudEndpoint(String),
     /// A released build was pointed at a `[cloud]` origin outside Coral Cloud.
     UntrustedCloudOrigin,
+    /// The Marketplace Agreement, alone, does not cover this build.
+    Marketplace(MarketplaceRefusal),
+    /// Neither the License nor the Marketplace Agreement covers this build.
+    Neither {
+        license: Box<Refusal>,
+        marketplace: MarketplaceRefusal,
+    },
+}
+
+impl From<MarketplaceRefusal> for Refusal {
+    fn from(refusal: MarketplaceRefusal) -> Self {
+        Self::Marketplace(refusal)
+    }
 }
 
 /// What makes a text not a Coral License.
@@ -398,6 +504,15 @@ impl fmt::Display for Refusal {
                 "The configured [cloud] url must use https on api.withcoral.com or \
                  api.staging.withcoral.com in a released build.",
             ),
+            Self::Marketplace(refusal) => refusal.fmt(f),
+            Self::Neither {
+                license,
+                marketplace,
+            } => write!(
+                f,
+                "Neither the License nor the Marketplace Agreement covers this build. \
+                 {license} {marketplace}"
+            ),
         }
     }
 }
@@ -408,6 +523,7 @@ impl From<Refusal> for LicenseRefusal {
     }
 }
 
+#[async_trait::async_trait]
 impl EditionSource for LicensedEdition {
     fn edition(&self) -> Edition {
         self.grant
@@ -428,12 +544,12 @@ impl EditionSource for LicensedEdition {
         EditionReport::from_features(grant.edition(), features, |id| grant.feature_state(id))
     }
 
-    fn apply_license(
+    async fn apply_license_sources(
         &self,
-        license: Option<&Secret>,
+        sources: LicenseSources<'_>,
         today: NaiveDate,
     ) -> Result<Vec<LicenseNotice>, LicenseRefusal> {
-        Ok(self.apply(license.map(Secret::expose), today)?)
+        Ok(Box::pin(self.apply_sources(sources, today)).await?)
     }
 
     fn recheck_license(&self, today: NaiveDate) -> Result<(), LicenseRefusal> {
