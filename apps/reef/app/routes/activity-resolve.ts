@@ -1,5 +1,5 @@
 import { Code, ConnectError } from '@connectrpc/connect'
-import { data } from 'react-router'
+import { data, redirect } from 'react-router'
 import type { Route } from './+types/activity-resolve'
 import { ActivityRunState } from '@/generated/coral/management/v1/activity_pb'
 import { connectionState } from '@/lib/accounts.server'
@@ -26,7 +26,30 @@ async function sendWithOneRetry<Result>(send: () => Promise<Result>) {
 }
 const recording = () => data({ recording: true as const }, { status: 202 })
 
-export async function action({ request, context }: Route.ActionArgs) {
+/**
+ * The page that posted the form, as a path in Reef. A person can press a button before the page
+ * hydrates. The browser then posts the form as a page navigation and shows whatever this route
+ * answers, so the answer sends it back to that page, which shows the outcome.
+ */
+function postingPage(request: Request) {
+  if (request.headers.get('sec-fetch-mode') !== 'navigate') return undefined
+  const referer = request.headers.get('referer')
+  if (!referer || !URL.canParse(referer)) return '/'
+  const { origin, pathname, search } = new URL(referer)
+  // A path that starts with two slashes names another host.
+  if (origin !== request.headers.get('origin') || pathname.startsWith('//')) return '/'
+  return pathname + search
+}
+
+export async function action(args: Route.ActionArgs) {
+  const result = await resolve(args)
+  const page = postingPage(args.request)
+  // Thrown, so that a fetcher still reads this action's data alone.
+  if (page) throw redirect(page, 303)
+  return result
+}
+
+async function resolve({ request, context }: Route.ActionArgs) {
   const form = await mutationForm(request, context)
   try {
     const api = management(context).activity
