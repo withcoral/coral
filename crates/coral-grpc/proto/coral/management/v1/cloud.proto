@@ -125,6 +125,24 @@ message CloudBillingOption {
   bool contact_sales = 8;
   // Change the Owner can currently confirm, if any.
   CloudBillingChange change = 9;
+  // Optional comparison terms. The current subscription still uses the full terms above.
+  CloudBillingComparison comparison = 10;
+}
+
+// Text for comparing prices across billing periods. No field identifies an offer.
+message CloudBillingComparison {
+  // Options with the same period label appear together.
+  string period = 1;
+  // Optional savings shown beside the period label.
+  string savings = 2;
+  // Short display name within the period.
+  string name = 3;
+  // Price for comparison.
+  string price = 4;
+  // Unit of the comparison price.
+  string unit = 5;
+  // Amount and frequency actually billed.
+  string billing = 6;
 }
 
 // One change. The server validates the ID against current terms on submission.

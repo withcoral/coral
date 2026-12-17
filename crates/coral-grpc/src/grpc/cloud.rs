@@ -58,6 +58,14 @@ fn billing_wire(summary: CloudBilling) -> wire::CloudBilling {
                     highlights: plan.highlights,
                     current: plan.current,
                     contact_sales: plan.contact_sales,
+                    comparison: plan.comparison.map(|terms| wire::CloudBillingComparison {
+                        period: terms.period,
+                        savings: terms.savings.unwrap_or_default(),
+                        name: terms.name,
+                        price: terms.price,
+                        unit: terms.unit,
+                        billing: terms.billing,
+                    }),
                     change: plan.change.map(|change| wire::CloudBillingChange {
                         id: change.id,
                         label: change.label,

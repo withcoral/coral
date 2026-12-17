@@ -19,7 +19,7 @@ const team: BillingOption = {
   price: '$99',
   cadence: '/ month',
   allowance: '25,000 runs a month',
-  lead: 'Includes',
+  lead: '',
   highlights: ['Unlimited users and workspaces', 'Approvals, roles and groups'],
   current: true,
   contactSales: false,
@@ -31,8 +31,8 @@ const business: BillingOption = {
   name: 'Business',
   price: '$499',
   allowance: '100,000 runs a month',
-  lead: 'Everything in Team, plus',
-  highlights: ['External secret stores', 'Priority email support'],
+  lead: '',
+  highlights: ['Everything in Team', 'Support via Dedicated Slack / MS Teams Channel'],
 }
 
 const enterprise: BillingOption = {
@@ -41,8 +41,8 @@ const enterprise: BillingOption = {
   price: 'Custom',
   cadence: '',
   allowance: 'Annual contract',
-  lead: 'Everything in Business, plus',
-  highlights: ['An account manager'],
+  lead: 'From 800,000 runs a month',
+  highlights: ['Everything in Business, plus volume pricing', 'Run Coral in your own cloud (BYOC)'],
   current: false,
   contactSales: true,
 }
@@ -73,7 +73,7 @@ const scheduledChange = 'Switches to Team ($99/month) on Jan 10, 2027.'
 const scheduledPlans = [{ ...team, current: false }, { ...business, change: keep }, enterprise]
 
 const teamTrialFixture: CloudBillingView = {
-  plans: [team, { ...business, current: false, change: upgrade }, enterprise],
+  plans: [monthly(team), { ...monthly(business), current: false, change: upgrade }, enterprise],
   scheduledChange: null,
   overageRate: '$4.00 per 1,000 runs',
   portalLabel: 'Manage card & invoices',
@@ -136,7 +136,11 @@ async function stubAction(
     const selected = store.view.plans.find((plan) => plan.change?.id === id)
     if (!selected || form.has('plan')) throw new Response('Invalid form', { status: 400 })
     if (id === 'expired') {
-      store.view = teamTrialFixture
+      // Another owner changed the plan but kept the same billing period.
+      store.view = {
+        ...teamTrialFixture,
+        plans: [...teamTrialFixture.plans, { ...annual(team, '$948', '$79'), current: false }],
+      }
       return { error: 'Reload the page to get the latest billing settings.' }
     }
     store.view =
@@ -203,6 +207,7 @@ export const TeamFreeTrialSelfServe: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     await expect(canvas.getByRole('heading', { name: 'Team', level: 2 })).toBeVisible()
+    expect(canvas.queryByRole('radiogroup', { name: 'Billing period' })).toBeNull()
     await expect(canvas.getByText('Free trial (14 days left)')).toBeVisible()
     await expect(canvas.getByText('Payment: Card')).toBeVisible()
     await expect(canvas.getByText('1,200 of 25,000 included runs used')).toBeVisible()
@@ -253,6 +258,7 @@ export const AnnualOffer: Story = {
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
+    expect(canvas.queryByRole('radiogroup', { name: 'Billing period' })).toBeNull()
     expect(canvas.queryByRole('button', { name: 'Manage card & invoices' })).toBeNull()
     await userEvent.click(canvas.getByRole('button', { name: 'Choose Research' }))
     const dialog = within(await screen.findByRole('dialog', { name: 'Choose Research' }))
@@ -264,21 +270,49 @@ export const AnnualOffer: Story = {
   },
 }
 
+function monthly(plan: BillingOption) {
+  return {
+    ...plan,
+    comparison: {
+      period: 'Monthly',
+      savings: '',
+      name: plan.name,
+      price: plan.price,
+      unit: '/ month',
+      billing: 'Billed monthly',
+    },
+  }
+}
+
+function annual(plan: BillingOption, price: string, equivalent: string) {
+  return {
+    ...plan,
+    price,
+    cadence: '/ year',
+    comparison: {
+      period: 'Annual',
+      savings: 'Save 20%',
+      name: plan.name,
+      price: equivalent,
+      unit: '/ month',
+      billing: `${price} billed annually`,
+    },
+  }
+}
+
 export const SameNameTrialChange: Story = {
   args: {
     view: {
       ...teamTrialFixture,
       plans: [
-        team,
+        monthly(team),
         {
-          ...team,
-          price: '$990',
-          cadence: '/ year',
+          ...annual(team, '$948', '$79'),
           current: false,
           change: {
             id: 'opaque_trial_year',
             label: 'Choose annual billing',
-            confirmation: 'Switch to Team ($990/year) today. Your trial end date stays the same.',
+            confirmation: 'Switch to Team ($948/year) today. Your trial end date stays the same.',
             primary: false,
           },
         },
@@ -289,11 +323,15 @@ export const SameNameTrialChange: Story = {
     const canvas = within(canvasElement)
     const current = within(canvas.getByRole('region', { name: 'Current plan' }))
     await expect(current.getByText('$99 / month')).toBeVisible()
+    await expect(canvas.getByRole('radio', { name: 'Monthly' })).toBeChecked()
+    expect(canvas.queryByRole('button', { name: 'Choose annual billing' })).toBeNull()
+    await userEvent.click(canvas.getByRole('radio', { name: 'Annual Save 20%' }))
+    await expect(current.getByText('$99 / month')).toBeVisible()
     await userEvent.click(canvas.getByRole('button', { name: 'Choose annual billing' }))
     const dialog = within(await screen.findByRole('dialog', { name: 'Choose annual billing' }))
-    await waitFor(() => expect(dialog.getByText(/Switch to Team \(\$990\/year\)/)).toBeVisible())
+    await waitFor(() => expect(dialog.getByText(/Switch to Team \(\$948\/year\)/)).toBeVisible())
     await userEvent.click(dialog.getByRole('button', { name: 'Choose annual billing' }))
-    await expect(await current.findByText('$990 / year')).toBeVisible()
+    await expect(await current.findByText('$948 / year')).toBeVisible()
     await expect(current.getByRole('heading', { name: 'Team' })).toBeVisible()
   },
 }
@@ -307,7 +345,7 @@ export const SeparateRenewalAndUsage: Story = {
       trialDaysLeft: null,
       plans: [
         {
-          ...team,
+          ...monthly(team),
           current: false,
           change: {
             ...switchAtPeriodEnd,
@@ -317,7 +355,7 @@ export const SeparateRenewalAndUsage: Story = {
           },
         },
         {
-          ...business,
+          ...monthly(business),
           current: false,
           change: {
             ...switchAtPeriodEnd,
@@ -326,11 +364,14 @@ export const SeparateRenewalAndUsage: Story = {
             confirmation: 'Switch to Business ($499/month) on Dec 10, 2027.',
           },
         },
-        { ...team, price: '$990', cadence: '/ year · Renews Dec 10, 2027' },
         {
-          ...business,
-          price: '$4,990',
-          cadence: '/ year',
+          ...annual(team, '$948', '$79'),
+          name: 'Team Annual',
+          cadence: '/ year · Renews Dec 10, 2027',
+        },
+        {
+          ...annual(business, '$4,788', '$399'),
+          name: 'Business Annual',
           current: false,
           change: {
             ...upgrade,
@@ -346,14 +387,46 @@ export const SeparateRenewalAndUsage: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     const current = within(canvas.getByRole('region', { name: 'Current plan' }))
-    await expect(current.getByText('$990 / year · Renews Dec 10, 2027')).toBeVisible()
+    await expect(current.getByText('$948 / year · Renews Dec 10, 2027')).toBeVisible()
     await expect(current.getByText(/Usage resets Jan 10, 2027/)).toBeVisible()
-    await userEvent.click(canvas.getByRole('button', { name: 'Upgrade today' }))
+    const plans = within(canvas.getByRole('region', { name: 'Plans' }))
+    await expect(plans.getByRole('radio', { name: 'Annual Save 20%' })).toBeChecked()
+    await expect(plans.getByText('$399')).toBeVisible()
+    await expect(plans.getByText('$4,788 billed annually')).toBeVisible()
+    await expect(plans.getByText('Current plan')).toBeVisible()
+    expect(plans.queryByRole('button', { name: 'Switch at renewal' })).toBeNull()
+    await userEvent.click(plans.getByRole('radio', { name: 'Monthly' }))
+    await expect(plans.getByRole('button', { name: 'Switch at renewal' })).toBeVisible()
+    await expect(plans.getByRole('link', { name: 'Contact us' })).toBeVisible()
+    expect(plans.queryByText('Current plan')).toBeNull()
+    expect(plans.queryByRole('button', { name: 'Upgrade today' })).toBeNull()
+    await expect(current.getByText('$948 / year · Renews Dec 10, 2027')).toBeVisible()
+    await userEvent.click(plans.getByRole('radio', { name: 'Annual Save 20%' }))
+    await userEvent.click(plans.getByRole('button', { name: 'Upgrade today' }))
     const dialog = within(await screen.findByRole('dialog', { name: 'Upgrade today' }))
     await waitFor(() => expect(dialog.getByText('Pay the difference today.')).toBeVisible())
     await userEvent.click(dialog.getByRole('button', { name: 'Upgrade today' }))
-    await expect(await current.findByRole('heading', { name: 'Business' })).toBeVisible()
-    await expect(current.getByText('$4,990 / year')).toBeVisible()
+    await expect(await current.findByRole('heading', { name: 'Business Annual' })).toBeVisible()
+    await expect(current.getByText('$4,788 / year')).toBeVisible()
+  },
+}
+
+export const SinglePeriodSavings: Story = {
+  args: {
+    view: {
+      ...teamTrialFixture,
+      plans: [
+        annual(team, '$948', '$79'),
+        { ...annual(business, '$4,788', '$399'), current: false },
+        enterprise,
+      ],
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const plans = within(within(canvasElement).getByRole('region', { name: 'Plans' }))
+    expect(plans.queryByRole('radiogroup')).toBeNull()
+    await expect(plans.getByText('Annual')).toBeVisible()
+    await expect(plans.getByText('Save 20%')).toBeVisible()
   },
 }
 
@@ -362,17 +435,23 @@ export const StaleOffer: Story = {
     view: {
       ...teamTrialFixture,
       plans: [
-        team,
+        monthly(business),
         {
-          ...business,
+          ...annual(business, '$4,788', '$399'),
           current: false,
-          change: { ...upgrade, id: 'expired', label: 'Accept old terms' },
+          change: {
+            ...upgrade,
+            id: 'expired',
+            label: 'Accept old terms',
+            confirmation: 'Switch to Business Annual.',
+          },
         },
       ],
     },
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
+    await userEvent.click(canvas.getByRole('radio', { name: 'Annual Save 20%' }))
     await userEvent.click(canvas.getByRole('button', { name: 'Accept old terms' }))
     const dialog = within(await screen.findByRole('dialog', { name: 'Accept old terms' }))
     await waitFor(() =>
@@ -380,6 +459,7 @@ export const StaleOffer: Story = {
     )
     await userEvent.click(dialog.getByRole('button', { name: 'Accept old terms' }))
     await expect(await canvas.findByRole('button', { name: 'Upgrade to Business' })).toBeVisible()
+    await expect(canvas.getByRole('radio', { name: 'Monthly' })).toBeChecked()
     await waitFor(() =>
       expect(screen.getByText('Reload the page to get the latest billing settings.')).toBeVisible(),
     )

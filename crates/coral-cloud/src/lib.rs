@@ -199,6 +199,26 @@ pub struct BillingOption {
     pub contact_sales: bool,
     /// Change the Owner can currently confirm, if any.
     pub change: Option<BillingChange>,
+    /// Optional terms for comparing prices across billing periods.
+    pub comparison: Option<BillingComparison>,
+}
+
+/// Display text only. An offer is still accepted by its opaque change ID.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BillingComparison {
+    /// Options with the same period label appear together.
+    pub period: String,
+    /// Optional savings beside the period label.
+    pub savings: Option<String>,
+    /// Short display name within the period.
+    pub name: String,
+    /// Price for comparison.
+    pub price: String,
+    /// Unit of the comparison price.
+    pub unit: String,
+    /// Amount and frequency actually billed.
+    pub billing: String,
 }
 
 /// An offer to change the Subscription.

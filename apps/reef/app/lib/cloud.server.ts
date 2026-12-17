@@ -51,6 +51,14 @@ export function cloudBillingView(billing: CloudBilling, nowMs = Date.now()): Clo
   }
   return {
     plans: display.plans.map((plan) => ({
+      comparison: plan.comparison && {
+        period: plan.comparison.period,
+        savings: plan.comparison.savings,
+        name: plan.comparison.name,
+        price: plan.comparison.price,
+        unit: plan.comparison.unit,
+        billing: plan.comparison.billing,
+      },
       name: plan.name,
       price: plan.price,
       cadence: plan.cadence,

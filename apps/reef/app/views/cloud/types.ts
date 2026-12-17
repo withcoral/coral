@@ -12,6 +12,14 @@ export type CloudSubscriptionStateId =
 export type CloudCollectionMethodId = 'charge_automatically' | 'send_invoice'
 
 export interface BillingOption {
+  comparison?: {
+    period: string
+    savings: string
+    name: string
+    price: string
+    unit: string
+    billing: string
+  }
   name: string
   price: string
   cadence: string
