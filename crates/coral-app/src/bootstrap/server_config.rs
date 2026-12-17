@@ -313,7 +313,7 @@ pub(crate) struct DeploymentConfig {
     embedder_cores: std::num::NonZeroUsize,
     update_check: bool,
     credential_key_env: Option<String>,
-    /// Where the License is, and the AWS Marketplace contract to check.
+    /// Where the License is, and the AWS Marketplace Agreement to check.
     /// None without `[license]`.
     license: Option<LicenseConfig>,
     /// Managed cloud control-plane endpoint and Cell token variable. None without `[cloud]`.
@@ -494,7 +494,7 @@ impl DeploymentConfig {
         }
     }
 
-    /// The AWS Marketplace contract to check, or `None` without
+    /// The AWS Marketplace Agreement to check, or `None` without
     /// `[license.aws_marketplace]`. Without a `region` setting, the region
     /// is the one `aws` says Coral runs in.
     ///

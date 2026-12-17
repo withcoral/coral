@@ -1,4 +1,4 @@
-//! The saved end of each marketplace contract that sets the Edition.
+//! The saved end of each Marketplace Agreement that sets the Edition.
 
 use std::sync::Arc;
 
@@ -6,7 +6,7 @@ use coral_db::{Database, UnixNanos};
 
 mod repository;
 
-/// The end of each marketplace contract, such as an AWS Marketplace
+/// The end of each Marketplace Agreement, such as an AWS Marketplace
 /// Agreement, as a check last read it from the marketplace. Every Coral
 /// Instance shares it, so one that cannot reach the marketplace still starts
 /// on the end another saved.

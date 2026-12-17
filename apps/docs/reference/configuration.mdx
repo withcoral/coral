@@ -214,7 +214,7 @@ product_id = "prod-q653n3a26keu6"
 | `region`     | The AWS region in which Coral calls AWS License Manager      | No       | `AWS_REGION`, else `AWS_DEFAULT_REGION`       |
 | `endpoint`   | The origin of AWS License Manager, such as a test server     | No       | The License Manager endpoint of `region`      |
 
-When Coral starts, it checks the agreement with AWS License Manager. If neither the variables nor `region` name a region, Coral does not start, and the error names `license.aws_marketplace.region`. You can set this table beside `key` or `key_env`. Coral then runs as the Enterprise Edition when either one covers the build. You cannot set it with `[cloud]`.
+When Coral starts, it checks the agreement with AWS License Manager. If neither the variables nor `region` name a region, Coral does not start, and the error names `license.aws_marketplace.region`. You can set this table beside `key` or `key_env`. Coral then runs as the Enterprise Edition when either one covers the build. You cannot set it with `[cloud]`. A released build takes only the product ID of the Coral Enterprise Edition listing, and refuses `endpoint`, which is for tests.
 
 ### `[[secret_stores]]`
 

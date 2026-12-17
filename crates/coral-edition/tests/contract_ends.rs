@@ -1,4 +1,4 @@
-//! Every Coral Instance reads the end of a marketplace contract that one of
+//! Every Coral Instance reads the end of a Marketplace Agreement that one of
 //! them saved.
 
 use coral_db::UnixNanos;

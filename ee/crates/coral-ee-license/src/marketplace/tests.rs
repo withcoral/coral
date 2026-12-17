@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Coral-Enterprise
 
-//! The AWS Marketplace contract as an Edition source, against a fake AWS
+//! An AWS Marketplace Agreement as an Edition source, against a fake AWS
 //! License Manager and a test database.
 
 #![expect(
@@ -53,13 +53,15 @@ fn instant(text: &str) -> UnixNanos {
     )
 }
 
-/// A released build, released on `release_date`, that trusts `signer`.
+/// A development build, dated `release_date`, that trusts `signer`. Only a
+/// build that is not released takes the fake License Manager's endpoint.
 fn build(release_date: &str, signer: &Signer) -> LicensedEdition {
-    LicensedEdition::new(
-        Keys::new(&[&signer.public()], &[]).expect("keys"),
-        Build::Released(date(release_date)),
-    )
-    .with_checkout_retries(vec![Duration::ZERO])
+    build_as(Build::Development(date(release_date)), signer)
+}
+
+fn build_as(build: Build, signer: &Signer) -> LicensedEdition {
+    LicensedEdition::new(Keys::new(&[&signer.public()], &[]).expect("keys"), build)
+        .with_checkout_retries(vec![Duration::ZERO])
 }
 
 /// A throwaway License signing key.
@@ -513,7 +515,7 @@ async fn a_failed_check_in_warns_and_still_starts_enterprise() {
     );
 }
 
-// Catches: a License and an AWS Marketplace contract that refuse the start
+// Catches: a License and an AWS Marketplace Agreement that refuse the start
 // when only one of them covers the build, or that start it when neither
 // does.
 #[tokio::test]
@@ -584,4 +586,66 @@ async fn an_agreement_ending_within_60_days_warns_to_renew() {
         .expect("covered");
 
     assert!(says(&notices, NoticeLevel::Warning, "Renew"), "{notices:?}");
+}
+
+// Catches: a released build that lets another seller's listing, or a server
+// that is not AWS, set the Edition.
+#[tokio::test]
+async fn a_released_build_takes_only_the_enterprise_listing_from_aws_itself() {
+    for (case, product_id, endpoint, says) in [
+        (
+            "another listing",
+            "prod-other1234",
+            false,
+            "prod-q653n3a26keu6",
+        ),
+        (
+            "a test endpoint",
+            PRODUCT,
+            true,
+            "license.aws_marketplace.endpoint",
+        ),
+    ] {
+        let deployment = Deployment::new().await;
+        deployment.entitled().await;
+        let mut check = deployment.check();
+        let Marketplace::Aws { settings, .. } = &mut check.marketplace else {
+            unreachable!("the check is AWS's")
+        };
+        settings.product_id = product_id.to_owned();
+        if !endpoint {
+            settings.endpoint = None;
+        }
+        let edition = build_as(Build::Released(date("2027-01-01")), &Signer::new());
+
+        let refusal = apply(&edition, None, Some(check))
+            .await
+            .expect_err(case)
+            .to_string();
+
+        assert_eq!(edition.edition(), Edition::Community, "{case}");
+        assert!(refusal.contains(says), "{case}: {says:?} in {refusal}");
+        assert!(
+            deployment.aws.received_requests().await.unwrap().is_empty(),
+            "{case}: nothing calls AWS"
+        );
+    }
+}
+
+// Catches: a License alone that reaches for a Marketplace Agreement, so that
+// a direct install calls AWS.
+#[tokio::test]
+async fn a_license_alone_sets_the_edition_without_calling_a_marketplace() {
+    let deployment = Deployment::new().await;
+    deployment.entitled().await;
+    let signer = Signer::new();
+    let edition = build("2027-01-01", &signer);
+
+    apply(&edition, Some(&signer.license("2027-06-30")), None)
+        .await
+        .expect("a covering License");
+
+    assert_eq!(edition.edition(), Edition::Enterprise);
+    assert!(deployment.aws.received_requests().await.unwrap().is_empty());
+    assert_eq!(deployment.ends().read(CONTRACT).await.unwrap(), None);
 }

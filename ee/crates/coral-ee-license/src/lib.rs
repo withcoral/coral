@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Coral-Enterprise
 
 //! Sets the Edition and active Enterprise Features from a License (ADR 0038),
-//! an AWS Marketplace contract, or `[cloud]`.
+//! a Marketplace Agreement, or `[cloud]`.
 //!
 //! A License is one line: a PASETO `v4.public` token signed under the
 //! implicit assertion `coral-license`, whose footer names the signing key by
@@ -12,10 +12,9 @@
 //! on or before `exp_date`: Coral refuses to start after that, and a running
 //! Coral stops when the periodic recheck finds it passed.
 //!
-//! An AWS Marketplace contract covers a build the same way, up to the end of
-//! the Marketplace Agreement that AWS License Manager reports (see
-//! [`marketplace`]). With both a License and a contract, either one that
-//! covers the build sets Enterprise.
+//! A Marketplace Agreement covers a build the same way, up to its end, which
+//! the marketplace reports (see [`marketplace`]). With both a License and an
+//! agreement, either one that covers the build sets Enterprise.
 //!
 //! A managed cloud deployment uses `[cloud]` instead of a License, enabling
 //! strictly the Enterprise Features granted by the control plane. A released
@@ -102,8 +101,8 @@ enum Grant {
     Community,
     /// A Commercial License that covers this build.
     Commercial,
-    /// A marketplace contract whose agreement ended on or after this build's
-    /// Release Date.
+    /// A Marketplace Agreement that ended on or after this build's Release
+    /// Date.
     Marketplace,
     /// An Evaluation License, which stops Coral once the clock passes
     /// `expiry`. Until Coral stops, the Edition stays Enterprise, so no
@@ -154,9 +153,11 @@ impl LicensedEdition {
     }
 
     /// The same source, waiting `delays` before each retry of a marketplace
-    /// checkout that another Coral Instance may have held the unit for.
+    /// checkout that another Coral Instance may have held the unit for, so
+    /// that a test need not wait.
+    #[cfg(test)]
     #[must_use]
-    pub fn with_checkout_retries(mut self, delays: Vec<Duration>) -> Self {
+    pub(crate) fn with_checkout_retries(mut self, delays: Vec<Duration>) -> Self {
         self.checkout_retries = delays;
         self
     }
@@ -239,22 +240,7 @@ impl LicensedEdition {
         Ok((Grant::Evaluation { customer, expiry }, notices))
     }
 
-    /// Takes the License the deployment configures, alone.
-    #[cfg(test)]
-    fn apply(
-        &self,
-        license: Option<&str>,
-        today: NaiveDate,
-    ) -> Result<Vec<LicenseNotice>, Refusal> {
-        let (grant, notices) = match license {
-            None => (Grant::Community, Vec::new()),
-            Some(license) => self.decide(license, today)?,
-        };
-        *self.grant.write().unwrap_or_else(PoisonError::into_inner) = grant;
-        Ok(notices)
-    }
-
-    /// Takes the License and the marketplace contract the deployment
+    /// Takes the License and the Marketplace Agreement the deployment
     /// configures. Either one that covers this build sets Enterprise; the
     /// other's refusal is then only a warning. See
     /// [`EditionSource::apply_license`].
@@ -267,15 +253,9 @@ impl LicensedEdition {
             .license
             .map(|license| self.decide(license.expose(), today));
         let marketplace = match sources.marketplace {
-            Some(check) => Some(
-                marketplace::decide(
-                    check,
-                    self.build.release_date(),
-                    today,
-                    &self.checkout_retries,
-                )
-                .await,
-            ),
+            Some(check) => {
+                Some(marketplace::decide(check, self.build, today, &self.checkout_retries).await)
+            }
             None => None,
         };
         let (grant, notices) = match (license, marketplace) {
@@ -320,8 +300,8 @@ impl LicensedEdition {
     }
 }
 
-/// What a License and a marketplace contract grant together: whichever
-/// covers the build, with the other's refusal as a warning. A contract
+/// What a License and a Marketplace Agreement grant together: whichever
+/// covers the build, with the other's refusal as a warning. An agreement
 /// outlasts an Evaluation License, which would stop Coral.
 fn either(
     license: Result<(Grant, Vec<LicenseNotice>), Refusal>,
@@ -335,14 +315,14 @@ fn either(
         }
         (Ok((grant, mut notices)), Err(refusal)) => {
             notices.push(LicenseNotice::warning(format!(
-                "The License sets the Edition, since the AWS Marketplace Agreement does not \
+                "The License sets the Edition, since the Marketplace Agreement does not \
                  cover this build: {refusal}"
             )));
             Ok((grant, notices))
         }
         (Err(refusal), Ok(mut notices)) => {
             notices.push(LicenseNotice::warning(format!(
-                "The AWS Marketplace Agreement sets the Edition, since the License does not \
+                "The Marketplace Agreement sets the Edition, since the License does not \
                  cover this build: {refusal}"
             )));
             Ok((Grant::Marketplace, notices))
@@ -401,9 +381,9 @@ enum Refusal {
     InvalidCloudEndpoint(String),
     /// A released build was pointed at a `[cloud]` origin outside Coral Cloud.
     UntrustedCloudOrigin,
-    /// The marketplace contract, alone, does not cover this build.
+    /// The Marketplace Agreement, alone, does not cover this build.
     Marketplace(MarketplaceRefusal),
-    /// Neither the License nor the marketplace contract covers this build.
+    /// Neither the License nor the Marketplace Agreement covers this build.
     Neither {
         license: Box<Refusal>,
         marketplace: MarketplaceRefusal,
@@ -512,7 +492,7 @@ impl fmt::Display for Refusal {
                 marketplace,
             } => write!(
                 f,
-                "Neither the License nor the AWS Marketplace Agreement covers this build. \
+                "Neither the License nor the Marketplace Agreement covers this build. \
                  {license} {marketplace}"
             ),
         }

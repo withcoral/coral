@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Coral-Enterprise
 
-//! AWS License Manager's answer for an AWS Marketplace contract: one
+//! AWS License Manager's answer for an AWS Marketplace Agreement: one
 //! provisional checkout of the listing's one unit, the license's end, and the
 //! unit checked straight back in.
 //!
@@ -14,6 +14,9 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use coral_aws::AwsIdentity;
 use coral_edition::AwsMarketplace;
+
+use super::Listing;
+use crate::Build;
 use reqwest::StatusCode;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
 use serde::de::DeserializeOwned;
@@ -23,6 +26,19 @@ use url::Url;
 const SERVICE: &str = "license-manager";
 const CONTENT: &str = "application/x-amz-json-1.1";
 const SECURITY_TOKEN: &str = "x-amz-security-token";
+
+/// What AWS Marketplace's agreement is called, and the section of
+/// `config.toml` that turns its check on.
+pub(crate) const LISTING: Listing = Listing {
+    agreement: "AWS Marketplace Agreement",
+    section: "[license.aws_marketplace]",
+};
+
+/// The product ID of the Coral Enterprise Edition listing. Every AWS
+/// Marketplace license has the same issuer, so a released build accepts this
+/// listing's alone: another seller's listing could carry an `enterprise`
+/// entitlement too.
+const ENTERPRISE_PRODUCT: &str = "prod-q653n3a26keu6";
 
 /// The issuer of every AWS Marketplace license.
 const MARKETPLACE_ISSUER: &str = "aws:294406891311:AWS/Marketplace:issuer-fingerprint";
@@ -53,6 +69,10 @@ pub(crate) enum Failure {
     Malformed,
     /// Coral knows no License Manager endpoint for the region.
     NoEndpoint { region: String },
+    /// A released build was given another listing's product ID.
+    OtherProduct { product_id: String },
+    /// A released build was given an endpoint, which is for tests.
+    TestEndpoint,
 }
 
 impl Failure {
@@ -94,6 +114,15 @@ impl fmt::Display for Failure {
             Self::Malformed => {
                 f.write_str("AWS License Manager answered in a form Coral does not read.")
             }
+            Self::OtherProduct { product_id } => write!(
+                f,
+                "license.aws_marketplace.product_id is {product_id}, which is not the Coral \
+                 Enterprise Edition listing. Set it to {ENTERPRISE_PRODUCT}."
+            ),
+            Self::TestEndpoint => f.write_str(
+                "license.aws_marketplace.endpoint is for tests, and a released build calls AWS \
+                 License Manager in its region only. Remove the endpoint.",
+            ),
             Self::NoEndpoint { region } => write!(
                 f,
                 "Coral knows no AWS License Manager endpoint for region {region}. Set \
@@ -101,6 +130,23 @@ impl fmt::Display for Failure {
             ),
         }
     }
+}
+
+/// Refuses, in a released build, settings that would let a server other than
+/// AWS's, or a listing other than Coral's, set the Edition.
+pub(crate) fn check_settings(settings: &AwsMarketplace, build: Build) -> Result<(), Failure> {
+    if !matches!(build, Build::Released(_)) {
+        return Ok(());
+    }
+    if settings.product_id != ENTERPRISE_PRODUCT {
+        return Err(Failure::OtherProduct {
+            product_id: settings.product_id.clone(),
+        });
+    }
+    if settings.endpoint.is_some() {
+        return Err(Failure::TestEndpoint);
+    }
+    Ok(())
 }
 
 /// The name the end of the contract for `product_id` is saved under.

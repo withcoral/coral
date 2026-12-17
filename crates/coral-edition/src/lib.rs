@@ -4,7 +4,7 @@
 //! This crate owns the Edition's type and its check. What sets the Edition,
 //! such as a License or a managed cloud control plane, lives elsewhere and
 //! plugs in as an [`EditionSource`]. Startup hands the source the License and
-//! the marketplace contract the deployment configures, once, through
+//! the Marketplace Agreement the deployment configures, once, through
 //! [`EditionCheck::apply_license`] (or
 //! configures `[cloud]` through [`EditionCheck::configure_cloud`]), and a
 //! periodic pass asks it, through [`EditionCheck::recheck_license`], whether
@@ -120,7 +120,7 @@ pub trait EditionSource: Send + Sync {
         EditionReport::from_features(self.edition(), features, |id| self.feature_state(id))
     }
 
-    /// Takes the License and the marketplace contract the deployment
+    /// Takes the License and the Marketplace Agreement the deployment
     /// configures, once at startup and before anything asks for the
     /// Edition, and returns what startup should log about them.
     ///
@@ -147,7 +147,7 @@ pub trait EditionSource: Send + Sync {
         });
         let marketplace = sources.marketplace.map(|_| {
             LicenseNotice::warning(
-                "This build reads no marketplace contract, so it ignores the configured one.",
+                "This build reads no Marketplace Agreement, so it ignores the configured one.",
             )
         });
         Ok(license.into_iter().chain(marketplace).collect())
@@ -279,7 +279,7 @@ impl EditionCheck {
         self.0.edition()
     }
 
-    /// Hands the source the License and the marketplace contract the
+    /// Hands the source the License and the Marketplace Agreement the
     /// deployment configures, once at startup. See [`EditionSource::apply_license`].
     ///
     /// # Errors

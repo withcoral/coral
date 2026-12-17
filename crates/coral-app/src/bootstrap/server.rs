@@ -774,7 +774,7 @@ async fn boot_cloud_module(
 
 /// Configures the launching binary's Edition source from `[license]`, once,
 /// and returns what to log about it once telemetry starts. A License or an
-/// AWS Marketplace contract Coral must not start with refuses the start.
+/// AWS Marketplace Agreement Coral must not start with refuses the start.
 /// Without `[license.aws_marketplace]`, nothing calls AWS.
 ///
 /// The clock is read once for the date. Only an Evaluation License, and the

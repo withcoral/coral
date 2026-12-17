@@ -1,5 +1,5 @@
 //! What startup hands an [`EditionSource`](crate::EditionSource): the
-//! License and the marketplace contract the deployment configures.
+//! License and the Marketplace Agreement the deployment configures.
 
 use std::sync::Arc;
 
@@ -14,12 +14,12 @@ use crate::ContractEnds;
 pub struct LicenseSources<'a> {
     /// The License, from `key` or `key_env`.
     pub license: Option<&'a Secret>,
-    /// The marketplace contract to check, from a section such as
+    /// The Marketplace Agreement to check, from a section such as
     /// `[license.aws_marketplace]`.
     pub marketplace: Option<MarketplaceCheck>,
 }
 
-/// A marketplace contract to check at startup, and what the check needs to
+/// A Marketplace Agreement to check at startup, and what the check needs to
 /// reach the marketplace and keep what it learns.
 pub struct MarketplaceCheck {
     /// The marketplace, and how to reach it.
