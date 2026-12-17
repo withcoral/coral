@@ -1,0 +1,420 @@
+// SPDX-License-Identifier: LicenseRef-Coral-Enterprise
+
+//! AWS License Manager's answer for an AWS Marketplace contract: one
+//! provisional checkout of the listing's one unit, the license's end, and the
+//! unit checked straight back in.
+//!
+//! `coral-aws` finds the credentials outside the outbound policy (ADR 0041).
+//! Each call goes through `coral-outbound`, signed with `SigV4`.
+
+use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use coral_aws::AwsIdentity;
+use coral_edition::AwsMarketplace;
+use reqwest::StatusCode;
+use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+const SERVICE: &str = "license-manager";
+const CONTENT: &str = "application/x-amz-json-1.1";
+const SECURITY_TOKEN: &str = "x-amz-security-token";
+
+/// The issuer of every AWS Marketplace license.
+const MARKETPLACE_ISSUER: &str = "aws:294406891311:AWS/Marketplace:issuer-fingerprint";
+
+/// The Enterprise listing's one contract dimension.
+const ENTITLEMENT: &str = "enterprise";
+
+/// How long one call to License Manager may take.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The largest answer Coral reads from License Manager.
+const BODY_LIMIT: usize = 1 << 20;
+
+/// Why License Manager gave no end. Each says what the operator can fix.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Failure {
+    /// The account has no License Manager service-linked role.
+    ServiceLinkedRole,
+    /// No credentials, or AWS refused the credentials or the call.
+    Permission,
+    /// Coral could not reach License Manager, or it failed or throttled.
+    Unreachable { endpoint: String },
+    /// The account holds no entitlement free to check out.
+    NoEntitlement { product_id: String },
+    /// License Manager refused the call for another reason, by AWS's code.
+    Refused { code: String },
+    /// License Manager answered in a form Coral does not read.
+    Malformed,
+    /// Coral knows no License Manager endpoint for the region.
+    NoEndpoint { region: String },
+}
+
+impl Failure {
+    /// Whether another Coral Instance may hold the license's one unit for
+    /// the moment of its own check, so a checkout soon after may pass.
+    pub(crate) const fn may_be_held(&self) -> bool {
+        matches!(self, Self::NoEntitlement { .. })
+    }
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ServiceLinkedRole => f.write_str(
+                "AWS License Manager has no service-linked role in this AWS account. Create it \
+                 once: run `aws iam create-service-linked-role --aws-service-name \
+                 license-manager.amazonaws.com`, or open License Manager in the AWS console.",
+            ),
+            Self::Permission => f.write_str(
+                "AWS refused Coral's call to License Manager, or Coral found no AWS credentials. \
+                 Give Coral's service account an IAM role with the managed policy \
+                 AWSLicenseManagerConsumptionPolicy.",
+            ),
+            Self::Unreachable { endpoint } => write!(
+                f,
+                "Coral could not reach AWS License Manager at {endpoint}. Open network access \
+                 to it. On a private cluster, add License Manager's PrivateLink endpoint."
+            ),
+            Self::NoEntitlement { product_id } => write!(
+                f,
+                "This AWS account holds no Coral Enterprise Edition entitlement for {product_id}. \
+                 Accept a private offer for the listing in this account. If you have, another \
+                 Coral Instance may hold the license's one unit: start this one again in a few \
+                 minutes."
+            ),
+            Self::Refused { code } => {
+                write!(f, "AWS License Manager refused Coral's check with {code}.")
+            }
+            Self::Malformed => {
+                f.write_str("AWS License Manager answered in a form Coral does not read.")
+            }
+            Self::NoEndpoint { region } => write!(
+                f,
+                "Coral knows no AWS License Manager endpoint for region {region}. Set \
+                 license.aws_marketplace.endpoint."
+            ),
+        }
+    }
+}
+
+/// The name the end of the contract for `product_id` is saved under.
+pub(crate) fn contract(product_id: &str) -> String {
+    format!("aws-marketplace:{product_id}")
+}
+
+/// What a check found: the agreement's end, and whether the unit went back.
+pub(crate) struct Agreement {
+    pub(crate) end: DateTime<Utc>,
+    /// Why the unit could not be checked back in, if it could not.
+    pub(crate) check_in: Result<(), Failure>,
+}
+
+/// License Manager in one region, called as the AWS identity Coral runs as.
+pub(crate) struct LicenseManager {
+    client: coral_outbound::Client,
+    endpoint: Url,
+    region: String,
+    product_id: String,
+    identity: AwsIdentity,
+    clock: Arc<dyn coral_db::Clock>,
+}
+
+impl LicenseManager {
+    /// License Manager for `settings`. Nothing is sent until [`Self::check`].
+    pub(crate) fn new(
+        settings: AwsMarketplace,
+        environment: &coral_aws::Environment,
+        policy: coral_outbound::DestinationPolicy,
+        clock: Arc<dyn coral_db::Clock>,
+    ) -> Result<Self, Failure> {
+        let AwsMarketplace {
+            product_id,
+            region,
+            endpoint,
+        } = settings;
+        let endpoint = match endpoint {
+            Some(endpoint) => endpoint,
+            None => regional_endpoint(&region).ok_or_else(|| Failure::NoEndpoint {
+                region: region.clone(),
+            })?,
+        };
+        let identity = coral_aws::Settings::in_any_account(&region)
+            .and_then(|settings| AwsIdentity::new(settings, SERVICE, environment))
+            .map_err(|_unusable| Failure::Permission)?;
+        let client = coral_outbound::Client::new(policy, REQUEST_TIMEOUT).map_err(|_error| {
+            Failure::Unreachable {
+                endpoint: endpoint.to_string(),
+            }
+        })?;
+        Ok(Self {
+            client,
+            endpoint,
+            region,
+            product_id,
+            identity,
+            clock,
+        })
+    }
+
+    /// Checks out the listing's one unit, reads the license's end, and
+    /// checks the unit back in, so that no Coral Instance keeps it.
+    pub(crate) async fn check(&self) -> Result<Agreement, Failure> {
+        let checkout: CheckoutAnswer = self
+            .call(
+                "CheckoutLicense",
+                &CheckoutLicense {
+                    product_sku: &self.product_id,
+                    checkout_type: "PROVISIONAL",
+                    key_fingerprint: MARKETPLACE_ISSUER,
+                    entitlements: [EntitlementData {
+                        name: ENTITLEMENT,
+                        unit: "Count",
+                        value: "1",
+                    }],
+                    client_token: uuid::Uuid::new_v4().to_string(),
+                },
+            )
+            .await?;
+        let license = self
+            .call::<_, LicenseAnswer>(
+                "GetLicense",
+                &GetLicense {
+                    license_arn: &checkout.license_arn,
+                },
+            )
+            .await;
+        let check_in = self
+            .call::<_, serde::de::IgnoredAny>(
+                "CheckInLicense",
+                &CheckInLicense {
+                    license_consumption_token: &checkout.license_consumption_token,
+                },
+            )
+            .await
+            .map(drop);
+        let end = license?
+            .license
+            .validity
+            .end
+            .as_deref()
+            .and_then(|end| DateTime::parse_from_rfc3339(end).ok())
+            .ok_or(Failure::Malformed)?;
+        Ok(Agreement {
+            end: end.with_timezone(&Utc),
+            check_in,
+        })
+    }
+
+    /// Calls `operation` with `body`, and reads its answer.
+    async fn call<B: Serialize, A: DeserializeOwned>(
+        &self,
+        operation: &str,
+        body: &B,
+    ) -> Result<A, Failure> {
+        let unreachable = || Failure::Unreachable {
+            endpoint: self.endpoint.to_string(),
+        };
+        let body = serde_json::to_vec(body).map_err(|_error| Failure::Malformed)?;
+        let mut request = http::Request::post(self.endpoint.as_str())
+            .header(CONTENT_TYPE, CONTENT)
+            .header("x-amz-target", format!("AWSLicenseManager.{operation}"))
+            .body(body)
+            .map_err(|_error| Failure::Malformed)?;
+        self.identity
+            .sign(
+                &mut request,
+                SERVICE,
+                &self.region,
+                self.clock.now().to_system_time(),
+            )
+            .await
+            .map_err(|error| {
+                if error.is_permission_denied() {
+                    Failure::Permission
+                } else {
+                    unreachable()
+                }
+            })?;
+        for name in [AUTHORIZATION.as_str(), SECURITY_TOKEN] {
+            if let Some(value) = request.headers_mut().get_mut(name) {
+                value.set_sensitive(true);
+            }
+        }
+        let (parts, body) = request.into_parts();
+        let response = self
+            .client
+            .post(self.endpoint.as_str())
+            .map_err(|_error| unreachable())?
+            .headers(parts.headers)
+            .body(body)
+            .send()
+            .await
+            .map_err(|_error| unreachable())?;
+        let status = response.status();
+        let error_type = response
+            .headers()
+            .get("x-amzn-errortype")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let body = coral_outbound::read_bounded_body(response, BODY_LIMIT)
+            .await
+            .map_err(|_error| unreachable())?;
+        if status == StatusCode::OK {
+            return serde_json::from_slice(&body).map_err(|_error| Failure::Malformed);
+        }
+        if status.is_server_error()
+            || status.is_redirection()
+            || status == StatusCode::TOO_MANY_REQUESTS
+        {
+            return Err(unreachable());
+        }
+        Err(self.failure(status, error_type.as_deref(), &body))
+    }
+
+    /// What a 4xx answer means.
+    fn failure(&self, status: StatusCode, header: Option<&str>, body: &[u8]) -> Failure {
+        #[derive(Deserialize)]
+        struct Error {
+            #[serde(rename = "__type")]
+            error_type: Option<String>,
+            #[serde(alias = "Message")]
+            message: Option<String>,
+        }
+        let error = serde_json::from_slice::<Error>(body).ok();
+        let message = error.as_ref().and_then(|error| error.message.as_deref());
+        if message.is_some_and(|message| message.contains("Service role not found")) {
+            return Failure::ServiceLinkedRole;
+        }
+        let from_body = error.as_ref().and_then(|error| error.error_type.as_deref());
+        match header.or(from_body).map(error_code) {
+            Some(
+                "ThrottlingException"
+                | "Throttling"
+                | "RateLimitExceededException"
+                | "ServerInternalException"
+                | "RequestTimeout",
+            ) => Failure::Unreachable {
+                endpoint: self.endpoint.to_string(),
+            },
+            Some(
+                "NoEntitlementsAllowedException"
+                | "EntitlementNotAllowedException"
+                | "ResourceNotFoundException",
+            ) => Failure::NoEntitlement {
+                product_id: self.product_id.clone(),
+            },
+            Some(
+                "AccessDeniedException"
+                | "AuthorizationException"
+                | "UnrecognizedClientException"
+                | "InvalidClientTokenId"
+                | "InvalidSignatureException"
+                | "SignatureDoesNotMatch"
+                | "IncompleteSignature"
+                | "MissingAuthenticationToken"
+                | "ExpiredTokenException",
+            ) => Failure::Permission,
+            _ if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) => {
+                Failure::Permission
+            }
+            Some(code) if is_error_code(code) => Failure::Refused {
+                code: code.to_owned(),
+            },
+            _ => Failure::Malformed,
+        }
+    }
+}
+
+/// AWS's License Manager endpoint for `region`, in the `aws`, `aws-cn` and
+/// `aws-us-gov` partitions. `None` for a region of an isolated partition,
+/// whose endpoint has another domain.
+fn regional_endpoint(region: &str) -> Option<Url> {
+    let mut parts = region.split('-');
+    let (Some(area), Some(location)) = (parts.next(), parts.next()) else {
+        return None;
+    };
+    if location.starts_with("iso") {
+        return None;
+    }
+    let domain = if area == "cn" {
+        "amazonaws.com.cn"
+    } else {
+        "amazonaws.com"
+    };
+    Url::parse(&format!("https://{SERVICE}.{region}.{domain}/")).ok()
+}
+
+/// The bare error code in an AWS error type, which may carry a namespace
+/// before `#` and a URL after `:`.
+fn error_code(error_type: &str) -> &str {
+    let code = error_type.rsplit('#').next().unwrap_or(error_type);
+    code.split(':').next().unwrap_or(code)
+}
+
+/// Whether `code` looks like an AWS error code, so that a refusal may repeat
+/// it: a short word of ASCII letters.
+fn is_error_code(code: &str) -> bool {
+    !code.is_empty() && code.len() <= 64 && code.chars().all(|c| c.is_ascii_alphabetic())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct CheckoutLicense<'a> {
+    #[serde(rename = "ProductSKU")]
+    product_sku: &'a str,
+    checkout_type: &'a str,
+    key_fingerprint: &'a str,
+    entitlements: [EntitlementData<'a>; 1],
+    client_token: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct EntitlementData<'a> {
+    name: &'a str,
+    unit: &'a str,
+    value: &'a str,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct CheckoutAnswer {
+    license_consumption_token: String,
+    license_arn: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct GetLicense<'a> {
+    license_arn: &'a str,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct LicenseAnswer {
+    license: LicenseBody,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct LicenseBody {
+    validity: Validity,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Validity {
+    end: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct CheckInLicense<'a> {
+    license_consumption_token: &'a str,
+}

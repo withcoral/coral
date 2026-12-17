@@ -54,7 +54,8 @@ impl SettingsError {
 /// One identity's checked settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
-    pub(crate) aws_account_id: String,
+    /// The account the credentials must be in, or `None` for any account.
+    pub(crate) aws_account_id: Option<String>,
     pub(crate) region: String,
     pub(crate) profile: Option<String>,
     pub(crate) role_arn: Option<String>,
@@ -95,10 +96,29 @@ impl Settings {
             return Err(SettingsError::RoleInAnotherAccount);
         }
         Ok(Self {
-            aws_account_id: aws_account_id.to_owned(),
+            aws_account_id: Some(aws_account_id.to_owned()),
             region: region.to_owned(),
             profile: profile.map(str::to_owned),
             role_arn: role_arn.map(str::to_owned),
+        })
+    }
+
+    /// Settings for credentials in any account, from the default chain, in
+    /// `region`. Signing asks STS nothing: for a caller, such as AWS License
+    /// Manager's check, that has no account to name, because AWS decides by
+    /// the caller's account itself.
+    ///
+    /// # Errors
+    /// Returns [`SettingsError::Region`] when `region` is not a region name.
+    pub fn in_any_account(region: &str) -> Result<Self, SettingsError> {
+        if !is_region(region) {
+            return Err(SettingsError::Region);
+        }
+        Ok(Self {
+            aws_account_id: None,
+            region: region.to_owned(),
+            profile: None,
+            role_arn: None,
         })
     }
 }

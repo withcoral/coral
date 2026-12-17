@@ -29,6 +29,11 @@ to apply a new one.
 key_env = "CORAL_LICENSE"
 ```
 
+In place of a License, or beside it, `[license.aws_marketplace]` turns on
+the check of an AWS Marketplace Agreement with AWS License Manager. Only the
+Enterprise listing on AWS Marketplace sets it; without it, Coral never calls
+AWS. See [ADR 0050](../docs/adr/0050-an-aws-marketplace-agreement-sets-the-edition-as-a-license-does.md).
+
 A build from source is not a published build: it counts as released on its own
 commit's date, or today when git is unavailable, and it trusts only the test
 signing key. It runs as Community until you add a test License. To run as

@@ -1,0 +1,587 @@
+// SPDX-License-Identifier: LicenseRef-Coral-Enterprise
+
+//! The AWS Marketplace contract as an Edition source, against a fake AWS
+//! License Manager and a test database.
+
+#![expect(
+    clippy::indexing_slicing,
+    reason = "tests index known requests and JSON bodies"
+)]
+
+use std::ffi::OsString;
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::NaiveDate;
+use coral_credentials::Secret;
+use coral_db::UnixNanos;
+use coral_edition::{
+    AwsMarketplace, ContractEnds, Edition, EditionSource, EnterpriseFeature, EnterpriseFeatureId,
+    FeatureState, LicenseNotice, LicenseSources, Marketplace, MarketplaceCheck, NoticeLevel,
+};
+use coral_outbound::{DestinationPolicy, NetworkAccess};
+use coral_test_support::{ManualClock, TestDatabase};
+use pasetors::keys::{AsymmetricKeyPair, Generate};
+use pasetors::paserk::{FormatAsPaserk, Id};
+use pasetors::version4::{PublicToken, V4};
+use serde_json::json;
+use wiremock::matchers::{header, method};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+use crate::{Build, Keys, LicensedEdition};
+
+const PRODUCT: &str = "prod-q653n3a26keu6";
+const CONTRACT: &str = "aws-marketplace:prod-q653n3a26keu6";
+const LICENSE_ARN: &str =
+    "arn:aws:license-manager::294406891311:license:l-0123456789abcdef0123456789abcdef";
+const TOKEN: &str = "consumption-token";
+
+/// 2027-01-15, the end of the agreement License Manager reports.
+const END: &str = "2027-01-15T12:30:00.000Z";
+
+fn date(text: &str) -> NaiveDate {
+    NaiveDate::parse_from_str(text, "%Y-%m-%d").expect(text)
+}
+
+/// `text`, an instant in RFC 3339, as the database keeps it.
+fn instant(text: &str) -> UnixNanos {
+    UnixNanos::new(
+        chrono::DateTime::parse_from_rfc3339(text)
+            .expect(text)
+            .timestamp_nanos_opt()
+            .expect("in range"),
+    )
+}
+
+/// A released build, released on `release_date`, that trusts `signer`.
+fn build(release_date: &str, signer: &Signer) -> LicensedEdition {
+    LicensedEdition::new(
+        Keys::new(&[&signer.public()], &[]).expect("keys"),
+        Build::Released(date(release_date)),
+    )
+    .with_checkout_retries(vec![Duration::ZERO])
+}
+
+/// A throwaway License signing key.
+struct Signer(AsymmetricKeyPair<V4>);
+
+impl Signer {
+    fn new() -> Self {
+        Self(AsymmetricKeyPair::<V4>::generate().expect("key pair"))
+    }
+
+    fn public(&self) -> String {
+        let mut paserk = String::new();
+        self.0.public.fmt(&mut paserk).expect("format");
+        paserk
+    }
+
+    /// A Commercial License that expires on `exp_date`.
+    fn license(&self, exp_date: &str) -> Secret {
+        let mut kid = String::new();
+        Id::from(&self.0.public).fmt(&mut kid).expect("format");
+        let payload = json!({
+            "v": 1,
+            "kind": "commercial",
+            "lid": "lic_01",
+            "customer": "Acme Corp",
+            "iat": "2026-01-02T03:04:05Z",
+            "exp_date": exp_date,
+        });
+        let token = PublicToken::sign(
+            &self.0.secret,
+            payload.to_string().as_bytes(),
+            Some(json!({ "kid": kid }).to_string().as_bytes()),
+            Some(b"coral-license"),
+        )
+        .expect("sign");
+        Secret::new(token).expect("one line")
+    }
+}
+
+/// A deployment: its database, and the fake License Manager it calls.
+struct Deployment {
+    db: TestDatabase,
+    aws: MockServer,
+}
+
+impl Deployment {
+    async fn new() -> Self {
+        Self {
+            db: TestDatabase::new(coral_db::migration_plan()).await.unwrap(),
+            aws: MockServer::start().await,
+        }
+    }
+
+    fn ends(&self) -> ContractEnds {
+        ContractEnds::new(self.db.database())
+    }
+
+    /// The check of `[license.aws_marketplace]`, calling `endpoint`.
+    fn check_at(&self, endpoint: &str) -> MarketplaceCheck {
+        let vars = [
+            ("AWS_ACCESS_KEY_ID", "AKIDCORALTEST"),
+            ("AWS_SECRET_ACCESS_KEY", "secret-access-key"),
+            ("AWS_CONFIG_FILE", "/nonexistent/aws/config"),
+            (
+                "AWS_SHARED_CREDENTIALS_FILE",
+                "/nonexistent/aws/credentials",
+            ),
+            ("AWS_EC2_METADATA_DISABLED", "true"),
+        ];
+        MarketplaceCheck {
+            marketplace: Marketplace::Aws {
+                settings: AwsMarketplace {
+                    product_id: PRODUCT.to_owned(),
+                    region: "eu-west-2".to_owned(),
+                    endpoint: Some(url::Url::parse(endpoint).unwrap()),
+                },
+                environment: coral_aws::Environment::snapshot(
+                    vars.map(|(name, value)| (OsString::from(name), OsString::from(value))),
+                ),
+            },
+            ends: self.ends(),
+            policy: DestinationPolicy::new(NetworkAccess::HttpAndHttps, NetworkAccess::Deny),
+            clock: Arc::new(ManualClock::starting_at(instant("2026-12-17T09:00:00Z"))),
+        }
+    }
+
+    fn check(&self) -> MarketplaceCheck {
+        self.check_at(&format!("{}/", self.aws.uri()))
+    }
+
+    /// License Manager answers each call as an entitled account's would.
+    async fn entitled(&self) {
+        self.answer(
+            "CheckoutLicense",
+            ResponseTemplate::new(200).set_body_json(json!({
+                "CheckoutType": "PROVISIONAL",
+                "LicenseConsumptionToken": TOKEN,
+                "EntitlementsAllowed": [{"Name": "enterprise", "Unit": "Count", "Value": "1"}],
+                "LicenseArn": LICENSE_ARN,
+                "IssuedAt": "2026-12-17T09:00:00.000Z",
+                "Expiration": "2026-12-17T10:00:00.000Z",
+            })),
+        )
+        .await;
+        self.answer(
+            "GetLicense",
+            ResponseTemplate::new(200).set_body_json(json!({
+                "License": {
+                    "LicenseArn": LICENSE_ARN,
+                    "ProductSKU": PRODUCT,
+                    "Validity": {"Begin": "2026-01-15T12:30:00.000Z", "End": END},
+                }
+            })),
+        )
+        .await;
+        self.answer(
+            "CheckInLicense",
+            ResponseTemplate::new(200).set_body_json(json!({})),
+        )
+        .await;
+    }
+
+    /// License Manager answers `operation` with `response`.
+    async fn answer(&self, operation: &str, response: ResponseTemplate) {
+        Mock::given(method("POST"))
+            .and(header(
+                "x-amz-target",
+                format!("AWSLicenseManager.{operation}").as_str(),
+            ))
+            .respond_with(response)
+            .mount(&self.aws)
+            .await;
+    }
+
+    /// The calls of `operation` License Manager received.
+    async fn calls(&self, operation: &str) -> Vec<serde_json::Value> {
+        let target = format!("AWSLicenseManager.{operation}");
+        self.aws
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .iter()
+            .filter(|request| {
+                request
+                    .headers
+                    .get("x-amz-target")
+                    .is_some_and(|value| value == target.as_str())
+            })
+            .map(|request| serde_json::from_slice(&request.body).expect("a JSON body"))
+            .collect()
+    }
+}
+
+/// An AWS error answer of `code`, saying `message`.
+fn failure(status: u16, code: &str, message: &str) -> ResponseTemplate {
+    ResponseTemplate::new(status)
+        .insert_header("x-amzn-errortype", code)
+        .set_body_json(json!({"__type": code, "message": message}))
+}
+
+/// A port nothing listens on.
+fn closed_origin() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    format!("http://{}/", listener.local_addr().unwrap())
+}
+
+async fn apply(
+    edition: &LicensedEdition,
+    license: Option<&Secret>,
+    check: Option<MarketplaceCheck>,
+) -> Result<Vec<LicenseNotice>, coral_edition::LicenseRefusal> {
+    edition
+        .apply_license(
+            LicenseSources {
+                license,
+                marketplace: check,
+            },
+            date("2026-12-17"),
+        )
+        .await
+}
+
+fn says(notices: &[LicenseNotice], level: NoticeLevel, text: &str) -> bool {
+    notices
+        .iter()
+        .any(|notice| notice.level == level && notice.message.contains(text))
+}
+
+// Catches: a checkout that does not turn on Enterprise and every Enterprise
+// Feature, an end date not saved for the other Coral Instances, a unit kept
+// for an hour so that no other Coral Instance can check, or a checkout AWS
+// would not accept for the listing.
+#[tokio::test]
+async fn a_checkout_turns_on_enterprise_saves_the_end_and_checks_the_unit_back_in() {
+    let deployment = Deployment::new().await;
+    deployment.entitled().await;
+    let edition = build("2027-01-15", &Signer::new());
+
+    let notices = apply(&edition, None, Some(deployment.check()))
+        .await
+        .expect("an entitled account");
+
+    assert_eq!(edition.edition(), Edition::Enterprise);
+    let features = [
+        EnterpriseFeature::new(EnterpriseFeatureId::new("one"), "One"),
+        EnterpriseFeature::new(EnterpriseFeatureId::new("two"), "Two"),
+    ];
+    assert!(
+        edition
+            .report(&features)
+            .features
+            .iter()
+            .all(|(_, state)| *state == FeatureState::Enabled)
+    );
+    assert_eq!(
+        deployment.ends().read(CONTRACT).await.unwrap(),
+        Some(instant(END))
+    );
+    assert!(
+        says(&notices, NoticeLevel::Info, "2027-01-15"),
+        "{notices:?}"
+    );
+    let checkouts = deployment.calls("CheckoutLicense").await;
+    assert_eq!(checkouts.len(), 1);
+    let checkout = &checkouts[0];
+    assert_eq!(checkout["ProductSKU"], PRODUCT);
+    assert_eq!(checkout["CheckoutType"], "PROVISIONAL");
+    assert_eq!(
+        checkout["KeyFingerprint"],
+        "aws:294406891311:AWS/Marketplace:issuer-fingerprint"
+    );
+    assert_eq!(
+        checkout["Entitlements"],
+        json!([{"Name": "enterprise", "Unit": "Count", "Value": "1"}])
+    );
+    assert_eq!(
+        deployment.calls("GetLicense").await,
+        [json!({"LicenseArn": LICENSE_ARN})]
+    );
+    assert_eq!(
+        deployment.calls("CheckInLicense").await,
+        [json!({"LicenseConsumptionToken": TOKEN})]
+    );
+    // Each call is signed for License Manager in the region Coral runs in.
+    let requests = deployment.aws.received_requests().await.unwrap();
+    assert!(requests.iter().all(|request| {
+        request.headers["authorization"]
+            .to_str()
+            .unwrap()
+            .contains("/eu-west-2/license-manager/aws4_request")
+    }));
+}
+
+// Catches: a renewal check that keeps the end it replaced.
+#[tokio::test]
+async fn a_checkout_replaces_the_saved_end() {
+    let deployment = Deployment::new().await;
+    deployment.entitled().await;
+    deployment
+        .ends()
+        .save(CONTRACT, instant("2026-12-31T00:00:00Z"), UnixNanos::new(1))
+        .await
+        .unwrap();
+    let edition = build("2027-01-01", &Signer::new());
+
+    apply(&edition, None, Some(deployment.check()))
+        .await
+        .expect("renewed");
+
+    assert_eq!(
+        deployment.ends().read(CONTRACT).await.unwrap(),
+        Some(instant(END))
+    );
+}
+
+// Catches: a Coral Instance that refuses to start while AWS is down, though
+// another saved an end that covers its build.
+#[tokio::test]
+async fn a_saved_end_that_covers_the_build_starts_enterprise_while_aws_is_unreachable() {
+    let deployment = Deployment::new().await;
+    deployment
+        .ends()
+        .save(CONTRACT, instant(END), UnixNanos::new(1))
+        .await
+        .unwrap();
+    let edition = build("2027-01-15", &Signer::new());
+
+    let notices = apply(&edition, None, Some(deployment.check_at(&closed_origin())))
+        .await
+        .expect("a covering saved end");
+
+    assert_eq!(edition.edition(), Edition::Enterprise);
+    assert!(
+        says(&notices, NoticeLevel::Warning, "network access"),
+        "{notices:?}"
+    );
+}
+
+// Catches: a refusal that does not name the fix for its failure, or one that
+// does not point a buyer who won't let Coral call AWS to a direct contract.
+#[tokio::test]
+async fn with_no_covering_end_coral_refuses_to_start_and_names_the_fix() {
+    let unreachable = closed_origin();
+    for (case, answer, endpoint, saved, fix) in [
+        (
+            "no service-linked role",
+            Some(failure(
+                400,
+                "AccessDeniedException",
+                "Service role not found. Create the service-linked role.",
+            )),
+            None,
+            None,
+            "service-linked role",
+        ),
+        (
+            "IAM",
+            Some(failure(400, "AccessDeniedException", "not authorized")),
+            None,
+            None,
+            "AWSLicenseManagerConsumptionPolicy",
+        ),
+        (
+            "no network route",
+            None,
+            Some(unreachable.as_str()),
+            None,
+            "network access",
+        ),
+        (
+            "no entitlement",
+            Some(failure(
+                400,
+                "NoEntitlementsAllowedException",
+                "No entitlements allowed",
+            )),
+            None,
+            None,
+            "entitlement",
+        ),
+        (
+            "a saved end before the build",
+            None,
+            Some(unreachable.as_str()),
+            Some("2027-01-14T23:59:59Z"),
+            "network access",
+        ),
+    ] {
+        let deployment = Deployment::new().await;
+        if let Some(answer) = answer {
+            deployment.answer("CheckoutLicense", answer).await;
+        }
+        if let Some(saved) = saved {
+            deployment
+                .ends()
+                .save(CONTRACT, instant(saved), UnixNanos::new(1))
+                .await
+                .unwrap();
+        }
+        let check = match endpoint {
+            Some(endpoint) => deployment.check_at(endpoint),
+            None => deployment.check(),
+        };
+        let edition = build("2027-01-15", &Signer::new());
+
+        let refusal = apply(&edition, None, Some(check))
+            .await
+            .expect_err(case)
+            .to_string();
+
+        assert_eq!(edition.edition(), Edition::Community, "{case}");
+        for text in [fix, "direct contract", "[license.aws_marketplace]"] {
+            assert!(refusal.contains(text), "{case}: {text:?} in {refusal}");
+        }
+        assert!(
+            deployment.calls("CheckInLicense").await.is_empty(),
+            "{case}: nothing was checked out"
+        );
+    }
+}
+
+// Catches: a build released after the agreement ended that starts as
+// Community, so a rolling deploy retires the covered build (ADR 0038).
+#[tokio::test]
+async fn a_build_released_after_the_agreement_ends_refuses_to_start() {
+    let deployment = Deployment::new().await;
+    deployment.entitled().await;
+    let edition = build("2027-01-16", &Signer::new());
+
+    let refusal = apply(&edition, None, Some(deployment.check()))
+        .await
+        .expect_err("released the day after the end")
+        .to_string();
+
+    assert_eq!(edition.edition(), Edition::Community);
+    for text in ["2027-01-15", "2027-01-16"] {
+        assert!(refusal.contains(text), "{text:?} in {refusal}");
+    }
+    assert_eq!(deployment.calls("CheckInLicense").await.len(), 1);
+}
+
+// Catches: a Coral Instance that refuses to start because another held the
+// license's one unit for the moment of its own check.
+#[tokio::test]
+async fn a_checkout_refused_while_another_instance_holds_the_unit_is_retried() {
+    let deployment = Deployment::new().await;
+    Mock::given(method("POST"))
+        .and(header("x-amz-target", "AWSLicenseManager.CheckoutLicense"))
+        .respond_with(failure(
+            400,
+            "NoEntitlementsAllowedException",
+            "maximum count reached",
+        ))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&deployment.aws)
+        .await;
+    deployment.entitled().await;
+    let edition = build("2027-01-15", &Signer::new());
+
+    apply(&edition, None, Some(deployment.check()))
+        .await
+        .expect("the second checkout");
+
+    assert_eq!(edition.edition(), Edition::Enterprise);
+    assert_eq!(deployment.calls("CheckoutLicense").await.len(), 2);
+}
+
+// Catches: a start refused because the unit could not be handed back, though
+// the check found the agreement.
+#[tokio::test]
+async fn a_failed_check_in_warns_and_still_starts_enterprise() {
+    let deployment = Deployment::new().await;
+    Mock::given(method("POST"))
+        .and(header("x-amz-target", "AWSLicenseManager.CheckInLicense"))
+        .respond_with(failure(500, "ServerInternalException", "down"))
+        .with_priority(1)
+        .mount(&deployment.aws)
+        .await;
+    deployment.entitled().await;
+    let edition = build("2027-01-15", &Signer::new());
+
+    let notices = apply(&edition, None, Some(deployment.check()))
+        .await
+        .expect("the agreement covers the build");
+
+    assert_eq!(edition.edition(), Edition::Enterprise);
+    assert!(
+        says(&notices, NoticeLevel::Warning, "60 minutes"),
+        "{notices:?}"
+    );
+}
+
+// Catches: a License and an AWS Marketplace contract that refuse the start
+// when only one of them covers the build, or that start it when neither
+// does.
+#[tokio::test]
+async fn a_license_and_a_contract_start_enterprise_when_either_covers_the_build() {
+    let signer = Signer::new();
+    let covering = signer.license("2027-06-30");
+    let expired = signer.license("2026-06-30");
+    for (case, license, entitled, expected) in [
+        ("both cover", &covering, true, Some(Edition::Enterprise)),
+        (
+            "the License alone",
+            &covering,
+            false,
+            Some(Edition::Enterprise),
+        ),
+        (
+            "the contract alone",
+            &expired,
+            true,
+            Some(Edition::Enterprise),
+        ),
+        ("neither", &expired, false, None),
+    ] {
+        let deployment = Deployment::new().await;
+        if entitled {
+            deployment.entitled().await;
+        } else {
+            deployment
+                .answer(
+                    "CheckoutLicense",
+                    failure(400, "NoEntitlementsAllowedException", "none"),
+                )
+                .await;
+        }
+        let edition = build("2027-01-01", &signer);
+
+        let applied = apply(&edition, Some(license), Some(deployment.check())).await;
+
+        if let Some(edition_expected) = expected {
+            let notices = applied.expect(case);
+            assert_eq!(edition.edition(), edition_expected, "{case}");
+            if !entitled {
+                assert!(
+                    says(&notices, NoticeLevel::Warning, "entitlement"),
+                    "{case}: {notices:?}"
+                );
+            }
+        } else {
+            let refusal = applied.expect_err(case).to_string();
+            assert_eq!(edition.edition(), Edition::Community, "{case}");
+            for text in ["expired on 2026-06-30", "entitlement"] {
+                assert!(refusal.contains(text), "{case}: {text:?} in {refusal}");
+            }
+        }
+    }
+}
+
+// Catches: an agreement nearing its end that gives no warning to renew.
+#[tokio::test]
+async fn an_agreement_ending_within_60_days_warns_to_renew() {
+    let deployment = Deployment::new().await;
+    deployment.entitled().await;
+    let edition = build("2026-12-01", &Signer::new());
+
+    // The check's day, 2026-12-17, is 29 days before the end.
+    let notices = apply(&edition, None, Some(deployment.check()))
+        .await
+        .expect("covered");
+
+    assert!(says(&notices, NoticeLevel::Warning, "Renew"), "{notices:?}");
+}

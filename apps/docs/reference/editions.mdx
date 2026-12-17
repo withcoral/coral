@@ -1,11 +1,11 @@
 ---
 title: "Editions"
-description: "Compare the Community Edition and the Enterprise Edition of Coral, and turn on the Enterprise Edition with a License."
+description: "Compare the Community Edition and the Enterprise Edition of Coral, and turn on the Enterprise Edition with a License or an AWS Marketplace Agreement."
 ---
 
 import { EnterpriseBadge } from "/snippets/enterprise-badge.jsx";
 
-Coral has two editions: the Community Edition and the Enterprise Edition. The container image contains both. It runs as the Community Edition until you add a License.
+Coral has two editions: the Community Edition and the Enterprise Edition. The container image contains both. It runs as the Community Edition until you add a License or install from the Enterprise listing on AWS Marketplace.
 
 In these docs, the <EnterpriseBadge /> badge marks a feature or a configuration key that needs the Enterprise Edition.
 
@@ -45,6 +45,22 @@ When Coral starts, it logs the customer named in the License, and its expiry dat
 Coral checks the License on your server. It sends nothing to Coral or to another service, so a License works offline and in an air-gapped network.
 
 If the License fails the check, Coral does not start. The error names `license` and says what is wrong. To run as the Community Edition instead, remove the `[license]` table.
+
+## AWS Marketplace
+
+If you bought the Enterprise Edition on AWS Marketplace, you do not need a License. Install Coral from the Coral Enterprise Edition listing. The listing sets [`[license.aws_marketplace]`](/reference/configuration#license-aws_marketplace).
+
+When Coral starts, it checks your agreement with AWS License Manager, in the region it runs in. It saves the agreement's end date in its database, for every server to read.
+
+- Give Coral's service account an IAM role with the AWS managed policy `AWSLicenseManagerConsumptionPolicy`.
+- Create the service-linked role of AWS License Manager in your AWS account once: `aws iam create-service-linked-role --aws-service-name license-manager.amazonaws.com`.
+- Let Coral reach AWS License Manager. On a private cluster, add its PrivateLink endpoint.
+
+The agreement covers each build released on or before its end date, as a Commercial License does. A build released after the end date does not start.
+
+If the check fails, Coral uses the end date that the last check saved. If no saved date covers the build, Coral does not start. The error says what to fix: the service-linked role, IAM, network access, or the entitlement. If you do not let Coral call AWS, ask us for a direct contract and a License.
+
+From 60 days before the end date, Coral logs a warning at each startup.
 
 ## Kinds of License
 

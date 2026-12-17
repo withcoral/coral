@@ -408,11 +408,6 @@ impl PreparedServerBuilder {
         let launcher = builder.launcher;
         let clock = launcher.clock();
         let cloud_settings = deployment_config.cloud(&AppEnvironment::required_env_var)?;
-        let license_notices = if cloud_settings.is_none() {
-            configure_license(&deployment_config, &launcher, clock.as_ref())?
-        } else {
-            Vec::new()
-        };
         let policy = deployment_config.outbound_policy(builder.outbound_defaults);
         let vault = open_credential_vault(
             deployment_config.credential_key_env(),
@@ -420,6 +415,11 @@ impl PreparedServerBuilder {
         )?;
         let search = search_parts(&deployment_config, state.state_dir(), policy)?;
         let (database, state_lock) = state.into_parts();
+        let license_notices = if cloud_settings.is_none() {
+            configure_license(&deployment_config, &launcher, &database, policy, &clock).await?
+        } else {
+            Vec::new()
+        };
         let cloud = boot_cloud_module(
             cloud_settings,
             &database,
@@ -773,21 +773,41 @@ async fn boot_cloud_module(
 }
 
 /// Configures the launching binary's Edition source from `[license]`, once,
-/// and returns what to log about a License once telemetry starts. A License
-/// Coral must not start with refuses the start.
+/// and returns what to log about it once telemetry starts. A License or an
+/// AWS Marketplace contract Coral must not start with refuses the start.
+/// Without `[license.aws_marketplace]`, nothing calls AWS.
 ///
-/// The clock is read once. Only an Evaluation License is decided with it
-/// (ADR 0038).
-fn configure_license(
+/// The clock is read once for the date. Only an Evaluation License, and the
+/// warnings that an end is near, are decided with it (ADR 0038).
+async fn configure_license(
     deployment_config: &DeploymentConfig,
     launcher: &Launcher,
-    clock: &dyn coral_db::Clock,
+    database: &Arc<Database>,
+    policy: coral_outbound::DestinationPolicy,
+    clock: &Arc<dyn coral_db::Clock>,
 ) -> Result<Vec<coral_edition::LicenseNotice>, AppError> {
     let license = deployment_config.license(&AppEnvironment::required_env_var)?;
+    let environment = super::env::aws_environment();
+    let marketplace = deployment_config
+        .aws_marketplace(&environment)?
+        .map(|settings| coral_edition::MarketplaceCheck {
+            marketplace: coral_edition::Marketplace::Aws {
+                settings,
+                environment,
+            },
+            ends: coral_edition::ContractEnds::new(Arc::clone(database)),
+            policy,
+            clock: Arc::clone(clock),
+        });
+    let sources = coral_edition::LicenseSources {
+        license: license.as_ref(),
+        marketplace,
+    };
     launcher
         .extensions
         .edition
-        .apply_license(license.as_ref(), utc_date(clock))
+        .apply_license(sources, utc_date(clock.as_ref()))
+        .await
         .map_err(|refusal| AppError::config("license", refusal.to_string()))
 }
 
