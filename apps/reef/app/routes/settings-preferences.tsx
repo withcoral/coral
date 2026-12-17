@@ -11,14 +11,14 @@ import {
   sendTestNotification,
   unavailability,
 } from '@/lib/web-push'
-import { NotificationsPage } from '@/views/notifications/notifications-page'
+import { PreferencesPage } from '@/views/preferences/preferences-page'
 
 type Support =
   | { unavailable: string; homeScreenGuide?: boolean }
   | { key: Uint8Array<ArrayBuffer> }
   | { keyError: string }
 
-export default function SettingsNotifications() {
+export default function SettingsPreferences() {
   const { auth, currentUser } = useRouteLoaderData<typeof loader>('routes/app-shell')!
   const csrf = auth.mode === 'required' ? auth.csrfToken : undefined
   const [support, setSupport] = useState<Support>({ unavailable: 'Checking notification support…' })
@@ -104,7 +104,7 @@ export default function SettingsNotifications() {
   }
 
   return (
-    <NotificationsPage
+    <PreferencesPage
       enabled={browser.enabled}
       blocked={browser.blocked}
       status={status}

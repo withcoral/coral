@@ -144,18 +144,17 @@ test('archiving the current workspace leaves it open as archived', async () => {
 })
 
 // Catches: Settings disappearing from the account menu or opening another page
-// than Notifications (the first page of the settings nav for every user).
+// than Preferences (the first page of the settings nav for every user).
 test.each<[string, boolean]>([
   ['an organization owner', true],
   ['an organization member', false],
 ])(
-  'the account menu offers Settings pointing to Notifications for %s',
+  'the account menu offers Settings pointing to Preferences for %s',
   async (_, organizationOwner) => {
     render('/workspaces/ops/approvals', { organizationOwner })
     await userEvent.click(screen.getByRole('button', { name: /^Open account menu/ }))
-    await screen.findByRole('menuitem', { name: 'Appearance' })
-    const settings = screen.getByRole('menuitem', { name: 'Settings' })
-    expect(settings.getAttribute('href')).toBe('/settings/notifications')
+    const settings = await screen.findByRole('menuitem', { name: 'Settings' })
+    expect(settings.getAttribute('href')).toBe('/settings/preferences')
   },
 )
 
@@ -163,16 +162,8 @@ test.each<[string, boolean]>([
 // local deployment, hiding it from organization members, opening a new tab instead of
 // switching in place, or showing a separate billing link Reef cannot authorize.
 test.each<[string, RenderOptions, string[]]>([
-  [
-    'console URL unset',
-    { consoleUrl: null, organizationOwner: true },
-    ['Appearance', 'Settings', 'Sign out'],
-  ],
-  [
-    'console URL empty',
-    { consoleUrl: '', organizationOwner: true },
-    ['Appearance', 'Settings', 'Sign out'],
-  ],
+  ['console URL unset', { consoleUrl: null, organizationOwner: true }, ['Settings', 'Sign out']],
+  ['console URL empty', { consoleUrl: '', organizationOwner: true }, ['Settings', 'Sign out']],
   [
     'local deployment with console URL set',
     {
@@ -180,37 +171,37 @@ test.each<[string, RenderOptions, string[]]>([
       consoleUrl: 'https://console.withcoral.com',
       organizationOwner: true,
     },
-    ['Appearance', 'Settings', 'Local user'],
+    ['Settings', 'Local user'],
   ],
   [
     'signed-in member with console URL set',
     { consoleUrl: 'https://console.withcoral.com', organizationOwner: false },
-    ['Appearance', 'Settings', 'Switch organization', 'Sign out'],
+    ['Settings', 'Switch organization', 'Sign out'],
   ],
   [
     'signed-in owner with console URL set',
     { consoleUrl: 'https://console.withcoral.com', organizationOwner: true },
-    ['Appearance', 'Settings', 'Switch organization', 'Sign out'],
+    ['Settings', 'Switch organization', 'Sign out'],
   ],
   [
     'Built-in Sign-in member',
     { builtInSignIn: true, organizationOwner: false },
-    ['Appearance', 'Profile', 'Settings', 'Sign out'],
+    ['Profile', 'Settings', 'Sign out'],
   ],
   [
     'Built-in Sign-in owner',
     { builtInSignIn: true, organizationOwner: true },
-    ['Appearance', 'Profile', 'Settings', 'Sign out'],
+    ['Profile', 'Settings', 'Sign out'],
   ],
   [
     'local deployment even if builtInSignIn is true',
     { auth: { mode: 'disabled' }, builtInSignIn: true, organizationOwner: true },
-    ['Appearance', 'Settings', 'Local user'],
+    ['Settings', 'Local user'],
   ],
 ])('the account menu for %s shows the expected items', async (_, options, expectedItems) => {
   render('/workspaces/ops/approvals', options)
   await userEvent.click(screen.getByRole('button', { name: /^Open account menu/ }))
-  await screen.findByRole('menuitem', { name: 'Appearance' })
+  await screen.findByRole('menuitem', { name: 'Settings' })
   expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual(expectedItems)
   const profileLink = screen.queryByRole('menuitem', { name: 'Profile' })
   if (expectedItems.includes('Profile')) {
@@ -236,9 +227,9 @@ test('in the settings their nav takes the place of the switcher and shows Your a
   const personal = screen.getByRole('group', { name: 'Your account' })
   const organization = screen.getByRole('group', { name: 'Organization' })
   expect(personal.compareDocumentPosition(organization)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
-  expect(within(personal).getByRole('link', { name: 'Notifications' })).toHaveAttribute(
+  expect(within(personal).getByRole('link', { name: 'Preferences' })).toHaveAttribute(
     'href',
-    '/settings/notifications',
+    '/settings/preferences',
   )
   expect(within(organization).getByRole('link', { name: 'Workspaces' })).toHaveAttribute(
     'aria-current',
@@ -349,18 +340,6 @@ test.each<[string, boolean, BrowserAuth]>([
 ])('%s shows the workspace members: %s', (_, shown, auth) => {
   const { container } = render('/workspaces/ops', { auth })
   expect(links(container).includes('/workspaces/ops/members')).toBe(shown)
-})
-
-test('the account menu keeps the chosen appearance for the next load', async () => {
-  onTestFinished(() => localStorage.clear())
-  render('/workspaces/ops')
-  await userEvent.click(screen.getByRole('button', { name: /^Open account menu/ }))
-  await userEvent.click(screen.getByRole('menuitem', { name: 'Appearance' }))
-  expect(await screen.findByRole('menuitemradio', { name: 'System' })).toBeChecked()
-  await userEvent.click(screen.getByRole('menuitemradio', { name: 'Light' }))
-  expect(screen.getByRole('menuitemradio', { name: 'Light' })).toBeChecked()
-  // The pre-hydration script in root.tsx reads this key before the first paint.
-  expect(localStorage.getItem('coral:theme')).toBe('"light"')
 })
 
 // Catches: initials made from a placeholder, such as "LU" for the local user.

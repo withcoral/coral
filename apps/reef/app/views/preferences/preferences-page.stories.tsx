@@ -1,11 +1,11 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { createRoutesStub } from 'react-router'
 import { expect, fn, within } from 'storybook/test'
-import { NotificationsPage } from './notifications-page'
+import { PreferencesPage } from './preferences-page'
 
 const meta = {
-  title: 'Reef/Notifications',
-  component: NotificationsPage,
+  title: 'Reef/Preferences',
+  component: PreferencesPage,
   parameters: { layout: 'fullscreen' },
   decorators: [
     (Story) => {
@@ -14,7 +14,7 @@ const meta = {
     },
   ],
   args: { enabled: false, blocked: false, onChoose: fn(), onTest: fn() },
-} satisfies Meta<typeof NotificationsPage>
+} satisfies Meta<typeof PreferencesPage>
 export default meta
 type Story = StoryObj<typeof meta>
 
@@ -65,9 +65,10 @@ export const Blocked: Story = {
   args: { blocked: true },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await expect(
-      canvas.getByRole('switch', { name: 'Notifications in this browser' }),
-    ).toHaveAttribute('aria-disabled', 'true')
+    await expect(canvas.getByRole('switch', { name: 'Notify me in this browser' })).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    )
     await expect(canvas.getByRole('status')).toHaveTextContent(
       'Allow notifications in your browser settings.',
     )

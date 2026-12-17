@@ -73,7 +73,7 @@ function waitForRenewal(page: Page) {
   )
 }
 
-const toggle = (page: Page) => page.getByRole('switch', { name: 'Notifications in this browser' })
+const toggle = (page: Page) => page.getByRole('switch', { name: 'Notify me in this browser' })
 const prompts = (page: Page) => page.evaluate(() => Number(sessionStorage.getItem('prompts')))
 const menu = (page: Page) => page.getByRole('button', { name: /^Open account menu for / })
 const accepted = (page: Page) =>
@@ -85,6 +85,7 @@ const offer = (page: Page) =>
 async function openNotifications(page: Page, enabled = false) {
   await menu(page).click()
   await page.getByRole('menuitem', { name: 'Settings' }).click()
+  await page.getByRole('heading', { name: 'Preferences', level: 1 }).waitFor()
   await toggle(page).waitFor()
   expect(await toggle(page).isChecked()).toBe(enabled)
 }
