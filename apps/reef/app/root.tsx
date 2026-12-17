@@ -35,6 +35,8 @@ export const links = () => [
   { href: '/favicon.svg', rel: 'icon', type: 'image/svg+xml' },
   // Safari asks for this icon at fixed paths unless a link names it.
   { href: '/apple-touch-icon.png', rel: 'apple-touch-icon' },
+  // One manifest for every deployment lets a person install Reef as Coral.
+  { href: '/manifest.webmanifest', rel: 'manifest' },
 ]
 
 export function Layout({ children }: { children: React.ReactNode }) {

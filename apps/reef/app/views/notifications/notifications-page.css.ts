@@ -37,3 +37,11 @@ export const copy = style({
 })
 
 export const time = style({ alignSelf: 'flex-start' })
+
+export const guide = style({
+  display: 'grid',
+  gap: 8,
+  listStyle: 'decimal',
+  margin: 0,
+  paddingInlineStart: 24,
+})

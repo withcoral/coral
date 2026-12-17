@@ -1,55 +1,54 @@
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
-import { expect, it, vi } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 
 const origin = 'https://reef.example.test'
 const navigate = origin + '/settings/notifications'
 
-function worker() {
+function worker(fetch?: (path: string, init: RequestInit) => Promise<Response>) {
   const handlers = new Map<string, (event: unknown) => void>()
   const showNotification = vi.fn(async (_title: string, _options: NotificationOptions) => {})
   const openWindow = vi.fn(async (_url: string) => {})
-  /** What the open pages heard, with what the browser showed by then. */
-  const heard: { message: unknown; shown: number }[] = []
-  const page = {
-    postMessage: (message: unknown) =>
-      void heard.push({ message, shown: showNotification.mock.calls.length }),
-  }
+  const postMessage = vi.fn()
   const self = {
     location: { origin },
     registration: { showNotification },
-    clients: { openWindow, matchAll: async () => [page, page] },
+    clients: { openWindow, matchAll: async () => [{ postMessage }] },
     addEventListener: (type: string, listener: (event: unknown) => void) =>
       handlers.set(type, listener),
   }
-  // No fetch API. All display content must come from the supplied push.
+  // Without `fetch`, all display content must come from the supplied push.
   runInNewContext(readFileSync(new URL('../../public/sw.js', import.meta.url), 'utf8'), {
     self,
     URL,
+    ...(fetch && { fetch, AbortSignal }),
   })
   async function dispatch(type: string, event: object) {
     const work: Promise<unknown>[] = []
     handlers.get(type)!({ ...event, waitUntil: (task: Promise<unknown>) => work.push(task) })
     await Promise.all(work)
   }
-  return { dispatch, showNotification, openWindow, heard }
+  /** Delivers Coral's push of `notification`. */
+  const push = (notification: object, event: object = {}) =>
+    dispatch('push', { ...event, data: { json: () => ({ web_push: 8030, notification }) } })
+  return { dispatch, push, showNotification, openWindow, postMessage }
 }
 
-// A push that arrives after its request left the queue stays on screen unless
-// an open page hears of it and reads the queue again.
-it('tells each open page of a push once its notification shows', async () => {
-  const { dispatch, heard } = worker()
-  const notification = { title: 'A test', tag: 'test', navigate }
-  await dispatch('push', { data: { json: () => ({ web_push: 8030, notification }) } })
-  const told = { message: { web_push: 8030 }, shown: 1 }
-  expect(heard).toEqual([told, told])
+it('leaves a notification the browser already displays alone', async () => {
+  const fetch = vi.fn()
+  const { push, showNotification, postMessage } = worker(fetch)
+  const notification = { title: 'Ledger', tag: 'work/approval/1', navigate }
+  await push(notification, { notification })
+  expect(fetch).not.toHaveBeenCalled()
+  expect(showNotification).not.toHaveBeenCalled()
+  expect(postMessage).not.toHaveBeenCalled()
 })
 
 it('displays the supplied notification offline and opens its Reef destination on click', async () => {
-  const { dispatch, showNotification, openWindow } = worker()
+  const { dispatch, push, showNotification, openWindow } = worker()
   const icon = origin + '/notification-icon.png'
   const notification = { title: 'A test', body: 'Hello', tag: 'test', navigate, icon }
-  await dispatch('push', { data: { json: () => ({ web_push: 8030, notification }) } })
+  await push(notification)
   expect(showNotification).toHaveBeenCalledExactlyOnceWith(
     'A test',
     expect.objectContaining({ body: 'Hello', tag: 'test', icon }),
@@ -69,4 +68,88 @@ it('never opens a foreign destination supplied to a notification click', async (
     notification: { data: { navigate: 'https://other.test/' }, close: vi.fn() },
   })
   expect(openWindow).not.toHaveBeenCalled()
+})
+
+// A push service can deliver a push after its request left the queue. A browser
+// can end the permission of a push that shows nothing, so the notification
+// still shows, and says that the request needs no answer.
+it.each([
+  ['a request that left the queue', () => Response.json({ ids: ['work/approval/2'] }), true],
+  ['a request that still waits', () => Response.json({ ids: ['work/approval/1'] }), false],
+  ['a failed read', () => Response.json({ error: 'Unavailable' }, { status: 503 }), false],
+  ['an answer without a list', () => Response.json({}), false],
+  ['a redirect to sign-in', () => Response.redirect(origin + '/sign-in'), false],
+  [
+    'no answer',
+    () => {
+      throw new TypeError('offline')
+    },
+    false,
+  ],
+])('displays a push for %s', async (_case, answer, stale) => {
+  const fetch = vi.fn(async (_path: string, _init: RequestInit) => answer())
+  const { push, showNotification, postMessage } = worker(fetch)
+  const notification = { title: 'Ledger', body: 'Charge', tag: 'work/approval/1', navigate }
+  await push(notification)
+  // A page that lists notifications during display can break clicks in Chrome on macOS.
+  expect(postMessage).not.toHaveBeenCalled()
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(
+    '/notifications/web-push',
+    expect.objectContaining({ credentials: 'same-origin', redirect: 'manual' }),
+  )
+  expect(showNotification).toHaveBeenCalledExactlyOnceWith(
+    'Ledger',
+    expect.objectContaining({
+      body: stale ? "You don't need to answer this request now." : 'Charge',
+      tag: 'work/approval/1',
+      data: { navigate },
+    }),
+  )
+})
+
+it('aborts a stalled queue read after three seconds and shows the original push', async () => {
+  vi.useFakeTimers()
+  // Node's AbortSignal.timeout uses a real timer even under fake timers.
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation((delay) => {
+    const controller = new AbortController()
+    setTimeout(() => controller.abort(), delay)
+    return controller.signal
+  })
+  onTestFinished(() => {
+    timeout.mockRestore()
+    vi.useRealTimers()
+  })
+  const fetch = vi.fn(
+    (_path: string, { signal }: RequestInit) =>
+      new Promise<Response>((_, reject) => {
+        signal?.addEventListener('abort', () => reject(signal.reason))
+      }),
+  )
+  const { push, showNotification } = worker(fetch)
+  const notification = { title: 'Ledger', body: 'Charge', tag: 'work/approval/1', navigate }
+  const shown = push(notification)
+  const signal = fetch.mock.calls[0]?.[1].signal
+
+  await vi.advanceTimersByTimeAsync(2999)
+  expect(signal?.aborted).toBe(false)
+  expect(showNotification).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(signal?.aborted).toBe(true)
+  await shown
+  expect(showNotification).toHaveBeenCalledExactlyOnceWith(
+    'Ledger',
+    expect.objectContaining({ body: 'Charge', tag: notification.tag, data: { navigate } }),
+  )
+})
+
+it("asks for no queue before it displays Coral's test", async () => {
+  const fetch = vi.fn(async () => Response.json({ ids: [] }))
+  const { push, showNotification } = worker(fetch)
+  const notification = { title: 'A test', body: 'Hello', tag: 'coral-test', navigate }
+  await push(notification)
+  expect(fetch).not.toHaveBeenCalled()
+  expect(showNotification).toHaveBeenCalledExactlyOnceWith(
+    'A test',
+    expect.objectContaining({ body: 'Hello' }),
+  )
 })

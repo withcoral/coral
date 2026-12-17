@@ -12,6 +12,7 @@ import {
   type LoginItem,
   type MenuCheckbox,
 } from './background'
+import { createBadge } from './badge'
 import { desktopNotifications } from './desktop-notifications'
 import { createDockPresence } from './dock'
 import { failureMessage, failurePage, failureTitle, startingPage } from './local-pages'
@@ -113,6 +114,12 @@ function main() {
     dock: process.platform === 'darwin' ? app.dock : undefined,
     wanted: () => window !== null || !menuBarItem,
     log,
+  })
+  // A badge on the Dock, or a count on Linux launchers that show one. Windows
+  // has no badge; its taskbar overlay needs an icon of its own.
+  const badge = createBadge(({ text, count }) => {
+    if (process.platform === 'darwin') app.dock?.setBadge(text)
+    else if (process.platform === 'linux') app.setBadgeCount(count)
   })
   const openWindow = (destination?: string) => {
     const opened = createMainWindow(
@@ -260,6 +267,7 @@ function main() {
       desktopFile,
       open: openOrFocusWindow,
       onChange: () => menu(),
+      onWaiting: badge.setWaiting,
       log,
     })
     const { setting, help } = notifications
@@ -302,6 +310,7 @@ function main() {
         stopCoral: quit.stopForUpdate,
         resumeCoral: quit.resumeAfterUpdate,
         onMenuChange: menu,
+        showReady: badge.setUpdateReady,
       })
     menu()
     // A second launch or the Dock may have opened the window already.

@@ -84,13 +84,4 @@ When a tool's policy is **Ask**, Coral asks a person to confirm each call to the
 
 <Note>When an agent calls a tool with the **Ask** policy, only workspace owners can approve the call.</Note>
 
-#### Browser notifications
-
-Coral can notify you in your browser when a request waits for you. To get notifications in a browser, sign in and turn them on in **Settings**, under **Notifications**. You can also send a test notification from there.
-
-- An agent's approval request notifies every workspace owner at once.
-- Your own approval requests and account connection requests notify you only if they still wait after 10 seconds.
-
-Coral notifies each browser you registered, up to 20 per user. When you register another browser, Coral drops the one you signed in from least recently. If a push fails, Coral sends it again while the request still waits. When you open a Coral page, it closes that browser's notifications for requests that no longer wait.
-
-Browser notifications need sign-in and an HTTPS `listeners.web.public_url`. Web Push is on unless you set `web_push = false` in [`[notifications]`](/reference/configuration#notifications). The [desktop app](/getting-started/install-locally#notifications) shows the same notifications as system notifications.
+Coral can also notify you in your browser, on your phone or in Coral Desktop when an approval needs you. See [notifications](/guides/notifications).

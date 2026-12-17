@@ -589,7 +589,15 @@ const PINNED_HEADING_STATES = {
 
 /** What `area` paints inside `parts` once its transitions, such as a scrollbar's fade, end. */
 async function settledPixels(area: Element, parts: Element[]) {
-  await Promise.all(area.getAnimations({ subtree: true }).map(({ finished }) => finished))
+  // An animation that fills forwards stays in the list once it finishes, so counting it
+  // would keep the loop going forever.
+  const running = () =>
+    area.getAnimations({ subtree: true }).filter(({ playState }) => playState !== 'finished')
+  // A transition can end canceled, which rejects its `finished`: a scroll shows a fading
+  // scrollbar at once and cancels its fade. The change that cancels one can start
+  // another, so look again.
+  for (let animations = running(); animations.length > 0; animations = running())
+    await Promise.allSettled(animations.map(({ finished }) => finished))
   return paintedPixels(area, parts)
 }
 

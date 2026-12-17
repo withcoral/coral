@@ -233,13 +233,14 @@ export async function supplyBrowser(
   await page.context().addInitScript(
     ({ addresses, permission }) => {
       if (!window.PushManager || !window.Notification) return
-      const grant = () => sessionStorage.getItem('permission') ?? permission
+      // A permission belongs to the site, so every tab of the browser reads the same one.
+      const grant = () => localStorage.getItem('permission') ?? permission
       Object.defineProperties(Notification, {
         permission: { get: grant },
         requestPermission: {
           value: async () => {
             sessionStorage.setItem('prompts', String(Number(sessionStorage.getItem('prompts')) + 1))
-            sessionStorage.setItem('permission', 'granted')
+            localStorage.setItem('permission', 'granted')
             return 'granted'
           },
         },

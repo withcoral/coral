@@ -49,6 +49,8 @@ export function startUpdates(options: {
   stopCoral: () => Promise<void>
   resumeCoral: () => void
   onMenuChange: () => void
+  /** Marks Coral's icon while an update waits to install. */
+  showReady: (ready: boolean) => void
 }): Updates {
   const updater = platformUpdater(options.appImage)
   const log = (message: unknown) => options.log(`updates: ${String(message)}`)
@@ -74,7 +76,7 @@ export function startUpdates(options: {
       }
     },
     onChange: () => {
-      showReady(updates.ready() !== null)
+      options.showReady(updates.ready() !== null)
       options.onMenuChange()
     },
     progress: showProgress,
@@ -84,14 +86,6 @@ export function startUpdates(options: {
   setTimeout(() => void updates.check({ interactive: false }), FIRST_CHECK_DELAY_MS)
   setInterval(() => void updates.check({ interactive: false }), CHECK_INTERVAL_MS)
   return updates
-}
-
-// Marks Coral's icon while an update waits to install: a badge on the Dock,
-// or a count of 1 on Linux launchers that show one. Windows has no badge; its
-// taskbar overlay needs an icon of its own.
-function showReady(ready: boolean) {
-  if (process.platform === 'darwin') app.dock?.setBadge(ready ? '•' : '')
-  else if (process.platform === 'linux') app.setBadgeCount(ready ? 1 : 0)
 }
 
 // Shows a download's progress on Coral's Dock or taskbar icon. Electron draws

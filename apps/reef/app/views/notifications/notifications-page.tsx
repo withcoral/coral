@@ -12,6 +12,7 @@ export function NotificationsPage({
   enabled,
   blocked,
   unavailable,
+  homeScreenGuide,
   status,
   error,
   onChoose,
@@ -20,6 +21,8 @@ export function NotificationsPage({
   enabled: boolean
   blocked: boolean
   unavailable?: string
+  /** Show the steps that put Coral on an iPhone or iPad Home Screen. */
+  homeScreenGuide?: boolean
   status?: 'change' | 'test' | 'accepted'
   error?: string
   onTest: () => void
@@ -34,7 +37,17 @@ export function NotificationsPage({
     >
       <CatalogToolbar title="Notifications" />
       {unavailable ? (
-        <Typography.Body as="p">{unavailable}</Typography.Body>
+        <>
+          <Typography.Body as="p">{unavailable}</Typography.Body>
+          {homeScreenGuide && (
+            <ol className={styles.guide} aria-label="Add Coral to your Home Screen">
+              <Typography.Body as="li">Tap Share.</Typography.Body>
+              <Typography.Body as="li">Tap Add to Home Screen.</Typography.Body>
+              <Typography.Body as="li">Open Coral from the Home Screen.</Typography.Body>
+              <Typography.Body as="li">Turn on notifications there.</Typography.Body>
+            </ol>
+          )}
+        </>
       ) : (
         <>
           {blocked && (
@@ -44,7 +57,10 @@ export function NotificationsPage({
           )}
           {error && <Banner variant="error">{error}</Banner>}
           {enabled && !blocked && status === 'accepted' && (
-            <Banner variant="success">The push service accepted your test notification.</Banner>
+            <Banner variant="success">
+              The push service accepted your test notification. If you see no notification, allow
+              notifications for your browser in your system settings.
+            </Banner>
           )}
           <Card.Card
             title={label}
