@@ -21,6 +21,7 @@ import * as styles from './management.css'
 export function AddMembersDialog({
   candidates,
   organizationEmails = null,
+  disabledEmails = null,
   currentUser,
   disabled,
   form,
@@ -34,6 +35,11 @@ export function AddMembersDialog({
    * people from this dialog, or null. An email outside it is someone to invite.
    */
   organizationEmails?: string[] | null
+  /**
+   * The email of every organization member an external directory disabled,
+   * when you can list the organization, or null. Coral cannot add them.
+   */
+  disabledEmails?: string[] | null
   currentUser: string
   disabled: boolean
   form: FormContext
@@ -51,6 +57,7 @@ export function AddMembersDialog({
 
   const canInvite = organizationEmails !== null
   const known = new Set((organizationEmails ?? []).map(key))
+  const disabledKeys = new Set((disabledEmails ?? []).map(key))
   const outsiders = canInvite ? emails.filter((e) => !known.has(key(e))) : []
   const one = outsiders.length === 1
   // After you remove a person from the question, the next one takes the focus,
@@ -142,7 +149,11 @@ export function AddMembersDialog({
             onChange={setEmails}
             acceptTyped={(text) => (EMAIL.test(text) ? text : null)}
             warning={(value) =>
-              notFound.some((n) => key(n) === key(value)) ? 'Not in your organization' : null
+              disabledKeys.has(key(value))
+                ? 'Disabled by an external directory'
+                : notFound.some((n) => key(n) === key(value))
+                  ? 'Not in your organization'
+                  : null
             }
           />
           <div className={styles.addField}>

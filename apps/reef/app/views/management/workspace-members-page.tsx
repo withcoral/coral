@@ -33,6 +33,8 @@ export interface WorkspaceMembersPageProps {
   candidates: PersonView[] | null
   /** Every organization member's email, in any state, or null when you cannot list them. */
   organizationEmails?: string[] | null
+  /** The email of every disabled organization member, or null when you cannot list them. */
+  disabledEmails?: string[] | null
   list?: MemberListQuery
   form: FormContext
   pending?: boolean
@@ -49,6 +51,7 @@ export function WorkspaceMembersPage({
   nextOwners,
   candidates,
   organizationEmails = null,
+  disabledEmails = null,
   list,
   form,
   result,
@@ -123,6 +126,7 @@ export function WorkspaceMembersPage({
             <AddMembersDialog
               candidates={candidates}
               organizationEmails={organizationEmails}
+              disabledEmails={disabledEmails}
               currentUser={w.currentUser}
               disabled={!active}
               form={form}

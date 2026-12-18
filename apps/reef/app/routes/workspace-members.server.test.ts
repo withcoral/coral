@@ -216,6 +216,7 @@ it.each([
     const result = await load()
     expect(result.data.candidates).toBeNull()
     expect(result.data.organizationEmails).toBeNull()
+    expect(result.data.disabledEmails).toBeNull()
     expect(result.data.inviteMode).toBe(expectedMode)
   },
 )
@@ -230,6 +231,18 @@ it.each([
   inviteMode = mode
   const result = await load()
   expect(result.data.organizationEmails).toEqual(ids?.map((id) => `${id}@example.com`) ?? null)
+})
+
+// Catches: a disabled member's email entered with no mark until Coral refuses
+// it, in any invite mode.
+it.each([
+  ['identity_provider', InviteMode.IDENTITY_PROVIDER],
+  ['credential_link', InviteMode.CREDENTIAL_LINK],
+  ['none', InviteMode.UNSPECIFIED],
+] as const)('tells organization owners which members are disabled for %s', async (_, mode) => {
+  inviteMode = mode
+  const result = await load()
+  expect(result.data.disabledEmails).toEqual(['cy@example.com'])
 })
 
 // Catches: an add before its invite, which Coral refuses as someone it cannot
@@ -341,6 +354,86 @@ it.each([
       warning: true,
       refused: ['ana@example.com', 'bo@example.com'],
       notFound: ['ana@example.com', 'bo@example.com'],
+    },
+  })
+})
+
+// Catches: an organization owner told to invite someone who is already in the
+// organization, but whom an external directory disabled, or an enabled member
+// whom Coral cannot add called disabled.
+it.each([
+  [
+    'a disabled member',
+    ['cy@example.com'],
+    'An external directory disabled cy. You cannot add them.',
+  ],
+  [
+    'disabled members',
+    ['cy@example.com', 'Dan@example.com'],
+    'An external directory disabled 2 people. You cannot add them.',
+  ],
+  [
+    'a disabled member and someone outside the organization',
+    ['cy@example.com', 'ana@example.com'],
+    'An external directory disabled cy. You cannot add them. ana@example.com is not in your organization. Check the email. To add someone new, invite them to your organization first.',
+  ],
+  [
+    'an enabled member Coral cannot add',
+    ['ben@example.com'],
+    'ben@example.com is not in your organization. Check the email. To add someone new, invite them to your organization first.',
+  ],
+])('names %s to an organization owner', async (_, emails, warning) => {
+  currentRole = OrganizationRole.OWNER
+  inviteMode = InviteMode.IDENTITY_PROVIDER
+  listOrganization = () => ({
+    memberships: [
+      person('ben', 'ben@example.com'),
+      person('cy', 'cy@example.com', false),
+      person('dan', 'dan@example.com', false),
+    ],
+  })
+  unknown = new Set(emails)
+  const result = await add(...emails)
+  expect(result).toMatchObject({
+    data: { error: warning, warning: true, refused: emails, notFound: emails },
+  })
+})
+
+it('names a disabled member beside the people Coral added', async () => {
+  currentRole = OrganizationRole.OWNER
+  unknown = new Set(['cy@example.com'])
+  const result = await add('ben@example.com', 'cy@example.com')
+  expect(result).toMatchObject({
+    data: { error: 'Coral added ben. An external directory disabled cy. You cannot add them.' },
+  })
+})
+
+// Catches: a disabled member told to get an invite when Reef cannot tell who
+// is disabled.
+it('drops the hint about inviting when Reef cannot tell who is disabled', async () => {
+  currentRole = OrganizationRole.OWNER
+  inviteMode = InviteMode.IDENTITY_PROVIDER
+  listOrganization = () => {
+    throw new ConnectError('unavailable', Code.Unavailable)
+  }
+  unknown = new Set(['cy@example.com'])
+  const result = await add('cy@example.com')
+  expect(result).toMatchObject({
+    data: { error: 'cy@example.com is not in your organization. Check the email.', warning: true },
+  })
+})
+
+// Catches: a member, who cannot list the organization, losing the warning.
+it('warns a member about a disabled person as someone Coral cannot find', async () => {
+  currentRole = OrganizationRole.MEMBER
+  inviteMode = InviteMode.IDENTITY_PROVIDER
+  unknown = new Set(['cy@example.com'])
+  const result = await add('cy@example.com')
+  expect(result).toMatchObject({
+    data: {
+      error:
+        'cy@example.com is not in your organization. Check the email. To add someone new, ask an organization owner to invite them.',
+      warning: true,
     },
   })
 })
