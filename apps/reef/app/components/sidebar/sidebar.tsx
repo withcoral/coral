@@ -6,7 +6,7 @@ import { Avatar } from '@/wax/components/avatar'
 import type { IconName } from '@/wax/components/icon'
 import { Sidebar as WaxSidebar } from '@/wax/components/sidebar'
 import { SidebarBadge, SidebarButton } from '@/wax/components/sidebar-button/sidebar-button'
-import { ActionDialog, NameInput } from '@/views/management/forms'
+import { CreateWorkspaceDialog } from '@/views/management/create-workspace-dialog'
 import type { FormContext, WorkspaceView } from '@/views/management/types'
 import type { ActionCount } from '@/lib/activity-live-types'
 import { settingsPath } from '@/components/settings/settings-nav'
@@ -528,18 +528,12 @@ function WorkspaceSwitcher({
         </Menu.Content>
       </Menu.Container>
       {form && (
-        <ActionDialog
+        <CreateWorkspaceDialog
           open={createAt === location.key}
           onOpenChange={setCreate}
           finalFocus={trigger}
-          title="Create workspace"
-          description="Create a workspace to manage providers and run programs. You become its first owner."
           form={form}
-          intent="createWorkspace"
-          action="/workspaces"
-        >
-          <NameInput label="Workspace name" />
-        </ActionDialog>
+        />
       )}
     </>
   )

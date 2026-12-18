@@ -2,20 +2,30 @@ import type { Meta, StoryObj } from '@storybook/react-vite'
 import { createRoutesStub } from 'react-router'
 import { userEvent, within } from 'storybook/test'
 import { MemberWorkspacesPage } from './member-workspaces-page'
-import type { MemberWorkspaceView } from './types'
+import type { MemberWorkspaceView, OwnerView } from './types'
+
+const person = (id: string, name: string, enabled = true): OwnerView => ({
+  user: `users/${id}`,
+  profile: { user: `users/${id}`, name, email: `${id}@example.com`, local: false },
+  enabled,
+})
+const you = person('alex', 'Alex Morgan')
+const jordan = person('jordan', 'Jordan Lee')
+const sam = person('sam', 'Sam Patel', false)
 
 const workspace = (
   id: string,
   displayName: string,
-  role: MemberWorkspaceView['role'],
+  owners: OwnerView[],
   state: MemberWorkspaceView['state'] = 'active',
 ): MemberWorkspaceView => ({
   name: `workspaces/${id}`,
   displayName,
   path: state === 'archived' ? `/workspaces/${id}/activity` : `/workspaces/${id}`,
   state,
-  role,
+  role: owners.includes(you) ? 'owner' : 'member',
   etag: 'etag',
+  owners,
 })
 
 const meta = {
@@ -30,11 +40,15 @@ const meta = {
   ],
   args: {
     workspaces: [
-      workspace('ops', 'Operations team', 'owner'),
-      workspace('research', 'Research', 'member'),
-      workspace('support', 'Support escalations', 'owner'),
-      workspace('old', 'Old operations', 'owner', 'archived'),
+      workspace('ops', 'Operations team', [you, jordan]),
+      workspace('research', 'Research', [jordan]),
+      workspace('support', 'Support escalations', [you]),
+      workspace('old', 'Old operations', [you], 'archived'),
+      // Archived and only yours to read: its owners are who can restore it.
+      workspace('pilot', 'Pilot', [jordan, sam], 'archived'),
     ],
+    currentUser: you.user,
+    people: true,
     form: { csrf: 'storybook', requestId: 'storybook' },
   },
 } satisfies Meta<typeof MemberWorkspacesPage>
@@ -42,7 +56,26 @@ export default meta
 type Story = StoryObj<typeof meta>
 
 export const Default: Story = {}
+// One person owns every workspace, so the page shows no owners.
+export const LocalDeployment: Story = {
+  args: {
+    people: false,
+    workspaces: [
+      workspace('ops', 'Operations team', []),
+      workspace('old', 'Old operations', [], 'archived'),
+    ].map((w) => ({ ...w, role: 'owner' })),
+  },
+}
 export const NoWorkspaces: Story = { args: { workspaces: [] } }
+export const CreateWorkspace: Story = {
+  ...NoWorkspaces,
+  play: async ({ canvas, canvasElement }) => {
+    await userEvent.click(canvas.getByRole('button', { name: 'Create workspace' }))
+    await within(canvasElement.ownerDocument.body).findByRole('dialog', {
+      name: 'Create workspace',
+    })
+  },
+}
 
 const openRow =
   (name: string, command?: string): Story['play'] =>

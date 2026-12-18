@@ -52,7 +52,7 @@ export function workspaceView(w: Workspace) {
   }
 }
 /** A Workspace in the list of yours in the settings. */
-export function memberWorkspaceView(w: Workspace): MemberWorkspaceView {
+export function memberWorkspaceView(w: Workspace, owners: WorkspaceOwner[]): MemberWorkspaceView {
   const archived = w.state === WorkspaceState.ARCHIVED
   if (!archived && w.state !== WorkspaceState.ACTIVE)
     throw new Response('Unrecognized management classification', { status: 503 })
@@ -67,6 +67,7 @@ export function memberWorkspaceView(w: Workspace): MemberWorkspaceView {
     state: archived ? 'archived' : 'active',
     role: owner ? 'owner' : 'member',
     etag: w.etag,
+    owners: owners.map(ownerView),
   }
 }
 /** The fields the sidebar's Workspace tree needs. */

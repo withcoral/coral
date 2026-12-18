@@ -12,9 +12,12 @@ const origin = 'http://127.0.0.1:3000'
 const url = `${origin}/settings/workspaces`
 const name = 'workspaces/00000000-0000-4000-8000-000000000001'
 let calls: unknown[]
+/** The workspaces whose owners the loader read. */
+let ownersRead: string[]
 
 beforeEach(() => {
   calls = []
+  ownersRead = []
   const mutation = (method: string) => (request: object) => {
     // Only the fields the form set, without the message's own metadata.
     calls.push([method, Object.fromEntries(Object.entries(request).filter(([k]) => k[0] !== '$'))])
@@ -43,6 +46,20 @@ beforeEach(() => {
       archiveWorkspace: mutation('archive'),
       restoreWorkspace: mutation('restore'),
     },
+    memberships: {
+      listWorkspaceOwners: ({ parent }) => {
+        ownersRead.push(parent)
+        return {
+          owners: [
+            {
+              user: 'users/grace',
+              enabled: true,
+              profile: { user: 'users/grace', displayName: 'Grace Hopper' },
+            },
+          ],
+        }
+      },
+    },
   })
 })
 
@@ -60,29 +77,46 @@ const submit = (fields: Record<string, string>) => {
   )
 }
 
-// Catches: an archived workspace left out, as the switcher leaves it out, or a
-// row that opens a page the archived workspace no longer has.
-it('lists every workspace you are a member of, archived ones on their activity', async () => {
-  const result = await loader(authRouteTestArgs(new Request(url), {}, null))
-  expect(result?.data.workspaces).toEqual([
-    {
-      name: 'workspaces/ops',
-      displayName: 'Operations',
-      path: '/workspaces/ops',
-      state: 'active',
-      role: 'owner',
-      etag: 'v1',
-    },
-    {
-      name: 'workspaces/old',
-      displayName: 'Old ops',
-      path: '/workspaces/old/activity',
-      state: 'archived',
-      role: 'member',
-      etag: 'v2',
-    },
-  ])
-})
+const grace = {
+  user: 'users/grace',
+  enabled: true,
+  profile: { user: 'users/grace', name: 'Grace Hopper', email: '', local: false },
+}
+
+// Catches: an archived workspace left out, as the switcher leaves it out, a row
+// that opens a page the archived workspace no longer has, or a member not told
+// who can restore it. A local deployment has one person, so it reads no owners.
+it.each([
+  ['with people', 'test-coral-token', [grace]],
+  ['in a local deployment', null, []],
+])(
+  'lists every workspace you are a member of, archived ones on their activity, %s',
+  async (_, token, owners) => {
+    const result = await loader(authRouteTestArgs(new Request(url), {}, token))
+    expect(result?.data.workspaces).toEqual([
+      {
+        name: 'workspaces/ops',
+        displayName: 'Operations',
+        path: '/workspaces/ops',
+        state: 'active',
+        role: 'owner',
+        etag: 'v1',
+        owners,
+      },
+      {
+        name: 'workspaces/old',
+        displayName: 'Old ops',
+        path: '/workspaces/old/activity',
+        state: 'archived',
+        role: 'member',
+        etag: 'v2',
+        owners,
+      },
+    ])
+    expect(result?.data.people).toBe(token !== null)
+    expect(ownersRead).toEqual(token ? ['workspaces/ops', 'workspaces/old'] : [])
+  },
+)
 
 // Catches: an action sent to the wrong method, or without the etag you read.
 it.each([

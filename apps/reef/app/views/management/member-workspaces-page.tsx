@@ -1,27 +1,40 @@
 import { useDeferredValue, useRef, useState } from 'react'
 import { CatalogToolbar } from '@/components/catalog'
+import { EmptyPage } from '@/components/empty-page/empty-page'
 import { SettingsPage } from '@/components/settings/settings-page'
 import { Button, Menu, Table } from '@/wax/components'
 import { filterQuery } from '@/wax/utils/filter-query'
 import { StatePill } from './access'
+import { CreateWorkspaceDialog } from './create-workspace-dialog'
 import { ActionDialog } from './forms'
 import { sortWorkspaces, useTableSort, type WorkspaceSortColumn } from './list-controls'
+import { OwnerPills } from './owner-pills'
 import type { FormContext, MemberWorkspaceView } from './types'
 
 const FILTER_ID = 'your-workspaces-filter'
 
 /**
  * Every workspace you are a member of, archived ones too. A row opens its
- * workspace, and an owner archives or restores it from the row's actions.
+ * workspace, and an owner archives or restores it from the row's actions. The
+ * owners show who to ask for a change you cannot make; the one marked as you
+ * is yours to change.
  */
 export function MemberWorkspacesPage({
   workspaces,
+  currentUser,
+  people,
   form,
 }: {
   workspaces: MemberWorkspaceView[]
+  /** Marks you among the owners. */
+  currentUser: string
+  /** False in a local deployment. Its one person owns every workspace, so it shows no owners. */
+  people: boolean
   form: FormContext
 }) {
   const [input, setInput] = useState('')
+  const [createOpen, setCreateOpen] = useState(false)
+  const createTrigger = useRef<HTMLButtonElement>(null)
   const {
     column,
     direction,
@@ -41,7 +54,7 @@ export function MemberWorkspacesPage({
   return (
     <SettingsPage
       title="Your workspaces"
-      description="Open the workspaces you are a member of. Archive or restore a workspace you own."
+      description="Open the workspaces you are a member of. Archive or restore the ones you own."
       docsUrl="https://withcoral.com/docs/guides/concepts#workspaces"
     >
       <CatalogToolbar
@@ -61,7 +74,7 @@ export function MemberWorkspacesPage({
         columns={[
           { width: { fill: 2 } },
           { width: 'fill' },
-          { width: 'fill' },
+          ...(people ? [{ width: { fill: 2 } }] : []),
           { ariaLabel: 'Actions', width: 48 },
         ]}
       >
@@ -70,19 +83,30 @@ export function MemberWorkspacesPage({
             <Table.SortHeading sort={sort} column="name">
               Name
             </Table.SortHeading>
-            <Table.Heading>Your role</Table.Heading>
             <Table.SortHeading sort={sort} column="state">
               State
             </Table.SortHeading>
+            {people && <Table.Heading>Owners</Table.Heading>}
             <Table.Heading ariaLabel="Actions" />
           </Table.Row>
         </Table.Head>
-        {shown.length === 0 && (
+        {workspaces.length === 0 ? (
           <Table.Status>
-            {query.text
-              ? `No workspaces match “${query.text}”.`
-              : 'You are not a member of a workspace.'}
+            <EmptyPage
+              fullSize={false}
+              iconName="Folders"
+              title="No workspaces yet"
+              description="Create a workspace, or ask a workspace owner to add you to theirs."
+              action={
+                <Button.Container ref={createTrigger} onClick={() => setCreateOpen(true)}>
+                  <Button.Icon name="Plus" />
+                  <Button.Text>Create workspace</Button.Text>
+                </Button.Container>
+              }
+            />
           </Table.Status>
+        ) : (
+          shown.length === 0 && <Table.Status>No workspaces match “{query.text}”.</Table.Status>
         )}
         <Table.Body>
           {shown.map((w) => (
@@ -90,10 +114,14 @@ export function MemberWorkspacesPage({
               <Table.Cell title={w.displayName}>
                 <Table.RowLink to={w.path}>{w.displayName}</Table.RowLink>
               </Table.Cell>
-              <Table.Cell>{w.role === 'owner' ? 'Owner' : 'Member'}</Table.Cell>
               <Table.Cell>
                 <StatePill workspace={w} />
               </Table.Cell>
+              {people && (
+                <Table.Cell>
+                  <OwnerPills owners={w.owners} currentUser={currentUser} />
+                </Table.Cell>
+              )}
               <Table.Cell actions>
                 {w.role === 'owner' && <WorkspaceActions workspace={w} form={form} />}
               </Table.Cell>
@@ -101,6 +129,12 @@ export function MemberWorkspacesPage({
           ))}
         </Table.Body>
       </Table.Container>
+      <CreateWorkspaceDialog
+        open={createOpen}
+        onOpenChange={setCreateOpen}
+        finalFocus={createTrigger}
+        form={form}
+      />
     </SettingsPage>
   )
 }

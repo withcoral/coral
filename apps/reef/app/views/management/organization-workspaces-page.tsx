@@ -3,8 +3,6 @@ import { CatalogToolbar } from '@/components/catalog'
 import { SettingsPage } from '@/components/settings/settings-page'
 import { Button, Menu, Table } from '@/wax/components'
 import { Picker, type PickerOption } from '@/wax/components/picker'
-import { Pill } from '@/wax/components/pill'
-import { TruncatedList } from '@/components/truncated-list'
 import { StatePill } from './access'
 import { ActionDialog } from './forms'
 import {
@@ -16,15 +14,11 @@ import {
   type WorkspaceSortColumn,
   type WorkspaceStateFilter,
 } from './list-controls'
+import { OwnerPills } from './owner-pills'
 import { PeopleField } from './people-field'
-import { personLabel, personName } from './person'
+import { personLabel } from './person'
 import { filterQuery } from '@/wax/utils/filter-query'
-import type {
-  FormContext,
-  OrganizationPersonView,
-  OrganizationWorkspaceView,
-  OwnerView,
-} from './types'
+import type { FormContext, OrganizationPersonView, OrganizationWorkspaceView } from './types'
 
 const STATE_FILTERS: readonly PickerOption<WorkspaceStateFilter>[] = [
   { value: 'all', label: 'All states', icon: 'ListFilter' },
@@ -101,7 +95,7 @@ export function OrganizationWorkspacesPage({
   return (
     <SettingsPage
       title="Workspaces"
-      description="Assign owners to the workspaces in your organization, or archive them."
+      description="Manage every workspace in your organization, including those you are not a member of. Assign owners, or archive and restore a workspace."
       docsUrl="https://withcoral.com/docs/guides/concepts#workspaces"
     >
       <CatalogToolbar
@@ -162,11 +156,7 @@ export function OrganizationWorkspacesPage({
                 <StatePill workspace={w} />
               </Table.Cell>
               <Table.Cell>
-                {w.owners.length === 0 ? (
-                  'No owner'
-                ) : (
-                  <OwnerPills owners={w.owners} currentUser={currentUser} />
-                )}
+                <OwnerPills owners={w.owners} currentUser={currentUser} />
               </Table.Cell>
               <Table.Cell actions>
                 <WorkspaceActions
@@ -184,31 +174,6 @@ export function OrganizationWorkspacesPage({
         <Button.InternalLink to={pageHref('page', nextPage)}>Next workspaces</Button.InternalLink>
       )}
     </SettingsPage>
-  )
-}
-
-/** The owners on one line. Owners that do not fit move to a "+N" tooltip. */
-function OwnerPills({ owners, currentUser }: { owners: OwnerView[]; currentUser: string }) {
-  const pill = (o: OwnerView) => {
-    const label = personName(o.profile, currentUser)
-    return (
-      <Pill key={o.user} title={o.profile.email || undefined}>
-        {o.enabled ? label : `${label} · Disabled`}
-      </Pill>
-    )
-  }
-  return (
-    <TruncatedList
-      items={owners}
-      getKey={(o) => o.user}
-      renderItem={pill}
-      renderOverflowContent={(hidden) => hidden.map(pill)}
-      renderOverflowTrigger={(count) => (
-        <Pill as="button" aria-label={`${count} more owners`}>
-          +{count}
-        </Pill>
-      )}
-    />
   )
 }
 

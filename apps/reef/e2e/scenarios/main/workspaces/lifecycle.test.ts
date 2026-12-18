@@ -149,7 +149,8 @@ test('Workspace creation, rename, archive from the organization and from your wo
       const row = page
         .getByRole('row')
         .filter({ has: page.getByRole('link', { name: renamed, exact: true }) })
-      await row.getByText('Owner', { exact: true }).waitFor()
+      // You own it, so its owners mark you.
+      await row.getByText(`${actor.label} (You)`, { exact: true }).waitFor()
       await row.getByRole('button', { name: `Actions for ${renamed}`, exact: true }).click()
       await page.getByRole('menuitem', { name: 'Archive workspace', exact: true }).click()
       await archive.getByRole('button', { name: 'Archive workspace', exact: true }).click()

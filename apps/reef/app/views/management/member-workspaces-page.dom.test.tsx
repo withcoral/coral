@@ -5,12 +5,21 @@ import userEvent from '@testing-library/user-event'
 import { expect, test } from 'vitest'
 import { renderRoute } from '@/test-support/route'
 import { MemberWorkspacesPage } from './member-workspaces-page'
-import type { MemberWorkspaceView } from './types'
+import type { MemberWorkspaceView, OwnerView } from './types'
+
+const owner = (id: string, name: string): OwnerView => ({
+  user: `users/${id}`,
+  profile: { user: `users/${id}`, name, email: `${id}@example.com`, local: false },
+  enabled: true,
+})
+const you = owner('ada', 'Ada Lovelace')
+const grace = owner('grace', 'Grace Hopper')
 
 const workspaces: MemberWorkspaceView[] = [
-  view('ops', 'Operations', 'owner', 'active'),
-  view('research', 'Research', 'member', 'active'),
-  view('old', 'Old ops', 'owner', 'archived'),
+  view('ops', 'Operations', 'owner', 'active', [you]),
+  view('research', 'Research', 'member', 'active', [grace]),
+  view('old', 'Old ops', 'owner', 'archived', [you]),
+  view('pilot', 'Pilot', 'member', 'archived', [grace]),
 ]
 
 function view(
@@ -18,6 +27,7 @@ function view(
   displayName: string,
   role: MemberWorkspaceView['role'],
   state: MemberWorkspaceView['state'],
+  owners: OwnerView[],
 ): MemberWorkspaceView {
   const path = `/workspaces/${id}`
   return {
@@ -27,14 +37,17 @@ function view(
     state,
     role,
     etag: `${id}-etag`,
+    owners,
   }
 }
 
-function render() {
+function render({ people = true, shown = workspaces } = {}) {
   const posted: Record<string, FormDataEntryValue>[] = []
   const result = renderRoute(
     <MemberWorkspacesPage
-      workspaces={workspaces}
+      workspaces={shown}
+      currentUser={you.user}
+      people={people}
       form={{ csrf: 'test-csrf', requestId: 'test-request' }}
     />,
     {
@@ -57,7 +70,8 @@ function row(name: string) {
 test.each([
   ['an active workspace you own', 'Operations', ['Archive workspace']],
   ['an archived workspace you own', 'Old ops', ['Restore workspace']],
-  ['a workspace you are a member of', 'Research', null],
+  ['an active workspace you are a member of', 'Research', null],
+  ['an archived workspace you are a member of', 'Pilot', null],
 ])('the row of %s offers only the change you can make', async (_, name, commands) => {
   render()
   const actions = within(row(name)).queryByRole('button', { name: `Actions for ${name}` })
@@ -92,4 +106,35 @@ test('each row opens its workspace, and an archived one on its activity', () => 
     'href',
     '/workspaces/old/activity',
   )
+})
+
+// Catches: a member left with no way to learn who can make a change, such as
+// restoring an archived workspace, or a local deployment naming its one person
+// as the owner of everything.
+test.each([
+  [
+    'with people',
+    true,
+    [['Ada Lovelace (You)'], ['Grace Hopper'], ['Ada Lovelace (You)'], ['Grace Hopper']],
+  ],
+  ['in a local deployment', false, null],
+])('each row names its owners %s', (_, people, owners) => {
+  render({ people })
+  const heading = screen.queryByRole('columnheader', { name: 'Owners' })
+  if (!owners) return expect(heading).toBeNull()
+  expect(heading).not.toBeNull()
+  expect(
+    ['Operations', 'Research', 'Old ops', 'Pilot'].map((name) =>
+      within(row(name))
+        .getAllByText(/Lovelace|Hopper/)
+        .map((pill) => pill.textContent),
+    ),
+  ).toEqual(owners)
+})
+
+// Catches: someone with no workspace left on a page with nothing to do.
+test('with no workspace, the page offers to create one', async () => {
+  render({ shown: [] })
+  await userEvent.click(screen.getByRole('button', { name: 'Create workspace' }))
+  expect(await screen.findByRole('dialog', { name: 'Create workspace' })).toBeInTheDocument()
 })

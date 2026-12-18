@@ -4,6 +4,7 @@ import {
   actionFailure,
   field,
   formContext,
+  isLocalDeployment,
   management,
   managementFailure,
   mutationForm,
@@ -14,11 +15,30 @@ import { MemberWorkspacesPage } from '@/views/management/member-workspaces-page'
 
 export { ManagementErrorBoundary as ErrorBoundary } from '@/views/management/management-error'
 
-/** Every Workspace you are a member of, archived ones too: the switcher lists only active ones. */
+/**
+ * Every Workspace you are a member of, archived ones too: the switcher lists
+ * only active ones. Each shows its owners, the people to ask for a change you
+ * cannot make. A local deployment has no other people, so it reads none.
+ */
 export async function loader({ request, context }: Route.LoaderArgs) {
   try {
-    const workspaces = await memberWorkspaces(management(context), request.signal)
-    return data({ workspaces: workspaces.map(memberWorkspaceView), form: formContext(context) })
+    const api = management(context)
+    const signal = request.signal
+    const people = !isLocalDeployment(context)
+    const workspaces = await memberWorkspaces(api, signal)
+    const owners = await Promise.all(
+      workspaces.map(async (w) =>
+        people
+          ? (await api.memberships.listWorkspaceOwners({ parent: w.name }, { signal })).owners
+          : [],
+      ),
+    )
+    return data({
+      workspaces: workspaces.map((w, i) => memberWorkspaceView(w, owners[i])),
+      currentUser: workspaces[0]?.currentUser ?? '',
+      people,
+      form: formContext(context),
+    })
   } catch (error) {
     managementFailure(error)
   }
