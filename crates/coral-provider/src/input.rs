@@ -322,24 +322,25 @@ async fn load_current_source(
                 .map_err(|_invalid| Error::ProviderSetupNotApplicable)?;
             let provenance =
                 repository::provider_source_provenance(tx, owner, current.provider.id()).await?;
-            let stored = if provenance.generation_id.as_ref() == Some(&current.generation_id) {
-                provenance.requirement
-            } else {
-                // During a rolling upgrade an older Coral may create or regenerate a
-                // Provider without updating `authorization_requirement` or its stamp.
-                // Ignore any unstamped or stale value and read the latest succeeded Setup.
-                match crate::publication::latest_succeeded_setup_id(
-                    tx,
-                    owner,
-                    current.provider.id(),
-                )
-                .await?
-                {
-                    Some(setup_id) => {
-                        repository::mcp_setup_authorization_requirement(tx, owner, &setup_id)
-                            .await?
+            let stored = match provenance.into_requirement_for(&current.generation_id) {
+                repository::StampedRequirement::Current(requirement) => requirement,
+                repository::StampedRequirement::Stale => {
+                    // During a rolling upgrade an older Coral may create a Provider or
+                    // regenerate it to another Generation without updating these columns.
+                    // Ignore any unstamped or stale value and read the latest succeeded Setup.
+                    match crate::publication::latest_succeeded_setup_id_in_transaction(
+                        tx,
+                        owner,
+                        current.provider.id(),
+                    )
+                    .await?
+                    {
+                        Some(setup_id) => {
+                            repository::mcp_setup_authorization_requirement(tx, owner, &setup_id)
+                                .await?
+                        }
+                        None => None,
                     }
-                    None => None,
                 }
             };
             let requirement = if let Some(stored) = stored {

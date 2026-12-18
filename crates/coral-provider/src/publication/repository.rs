@@ -648,8 +648,9 @@ pub(super) async fn insert_publication(
 
 /// Setup id of the latest succeeded regeneration or creation Publication for
 /// `provider_id`. Used only to recover MCP source provenance when a row was
-/// written by an older Coral during a rolling upgrade.
-pub(crate) async fn latest_succeeded_setup_id(
+/// created or regenerated to another Generation by an older Coral during a
+/// rolling upgrade.
+pub(crate) async fn latest_succeeded_setup_id_in_transaction(
     transaction: &mut Transaction<'_>,
     owner: &WorkspaceId,
     provider_id: &ProviderId,

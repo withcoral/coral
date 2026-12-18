@@ -515,6 +515,30 @@ impl UpdateFixture {
         assert_eq!(outcome, ProviderPublicationOutcome::Succeeded);
     }
 
+    async fn switch_current_auth(
+        &self,
+        provider: &crate::ProviderId,
+        authentication: AuthenticationConfiguration,
+        route: Option<CredentialRoute>,
+        application: Option<SetupOAuthClient>,
+    ) {
+        let (update, review) = self.current_review(provider).await;
+        let mut values = review.confirmed.unwrap();
+        values.authentication = Some(authentication);
+        let saved = self
+            .confirm(update.id(), review.revision, values, application)
+            .await;
+        let outcome = self
+            .regenerate_with(provider, update.id(), saved.revision, |mut r| {
+                if let Some(route) = route {
+                    r = r.with_account_setting(route);
+                }
+                r.with_incompatible_configuration_confirmation()
+            })
+            .await;
+        assert_eq!(outcome, ProviderPublicationOutcome::Succeeded);
+    }
+
     async fn assert_discovered_oauth(
         &self,
         update: &crate::ProviderSetup,
@@ -562,9 +586,9 @@ fn device_auth(upstream: &OAuthMcp) -> AuthenticationConfiguration {
 }
 
 // Catches: Edit configuration (ProviderSetupSource::Current) on an anonymous-catalog
-// MCP provider (such as Gmail MCP) reading NONE from the snapshot instead of the
+// MCP Provider (such as Gmail MCP) reading NONE from the snapshot instead of the
 // discovered OAuth capabilities, dropping OAuth from offered methods and rejecting
-// confirmation of the provider's own OAuth configuration.
+// confirmation of the Provider's own OAuth configuration.
 #[tokio::test]
 async fn current_update_on_anonymous_mcp_catalog_preserves_discovered_oauth_capabilities() {
     for (case, initial_auth, route, initial_client) in [
@@ -632,22 +656,29 @@ async fn current_update_on_anonymous_mcp_catalog_preserves_discovered_oauth_capa
             .await;
         assert_eq!(outcome, ProviderPublicationOutcome::Succeeded);
 
-        // Switch OAuthAuthorizationCode -> OAuthDeviceCode via Current and verify it stays reversible.
-        let (dev_update, dev_review) = f.current_review(provider.id()).await;
-        let mut dev_values = dev_review.confirmed.unwrap();
-        dev_values.authentication = Some(device_auth(&upstream));
-        let dev_saved = f
-            .confirm(
-                dev_update.id(),
-                dev_review.revision,
-                dev_values,
-                Some(explicit("device-client")),
-            )
-            .await;
-        let dev_outcome = f
-            .regenerate_incompatible(provider.id(), dev_update.id(), dev_saved.revision)
-            .await;
-        assert_eq!(dev_outcome, ProviderPublicationOutcome::Succeeded);
+        // Verify bidirectional switches: AuthCode -> DeviceCode -> None -> Bearer,
+        // keeping all four methods and automatic bootstrap intact after each step.
+        f.switch_current_auth(
+            provider.id(),
+            device_auth(&upstream),
+            None,
+            Some(explicit("device-client")),
+        )
+        .await;
+        f.switch_current_auth(
+            provider.id(),
+            AuthenticationConfiguration::None,
+            Some(CredentialRoute::None),
+            None,
+        )
+        .await;
+        f.switch_current_auth(
+            provider.id(),
+            AuthenticationConfiguration::Bearer,
+            Some(CredentialRoute::Caller),
+            None,
+        )
+        .await;
         let (after, after_review) = f.current_review(provider.id()).await;
         f.assert_discovered_oauth(
             &after,
@@ -700,7 +731,7 @@ async fn ready_anonymous_mcp_current_setup_bootstraps_dcr_on_sign_in() {
     assert_eq!(upstream.knobs.registrations.load(Ordering::SeqCst), 1);
 }
 
-// Catches: Protected-catalog MCP provider published with Bearer losing discovered
+// Catches: Protected-catalog MCP Provider published with Bearer losing discovered
 // OAuth + device + DCR capabilities when edited via ProviderSetupSource::Current.
 #[tokio::test]
 async fn current_update_on_bearer_protected_mcp_preserves_discovered_oauth_and_dcr() {
