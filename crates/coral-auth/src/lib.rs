@@ -60,7 +60,8 @@ pub use authentication::{AuthenticationError, PrincipalAuthentication, Workspace
 pub use session::{IssuedAccessToken, SessionTokenError, SessionTokenIssuer};
 pub use user_identifiers::{
     DirectoryIdentifierError, DirectoryIdentifierKind, DirectoryUserNameMatch,
-    StoredDirectoryIdentifiers, UserIdentifier, UserIdentifierKind,
+    SignInIdentifierKind, SignInIdentifierMatch, StoredDirectoryIdentifiers, UserIdentifier,
+    UserIdentifierKind,
 };
 
 use std::sync::Arc;
@@ -342,6 +343,9 @@ pub enum LoginProvisioning {
     Provisioned(UserId),
     /// The subject is already bound to another configured issuer.
     IssuerMismatch,
+    /// Directory-first sign-in matching stopped on a case/spelling mismatch or
+    /// incompatible existing sign-in identifier without falling through.
+    DirectoryJoinConflict,
     /// Coral-side disablement persists across otherwise valid logins.
     Disabled,
     /// Invite-only admission refused an uninvited first sign-in.
@@ -410,6 +414,8 @@ pub enum TransactionLogin {
     },
     /// Subject is bound to another issuer; caller must roll back so no link commits.
     IssuerMismatch,
+    /// Directory-first sign-in matching stopped on a conflict; caller must roll back.
+    DirectoryJoinConflict,
     /// Invite-only admission refused an uninvited first sign-in; caller must roll back.
     NotInvited,
     /// The Coral User ID names no current Organization Member; caller must roll back.
@@ -445,6 +451,10 @@ impl TransactionLogin {
             Self::IssuerMismatch => {
                 transaction.rollback().await?;
                 Ok(LoginProvisioning::IssuerMismatch)
+            }
+            Self::DirectoryJoinConflict => {
+                transaction.rollback().await?;
+                Ok(LoginProvisioning::DirectoryJoinConflict)
             }
             Self::NotInvited => {
                 transaction.rollback().await?;
@@ -605,6 +615,63 @@ impl Error {
     }
 }
 
+/// Maximum page size returned when listing Directory-managed Users.
+pub const MAX_DIRECTORY_LIST_COUNT: usize = 200;
+
+/// Transport-neutral projection of a current (`removed = 0`) Directory-managed
+/// Coral User.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectoryUserRecord {
+    /// Stable Coral User ID (`users.user_id`).
+    pub user_id: UserId,
+    /// Exact Directory `userName` stored in `user_identifiers`.
+    pub user_name: String,
+    /// Optional exact Directory `externalId` stored in `user_identifiers`.
+    pub external_id: Option<String>,
+    /// Effective display name stored in `user_profiles.name`.
+    pub display_name: Option<String>,
+    /// Structured given name stored in `user_profiles.given_name`.
+    pub given_name: Option<String>,
+    /// Structured family name stored in `user_profiles.family_name`.
+    pub family_name: Option<String>,
+    /// Primary email stored in `user_profiles.email`.
+    pub email: Option<String>,
+    /// Whether the User is active (`!upstream_disabled`).
+    pub active: bool,
+    /// User creation timestamp (`users.created_at_unix_nanos`).
+    pub created_at: UnixNanos,
+    /// Latest recorded modification timestamp across User creation, Directory
+    /// identifier updates, and Organization lifecycle events.
+    pub updated_at: UnixNanos,
+}
+
+/// Composable `eq` predicates combined with `AND` for listing visible
+/// Directory-managed Users.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DirectoryUserFilter {
+    /// Case-insensitive `directory_user_name` filter.
+    pub user_name: Option<String>,
+    /// Case-insensitive primary-email filter (`user_profiles.email_key`).
+    pub email: Option<String>,
+    /// Byte-exact `directory_external_id` filter.
+    pub external_id: Option<String>,
+    /// Exact Coral `UserId` filter.
+    pub user_id: Option<String>,
+    /// Active (`!upstream_disabled`) state filter.
+    pub active: Option<bool>,
+}
+
+/// One 1-based page of visible Directory-managed Users.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectoryUserList {
+    /// Total number of visible Directory-managed Users matching the filter.
+    pub total_results: u64,
+    /// Effective 1-based starting index applied (`start_index.max(1)`).
+    pub start_index: usize,
+    /// Page of matching Directory Users in deterministic `UserId` byte order.
+    pub users: Vec<DirectoryUserRecord>,
+}
+
 /// One current Organization Membership alongside its safe profile and
 /// authentication directory presence for Owner directory inspection.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -689,6 +756,12 @@ impl From<SignInCredentialError> for FirstOwnerError {
     }
 }
 
+#[derive(Clone)]
+struct DirectoryJoinConfig {
+    link_by: DirectoryIdentifierKind,
+    is_enabled: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
 /// Transactional directory for stable Coral User identities.
 #[derive(Clone)]
 pub struct UserDirectory {
@@ -696,6 +769,8 @@ pub struct UserDirectory {
     bootstrap_owner: Option<(UserIdentifierKind, String)>,
     admission: LoginAdmission,
     trust_provider_emails: bool,
+    directory_provisioning: coral_workspace::DirectoryProvisioning,
+    directory_join: Option<DirectoryJoinConfig>,
 }
 
 impl UserDirectory {
@@ -707,7 +782,40 @@ impl UserDirectory {
             bootstrap_owner: None,
             admission: LoginAdmission::Open,
             trust_provider_emails: false,
+            directory_provisioning: coral_workspace::DirectoryProvisioning::Unconfigured,
+            directory_join: None,
         }
+    }
+
+    /// Configures whether a Directory provisioning mode is configured, keeping
+    /// Directory-managed User Profiles untouched on sign-in while
+    /// [`coral_workspace::DirectoryProvisioning::Configured`] (ADR 0049).
+    #[must_use]
+    pub const fn with_directory_provisioning(
+        mut self,
+        directory_provisioning: coral_workspace::DirectoryProvisioning,
+    ) -> Self {
+        self.directory_provisioning = directory_provisioning;
+        self
+    }
+
+    /// Enables Directory-first sign-in matching for Identity Provider sign-ins
+    /// under `link_by`, consulting `is_enabled` live on every sign-in so
+    /// disabling the Enterprise Feature pauses new Directory joins immediately
+    /// while leaving [`coral_workspace::DirectoryProvisioning::Configured`]
+    /// profile locks active (ADR 0049).
+    #[must_use]
+    pub fn with_directory_join(
+        mut self,
+        link_by: DirectoryIdentifierKind,
+        is_enabled: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Self {
+        self.directory_provisioning = coral_workspace::DirectoryProvisioning::Configured;
+        self.directory_join = Some(DirectoryJoinConfig {
+            link_by,
+            is_enabled,
+        });
+        self
     }
 
     /// Selects who this deployment admits on first sign-in.
@@ -921,6 +1029,7 @@ impl UserDirectory {
             upstream,
             occurred_at,
             bootstrap_owner,
+            self.directory_provisioning,
             trace_id,
         )
         .await?;
@@ -984,6 +1093,21 @@ impl UserDirectory {
                 repository::record_login(transaction, &user_id, &upstream, occurred_at).await?;
                 (user_id, false)
             }
+            Located::DirectoryJoinConflict => {
+                return Ok(TransactionLoginResolution::Completed(
+                    TransactionLogin::DirectoryJoinConflict,
+                ));
+            }
+            Located::IssuerMismatch => {
+                return Ok(TransactionLoginResolution::Completed(
+                    TransactionLogin::IssuerMismatch,
+                ));
+            }
+            Located::DisabledWithoutJoin => {
+                return Ok(TransactionLoginResolution::Completed(
+                    TransactionLogin::Disabled { joined_user: None },
+                ));
+            }
             Located::UnjoinedSignInCredentialRemains => {
                 return Ok(TransactionLoginResolution::UnjoinedSignInCredentialRemains);
             }
@@ -999,6 +1123,7 @@ impl UserDirectory {
             upstream,
             occurred_at,
             bootstrap_owner,
+            self.directory_provisioning,
             trace_id,
         )
         .await?;
@@ -1039,6 +1164,13 @@ impl UserDirectory {
         if let Some(user_id) = find_or_link_identifier(transaction, identifier, occurred_at).await?
         {
             return Ok(Located::Existing(user_id));
+        }
+        if let Some(config) = &self.directory_join
+            && (config.is_enabled)()
+            && let Some(outcome) =
+                match_directory_join(transaction, login, config.link_by, occurred_at).await?
+        {
+            return Ok(outcome);
         }
         if let Some(email) = login.profile.email()
             && login_email_counts_as_verified(login, self.trust_provider_emails)
@@ -1296,6 +1428,96 @@ impl UserDirectory {
         })
     }
 
+    /// Reads one visible Directory-managed User (`removed = 0` and holding at
+    /// least one Directory identifier) inside `tx`, returning `None` for
+    /// unknown, non-Directory, or Owner-removed Users.
+    ///
+    /// # Errors
+    ///
+    /// Returns persistence or corrupt-data failures.
+    pub async fn find_visible_directory_user_in_transaction(
+        tx: &mut Transaction<'_>,
+        user_id: &UserId,
+    ) -> Result<Option<DirectoryUserRecord>, Error> {
+        let filter = DirectoryUserFilter {
+            user_id: Some(user_id.as_str().to_owned()),
+            ..DirectoryUserFilter::default()
+        };
+        let mut page = Self::list_visible_directory_users_in_transaction(tx, &filter, 1, 1).await?;
+        Ok(page.users.pop())
+    }
+
+    /// Lists visible Directory-managed Users (`removed = 0` and holding at
+    /// least one Directory identifier) matching `filter` with 1-based
+    /// pagination (`start_index`, `count` capped at
+    /// [`MAX_DIRECTORY_LIST_COUNT`]) in a bounded constant number of SQL
+    /// statements inside `tx`.
+    ///
+    /// # Errors
+    ///
+    /// Returns persistence or corrupt-data failures.
+    pub async fn list_visible_directory_users_in_transaction(
+        tx: &mut Transaction<'_>,
+        filter: &DirectoryUserFilter,
+        start_index: usize,
+        count: usize,
+    ) -> Result<DirectoryUserList, Error> {
+        let effective_start = start_index.max(1);
+        let offset = u64::try_from(effective_start - 1).unwrap_or(u64::MAX);
+        let limit = u64::try_from(count.min(MAX_DIRECTORY_LIST_COUNT)).unwrap_or(0);
+        let (total_results, memberships) =
+            repository::list_visible_directory_memberships_query(tx, filter, offset, limit).await?;
+        if memberships.is_empty() {
+            return Ok(DirectoryUserList {
+                total_results,
+                start_index: effective_start,
+                users: Vec::new(),
+            });
+        }
+        let rows = OrganizationModule::hydrate_memberships_in_transaction(tx, memberships).await?;
+        let user_ids: Vec<&UserId> = rows
+            .iter()
+            .map(|(membership, _profile)| membership.user_id())
+            .collect();
+        let metadata = repository::directory_user_metadata_among(tx, &user_ids).await?;
+        let latest_events =
+            OrganizationModule::latest_lifecycle_event_times_in_transaction(tx, &user_ids).await?;
+        let mut users = Vec::with_capacity(rows.len());
+        for (membership, profile) in rows {
+            let user_id = membership.user_id().clone();
+            let Some(meta) = metadata.get(&user_id) else {
+                return Err(Error::CorruptData(
+                    "an Organization Membership names a User that the authentication directory lacks"
+                        .to_string(),
+                ));
+            };
+            let mut updated_at = meta.created_at;
+            if let Some(linked_at) = meta.max_directory_linked_at {
+                updated_at = updated_at.max(linked_at);
+            }
+            if let Some(event_at) = latest_events.get(&user_id).copied() {
+                updated_at = updated_at.max(event_at);
+            }
+            users.push(DirectoryUserRecord {
+                user_id,
+                user_name: meta.user_name.clone().unwrap_or_default(),
+                external_id: meta.external_id.clone(),
+                display_name: profile.name,
+                given_name: profile.given_name,
+                family_name: profile.family_name,
+                email: profile.email,
+                active: membership.enabled(),
+                created_at: meta.created_at,
+                updated_at,
+            });
+        }
+        Ok(DirectoryUserList {
+            total_results,
+            start_index: effective_start,
+            users,
+        })
+    }
+
     /// Reads the Directory identifiers (`directory_user_name`,
     /// `directory_external_id`) stored for `user_id` inside `tx`.
     ///
@@ -1373,6 +1595,35 @@ impl UserDirectory {
         value: &str,
     ) -> Result<Option<DirectoryUserNameMatch>, Error> {
         user_identifiers::find_directory_user_name(&mut *tx, value).await
+    }
+
+    /// Case-insensitively finds every Coral User holding a sign-in identifier
+    /// of `kind` (`Subject`, including unlinked legacy `users.subject` rows,
+    /// or `NameId`) matching `value` under Unicode `str::to_lowercase()`,
+    /// returning each holder's `UserId` and stored exact bytes so Directory
+    /// adoption can require one unambiguous byte-for-byte match (ADR 0049).
+    ///
+    /// # Errors
+    ///
+    /// Returns a persistence or corrupt-data error.
+    pub async fn find_sign_in_identifier_candidates_in_transaction(
+        tx: &mut Transaction<'_>,
+        kind: SignInIdentifierKind,
+        value: &str,
+    ) -> Result<Vec<SignInIdentifierMatch>, Error> {
+        let mut matches = user_identifiers::find_sign_in_candidates(tx, kind, value).await?;
+        if kind == SignInIdentifierKind::Subject {
+            let legacy = repository::find_unlinked_subject_candidates(tx, value).await?;
+            matches.extend(legacy);
+        }
+        matches.sort_by(|left, right| {
+            left.user_id
+                .as_str()
+                .cmp(right.user_id.as_str())
+                .then_with(|| left.value.cmp(&right.value))
+        });
+        matches.dedup();
+        Ok(matches)
     }
 
     /// Whether `user_id` holds any Directory identifier (`directory_user_name`
@@ -1707,8 +1958,115 @@ enum Located {
     Existing(UserId),
     Joined(UserId),
     Created(UserId),
+    DirectoryJoinConflict,
+    IssuerMismatch,
+    DisabledWithoutJoin,
     UnjoinedSignInCredentialRemains,
     NotInvited,
+}
+
+async fn match_directory_join(
+    transaction: &mut Transaction<'_>,
+    login: &UpstreamLogin<'_>,
+    link_by: DirectoryIdentifierKind,
+    occurred_at: UnixNanos,
+) -> Result<Option<Located>, Error> {
+    let incoming = login.identifier.value();
+    let candidate = match link_by {
+        DirectoryIdentifierKind::UserName => {
+            match user_identifiers::find_directory_user_name(&mut *transaction, incoming).await? {
+                None => return Ok(None),
+                Some(matched) if matched.value != incoming => {
+                    return Ok(Some(Located::DirectoryJoinConflict));
+                }
+                Some(matched) => matched.user_id,
+            }
+        }
+        DirectoryIdentifierKind::ExternalId => {
+            match user_identifiers::find(
+                &mut *transaction,
+                UserIdentifier::new(UserIdentifierKind::DirectoryExternalId, incoming),
+            )
+            .await?
+            {
+                None => return Ok(None),
+                Some(user_id) => user_id,
+            }
+        }
+    };
+
+    if let Some(conflict) =
+        check_directory_join_sign_in_conflict(transaction, &candidate, login).await?
+    {
+        return Ok(Some(conflict));
+    }
+
+    match OrganizationModule::hold_authority_in_transaction(transaction, &candidate).await? {
+        coral_workspace::HeldOrganizationAuthority::Current(membership)
+            if membership.upstream_disabled() =>
+        {
+            return Ok(Some(Located::DisabledWithoutJoin));
+        }
+        coral_workspace::HeldOrganizationAuthority::Removed {
+            upstream_disabled: true,
+            ..
+        } => {
+            return Ok(Some(Located::DisabledWithoutJoin));
+        }
+        coral_workspace::HeldOrganizationAuthority::Current(_)
+        | coral_workspace::HeldOrganizationAuthority::Removed {
+            upstream_disabled: false,
+            ..
+        }
+        | coral_workspace::HeldOrganizationAuthority::Absent => {}
+    }
+
+    bind_unjoined_user(
+        transaction,
+        &candidate,
+        login.identifier,
+        login.oidc_issuer,
+        login.display_name,
+        occurred_at,
+    )
+    .await?;
+    sign_in_credentials::delete_in_transaction(transaction, &candidate)
+        .await
+        .map_err(|err| match err.into_database_error() {
+            Ok(db_err) => Error::Database(db_err),
+            Err(_) => unreachable!("delete_in_transaction produces only database errors"),
+        })?;
+    Ok(Some(Located::Joined(candidate)))
+}
+
+async fn check_directory_join_sign_in_conflict(
+    transaction: &mut Transaction<'_>,
+    candidate: &UserId,
+    login: &UpstreamLogin<'_>,
+) -> Result<Option<Located>, Error> {
+    if user_identifiers::has_kind(&mut *transaction, candidate, login.identifier.kind()).await? {
+        return Ok(Some(Located::DirectoryJoinConflict));
+    }
+    match repository::upstream_subject(&mut *transaction, candidate).await? {
+        repository::StoredUpstreamSubject::MissingRow => Err(Error::CorruptData(
+            "a User Identifier names a User that the authentication directory lacks".to_string(),
+        )),
+        repository::StoredUpstreamSubject::Corrupt => Err(Error::CorruptData(
+            "authentication directory row holds only one of issuer or subject".to_string(),
+        )),
+        repository::StoredUpstreamSubject::Present(stored) => {
+            if let Some(incoming_issuer) = login.oidc_issuer {
+                if stored.subject != login.identifier.value() {
+                    return Ok(Some(Located::DirectoryJoinConflict));
+                }
+                if stored.issuer != incoming_issuer {
+                    return Ok(Some(Located::IssuerMismatch));
+                }
+            }
+            Ok(None)
+        }
+        repository::StoredUpstreamSubject::Absent => Ok(None),
+    }
 }
 
 async fn provision_membership_and_profile(
@@ -1717,6 +2075,7 @@ async fn provision_membership_and_profile(
     login: UpstreamLogin<'_>,
     occurred_at: UnixNanos,
     bootstrap_owner: bool,
+    directory_provisioning: coral_workspace::DirectoryProvisioning,
     trace_id: TraceId,
 ) -> Result<(AuthenticatedUser, bool), Error> {
     let initial_role = if bootstrap_owner {
@@ -1745,11 +2104,12 @@ async fn provision_membership_and_profile(
         }
         Err(error) => return Err(Error::Organization(error)),
     };
-    OrganizationModule::refresh_profile_in_transaction(
+    OrganizationModule::refresh_profile_for_provisioning_in_transaction(
         transaction,
         &user_id,
         login.profile,
         login.profile_observed_at,
+        directory_provisioning,
     )
     .await?;
     let actor = AuthenticatedUser::organization_member(user_id, membership.role());
@@ -1926,11 +2286,14 @@ async fn bind_unjoined_user(
     });
     repository::bind_unjoined_user_columns(transaction, user_id, oidc_subject, display_name)
         .await?;
+    credential_links::delete_in_transaction(transaction, user_id).await?;
     Ok(())
 }
 
 #[cfg(test)]
 mod create_from_email_tests;
+#[cfg(test)]
+mod directory_join_tests;
 #[cfg(test)]
 mod first_owner_tests;
 #[cfg(test)]
@@ -3239,6 +3602,7 @@ pub(crate) mod tests {
         match outcome {
             LoginProvisioning::Provisioned(user_id) => user_id,
             LoginProvisioning::IssuerMismatch
+            | LoginProvisioning::DirectoryJoinConflict
             | LoginProvisioning::Disabled
             | LoginProvisioning::NotInvited
             | LoginProvisioning::NoOrganizationMembership => {

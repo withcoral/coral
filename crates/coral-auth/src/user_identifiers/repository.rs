@@ -6,10 +6,13 @@
 
 use std::collections::HashSet;
 
-use coral_db::{QueryExecutor, Transaction, UnixNanos};
+use coral_db::{DatabaseSystem, QueryExecutor, Transaction, UnixNanos};
 use sea_query::{Expr, ExprTrait as _, Iden, OnConflict, Query};
 
-use super::{DirectoryUserNameMatch, UserIdentifier, UserIdentifierKind};
+use super::{
+    DirectoryUserNameMatch, SignInIdentifierKind, SignInIdentifierMatch, UserIdentifier,
+    UserIdentifierKind,
+};
 use crate::{Error, UserId};
 
 pub(crate) const SIGN_IN_KIND_NAMES: [&str; 2] = [
@@ -168,6 +171,71 @@ pub(super) async fn find_directory_user_name(
             "multiple Users hold case-equivalent directory_user_name identifiers".to_string(),
         )),
     }
+}
+
+/// SQL predicate admitting every row whose UTF-8 `column` can match `target`
+/// under Rust Unicode `str::to_lowercase()`: pure-ASCII rows match
+/// `ascii_lowercase_key(column) = target_ascii_lower`, and any non-ASCII row
+/// (`byte_len != char_len`) is returned for exact Rust `str::to_lowercase()`
+/// filtering so `SQLite` and Postgres never diverge on Unicode case folding.
+pub(crate) fn unicode_case_insensitive_candidate_expr(
+    system: DatabaseSystem,
+    column: Expr,
+    target_ascii_lower: &str,
+) -> Expr {
+    let ascii_match = coral_db::ascii_lowercase_key(system, column.clone()).eq(target_ascii_lower);
+    let non_ascii = match system {
+        DatabaseSystem::Sqlite => Expr::cust_with_exprs(
+            "LENGTH(CAST(? AS BLOB)) != LENGTH(?)",
+            [column.clone(), column],
+        ),
+        DatabaseSystem::Postgres => Expr::cust_with_exprs(
+            "octet_length($1) != char_length($2)",
+            [column.clone(), column],
+        ),
+    };
+    ascii_match.or(non_ascii)
+}
+
+/// Case-insensitively finds every stored `user_identifiers` row of `kind`
+/// whose `value.to_lowercase() == value.to_lowercase()`.
+pub(super) async fn find_sign_in_candidates(
+    tx: &mut Transaction<'_>,
+    kind: SignInIdentifierKind,
+    value: &str,
+) -> Result<Vec<SignInIdentifierMatch>, Error> {
+    let target_lower = value.to_lowercase();
+    let target_ascii_lower = value.to_ascii_lowercase();
+    let system = tx.system();
+    let id_kind = kind.into_user_identifier_kind();
+    let rows: Vec<HolderValueRow> = tx
+        .fetch_all(
+            Query::select()
+                .columns([UserIdentifiers::UserId, UserIdentifiers::Value])
+                .from(UserIdentifiers::Table)
+                .and_where(Expr::col(UserIdentifiers::Kind).eq(id_kind.as_str()))
+                .and_where(unicode_case_insensitive_candidate_expr(
+                    system,
+                    Expr::col(UserIdentifiers::Value),
+                    &target_ascii_lower,
+                ))
+                .order_by_expr(
+                    coral_db::text_key_order(system, UserIdentifiers::UserId),
+                    sea_query::Order::Asc,
+                )
+                .to_owned(),
+        )
+        .await?;
+    let mut matches = Vec::new();
+    for row in rows {
+        if row.value.to_lowercase() == target_lower {
+            matches.push(SignInIdentifierMatch {
+                user_id: parse_user_id(&row.user_id)?,
+                value: row.value,
+            });
+        }
+    }
+    Ok(matches)
 }
 
 /// Whether any User holds an identifier whose `kind` is in `kinds`.
