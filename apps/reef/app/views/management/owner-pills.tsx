@@ -21,7 +21,7 @@ export function OwnerPills({ owners, currentUser }: { owners: OwnerView[]; curre
       renderItem={pill}
       renderOverflowContent={(hidden) => hidden.map(pill)}
       renderOverflowTrigger={(count) => (
-        <Pill as="button" aria-label={`${count} more owners`}>
+        <Pill as="button" aria-label={`Show ${count} more owners`}>
           +{count}
         </Pill>
       )}

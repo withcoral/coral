@@ -73,7 +73,7 @@ export interface MemberWorkspaceView {
   /** Only an owner archives or restores the workspace. */
   role: 'owner' | 'member'
   etag: string
-  /** Who to ask for a change you cannot make. Empty in a local deployment, which has no people. */
+  /** Who to ask for a change you cannot make. Empty in a local deployment, which has no other people. */
   owners: OwnerView[]
 }
 /** A workspace as an organization owner sees it. */

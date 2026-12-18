@@ -36,8 +36,6 @@ export function MemberWorkspacesPage({
   form: FormContext
 }) {
   const [input, setInput] = useState('')
-  const [createOpen, setCreateOpen] = useState(false)
-  const createTrigger = useRef<HTMLButtonElement>(null)
   const {
     column,
     direction,
@@ -70,12 +68,7 @@ export function MemberWorkspacesPage({
           iconName="Folders"
           title="No workspaces yet"
           description="Create a workspace. To join a workspace, ask its owner to add you."
-          action={
-            <Button.Container ref={createTrigger} onClick={() => setCreateOpen(true)}>
-              <Button.Icon name="Plus" />
-              <Button.Text>Create workspace</Button.Text>
-            </Button.Container>
-          }
+          action={<CreateWorkspaceDialog primary form={form} />}
         />
       ) : (
         <>
@@ -136,12 +129,6 @@ export function MemberWorkspacesPage({
           </Table.Container>
         </>
       )}
-      <CreateWorkspaceDialog
-        open={createOpen}
-        onOpenChange={setCreateOpen}
-        finalFocus={createTrigger}
-        form={form}
-      />
     </SettingsPage>
   )
 }
@@ -185,7 +172,7 @@ function WorkspaceActions({
         description={
           archive
             ? `After you archive ${w.displayName}, it takes no new runs, unsent tool calls or settings changes. Its activity stays. You can restore it here.`
-            : `Restore ${w.displayName} to allow new runs and settings changes.`
+            : `Restore ${w.displayName} to allow new runs and settings changes. Other access restrictions still apply.`
         }
         intent={archive ? 'archive' : 'restore'}
         name={w.name}

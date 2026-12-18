@@ -36,10 +36,7 @@ export function workspaceView(w: Workspace) {
   return {
     name: w.name,
     displayName: w.displayName,
-    state: enumLabel(w.state, {
-      [WorkspaceState.ACTIVE]: 'active',
-      [WorkspaceState.ARCHIVED]: 'archived',
-    }),
+    state: stateLabel(w.state),
     etag: w.etag,
     effectiveRole: roleLabel(w.effectiveRole),
     currentUser: w.currentUser,
@@ -53,19 +50,14 @@ export function workspaceView(w: Workspace) {
 }
 /** A Workspace in the list of yours in the settings. */
 export function memberWorkspaceView(w: Workspace, owners: WorkspaceOwner[]): MemberWorkspaceView {
-  const archived = w.state === WorkspaceState.ARCHIVED
-  if (!archived && w.state !== WorkspaceState.ACTIVE)
-    throw new Response('Unrecognized management classification', { status: 503 })
-  const owner = w.effectiveRole === WorkspaceRole.OWNER
-  if (!owner && w.effectiveRole !== WorkspaceRole.MEMBER)
-    throw new Response('Unrecognized management classification', { status: 503 })
+  const state = stateLabel(w.state)
   const path = resourcePath(w.name)
   return {
     name: w.name,
     displayName: w.displayName,
-    path: archived ? `${path}/activity` : path,
-    state: archived ? 'archived' : 'active',
-    role: owner ? 'owner' : 'member',
+    path: state === 'archived' ? `${path}/activity` : path,
+    state,
+    role: roleLabel(w.effectiveRole),
     etag: w.etag,
     owners: owners.map(ownerView),
   }
@@ -138,9 +130,18 @@ export function profileView(profile: UserProfile | undefined, user: string) {
 function roleLabel(role: WorkspaceRole) {
   return enumLabel(role, { [WorkspaceRole.OWNER]: 'owner', [WorkspaceRole.MEMBER]: 'member' })
 }
+function stateLabel(state: WorkspaceState) {
+  return enumLabel(state, {
+    [WorkspaceState.ACTIVE]: 'active',
+    [WorkspaceState.ARCHIVED]: 'archived',
+  })
+}
 // Keep wire enums server-only. A newer or unspecified classification must not
 // fall through to an enabled state or an actionable role in browser view models.
-function enumLabel(value: number, labels: Partial<Record<number, string>>): string {
+function enumLabel<Label extends string>(
+  value: number,
+  labels: Partial<Record<number, Label>>,
+): Label {
   const label = labels[value]
   if (label === undefined)
     throw new Response('Unrecognized management classification', { status: 503 })

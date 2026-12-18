@@ -95,7 +95,7 @@ export function OrganizationWorkspacesPage({
   return (
     <SettingsPage
       title="Workspaces"
-      description="Assign owners to any workspace in your organization, or archive and restore it. This list includes workspaces you are not a member of."
+      description="Assign owners to any workspace in your organization. Archive or restore a workspace. You do not have to be a member of it."
       docsUrl="https://withcoral.com/docs/guides/concepts#workspaces"
     >
       <CatalogToolbar
