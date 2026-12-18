@@ -544,14 +544,14 @@ test('Built-in Sign-in recovers an Organization Owner beside the live server, is
           await graceRow
             .getByRole('button', { name: `Actions for ${member.name}`, exact: true })
             .click()
-          await adaPage.getByRole('menuitem', { name: 'New link', exact: true }).click()
+          await adaPage.getByRole('menuitem', { name: 'Reset password', exact: true }).click()
 
           const dialog = adaPage.getByRole('dialog')
-          await dialog.getByRole('heading', { name: 'Make a new link', exact: true }).waitFor()
+          await dialog.getByRole('heading', { name: 'Reset password', exact: true }).waitFor()
           await dialog
-            .getByText('Their current password still works until they use the new link.')
+            .getByText('Their current password works until they choose a new one.')
             .waitFor()
-          await dialog.getByRole('button', { name: 'Make new link', exact: true }).click()
+          await dialog.getByRole('button', { name: 'Create one-time link', exact: true }).click()
 
           replacementCredentialLink = await copyCredentialLinkFromDialog(adaPage, dialog, issuerURL)
           expect(replacementCredentialLink).not.toBe(initialCredentialLink)
@@ -676,9 +676,6 @@ test('Built-in Sign-in recovers an Organization Owner beside the live server, is
             .getByRole('heading', { name: 'Change your password', exact: true })
             .waitFor()
           await gracePage
-            .getByText('Every other connected client signs in again.', { exact: true })
-            .waitFor()
-          await gracePage
             .getByLabel('Current password', { exact: true })
             .fill(member.replacedPassword)
           await gracePage.getByLabel('New password', { exact: true }).fill(member.changedPassword)
@@ -689,9 +686,6 @@ test('Built-in Sign-in recovers an Organization Owner beside the live server, is
           await gracePage
             .getByRole('heading', { name: 'Your password is changed', exact: true })
             .waitFor(SIGN_IN_REDIRECT)
-          await gracePage
-            .getByText('Every other connected client signs in again.', { exact: true })
-            .waitFor()
           await gracePage
             .getByRole('link', { name: 'Back to Coral', exact: true })
             .click(SIGN_IN_REDIRECT)

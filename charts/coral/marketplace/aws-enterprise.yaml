@@ -36,12 +36,11 @@ coral:
     repository: coral/enterprise/coral
     digest: ""
   # The buyer brings coral's service account, with its IAM role (IRSA or EKS
-  # Pod Identity). Placeholder: the listing's `coral.serviceAccount.name`
-  # override parameter sets it from ${AWSMP_SERVICE_ACCOUNT}, which the
-  # buyer names at launch.
+  # Pod Identity). Its name is the listing's MarketplaceServiceAccountName in
+  # .github/marketplace/enterprise.yaml: keep the two the same.
   serviceAccount:
     create: false
-    name: coral-marketplace
+    name: coral
 
 runExecutors:
   image:
