@@ -416,7 +416,7 @@ A [secret store](/reference/configuration#secret_stores) in AWS Secrets Manager 
      --role-arn arn:aws:iam::111122223333:role/coral-secrets
    ```
 
-3. Add the store to your values. Secret stores need the [Enterprise Edition](/reference/editions), so add `CORAL_LICENSE` to the Secret and set `secrets.license.enabled: true` too.
+3. Add the store to your values. Secret stores need the [Enterprise Edition](/reference/editions). With a License, add `CORAL_LICENSE` to the Secret and set `secrets.license.enabled: true` too. If you installed the Enterprise Edition from AWS Marketplace, you need no License: give the role you made for AWS License Manager permission to read the secrets instead. See [Subscribe and give Coral an IAM role](/getting-started/self-host/aws-marketplace#subscribe-and-give-coral-an-iam-role).
 
    ```yaml
    config:
@@ -782,6 +782,7 @@ You can run Coral in a cluster that cannot reach the internet. Pull the images f
 | An MCP client's client ID URL                                | `coral`                | When an MCP client that names itself by a URL signs in. Coral reads the client's metadata document from that URL.    |
 | Your [secret stores](/reference/configuration#secret_stores) | `coral`                | When a provider reads a credential from a store                                                                       |
 | AWS STS, and the pod's AWS credential address                | `coral`                | When `coral` uses AWS, such as for AWS Secrets Manager, with EKS Pod Identity or IRSA                                 |
+| AWS License Manager, `license-manager.<region>.amazonaws.com`, or `amazonaws.com.cn` in China | `coral`                | At startup and each hour, when the Enterprise Edition has [`[license.aws_marketplace]`](/reference/configuration#license-aws_marketplace) set, as the [Enterprise listing on AWS Marketplace](/getting-started/self-host/aws-marketplace#network-access-to-aws-license-manager) does |
 | Your OpenTelemetry Collector                                 | Every component        | Only if you set `otel.endpoint`. Telemetry is off by default.                                                         |
 | `telemetry.withcoral.com`, port 443                          | `coral`                | Once a day, for [usage reports](/reference/configuration#usage-data). Set `usageReports.enabled: false` to stop them. |
 | `api.github.com`, port 443                                   | `coral`                | Only if you set `updates.check: true` under `config`. The check is off by default.                                    |
