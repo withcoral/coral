@@ -910,47 +910,7 @@ jobs:
       # anyone pulling by tag.
       - name: Build and push all three images by digest
         id: build
-        run: |
-          set -euo pipefail
-          version="${TAG_NAME#v}"
-          notes="Release notes: https://github.com/withcoral/coral/releases/tag/${TAG_NAME}"
-          # --provenance pushes an index, and GHCR reads a package description
-          # only from the index's annotations, never from image labels. The
-          # annotation is set here because promote must tag the signed digest.
-          build() {
-            local image="$1"
-            shift
-            docker buildx build --platform linux/amd64 --provenance=true "$@" \
-              --output "type=image,name=${image},push-by-digest=true,name-canonical=true,push=true" \
-              --metadata-file "$RUNNER_TEMP/build.json" . >&2
-            jq -er '."containerimage.digest"' "$RUNNER_TEMP/build.json"
-          }
-          coral="$(build "$CORAL_IMAGE" --file docker/Dockerfile \
-            --build-arg "CORAL_GIT_SHA=$(git rev-parse --short HEAD)" \
-            --build-arg "CORAL_RELEASE_BUILD=${CORAL_RELEASE_BUILD}" \
-            --build-arg "CORAL_RELEASE_DATE=${CORAL_RELEASE_DATE}" \
-            --label "org.opencontainers.image.source=https://github.com/withcoral/coral" \
-            --label "org.opencontainers.image.version=${version}" \
-            --label "org.opencontainers.image.revision=${COMMIT_SHA}" \
-            --annotation "index:org.opencontainers.image.description=Coral runtime ${version}. ${notes}")"
-          executor="$(build "$CORAL_EXECUTOR_IMAGE" --target run-executor --file docker/Dockerfile \
-            --build-arg "CORAL_GIT_SHA=$(git rev-parse --short HEAD)" \
-            --build-arg "CORAL_RELEASE_BUILD=${CORAL_RELEASE_BUILD}" \
-            --build-arg "CORAL_RELEASE_DATE=${CORAL_RELEASE_DATE}" \
-            --label "org.opencontainers.image.source=https://github.com/withcoral/coral" \
-            --label "org.opencontainers.image.version=${version}" \
-            --label "org.opencontainers.image.revision=${COMMIT_SHA}" \
-            --annotation "index:org.opencontainers.image.description=Coral Run Executor ${version}. ${notes}")"
-          coral_web="$(build "$CORAL_WEB_IMAGE" --file docker/Dockerfile.reef \
-            --build-arg "CORAL_WEB_VERSION=${version}" \
-            --build-arg "CORAL_WEB_REVISION=${COMMIT_SHA}" \
-            --annotation "index:org.opencontainers.image.description=Coral Web ${version}. ${notes}")"
-          {
-            echo "version=${version}"
-            echo "coral=${coral}"
-            echo "coral-web=${coral_web}"
-            echo "coral-run-executor=${executor}"
-          } >> "$GITHUB_OUTPUT"
+        run: scripts/build-images.sh release
 
       # Runs the runtime, coral-web, the pair with coral-web in the runtime's
       # network namespace, and a Run Executor dialing the runtime across a

@@ -288,16 +288,52 @@ jobs:
       - run: npm run build --prefix apps/reef
       - run: npm run test:server --prefix apps/reef
 
-  # Builds Coral, Reef and the Run Executor from this checkout, starts them on
-  # fresh state and scans them for fixable critical vulnerabilities.
-  # release.yml runs the same tests and scan on the images it publishes, so a
-  # release is not the first to fail them.
+  # Only an image-affecting push to main can write untagged Staging
+  # indexes. Signing and tagging wait for Required in publish-staging.
+  build-staging:
+    name: Images / Build Staging
+    needs: changes
+    if: >-
+      ${{ github.repository == 'withcoral/coral' && github.event_name == 'push'
+      && github.ref == 'refs/heads/main' && needs.changes.outputs.images == 'true' }}
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      coral: ${{ steps.build.outputs.coral }}
+      coral-web: ${{ steps.build.outputs.coral-web }}
+      coral-run-executor: ${{ steps.build.outputs.coral-run-executor }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: useblacksmith/setup-docker-builder@9657a6e02ca6445e6d6ce5ffaf370f4828dea50d # v2.4.0
+        with:
+          cache-key: images
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: build
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+        run: scripts/build-images.sh staging
+
+  # PRs build locally without registry credentials. On main the same
+  # digests go through Docker, the scanner, kind and then promotion.
   images:
     name: Images / Tests
-    needs: changes
-    # The helm-install suite installs these images, so it needs them built too.
-    if: ${{ needs.changes.outputs.images != 'false' || needs.changes.outputs.helm-install != 'false' }}
-    # The runtime image's build compiles the release binary.
+    needs: [changes, build-staging]
+    if: >-
+      ${{ !cancelled() && needs.changes.result == 'success'
+      && (needs.build-staging.result == 'success' || needs.build-staging.result == 'skipped')
+      && (needs.changes.outputs.images != 'false' || needs.changes.outputs.helm-install != 'false') }}
+    permissions:
+      contents: read
+      packages: read
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 60
     steps:
@@ -309,11 +345,31 @@ jobs:
         with:
           node-version-file: apps/reef/.node-version
           package-manager-cache: false
-      # Keeps all three images' layers and cache mounts between runs.
-      - uses: useblacksmith/setup-docker-builder@9657a6e02ca6445e6d6ce5ffaf370f4828dea50d # v2.4.0
+      - if: needs.build-staging.result == 'skipped'
+        uses: useblacksmith/setup-docker-builder@9657a6e02ca6445e6d6ce5ffaf370f4828dea50d # v2.4.0
         with:
           cache-key: images
-      - run: make docker-test
+      - if: needs.build-staging.result == 'skipped'
+        run: make docker-test
+      - if: needs.build-staging.result == 'success'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - if: needs.build-staging.result == 'success'
+        env:
+          CORAL: ${{ needs.build-staging.outputs.coral }}
+          WEB: ${{ needs.build-staging.outputs.coral-web }}
+          EXECUTOR: ${{ needs.build-staging.outputs.coral-run-executor }}
+        run: |
+          make reef-image-checks
+          for pair in "coral@$CORAL" "coral-web@$WEB" "coral-run-executor@$EXECUTOR"; do
+            ref="ghcr.io/withcoral/${pair%@*}-staging@${pair#*@}"
+            docker pull "$ref"
+            docker tag "$ref" "${pair%@*}:local"
+          done
+          docker/image-test.sh
       - run: make image-scan
       # The helm-install suite loads all three images into its kind cluster.
       - if: ${{ needs.changes.outputs.helm-install != 'false' }}
@@ -400,7 +456,7 @@ jobs:
   reel-helm-install:
     name: Reel
     needs: [changes, images]
-    if: ${{ needs.changes.outputs.helm-install != 'false' }}
+    if: ${{ !cancelled() && needs.images.result == 'success' && needs.changes.outputs.helm-install != 'false' }}
     uses: ./.github/workflows/reel.yml
     with:
       suite: helm-install
@@ -467,7 +523,7 @@ jobs:
   # requiring the gates one by one would also pass when `changes` fails.
   required:
     name: Required
-    needs: [changes, chart, rust, ee-boundary, script-tests, rust-embedded-js, postgres, rust-windows, reef, images, dev, desktop, reel-desktop, reel-main, reel-local-mode, reel-multi-instance, reel-helm-install, chart-upgrade-from, reel-helm-upgrade]
+    needs: [changes, build-staging, chart, rust, ee-boundary, script-tests, rust-embedded-js, postgres, rust-windows, reef, images, dev, desktop, reel-desktop, reel-main, reel-local-mode, reel-multi-instance, reel-helm-install, chart-upgrade-from, reel-helm-upgrade]
     if: ${{ always() }}
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 5
@@ -481,15 +537,16 @@ jobs:
   # depend on this job, so pull-request checks remain unchanged.
   publish-staging:
     name: Images / Publish Staging
-    needs: [changes, required]
+    needs: [changes, required, build-staging, images]
     if: >-
-      ${{ github.repository == 'withcoral/coral'
+      ${{ !cancelled() && github.repository == 'withcoral/coral'
       && github.event_name == 'push'
       && github.ref == 'refs/heads/main'
-      && needs.required.result == 'success'
+      && needs.required.result == 'success' && needs.images.result == 'success'
+      && needs.build-staging.result == 'success'
       && needs.changes.outputs.images != 'false' }}
-    runs-on: blacksmith-8vcpu-ubuntu-2404
-    timeout-minutes: 60
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
     permissions:
       contents: read
       packages: write
@@ -498,9 +555,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: useblacksmith/setup-docker-builder@9657a6e02ca6445e6d6ce5ffaf370f4828dea50d # v2.4.0
-        with:
-          cache-key: images
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -517,9 +571,12 @@ jobs:
           owner: withcoral
           repositories: coral-cloud
           permission-actions: write
-      - name: Build, push, sign and dispatch Staging images
+      - name: Sign and tag tested images, then dispatch the Staging rollout
         env:
           COMMIT_SHA: ${{ github.sha }}
+          CORAL_DIGEST: ${{ needs.build-staging.outputs.coral }}
+          REEF_DIGEST: ${{ needs.build-staging.outputs.coral-web }}
+          EXECUTOR_DIGEST: ${{ needs.build-staging.outputs.coral-run-executor }}
           CORAL_CLOUD_DISPATCH_APP_ID: ${{ vars.CORAL_CLOUD_DISPATCH_APP_ID }}
           GH_TOKEN: ${{ steps.dispatch-token.outputs.token }}
         run: scripts/publish-staging.sh "$COMMIT_SHA"

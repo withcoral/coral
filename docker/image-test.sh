@@ -312,9 +312,17 @@ test_reef() {
     # Sign-in off is legal and noisy.
     start_reef reef-local ' DISABLED ' http://127.0.0.1:14555
     wait_healthy "$container"
-    assert_log "$container" 'WARNING: CORAL_WEB_AUTH_MODE=disabled'
+    assert_log "$container" 'WARNING: Coral web authentication is disabled'
     assert_identity "$container" 1000:1000
     remove "$container"
+
+    # The bundled server must reject incomplete container settings before listening.
+    start_reef reef-missing-mode '' http://127.0.0.1:14555
+    assert_failed "$container"
+    assert_log "$container" 'CORAL_WEB_AUTH_MODE must be set'
+    start_reef reef-missing-endpoint disabled ''
+    assert_failed "$container"
+    assert_log "$container" 'CORAL_ENDPOINT must be set'
 
     # With sign-in on, loopback cleartext needs no opt-in, and cleartext to
     # another host needs an explicit one.
