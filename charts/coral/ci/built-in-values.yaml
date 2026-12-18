@@ -1,0 +1,9 @@
+# Built-in Sign-in with a single coral replica for the initial claim.
+# CI renders and validates the chart with it.
+host: coral.example.com
+coral:
+  replicas: 1
+config:
+  auth:
+    provider:
+      mode: built-in

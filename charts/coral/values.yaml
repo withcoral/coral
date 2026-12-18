@@ -122,8 +122,9 @@ otel:
 
 # Coral's config.toml, merged on top of the settings the chart writes. The
 # render fails if this sets a key the chart owns. Set at least
-# auth.provider (issuer and client_id for OIDC, or mode: saml with
-# idp_entity_id, sign_in_url and certificates for SAML). Set
+# auth.provider (mode: built-in for Built-in Sign-in, issuer and client_id
+# for OIDC, or mode: saml with idp_entity_id, sign_in_url and certificates
+# for SAML). Set
 # license.aws_marketplace to check a Marketplace Agreement for the Enterprise
 # Edition. For AWS Marketplace override parameters, whose keys refuse
 # underscores, auth.provider.clientId is client_id,
