@@ -6258,3 +6258,61 @@ async fn an_account_module_starts_on_its_provider_modules_clock() {
         coral_db::UnixNanos::new(800)
     );
 }
+
+#[tokio::test]
+async fn publication_closes_live_consent_and_records_expiry_before_inspection() {
+    let fixture = FlowFixture::start(SetupFlow::Ready, "user:open-consent").await;
+    let owner = &fixture.owner;
+    let scope = &fixture.scope;
+    for (index, (at, expected)) in [
+        (40, SetupAuthorizationState::Canceled),
+        (21 + 15 * MINUTE, SetupAuthorizationState::Expired),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let setup = fixture.prepare(10).await;
+        fixture.begin(owner, &setup, 21).await.unwrap();
+        let publication = fixture
+            .harness
+            .providers
+            .publish_workspace_provider(
+                &change_context(owner.clone(), at, '4'),
+                publication_request(
+                    scope,
+                    setup.id(),
+                    &format!("oauth{index}"),
+                    CredentialRoute::Caller,
+                    &format!("e0000000-0000-4000-8000-00000000001{index}"),
+                ),
+            )
+            .await
+            .unwrap()
+            .skip_search();
+        assert_eq!(publication.outcome(), ProviderPublicationOutcome::Succeeded);
+        // Inspection also settles deadlines. The evidence must already be durable.
+        let events = fixture
+            .harness
+            .providers
+            .list_lifecycle_events(owner, scope)
+            .await
+            .unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .any(|event| event.target_id() == setup.id().to_string()
+                    && event.action() == LifecycleAction::AccountAuthorizationCompleted
+                    && event.outcome() == crate::LifecycleOutcome::Failed),
+            expected == SetupAuthorizationState::Expired
+        );
+        assert_eq!(
+            fixture
+                .authentication(&setup, at + 1)
+                .await
+                .authorization
+                .unwrap()
+                .state,
+            expected
+        );
+    }
+}

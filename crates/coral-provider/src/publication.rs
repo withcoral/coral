@@ -512,10 +512,8 @@ impl ProviderModule {
             return Err(Error::EtagMismatch);
         }
         // A Setup that reached its deadline publishes nothing, ready or not.
-        let materialized = if current_setup
-            .setup
-            .is_past_deadline(credential_decision_context(context, started).occurred_at())
-        {
+        let decision = credential_decision_context(context, started);
+        let materialized = if current_setup.setup.is_past_deadline(decision.occurred_at()) {
             MaterializationOutcome::Rejected(PublicationDiagnostic::stable(
                 "setup_expired",
                 "the Setup expired before Publication",
@@ -650,12 +648,14 @@ impl ProviderModule {
         {
             return Err(Error::ProviderSetupConsumed);
         }
-        // Every terminal result discards remaining provisional grants after promotion.
-        crate::account::setup_repository::scrub(transaction, &owner, &setup_id).await?;
-        crate::account::oauth_client_secret_repository::delete(
+        crate::account::finish_publication(
             transaction,
+            crate::account::SetupActor::User {
+                context: &decision,
+                authority,
+            },
             &owner,
-            &crate::account::oauth_client_secret_repository::Target::Setup(&setup_id),
+            &setup_id,
         )
         .await?;
         let target_id = applied.terminal.id().to_string();

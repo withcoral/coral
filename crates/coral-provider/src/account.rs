@@ -1215,7 +1215,9 @@ pub mod history_repository;
 mod repository;
 pub(crate) mod setup;
 mod setup_oauth;
-pub(crate) use setup_oauth::{SetupActor, end_in_transaction as end_setup_in_transaction};
+pub(crate) use setup_oauth::{
+    SetupActor, end_in_transaction as end_setup_in_transaction, finish_publication,
+};
 pub(crate) mod setup_repository;
 pub(crate) mod update;
 mod update_repository;

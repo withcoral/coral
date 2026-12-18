@@ -1506,12 +1506,19 @@ pub(crate) async fn set_oauth_client_failure(
     provider: &ProviderId,
     failure: Option<&str>,
 ) -> Result<(), Error> {
-    tx.execute(
+    let changed_predicate = match failure {
+        Some(code) => Expr::col(ProviderRecords::OauthClientFailureCode)
+            .is_null()
+            .or(Expr::col(ProviderRecords::OauthClientFailureCode).ne(code)),
+        None => Expr::col(ProviderRecords::OauthClientFailureCode).is_not_null(),
+    };
+    tx.execute_change(
         Query::update()
             .table(ProviderRecords::Table)
             .value(ProviderRecords::OauthClientFailureCode, failure)
             .and_where(exact_provider_owner(owner))
             .and_where(Expr::col(ProviderRecords::Id).eq(provider.to_string()))
+            .and_where(changed_predicate)
             .to_owned(),
     )
     .await?;
