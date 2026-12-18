@@ -12,8 +12,8 @@ use coral_auth::{ListedOrganizationMember, UserDirectory};
 use coral_db::{Database, UnixNanos};
 use coral_outbound::{Configured, DestinationPolicy, EndpointUrl, read_bounded_body};
 use coral_workspace::{
-    AuthenticatedUser, ChangeContext, EmailAdmission, IfMatch, InviteMode, OrganizationModule,
-    RequestId, UserId, WorkspaceModule,
+    AuthenticatedUser, ChangeContext, DirectoryProvisioning, EmailAdmission, IfMatch, InviteMode,
+    OrganizationModule, RequestId, UserId, WorkspaceModule,
 };
 use serde::Serialize;
 use zeroize::Zeroizing;
@@ -317,6 +317,23 @@ impl OrganizationPeopleWorkflow {
         }
     }
 
+    /// Configures whether a Directory provisioning mode is active for
+    /// Organization Membership removal and profile checks performed through
+    /// this workflow.
+    #[must_use]
+    pub fn with_directory_provisioning(
+        mut self,
+        directory_provisioning: DirectoryProvisioning,
+    ) -> Self {
+        self.organization = self
+            .organization
+            .with_directory_provisioning(directory_provisioning);
+        self.access_lifecycle = self
+            .access_lifecycle
+            .with_directory_provisioning(directory_provisioning);
+        self
+    }
+
     /// Whether `[auth.directory]` is configured so Reef can resend invitations.
     #[must_use]
     pub const fn can_resend_invitation(&self) -> bool {
@@ -459,8 +476,11 @@ impl OrganizationPeopleWorkflow {
     /// # Errors
     ///
     /// Rejects absent authority, stale `if_match`, removing the last enabled
-    /// Organization Owner, removing a sole Workspace Owner without an enabled
-    /// `transfer_to`, outbound directory refusals, and persistence failures.
+    /// Organization Owner, removing an active Directory-managed User while
+    /// Directory provisioning is configured
+    /// ([`coral_workspace::Error::DirectoryManagedUserActive`]), removing a
+    /// sole Workspace Owner without an enabled `transfer_to`, outbound
+    /// directory refusals, and persistence failures.
     pub async fn remove(
         &self,
         context: &ChangeContext,
@@ -479,6 +499,7 @@ impl OrganizationPeopleWorkflow {
                         user,
                         if_match,
                         transfer_to,
+                        self.access_lifecycle.directory_provisioning(),
                     )
                     .await?;
                 let identifiers =

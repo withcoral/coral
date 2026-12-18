@@ -102,6 +102,7 @@ pub use web_push::{SubscriptionChange, update_web_push};
 pub use workspaces::WorkspaceWorkflow;
 
 use coral_db::{Database, Transaction};
+pub use coral_workspace::DirectoryProvisioning;
 use coral_workspace::{
     AccessRemovalTarget, ChangeContext, IfMatch, PrincipalId, UserId, WorkspaceId, WorkspaceModule,
 };
@@ -112,19 +113,39 @@ use std::sync::Arc;
 pub struct AccessLifecycleModule {
     database: Arc<Database>,
     workspaces: WorkspaceModule,
+    directory_provisioning: DirectoryProvisioning,
     #[cfg(test)]
     pause_after_prepare: Option<Arc<RemovalGate>>,
 }
 impl AccessLifecycleModule {
-    /// Composes access removal over the initialized domain database.
+    /// Composes access removal over the initialized domain database, defaulting
+    /// to [`DirectoryProvisioning::Unconfigured`].
     #[must_use]
     pub const fn new(database: Arc<Database>, workspaces: WorkspaceModule) -> Self {
         Self {
             database,
             workspaces,
+            directory_provisioning: DirectoryProvisioning::Unconfigured,
             #[cfg(test)]
             pause_after_prepare: None,
         }
+    }
+
+    /// Configures whether a Directory provisioning mode is active for
+    /// Organization Membership removal checks.
+    #[must_use]
+    pub const fn with_directory_provisioning(
+        mut self,
+        directory_provisioning: DirectoryProvisioning,
+    ) -> Self {
+        self.directory_provisioning = directory_provisioning;
+        self
+    }
+
+    /// Whether a Directory provisioning mode is configured on this Module.
+    #[must_use]
+    pub const fn directory_provisioning(&self) -> DirectoryProvisioning {
+        self.directory_provisioning
     }
     /// Removes the Workspace Membership that the caller read at `if_match`,
     /// and the User's current private work there.
@@ -149,8 +170,10 @@ impl AccessLifecycleModule {
     /// `transfer_to` becomes the designated Owner of every Workspace the User solely owns.
     /// # Errors
     /// Rejects a Membership that changed since, missing authority, removal of the
-    /// last enabled Organization Owner, and a sole Workspace Owner without an
-    /// enabled transfer target.
+    /// last enabled Organization Owner, removal of an active Directory-managed
+    /// User while Directory provisioning is configured
+    /// ([`coral_workspace::Error::DirectoryManagedUserActive`]), and a sole
+    /// Workspace Owner without an enabled transfer target.
     pub async fn remove_organization_member(
         &self,
         context: &ChangeContext,
@@ -214,7 +237,12 @@ impl AccessLifecycleModule {
     ) -> Result<(), Error> {
         let prepared = self
             .workspaces
-            .prepare_access_removal_in_transaction(tx, context, target)
+            .prepare_access_removal_with_provisioning_in_transaction(
+                tx,
+                context,
+                target,
+                self.directory_provisioning,
+            )
             .await?;
         #[cfg(test)]
         if let Some(gate) = &self.pause_after_prepare {

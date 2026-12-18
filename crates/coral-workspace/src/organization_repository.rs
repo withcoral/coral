@@ -5,7 +5,8 @@ use coral_db::{DatabaseSystem, Transaction, UnixNanos, Version};
 use sea_query::{CaseStatement, Expr, ExprTrait as _, Iden, IntoColumnRef, OnConflict, Query};
 
 use super::{
-    InviteMode, OrganizationLifecycleAction, OrganizationLifecycleEvent, OrganizationMembership,
+    DirectoryUserChange, InviteMode, OrganizationLifecycleAction, OrganizationLifecycleEvent,
+    OrganizationMembership,
 };
 use crate::list_query::{MemberOrder, OrganizationMemberState, OrganizationMembershipQuery};
 use crate::{ChangeContext, Error, OrganizationRole, UserId};
@@ -33,6 +34,9 @@ enum OrganizationLifecycleEvents {
     Action,
     OccurredAtUnixNanos,
     TraceId,
+    Channel,
+    RequestMethod,
+    ChangedFieldPaths,
 }
 
 pub(super) async fn insert_membership_if_absent(
@@ -683,10 +687,42 @@ pub(super) async fn record_event(
     tx: &mut Transaction<'_>,
     context: &ChangeContext,
     target: &UserId,
-    action: OrganizationLifecycleAction,
+    action: &OrganizationLifecycleAction,
 ) -> Result<(), Error> {
-    tx.execute_change(
-        Query::insert()
+    let statement = match action {
+        OrganizationLifecycleAction::DirectoryUserChanged(change) => {
+            let paths = serde_json::to_string(change.changed_field_paths())?;
+            Query::insert()
+                .into_table(OrganizationLifecycleEvents::Table)
+                .columns([
+                    OrganizationLifecycleEvents::Id,
+                    OrganizationLifecycleEvents::ActorUserId,
+                    OrganizationLifecycleEvents::TargetUserId,
+                    OrganizationLifecycleEvents::Action,
+                    OrganizationLifecycleEvents::OccurredAtUnixNanos,
+                    OrganizationLifecycleEvents::TraceId,
+                    OrganizationLifecycleEvents::Channel,
+                    OrganizationLifecycleEvents::RequestMethod,
+                    OrganizationLifecycleEvents::ChangedFieldPaths,
+                ])
+                .values_panic([
+                    uuid::Uuid::new_v4().to_string().into(),
+                    context.actor().user_id().as_str().into(),
+                    target.as_str().into(),
+                    action.as_str().into(),
+                    context.occurred_at().into(),
+                    context.trace_id().as_str().into(),
+                    change.channel().into(),
+                    change.request_method().into(),
+                    paths.into(),
+                ])
+                .to_owned()
+        }
+        OrganizationLifecycleAction::Created
+        | OrganizationLifecycleAction::RoleUpdated
+        | OrganizationLifecycleAction::StateUpdated
+        | OrganizationLifecycleAction::Removed
+        | OrganizationLifecycleAction::EmailUpdated => Query::insert()
             .into_table(OrganizationLifecycleEvents::Table)
             .columns([
                 OrganizationLifecycleEvents::Id,
@@ -705,8 +741,8 @@ pub(super) async fn record_event(
                 context.trace_id().as_str().into(),
             ])
             .to_owned(),
-    )
-    .await?;
+    };
+    tx.execute_change(statement).await?;
     Ok(())
 }
 
@@ -723,6 +759,9 @@ pub(super) async fn list_lifecycle_events(
                     OrganizationLifecycleEvents::Action,
                     OrganizationLifecycleEvents::OccurredAtUnixNanos,
                     OrganizationLifecycleEvents::TraceId,
+                    OrganizationLifecycleEvents::Channel,
+                    OrganizationLifecycleEvents::RequestMethod,
+                    OrganizationLifecycleEvents::ChangedFieldPaths,
                 ])
                 .from(OrganizationLifecycleEvents::Table)
                 .order_by(
@@ -751,16 +790,43 @@ struct EventRow {
     action: String,
     occurred_at_unix_nanos: UnixNanos,
     trace_id: String,
+    channel: Option<String>,
+    request_method: Option<String>,
+    changed_field_paths: Option<String>,
 }
 impl EventRow {
     fn into_event(self) -> Result<OrganizationLifecycleEvent, Error> {
         let corrupt = || Error::CorruptData("invalid Organization lifecycle evidence".into());
         let action = match self.action.as_str() {
-            "organization_membership.created" => OrganizationLifecycleAction::Created,
-            "organization_membership.role_updated" => OrganizationLifecycleAction::RoleUpdated,
-            "organization_membership.removed" => OrganizationLifecycleAction::Removed,
-            "organization_membership.state_updated" => OrganizationLifecycleAction::StateUpdated,
-            "organization_membership.email_updated" => OrganizationLifecycleAction::EmailUpdated,
+            "organization_membership.created" => {
+                reject_directory_fields(&self, corrupt)?;
+                OrganizationLifecycleAction::Created
+            }
+            "organization_membership.role_updated" => {
+                reject_directory_fields(&self, corrupt)?;
+                OrganizationLifecycleAction::RoleUpdated
+            }
+            "organization_membership.removed" => {
+                reject_directory_fields(&self, corrupt)?;
+                OrganizationLifecycleAction::Removed
+            }
+            "organization_membership.state_updated" => {
+                reject_directory_fields(&self, corrupt)?;
+                OrganizationLifecycleAction::StateUpdated
+            }
+            "organization_membership.email_updated" => {
+                reject_directory_fields(&self, corrupt)?;
+                OrganizationLifecycleAction::EmailUpdated
+            }
+            "directory.user_changed" => {
+                let channel = self.channel.ok_or_else(corrupt)?;
+                let paths_json = self.changed_field_paths.ok_or_else(corrupt)?;
+                let paths: Vec<String> = serde_json::from_str(&paths_json)?;
+                let validated =
+                    DirectoryUserChange::parse(&channel, self.request_method.as_deref(), &paths)
+                        .map_err(|_error| corrupt())?;
+                OrganizationLifecycleAction::DirectoryUserChanged(validated)
+            }
             _ => return Err(corrupt()),
         };
         Ok(OrganizationLifecycleEvent {
@@ -773,6 +839,13 @@ impl EventRow {
             trace_id: crate::TraceId::parse(&self.trace_id).map_err(|_error| corrupt())?,
         })
     }
+}
+
+fn reject_directory_fields(row: &EventRow, corrupt: impl FnOnce() -> Error) -> Result<(), Error> {
+    if row.channel.is_some() || row.request_method.is_some() || row.changed_field_paths.is_some() {
+        return Err(corrupt());
+    }
+    Ok(())
 }
 
 pub(super) async fn remove_membership(

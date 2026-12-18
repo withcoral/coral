@@ -2,13 +2,15 @@
 //! Verified login ingestion joins the authentication transaction. Profile refresh and
 //! email grants share the Organization administration hold before any User holds,
 //! so a new profile or eligibility change cannot introduce an unseen email collision.
+use std::collections::HashSet;
+
 use crate::list_repository::Users;
 use crate::profile_repository as repository;
 use coral_db::{Transaction, UnixNanos};
 
 use crate::{
-    AuthenticatedUser, Error, OrganizationModule, UserId, WorkspaceAction, WorkspaceId,
-    WorkspaceModule, WorkspaceRole,
+    AuthenticatedUser, DirectoryProvisioning, Error, OrganizationModule, UserId, WorkspaceAction,
+    WorkspaceId, WorkspaceModule, WorkspaceRole,
 };
 
 /// Display name projected for the implicit local User (`coral:local`).
@@ -57,10 +59,119 @@ pub struct UserProfile {
     pub user_id: UserId,
     /// Trusted profile name, distinct from the legacy authentication display claim.
     pub name: Option<String>,
+    /// Structured given name supplied by a Directory, when present.
+    pub given_name: Option<String>,
+    /// Structured family name supplied by a Directory, when present.
+    pub family_name: Option<String>,
     /// Provider spelling, including unverified addresses when display is authorized.
     pub email: Option<String>,
     /// The implicit local User has no invented email.
     pub local: bool,
+}
+
+/// Validated structured profile supplied by a Directory.
+///
+/// Intentionally not `Debug`: raw profile fields must not enter telemetry logs.
+pub struct DirectoryUserProfile {
+    name: Option<String>,
+    given_name: Option<String>,
+    family_name: Option<String>,
+    email: Option<String>,
+    email_key: Option<String>,
+}
+
+impl DirectoryUserProfile {
+    /// Trims and validates structured Directory profile fields.
+    ///
+    /// Display `name` uses `display_name` when non-empty after trimming,
+    /// falling back to joining non-empty `given_name` and `family_name` with a
+    /// single space (or `None` when all name fields are absent).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidInput`] if any name field contains control
+    /// characters or exceeds [`MAX_PROFILE_NAME_CHARS`] Unicode scalar values,
+    /// or if a supplied `email` is not a valid email address.
+    pub fn parse(
+        display_name: Option<&str>,
+        given_name: Option<&str>,
+        family_name: Option<&str>,
+        email: Option<&str>,
+    ) -> Result<Self, Error> {
+        let display_name = parse_optional_name(display_name, "name")?;
+        let given_name = parse_optional_name(given_name, "given name")?;
+        let family_name = parse_optional_name(family_name, "family name")?;
+        let name = display_name.or_else(|| match (given_name.as_deref(), family_name.as_deref()) {
+            (Some(given), Some(family)) => Some(format!("{given} {family}")),
+            (Some(given), None) => Some(given.to_owned()),
+            (None, Some(family)) => Some(family.to_owned()),
+            (None, None) => None,
+        });
+        let (email, email_key) = match email {
+            Some(written) => {
+                let (text, key) = parse_email(written)?;
+                (Some(text.to_owned()), Some(key))
+            }
+            None => (None, None),
+        };
+        Ok(Self {
+            name,
+            given_name,
+            family_name,
+            email,
+            email_key,
+        })
+    }
+
+    /// Effective display name resolved from explicit display name or structured
+    /// `given_name` and `family_name`.
+    #[must_use]
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    /// Validated structured given name, when present.
+    #[must_use]
+    pub fn given_name(&self) -> Option<&str> {
+        self.given_name.as_deref()
+    }
+
+    /// Validated structured family name, when present.
+    #[must_use]
+    pub fn family_name(&self) -> Option<&str> {
+        self.family_name.as_deref()
+    }
+
+    /// Validated primary email, when present.
+    #[must_use]
+    pub fn email(&self) -> Option<&str> {
+        self.email.as_deref()
+    }
+
+    pub(super) fn email_key(&self) -> Option<&str> {
+        self.email_key.as_deref()
+    }
+}
+
+fn parse_optional_name(written: Option<&str>, field: &str) -> Result<Option<String>, Error> {
+    let Some(raw) = written else {
+        return Ok(None);
+    };
+    if raw.chars().any(char::is_control) {
+        return Err(Error::InvalidInput(format!(
+            "{field} must have no control characters and be at most {MAX_PROFILE_NAME_CHARS} characters"
+        )));
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > MAX_PROFILE_NAME_CHARS {
+        return Err(Error::InvalidInput(format!(
+            "{field} must have no control characters and be at most {MAX_PROFILE_NAME_CHARS} characters"
+        )));
+    }
+    Ok(Some(trimmed.to_owned()))
 }
 
 /// Separately verified upstream claims. The host supplies these only after token validation.
@@ -113,6 +224,46 @@ impl OrganizationModule {
         crate::organization::hold_administration(tx).await
     }
 
+    /// Whether `user` is currently Directory-managed under this Module's
+    /// [`DirectoryProvisioning`] setting inside `tx`.
+    ///
+    /// Returns `Ok(false)` without querying when provisioning is
+    /// [`DirectoryProvisioning::Unconfigured`].
+    ///
+    /// # Errors
+    ///
+    /// Returns persistence failures.
+    pub async fn is_directory_managed_in_transaction(
+        &self,
+        tx: &mut Transaction<'_>,
+        user: &UserId,
+    ) -> Result<bool, Error> {
+        if self.directory_provisioning() == DirectoryProvisioning::Unconfigured {
+            return Ok(false);
+        }
+        repository::has_directory_identifier(tx, user).await
+    }
+
+    /// Returns the subset of `users` that are Directory-managed under this
+    /// Module's [`DirectoryProvisioning`] setting in one statement inside `tx`.
+    ///
+    /// Returns an empty set without querying when provisioning is
+    /// [`DirectoryProvisioning::Unconfigured`] or `users` is empty.
+    ///
+    /// # Errors
+    ///
+    /// Returns persistence or corrupt-data failures.
+    pub async fn directory_managed_users_in_transaction(
+        &self,
+        tx: &mut Transaction<'_>,
+        users: &[&UserId],
+    ) -> Result<HashSet<UserId>, Error> {
+        if self.directory_provisioning() == DirectoryProvisioning::Unconfigured {
+            return Ok(HashSet::new());
+        }
+        repository::directory_managed_users(tx, users).await
+    }
+
     /// Refreshes safe profile attributes in the verified-login transaction, not authority.
     /// The caller must first hold profile updates. Older login completions are ignored.
     /// # Errors
@@ -123,6 +274,39 @@ impl OrganizationModule {
         profile: VerifiedUserProfile<'_>,
         observed_at: UnixNanos,
     ) -> Result<(), Error> {
+        Self::refresh_profile_for_provisioning_in_transaction(
+            tx,
+            user,
+            profile,
+            observed_at,
+            DirectoryProvisioning::Unconfigured,
+        )
+        .await
+    }
+
+    /// Refreshes safe profile attributes in the verified-login transaction,
+    /// leaving the stored profile untouched when `provisioning` is
+    /// [`DirectoryProvisioning::Configured`] and `user` holds a Directory
+    /// identifier (ADR 0049).
+    ///
+    /// The caller must first hold profile updates. Older login completions are
+    /// ignored for non-Directory-managed Users.
+    ///
+    /// # Errors
+    ///
+    /// Returns persistence failures; never commits independently.
+    pub async fn refresh_profile_for_provisioning_in_transaction(
+        tx: &mut Transaction<'_>,
+        user: &UserId,
+        profile: VerifiedUserProfile<'_>,
+        observed_at: UnixNanos,
+        provisioning: DirectoryProvisioning,
+    ) -> Result<(), Error> {
+        if provisioning == DirectoryProvisioning::Configured
+            && repository::has_directory_identifier(tx, user).await?
+        {
+            return Ok(());
+        }
         repository::upsert(
             tx,
             user,
@@ -131,6 +315,34 @@ impl OrganizationModule {
             observed_at,
         )
         .await
+    }
+
+    /// Writes a Directory-authoritative structured profile for `user` inside
+    /// the caller's transaction, marking any supplied primary email verified
+    /// (`email_verified = Some(true)`) and refusing an email already held by
+    /// another current Organization Member (enabled or disabled) with
+    /// [`Error::EmailHeld`].
+    ///
+    /// The caller must hold [`Self::hold_profile_updates_in_transaction`] first;
+    /// never commits independently.
+    ///
+    /// # Errors
+    ///
+    /// Refuses with [`Error::EmailHeld`] when another current Organization
+    /// Member already holds `profile.email()`, or returns persistence failures.
+    pub async fn write_directory_profile_in_transaction(
+        tx: &mut Transaction<'_>,
+        user: &UserId,
+        profile: &DirectoryUserProfile,
+    ) -> Result<UserProfile, Error> {
+        if let Some(key) = profile.email_key.as_deref() {
+            let holders = current_holders(tx, key).await?;
+            if let Some(holder) = holders.into_iter().find(|holder| holder != user) {
+                return Err(Error::EmailHeld(holder));
+            }
+        }
+        repository::write_directory_profile(tx, user, profile).await?;
+        read_profile(tx, user).await
     }
 
     /// Writes the User's profile name without changing their email or
@@ -152,8 +364,10 @@ impl OrganizationModule {
     /// # Errors
     /// Denies absent or disabled Organization Membership with
     /// [`Error::PermissionDenied`], refuses with [`Error::ProfileNameChangesOff`]
-    /// when `changes` is [`crate::ProfileNameChanges::Off`], and rejects invalid
-    /// names with [`Error::InvalidInput`].
+    /// when `changes` is [`crate::ProfileNameChanges::Off`], refuses with
+    /// [`Error::ProfileManagedByDirectory`] when Directory provisioning is
+    /// configured and the caller holds a Directory identifier, and rejects
+    /// invalid names with [`Error::InvalidInput`].
     pub async fn set_own_profile_name(
         &self,
         actor: &AuthenticatedUser,
@@ -165,8 +379,15 @@ impl OrganizationModule {
             return Err(Error::ProfileNameChangesOff);
         }
         let mut tx = self.database.begin().await?;
+        crate::organization::hold_administration(&mut tx).await?;
         let membership =
             crate::organization::hold_enabled_membership(&mut tx, actor.user_id()).await?;
+        if self
+            .is_directory_managed_in_transaction(&mut tx, actor.user_id())
+            .await?
+        {
+            return Err(Error::ProfileManagedByDirectory);
+        }
         let name = ProfileName::parse(display_name)?;
         Self::set_profile_name_in_transaction(&mut tx, actor.user_id(), &name).await?;
         let profile = read_profile(&mut tx, actor.user_id()).await?;
@@ -238,6 +459,28 @@ pub(crate) fn email_key(email: &str) -> String {
     email.trim().to_ascii_lowercase()
 }
 
+/// Validates and trims an email address (one `@` between two non-empty parts,
+/// no whitespace or control characters, normalized key at most
+/// [`MAX_EMAIL_BYTES`]), returning `(trimmed, email_key)`.
+pub(crate) fn parse_email(written: &str) -> Result<(&str, String), Error> {
+    if written.chars().any(char::is_control) {
+        return Err(Error::InvalidInput(
+            "an email needs one @ between two parts, with no spaces".into(),
+        ));
+    }
+    let text = written.trim();
+    let key = email_key(text);
+    let one_at = text.split_once('@').is_some_and(|(local, domain)| {
+        !local.is_empty() && !domain.is_empty() && !domain.contains('@')
+    });
+    if !one_at || key.len() > MAX_EMAIL_BYTES || text.chars().any(char::is_whitespace) {
+        return Err(Error::InvalidInput(
+            "an email needs one @ between two parts, with no spaces".into(),
+        ));
+    }
+    Ok((text, key))
+}
+
 /// Inserts the name and unverified email of the first Organization Owner.
 pub(crate) async fn insert_owner_profile(
     tx: &mut Transaction<'_>,
@@ -299,7 +542,14 @@ pub(super) async fn read_profile(
 /// The profile of one User from its stored row, if it has one.
 fn profile(user: &UserId, stored: Option<&repository::ProfileRow>) -> UserProfile {
     let local = user == crate::local_organization_owner().user_id();
-    let (name, email) = stored.map_or_default(|row| (row.name.clone(), row.email.clone()));
+    let (name, given_name, family_name, email) = stored.map_or_default(|row| {
+        (
+            row.name.clone(),
+            row.given_name.clone(),
+            row.family_name.clone(),
+            row.email.clone(),
+        )
+    });
     UserProfile {
         user_id: user.clone(),
         name: if local {
@@ -307,6 +557,8 @@ fn profile(user: &UserId, stored: Option<&repository::ProfileRow>) -> UserProfil
         } else {
             name
         },
+        given_name: if local { None } else { given_name },
+        family_name: if local { None } else { family_name },
         email: if local { None } else { email },
         local,
     }
