@@ -6,7 +6,6 @@ description: Document structure and content from Google Docs.
 icons:
   light: logo.svg
 
-# Google Workspace Developer Preview Program enrollment is required.
 # Enable the product API and MCP API in your Google Cloud project.
 # Configure a web application OAuth client with Coral's callback URL.
 # https://developers.google.com/workspace/guides/configure-mcp-servers
@@ -21,7 +20,7 @@ authentication:
     oauth:
       method: oauth_discovery
       label: Sign in with Google
-      description: Join the Workspace developer preview. Configure your Google OAuth application before you sign in.
+      description: Configure your Google OAuth application before you sign in.
       documentation_url: https://developers.google.com/workspace/guides/configure-mcp-servers
       flow: authorization_code
       client:
