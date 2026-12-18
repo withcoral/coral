@@ -15,7 +15,7 @@ Details:
     UsageInstructions: >-
       Coral needs a PostgreSQL database, an OpenID Connect identity provider,
       and an ingress or Gateway with TLS for its hosts. Follow
-      https://withcoral.com/docs/getting-started/self-host/kubernetes
+      https://withcoral.com/docs/getting-started/self-host/aws-marketplace
     QuickLaunchEnabled: false
     ReleaseName: coral
     Namespace: coral

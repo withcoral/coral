@@ -102,7 +102,14 @@
             "pages": [
               "getting-started/self-host",
               "getting-started/self-host/docker-compose",
-              "getting-started/self-host/kubernetes"
+              "getting-started/self-host/kubernetes",
+              {
+                "group": "AWS Marketplace",
+                "pages": [
+                  "getting-started/self-host/aws-marketplace/prerequisites",
+                  "getting-started/self-host/aws-marketplace"
+                ]
+              }
             ]
           }
         ]
