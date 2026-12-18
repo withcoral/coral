@@ -72,7 +72,7 @@ jobs:
               - '!docs/**'
               - '!apps/**/!(.node-version)'
             # The image gate also ignores Desktop, which no image builds
-            # from, and Reel, which .dockerignore keeps out of both builds.
+            # from, and Reel, which .dockerignore keeps out of all three builds.
             images:
               - '**'
               - '!**/*.md'

@@ -479,7 +479,9 @@ local_run_executors = false
     # Inspect the filesystem from outside. Customer programs need neither
     # the search model nor the old shell and gRPC probe.
     files=$("$ENGINE" export "$executor" | tar -tf -)
-    if printf '%s\n' "$files" | grep -Eq '^([.]/)?(opt/coral/models(/|$)|((usr/)?bin/(ba)?sh|usr/local/bin/grpc_health_probe)$)'; then
+    if printf '%s\n' "$files" | grep -Eq \
+        -e '^([.]/)?opt/coral/models(/|$)' \
+        -e '(^|/)(sh|ash|bash|dash|ksh|zsh|busybox|grpc_health_probe)$'; then
         fail 'the Run Executor contains a search model, a shell or grpc_health_probe'
     fi
     start_reef executor-reef disabled http://127.0.0.1:14555 --network "container:$coral"

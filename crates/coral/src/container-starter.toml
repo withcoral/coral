@@ -2,8 +2,9 @@
 # The image does not modify this file again: edit it and restart the
 # container, or set CORAL_CONFIG to replace it on every start.
 #
-# Sign-in is off, so Coral accepts only loopback listeners. Add [auth] before
-# you bind a listener to another address.
+# Without [auth], keep the gRPC, MCP and auth-support listeners on loopback.
+# The Run Executor listener can bind to another address when you set
+# token_env in [listeners.run_executor].
 
 [listeners.grpc]
 bind = "127.0.0.1:14555"
