@@ -271,7 +271,9 @@ mcp.<coral-host> {
    Open that link in your browser to set your email, name and password. You become the first organization owner, and the claim link never opens again.
 
    <Note>
-     The claim link lives only in the memory of the `coral` process that printed
+     Treat the claim link as a secret: anyone who can read `coral`'s startup
+     logs before you claim Coral can become the first organization owner. The
+     claim link lives only in the memory of the `coral` process that printed
      it. Restarting `coral` replaces an unused claim link. Run one `coral`
      container until you finish the claim.
    </Note>
@@ -285,7 +287,7 @@ mcp.<coral-host> {
 ## Managing people with Built-in Sign-in
 
 - **Invite teammates.** Open **Settings → Members** from the account menu and click **Invite**. Coral creates each member immediately and shows a one-time **Credential Link** valid for 7 days. Send that link to the person; Coral sends no email. They open it to set their name and password, then sign in at `https://<coral-host>`.
-- **Change or reset a password.** Change your own password from **Profile** in the account menu. If a user loses their password, open **Settings → Members** as an organization owner, select **New link** from their menu and send them the new Credential Link.
+- **Change or reset a password.** Change your own password from **Profile** in the account menu. If a user loses their password, open **Settings → Members** as an organization owner, select **Reset password** from their menu, click **Create one-time link** and send them the new Credential Link.
 - **Recover an organization owner.** When no organization owner can sign in, run `coral recover-owner` inside the running `coral` container on your host:
 
   ```shell

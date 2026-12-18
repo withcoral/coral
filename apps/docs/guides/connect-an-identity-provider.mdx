@@ -16,7 +16,7 @@ A Coral deployment uses one sign-in mode at a time. When you move from Built-in 
 Complete both checks while `mode = "built-in"` is still active:
 
 1. **Check each email on the Members page.** As an organization owner, open **Settings → Members** from the account menu, check every member's email and update any wrong address with **Change email**. This matters most for invited members who have not set a password yet: Coral matches them by their verified email from your identity provider.
-2. **Test that every organization owner can sign in.** Sign in with your current Coral email and password (for example in a private browser window, not only through an existing session), and ask every other organization owner to do the same. If an owner cannot sign in, issue a **Credential Link** with **New link** on **Settings → Members** — or run `coral recover-owner <owner-email>` — while `mode = "built-in"` is still active (`coral recover-owner` only runs in Built-in Sign-in mode).
+2. **Test that every organization owner can sign in.** Sign in with your current Coral email and password (for example in a private browser window, not only through an existing session), and ask every other organization owner to do the same. If an owner cannot sign in, issue a **Credential Link** from **Settings → Members** (**Reset password** or **Set up password**, then **Create one-time link**) — or run `coral recover-owner <owner-email>` — while `mode = "built-in"` is still active (`coral recover-owner` only runs in Built-in Sign-in mode).
 
 ## Set up your identity provider
 
@@ -28,7 +28,7 @@ Complete both checks while `mode = "built-in"` is still active:
 
   Coral derives the redirect URI from `listeners.auth.public_url`. If you set a custom auth host or use a [single hostname](/getting-started/self-host/docker-compose#using-a-single-hostname), replace `auth.<coral-host>` with that host.
 
-- **SAML 2.0** ([Enterprise Edition](/reference/editions)). Follow [Sign in with SAML](/guides/saml-sign-in) to register Coral and configure `mode = "saml"`, then continue with [First sign-in after the move](#first-sign-in-after-the-move).
+- **SAML 2.0** ([Enterprise Edition](/reference/editions)). Follow [Sign in with SAML](/guides/saml-sign-in) to register Coral and configure `mode = "saml"` (omit `bootstrap_owner_name_id` when moving from Built-in Sign-in; on Kubernetes with Helm, set `mode: saml`, `idp_entity_id`, `sign_in_url` and `certificates` under `config.auth.provider`, add `CORAL_LICENSE` to your Secret and set `secrets.license.enabled: true`), then continue with [First sign-in after the move](#first-sign-in-after-the-move).
 
 ## Switch Coral to OIDC and restart
 
@@ -90,7 +90,7 @@ See [`[auth.provider]`](/reference/configuration#sign-in-with-oidc) for all OIDC
 
 - **Users with a password type their Coral email and password once more.** At their first sign-in through the identity provider, Coral shows **Link your existing account**. They enter the email and password they used with Built-in Sign-in to join their existing Coral user, keeping their organization role, workspace memberships, provider accounts and history. Their email at the identity provider does not have to match their previous Coral email. Joining retires their password and any unused Credential Link.
 - **New users without an existing Coral user** click **Continue as a new user**. Do not choose this if you have an existing Coral user: Coral cannot merge two users later.
-- **Forgotten password before joining.** While a user still holds a password and has not joined, an organization owner can still select **New link** for them on **Settings → Members** so they can set a new password and join.
+- **Forgotten password before joining.** While a user still holds a password and has not joined, an organization owner can still select **Reset password** and click **Create one-time link** for them on **Settings → Members** so they can set a new password and join.
 - **Invited members without a password.** A member invited under Built-in Sign-in who never set a password joins automatically without a password when their verified email from the identity provider matches their invited email.
 - **Active sessions stay signed in.** Switching sign-in modes ends no session. Open Coral UI sessions and connected MCP clients keep working until their refresh grant ends.
 - **No way back.** Once the first person joins through the identity provider, Coral refuses to start with `mode = "built-in"`. Once every password user has joined or been removed, the join page no longer appears.

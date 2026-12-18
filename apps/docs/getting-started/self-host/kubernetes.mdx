@@ -105,7 +105,7 @@ Google Kubernetes Engine and Azure Kubernetes Service should work, but Coral doe
    kubectl logs -n coral deploy/coral
    ```
 
-   Look for `No organization owner yet. To claim this Coral, open: https://auth.<coral-host>/claim?value=...`. Open that link in your browser to set your email, name and password. You become the first organization owner, and the claim link never opens again.
+   Look for `No organization owner yet. To claim this Coral, open: https://auth.<coral-host>/claim?value=...` (or `https://<hosts.auth>/claim?value=...` if you set `hosts.auth`). Treat the claim link as a secret: anyone who can read these logs before you claim Coral can become the first organization owner. Open that link in your browser to set your email, name and password. You become the first organization owner, and the claim link never opens again.
 
    Each `coral` pod holds its own claim link in memory and accepts only its own, which is why `coral.replicas` starts at `1`. Once you finish the claim, remove `coral.replicas: 1` from `values.yaml` and run `helm upgrade` to scale back to 2 replicas.
 
@@ -114,7 +114,7 @@ Google Kubernetes Engine and Azure Kubernetes Service should work, but Coral doe
 ### Managing people with Built-in Sign-in
 
 - **Invite teammates.** Open **Settings → Members** from the account menu and click **Invite**. Coral creates each member immediately and shows a one-time **Credential Link** valid for 7 days. Send that link to the person; Coral sends no email. They open it to set their name and password, then sign in at `https://<coral-host>`.
-- **Change or reset a password.** Change your own password from **Profile** in the account menu. If a user loses their password, open **Settings → Members** as an organization owner, select **New link** from their menu and send them the new Credential Link.
+- **Change or reset a password.** Change your own password from **Profile** in the account menu. If a user loses their password, open **Settings → Members** as an organization owner, select **Reset password** from their menu, click **Create one-time link** and send them the new Credential Link.
 - **Recover an organization owner.** When no organization owner can sign in, run `coral recover-owner` in a running `coral` pod:
 
   ```shell
