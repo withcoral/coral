@@ -1204,3 +1204,137 @@ async fn upgrade_preserves_the_last_cloud_grant() {
         tx.commit().await.unwrap();
     }
 }
+
+const ROWS_BEFORE_PROVIDER_AUTHORIZATION_REQUIREMENT: &str = r#"
+    INSERT INTO workspace_records
+        (id, display_name, state, lifecycle_version, created_at_unix_nanos, updated_at_unix_nanos)
+    VALUES ('ws', 'Upgrade', 'active', 1, 1, 1);
+
+    INSERT INTO provider_generations
+        (id, input_kind, pinned_input, input_digest, credential_contract,
+         schema_graph_json, typescript_view, materializer_version, created_at_unix_nanos)
+    VALUES
+        ('gen-mcp', 'mcp', '{}', '0000000000000000000000000000000000000000000000000000000000000001',
+         'none', '{}', 'declare', 'v1', 1),
+        ('gen-openapi', 'openapi', '{}', '0000000000000000000000000000000000000000000000000000000000000002',
+         'none', '{}', 'declare', 'v1', 1);
+
+    INSERT INTO provider_records
+        (id, workspace_id, display_name, namespace, credential_route,
+         active_generation_id, created_at_unix_nanos)
+    VALUES
+        ('p-created', 'ws', 'Created MCP', 'created', 'caller', 'gen-mcp', 1),
+        ('p-regenerated', 'ws', 'Regenerated MCP', 'regenerated', 'caller', 'gen-mcp', 1),
+        ('p-cleared', 'ws', 'Cleared MCP', 'cleared', 'none', 'gen-mcp', 1),
+        ('p-openapi', 'ws', 'OpenAPI', 'openapi', 'none', 'gen-openapi', 1);
+
+    INSERT INTO provider_setups
+        (id, workspace_id, input_kind, pinned_input, input_digest, source_analysis,
+         state, authorization_requirement, initial_request_headers, created_at_unix_nanos)
+    VALUES
+        ('s-created', 'ws', 'mcp', '{}', '0000000000000000000000000000000000000000000000000000000000000001', NULL,
+         'ready', '{"issuer":"https://created.example"}', '{}', 1),
+        ('s-regen-0', 'ws', 'mcp', '{}', '0000000000000000000000000000000000000000000000000000000000000001', NULL,
+         'ready', '{"issuer":"https://initial.example"}', '{}', 1),
+        ('s-regen-1', 'ws', 'mcp', '{}', '0000000000000000000000000000000000000000000000000000000000000001', NULL,
+         'ready', '{"issuer":"https://first-regen.example"}', '{}', 2),
+        ('s-regen-2', 'ws', 'mcp', '{}', '0000000000000000000000000000000000000000000000000000000000000001', NULL,
+         'ready', '{"issuer":"https://latest-regen.example"}', '{}', 3),
+        ('s-regen-failed', 'ws', 'mcp', '{}', '0000000000000000000000000000000000000000000000000000000000000001', NULL,
+         'ready', '{"issuer":"https://failed-regen.example"}', '{}', 4),
+        ('s-cleared-0', 'ws', 'mcp', '{}', '0000000000000000000000000000000000000000000000000000000000000001', NULL,
+         'ready', '{"issuer":"https://old-cleared.example"}', '{}', 1),
+        ('s-cleared-1', 'ws', 'mcp', '{}', '0000000000000000000000000000000000000000000000000000000000000001', NULL,
+         'ready', NULL, '{}', 2),
+        ('s-openapi', 'ws', 'openapi', '{}', '0000000000000000000000000000000000000000000000000000000000000002', '{}',
+         'ready', NULL, '{}', 1);
+
+    INSERT INTO provider_publication_request_keys (request_id, workspace_id, actor_user_id)
+    VALUES
+        ('req-created', 'ws', 'user:upgrade'),
+        ('req-regen-0', 'ws', 'user:upgrade'),
+        ('req-regen-1', 'ws', 'user:upgrade'),
+        ('req-regen-2', 'ws', 'user:upgrade'),
+        ('req-regen-failed', 'ws', 'user:upgrade'),
+        ('req-cleared-0', 'ws', 'user:upgrade'),
+        ('req-cleared-1', 'ws', 'user:upgrade'),
+        ('req-openapi', 'ws', 'user:upgrade');
+
+    INSERT INTO provider_publications
+        (id, request_id, workspace_id, setup_id, requested_namespace, requested_route,
+         outcome, provider_id, provider_display_name, provider_account_setting_version,
+         completed_at_unix_nanos)
+    VALUES
+        ('pub-created', 'req-created', 'ws', 's-created', 'created', 'caller', 'succeeded', 'p-created', 'Created MCP', 1, 10),
+        ('pub-regen', 'req-regen-0', 'ws', 's-regen-0', 'regenerated', 'caller', 'succeeded', 'p-regenerated', 'Regenerated MCP', 1, 10),
+        ('pub-cleared', 'req-cleared-0', 'ws', 's-cleared-0', 'cleared', 'none', 'succeeded', 'p-cleared', 'Cleared MCP', 1, 10),
+        ('pub-openapi', 'req-openapi', 'ws', 's-openapi', 'openapi', 'none', 'succeeded', 'p-openapi', 'OpenAPI', 1, 10);
+
+    INSERT INTO provider_regeneration_publications
+        (id, allow_incompatible_configuration, configuration_revision, request_id,
+         workspace_id, provider_id, setup_id, outcome, diagnostic_code, diagnostic_message,
+         completed_at_unix_nanos)
+    VALUES
+        ('reg-1', FALSE, 1, 'req-regen-1', 'ws', 'p-regenerated', 's-regen-1', 'succeeded', NULL, NULL, 20),
+        ('reg-2', FALSE, 2, 'req-regen-2', 'ws', 'p-regenerated', 's-regen-2', 'succeeded', NULL, NULL, 30),
+        ('reg-failed', FALSE, 3, 'req-regen-failed', 'ws', 'p-regenerated', 's-regen-failed', 'failed', 'invalid_mcp_discovery_snapshot', 'failed', 40),
+        ('reg-cleared', TRUE, 1, 'req-cleared-1', 'ws', 'p-cleared', 's-cleared-1', 'succeeded', NULL, NULL, 25);
+"#;
+
+// Existing MCP Providers installed before step 0112 recover their discovered
+// OAuth requirement from their latest succeeded Setup (ignoring failed updates
+// and keeping non-MCP or non-OAuth Providers NULL). An older Coral running
+// during a rolling upgrade can still insert a Provider without naming the new column.
+#[tokio::test]
+async fn upgrade_backfills_provider_authorization_requirement_from_latest_succeeded_mcp_setup() {
+    let before =
+        coral_test_support::migration_plan_before(step_named("provider authorization requirement"));
+    let fixture = TestDatabase::new(&before).await.unwrap();
+    fixture
+        .execute_fixture_sql(ROWS_BEFORE_PROVIDER_AUTHORIZATION_REQUIREMENT)
+        .await
+        .unwrap();
+
+    fixture.upgrade().await.expect("apply the upgrade");
+
+    // An older release inserts a Provider without mentioning `authorization_requirement`.
+    fixture
+        .execute_fixture_sql(
+            "INSERT INTO provider_records
+                (id, workspace_id, display_name, namespace, credential_route,
+                 active_generation_id, created_at_unix_nanos)
+             VALUES ('p-rolling', 'ws', 'Rolling MCP', 'rolling', 'caller', 'gen-mcp', 50)",
+        )
+        .await
+        .expect("rolling-upgrade insert succeeds");
+
+    let database = fixture.database();
+    let mut tx = database.begin_read_snapshot().await.unwrap();
+    let rows: Vec<(String, Option<String>, Option<String>)> = tx
+        .fetch_all_sql(
+            "SELECT id, authorization_requirement, authorization_requirement_generation_id \
+             FROM provider_records ORDER BY id ASC",
+            Values(vec![]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        rows,
+        [
+            ("p-cleared".into(), None, Some("gen-mcp".into())),
+            (
+                "p-created".into(),
+                Some(r#"{"issuer":"https://created.example"}"#.into()),
+                Some("gen-mcp".into()),
+            ),
+            ("p-openapi".into(), None, None),
+            (
+                "p-regenerated".into(),
+                Some(r#"{"issuer":"https://latest-regen.example"}"#.into()),
+                Some("gen-mcp".into()),
+            ),
+            ("p-rolling".into(), None, None),
+        ]
+    );
+    tx.commit().await.unwrap();
+}

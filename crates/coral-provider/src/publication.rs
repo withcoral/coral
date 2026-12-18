@@ -67,8 +67,9 @@ pub trait WorkspaceProviderPublisher: Send + Sync {
 }
 
 pub(crate) use repository::{
-    publication_by_id_in_transaction, publication_by_request_in_transaction,
-    publication_request_actor_in_transaction, publication_request_key_exists_in_transaction,
+    latest_succeeded_setup_id, publication_by_id_in_transaction,
+    publication_by_request_in_transaction, publication_request_actor_in_transaction,
+    publication_request_key_exists_in_transaction,
 };
 pub use types::{
     ActivatedGeneration, ProviderPublication, ProviderPublicationId, ProviderPublicationOutcome,
@@ -605,34 +606,14 @@ impl ProviderModule {
         };
         let mut changed_field_paths = applied.changed_field_paths.to_vec();
         if let Some(provider_id) = source_target {
-            let current = provider_repository::current_provider(
-                transaction,
-                &owner,
-                provider_repository::ProviderKey::Id(provider_id),
-                coral_db::RowLock::None,
-            )
-            .await?
-            .ok_or(Error::ProviderNotFound)?;
-            if current.source_url.as_deref() != current_setup.setup.input_url() {
-                changed_field_paths.push("provider.source_url");
-                // A source-only change still changes the next refresh target.
-                // Fence other reviewed updates even when the catalog is identical.
-                if matches!(&applied.terminal, Terminal::Regeneration(_)) {
-                    provider_repository::advance_provider_version(
-                        transaction,
-                        &owner,
-                        provider_id,
-                        current.provider.version(),
-                    )
-                    .await?;
-                }
-            }
-            provider_repository::update_source_url(
+            Box::pin(record_source_provenance(
                 transaction,
                 &owner,
                 provider_id,
-                current_setup.setup.input_url(),
-            )
+                &current_setup,
+                matches!(&applied.terminal, Terminal::Regeneration(_)),
+                &mut changed_field_paths,
+            ))
             .await?;
         }
         repository::insert_terminal(transaction, context.actor().user_id(), &applied.terminal)
@@ -681,6 +662,62 @@ impl ProviderModule {
         .await?;
         Ok((applied.terminal, applied.evidence))
     }
+}
+
+/// Updates the Provider's source URL and discovered MCP authorization requirement
+/// from a succeeded Setup, advancing its resource version on regeneration when
+/// either provenance field changed.
+async fn record_source_provenance(
+    transaction: &mut Transaction<'_>,
+    owner: &WorkspaceId,
+    provider_id: &ProviderId,
+    current_setup: &provider_repository::LoadedSetup,
+    regeneration: bool,
+    changed_field_paths: &mut Vec<&'static str>,
+) -> Result<(), Error> {
+    let current = provider_repository::current_provider(
+        transaction,
+        owner,
+        provider_repository::ProviderKey::Id(provider_id),
+        coral_db::RowLock::None,
+    )
+    .await?
+    .ok_or(Error::ProviderNotFound)?;
+    let provenance =
+        provider_repository::provider_source_provenance(transaction, owner, provider_id).await?;
+    let is_mcp = current_setup.setup.input_kind() == coral_catalog::ProviderSetupInputKind::Mcp;
+    let next_requirement = is_mcp
+        .then_some(current_setup.authorization_requirement.as_ref())
+        .flatten();
+    let next_generation_id = is_mcp.then_some(&current.generation_id);
+    let source_url_changed = current.source_url.as_deref() != current_setup.setup.input_url();
+    let requirement_changed = provenance.requirement.as_ref() != next_requirement;
+    if source_url_changed {
+        changed_field_paths.push("provider.source_url");
+    }
+    if requirement_changed {
+        changed_field_paths.push("provider.authorization_requirement");
+    }
+    // A source-only change still changes the next refresh or configuration edit.
+    // Fence other reviewed updates even when the catalog is identical.
+    if (source_url_changed || requirement_changed) && regeneration {
+        provider_repository::advance_provider_version(
+            transaction,
+            owner,
+            provider_id,
+            current.provider.version(),
+        )
+        .await?;
+    }
+    provider_repository::update_source_provenance(
+        transaction,
+        owner,
+        provider_id,
+        current_setup.setup.input_url(),
+        next_requirement,
+        next_generation_id,
+    )
+    .await
 }
 
 struct TerminalContext<'a> {

@@ -53,6 +53,8 @@ struct Knobs {
     cimd: AtomicBool,
     /// Authorization server advertises a registration endpoint.
     dcr: AtomicBool,
+    /// Authorization server advertises a device authorization endpoint.
+    device: AtomicBool,
     /// The registration endpoint answers 500 while set.
     registration_broken: AtomicBool,
     tokens: AtomicUsize,
@@ -157,6 +159,9 @@ impl OAuthMcp {
                 });
                 if k.dcr.load(Ordering::SeqCst) {
                     metadata["registration_endpoint"] = json!(format!("{issuer}/register"));
+                }
+                if k.device.load(Ordering::SeqCst) {
+                    metadata["device_authorization_endpoint"] = json!(format!("{issuer}/device"));
                 }
                 ResponseTemplate::new(200).set_body_json(metadata)
             })

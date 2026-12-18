@@ -310,9 +310,7 @@ impl ProviderModule {
         let expires_at = setup_credentials::setup_deadline(context.occurred_at())?;
         let requirement = metadata
             .as_ref()
-            .and_then(|metadata| metadata.requirement.as_ref())
-            .map(setup_credentials::StoredRequirement::to_storage)
-            .transpose()?;
+            .and_then(|metadata| metadata.requirement.as_ref());
         let setup = ProviderSetup::new(
             ProviderSetupId::generate(),
             owner.clone(),
@@ -340,7 +338,7 @@ impl ProviderModule {
                 setup_input: setup_input.as_ref(),
                 source_analysis: source_analysis.as_deref(),
                 actor_user_id: Some(context.actor().user_id()),
-                authorization_requirement: requirement.as_deref(),
+                authorization_requirement: requirement,
             },
         )
         .await?;

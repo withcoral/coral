@@ -70,8 +70,7 @@ impl ProviderModule {
         source: ProviderSetupSource,
         request: SetupRequest,
     ) -> Result<ProviderSetup, Error> {
-        self.prepare(context, owner, source, SetupPurpose::Create(Some(&request)))
-            .await
+        Box::pin(self.prepare(context, owner, source, SetupPurpose::Create(Some(&request)))).await
     }
 
     /// Acquires an input and prepares its Setup, optionally for an exact Update target.
@@ -91,7 +90,7 @@ impl ProviderModule {
             Some(target) => SetupPurpose::Update(target),
             None => SetupPurpose::Create(None),
         };
-        self.prepare(context, owner, source, purpose).await
+        Box::pin(self.prepare(context, owner, source, purpose)).await
     }
 
     #[expect(
@@ -110,35 +109,34 @@ impl ProviderModule {
         self.workspaces
             .check_in_transaction(&mut tx, context.actor(), owner, WorkspaceAction::Configure)
             .await?;
-        if let Some(target) = update_target {
-            crate::change::load_for_change(
-                &mut tx,
-                owner,
-                target,
-                crate::change::ProviderChange::Reconfigure,
-            )
-            .await?;
-        }
-        let (current_input, current_url) = if source == ProviderSetupSource::Current {
-            let target = update_target.ok_or(Error::ProviderSetupNotApplicable)?;
-            let current = repository::current_provider(
-                &mut tx,
-                owner,
-                repository::ProviderKey::Id(target),
-                coral_db::RowLock::None,
-            )
-            .await?
-            .ok_or(Error::ProviderNotFound)?;
-            (
-                Some(
-                    coral_catalog::setup_input_in_transaction(&mut tx, &current.generation_id)
-                        .await?,
-                ),
-                current.source_url,
+        let target_provider = if let Some(target) = update_target {
+            Some(
+                crate::change::load_for_change(
+                    &mut tx,
+                    owner,
+                    target,
+                    crate::change::ProviderChange::Reconfigure,
+                )
+                .await?,
             )
         } else {
-            (None, None)
+            None
         };
+        if source == ProviderSetupSource::Current {
+            let current = target_provider.ok_or(Error::ProviderSetupNotApplicable)?;
+            let current = Box::pin(load_current_source(&mut tx, owner, current)).await?;
+            tx.rollback().await?;
+            return Box::pin(self.create_setup(
+                context,
+                owner,
+                Some(current.input),
+                &std::collections::BTreeMap::new(),
+                current.metadata,
+                current.input_url,
+                purpose,
+            ))
+            .await;
+        }
         tx.rollback().await?;
         let mut initial_headers = match &source {
             ProviderSetupSource::McpUrl {
@@ -149,36 +147,7 @@ impl ProviderModule {
         coral_catalog::normalize_request_headers(&mut initial_headers, None, true)
             .map_err(|_invalid| Error::AccountInput)?;
         match source {
-            ProviderSetupSource::Current => {
-                // Authentication edits can discard a protected MCP snapshot. Keep
-                // its source and discovered requirement independently so the same
-                // Setup can authorize and rediscover without another input fetch.
-                let (input_url, metadata) = match &current_input {
-                    Some(ProviderSetupInput::Mcp(snapshot)) => {
-                        let (url, contract) = snapshot
-                            .connection()
-                            .map_err(|_invalid| Error::ProviderSetupNotApplicable)?;
-                        (
-                            current_url.or(Some(url)),
-                            Some(InspectedAuthorization {
-                                requirement: StoredRequirement::from_contract(&contract),
-                                failure_code: None,
-                            }),
-                        )
-                    }
-                    _ => (current_url, None),
-                };
-                self.create_setup(
-                    context,
-                    owner,
-                    current_input,
-                    &initial_headers,
-                    metadata,
-                    input_url,
-                    purpose,
-                )
-                .await
-            }
+            ProviderSetupSource::Current => unreachable!("handled above"),
             ProviderSetupSource::OpenApiDocument(document) => {
                 self.create_setup(
                     context,
@@ -329,6 +298,77 @@ pub(super) fn snapshot_source_url(input: Option<&ProviderSetupInput>) -> Option<
         }
         _ => None,
     }
+}
+
+struct CurrentSource {
+    input: ProviderSetupInput,
+    input_url: Option<String>,
+    metadata: Option<InspectedAuthorization>,
+}
+
+/// Loads an Update target's pinned input and source provenance without making
+/// any network call. Authentication edits can discard a protected MCP snapshot,
+/// so the source URL and discovered OAuth requirement are kept independently.
+async fn load_current_source(
+    tx: &mut coral_db::Transaction<'_>,
+    owner: &WorkspaceId,
+    current: repository::ProviderWithActiveGeneration,
+) -> Result<CurrentSource, Error> {
+    let input = coral_catalog::setup_input_in_transaction(tx, &current.generation_id).await?;
+    let (input_url, metadata) = match &input {
+        ProviderSetupInput::Mcp(snapshot) => {
+            let (url, snapshot_contract) = snapshot
+                .connection()
+                .map_err(|_invalid| Error::ProviderSetupNotApplicable)?;
+            let provenance =
+                repository::provider_source_provenance(tx, owner, current.provider.id()).await?;
+            let stored = if provenance.generation_id.as_ref() == Some(&current.generation_id) {
+                provenance.requirement
+            } else {
+                // During a rolling upgrade an older Coral may create or regenerate a
+                // Provider without updating `authorization_requirement` or its stamp.
+                // Ignore any unstamped or stale value and read the latest succeeded Setup.
+                match crate::publication::latest_succeeded_setup_id(
+                    tx,
+                    owner,
+                    current.provider.id(),
+                )
+                .await?
+                {
+                    Some(setup_id) => {
+                        repository::mcp_setup_authorization_requirement(tx, owner, &setup_id)
+                            .await?
+                    }
+                    None => None,
+                }
+            };
+            let requirement = if let Some(stored) = stored {
+                Some(stored.into_discovered())
+            } else {
+                // A Provider published from an uploaded snapshot (or without recorded
+                // Setup metadata) still recovers OAuth endpoints from its active Generation.
+                let active_contract =
+                    coral_catalog::credential_contract_in_transaction(tx, &current.generation_id)
+                        .await?;
+                StoredRequirement::from_contract(&active_contract)
+                    .or_else(|| StoredRequirement::from_contract(&snapshot_contract))
+                    .map(StoredRequirement::into_discovered)
+            };
+            (
+                current.source_url.or(Some(url)),
+                Some(InspectedAuthorization {
+                    requirement,
+                    failure_code: None,
+                }),
+            )
+        }
+        ProviderSetupInput::OpenApi(_) => (current.source_url, None),
+    };
+    Ok(CurrentSource {
+        input,
+        input_url,
+        metadata,
+    })
 }
 
 /// Checks input shape. The shared policy owns transport and destination access.
