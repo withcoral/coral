@@ -455,7 +455,7 @@ jobs:
             if [ "$(tail -1 <<<"$stable")" = "$TAG_NAME" ]; then tags+=(latest); fi
           fi
           echo "Tagging ${tags[*]}"
-          refs="$(scripts/release-manifest.sh release refs)"
+          refs="$(CORAL_CHART_PATH="chart/coral-${VERSION}.tgz" scripts/release-manifest.sh release refs)"
           while read -r pair; do
             image="${pair%@*}"
             args=()
@@ -478,9 +478,8 @@ jobs:
           VERSION: ${{ fromJSON(needs.images.outputs.manifest).revision }}
         run: scripts/check-images-txt.sh "chart/coral-${VERSION}.tgz" chart/images.txt
 
-      # helm package is not reproducible, so a rerun would push another
-      # digest. A version whose tag already carries this workflow's signature
-      # stays as it is. helm push cannot push without a tag: the chart is
+      # Reuse a signed tag only when it holds the tested package.
+      # helm push cannot push without a tag: the chart is
       # public, unsigned, for the seconds until cosign signs it, and if
       # signing fails the release fails with it there.
       - name: Push, sign and verify the chart
@@ -498,6 +497,8 @@ jobs:
               "$1" > /dev/null
           }
           if verify "${chart}:${VERSION}" 2>/dev/null; then
+            helm pull "oci://$chart" --version "$VERSION" --destination "$RUNNER_TEMP"
+            cmp "$RUNNER_TEMP/coral-${VERSION}.tgz" "chart/coral-${VERSION}.tgz"
             echo "${chart}:${VERSION} is already pushed and signed"
             exit 0
           fi
@@ -525,7 +526,7 @@ jobs:
         run: |
           set -euo pipefail
           printf '%s\n' "$RELEASE_MANIFEST" | cmp - chart/release.json
-          scripts/release-manifest.sh release publish
+          CORAL_CHART_PATH="chart/coral-$(jq -er .revision chart/release.json).tgz" scripts/release-manifest.sh release publish
       - name: Attach the manifest and images.txt to the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -680,7 +681,7 @@ jobs:
   # cosign on every Coral image here; promote pushes and signs the chart, and
   # checks that each tag in images.txt resolves to its digest.
   chart:
-    name: Package the chart and pin its images
+    name: Validate the packaged chart and pin its images
     needs: [validate, images]
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 15
@@ -700,12 +701,15 @@ jobs:
         with:
           version: v4.3.2
 
-      - name: Package the chart
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: coral-package
+      - name: Check the package against the build
         run: |
           set -euo pipefail
-          helm package charts/coral --destination chart
-          # validate checked that Chart.yaml names the tag's version.
-          test -f "chart/coral-${VERSION}.tgz"
+          test "sha256:$(sha256sum coral.tgz | cut -d' ' -f1)" = "$(jq -er .chart <<<"$RELEASE_MANIFEST")"
+          mkdir -p chart
+          mv coral.tgz "chart/coral-${VERSION}.tgz"
 
       - name: Pin the chart images from the tested release manifest
         run: |
@@ -886,6 +890,8 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           cache-binary: false
+
+      - uses: ./.github/actions/package-chart
 
       # Untagged until the tests pass: a digest-only push is invisible to
       # anyone pulling by tag.

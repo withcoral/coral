@@ -44,6 +44,11 @@ build coral runtime "${args[@]}"
 build coral-run-executor 'Run Executor' "${args[@]}" --target run-executor
 build coral-web Web --file docker/Dockerfile.reef \
   --build-arg "CORAL_WEB_VERSION=$version" --build-arg "CORAL_WEB_REVISION=$COMMIT_SHA"
-manifest="$(jq -cn --arg revision "$version" --arg commit "$COMMIT_SHA" --argjson images "$images" \
-  '{schema:1, revision:$revision, commit:$commit, images:$images}')"
+if command -v sha256sum >/dev/null 2>&1; then
+  chart="sha256:$(sha256sum coral.tgz | cut -d' ' -f1)"
+else
+  chart="sha256:$(shasum -a 256 coral.tgz | cut -d' ' -f1)"
+fi
+manifest="$(jq -cn --arg chart "$chart" --arg revision "$version" --arg commit "$COMMIT_SHA" --argjson images "$images" \
+  '{schema:1, chart:$chart, revision:$revision, commit:$commit, images:$images}')"
 echo "manifest=$manifest" >>"$GITHUB_OUTPUT"

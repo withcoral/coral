@@ -73,6 +73,7 @@ write_summary() {
 
 - \`commit_sha\`: \`${commit_sha}\`
 - \`coral_version\`: \`${coral_version}\`
+- \`chart_digest\`: \`$(jq -er .chart <<<"$RELEASE_MANIFEST")\`
 - \`manifest_digest\`: \`${manifest_digest}\`
 - Images: ${refs}
 - \`dispatch\`: ${dispatch_status}

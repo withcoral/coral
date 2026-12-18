@@ -264,7 +264,7 @@ jobs:
           marker="$(git ls-tree --name-only "v${VERSION}" -- scripts/release-manifest.sh)"
           if [[ -n "$marker" ]]; then
             commit="$(git rev-parse "v${VERSION}^{commit}")"
-            manifest="$(SIGNER_IDENTITY="$signer" COMMIT_SHA="$commit" scripts/release-manifest.sh release fetch)"
+            manifest="$(CORAL_CHART_PATH="$work/release/coral-${VERSION}.tgz" SIGNER_IDENTITY="$signer" COMMIT_SHA="$commit" scripts/release-manifest.sh release fetch)"
             release_images="$(RELEASE_MANIFEST="$manifest" scripts/release-manifest.sh release images <<<"$release_images")"
           fi
           listing_images="$(render "$work/coral-${VERSION}.tgz")"

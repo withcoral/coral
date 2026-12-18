@@ -79,6 +79,8 @@ echo "oras $*" >>"$CALL_LOG"
 [[ "$1" == push && " $* " == *" --export-manifest index.json "* ]]
 [[ "$*" == *"ghcr.io/withcoral/coral-staging:release-sha-"* ]]
 [[ "$(cat release.json)" == "$RELEASE_MANIFEST" ]]
+[[ "$*" == *"coral.tgz:application/vnd.cncf.helm.chart.content.v1.tar+gzip"* ]]
+[[ "$(cat coral.tgz)" == chart ]]
 printf 'test-oci-manifest' >index.json
 EOF
 chmod +x "$work/bin/oras"
@@ -95,6 +97,8 @@ sha256_hex() {
 digest_of() { printf 'sha256:%s' "$(printf '%s' "$1" | sha256_hex)"; }
 
 git init --quiet "$work/repo"
+printf chart > "$work/repo/coral.tgz"
+chart_digest="$(digest_of chart)"
 cat >"$work/repo/Cargo.toml" <<'EOF'
 [workspace]
 members = ["crates/coral"]
@@ -161,8 +165,8 @@ grep -qF -- '--target run-executor' "$CALL_LOG"
 manifest="$(sed -n 's/^manifest=//p' "$work/output")"
 manifest_digest="$(digest_of test-oci-manifest)"
 jq -e --arg revision "$expected_version" --arg commit "$commit_sha" \
-  --arg coral "$coral_digest" --arg web "$reef_digest" --arg executor "$executor_digest" \
-  '. == {schema:1, revision:$revision,commit:$commit,images:{coral:$coral,"coral-web":$web,"coral-run-executor":$executor}}' <<<"$manifest" >/dev/null
+  --arg chart "$chart_digest" --arg coral "$coral_digest" --arg web "$reef_digest" --arg executor "$executor_digest" \
+  '. == {schema:1, chart:$chart, revision:$revision,commit:$commit,images:{coral:$coral,"coral-web":$web,"coral-run-executor":$executor}}' <<<"$manifest" >/dev/null
 if DOCKER_BUILD_FAIL=coral-run-executor-staging build_images staging 2>"$work/error"; then exit 1; fi
 grep -qF 'docker stand-in: build failed' "$work/error"
 if CORAL_RELEASE_BUILD=1 build_images staging 2>"$work/error"; then exit 1; fi
@@ -299,6 +303,8 @@ refuse_before 'refuses dispatch when the tag differs from the signed digest' '^g
   CORAL_CLOUD_DISPATCH_APP_ID=123456 GH_TOKEN=ghs_token -- "$commit_sha"
 
 reset_manifests
+refuse_preflight 'missing chart' 'Invalid release manifest' RELEASE_MANIFEST="$(jq -c 'del(.chart)' <<<"$manifest")" -- "$commit_sha"
+refuse_preflight 'changed chart' 'Chart does not match' RELEASE_MANIFEST="$(jq -c '.chart=.images.coral' <<<"$manifest")" -- "$commit_sha"
 refuse_preflight 'missing digest' 'Invalid release manifest' RELEASE_MANIFEST="$(jq -c 'del(.images.coral)' <<<"$manifest")" -- "$commit_sha"
 refuse_preflight 'malformed digest' 'Invalid release manifest' RELEASE_MANIFEST="$(jq -c '.images.coral="wrong"' <<<"$manifest")" -- "$commit_sha"
 refuse_preflight 'unknown repository' 'Invalid release manifest' RELEASE_MANIFEST="$(jq -c '.images.other=.images.coral' <<<"$manifest")" -- "$commit_sha"
@@ -323,17 +329,17 @@ STUB
 chmod +x "$work/bin/crane"
 media=application/vnd.withcoral.release.v1+json
 payload_digest="$(digest_of "$release")"
-index="$(jq -cn --arg media "$media" --arg digest "$payload_digest" --argjson size "${#release}" \
-  '{schemaVersion:2,artifactType:$media,layers:[{mediaType:$media,digest:$digest,size:$size}]}')"
+index="$(jq -cn --arg chart "$chart_digest" --arg media "$media" --arg digest "$payload_digest" --argjson size "${#release}" \
+  '{schemaVersion:2,artifactType:$media,layers:[{mediaType:$media,digest:$digest,size:$size},{mediaType:"application/vnd.cncf.helm.chart.content.v1.tar+gzip",digest:$chart,size:5}]}')"
 index_digest="$(digest_of "$index")"
 fetch_release() {
-  env PATH="$work/bin:$PATH" SIGNER_IDENTITY=release-identity SIGNER_ISSUER=issuer \
+  env PATH="$work/bin:$PATH" CORAL_CHART_PATH="$work/repo/coral.tgz" SIGNER_IDENTITY=release-identity SIGNER_ISSUER=issuer \
     INDEX_DIGEST="$index_digest" INDEX="$index" PAYLOAD_DIGEST="$payload_digest" PAYLOAD="$release" \
     VERSION=1.15.0 COMMIT_SHA="$commit_sha" "$@" "$root/scripts/release-manifest.sh" release fetch
 }
 [[ "$(fetch_release)" == "$release" ]]
 grep -qxF "cosign verify --certificate-identity release-identity --certificate-oidc-issuer issuer ghcr.io/withcoral/coral@$index_digest" "$CALL_LOG"
-for change in "COMMIT_SHA=$other_sha" "COSIGN_FAIL=verify" "INDEX={}" "PAYLOAD={}" "VERSION=1.15.1"; do
+for change in "CORAL_CHART_PATH=$work/repo/Cargo.toml" "COMMIT_SHA=$other_sha" "COSIGN_FAIL=verify" "INDEX={}" "PAYLOAD={}" "VERSION=1.15.1"; do
   if fetch_release "$change" >"$work/out" 2>"$work/error"; then
     echo "Accepted an invalid release with $change" >&2
     exit 1

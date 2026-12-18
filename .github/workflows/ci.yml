@@ -89,7 +89,7 @@ jobs:
             # The helm-install suite: the chart, migrations, .proto files, and Reel,
             # whose harness it runs on, but not the other suites' scenarios.
             helm-install:
-              - '{.github/**,charts/**,crates/coral-db/migrations/**,**/*.proto,apps/reef/e2e/**,scripts/postgres.ts,scripts/chart-upgrade-from.sh}'
+              - '{.github/**,charts/**,crates/coral-db/migrations/**,**/*.proto,apps/reef/e2e/**,scripts/postgres.ts,scripts/chart-upgrade-from.sh,scripts/package-chart.sh}'
               - '!apps/reef/e2e/scenarios/!(helm-install)/**'
             # The upgrade rehearsal drives the last release's Reef with this
             # checkout's Reel, so a change to Reel's helpers can break it when
@@ -97,7 +97,7 @@ jobs:
             # that release can start it from the wrong one. Every path here is
             # also in helm-install, so the images job builds the images it needs.
             helm-upgrade:
-              - '{.github/workflows/ci.yml,.github/workflows/reel.yml,apps/reef/e2e/support/**,apps/reef/e2e/install/**,apps/reef/e2e/scenarios/helm-install/**,scripts/chart-upgrade-from.sh}'
+              - '{.github/workflows/ci.yml,.github/workflows/reel.yml,apps/reef/e2e/support/**,apps/reef/e2e/install/**,apps/reef/e2e/scenarios/helm-install/**,scripts/chart-upgrade-from.sh,scripts/package-chart.sh}'
 
   rust:
     name: Rust / Checks
@@ -315,6 +315,7 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: ./.github/actions/package-chart
       - id: build
         env:
           COMMIT_SHA: ${{ github.sha }}
@@ -369,6 +370,8 @@ jobs:
           zstd -dc helm-install-images.tar.zst | docker load
           docker/image-test.sh
       - run: make image-scan
+      - if: needs.build-staging.result == 'skipped' && needs.changes.outputs.helm-install != 'false'
+        uses: ./.github/actions/package-chart
       - if: needs.build-staging.result == 'skipped' && needs.changes.outputs.helm-install != 'false'
         uses: ./.github/actions/save-install-images
 
@@ -554,6 +557,9 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: coral-package
       - uses: ./.github/actions/setup-oras
       - name: Create GitHub App token for Coral Cloud Staging dispatch
         if: ${{ vars.CORAL_CLOUD_DISPATCH_APP_ID != '' }}
