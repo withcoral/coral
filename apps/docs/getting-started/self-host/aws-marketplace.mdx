@@ -1,6 +1,6 @@
 ---
 title: "Install Coral from AWS Marketplace"
-sidebarTitle: "Install"
+sidebarTitle: "AWS Marketplace"
 description: "Subscribe to Coral on AWS Marketplace, give Coral an IAM role for AWS License Manager, and install the Helm chart on Amazon EKS."
 ---
 
@@ -11,13 +11,18 @@ Coral has two listings on AWS Marketplace:
 
 Both listings install Coral's Helm chart on Amazon EKS. The Enterprise listing also turns on a check of your Marketplace Agreement with AWS License Manager. The Community listing never calls AWS License Manager.
 
-Coral runs on amd64 nodes only.
-
 `<coral-host>` is the placeholder for the domain of your Coral deployment, and `<cluster>` for the name of your EKS cluster. `111122223333` is the placeholder for your AWS account ID.
 
 ## Before you start
 
-Set up Amazon EKS, Amazon RDS for PostgreSQL, routing with TLS and an OIDC identity provider. See [Prepare to install Coral from AWS Marketplace](/getting-started/self-host/aws-marketplace/prerequisites).
+Meet the Kubernetes guide's [Prerequisites](/getting-started/self-host/kubernetes#prerequisites). On AWS:
+
+- **Amazon EKS.** Give the cluster amd64 (x86_64) nodes: Coral's pods do not run on Graviton nodes. For the Enterprise Edition, give it [IRSA](https://docs.aws.amazon.com/eks/latest/userguide/iam-roles-for-service-accounts.html) or [EKS Pod Identity](https://docs.aws.amazon.com/eks/latest/userguide/pod-identities.html), so that Coral's pods can have an IAM role.
+- **Amazon RDS for PostgreSQL.** Choose an engine version with pgvector 0.7 or later. Give Coral the Amazon RDS CA: see [Postgres with a private CA](/getting-started/self-host/kubernetes#postgres-with-a-private-ca).
+- **Routing and TLS.** For example, use the [AWS Load Balancer Controller](/getting-started/self-host/kubernetes#aws-load-balancer-controller) with a certificate from AWS Certificate Manager.
+- **An OIDC identity provider.** The listings ask for its issuer URL and client ID when you install.
+
+You also need the [AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html), signed in to the AWS account that runs the cluster, and `kubectl`. For the Enterprise Edition with IRSA, you also need [`eksctl`](https://docs.aws.amazon.com/eks/latest/eksctl/installation.html).
 
 ## Subscribe and give Coral an IAM role
 
