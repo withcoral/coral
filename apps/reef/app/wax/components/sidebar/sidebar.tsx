@@ -2,15 +2,18 @@ import classNames from 'classnames'
 import { useState, type ReactNode } from 'react'
 import { Link, useLocation, type To } from 'react-router'
 
+import { Avatar } from '@/wax/components/avatar'
 import { Brand } from '@/wax/components/brand'
 import { CoralMark } from '@/wax/components/brand/brand-art'
 import * as brandStyles from '@/wax/components/brand/brand.css'
 import * as Button from '@/wax/components/button'
 import { KeyboardShortcut } from '@/wax/components/keyboard-shortcut'
+import * as Menu from '@/wax/components/menu'
 import {
   NavigationClose,
   NavigationFrame,
 } from '@/wax/components/navigation-frame/navigation-frame'
+import { SidebarButton } from '@/wax/components/sidebar-button/sidebar-button'
 
 import * as styles from './sidebar.css'
 
@@ -18,12 +21,18 @@ interface SidebarProps {
   /** Names the app beside the brand, such as "console". The landmark and the brand's link take the name too. */
   brandLabel?: string
   /**
-   * Shows in place of the brand, as plain text with no square, when the app
-   * knows the organization's name. It replaces `brandLabel` in the masthead
-   * and names the brand's link, while the landmark keeps `brandLabel`. The
-   * collapsed rail has no room for it and shows Coral's mark.
+   * Shows in place of the brand when the app knows the organization's name. It
+   * replaces `brandLabel` in the masthead, while the landmark keeps
+   * `brandLabel`. Without `organizationMenu`, it is plain text with no square
+   * that names the brand's link, and the collapsed rail shows Coral's mark.
    */
   organizationName?: string
+  /**
+   * The items of the organization's menu, such as its settings and the way to
+   * another organization. With them, the organization's square and name open
+   * the menu, and the collapsed rail keeps the square.
+   */
+  organizationMenu?: ReactNode
   /** Where the brand goes. */
   home: To
   /** The person's choice. The app keeps it, so the next load shows the same sidebar. */
@@ -49,6 +58,7 @@ interface SidebarProps {
 export function Sidebar({
   brandLabel,
   organizationName,
+  organizationMenu,
   home,
   isMinimized,
   onToggle,
@@ -67,6 +77,7 @@ export function Sidebar({
         <Navigation
           brandLabel={brandLabel}
           organizationName={organizationName}
+          organizationMenu={organizationMenu}
           home={home}
           isMinimized={!mobile && isMinimized}
           mobile={mobile}
@@ -83,13 +94,17 @@ export function Sidebar({
 function Navigation({
   brandLabel,
   organizationName,
+  organizationMenu,
   home,
   isMinimized,
   mobile,
   resized,
   toggle,
   children,
-}: Pick<SidebarProps, 'brandLabel' | 'organizationName' | 'home' | 'isMinimized' | 'children'> & {
+}: Pick<
+  SidebarProps,
+  'brandLabel' | 'organizationName' | 'organizationMenu' | 'home' | 'isMinimized' | 'children'
+> & {
   /** The sidebar is the drawer on a phone. */
   mobile: boolean
   resized: boolean
@@ -110,19 +125,33 @@ function Navigation({
     >
       {!mobile && <div aria-hidden="true" className={styles.titlebarDrag} />}
       <div className={classNames(styles.masthead, isMinimized && styles.mastheadMinimized)}>
-        <Link
-          to={home}
-          className={classNames(styles.identity, isMinimized && styles.identityMinimized)}
-          aria-label={organizationName || label}
-          // A long name is cut off, and the rail shows only the mark.
-          title={organizationName || undefined}
-        >
-          {organizationName ? (
-            <Organization name={organizationName} compact={isMinimized} />
-          ) : (
-            <Brand compact={isMinimized} label={brandLabel} />
-          )}
-        </Link>
+        {organizationName && organizationMenu ? (
+          <div
+            className={classNames(
+              styles.identity,
+              isMinimized && styles.identityMinimized,
+              styles.identityMenu,
+            )}
+          >
+            <OrganizationMenu name={organizationName} isMinimized={isMinimized}>
+              {organizationMenu}
+            </OrganizationMenu>
+          </div>
+        ) : (
+          <Link
+            to={home}
+            className={classNames(styles.identity, isMinimized && styles.identityMinimized)}
+            aria-label={organizationName || label}
+            // A long name is cut off, and the rail shows only the mark.
+            title={organizationName || undefined}
+          >
+            {organizationName ? (
+              <Organization name={organizationName} compact={isMinimized} />
+            ) : (
+              <Brand compact={isMinimized} label={brandLabel} />
+            )}
+          </Link>
+        )}
         {mobile && <NavigationClose />}
       </div>
       {!mobile && (
@@ -168,5 +197,49 @@ function Organization({ name, compact }: { name: string; compact: boolean }) {
         {name}
       </span>
     </span>
+  )
+}
+
+/**
+ * The organization's square and name. They open the organization's menu, which
+ * names the organization in full above its items, as wide as it needs. Collapsed,
+ * the square stays and the name moves to the tooltip.
+ */
+function OrganizationMenu({
+  name,
+  isMinimized,
+  children,
+}: {
+  name: string
+  isMinimized: boolean
+  children: ReactNode
+}) {
+  return (
+    <Menu.Container>
+      <Menu.Trigger
+        render={
+          <SidebarButton
+            icon={<Avatar name={name} shape="square" />}
+            trailingIcon="ChevronDown"
+            variant="prominent"
+            isMinimized={isMinimized}
+            aria-label={`Organization: ${name}`}
+            title={name}
+          />
+        }
+      >
+        {name}
+      </Menu.Trigger>
+      <Menu.Content align="start" side={isMinimized ? 'right' : 'bottom'} fitContent>
+        <Menu.Group>
+          <Menu.GroupLabel className={styles.organizationHeader}>
+            <Avatar name={name} shape="square" size="28" />
+            <span className={styles.organizationHeaderName}>{name}</span>
+          </Menu.GroupLabel>
+          <Menu.Separator />
+          {children}
+        </Menu.Group>
+      </Menu.Content>
+    </Menu.Container>
   )
 }

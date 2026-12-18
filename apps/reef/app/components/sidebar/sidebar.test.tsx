@@ -195,9 +195,13 @@ test.each<[string, boolean]>([
   },
 )
 
+const consoleUrl = 'https://console.withcoral.com'
+const cloud: RenderOptions = { organizationName: 'Acme', cloudManaged: true, consoleUrl }
+
 // Catches: offering the console switcher when no console URL is configured or in a
 // local deployment, hiding it from organization members, opening a new tab instead of
-// switching in place, or showing a separate billing link Reef cannot authorize.
+// switching in place, showing a separate billing link Reef cannot authorize, or
+// offering it here as well as in the organization's menu.
 test.each<[string, RenderOptions, string[]]>([
   ['console URL unset', { consoleUrl: null, organizationOwner: true }, ['Settings', 'Sign out']],
   ['console URL empty', { consoleUrl: '', organizationOwner: true }, ['Settings', 'Sign out']],
@@ -220,6 +224,12 @@ test.each<[string, RenderOptions, string[]]>([
     { consoleUrl: 'https://console.withcoral.com', organizationOwner: true },
     ['Settings', 'Switch organization', 'Sign out'],
   ],
+  [
+    'Cloud owner, whose organization menu has it',
+    { ...cloud, organizationOwner: true },
+    ['Settings', 'Sign out'],
+  ],
+  ['Cloud member, whose organization menu has it', cloud, ['Settings', 'Sign out']],
   [
     'Built-in Sign-in member',
     { builtInSignIn: true, organizationOwner: false },
@@ -253,6 +263,38 @@ test.each<[string, RenderOptions, string[]]>([
   } else {
     expect(consoleLink).toBeNull()
   }
+})
+
+// Catches: the organization's menu offering a page Coral refuses its reader,
+// or Switch organization going to another address than the console's list.
+test.each<[string, RenderOptions, [string, string][]]>([
+  [
+    'a Cloud owner',
+    { ...cloud, organizationOwner: true },
+    [
+      ['Organization settings', '/organization/general'],
+      ['Members', '/organization/members'],
+      ['Billing & Usage', '/organization/billing'],
+      ['Switch organization', `${consoleUrl}/organizations`],
+    ],
+  ],
+  ['a Cloud member', cloud, [['Switch organization', `${consoleUrl}/organizations`]]],
+])("the organization's menu for %s shows the expected items", async (_, options, expected) => {
+  render('/workspaces/ops/approvals', options)
+  await userEvent.click(screen.getByRole('button', { name: /^Organization: / }))
+  const menu = await screen.findByRole('menu')
+  expect(
+    within(menu)
+      .getAllByRole('menuitem')
+      .map((item) => [item.textContent, item.getAttribute('href')]),
+  ).toEqual(expected)
+})
+
+// Catches: an empty organization menu in place of the link home.
+test('a Cloud member with nothing to open in the organization keeps its name as the link home', () => {
+  render('/workspaces/ops/approvals', { ...cloud, consoleUrl: null })
+  expect(screen.queryByRole('button', { name: /^Organization: / })).toBeNull()
+  expect(screen.getByRole('link', { name: 'Acme' })).toHaveAttribute('href', '/workspaces/ops')
 })
 
 // Catches: the organization's settings keeping the workspace's switcher and pages,
@@ -565,6 +607,8 @@ interface RenderOptions {
   organizationOwner?: boolean
   builtInSignIn?: boolean
   consoleUrl?: string | null
+  organizationName?: string
+  cloudManaged?: boolean
 }
 
 function render(initialEntry: string, options: RenderOptions = {}) {
@@ -581,6 +625,8 @@ function render(initialEntry: string, options: RenderOptions = {}) {
         organizationOwner={options.organizationOwner ?? false}
         builtInSignIn={options.builtInSignIn}
         consoleUrl={options.consoleUrl}
+        organizationName={options.organizationName}
+        cloudManaged={options.cloudManaged}
         userName={options.userName}
         initialIsMinimized={options.minimized ?? false}
         workspaces={active}
