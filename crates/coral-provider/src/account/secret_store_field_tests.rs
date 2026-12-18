@@ -907,7 +907,7 @@ async fn a_reference_set_in_setup_seals_nothing_read_and_reaches_the_published_a
         .vault
         .open_sealed(
             &row.credential_generation,
-            row.encrypted_credentials.as_deref().unwrap(),
+            &row.sealed.as_ref().unwrap().ciphertext,
         )
         .unwrap();
     assert_eq!(
