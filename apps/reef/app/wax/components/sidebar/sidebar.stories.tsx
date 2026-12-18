@@ -152,3 +152,9 @@ export const Drawer: Story = {
     await waitFor(() => expect(page.queryByRole('dialog')).not.toBeInTheDocument())
   },
 }
+
+/** In the drawer the name shows beside the close button, also for a person who collapsed the sidebar. */
+export const DrawerWithOrganization: Story = {
+  ...Drawer,
+  args: { minimized: true, organizationName: 'northwind-traders-international' },
+}

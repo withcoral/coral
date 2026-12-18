@@ -4,6 +4,7 @@ import { Link, useLocation, type To } from 'react-router'
 
 import { Brand } from '@/wax/components/brand'
 import { CoralMark } from '@/wax/components/brand/brand-art'
+import * as brandStyles from '@/wax/components/brand/brand.css'
 import * as Button from '@/wax/components/button'
 import { KeyboardShortcut } from '@/wax/components/keyboard-shortcut'
 import {
@@ -17,8 +18,10 @@ interface SidebarProps {
   /** Names the app beside the brand, such as "console". The landmark and the brand's link take the name too. */
   brandLabel?: string
   /**
-   * Shows in place of the brand, as a plain heading, when the app knows the
-   * organization's name. The collapsed rail has no room for it and shows Coral's mark.
+   * Shows in place of the brand, as plain text with no square, when the app
+   * knows the organization's name. It replaces `brandLabel` in the masthead
+   * and names the brand's link, while the landmark keeps `brandLabel`. The
+   * collapsed rail has no room for it and shows Coral's mark.
    */
   organizationName?: string
   /** Where the brand goes. */
@@ -93,7 +96,6 @@ function Navigation({
   toggle: () => void
 }) {
   const label = brandLabel ? `Coral ${brandLabel}` : 'Coral'
-  const organization = organizationName?.trim()
   const toggleLabel = isMinimized ? 'Expand sidebar' : 'Collapse sidebar'
   return (
     <nav
@@ -111,10 +113,12 @@ function Navigation({
         <Link
           to={home}
           className={classNames(styles.identity, isMinimized && styles.identityMinimized)}
-          aria-label={organization || label}
+          aria-label={organizationName || label}
+          // A long name is cut off, and the rail shows only the mark.
+          title={organizationName || undefined}
         >
-          {organization ? (
-            <Organization name={organization} compact={isMinimized} />
+          {organizationName ? (
+            <Organization name={organizationName} compact={isMinimized} />
           ) : (
             <Brand compact={isMinimized} label={brandLabel} />
           )}
@@ -148,13 +152,15 @@ function Navigation({
 }
 
 /**
- * The organization's name, as a heading with no square, so it does not look
- * like a switcher. Compact, the name fades out and Coral's mark takes its place.
+ * The organization's name, as plain text with no square, so it does not look
+ * like a switcher. Compact, Coral's mark takes its place.
  */
 function Organization({ name, compact }: { name: string; compact: boolean }) {
   return (
     <span className={styles.organization}>
-      <CoralMark className={classNames(styles.organizationMark, compact && styles.shown)} />
+      <CoralMark
+        className={classNames(brandStyles.mark, styles.organizationMark, compact && styles.shown)}
+      />
       <span
         aria-hidden={compact || undefined}
         className={classNames(styles.organizationName, !compact && styles.shown)}

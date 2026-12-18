@@ -199,10 +199,11 @@ export const identityMinimized = style({
   paddingInline: 6,
   width: COLLAPSED_ICON_BUTTON_WIDTH_PX,
 })
-// The organization's name and Coral's mark share one cell and cross-fade: the
-// name while expanded, the mark on the collapsed rail. The mark sits where the
-// brand's does, on the x = 29px column. The name starts 2px later, on the left
-// edge of the icons below (12 + 6 + 2 = 20px).
+// The organization's name and Coral's mark share one cell: the name while
+// expanded, the mark on the collapsed rail. The one leaving hides at once, so
+// the name never shows cut down to the rail's width over the mark. The mark
+// takes the brand's size and place, on the x = 29px column. The name starts
+// 2px later, on the left edge of the icons below (12 + 6 + 2 = 20px).
 export const organization = style({
   alignItems: 'center',
   display: 'grid',
@@ -210,24 +211,17 @@ export const organization = style({
   gridTemplateColumns: 'minmax(0, 1fr)',
   minWidth: 0,
 })
-const crossFade = {
-  gridArea: '1 / 1',
-  opacity: 0,
-  transition: 'opacity 120ms ease',
-  '@media': { '(prefers-reduced-motion: reduce)': { transition: 'none' } },
-} as const
 export const organizationMark = style({
-  ...crossFade,
-  display: 'block',
-  height: 22,
+  gridArea: '1 / 1',
   justifySelf: 'start',
-  width: 'auto',
+  opacity: 0,
 })
 export const organizationName = style({
-  ...crossFade,
   ...theme.typography.bodyStrong,
   color: theme.content.secondary,
+  gridArea: '1 / 1',
   marginInlineStart: 2,
+  opacity: 0,
   overflow: 'hidden',
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',
