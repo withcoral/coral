@@ -1,3 +1,4 @@
+import classNames from 'classnames'
 import { Fragment, useRef, useState } from 'react'
 import { Form, Link, useLocation } from 'react-router'
 import type { BrowserAuth } from '@/auth/types'
@@ -14,6 +15,15 @@ import { useReturnTo } from '@/components/settings/use-return-to'
 import { SettingsSidebar } from './settings-sidebar'
 import * as styles from './sidebar.css'
 import { useSidebarState } from './use-sidebar-state'
+// PROTOTYPE: org-in-sidebar options. Throwaway.
+import {
+  OrgLockup,
+  OrgMenu,
+  OrgMenuItems,
+  orgPrototypeStyles,
+  TwoLine,
+  type OrgPrototype,
+} from './org-prototype'
 
 /** The numbers a badge shows. The sidebar has no use for revisions. */
 type WorkspaceCount = Omit<ActionCount, 'revisions'>
@@ -51,6 +61,8 @@ interface SidebarProps {
   workspaces?: SidebarWorkspace[]
   workspace?: SidebarWorkspace
   form?: FormContext
+  /** PROTOTYPE: which org-in-sidebar option to show. Throwaway. */
+  prototypeOrg?: OrgPrototype
 }
 
 export interface NewerRelease {
@@ -176,12 +188,36 @@ export function Sidebar({ initialIsMinimized, ...props }: SidebarProps) {
   // The brand opens the Overview of the workspace you are in. In the settings
   // that is the workspace you came from. Home picks one when there is none.
   const cameFrom = props.area === 'settings' ? /^\/workspaces\/[^/?#]+/.exec(back)?.[0] : undefined
+  const home = props.workspace?.path ?? cameFrom ?? '/'
+  const org = props.organizationName
+  const variant = props.prototypeOrg ?? 'current'
+  const switchUrl =
+    props.auth?.mode === 'required' && props.consoleUrl
+      ? `${props.consoleUrl}/organizations`
+      : undefined
   return (
     <WaxSidebar
-      organizationName={props.organizationName}
-      home={props.workspace?.path ?? cameFrom ?? '/'}
+      // C and D keep Coral's brand in the masthead, as every other deployment does.
+      organizationName={variant === 'current' ? org : undefined}
+      home={home}
       isMinimized={isMinimized}
       onToggle={toggleSidebar}
+      prototypeIdentity={
+        org && variant === 'lockup'
+          ? (minimized, className) => (
+              <OrgLockup name={org} home={home} isMinimized={minimized} className={className} />
+            )
+          : org && variant === 'menu'
+            ? (minimized) => (
+                <OrgMenu
+                  name={org}
+                  owner={props.organizationOwner ?? false}
+                  switchUrl={switchUrl}
+                  isMinimized={minimized}
+                />
+              )
+            : undefined
+      }
     >
       {(minimized) => <SidebarContents {...props} back={back} isMinimized={minimized} />}
     </WaxSidebar>
@@ -205,6 +241,8 @@ function SidebarContents({
   form,
   back,
   isMinimized,
+  organizationName,
+  prototypeOrg = 'current',
 }: Omit<SidebarProps, 'initialIsMinimized'> & {
   /** Where the settings' way back goes. */
   back: string
@@ -220,6 +258,10 @@ function SidebarContents({
   const reader = { organizationOwner, people, secretStoresEnabled, cloudManaged }
   const switchOrganizationUrl = people && consoleUrl ? `${consoleUrl}/organizations` : undefined
   const logout = useRef<HTMLFormElement>(null)
+  // PROTOTYPE: B, C and D move Switch organization next to the organization.
+  const accountOrg = prototypeOrg === 'account' ? organizationName : undefined
+  const orgElsewhere =
+    Boolean(organizationName) && prototypeOrg !== 'current' && prototypeOrg !== 'lockup'
   // You open a Workspace only as its member, so every entry here is one of yours.
   // The route's Workspace is fresher than the list, and stands in when the list
   // failed to load. The switcher lists only active Workspaces, so one you
@@ -288,6 +330,8 @@ function SidebarContents({
             actionCounts={actionCounts}
             form={form}
             isMinimized={isMinimized}
+            stackedOrg={prototypeOrg === 'stacked' ? organizationName : undefined}
+            switchOrganizationUrl={switchOrganizationUrl}
           />
         )}
         {/* Keep one scroll container mounted across expanded and collapsed states
@@ -330,15 +374,42 @@ function SidebarContents({
             render={
               <SidebarButton
                 aria-label={`Open account menu for ${accountLabel}`}
-                icon={name ? <Avatar name={name} /> : 'User'}
+                icon={
+                  name ? (
+                    accountOrg ? (
+                      <span className={orgPrototypeStyles.largeAvatar}>
+                        <Avatar name={name} size="28" />
+                      </span>
+                    ) : (
+                      <Avatar name={name} />
+                    )
+                  ) : (
+                    'User'
+                  )
+                }
                 isMinimized={isMinimized}
-                title={accountLabel}
+                title={accountOrg ? `${accountLabel}, ${accountOrg}` : accountLabel}
+                className={accountOrg ? orgPrototypeStyles.tallRow : undefined}
               />
             }
           >
-            {accountLabel}
+            {accountOrg ? <TwoLine top={accountOrg} main={accountLabel} /> : accountLabel}
           </Menu.Trigger>
-          <Menu.Content align={isMinimized ? 'end' : 'start'} side={isMinimized ? 'right' : 'top'}>
+          <Menu.Content
+            align={isMinimized ? 'end' : 'start'}
+            side={isMinimized ? 'right' : 'top'}
+            className={accountOrg ? orgPrototypeStyles.menu : undefined}
+          >
+            {accountOrg && (
+              <>
+                <OrgMenuItems
+                  name={accountOrg}
+                  owner={organizationOwner}
+                  switchUrl={switchOrganizationUrl}
+                />
+                <Menu.Separator />
+              </>
+            )}
             {showProfile && (
               <Menu.Item to="/profile" icon="User">
                 Profile
@@ -347,7 +418,7 @@ function SidebarContents({
             <Menu.Item to={settingsPath.appearance} icon="Settings">
               Settings
             </Menu.Item>
-            {switchOrganizationUrl && (
+            {switchOrganizationUrl && !orgElsewhere && (
               <Menu.Item href={switchOrganizationUrl} icon="Building2">
                 Switch organization
               </Menu.Item>
@@ -402,12 +473,17 @@ function WorkspaceSwitcher({
   actionCounts,
   form,
   isMinimized,
+  stackedOrg,
+  switchOrganizationUrl,
 }: {
   workspace?: SidebarWorkspace
   active: SidebarWorkspace[]
   actionCounts: SidebarProps['actionCounts']
   form?: FormContext
   isMinimized: boolean
+  /** PROTOTYPE C: the organization, named over the workspace. */
+  stackedOrg?: string
+  switchOrganizationUrl?: string
 }) {
   const location = useLocation()
   const trigger = useRef<HTMLButtonElement>(null)
@@ -496,6 +572,13 @@ function WorkspaceSwitcher({
         Manage workspaces
       </Menu.Item>
     </Fragment>,
+    stackedOrg && switchOrganizationUrl && (
+      <Fragment key="org">
+        <Menu.Item href={switchOrganizationUrl} icon="ChevronsUpDown">
+          Switch organization
+        </Menu.Item>
+      </Fragment>
+    ),
   ].filter((section): section is React.ReactElement => Boolean(section))
 
   return (
@@ -505,20 +588,43 @@ function WorkspaceSwitcher({
           render={
             <SidebarButton
               ref={trigger}
-              icon={shown ? avatar(shown, '20') : icon}
-              trailingIcon="ChevronDown"
+              icon={
+                shown ? (
+                  stackedOrg ? (
+                    <span className={orgPrototypeStyles.largeAvatar}>{avatar(shown, '28')}</span>
+                  ) : (
+                    avatar(shown, '20')
+                  )
+                ) : (
+                  icon
+                )
+              }
+              trailingIcon={stackedOrg ? 'ChevronsUpDown' : 'ChevronDown'}
               badge={elsewhere?.badge}
               variant={shown ? 'prominent' : 'muted'}
               isMinimized={isMinimized}
-              aria-label={label}
-              title={label}
-              className={styles.switcher}
+              aria-label={stackedOrg ? `${stackedOrg}, ${label}` : label}
+              title={stackedOrg ? `${stackedOrg} / ${label}` : label}
+              className={classNames(styles.switcher, stackedOrg && orgPrototypeStyles.tallRow)}
             />
           }
         >
-          {workspace?.displayName ?? 'Workspaces'}
+          {stackedOrg ? (
+            <TwoLine top={stackedOrg} main={workspace?.displayName ?? 'Workspaces'} />
+          ) : (
+            (workspace?.displayName ?? 'Workspaces')
+          )}
         </Menu.Trigger>
-        <Menu.Content align="start" side={isMinimized ? 'right' : 'bottom'} className={styles.menu}>
+        <Menu.Content
+          align="start"
+          side={isMinimized ? 'right' : 'bottom'}
+          className={stackedOrg ? orgPrototypeStyles.menu : styles.menu}
+        >
+          {stackedOrg && (
+            <Menu.Group>
+              <Menu.GroupLabel>Workspaces in {stackedOrg}</Menu.GroupLabel>
+            </Menu.Group>
+          )}
           {sections.map((section, index) => (
             <Fragment key={section.key}>
               {index > 0 && <Menu.Separator />}

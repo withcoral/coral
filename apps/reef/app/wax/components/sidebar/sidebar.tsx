@@ -36,6 +36,8 @@ interface SidebarProps {
    * also for a person who collapsed the sidebar.
    */
   children: (isMinimized: boolean) => ReactNode
+  /** PROTOTYPE (org-in-sidebar options): replaces the masthead's brand link. Throwaway. */
+  prototypeIdentity?: (isMinimized: boolean, identityClassName: string) => ReactNode
 }
 
 /**
@@ -53,6 +55,7 @@ export function Sidebar({
   isMinimized,
   onToggle,
   children,
+  prototypeIdentity,
 }: SidebarProps) {
   const location = useLocation()
   // Only a toggle animates the width, so a page load shows the saved state at once.
@@ -72,6 +75,7 @@ export function Sidebar({
           mobile={mobile}
           resized={!mobile && hasToggled}
           toggle={toggle}
+          prototypeIdentity={prototypeIdentity}
         >
           {children}
         </Navigation>
@@ -89,7 +93,11 @@ function Navigation({
   resized,
   toggle,
   children,
-}: Pick<SidebarProps, 'brandLabel' | 'organizationName' | 'home' | 'isMinimized' | 'children'> & {
+  prototypeIdentity,
+}: Pick<
+  SidebarProps,
+  'brandLabel' | 'organizationName' | 'home' | 'isMinimized' | 'children' | 'prototypeIdentity'
+> & {
   /** The sidebar is the drawer on a phone. */
   mobile: boolean
   resized: boolean
@@ -110,19 +118,26 @@ function Navigation({
     >
       {!mobile && <div aria-hidden="true" className={styles.titlebarDrag} />}
       <div className={classNames(styles.masthead, isMinimized && styles.mastheadMinimized)}>
-        <Link
-          to={home}
-          className={classNames(styles.identity, isMinimized && styles.identityMinimized)}
-          aria-label={organizationName || label}
-          // A long name is cut off, and the rail shows only the mark.
-          title={organizationName || undefined}
-        >
-          {organizationName ? (
-            <Organization name={organizationName} compact={isMinimized} />
-          ) : (
-            <Brand compact={isMinimized} label={brandLabel} />
-          )}
-        </Link>
+        {prototypeIdentity ? (
+          prototypeIdentity(
+            isMinimized,
+            classNames(styles.identity, isMinimized && styles.identityMinimized),
+          )
+        ) : (
+          <Link
+            to={home}
+            className={classNames(styles.identity, isMinimized && styles.identityMinimized)}
+            aria-label={organizationName || label}
+            // A long name is cut off, and the rail shows only the mark.
+            title={organizationName || undefined}
+          >
+            {organizationName ? (
+              <Organization name={organizationName} compact={isMinimized} />
+            ) : (
+              <Brand compact={isMinimized} label={brandLabel} />
+            )}
+          </Link>
+        )}
         {mobile && <NavigationClose />}
       </div>
       {!mobile && (
