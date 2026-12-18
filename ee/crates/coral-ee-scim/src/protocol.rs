@@ -5,7 +5,8 @@
 use std::borrow::Cow;
 
 use axum::body::Bytes;
-use axum::extract::{FromRequest, Request};
+use axum::extract::{FromRequest, FromRequestParts, Path, Request};
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
@@ -212,6 +213,29 @@ where
         let Ok(value) = serde_json::from_slice(&bytes) else {
             return Err(ScimError::invalid_syntax(
                 "SCIM request body must be valid JSON.",
+            ));
+        };
+        Ok(Self(value))
+    }
+}
+
+/// SCIM path parameter extractor that reports malformed percent-encoding or
+/// invalid UTF-8 as an RFC 7644 `400 invalidSyntax` JSON error instead of
+/// Axum's default plain-text rejection.
+#[derive(Debug, Clone)]
+pub struct ScimPath<T>(pub T);
+
+impl<S, T> FromRequestParts<S> for ScimPath<T>
+where
+    S: Send + Sync,
+    T: DeserializeOwned + Send,
+{
+    type Rejection = ScimError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let Ok(Path(value)) = Path::<T>::from_request_parts(parts, state).await else {
+            return Err(ScimError::invalid_syntax(
+                "SCIM resource path segment is invalid.",
             ));
         };
         Ok(Self(value))

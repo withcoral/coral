@@ -4,12 +4,14 @@
 //! `ServiceProviderConfig`, `Schemas`, and `ResourceTypes`.
 
 use axum::Router;
-use axum::extract::{Path, State};
+use axum::extract::{Request, State};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use serde::Serialize;
 
 use crate::ScimState;
-use crate::protocol::{ListResponse, ScimError, ScimJson};
+use crate::protocol::{ListResponse, ScimError, ScimJson, ScimPath};
 
 const SERVICE_PROVIDER_CONFIG_SCHEMA: &str =
     "urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig";
@@ -26,6 +28,18 @@ pub(crate) fn routes() -> Router<ScimState> {
         .route("/Schemas/{id}", get(get_schema))
         .route("/ResourceTypes", get(list_resource_types))
         .route("/ResourceTypes/{id}", get(get_resource_type))
+        .route_layer(middleware::from_fn(reject_discovery_filter))
+}
+
+async fn reject_discovery_filter(request: Request, next: Next) -> Response {
+    if request.uri().query().is_some_and(|query| {
+        url::form_urlencoded::parse(query.as_bytes())
+            .any(|(key, _)| key.eq_ignore_ascii_case("filter"))
+    }) {
+        return ScimError::forbidden("Filtering is not supported on SCIM discovery endpoints.")
+            .into_response();
+    }
+    next.run(request).await
 }
 
 #[derive(Serialize)]
@@ -290,7 +304,7 @@ async fn list_schemas(State(state): State<ScimState>) -> ScimJson<ListResponse<S
 
 async fn get_schema(
     State(state): State<ScimState>,
-    Path(id): Path<String>,
+    ScimPath(id): ScimPath<String>,
 ) -> Result<ScimJson<SchemaResource>, ScimError> {
     if id == USER_SCHEMA_ID {
         Ok(ScimJson(user_schema(&state)))
@@ -343,7 +357,7 @@ async fn list_resource_types(
 
 async fn get_resource_type(
     State(state): State<ScimState>,
-    Path(id): Path<String>,
+    ScimPath(id): ScimPath<String>,
 ) -> Result<ScimJson<ResourceTypeResource>, ScimError> {
     if id == USER_RESOURCE_TYPE_ID {
         Ok(ScimJson(user_resource_type(&state)))

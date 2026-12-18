@@ -9,13 +9,14 @@ use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::http::{HeaderValue, Method, Request, StatusCode, header};
 use axum::routing::{get, post};
-use coral_db::{Clock, Database, DatabaseOptions, UnixNanos};
+use coral_db::UnixNanos;
 use coral_edition::test_fixtures::SwitchedEdition;
 use coral_edition::{CloudEdition, Edition, EditionCheck, EditionSource};
 use coral_provisioning::{
     ProvisioningCredentials, ProvisioningEnvironment, ProvisioningMode,
     ProvisioningModeFactory as _, ProvisioningSettings,
 };
+use coral_test_support::{ManualClock, TestDatabase};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 use url::Url;
@@ -101,7 +102,7 @@ fn assert_scim_error(json: &Value, expected_status: &str, expected_scim_type: Op
 }
 
 struct ScimHarness {
-    _dir: tempfile::TempDir,
+    _db: TestDatabase,
     switch: Arc<SwitchedEdition>,
     check: EditionCheck,
     mode: Arc<dyn ProvisioningMode>,
@@ -112,13 +113,13 @@ impl ScimHarness {
     async fn new(coral_url: &str, tokens: &[&str]) -> Self {
         let switch = Arc::new(SwitchedEdition::default());
         let check = EditionCheck::new(Arc::clone(&switch) as Arc<dyn EditionSource>);
-        let (dir, env) = test_environment(coral_url, tokens).await;
+        let (db, env) = test_environment(coral_url, tokens).await;
         let mode = ScimProvisioningFactory::new(check.clone())
             .build(&ProvisioningSettings::default(), env)
             .expect("build SCIM mode");
         let router = mode.router();
         Self {
-            _dir: dir,
+            _db: db,
             switch,
             check,
             mode,
@@ -146,15 +147,6 @@ impl ScimHarness {
     }
 }
 
-#[derive(Debug)]
-struct FixedClock(UnixNanos);
-
-impl Clock for FixedClock {
-    fn now(&self) -> UnixNanos {
-        self.0
-    }
-}
-
 fn instant() -> UnixNanos {
     UnixNanos::new(1_800_000_000_000_000_000)
 }
@@ -162,30 +154,25 @@ fn instant() -> UnixNanos {
 async fn test_environment(
     coral_url: &str,
     tokens: &[&str],
-) -> (tempfile::TempDir, ProvisioningEnvironment) {
+) -> (TestDatabase, ProvisioningEnvironment) {
     let credentials = ProvisioningCredentials::from_tokens(
         tokens
             .iter()
             .map(|token| Zeroizing::new((*token).to_owned())),
     )
     .expect("valid test credentials");
-    let dir = tempfile::tempdir().expect("tempdir");
-    let database = Arc::new(
-        Database::connect(DatabaseOptions::Sqlite {
-            path: dir.path().join("scim-test.db"),
-        })
+    let db = TestDatabase::new(coral_db::migration_plan())
         .await
-        .expect("sqlite test database"),
-    );
+        .expect("test database");
     let environment = ProvisioningEnvironment {
         coral_url: Url::parse(coral_url).expect("valid coral_url"),
         credentials,
         link_by: None,
         allow_owner_invitations: false,
-        database,
-        clock: Arc::new(FixedClock(instant())),
+        database: db.database(),
+        clock: Arc::new(ManualClock::starting_at(instant())),
     };
-    (dir, environment)
+    (db, environment)
 }
 
 fn settings(raw: &str) -> ProvisioningSettings {
@@ -238,7 +225,7 @@ async fn factory_registers_scim_rejects_extra_settings_and_follows_edition_live(
     assert_eq!(validate_err.field(), "unexpected");
     assert!(!validate_err.to_string().contains("secret-canary-value"));
 
-    let (_dir, env) = test_environment("https://auth.example.test", &[TOKEN_A]).await;
+    let (_db, env) = test_environment("https://auth.example.test", &[TOKEN_A]).await;
     let build_err = factory
         .build(&extra, env.clone())
         .err()
@@ -347,47 +334,31 @@ async fn live_edition_gate_refuses_before_body_read_and_toggles_without_rebuild(
         [SCIM_PROVISIONING.id()],
     ));
     assert!(harness.mode.is_enabled());
-    let response = harness
-        .send(
-            Request::builder()
-                .uri("/scim/v2/ServiceProviderConfig")
-                .header(header::AUTHORIZATION, format!("Bearer {TOKEN_A}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await;
-    let (status, _headers, json) = scim_json_body(response).await;
+    let (status, _headers, json) = scim_json_body(
+        harness
+            .get_authorized("/scim/v2/ServiceProviderConfig")
+            .await,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{json}");
 
     // Live toggle to Enterprise enables the same router without rebuilding.
     harness.switch.set(Edition::Enterprise);
     assert!(harness.mode.is_enabled());
-    let response = harness
-        .send(
-            Request::builder()
-                .uri("/scim/v2/unknown")
-                .header(header::AUTHORIZATION, format!("Bearer {TOKEN_A}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await;
-    let (status, _headers, json) = scim_json_body(response).await;
+    let (status, _headers, json) =
+        scim_json_body(harness.get_authorized("/scim/v2/unknown").await).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{json}");
     assert_scim_error(&json, "404", None);
 
     // Live toggle back to Community immediately refuses discovery again.
     harness.switch.set(Edition::Community);
     assert!(!harness.mode.is_enabled());
-    let response = harness
-        .send(
-            Request::builder()
-                .uri("/scim/v2/ServiceProviderConfig")
-                .header(header::AUTHORIZATION, format!("Bearer {TOKEN_A}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await;
-    let (status, _headers, json) = scim_json_body(response).await;
+    let (status, _headers, json) = scim_json_body(
+        harness
+            .get_authorized("/scim/v2/ServiceProviderConfig")
+            .await,
+    )
+    .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{json}");
     assert_scim_error(&json, "403", None);
 }
@@ -584,6 +555,27 @@ async fn scim_router_merges_cleanly_without_hijacking_other_auth_routes() {
         .unwrap();
     assert_eq!(oauth.status(), StatusCode::OK);
 
+    // Sibling auth route's 405 is not replaced by SCIM's method_not_allowed_fallback.
+    let oauth_wrong_method = merged
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/oauth/token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(oauth_wrong_method.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert!(
+        oauth_wrong_method
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .is_none(),
+        "sibling route 405 must not carry SCIM content-type"
+    );
+
     let sibling_prefix = merged
         .clone()
         .oneshot(
@@ -647,21 +639,21 @@ fn json_payload_of_exact_size(target_bytes: usize) -> Vec<u8> {
     bytes
 }
 
-async fn echo_router() -> (tempfile::TempDir, Arc<SwitchedEdition>, Router) {
+async fn echo_router() -> (TestDatabase, Arc<SwitchedEdition>, Router) {
     async fn echo(ScimJson(body): ScimJson<Value>) -> ScimJson<Value> {
         ScimJson(body)
     }
 
     let switch = Arc::new(SwitchedEdition::default());
     let check = EditionCheck::new(Arc::clone(&switch) as Arc<dyn EditionSource>);
-    let (dir, env) = test_environment("https://auth.example.test", &[TOKEN_A]).await;
+    let (db, env) = test_environment("https://auth.example.test", &[TOKEN_A]).await;
     let state = ScimState {
         edition: check,
         credentials: env.credentials,
         scim_base_url: scim_base_url(&env.coral_url),
     };
     let router = scim_router(state, Router::new().route("/echo", post(echo)));
-    (dir, switch, router)
+    (db, switch, router)
 }
 
 #[tokio::test]
@@ -857,16 +849,12 @@ async fn service_provider_config_advertises_coral_capabilities_and_location() {
     let harness = ScimHarness::new("https://auth.example.test", &[TOKEN_A]).await;
     harness.switch.set(Edition::Enterprise);
 
-    let response = harness
-        .send(
-            Request::builder()
-                .uri("/scim/v2/ServiceProviderConfig")
-                .header(header::AUTHORIZATION, format!("Bearer {TOKEN_A}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await;
-    let (status, _headers, json) = scim_json_body(response).await;
+    let (status, _headers, json) = scim_json_body(
+        harness
+            .get_authorized("/scim/v2/ServiceProviderConfig")
+            .await,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{json}");
     assert_eq!(
         field(&json, "schemas"),
@@ -1023,16 +1011,8 @@ async fn resource_types_endpoints_advertise_only_user_and_404_unknown() {
     let harness = ScimHarness::new("https://auth.example.test", &[TOKEN_A]).await;
     harness.switch.set(Edition::Enterprise);
 
-    let list_response = harness
-        .send(
-            Request::builder()
-                .uri("/scim/v2/ResourceTypes")
-                .header(header::AUTHORIZATION, format!("Bearer {TOKEN_A}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await;
-    let (status, _headers, list_json) = scim_json_body(list_response).await;
+    let (status, _headers, list_json) =
+        scim_json_body(harness.get_authorized("/scim/v2/ResourceTypes").await).await;
     assert_eq!(status, StatusCode::OK, "{list_json}");
     assert_eq!(
         field(&list_json, "schemas"),
@@ -1048,16 +1028,8 @@ async fn resource_types_endpoints_advertise_only_user_and_404_unknown() {
         panic!("expected one resource type: {list_json}");
     };
 
-    let get_response = harness
-        .send(
-            Request::builder()
-                .uri("/scim/v2/ResourceTypes/User")
-                .header(header::AUTHORIZATION, format!("Bearer {TOKEN_A}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await;
-    let (status, _headers, get_json) = scim_json_body(get_response).await;
+    let (status, _headers, get_json) =
+        scim_json_body(harness.get_authorized("/scim/v2/ResourceTypes/User").await).await;
     assert_eq!(status, StatusCode::OK, "{get_json}");
     assert_eq!(&get_json, user_type);
     assert_eq!(
@@ -1081,16 +1053,12 @@ async fn resource_types_endpoints_advertise_only_user_and_404_unknown() {
     );
 
     for unknown_id in ["Group", "user", "unknown"] {
-        let response = harness
-            .send(
-                Request::builder()
-                    .uri(format!("/scim/v2/ResourceTypes/{unknown_id}"))
-                    .header(header::AUTHORIZATION, format!("Bearer {TOKEN_A}"))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await;
-        let (status, _headers, json) = scim_json_body(response).await;
+        let (status, _headers, json) = scim_json_body(
+            harness
+                .get_authorized(&format!("/scim/v2/ResourceTypes/{unknown_id}"))
+                .await,
+        )
+        .await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{unknown_id}: {json}");
         assert_scim_error(&json, "404", None);
     }
@@ -1127,16 +1095,7 @@ async fn discovery_meta_locations_normalize_coral_url_trailing_slashes_and_subpa
             ),
             ("/scim/v2/ResourceTypes/User", "/ResourceTypes/User"),
         ] {
-            let response = harness
-                .send(
-                    Request::builder()
-                        .uri(uri)
-                        .header(header::AUTHORIZATION, format!("Bearer {TOKEN_A}"))
-                        .body(Body::empty())
-                        .unwrap(),
-                )
-                .await;
-            let (status, _headers, json) = scim_json_body(response).await;
+            let (status, _headers, json) = scim_json_body(harness.get_authorized(uri).await).await;
             assert_eq!(status, StatusCode::OK, "{coral_url} {uri}: {json}");
             assert_eq!(
                 field(field(&json, "meta"), "location"),
@@ -1144,5 +1103,35 @@ async fn discovery_meta_locations_normalize_coral_url_trailing_slashes_and_subpa
                 "{coral_url} {uri}"
             );
         }
+    }
+}
+
+#[tokio::test]
+async fn discovery_endpoints_reject_filter_query_parameter_with_403() {
+    let harness = ScimHarness::new("https://auth.example.test", &[TOKEN_A]).await;
+    harness.switch.set(Edition::Enterprise);
+
+    for uri in [
+        "/scim/v2/ServiceProviderConfig?filter=patch.supported%20eq%20true",
+        "/scim/v2/Schemas?filter=id%20eq%20%22User%22",
+        "/scim/v2/Schemas/urn:ietf:params:scim:schemas:core:2.0:User?Filter=name%20pr",
+        "/scim/v2/ResourceTypes?filter=id%20eq%20%22User%22",
+        "/scim/v2/ResourceTypes/User?filter=",
+    ] {
+        let (status, _headers, json) = scim_json_body(harness.get_authorized(uri).await).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}: {json}");
+        assert_scim_error(&json, "403", None);
+    }
+}
+
+#[tokio::test]
+async fn malformed_utf8_path_segments_return_400_scim_error_json() {
+    let harness = ScimHarness::new("https://auth.example.test", &[TOKEN_A]).await;
+    harness.switch.set(Edition::Enterprise);
+
+    for uri in ["/scim/v2/Schemas/%FF", "/scim/v2/ResourceTypes/%FF"] {
+        let (status, _headers, json) = scim_json_body(harness.get_authorized(uri).await).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {json}");
+        assert_scim_error(&json, "400", Some("invalidSyntax"));
     }
 }
