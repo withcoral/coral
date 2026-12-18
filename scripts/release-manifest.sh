@@ -9,16 +9,56 @@ case "$mode" in
   release) suffix= ;;
   *) exit 2 ;;
 esac
-manifest="${RELEASE_MANIFEST:?expected a release manifest}"
-jq -e '
+operation="${2:?expected refs, images, publish or fetch}"
+repo="ghcr.io/withcoral/coral$suffix"
+media=application/vnd.withcoral.release.v1+json
+
+digest_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print "sha256:" $1}'
+  else
+    shasum -a 256 "$1" | awk '{print "sha256:" $1}'
+  fi
+}
+
+verify() {
+  cosign verify --certificate-identity "${SIGNER_IDENTITY:?}" \
+    --certificate-oidc-issuer "${SIGNER_ISSUER:?}" "$repo@$1" >/dev/null
+}
+
+if [[ "$operation" == fetch ]]; then
+  [[ "$mode" == release ]]
+  work="$(mktemp -d)"
+  trap 'rm -rf "$work"' EXIT
+  digest="$(crane digest "$repo:release-${VERSION:?}")"
+  [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+  verify "$digest"
+  crane manifest "$repo@$digest" > "$work/index.json"
+  [[ "$(digest_of "$work/index.json")" == "$digest" ]]
+  layer="$(jq -er --arg media "$media" '
+    select(.schemaVersion == 2 and .artifactType == $media and (.layers|length) == 1) |
+    .layers[0] | select(.mediaType == $media and .size > 0 and .size <= 16384) |
+    .digest | select(test("^sha256:[0-9a-f]{64}$"))' "$work/index.json")"
+  crane blob "$repo@$layer" > "$work/release.json"
+  [[ "$(digest_of "$work/release.json")" == "$layer" ]]
+  manifest="$(cat "$work/release.json")"
+else
+  manifest="${RELEASE_MANIFEST:?expected a release manifest}"
+fi
+jq -se '
+  length == 1 and (.[0] |
   keys == ["commit","images","revision","schema"] and .schema == 1 and
   (.commit | test("^[0-9a-f]{40}$")) and
-  (.revision | test("^[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.]+)?$")) and
+  (.revision | test("^[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z-]+([.][0-9A-Za-z-]+)*)?$")) and
   (.images | keys == ["coral","coral-run-executor","coral-web"] and
-    all(.[]; type == "string" and test("^sha256:[0-9a-f]{64}$")))
+    all(.[]; type == "string" and test("^sha256:[0-9a-f]{64}$"))))
 ' <<<"$manifest" >/dev/null || { echo "Invalid release manifest" >&2; exit 1; }
 
-case "${2:?expected refs, images or publish}" in
+case "$operation" in
+  fetch)
+    jq -ce --arg version "$VERSION" --arg commit "${COMMIT_SHA:?}" \
+      'select(.revision == $version and .commit == $commit)' <<<"$manifest"
+    ;;
   refs)
     jq -r --arg suffix "$suffix" '.images | to_entries[] | "ghcr.io/withcoral/\(.key)\($suffix)@\(.value)"' <<<"$manifest"
     ;;
@@ -41,20 +81,17 @@ case "${2:?expected refs, images or publish}" in
     trap 'rm -rf "$work"' EXIT
     cd "$work"
     printf '%s\n' "$manifest" >release.json
-    repo="ghcr.io/withcoral/coral$suffix"
     if [[ "$mode" == staging ]]; then
       tag="release-sha-$(jq -r .commit <<<"$manifest")"
     else
       tag="release-$(jq -r .revision <<<"$manifest")"
     fi
-    media=application/vnd.withcoral.release.v1+json
     oras push --artifact-type "$media" --export-manifest index.json \
       "$repo:$tag" "release.json:$media" >&2
-    digest="sha256:$(sha256sum index.json | cut -d' ' -f1)"
+    digest="$(digest_of index.json)"
     cosign sign --yes "$repo@$digest" >&2
-    cosign verify --certificate-identity "${SIGNER_IDENTITY:?}" \
-      --certificate-oidc-issuer "${SIGNER_ISSUER:?}" "$repo@$digest" >/dev/null
+    verify "$digest"
     printf '%s\n' "$digest"
     ;;
-  *) echo 'Expected refs, images or publish' >&2; exit 2 ;;
+  *) echo 'Expected refs, images, publish or fetch' >&2; exit 2 ;;
 esac

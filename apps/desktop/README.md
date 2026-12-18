@@ -224,9 +224,18 @@ On the first push of `ghcr.io/withcoral/coral-run-executor`, set the package
 visibility to public so the install checks can pull it by digest. Keep
 `coral-run-executor-staging` internal. CI tests all three Staging images by
 digest and signs and tags them only after the required checks pass.
-Cloud still receives two digests while its pinned chart runs both roles
-from the Coral image. Grant Cloud read access to `coral-run-executor-staging`
-and pin a published chart with `runExecutors.image` before switching dispatch.
+Each build records the commit, revision and three digests in `release.json`.
+Promotion signs this document as an OCI artifact in the Coral image repository.
+Release tags use `release-<version>`. Staging uses `release-sha-<commit>` and
+dispatches only the artifact digest. Cloud verifies it and all three images.
+Before enabling dispatch, grant Cloud read access to `coral-run-executor-staging`
+and deploy a worker with a published chart that supports `runExecutors.image`.
+
+The GitHub release includes `release.json` and the existing `images.txt`.
+The latter combines the manifest's digests with third-party pins from the
+packaged chart. It remains the input to the install and air-gap checks.
+Marketplace verifies the signed document against the release's tag and commit
+before copying images. Older releases keep their original signature checks.
 
 The tag, `Cargo.toml` and `package.json` must name one version.
 release-please moves them together. To cut a beta, merge a commit with the

@@ -305,3 +305,37 @@ refuse_preflight 'other build' 'does not match the checkout' RELEASE_MANIFEST="$
 
 refuse_before 'refuses to dispatch when cosign verification fails' '^gh ' 'cosign stand-in: verify failed' \
   COSIGN_FAIL=verify CORAL_CLOUD_DISPATCH_APP_ID=123456 GH_TOKEN=ghs_token -- "$commit_sha"
+
+# A release fetched for Marketplace must have the tag's signer, commit and
+# revision. Substituting either the index or the document must fail closed.
+cat >"$work/bin/crane" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+case "$1 $2" in
+  "digest ghcr.io/withcoral/coral:release-1.15.0") echo "$INDEX_DIGEST" ;;
+  "manifest ghcr.io/withcoral/coral@$INDEX_DIGEST") printf '%s' "$INDEX" ;;
+  "blob ghcr.io/withcoral/coral@$PAYLOAD_DIGEST") printf '%s' "$PAYLOAD" ;;
+  *) exit 2 ;;
+esac
+STUB
+chmod +x "$work/bin/crane"
+media=application/vnd.withcoral.release.v1+json
+payload_digest="$(digest_of "$release")"
+index="$(jq -cn --arg media "$media" --arg digest "$payload_digest" --argjson size "${#release}" \
+  '{schemaVersion:2,artifactType:$media,layers:[{mediaType:$media,digest:$digest,size:$size}]}')"
+index_digest="$(digest_of "$index")"
+fetch_release() {
+  env PATH="$work/bin:$PATH" SIGNER_IDENTITY=release-identity SIGNER_ISSUER=issuer \
+    INDEX_DIGEST="$index_digest" INDEX="$index" PAYLOAD_DIGEST="$payload_digest" PAYLOAD="$release" \
+    VERSION=1.15.0 COMMIT_SHA="$commit_sha" "$@" "$root/scripts/release-manifest.sh" release fetch
+}
+[[ "$(fetch_release)" == "$release" ]]
+grep -qxF "cosign verify --certificate-identity release-identity --certificate-oidc-issuer issuer ghcr.io/withcoral/coral@$index_digest" "$CALL_LOG"
+for change in "COMMIT_SHA=$other_sha" "COSIGN_FAIL=verify" "INDEX={}" "PAYLOAD={}" "VERSION=1.15.1"; do
+  if fetch_release "$change" >"$work/out" 2>"$work/error"; then
+    echo "Accepted an invalid release with $change" >&2
+    exit 1
+  fi
+  [[ ! -s "$work/out" ]]
+done
+echo "ok: Marketplace verifies the exact signed release before using its image digests"

@@ -259,6 +259,14 @@ jobs:
           git show "v${VERSION}:charts/coral/ci/default-values.yaml" > "$work/default-values.yaml"
           signer="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@refs/tags/v${VERSION}"
           release_images="$(render "$work/release/coral-${VERSION}.tgz" -f "$work/default-values.yaml")"
+          # Only tags that predate signed manifests may resolve image tags.
+          # A missing or invalid manifest on a new release must stop the copy.
+          marker="$(git ls-tree --name-only "v${VERSION}" -- scripts/release-manifest.sh)"
+          if [[ -n "$marker" ]]; then
+            commit="$(git rev-parse "v${VERSION}^{commit}")"
+            manifest="$(SIGNER_IDENTITY="$signer" COMMIT_SHA="$commit" scripts/release-manifest.sh release fetch)"
+            release_images="$(RELEASE_MANIFEST="$manifest" scripts/release-manifest.sh release images <<<"$release_images")"
+          fi
           listing_images="$(render "$work/coral-${VERSION}.tgz")"
           while read -r target; do
             source_ref="" matches=0
@@ -271,10 +279,16 @@ jobs:
             fi
             if [[ "$source_ref" == *@sha256:* ]]; then
               digest="${source_ref#*@}"
+              source_ref="${source_ref%@*}"
             else
+              # Only historical releases may need tag resolution.
+              [[ -z "$marker" && "$source_ref" == ghcr.io/withcoral/* ]]
               digest="$(crane digest "$source_ref")"
+            fi
+            if [[ "$source_ref" == ghcr.io/withcoral/* ]]; then
+              source_ref="${source_ref%:*}"
               cosign verify --certificate-identity "$signer" --certificate-oidc-issuer "$SIGNER_ISSUER" \
-                "${source_ref%:*}@${digest}" > /dev/null
+                "${source_ref}@${digest}" > /dev/null
             fi
             if existing="$(crane digest "$target" 2>/dev/null)"; then
               if [ "$existing" != "$digest" ]; then
@@ -284,7 +298,7 @@ jobs:
               echo "${target} is already there"
               continue
             fi
-            crane copy "${source_ref%%@*}@${digest}" "$target"
+            crane copy "${source_ref}@${digest}" "$target"
             echo "Copied ${source_ref} to ${target}"
           done <<<"$listing_images"
           echo "images=$(jq -Rnc '[inputs]' <<<"$listing_images")" >> "$GITHUB_OUTPUT"
