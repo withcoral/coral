@@ -46,7 +46,7 @@ If the role exists already, the command fails. You can ignore that error. Openin
 
 ## Create the service account and IAM role
 
-The Enterprise listing runs the `coral` pods as a ServiceAccount that you make. Give it an IAM role with the AWS managed policy `AWSLicenseManagerConsumptionPolicy`. The listing installs Coral in the `coral` namespace. This guide names the ServiceAccount `coral`.
+The Enterprise listing runs the `coral` pods as a ServiceAccount named `coral`, in the `coral` namespace. You make the ServiceAccount, and give it an IAM role with the AWS managed policy `AWSLicenseManagerConsumptionPolicy`.
 
 Create the namespace:
 
@@ -135,7 +135,6 @@ In the AWS Marketplace console, open your subscription, and select **Launch**. C
 | `host`                                    | Both       | `<coral-host>`, the host name where people open Coral                                          |
 | `config.auth.provider.issuer`             | Both       | The issuer URL of your OIDC identity provider                                                  |
 | `config.auth.provider.clientId`           | Both       | The client ID that your identity provider gives Coral                                          |
-| `coral.serviceAccount.name`               | Enterprise | The ServiceAccount that you made, such as `coral`                                                |
 | `config.license.awsMarketplace.productId` | Enterprise | `prod-q653n3a26keu6`, the product ID of the Coral Enterprise Edition listing. Keep the default. |
 
 The commands log in to the AWS Marketplace registry, pull the chart and install it. For the Enterprise listing, they look like this:
@@ -148,11 +147,10 @@ helm install coral oci://709825985650.dkr.ecr.us-east-1.amazonaws.com/coral/ente
   --set host=<coral-host> \
   --set config.auth.provider.issuer=https://your-idp.example.com \
   --set config.auth.provider.clientId=... \
-  --set coral.serviceAccount.name=coral \
   -f values.yaml --wait --timeout 20m
 ```
 
-The Community listing's chart is at `oci://709825985650.dkr.ecr.us-east-1.amazonaws.com/coral/charts/coral`, and takes no `coral.serviceAccount.name`.
+The Community listing's chart is at `oci://709825985650.dkr.ecr.us-east-1.amazonaws.com/coral/charts/coral`.
 
 Put your other settings in `values.yaml`, such as `config.auth.provider.bootstrap_owner_subject`, your routing, and the CA for Amazon RDS. See step 3 of the Kubernetes guide's [Install](/getting-started/self-host/kubernetes#install) section. If you set `config.auth.provider.client_id` in `values.yaml`, give it the same value as `clientId`. If the two differ, the install fails.
 
@@ -227,7 +225,7 @@ Find the reason in this table, and do the fix. If you also set a License, the er
 | Reason                                                                                                         | Fix                                                                                                                                                                                                                                                                      |
 | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | AWS License Manager has no service-linked role in this AWS account.                                            | Create the role. See [Create the service-linked role](#create-the-service-linked-role).                                                                                                                                                                                         |
-| AWS refused Coral's call to License Manager, or Coral found no AWS credentials.                                | Give the ServiceAccount a role with `AWSLicenseManagerConsumptionPolicy`. See [Create the service account and IAM role](#create-the-service-account-and-iam-role). Make sure that `coral.serviceAccount.name` names that ServiceAccount. If you added the role after the pods started, restart them. |
+| AWS refused Coral's call to License Manager, or Coral found no AWS credentials.                                | Give the ServiceAccount a role with `AWSLicenseManagerConsumptionPolicy`. See [Create the service account and IAM role](#create-the-service-account-and-iam-role). Make sure that the ServiceAccount is `coral`, in the `coral` namespace. If you added the role after the pods started, restart them. |
 | Coral could not reach AWS License Manager at `<endpoint>`.                                                     | Open network access to AWS License Manager. On a private cluster, add its PrivateLink endpoint, and set `private_networks`. See [Network access](#network-access-to-aws-license-manager). If AWS throttled or failed the call, restart the pod. |
 | This AWS account holds no Coral Enterprise Edition entitlement for `prod-q653n3a26keu6`.                       | Accept the private offer in the AWS account that runs the cluster. If you did, another `coral` pod can hold the agreement's one unit for a short time. Wait a few minutes for the pod to restart. |
 | AWS License Manager refused Coral's check with `<code>`.                                                       | Look up `<code>` in the [AWS License Manager API reference](https://docs.aws.amazon.com/license-manager/latest/APIReference/API_CheckoutLicense.html). If you cannot fix it, [contact us](https://withcoral.com/contact) with the code.                                 |
