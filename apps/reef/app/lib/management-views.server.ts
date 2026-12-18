@@ -21,7 +21,7 @@ import {
 } from '@/generated/coral/management/v1/authored_tool_pb'
 import type { PrivateTool } from '@/generated/coral/management/v1/private_tool_pb'
 import { timestampDate, type Timestamp } from '@bufbuild/protobuf/wkt'
-import type { InviteModeView } from '@/views/management/types'
+import type { InviteModeView, MemberWorkspaceView } from '@/views/management/types'
 import type { PrivateToolDetailView, ToolDiagnosticView } from '@/views/tools/types'
 import { resourcePath } from './management.server'
 
@@ -49,6 +49,24 @@ export function workspaceView(w: Workspace) {
     // mode has no sign-in there, so it keeps the workspace URL.
     connectEndpoint: w.organizationMcpEndpoint || w.mcpEndpoint,
     path: resourcePath(w.name),
+  }
+}
+/** A Workspace in the list of yours in the settings. */
+export function memberWorkspaceView(w: Workspace): MemberWorkspaceView {
+  const archived = w.state === WorkspaceState.ARCHIVED
+  if (!archived && w.state !== WorkspaceState.ACTIVE)
+    throw new Response('Unrecognized management classification', { status: 503 })
+  const owner = w.effectiveRole === WorkspaceRole.OWNER
+  if (!owner && w.effectiveRole !== WorkspaceRole.MEMBER)
+    throw new Response('Unrecognized management classification', { status: 503 })
+  const path = resourcePath(w.name)
+  return {
+    name: w.name,
+    displayName: w.displayName,
+    path: archived ? `${path}/activity` : path,
+    state: archived ? 'archived' : 'active',
+    role: owner ? 'owner' : 'member',
+    etag: w.etag,
   }
 }
 /** The fields the sidebar's Workspace tree needs. */

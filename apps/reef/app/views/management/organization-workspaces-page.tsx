@@ -8,11 +8,10 @@ import { TruncatedList } from '@/components/truncated-list'
 import { StatePill } from './access'
 import { ActionDialog } from './forms'
 import {
+  sortWorkspaces,
   useDebouncedQuery,
   useListSearchParams,
   useTableSort,
-  WORKSPACE_STATE_RANK,
-  type SortDirection,
   type WorkspaceListQuery,
   type WorkspaceSortColumn,
   type WorkspaceStateFilter,
@@ -34,24 +33,6 @@ const STATE_FILTERS: readonly PickerOption<WorkspaceStateFilter>[] = [
 ]
 
 const FILTER_ID = 'workspaces-filter'
-
-function sortWorkspaces(
-  rows: readonly OrganizationWorkspaceView[],
-  column: WorkspaceSortColumn,
-  direction: SortDirection,
-): OrganizationWorkspaceView[] {
-  const way = direction === 'ascending' ? 1 : -1
-  return rows.toSorted((a, b) => {
-    if (column === 'state') {
-      return (
-        way * (WORKSPACE_STATE_RANK[a.state] - WORKSPACE_STATE_RANK[b.state]) ||
-        Table.compareText(a.displayName, b.displayName) ||
-        a.name.localeCompare(b.name)
-      )
-    }
-    return way * Table.compareText(a.displayName, b.displayName) || a.name.localeCompare(b.name)
-  })
-}
 
 /**
  * Every workspace in the organization, for an organization owner. It shows

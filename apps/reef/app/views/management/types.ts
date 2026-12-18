@@ -64,6 +64,17 @@ export interface OrganizationPersonView {
   profile: PersonView
 }
 /** A workspace as an organization owner sees it. */
+/** A workspace you are a member of, as your settings list it. */
+export interface MemberWorkspaceView {
+  name: string
+  displayName: string
+  /** Where the workspace opens. An archived one opens on its activity, the one page it keeps. */
+  path: string
+  state: 'active' | 'archived'
+  /** Only an owner archives or restores the workspace. */
+  role: 'owner' | 'member'
+  etag: string
+}
 export interface OrganizationWorkspaceView {
   name: string
   displayName: string

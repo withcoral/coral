@@ -1,0 +1,158 @@
+import { useDeferredValue, useRef, useState } from 'react'
+import { CatalogToolbar } from '@/components/catalog'
+import { SettingsPage } from '@/components/settings/settings-page'
+import { Button, Menu, Table } from '@/wax/components'
+import { filterQuery } from '@/wax/utils/filter-query'
+import { StatePill } from './access'
+import { ActionDialog } from './forms'
+import { sortWorkspaces, useTableSort, type WorkspaceSortColumn } from './list-controls'
+import type { FormContext, MemberWorkspaceView } from './types'
+
+const FILTER_ID = 'your-workspaces-filter'
+
+/**
+ * Every workspace you are a member of, archived ones too. A row opens its
+ * workspace, and an owner archives or restores it from the row's actions.
+ */
+export function MemberWorkspacesPage({
+  workspaces,
+  form,
+}: {
+  workspaces: MemberWorkspaceView[]
+  form: FormContext
+}) {
+  const [input, setInput] = useState('')
+  const {
+    column,
+    direction,
+    control: sort,
+  } = useTableSort<WorkspaceSortColumn>({
+    defaultColumn: 'name',
+    // The list is whole, so it sorts here and never in the address.
+    onUpdate: () => {},
+  })
+  const query = filterQuery(useDeferredValue(input))
+  const shown = sortWorkspaces(
+    workspaces.filter((w) => query.matches(w.displayName)),
+    column,
+    direction,
+  )
+  const table = Table.useRowCursor({ filterId: FILTER_ID })
+  return (
+    <SettingsPage
+      title="Your workspaces"
+      description="Open the workspaces you are a member of. Archive or restore a workspace you own."
+      docsUrl="https://withcoral.com/docs/guides/concepts#workspaces"
+    >
+      <CatalogToolbar
+        filter={{
+          id: FILTER_ID,
+          label: 'Filter workspaces',
+          shortcut: '$mod+f',
+          value: input,
+          onChange: setInput,
+        }}
+      />
+      <Table.Container
+        ref={table}
+        ariaLabel="Your workspaces"
+        variant="card"
+        layout="fixed"
+        columns={[
+          { width: { fill: 2 } },
+          { width: 'fill' },
+          { width: 'fill' },
+          { ariaLabel: 'Actions', width: 48 },
+        ]}
+      >
+        <Table.Head>
+          <Table.Row>
+            <Table.SortHeading sort={sort} column="name">
+              Name
+            </Table.SortHeading>
+            <Table.Heading>Your role</Table.Heading>
+            <Table.SortHeading sort={sort} column="state">
+              State
+            </Table.SortHeading>
+            <Table.Heading ariaLabel="Actions" />
+          </Table.Row>
+        </Table.Head>
+        {shown.length === 0 && (
+          <Table.Status>
+            {query.text
+              ? `No workspaces match “${query.text}”.`
+              : 'You are not a member of a workspace.'}
+          </Table.Status>
+        )}
+        <Table.Body>
+          {shown.map((w) => (
+            <Table.Row key={w.name} to={w.path}>
+              <Table.Cell title={w.displayName}>
+                <Table.RowLink to={w.path}>{w.displayName}</Table.RowLink>
+              </Table.Cell>
+              <Table.Cell>{w.role === 'owner' ? 'Owner' : 'Member'}</Table.Cell>
+              <Table.Cell>
+                <StatePill workspace={w} />
+              </Table.Cell>
+              <Table.Cell actions>
+                {w.role === 'owner' && <WorkspaceActions workspace={w} form={form} />}
+              </Table.Cell>
+            </Table.Row>
+          ))}
+        </Table.Body>
+      </Table.Container>
+    </SettingsPage>
+  )
+}
+
+/** An owner's one change to the workspace: archive an active one, or restore an archived one. */
+function WorkspaceActions({
+  workspace: w,
+  form,
+}: {
+  workspace: MemberWorkspaceView
+  form: FormContext
+}) {
+  const [open, setOpen] = useState(false)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const archive = w.state === 'active'
+  const title = archive ? 'Archive workspace' : 'Restore workspace'
+  return (
+    <>
+      <Menu.Container>
+        <Menu.Trigger
+          render={
+            <Button.IconButton
+              ref={trigger}
+              name="Ellipsis"
+              ariaLabel={`Actions for ${w.displayName}`}
+              variant="bare"
+            />
+          }
+        >
+          {null}
+        </Menu.Trigger>
+        <Menu.Content>
+          <Menu.Item onClick={() => setOpen(true)}>{title}</Menu.Item>
+        </Menu.Content>
+      </Menu.Container>
+      <ActionDialog
+        open={open}
+        onOpenChange={setOpen}
+        finalFocus={trigger}
+        title={title}
+        description={
+          archive
+            ? `Archiving ${w.displayName} blocks new runs, unsent tool calls and settings changes. Its activity stays. You can restore it here.`
+            : `Restore ${w.displayName} to allow new runs and settings changes.`
+        }
+        intent={archive ? 'archive' : 'restore'}
+        name={w.name}
+        etag={w.etag}
+        form={form}
+        destructive={archive}
+        primary={!archive}
+      />
+    </>
+  )
+}

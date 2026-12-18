@@ -31,10 +31,17 @@ export async function showsOwnerPages(page: Page) {
   return (await nav.getByRole('link', { name: 'Agents', exact: true }).count()) > 0
 }
 
+/** Opens the list of your workspaces in the settings, from the switcher's menu. */
+export async function openYourWorkspaces(page: Page) {
+  await workspaceSwitcher(page).click()
+  await page.getByRole('menuitem', { name: 'Manage workspaces', exact: true }).click()
+  await page.getByRole('table', { name: 'Your workspaces', exact: true }).waitFor()
+}
+
 /**
- * Copies a workspace's MCP URL from its row in the switcher's menu. The row's
- * action is named copied only after the write succeeds, so what the clipboard
- * holds afterwards cannot be a URL copied earlier.
+ * Copies a workspace's MCP URL from the quick start on its Overview, which the
+ * switcher opens. The button is named copied only after the write succeeds, so
+ * what the clipboard holds afterwards cannot be a URL copied earlier.
  */
 export async function copyWorkspaceMcpUrl(
   page: Page,
@@ -42,13 +49,11 @@ export async function copyWorkspaceMcpUrl(
   scope: Page | Locator = page,
 ) {
   await workspaceSwitcher(scope).click()
-  await page.getByRole('menuitem', { name: `Copy ${workspace} MCP URL`, exact: true }).click()
-  await page
-    .getByRole('menuitem', { name: `Copy ${workspace} MCP URL: copied`, exact: true })
-    .waitFor()
-  // The menu stays open after a copy.
-  await page.keyboard.press('Escape')
-  await page.getByRole('menu').waitFor({ state: 'detached' })
+  await switcherWorkspace(page, workspace).click()
+  const quickStart = page.getByRole('region', { name: 'Connect your MCP client', exact: true })
+  await quickStart.getByRole('tab', { name: 'Other', exact: true }).click()
+  await quickStart.getByRole('button', { name: 'Copy MCP URL', exact: true }).click()
+  await quickStart.getByRole('button', { name: 'Copy MCP URL: copied', exact: true }).waitFor()
 }
 
 /**
