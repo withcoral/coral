@@ -89,14 +89,15 @@ jobs:
             # The helm-install suite: the chart, migrations, .proto files, and Reel,
             # whose harness it runs on, but not the other suites' scenarios.
             helm-install:
-              - '{.github/**,charts/**,crates/coral-db/migrations/**,**/*.proto,apps/reef/e2e/**,scripts/postgres.ts}'
+              - '{.github/**,charts/**,crates/coral-db/migrations/**,**/*.proto,apps/reef/e2e/**,scripts/postgres.ts,scripts/chart-upgrade-from.sh}'
               - '!apps/reef/e2e/scenarios/!(helm-install)/**'
             # The upgrade rehearsal drives the last release's Reef with this
             # checkout's Reel, so a change to Reel's helpers can break it when
-            # the product has not changed. Every path here is also in
-            # helm-install, so the images job builds the images it needs.
+            # the product has not changed, and a change to the script that picks
+            # that release can start it from the wrong one. Every path here is
+            # also in helm-install, so the images job builds the images it needs.
             helm-upgrade:
-              - '{.github/workflows/ci.yml,.github/workflows/reel.yml,apps/reef/e2e/support/**,apps/reef/e2e/install/**,apps/reef/e2e/scenarios/helm-install/**}'
+              - '{.github/workflows/ci.yml,.github/workflows/reel.yml,apps/reef/e2e/support/**,apps/reef/e2e/install/**,apps/reef/e2e/scenarios/helm-install/**,scripts/chart-upgrade-from.sh}'
 
   rust:
     name: Rust / Checks
