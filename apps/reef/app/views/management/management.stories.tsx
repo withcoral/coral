@@ -1593,7 +1593,7 @@ export const OrganizationSecretStores: Story = {
   parameters: { initialEntry: '/organization/secret-stores' },
   play: async ({ canvas }) => {
     await expect(canvas.getByRole('heading', { level: 1, name: 'Secret stores' })).toBeVisible()
-    await expect(canvas.getByRole('link', { name: /Read the docs/ })).toBeVisible()
+    await expect(canvas.getByRole('link', { name: /Learn more/ })).toBeVisible()
     const row = within(canvas.getByRole('row', { name: /platform/ }))
     await expect(row.getByText(secretStoreKind)).toBeVisible()
     await expect(row.getByText('Closed · Archived')).toBeVisible()
@@ -1612,7 +1612,7 @@ export const OrganizationSecretStoresEmpty: Story = {
   // The docs link stays under the title when no store exists.
   play: async ({ canvas }) => {
     await expect(canvas.getByText('No secret stores yet')).toBeVisible()
-    await expect(canvas.getByRole('link', { name: /Read the docs/ })).toBeVisible()
+    await expect(canvas.getByRole('link', { name: /Learn more/ })).toBeVisible()
   },
 }
 // A page whose grants change when you check and clear workspaces, to try the list by hand.

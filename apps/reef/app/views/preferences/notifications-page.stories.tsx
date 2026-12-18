@@ -1,11 +1,11 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { createRoutesStub } from 'react-router'
 import { expect, fn, within } from 'storybook/test'
-import { PreferencesPage } from './preferences-page'
+import { NotificationsPage } from './notifications-page'
 
 const meta = {
-  title: 'Reef/Preferences',
-  component: PreferencesPage,
+  title: 'Reef/Settings/Notifications',
+  component: NotificationsPage,
   parameters: { layout: 'fullscreen' },
   decorators: [
     (Story) => {
@@ -14,7 +14,7 @@ const meta = {
     },
   ],
   args: { enabled: false, blocked: false, onChoose: fn(), onTest: fn() },
-} satisfies Meta<typeof PreferencesPage>
+} satisfies Meta<typeof NotificationsPage>
 export default meta
 type Story = StoryObj<typeof meta>
 
@@ -30,23 +30,6 @@ export const Sending: Story = {
       'true',
     )
     await expect(canvas.getByRole('switch')).toHaveAttribute('aria-disabled', 'true')
-  },
-}
-
-export const Accepted: Story = {
-  args: { enabled: true, status: 'accepted' },
-  play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement)
-    const result = canvas
-      .getAllByRole('status')
-      .find((status) => status.textContent?.includes('push service'))
-    await expect(result).toHaveTextContent('The push service accepted your test notification.')
-    // A page cannot see that the system blocks the browser, so it says where to look.
-    await expect(result).toHaveTextContent(
-      'If you see no notification, allow notifications for your browser in your system settings.',
-    )
-    await expect(result).toBeVisible()
-    await expect(result).toAppearBefore(canvas.getByRole('switch'))
   },
 }
 

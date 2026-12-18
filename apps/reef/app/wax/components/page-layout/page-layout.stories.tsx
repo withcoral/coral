@@ -115,6 +115,28 @@ export const TitledCompact: Story = {
   },
 }
 
+// A page whose own heading names it, such as a settings page, repeats nothing in the
+// top bar. The tab still takes its name.
+export const NarrowWithTabTitle: Story = {
+  args: {
+    breadcrumbs: undefined,
+    tabTitle: 'Notifications',
+    variant: 'narrow',
+    children: (
+      <>
+        <Typography.HeadingLarge as="h1">Notifications</Typography.HeadingLarge>
+        <Typography.Body as="p">Get notified when a request needs you.</Typography.Body>
+      </>
+    ),
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.queryByRole('navigation', { name: 'breadcrumb' })).toBeNull()
+    await expect(canvas.getAllByText('Notifications')).toHaveLength(1)
+    await expect(document.title).toBe('Notifications')
+  },
+}
+
 // A page outside the navigation shows its own content in place of breadcrumbs.
 // A long email truncates, and its title shows all of it.
 const email = 'someone.with.a.long.name@a-long-company-domain.example.com'

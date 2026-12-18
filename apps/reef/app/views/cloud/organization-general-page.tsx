@@ -1,10 +1,9 @@
 import { useId, useState } from 'react'
 import { Form } from 'react-router'
-import { CatalogToolbar } from '@/components/catalog'
 import { DocumentSubmitButton } from '@/components/document-submit-button'
+import { SettingsPage } from '@/components/settings/settings-page'
 import type { FormContext } from '@/views/management/types'
 import { Banner, Button, Dialog, Inputs, Typography } from '@/wax/components'
-import { PageLayout } from '@/wax/components/page-layout'
 import { SettingsRemoval } from '@/wax/components/settings-layout'
 import * as styles from './cloud.css'
 
@@ -29,8 +28,7 @@ export function OrganizationGeneralPage({
   const confirmed = organizationName.length > 0 && typedName.trim() === organizationName
 
   return (
-    <PageLayout breadcrumbs={[{ id: 'current', type: 'text', text: 'General' }]} titled compact>
-      <CatalogToolbar title="General" />
+    <SettingsPage title="General" description="Manage your Coral Cloud organization.">
       {error && <Banner variant="error">{error}</Banner>}
 
       <SettingsRemoval
@@ -101,6 +99,6 @@ export function OrganizationGeneralPage({
           </Dialog.Root>
         }
       />
-    </PageLayout>
+    </SettingsPage>
   )
 }

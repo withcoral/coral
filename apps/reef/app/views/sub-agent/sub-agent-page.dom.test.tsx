@@ -181,11 +181,16 @@ it.each([
 
 // Catches: a page that does not say what the sub-agent is, or what a person must do next.
 it.each([
-  [null, 'A Coral agent that your agents can query in natural language. Set the LLM that it uses.'],
+  [null, 'Set the LLM that it uses.'],
   [model, 'Workspace owners turn it on from the Tools page.'],
-])('says what comes next', (current, text) => {
+])('says what the sub-agent is and what comes next', (current, next) => {
   render({ model: current })
-  expect(screen.getByText(text, { exact: false })).toBeInTheDocument()
+  expect(
+    screen.getByText('the Coral agent that your agents can query in natural language.', {
+      exact: false,
+    }),
+  ).toBeInTheDocument()
+  expect(screen.getByText(next)).toBeInTheDocument()
 })
 
 // Catches: a refusal that is not at its field, one that a screen reader does not hear with the

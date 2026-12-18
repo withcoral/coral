@@ -2,7 +2,6 @@
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import {
-  answerOffer,
   closeStaleNotifications,
   disableNotifications,
   PushRefusal,
@@ -10,7 +9,6 @@ import {
   signOutNotifications,
   enabledFor,
   enableNotifications,
-  offersNotifications,
   onBrowserChange,
   publicKey,
   renewNotifications,
@@ -362,47 +360,14 @@ it('shows no guide to a Home Screen web app that still lacks Web Push', () => {
   expect(unavailability()).toEqual({ unavailable: unsupported, homeScreenGuide: false })
 })
 
-it.each<[string, NotificationPermission, () => unknown, boolean]>([
-  ['a browser that was never asked', 'default', () => {}, true],
-  ['a browser that already allows notifications', 'granted', () => {}, true],
-  ['a browser that blocks notifications', 'denied', () => {}, false],
-  ['a browser without Web Push', 'default', () => vi.stubGlobal('PushManager', undefined), false],
-  ['a browser with the switch on', 'granted', () => enableNotifications(user, csrf, key), false],
-  [
-    'a browser whose switch went on and off with no answer',
-    'granted',
-    async () => {
-      await enableNotifications(user, csrf, key)
-      await disableNotifications(csrf)
-    },
-    true,
-  ],
-  ['a browser that answered the offer', 'default', answerOffer, false],
-  [
-    'a browser that answered before another person signed in',
-    'default',
-    async () => {
-      answerOffer()
-      await signOutNotifications(csrf)
-    },
-    false,
-  ],
-])('decides the offer for %s', async (_name, permission, arrange, offered) => {
-  vi.stubGlobal('Notification', { permission, requestPermission: vi.fn() })
-  await arrange()
-  expect(offersNotifications(user)).toBe(offered)
-})
-
-it('tells this tab each time its switch or its answer changes, until it stops', async () => {
+it('tells this tab each time its switch changes, until it stops', async () => {
   const heard = vi.fn()
   const stop = onBrowserChange(heard)
-  answerOffer()
+  await enableNotifications(user, csrf, key)
   expect(heard).toHaveBeenCalledTimes(1)
+  await disableNotifications(csrf)
+  expect(heard).toHaveBeenCalledTimes(2)
+  stop()
   await enableNotifications(user, csrf, key)
   expect(heard).toHaveBeenCalledTimes(2)
-  await disableNotifications(csrf)
-  expect(heard).toHaveBeenCalledTimes(3)
-  stop()
-  answerOffer()
-  expect(heard).toHaveBeenCalledTimes(3)
 })

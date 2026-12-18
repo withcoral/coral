@@ -69,16 +69,21 @@ export function Section({
 }: {
   id?: string
   title: string
-  description?: string
+  /** A sentence, or a node such as a message that takes its place. */
+  description?: ReactNode
   actions?: ReactNode
-  children: ReactNode
+  children?: ReactNode
 }) {
   return (
     <section className={styles.section} aria-label={title} id={id}>
       <div className={styles.sectionHeading}>
         <div className={styles.intro}>
           <Typography.HeadingSmall as="h2">{title}</Typography.HeadingSmall>
-          {description && <Typography.Body as="p">{description}</Typography.Body>}
+          {typeof description === 'string' ? (
+            <Typography.Body as="p">{description}</Typography.Body>
+          ) : (
+            description
+          )}
         </div>
         {actions && <div className={styles.headerActions}>{actions}</div>}
       </div>

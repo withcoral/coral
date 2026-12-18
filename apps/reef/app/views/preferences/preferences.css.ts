@@ -5,17 +5,6 @@ import { theme } from '@/wax/theme/theme.css'
 const mobile = `screen and (max-width: ${breakpoints.mobile})`
 const divider = `1px solid ${theme.stroke.primary}`
 
-export const column = style({
-  display: 'flex',
-  flexDirection: 'column',
-  width: '100%',
-  maxWidth: 744,
-  marginInline: 'auto',
-  paddingTop: 12,
-  gap: 36,
-  '@media': { [mobile]: { paddingTop: 0, gap: 24 } },
-})
-
 export const copy = style({ display: 'grid', gap: 3, minWidth: 0 })
 
 export const choices = style({ containerType: 'inline-size' })
@@ -56,18 +45,11 @@ export const screen = style({
 })
 export const mark = style({ position: 'absolute', left: '4.4%', top: '9%', width: '4.5%' })
 
-export const card = style({
-  padding: '18px 20px',
-  gap: 16,
-  '@media': { [mobile]: { padding: 14 } },
-})
 export const test = style({
   display: 'flex',
   alignItems: 'center',
   justifyContent: 'space-between',
   flexWrap: 'wrap',
-  borderTop: divider,
-  paddingTop: 16,
   gap: 14,
 })
 export const message = style({
@@ -90,3 +72,6 @@ export const guide = style({
   margin: 0,
   paddingInlineStart: 24,
 })
+
+export const note = style({ alignItems: 'flex-start', display: 'flex', gap: 6 })
+export const noteIcon = style({ flexShrink: 0, paddingBlock: 3 })
