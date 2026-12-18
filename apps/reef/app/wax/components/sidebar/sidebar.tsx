@@ -3,6 +3,7 @@ import { useState, type ReactNode } from 'react'
 import { Link, useLocation, type To } from 'react-router'
 
 import { Brand } from '@/wax/components/brand'
+import { CoralMark } from '@/wax/components/brand/brand-art'
 import * as Button from '@/wax/components/button'
 import { KeyboardShortcut } from '@/wax/components/keyboard-shortcut'
 import {
@@ -15,6 +16,11 @@ import * as styles from './sidebar.css'
 interface SidebarProps {
   /** Names the app beside the brand, such as "console". The landmark and the brand's link take the name too. */
   brandLabel?: string
+  /**
+   * Shows in place of the brand, as a plain heading, when the app knows the
+   * organization's name. The collapsed rail has no room for it and shows Coral's mark.
+   */
+  organizationName?: string
   /** Where the brand goes. */
   home: To
   /** The person's choice. The app keeps it, so the next load shows the same sidebar. */
@@ -37,7 +43,14 @@ interface SidebarProps {
  * narrow icon strip that blends into the main canvas. On a phone it is a drawer
  * that the page's top bar opens.
  */
-export function Sidebar({ brandLabel, home, isMinimized, onToggle, children }: SidebarProps) {
+export function Sidebar({
+  brandLabel,
+  organizationName,
+  home,
+  isMinimized,
+  onToggle,
+  children,
+}: SidebarProps) {
   const location = useLocation()
   // Only a toggle animates the width, so a page load shows the saved state at once.
   const [hasToggled, setHasToggled] = useState(false)
@@ -50,6 +63,7 @@ export function Sidebar({ brandLabel, home, isMinimized, onToggle, children }: S
       {(mobile) => (
         <Navigation
           brandLabel={brandLabel}
+          organizationName={organizationName}
           home={home}
           isMinimized={!mobile && isMinimized}
           mobile={mobile}
@@ -65,19 +79,21 @@ export function Sidebar({ brandLabel, home, isMinimized, onToggle, children }: S
 
 function Navigation({
   brandLabel,
+  organizationName,
   home,
   isMinimized,
   mobile,
   resized,
   toggle,
   children,
-}: Pick<SidebarProps, 'brandLabel' | 'home' | 'isMinimized' | 'children'> & {
+}: Pick<SidebarProps, 'brandLabel' | 'organizationName' | 'home' | 'isMinimized' | 'children'> & {
   /** The sidebar is the drawer on a phone. */
   mobile: boolean
   resized: boolean
   toggle: () => void
 }) {
   const label = brandLabel ? `Coral ${brandLabel}` : 'Coral'
+  const organization = organizationName?.trim()
   const toggleLabel = isMinimized ? 'Expand sidebar' : 'Collapse sidebar'
   return (
     <nav
@@ -95,9 +111,13 @@ function Navigation({
         <Link
           to={home}
           className={classNames(styles.identity, isMinimized && styles.identityMinimized)}
-          aria-label={label}
+          aria-label={organization || label}
         >
-          <Brand compact={isMinimized} label={brandLabel} />
+          {organization ? (
+            <Organization name={organization} compact={isMinimized} />
+          ) : (
+            <Brand compact={isMinimized} label={brandLabel} />
+          )}
         </Link>
         {mobile && <NavigationClose />}
       </div>
@@ -124,5 +144,23 @@ function Navigation({
       )}
       {children(isMinimized)}
     </nav>
+  )
+}
+
+/**
+ * The organization's name, as a heading with no square, so it does not look
+ * like a switcher. Compact, the name fades out and Coral's mark takes its place.
+ */
+function Organization({ name, compact }: { name: string; compact: boolean }) {
+  return (
+    <span className={styles.organization}>
+      <CoralMark className={classNames(styles.organizationMark, compact && styles.shown)} />
+      <span
+        aria-hidden={compact || undefined}
+        className={classNames(styles.organizationName, !compact && styles.shown)}
+      >
+        {name}
+      </span>
+    </span>
   )
 }

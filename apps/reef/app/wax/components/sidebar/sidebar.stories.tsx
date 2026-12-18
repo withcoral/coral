@@ -13,13 +13,22 @@ import { Typography } from '@/wax/components/typography'
 import { Sidebar } from './sidebar'
 
 /** The sidebar with a person's choice, which a real app also saves. */
-function Example({ brandLabel, minimized }: { brandLabel?: string; minimized: boolean }) {
+function Example({
+  brandLabel,
+  organizationName,
+  minimized,
+}: {
+  brandLabel?: string
+  organizationName?: string
+  minimized: boolean
+}) {
   const [isMinimized, setIsMinimized] = useState(minimized)
   return (
     <AppFrame
       navigation={
         <Sidebar
           brandLabel={brandLabel}
+          organizationName={organizationName}
           home="/"
           isMinimized={isMinimized}
           onToggle={() => setIsMinimized(!isMinimized)}
@@ -97,6 +106,33 @@ export const WithBrandLabel: Story = {
     const sidebar = canvas.getByRole('navigation', { name: 'Coral console' })
     await expect(within(sidebar).getByRole('link', { name: 'Coral console' })).toBeVisible()
   },
+}
+
+/** An app that knows its organization's name shows it in place of the brand. */
+export const WithOrganization: Story = {
+  args: { organizationName: 'acme' },
+  // Catches: a masthead that keeps Coral's brand, or a link that does not say where it goes.
+  play: async ({ canvas }) => {
+    const sidebar = canvas.getByRole('navigation', { name: 'Coral' })
+    await expect(within(sidebar).getByRole('link', { name: 'acme' })).toBeVisible()
+    await expect(within(sidebar).getByText('acme')).toBeVisible()
+    await expect(within(sidebar).queryByRole('img', { name: 'Coral' })).not.toBeInTheDocument()
+  },
+}
+
+/** The rail has no room for the name, so Coral's mark takes its place. */
+export const CollapsedWithOrganization: Story = {
+  args: { organizationName: 'acme', minimized: true },
+  // Catches: a name that the rail cuts off, or a home link that loses its name.
+  play: async ({ canvas }) => {
+    const sidebar = canvas.getByRole('navigation', { name: 'Coral' })
+    await expect(within(sidebar).getByRole('link', { name: 'acme' })).toBeInTheDocument()
+    await waitFor(() => expect(within(sidebar).getByText('acme')).not.toBeVisible())
+  },
+}
+
+export const LongOrganizationName: Story = {
+  args: { organizationName: 'northwind-traders-international' },
 }
 
 /** On a phone the sidebar is a drawer. It shows its labels, also for a person who collapsed it. */

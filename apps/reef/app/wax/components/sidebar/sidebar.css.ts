@@ -199,6 +199,44 @@ export const identityMinimized = style({
   paddingInline: 6,
   width: COLLAPSED_ICON_BUTTON_WIDTH_PX,
 })
+// The organization's name and Coral's mark share one cell and cross-fade: the
+// name while expanded, the mark on the collapsed rail. The mark sits where the
+// brand's does, on the x = 29px column. The name starts 2px later, on the left
+// edge of the icons below (12 + 6 + 2 = 20px).
+export const organization = style({
+  alignItems: 'center',
+  display: 'grid',
+  flex: 1,
+  gridTemplateColumns: 'minmax(0, 1fr)',
+  minWidth: 0,
+})
+const crossFade = {
+  gridArea: '1 / 1',
+  opacity: 0,
+  transition: 'opacity 120ms ease',
+  '@media': { '(prefers-reduced-motion: reduce)': { transition: 'none' } },
+} as const
+export const organizationMark = style({
+  ...crossFade,
+  display: 'block',
+  height: 22,
+  justifySelf: 'start',
+  width: 'auto',
+})
+export const organizationName = style({
+  ...crossFade,
+  ...theme.typography.bodyStrong,
+  color: theme.content.secondary,
+  marginInlineStart: 2,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+})
+export const shown = style({
+  opacity: 1,
+  transition: 'opacity 160ms ease 40ms',
+  '@media': { '(prefers-reduced-motion: reduce)': { transition: 'none' } },
+})
 // On macOS Desktop (`titlebar-area-x > 0`), stays stationary beside the window
 // controls in both states. On the web (`titlebar-area-x` is 0px), sits at the
 // end of the top row when expanded and directly under the Coral mark when
