@@ -25,7 +25,6 @@ use coral_provisioning::{
     ProvisioningCredentials, ProvisioningEnvironment, ProvisioningMode, ProvisioningModeFactory,
     ProvisioningModeName, ProvisioningSettings, SettingError,
 };
-use serde::Deserialize;
 use url::Url;
 
 mod discovery;
@@ -48,10 +47,6 @@ const NAME: ProvisioningModeName = match ProvisioningModeName::new("scim") {
 
 const SEC_FETCH_SITE: HeaderName = HeaderName::from_static("sec-fetch-site");
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct NoExtraSettings {}
-
 /// Builds the SCIM provisioning mode, which works only while `edition` enables
 /// [`SCIM_PROVISIONING`].
 pub struct ScimProvisioningFactory {
@@ -69,11 +64,6 @@ impl ScimProvisioningFactory {
 impl ProvisioningModeFactory for ScimProvisioningFactory {
     fn name(&self) -> ProvisioningModeName {
         NAME
-    }
-
-    fn validate(&self, settings: &ProvisioningSettings) -> Result<(), SettingError> {
-        let NoExtraSettings {} = settings.check()?;
-        Ok(())
     }
 
     fn build(
@@ -132,25 +122,18 @@ impl ProvisioningMode for ScimProvisioningMode {
 }
 
 fn scim_router(state: ScimState, routes: Router<ScimState>) -> Router {
-    let scim_routes = routes
-        .route("/", any(scim_not_found))
-        .fallback(scim_not_found)
-        .method_not_allowed_fallback(scim_method_not_allowed)
-        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
-        .layer(middleware::from_fn_with_state(
+    let scim_routes = routes.method_not_allowed_fallback(scim_method_not_allowed);
+    Router::new()
+        .nest("/scim/v2", scim_routes)
+        .route("/scim/v2", any(scim_not_found))
+        .route("/scim/v2/", any(scim_not_found))
+        .route("/scim/v2/{*rest}", any(scim_not_found))
+        .route_layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .route_layer(middleware::from_fn_with_state(
             state.clone(),
             enforce_scim_request_policy,
         ))
-        .with_state(state.clone());
-    let trailing_slash_root = any(scim_not_found)
-        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
-        .layer(middleware::from_fn_with_state(
-            state,
-            enforce_scim_request_policy,
-        ));
-    Router::new()
-        .route("/scim/v2/", trailing_slash_root)
-        .nest("/scim/v2", scim_routes)
+        .with_state(state)
 }
 
 async fn enforce_scim_request_policy(
