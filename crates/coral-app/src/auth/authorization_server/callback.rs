@@ -269,12 +269,17 @@ pub(super) async fn issue_code(
 const ISSUER_MISMATCH_DESCRIPTION: &str = "this account is already registered under a different \
      identity provider; ask your Coral operator to reconcile the user directory";
 
+const DIRECTORY_JOIN_CONFLICT_DESCRIPTION: &str = "this account could not be matched cleanly \
+     to a provisioned directory user; ask your Coral operator to reconcile the directory mapping";
+
 const NOT_INVITED: RefusalCode = refusal_code!("not_invited");
 
 /// Why a verified login could not be turned into an internal `user_id`.
 pub(super) enum ProvisioningFailure {
     /// The subject is already bound to a different issuer.
     IssuerMismatch,
+    /// Directory-first sign-in matching stopped on a case mismatch or identifier conflict.
+    DirectoryJoinConflict,
     /// Coral-side disablement cannot be undone by upstream sign-in.
     Disabled,
     /// Invite-only admission refused an uninvited first sign-in.
@@ -287,6 +292,9 @@ impl ProvisioningFailure {
     pub(super) fn into_error(self, trusted: &TrustedRedirect<'_>) -> Response {
         match self {
             Self::IssuerMismatch => trusted.error("access_denied", ISSUER_MISMATCH_DESCRIPTION),
+            Self::DirectoryJoinConflict => {
+                trusted.error("access_denied", DIRECTORY_JOIN_CONFLICT_DESCRIPTION)
+            }
             Self::Unavailable => trusted.error("server_error", "authorization failed"),
             Self::Disabled => trusted.error("access_denied", "access is disabled"),
             Self::NotInvited(now) => trusted.refused(&Refusal::new(NOT_INVITED, now)),
@@ -355,6 +363,13 @@ pub(super) fn map_provisioning(
                  provider issuer; reconcile that user directory row before this login can succeed"
             );
             Err(ProvisioningFailure::IssuerMismatch)
+        }
+        Ok(LoginProvisioning::DirectoryJoinConflict) => {
+            tracing::warn!(
+                "Sign-in refused a login that conflicted with a Directory-managed user; \
+                 reconcile the Directory identifier mapping before this login can succeed"
+            );
+            Err(ProvisioningFailure::DirectoryJoinConflict)
         }
         Err(error) => {
             tracing::warn!(

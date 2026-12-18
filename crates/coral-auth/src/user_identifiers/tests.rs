@@ -808,3 +808,121 @@ async fn concurrent_same_user_directory_identifier_writes_replace_without_false_
         );
     }
 }
+
+/// Case-insensitive sign-in candidate lookup finds ASCII and non-ASCII Unicode
+/// case variants identically on SQLite and Postgres, includes legacy unlinked
+/// `users.subject` rows for `Subject`, deduplicates linked `Subject` rows, and
+/// keeps `Subject` and `NameId` isolated.
+#[tokio::test]
+async fn find_sign_in_identifier_candidates_handles_unicode_legacy_subjects_and_ambiguity() {
+    use crate::{SignInIdentifierKind, SignInIdentifierMatch, UserDirectory};
+
+    async fn provision(directory: &UserDirectory, login: VerifiedLogin<'_>) -> UserId {
+        match directory.provision_login(login).await.unwrap() {
+            LoginProvisioning::Provisioned(id) => id,
+            other => panic!("expected provisioned user, got {other:?}"),
+        }
+    }
+
+    let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let db = fixture.database();
+    let directory = UserDirectory::new(db.clone());
+
+    let oidc_lower = provision(
+        &directory,
+        VerifiedLogin::oidc(ISSUER, "müller@example.test", None, UnixNanos::new(1)),
+    )
+    .await;
+    let legacy_upper = insert_user_as_the_release_before(&fixture, "MÜLLER@Example.test").await;
+    let saml_user = provision(
+        &directory,
+        VerifiedLogin::name_id("Åsa@Example.test", None, UnixNanos::new(2)),
+    )
+    .await;
+    let ascii_a = provision(
+        &directory,
+        VerifiedLogin::name_id("alice@example.test", None, UnixNanos::new(3)),
+    )
+    .await;
+    let ascii_b = provision(
+        &directory,
+        VerifiedLogin::name_id("Alice@Example.test", None, UnixNanos::new(4)),
+    )
+    .await;
+
+    let mut snap = db.begin_read_snapshot().await.unwrap();
+
+    // Unicode Subject finds both the stored `user_identifiers` row and the
+    // unlinked legacy `users.subject` row without duplicating `oidc_lower`.
+    let mut expected_subjects = vec![
+        SignInIdentifierMatch {
+            user_id: oidc_lower,
+            value: "müller@example.test".into(),
+        },
+        SignInIdentifierMatch {
+            user_id: legacy_upper,
+            value: "MÜLLER@Example.test".into(),
+        },
+    ];
+    expected_subjects.sort_by(|a, b| a.user_id.as_str().cmp(b.user_id.as_str()));
+    assert_eq!(
+        UserDirectory::find_sign_in_identifier_candidates_in_transaction(
+            &mut snap,
+            SignInIdentifierKind::Subject,
+            "Müller@example.test",
+        )
+        .await
+        .unwrap(),
+        expected_subjects
+    );
+
+    // NameId lookup does not see Subject rows, and matches non-ASCII Unicode.
+    assert_eq!(
+        UserDirectory::find_sign_in_identifier_candidates_in_transaction(
+            &mut snap,
+            SignInIdentifierKind::NameId,
+            "müller@example.test",
+        )
+        .await
+        .unwrap(),
+        Vec::new()
+    );
+    assert_eq!(
+        UserDirectory::find_sign_in_identifier_candidates_in_transaction(
+            &mut snap,
+            SignInIdentifierKind::NameId,
+            "åsa@example.test",
+        )
+        .await
+        .unwrap(),
+        vec![SignInIdentifierMatch {
+            user_id: saml_user,
+            value: "Åsa@Example.test".into(),
+        }]
+    );
+
+    // Multiple ASCII case-equivalent NameId holders are both returned.
+    let mut expected_ascii = vec![
+        SignInIdentifierMatch {
+            user_id: ascii_a,
+            value: "alice@example.test".into(),
+        },
+        SignInIdentifierMatch {
+            user_id: ascii_b,
+            value: "Alice@Example.test".into(),
+        },
+    ];
+    expected_ascii.sort_by(|a, b| a.user_id.as_str().cmp(b.user_id.as_str()));
+    assert_eq!(
+        UserDirectory::find_sign_in_identifier_candidates_in_transaction(
+            &mut snap,
+            SignInIdentifierKind::NameId,
+            "alice@example.test",
+        )
+        .await
+        .unwrap(),
+        expected_ascii
+    );
+
+    snap.commit().await.unwrap();
+}

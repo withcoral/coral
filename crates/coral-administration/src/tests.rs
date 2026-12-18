@@ -1,6 +1,7 @@
 mod accounts;
 mod agents;
 mod builtin_catalog;
+mod directory_provisioning;
 mod logins;
 mod owner_transfer;
 mod people_directory;

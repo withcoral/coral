@@ -121,13 +121,17 @@ mod error;
 mod organization;
 pub use organization::{
     DirectoryProvisioning, DirectoryUserChange, EmailAdmission, EmailChanges, FirstOwnerProfile,
-    InviteMode, OrganizationLifecycleAction, OrganizationLifecycleEvent, OrganizationMembership,
-    OrganizationModule, OwnerDesignationChange, ProfileNameChanges, UpstreamSyncState,
+    HeldOrganizationAuthority, InviteMode, OrganizationLifecycleAction, OrganizationLifecycleEvent,
+    OrganizationMembership, OrganizationModule, OwnerDesignationChange, ProfileNameChanges,
+    UpstreamSyncState,
 };
 /// Narrow repository facet for authorized Organization Member directory reads.
 /// Only owning repositories compose SQL with this facet; domain callers receive typed records.
 pub mod organization_member_repository {
-    pub use crate::organization::{current_memberships_query, restrict_current_members};
+    pub use crate::organization::{
+        DirectoryMembershipFilter, current_memberships_query, directory_memberships_page_query,
+        restrict_current_members,
+    };
     pub use crate::profile_repository::restrict_current_members_with_email;
 }
 #[cfg(test)]
