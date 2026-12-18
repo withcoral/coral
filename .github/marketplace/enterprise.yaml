@@ -17,8 +17,11 @@ Details:
       and an ingress or Gateway with TLS for its hosts. Follow
       https://withcoral.com/docs/getting-started/self-host/kubernetes
     QuickLaunchEnabled: false
-    # Sets no chart value: the coral.serviceAccount.name override parameter
-    # takes it from ${AWSMP_SERVICE_ACCOUNT}.
+    # The service account that the buyer makes for coral. It must match
+    # coral.serviceAccount.name in the listing's chart overlay. It stands in
+    # for an override parameter whose default is ${AWSMP_SERVICE_ACCOUNT}:
+    # AWS checks the chart with helm template on the default values, and the
+    # chart refuses that placeholder as a service account name.
     MarketplaceServiceAccountName: coral
     ReleaseName: coral
     Namespace: coral
@@ -40,12 +43,6 @@ Details:
         Metadata:
           Label: OIDC client ID
           Description: The client ID that your identity provider gives Coral.
-          Obfuscate: false
-      - Key: coral.serviceAccount.name
-        DefaultValue: ${AWSMP_SERVICE_ACCOUNT}
-        Metadata:
-          Label: Service account
-          Description: The service account that holds Coral's IAM role.
           Obfuscate: false
       - Key: config.license.awsMarketplace.productId
         DefaultValue: prod-q653n3a26keu6
