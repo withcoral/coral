@@ -234,6 +234,13 @@ interface StackOptions {
   coralBinary: string
   childEnv: NodeJS.ProcessEnv
   runDir: string
+  /**
+   * Caller-owned state root preserved across `stop()` calls so a scenario can
+   * restart Coral on the same SQLite database, `state.json`, and credential
+   * vault. Subdirectories are created if missing; the caller owns removing
+   * `rootDir` after `stop()`.
+   */
+  rootDir?: string
   authenticated?: boolean
   probes?: boolean
   postgresURL?: string
@@ -260,11 +267,15 @@ const STARTUP_ATTEMPTS = 3
  * the stack starts again on fresh ports and fresh state, which rebuilds every
  * origin that names them. Every other startup failure fails at once.
  *
- * A Postgres stack makes one attempt. Coral migrates its database before it
- * binds a listener, so a collision always comes after a Coral used the one
- * database that the runner owns, and a fresh attempt cannot get a fresh one.
+ * A Postgres stack or one with a caller-owned `rootDir` makes one attempt.
+ * Coral migrates or opens its persistent database before it binds a listener,
+ * so a collision always comes after a Coral used that state, and a fresh
+ * attempt cannot get fresh state.
  */
 export async function startStack(options: StackOptions) {
+  if (options.rootDir !== undefined && !options.rootDir.trim()) {
+    throw new Error('rootDir must be a non-empty path')
+  }
   if (options.postgresURL && !options.authenticated) {
     throw new Error('Postgres requires the main suite')
   }
@@ -280,7 +291,7 @@ export async function startStack(options: StackOptions) {
   if (options.saml && options.builtIn) {
     throw new Error('SAML and Built-in Sign-in cannot both be configured')
   }
-  const attempts = options.postgresURL ? 1 : STARTUP_ATTEMPTS
+  const attempts = options.postgresURL || options.rootDir ? 1 : STARTUP_ATTEMPTS
   for (let attempt = 1; ; attempt++) {
     try {
       return await startStackOnce(options, attempt)
@@ -297,7 +308,7 @@ export async function startStack(options: StackOptions) {
 async function startStackOnce(options: StackOptions, attempt: number) {
   // Each log keeps every attempt's output.
   const note = attempt > 1 ? `--- Reel: stack attempt ${attempt} ---` : undefined
-  const rootDir = await mkdtemp(join(tmpdir(), 'coral-reel-'))
+  const rootDir = options.rootDir ?? (await mkdtemp(join(tmpdir(), 'coral-reel-')))
   // Each Coral Instance locks its own state root.
   const stateDirs = options.multiInstance
     ? [join(rootDir, 'coral-1'), join(rootDir, 'coral-2')]
@@ -329,10 +340,11 @@ async function startStackOnce(options: StackOptions, attempt: number) {
       } catch (error) {
         errors.push(error)
       }
-      // Never remove storage from underneath a process that failed to stop.
+      // Never remove storage from underneath a process that failed to stop,
+      // or caller-owned state passed via `options.rootDir`.
       if (errors.length)
         throw new AggregateError(errors, `Stack cleanup failed; state retained at ${rootDir}`)
-      await rm(rootDir, { recursive: true, force: true })
+      if (!options.rootDir) await rm(rootDir, { recursive: true, force: true })
     })()
     return stopping
   }
@@ -341,10 +353,12 @@ async function startStackOnce(options: StackOptions, attempt: number) {
     // Keep harness files outside Coral's state root: its fresh-state fence must
     // recognize only the actual bootstrap configuration, without exceptions.
     const homeDir = join(rootDir, 'home')
-    await Promise.all([...stateDirs, homeDir].map((directory) => mkdir(directory)))
+    await Promise.all(
+      [...stateDirs, homeDir].map((directory) => mkdir(directory, { recursive: true })),
+    )
     const childEnv = { ...options.childEnv, HOME: homeDir, XDG_CONFIG_HOME: homeDir }
     if (options.fixtures?.tls) {
-      await mkdir(join(rootDir, 'certificates'))
+      await mkdir(join(rootDir, 'certificates'), { recursive: true })
       Object.assign(childEnv, {
         SSL_CERT_FILE: options.fixtures.tls.caFile,
         SSL_CERT_DIR: join(rootDir, 'certificates'),

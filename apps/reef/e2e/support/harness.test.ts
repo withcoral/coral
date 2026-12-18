@@ -669,12 +669,13 @@ test('a final bind failure on a reserved port is a collision; nothing else is', 
     assert.equal(reservedPortTaken(output, [40537, 40538]), port, name)
 })
 
-test('a reserved port taken before Coral binds it starts a SQLite stack again on fresh ports, not a Postgres one', async (context) => {
+test('a reserved port taken before Coral binds it starts a SQLite stack again on fresh ports, not a Postgres or caller-owned rootDir one', async (context) => {
   const cases = [
     // The second start fails for another reason, so no third follows.
     {
       database: 'sqlite',
       postgresURL: undefined,
+      useRootDir: false,
       starts: 2,
       ending: /an unrelated startup failure/,
     },
@@ -682,14 +683,28 @@ test('a reserved port taken before Coral binds it starts a SQLite stack again on
     {
       database: 'postgres',
       postgresURL: 'postgresql://reel@127.0.0.1:1/reel',
+      useRootDir: false,
+      starts: 1,
+      ending: /Address already in use/,
+    },
+    // Coral used the caller's persistent state directory before it bound the port.
+    {
+      database: 'sqlite-caller-root-dir',
+      postgresURL: undefined,
+      useRootDir: true,
       starts: 1,
       ending: /Address already in use/,
     },
   ]
-  for (const { database, postgresURL, starts: expectedStarts, ending } of cases)
+  for (const { database, postgresURL, useRootDir, starts: expectedStarts, ending } of cases)
     await context.test(database, async (scenario) => {
       const dir = await mkdtemp(join(tmpdir(), 'reel-collision-'))
       scenario.after(() => rm(dir, { recursive: true, force: true }))
+      const rootDir = useRootDir ? join(dir, 'caller-state') : undefined
+      if (rootDir) {
+        await mkdir(join(rootDir, 'coral'), { recursive: true })
+        await writeFile(join(rootDir, 'coral', 'existing-marker'), 'kept')
+      }
       const warn = scenario.mock.method(console, 'warn', () => {})
       // Stands in for Coral. Each start records the auth listener it was configured
       // with. The first asks the test to take that port, then binds it for real and
@@ -730,6 +745,7 @@ const wait = setInterval(() => {
         coralBinary,
         childEnv: { PATH: process.env.PATH },
         runDir: dir,
+        rootDir,
         authenticated: true,
         postgresURL,
       }).then(
@@ -767,6 +783,13 @@ const wait = setInterval(() => {
         .map((call) => String(call.arguments[0]))
         .filter((message) => message.includes('Starting the stack again'))
       assert.equal(retries.length, expectedStarts - 1)
+      if (rootDir) {
+        assert.equal(
+          await readFile(join(rootDir, 'coral', 'existing-marker'), 'utf8'),
+          'kept',
+          'caller-owned rootDir must remain intact after a startup collision',
+        )
+      }
       if (!second) return
       assert.notEqual(second[0], first[0])
       // The issuer follows the fresh port.
@@ -1001,4 +1024,122 @@ process.exit(2)
         assert.ok(coralLog.includes(scenarioCase.expectInLogs), 'coral.log missing redacted claim')
       }
     })
+})
+
+test('caller-owned rootDir is preserved across stop and restarts (including TLS fixture directories)', async (scenario) => {
+  const dir = await mkdtemp(join(tmpdir(), 'reel-persist-root-'))
+  scenario.after(() => rm(dir, { recursive: true, force: true }))
+  const rootDir = join(dir, 'state')
+  const run1 = join(dir, 'run-1')
+  const run2 = join(dir, 'run-2')
+  const run3 = join(dir, 'run-3')
+  await Promise.all([
+    mkdir(run1, { recursive: true }),
+    mkdir(run2, { recursive: true }),
+    mkdir(run3, { recursive: true }),
+  ])
+
+  for (const invalid of ['', '   ']) {
+    await assert.rejects(
+      startStack({ coralBinary: '/nonexistent', childEnv: {}, runDir: run1, rootDir: invalid }),
+      /rootDir must be a non-empty path/,
+    )
+  }
+
+  const coralBinary = join(dir, 'coral')
+  await writeFile(
+    coralBinary,
+    `#!${process.execPath}
+const { existsSync, readFileSync, writeFileSync } = require('node:fs')
+const { join } = require('node:path')
+const stateDir = process.env.CORAL_CONFIG_DIR
+const homeDir = process.env.HOME
+const phase = existsSync(join(stateDir, 'coral.db')) ? 'restart' : 'initial'
+if (phase === 'initial') {
+  writeFileSync(join(stateDir, 'coral.db'), 'sqlite-bytes')
+  writeFileSync(join(homeDir, 'vault-marker'), 'home-bytes')
+} else {
+  writeFileSync(
+    ${JSON.stringify(join(dir, 'restart-observed.json'))},
+    JSON.stringify({
+      db: readFileSync(join(stateDir, 'coral.db'), 'utf8'),
+      vault: readFileSync(join(homeDir, 'vault-marker'), 'utf8'),
+      config: readFileSync(join(stateDir, 'config.toml'), 'utf8'),
+    }),
+  )
+}
+console.error('Error: stopped after ' + phase)
+process.exit(2)
+`,
+    { mode: 0o755 },
+  )
+  // Pass TLS fixture metadata across multiple starts to exercise `mkdir(..., { recursive: true })`
+  // on the pre-existing `certificates/` directory.
+  const tlsFixtures = {
+    ...loopbackFixtures,
+    tls: { certFile: '/unused/cert.pem', keyFile: '/unused/key.pem', caFile: '/unused/ca.pem' },
+  }
+
+  const firstError = await startStack({
+    coralBinary,
+    childEnv: { PATH: process.env.PATH },
+    runDir: run1,
+    rootDir,
+    authenticated: true,
+    builtIn: true,
+    fixtures: tlsFixtures,
+  }).then(
+    () => assert.fail('stand-in initial start should not reach readiness'),
+    (error: Error) => error,
+  )
+  assert.match(firstError.message, /stopped after initial/)
+  assert.equal(await readFile(join(rootDir, 'coral', 'coral.db'), 'utf8'), 'sqlite-bytes')
+  assert.equal(await readFile(join(rootDir, 'home', 'vault-marker'), 'utf8'), 'home-bytes')
+
+  // Restart with OIDC, then back to Built-in with TLS fixtures to also exercise
+  // reusing the pre-existing `certificates/` directory.
+  const restarts = [
+    {
+      name: 'OIDC restart',
+      runDir: run2,
+      builtIn: false,
+      fixtures: undefined,
+      expectConfig: /\[auth\.provider\]\nissuer = /,
+      forbidConfig: /mode = 'built-in'/,
+    },
+    {
+      name: 'built-in TLS restart',
+      runDir: run3,
+      builtIn: true,
+      fixtures: tlsFixtures,
+      expectConfig: /\[auth\.provider\]\nmode = 'built-in'\n/,
+      forbidConfig: undefined,
+    },
+  ] as const
+  for (const restart of restarts) {
+    const error = await startStack({
+      coralBinary,
+      childEnv: { PATH: process.env.PATH },
+      runDir: restart.runDir,
+      rootDir,
+      authenticated: true,
+      builtIn: restart.builtIn,
+      fixtures: restart.fixtures,
+    }).then(
+      () => assert.fail(`stand-in ${restart.name} should not reach readiness`),
+      (err: Error) => err,
+    )
+    assert.match(error.message, /stopped after restart/, restart.name)
+    const observed = JSON.parse(await readFile(join(dir, 'restart-observed.json'), 'utf8')) as {
+      db: string
+      vault: string
+      config: string
+    }
+    assert.equal(observed.db, 'sqlite-bytes', restart.name)
+    assert.equal(observed.vault, 'home-bytes', restart.name)
+    assert.match(observed.config, restart.expectConfig, restart.name)
+    if (restart.forbidConfig) {
+      assert.doesNotMatch(observed.config, restart.forbidConfig, restart.name)
+    }
+  }
 })
