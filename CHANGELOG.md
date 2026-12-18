@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.18.1](https://github.com/withcoral/coral/compare/v1.18.0...v1.18.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **chart:** find the sign-in picker in Reef 1.17.0, so the upgrade check can pass ([2dd1dd2](https://github.com/withcoral/coral/commit/2dd1dd2cf5a1bb9e3eaa7a7c544f3ed8d01cae05))
+
 ## [1.18.0](https://github.com/withcoral/coral/compare/v1.17.0...v1.18.0) (2026-12-18)
 
 
