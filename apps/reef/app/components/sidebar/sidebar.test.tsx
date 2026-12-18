@@ -181,17 +181,17 @@ test('archiving the current workspace leaves it open as archived', async () => {
 })
 
 // Catches: Settings disappearing from the account menu or opening another page
-// than Appearance (the first page of the settings nav for every user).
+// than Preferences (the first page of the settings nav for every user).
 test.each<[string, boolean]>([
   ['an organization owner', true],
   ['an organization member', false],
 ])(
-  'the account menu offers Settings pointing to Appearance for %s',
+  'the account menu offers Settings pointing to Preferences for %s',
   async (_, organizationOwner) => {
     render('/workspaces/ops/approvals', { organizationOwner })
     await userEvent.click(screen.getByRole('button', { name: /^Open account menu/ }))
     const settings = await screen.findByRole('menuitem', { name: 'Settings' })
-    expect(settings.getAttribute('href')).toBe('/settings/appearance')
+    expect(settings.getAttribute('href')).toBe('/settings/preferences')
   },
 )
 
@@ -264,9 +264,9 @@ test('in the settings their nav takes the place of the switcher and shows Your a
   const personal = screen.getByRole('group', { name: 'Your account' })
   const organization = screen.getByRole('group', { name: 'Organization' })
   expect(personal.compareDocumentPosition(organization)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
-  expect(within(personal).getByRole('link', { name: 'Appearance' })).toHaveAttribute(
+  expect(within(personal).getByRole('link', { name: 'Preferences' })).toHaveAttribute(
     'href',
-    '/settings/appearance',
+    '/settings/preferences',
   )
   expect(within(organization).getByRole('link', { name: 'Workspaces' })).toHaveAttribute(
     'aria-current',

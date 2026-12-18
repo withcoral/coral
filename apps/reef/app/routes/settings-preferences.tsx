@@ -11,7 +11,7 @@ import {
   sendTestNotification,
   unavailability,
 } from '@/lib/web-push'
-import { NotificationsPage } from '@/views/preferences/notifications-page'
+import { PreferencesPage } from '@/views/preferences/preferences-page'
 import { addToast } from '@/wax/components/toast'
 
 type Support =
@@ -19,7 +19,7 @@ type Support =
   | { key: Uint8Array<ArrayBuffer> }
   | { keyError: string }
 
-export default function SettingsNotifications() {
+export default function SettingsPreferences() {
   const { auth, currentUser } = useRouteLoaderData<typeof loader>('routes/app-shell')!
   const csrf = auth.mode === 'required' ? auth.csrfToken : undefined
   const [support, setSupport] = useState<Support>({ unavailable: 'Checking notification support…' })
@@ -110,7 +110,7 @@ export default function SettingsNotifications() {
   }
 
   return (
-    <NotificationsPage
+    <PreferencesPage
       enabled={browser.enabled}
       blocked={browser.blocked}
       status={status}

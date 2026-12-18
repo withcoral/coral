@@ -337,7 +337,11 @@ export function displayedNotifications(page: Page) {
 /** Turns notifications on with the switch in Settings, for a browser at `subscription`. */
 export async function turnOnNotifications(page: Page, subscription: PushSubscriptionJSON) {
   await supplyBrowser(page, [subscription], 'granted')
+  // The address a test notification opens. It redirects to Preferences.
   expect((await page.goto('/settings/notifications'))?.status()).toBe(200)
+  expect(new URL(page.url()).pathname + new URL(page.url()).hash).toBe(
+    '/settings/preferences#notifications',
+  )
   const toggle = page.getByRole('switch', { name: 'Notifications in this browser' })
   await toggle.click()
   await expect.poll(() => toggle.isChecked()).toBe(true)

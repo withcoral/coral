@@ -29,7 +29,7 @@ export const Owner: Story = {}
 // A member sees their own settings and no Organization group.
 export const Member: Story = {
   args: { reader: { organizationOwner: false, people: true, secretStoresEnabled: true } },
-  parameters: { initialEntry: '/settings/appearance' },
+  parameters: { initialEntry: '/settings/preferences' },
 }
 // A local deployment has no other people, so it has no members to manage.
 export const LocalDeployment: Story = {

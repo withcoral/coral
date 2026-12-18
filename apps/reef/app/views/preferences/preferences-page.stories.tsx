@@ -1,11 +1,11 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { createRoutesStub } from 'react-router'
 import { expect, fn, within } from 'storybook/test'
-import { NotificationsPage } from './notifications-page'
+import { PreferencesPage } from './preferences-page'
 
 const meta = {
-  title: 'Reef/Settings/Notifications',
-  component: NotificationsPage,
+  title: 'Reef/Settings/Preferences',
+  component: PreferencesPage,
   parameters: { layout: 'fullscreen' },
   decorators: [
     (Story) => {
@@ -14,11 +14,29 @@ const meta = {
     },
   ],
   args: { enabled: false, blocked: false, onChoose: fn(), onTest: fn() },
-} satisfies Meta<typeof NotificationsPage>
+} satisfies Meta<typeof PreferencesPage>
 export default meta
 type Story = StoryObj<typeof meta>
 
-export const Off: Story = {}
+// Each group keeps the title, description and docs link it had as a page of its own.
+export const Off: Story = {
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByRole('heading', { level: 1, name: 'Preferences' })).toBeVisible()
+    const appearance = canvas.getByRole('region', { name: 'Appearance' })
+    const notifications = canvas.getByRole('region', { name: 'Notifications' })
+    await expect(appearance).toAppearBefore(notifications)
+    await expect(
+      within(appearance).getByRole('heading', { level: 2, name: 'Appearance' }),
+    ).toBeVisible()
+    await expect(within(appearance).getByRole('heading', { level: 3, name: 'Theme' })).toBeVisible()
+    await expect(within(notifications).getByRole('link', { name: 'Learn more' })).toHaveAttribute(
+      'href',
+      'https://withcoral.com/docs/guides/notifications',
+    )
+    await expect(notifications).toHaveAttribute('id', 'notifications')
+  },
+}
 export const On: Story = { args: { enabled: true } }
 
 export const Sending: Story = {

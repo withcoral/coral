@@ -63,12 +63,15 @@ export function trail(parents: Crumb[], current: string): Segment[] {
 export function Section({
   id,
   title,
+  level = 2,
   description,
   actions,
   children,
 }: {
   id?: string
   title: string
+  /** 3 inside a group of settings that has its own h2, such as `SettingsGroup`. */
+  level?: 2 | 3
   /** A sentence, or a node such as a message that takes its place. */
   description?: ReactNode
   actions?: ReactNode
@@ -78,7 +81,7 @@ export function Section({
     <section className={styles.section} aria-label={title} id={id}>
       <div className={styles.sectionHeading}>
         <div className={styles.intro}>
-          <Typography.HeadingSmall as="h2">{title}</Typography.HeadingSmall>
+          <Typography.HeadingSmall as={`h${level}`}>{title}</Typography.HeadingSmall>
           {typeof description === 'string' ? (
             <Typography.Body as="p">{description}</Typography.Body>
           ) : (

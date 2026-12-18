@@ -81,7 +81,7 @@ const menu = (page: Page) => page.getByRole('button', { name: /^Open account men
 const accepted = (page: Page) => page.getByText('Test notification sent.')
 
 async function openNotifications(page: Page, enabled = false) {
-  await openSettings(page, 'Notifications')
+  await openSettings(page, 'Preferences')
   await toggle(page).waitFor()
   expect(await toggle(page).isChecked()).toBe(enabled)
 }

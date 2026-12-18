@@ -1,5 +1,6 @@
 import { style } from '@/wax/css'
 import { breakpoints } from '@/wax/styles/breakpoints'
+import { theme } from '@/wax/theme/theme.css'
 
 const mobile = `screen and (max-width: ${breakpoints.mobile})`
 
@@ -18,4 +19,25 @@ export const sections = style({
   gap: 40,
   minWidth: 0,
   '@media': { [mobile]: { gap: 32 } },
+})
+
+// A group stands for a page of its own, so a rule parts it from the group above.
+export const group = style({
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 24,
+  minWidth: 0,
+  selectors: {
+    '& + &': {
+      borderTop: `1px solid ${theme.stroke.primary}`,
+      marginTop: 16,
+      paddingTop: 32,
+    },
+  },
+  '@media': {
+    [mobile]: {
+      gap: 20,
+      selectors: { '& + &': { marginTop: 8, paddingTop: 24 } },
+    },
+  },
 })
