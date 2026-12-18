@@ -76,7 +76,8 @@ cat >"$work/bin/oras" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 echo "oras $*" >>"$CALL_LOG"
-[[ "$1" == push && "$*" == *"ghcr.io/withcoral/coral-staging:release-sha-"* ]]
+[[ "$1" == push && " $* " == *" --export-manifest index.json "* ]]
+[[ "$*" == *"ghcr.io/withcoral/coral-staging:release-sha-"* ]]
 [[ "$(cat release.json)" == "$RELEASE_MANIFEST" ]]
 printf 'test-oci-manifest' >index.json
 EOF
@@ -312,7 +313,8 @@ cat >"$work/bin/crane" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 case "$1 $2" in
-  "digest ghcr.io/withcoral/coral:release-1.15.0") echo "$INDEX_DIGEST" ;;
+  # Both tags resolve so a mismatched revision reaches the signed document check.
+  "digest ghcr.io/withcoral/coral:release-1.15."[01]) echo "$INDEX_DIGEST" ;;
   "manifest ghcr.io/withcoral/coral@$INDEX_DIGEST") printf '%s' "$INDEX" ;;
   "blob ghcr.io/withcoral/coral@$PAYLOAD_DIGEST") printf '%s' "$PAYLOAD" ;;
   *) exit 2 ;;
@@ -334,6 +336,23 @@ grep -qxF "cosign verify --certificate-identity release-identity --certificate-o
 for change in "COMMIT_SHA=$other_sha" "COSIGN_FAIL=verify" "INDEX={}" "PAYLOAD={}" "VERSION=1.15.1"; do
   if fetch_release "$change" >"$work/out" 2>"$work/error"; then
     echo "Accepted an invalid release with $change" >&2
+    exit 1
+  fi
+  [[ ! -s "$work/out" ]]
+done
+# The signed index and payload hashes are valid in every case. Only the
+# declared size is wrong, including an oversized but valid JSON document.
+for declared in "$((${#release} - 1))" "$((${#release} + 1))" "1.5" "16384"; do
+  payload="$release"
+  if [[ "$declared" == 16384 ]]; then
+    printf -v payload '%-16385s' "$release"
+  fi
+  pin="$(digest_of "$payload")"
+  wrong_size="$(jq -c --arg pin "$pin" --argjson size "$declared" \
+    '.layers[0] += {digest:$pin, size:$size}' <<<"$index")"
+  if fetch_release "INDEX_DIGEST=$(digest_of "$wrong_size")" "INDEX=$wrong_size" \
+    "PAYLOAD_DIGEST=$pin" "PAYLOAD=$payload" >"$work/out" 2>"$work/error"; then
+    echo "Accepted a document of ${#payload} bytes declared as $declared" >&2
     exit 1
   fi
   [[ ! -s "$work/out" ]]

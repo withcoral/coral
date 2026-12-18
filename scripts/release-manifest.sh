@@ -35,11 +35,15 @@ if [[ "$operation" == fetch ]]; then
   verify "$digest"
   crane manifest "$repo@$digest" > "$work/index.json"
   [[ "$(digest_of "$work/index.json")" == "$digest" ]]
-  layer="$(jq -er --arg media "$media" '
+  descriptor="$(jq -er --arg media "$media" '
     select(.schemaVersion == 2 and .artifactType == $media and (.layers|length) == 1) |
-    .layers[0] | select(.mediaType == $media and .size > 0 and .size <= 16384) |
-    .digest | select(test("^sha256:[0-9a-f]{64}$"))' "$work/index.json")"
-  crane blob "$repo@$layer" > "$work/release.json"
+    .layers[0] | select(.mediaType == $media and (.digest | test("^sha256:[0-9a-f]{64}$")) and
+      (.size | type == "number" and . > 0 and . <= 16384 and . == floor)) |
+    [.digest, .size] | @tsv' "$work/index.json")"
+  read -r layer size <<<"$descriptor"
+  # Read one byte past the declared size to detect overruns without filling disk.
+  crane blob "$repo@$layer" | head -c "$((size + 1))" > "$work/release.json"
+  [[ "$(wc -c < "$work/release.json")" -eq "$size" ]]
   [[ "$(digest_of "$work/release.json")" == "$layer" ]]
   manifest="$(cat "$work/release.json")"
 else
