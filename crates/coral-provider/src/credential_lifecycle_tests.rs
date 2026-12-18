@@ -1805,3 +1805,52 @@ async fn invocation_connection_requests_wait_for_the_user_and_resolve_once_conne
         Err(crate::Error::AccountConnectionExpired)
     ));
 }
+
+#[tokio::test]
+async fn oauth_client_failure_updates_notify_observers_only_when_status_changes() {
+    const BARRIER: coral_db::Signal = coral_db::Signal::new("oauth_client_status_test");
+    let h = crate::setup_tests::harness().await;
+    let (actor, workspace) =
+        crate::setup_tests::workspace_owner(&h, "user:client-failure-notify").await;
+    let context = change_context(actor, 10, '1');
+    let owner = workspace.id();
+    let provider = publish_provider(
+        &h.providers,
+        &context,
+        owner,
+        super::account_tests::CREDENTIAL_REQUIRED_OPENAPI,
+        "clientStatus",
+        CredentialRoute::Caller,
+    )
+    .await;
+    // The change notification precedes the named signal on both backends.
+    // Wait for the publication's notifications before subscribing to changes.
+    let mut barrier = h.database.subscribe_signal(BARRIER).unwrap();
+    let mut tx = h.database.begin().await.unwrap();
+    tx.ring_on_commit(BARRIER);
+    tx.commit().await.unwrap();
+    barrier.changed().await.unwrap();
+
+    let mut observer = h.database.subscribe_changes().unwrap();
+    for (failure, expected_wake) in [
+        (None, false),
+        (Some("oauth_client_configuration"), true),
+        (Some("oauth_client_configuration"), false),
+        (None, true),
+        (None, false),
+    ] {
+        let mut tx = h.database.begin().await.unwrap();
+        crate::repository::set_oauth_client_failure(&mut tx, owner, provider.id(), failure)
+            .await
+            .unwrap();
+        tx.ring_on_commit(BARRIER);
+        tx.commit().await.unwrap();
+        barrier.changed().await.unwrap();
+        let woke = tokio::select! {
+            biased;
+            result = observer.changed() => { result.unwrap(); true }
+            () = std::future::ready(()) => false,
+        };
+        assert_eq!(woke, expected_wake, "setting status to {failure:?}");
+    }
+}

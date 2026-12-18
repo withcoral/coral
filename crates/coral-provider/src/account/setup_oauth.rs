@@ -1106,15 +1106,24 @@ pub(super) async fn settle_deadlines(
         }
         return Ok(());
     }
-    let Some(row) = load(tx, owner, &id).await? else {
+    settle_authorization_deadline(tx, actor, owner, &id).await
+}
+
+async fn settle_authorization_deadline(
+    tx: &mut Transaction<'_>,
+    actor: SetupActor<'_>,
+    owner: &WorkspaceId,
+    id: &ProviderSetupId,
+) -> Result<(), Error> {
+    let Some(row) = load(tx, owner, id).await? else {
         return Ok(());
     };
     if row.authorization_state.is_open()
         && row
             .authorization_expires_at
-            .is_some_and(|deadline| now >= deadline)
+            .is_some_and(|deadline| actor.now() >= deadline)
     {
-        end_open_authorization(tx, owner, &id, SetupAuthorizationState::Expired, None).await?;
+        end_open_authorization(tx, owner, id, SetupAuthorizationState::Expired, None).await?;
         actor
             .record(
                 tx,
@@ -1126,6 +1135,33 @@ pub(super) async fn settle_deadlines(
             .await?;
     }
     Ok(())
+}
+
+/// Publication holds the Setup and has already promoted any requested grant.
+/// Settle the shorter consent deadline before canceling any remaining live flow.
+pub(crate) async fn finish_publication(
+    tx: &mut Transaction<'_>,
+    actor: SetupActor<'_>,
+    owner: &WorkspaceId,
+    id: &ProviderSetupId,
+) -> Result<(), Error> {
+    settle_authorization_deadline(tx, actor, owner, id).await?;
+    discard_setup_credentials(tx, owner, id).await
+}
+
+async fn discard_setup_credentials(
+    tx: &mut Transaction<'_>,
+    owner: &WorkspaceId,
+    id: &ProviderSetupId,
+) -> Result<(), Error> {
+    scrub(tx, owner, id).await?;
+    super::oauth_client_secret_repository::delete(
+        tx,
+        owner,
+        &super::oauth_client_secret_repository::Target::Setup(id),
+    )
+    .await?;
+    end_open_authorization(tx, owner, id, SetupAuthorizationState::Canceled, None).await
 }
 
 pub(super) async fn retire_for_access_removal(
@@ -1178,14 +1214,7 @@ pub(crate) async fn end_in_transaction(
     ];
     let changed =
         providers::update_setup_state(tx, owner, id, &from, &ProviderSetupState::Canceled).await?;
-    scrub(tx, owner, id).await?;
-    super::oauth_client_secret_repository::delete(
-        tx,
-        owner,
-        &super::oauth_client_secret_repository::Target::Setup(id),
-    )
-    .await?;
-    end_open_authorization(tx, owner, id, SetupAuthorizationState::Canceled, None).await?;
+    discard_setup_credentials(tx, owner, id).await?;
     if changed {
         actor
             .record(
