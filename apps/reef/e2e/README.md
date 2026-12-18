@@ -442,6 +442,11 @@ charts match, so this checkout's own chart is enough for a rehearsal:
 REEL_INSTALL_UPGRADE_FROM="$PWD/charts/coral" npm run test:e2e --prefix apps/reef -- --suite helm-install
 ```
 
+The rehearsal drives the earlier chart's Reef with this checkout's helpers. A
+helper that finds a control by something new in Reef fails there, so CI also
+runs the rehearsal from the last release when a pull request changes Reel's
+helpers. `ci.yml`'s `helm-upgrade` filter lists the paths.
+
 The container then joins kind's network as `idp.reel.test` and `sidecar`, and
 trusts the CA. The identity provider and the provider fixtures run in it; pods
 resolve those names through Docker's DNS, and the browser reaches the Install's
