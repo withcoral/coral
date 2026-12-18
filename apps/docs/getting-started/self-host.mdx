@@ -49,7 +49,7 @@ To correct the error, do one of these steps:
 - Install pgvector 0.7 or later on your Postgres server. Then, as a superuser, run `CREATE EXTENSION vector;` in Coral's database. Use a schema on the search path of Coral's database role.
 - Set `semantic_search_enabled = false` in `[search]`. Coral then does not check for pgvector.
 
-Many managed Postgres services include pgvector, for example Amazon RDS. On Amazon RDS, the master user can create the extension.
+Many managed Postgres services include pgvector, for example Amazon RDS and Azure Database for PostgreSQL Flexible Server. On Amazon RDS, the master user can create the extension. On Azure Database for PostgreSQL Flexible Server, allowlist `VECTOR` in the `azure.extensions` server parameter before you run `CREATE EXTENSION` or start Coral. Also allowlist `PG_TRGM`, which Coral needs for text search on Postgres.
 
 ### The model
 
