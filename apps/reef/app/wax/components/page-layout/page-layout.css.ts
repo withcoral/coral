@@ -109,6 +109,8 @@ export const frame = recipe({
   variants: {
     variant: {
       standard: { marginInline: 'auto', maxWidth: 960, minHeight: '100%' },
+      // A 768px column, with the page's gutters on either side.
+      narrow: { marginInline: 'auto', maxWidth: 768 + 2 * 24, minHeight: '100%' },
       wide: { minHeight: '100%' },
       // A split page's panes start close under the top bar and end as close
       // to the bottom, so their tables get the height.

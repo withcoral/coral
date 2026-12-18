@@ -3,9 +3,6 @@
 // The endpoint and keys stay in the browser's PushManager.
 const preference = 'coral:notifications:browser'
 
-// Either answer to the offer lasts for the browser, whoever signs in next.
-const offer = 'coral:notifications:offer'
-
 function lacksWebPush() {
   return (
     !navigator.serviceWorker ||
@@ -62,8 +59,8 @@ function changed() {
   changes.dispatchEvent(new Event('change'))
 }
 
-/** Calls `listener` when this browser's switch, permission or offer may have
- * changed, in this tab or another. Returns the function that stops it. */
+/** Calls `listener` when this browser's switch or permission may have changed,
+ * in this tab or another. Returns the function that stops it. */
 export function onBrowserChange(listener: () => void) {
   changes.addEventListener('change', listener)
   window.addEventListener('storage', listener)
@@ -73,22 +70,6 @@ export function onBrowserChange(listener: () => void) {
     window.removeEventListener('storage', listener)
     window.removeEventListener('focus', listener)
   }
-}
-
-/** True while this browser can still ask `user` once to turn notifications on. */
-export function offersNotifications(user: string) {
-  return (
-    !unavailability() &&
-    Notification.permission !== 'denied' &&
-    !enabledFor(user) &&
-    !localStorage.getItem(offer)
-  )
-}
-
-/** Records an answer to the offer, so this browser never asks again. */
-export function answerOffer() {
-  localStorage.setItem(offer, 'answered')
-  changed()
 }
 
 export class PushRefusal extends Error {

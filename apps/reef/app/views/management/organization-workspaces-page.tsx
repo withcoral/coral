@@ -1,12 +1,12 @@
 import { useDeferredValue, useRef, useState } from 'react'
 import { CatalogToolbar } from '@/components/catalog'
+import { SettingsPage } from '@/components/settings/settings-page'
 import { Button, Menu, Table } from '@/wax/components'
 import { Picker, type PickerOption } from '@/wax/components/picker'
 import { Pill } from '@/wax/components/pill'
 import { TruncatedList } from '@/components/truncated-list'
 import { StatePill } from './access'
 import { ActionDialog } from './forms'
-import { ManagementLayout, trail } from './layout'
 import {
   useDebouncedQuery,
   useListSearchParams,
@@ -118,10 +118,12 @@ export function OrganizationWorkspacesPage({
         sortDirection,
       )
   return (
-    <ManagementLayout breadcrumbs={trail([], 'Workspaces')} titled compact>
-      {/* The toolbar holds the page's title, so it stays when no rows do. */}
+    <SettingsPage
+      title="Workspaces"
+      description="Assign owners to the workspaces in your organization, or archive them."
+      docsUrl="https://withcoral.com/docs/guides/concepts#workspaces"
+    >
       <CatalogToolbar
-        title="Workspaces"
         filter={{
           id: FILTER_ID,
           label: 'Filter workspaces',
@@ -200,7 +202,7 @@ export function OrganizationWorkspacesPage({
       {nextPage && (
         <Button.InternalLink to={pageHref('page', nextPage)}>Next workspaces</Button.InternalLink>
       )}
-    </ManagementLayout>
+    </SettingsPage>
   )
 }
 

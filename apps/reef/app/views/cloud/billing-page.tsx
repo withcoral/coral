@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Form } from 'react-router'
-import { CatalogToolbar } from '@/components/catalog'
+import { SettingsPage } from '@/components/settings/settings-page'
 import { ActionDialog, Fields } from '@/views/management/forms'
 import type { ActionResult, FormContext } from '@/views/management/types'
 import { Button, Card, Inputs, ProgressBar, Typography } from '@/wax/components'
 import { addToast } from '@/wax/components/toast'
 import { InfoTip } from '@/wax/components/tooltip'
 import { Icon, type IconName } from '@/wax/components/icon'
-import { PageLayout } from '@/wax/components/page-layout'
 import { Pill, type PillColor } from '@/wax/components/pill'
 import { BillingPlans } from './billing-plans'
 import { BillingPortalForm } from './billing-portal-form'
@@ -141,13 +140,10 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
       : null
 
   return (
-    <PageLayout
-      breadcrumbs={[{ id: 'current', type: 'text', text: 'Billing & Usage' }]}
-      titled
-      compact
+    <SettingsPage
+      title="Billing & Usage"
+      description="Manage your plan, see your usage and limit your overage."
     >
-      <CatalogToolbar title="Billing & Usage" />
-
       <Card.Container as="section" aria-label="Current plan">
         <div className={styles.currentPlan}>
           <div className={styles.currentPlanSummary}>
@@ -350,6 +346,6 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
           <input type="hidden" name="changeId" value={change.id} />
         </ActionDialog>
       )}
-    </PageLayout>
+    </SettingsPage>
   )
 }

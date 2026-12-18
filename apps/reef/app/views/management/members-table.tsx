@@ -80,6 +80,7 @@ export function MembersTable({
   rows,
   states,
   enabledLabel = 'Enabled',
+  title,
   titleInfo,
   action,
   list,
@@ -91,6 +92,8 @@ export function MembersTable({
   /** When set, adds a State filter menu with these choices. */
   states?: readonly [MemberState, ...MemberState[]]
   enabledLabel?: 'Active' | 'Enabled'
+  /** The page's h1, in the toolbar. Absent when the page has a header of its own. */
+  title?: string
   /** An info tip beside the title. */
   titleInfo?: ReactNode
   /** The page's main action, at the end of the toolbar. */
@@ -164,7 +167,7 @@ export function MembersTable({
     <>
       {/* The toolbar holds the page's title, so it stays when no rows do. */}
       <CatalogToolbar
-        title="Members"
+        title={title}
         titleInfo={titleInfo}
         action={action}
         filter={{

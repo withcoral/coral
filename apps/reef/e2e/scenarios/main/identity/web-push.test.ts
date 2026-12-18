@@ -76,16 +76,14 @@ function waitForRenewal(page: Page) {
 const toggle = (page: Page) => page.getByRole('switch', { name: 'Notifications in this browser' })
 const prompts = (page: Page) => page.evaluate(() => Number(sessionStorage.getItem('prompts')))
 const menu = (page: Page) => page.getByRole('button', { name: /^Open account menu for / })
-const accepted = (page: Page) =>
-  page.getByRole('status').filter({ hasText: 'The push service accepted your test notification.' })
-
-const offer = (page: Page) =>
-  page.getByRole('status').filter({ hasText: 'Get a notification when a request needs you.' })
+// A toast confirms the test, so the page itself does not move.
+const accepted = (page: Page) => page.getByText('Test notification sent.')
 
 async function openNotifications(page: Page, enabled = false) {
   await menu(page).click()
   await page.getByRole('menuitem', { name: 'Settings' }).click()
-  await page.getByRole('heading', { name: 'Preferences', level: 1 }).waitFor()
+  await page.getByRole('link', { name: 'Notifications' }).click()
+  await page.getByRole('heading', { name: 'Notifications', level: 1 }).waitFor()
   await toggle(page).waitFor()
   expect(await toggle(page).isChecked()).toBe(enabled)
 }
@@ -103,21 +101,15 @@ test('A member manages Web Push separately in two browsers', async (context) => 
       permission,
     )
     await signIn(page, member, target)
-    await offer(page).waitFor()
     expect(await prompts(page)).toBe(0)
   }
 
   await withBrowserSession(
     context,
     async ({ page, step }) => {
-      await step('Decline the offer, then allow notifications with the switch', async () => {
+      await step('Allow notifications with the switch', async () => {
         await supply(page, 'first', 'default')
-        await offer(page).getByRole('button', { name: 'Not now' }).click()
-        await offer(page).waitFor({ state: 'detached' })
-        await page.reload()
-        // The switch and the bar wait for the same key, so an offer would show by now.
         await openNotifications(page)
-        expect(await offer(page).count()).toBe(0)
         expect(await prompts(page)).toBe(0)
         expect(await registered()).toBe(before)
         await toggle(page).click()
@@ -128,13 +120,13 @@ test('A member manages Web Push separately in two browsers', async (context) => 
       await withBrowserSession(
         context,
         async ({ page: other, step: otherStep }) => {
-          await otherStep('Accept the offer and allow notifications', async () => {
+          await otherStep('Allow notifications in a second browser', async () => {
             await supply(other, 'second', 'default')
-            await offer(other).getByRole('button', { name: 'Turn on' }).click()
+            await openNotifications(other)
+            await toggle(other).click()
+            await expect.poll(() => toggle(other).isChecked()).toBe(true)
             await expect.poll(registered).toBe(before + 2)
-            await offer(other).waitFor({ state: 'detached' })
             expect(await prompts(other)).toBe(1)
-            await openNotifications(other, true)
           })
           await step('Send one encrypted test to the first browser only', async () => {
             await page.getByRole('button', { name: 'Send a test' }).click()
@@ -194,7 +186,6 @@ test('A member manages Web Push separately in two browsers', async (context) => 
             // The identity provider still has its session and skips the account picker.
             await page.getByRole('button', { name: 'Sign in', exact: true }).click()
             await openNotifications(page)
-            expect(await offer(page).count()).toBe(0)
           })
           await otherStep('Replace a gone subscription even if another tab renews it', async () => {
             const tab = await other.context().newPage()

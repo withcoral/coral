@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useState, useSyncExternalStore } from 'react'
+import { useEffect, useEffectEvent } from 'react'
 import { OrganizationRole } from '@/generated/coral/management/v1/organization_membership_pb'
 import {
   data,
@@ -12,16 +12,7 @@ import type { Route } from './+types/app-shell'
 import { requestAuthContext } from '@/auth/server-context'
 import type { BrowserAuth, RequestAuth } from '@/auth/types'
 import { Sidebar } from '@/components/sidebar'
-import {
-  answerOffer,
-  closeStaleNotifications,
-  enableNotifications,
-  offersNotifications,
-  onBrowserChange,
-  publicKey,
-  PushRefusal,
-  renewNotifications,
-} from '@/lib/web-push'
+import { closeStaleNotifications, renewNotifications } from '@/lib/web-push'
 import { loadActionCounts } from '@/lib/action-count.server'
 import { LocalDeploymentContext } from '@/lib/deployment'
 import { EditionContext } from '@/lib/edition'
@@ -31,9 +22,8 @@ import { ActionSignalContext, useActionSignal } from '@/lib/use-action-signal'
 import { memberWorkspaces } from '@/lib/workspace-route.server'
 import { InviteMode, WorkspaceState } from '@/generated/coral/management/v1/workspace_pb'
 import { ShellFormContext } from '@/views/management/forms'
-import { NotificationOfferBar } from '@/views/notifications/notification-offer'
 import { PausedExecutionsBanner } from '@/views/cloud/paused-executions-banner'
-import { addToast, ToastContainer } from '@/wax/components/toast'
+import { ToastContainer } from '@/wax/components/toast'
 import { BreadcrumbRoot } from '@/wax/components/breadcrumbs/breadcrumbs'
 import { AppFrame } from '@/wax/components/app-frame'
 import { formContext, management, managementFailure } from '@/lib/management.server'
@@ -116,50 +106,6 @@ function browserAuth(auth: RequestAuth): BrowserAuth {
     ? { csrfToken: auth.csrfToken, mode: 'required' }
     : { mode: 'disabled' }
 }
-/** Asks `user` once in this browser to turn notifications on. */
-function NotificationOffer({ user, csrf }: { user: string; csrf: string }) {
-  const open = useSyncExternalStore(
-    onBrowserChange,
-    () => offersNotifications(user),
-    () => false,
-  )
-  // An operator can turn Web Push off. Only Coral's key says that it is on.
-  const [key, setKey] = useState<Uint8Array<ArrayBuffer>>()
-  const readKey = useEffectEvent(() => publicKey(csrf))
-  useEffect(() => {
-    if (open && !key) void readKey().then(setKey, () => {})
-  }, [open, key])
-
-  // Storage can be full. The answer then lasts for this page.
-  const [answered, setAnswered] = useState(false)
-  function answer() {
-    setAnswered(true)
-    try {
-      answerOffer()
-    } catch {
-      // The bar is already gone for this page.
-    }
-  }
-
-  async function turnOn(current: Uint8Array<ArrayBuffer>) {
-    // The answer counts even if the person then dismisses the browser's prompt.
-    answer()
-    try {
-      await enableNotifications(user, csrf, current)
-    } catch (failure) {
-      addToast('error', {
-        title:
-          failure instanceof PushRefusal
-            ? failure.message
-            : 'Cannot turn on notifications. Try again in Settings.',
-      })
-    }
-  }
-
-  if (!open || !key || answered) return null
-  return <NotificationOfferBar onTurnOn={() => turnOn(key)} onDismiss={answer} />
-}
-
 export default function AppShell({ loaderData }: Route.ComponentProps) {
   // CSRF masks change on every loader revalidation. Renew once per signed-in
   // document, without making notification availability a condition of opening it.
@@ -227,9 +173,6 @@ export default function AppShell({ loaderData }: Route.ComponentProps) {
                 organizationOwner={loaderData.organizationOwner}
                 form={loaderData.form}
               />
-            )}
-            {loaderData.currentUser && loaderData.auth.mode === 'required' && (
-              <NotificationOffer user={loaderData.currentUser} csrf={loaderData.auth.csrfToken} />
             )}
             {/* Every page in a workspace names it first in its breadcrumb. */}
             <BreadcrumbRoot

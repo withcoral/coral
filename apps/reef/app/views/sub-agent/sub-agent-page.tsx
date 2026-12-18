@@ -1,15 +1,15 @@
 import { useId, useRef, useState, type ReactNode } from 'react'
 import { Form } from 'react-router'
-import { CatalogToolbar } from '@/components/catalog'
 import { DocumentSubmitButton } from '@/components/document-submit-button'
+import { SettingsPage } from '@/components/settings/settings-page'
 import { useArrivalToast } from '@/lib/use-arrival-toast'
 import { ActionDialog, Fields } from '@/views/management/forms'
-import { ManagementLayout, trail } from '@/views/management/layout'
 import { personLabel } from '@/views/management/person'
+import { Section } from '@/views/management/layout'
 import { SavedAt } from '@/views/management/saved-at'
 import type { FormContext } from '@/views/management/types'
 import { FieldError, RequiredMark } from '@/views/providers/fields'
-import { Banner, Button, Card, Inputs, Radio, Typography } from '@/wax/components'
+import { Banner, Button, Inputs, Radio, Typography } from '@/wax/components'
 import { Disclosure } from '@/wax/components/disclosure'
 import { Picker } from '@/wax/components/picker'
 import { SettingsRemoval } from '@/wax/components/settings-layout'
@@ -53,19 +53,19 @@ export function SubAgentPage({
 }) {
   useArrivalToast(ARRIVALS, arrivalToast)
   return (
-    <ManagementLayout breadcrumbs={trail([], 'Sub-agent')} titled compact>
-      <CatalogToolbar title="Sub-agent" />
+    <SettingsPage
+      title="Sub-agent"
+      description="A Coral agent that your agents can query in natural language."
+    >
       {refused && !refused.field && (
         <Banner variant="error" title="Coral did not save the model">
           {refused.message}
         </Banner>
       )}
-      <Card.Card
+      <Section
         title="Model"
         description={
-          model
-            ? 'A Coral agent that your agents can query in natural language. Workspace owners turn it on from the Tools page.'
-            : 'A Coral agent that your agents can query in natural language. Set the LLM that it uses.'
+          model ? 'Workspace owners turn it on from the Tools page.' : 'Set the LLM that it uses.'
         }
       >
         {model && (
@@ -76,9 +76,9 @@ export function SubAgentPage({
         )}
         {/* A removed model leaves an empty form. */}
         <ModelForm key={model ? 'set' : 'unset'} model={model} form={form} refused={refused} />
-      </Card.Card>
+      </Section>
       {model && <RemoveModel model={model} form={form} />}
-    </ManagementLayout>
+    </SettingsPage>
   )
 }
 

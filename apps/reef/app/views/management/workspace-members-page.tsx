@@ -110,6 +110,7 @@ export function WorkspaceMembersPage({
       <ActionNotice result={result} />
       <MembersTable
         ariaLabel="Members"
+        title="Members"
         currentUser={w.currentUser}
         rows={rows}
         list={tableList}

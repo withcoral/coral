@@ -1,5 +1,6 @@
 import { useDeferredValue, useRef, useState } from 'react'
 import { CatalogToolbar } from '@/components/catalog'
+import { SettingsPage } from '@/components/settings/settings-page'
 import { EmptyPage } from '@/components/empty-page'
 import { filterQuery } from '@/wax/utils/filter-query'
 import { Button, Combobox, Table, Typography } from '@/wax/components'
@@ -8,7 +9,6 @@ import { Tooltip } from '@/wax/components/tooltip'
 import { Pill } from '@/wax/components/pill'
 import { Status } from '@/wax/components/status'
 import { ActionDialog } from './forms'
-import { ManagementLayout, trail } from './layout'
 import type { FormContext } from './types'
 import * as styles from './management.css'
 
@@ -97,13 +97,12 @@ export function OrganizationSecretStoresPage({
       ),
   )
   return (
-    <ManagementLayout breadcrumbs={trail([], 'Secret stores')} titled compact>
-      {/* The toolbar holds the page's title, so it stays when no rows do. */}
+    <SettingsPage
+      title="Secret stores"
+      description="Choose which workspaces can read from each secret store."
+      docsUrl={secretStoresDocsUrl}
+    >
       <CatalogToolbar
-        title="Secret stores"
-        titleInfo={
-          <Button.ExternalLink href={secretStoresDocsUrl}>Read the docs</Button.ExternalLink>
-        }
         filter={{
           id: FILTER_ID,
           label: 'Filter secret stores',
@@ -172,7 +171,7 @@ export function OrganizationSecretStoresPage({
           ))}
         </Table.Body>
       </Table.Container>
-    </ManagementLayout>
+    </SettingsPage>
   )
 }
 
