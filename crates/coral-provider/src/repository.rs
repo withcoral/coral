@@ -93,6 +93,8 @@ enum ProviderRecords {
     DisplayName,
     ActiveGenerationId,
     SourceUrl,
+    AuthorizationRequirement,
+    AuthorizationRequirementGenerationId,
     ResourceVersion,
     State,
     CreatedAtUnixNanos,
@@ -130,8 +132,8 @@ pub(super) struct LoadedSetup {
     pub(super) setup_input: Option<ProviderSetupInput>,
     /// The configuring User of a pre-ready Setup.
     pub(super) actor_user_id: Option<UserId>,
-    /// Serialized discovered authorization requirement of a pre-ready Setup.
-    pub(super) authorization_requirement: Option<String>,
+    /// Discovered authorization requirement of an MCP Setup.
+    pub(super) authorization_requirement: Option<crate::setup_credentials::StoredRequirement>,
     pub(super) initial_request_headers: std::collections::BTreeMap<String, String>,
     /// Safe code of the last failed discovery attempt.
     pub(super) discovery_failure_code: Option<String>,
@@ -342,7 +344,11 @@ impl SetupRow {
             .with_request(request),
             setup_input,
             actor_user_id,
-            authorization_requirement: self.authorization_requirement,
+            authorization_requirement: self
+                .authorization_requirement
+                .as_deref()
+                .map(crate::setup_credentials::StoredRequirement::parse)
+                .transpose()?,
             initial_request_headers: serde_json::from_str(&self.initial_request_headers)
                 .map_err(|_invalid| Error::CorruptData("invalid initial request headers".into()))?,
             discovery_failure_code: self.discovery_failure_code,
@@ -567,7 +573,7 @@ pub(super) struct NewSetup<'a> {
     pub(super) setup_input: Option<&'a ProviderSetupInput>,
     pub(super) source_analysis: Option<&'a crate::configuration::preparation::SourceAnalysis>,
     pub(super) actor_user_id: Option<&'a UserId>,
-    pub(super) authorization_requirement: Option<&'a str>,
+    pub(super) authorization_requirement: Option<&'a crate::setup_credentials::StoredRequirement>,
     pub(super) initial_request_headers: &'a std::collections::BTreeMap<String, String>,
 }
 
@@ -576,6 +582,10 @@ pub(super) async fn insert_setup(
     new: NewSetup<'_>,
 ) -> Result<(), Error> {
     let setup = new.setup;
+    let authorization_requirement = new
+        .authorization_requirement
+        .map(crate::setup_credentials::StoredRequirement::to_storage)
+        .transpose()?;
     let statement = Query::insert()
         .into_table(ProviderSetups::Table)
         .columns(setup_columns())
@@ -599,7 +609,7 @@ pub(super) async fn insert_setup(
             Expr::val(setup.input_url().map(str::to_owned)),
             Expr::val(new.actor_user_id.map(UserId::as_str)),
             Expr::val(setup.expires_at()),
-            Expr::val(new.authorization_requirement.map(str::to_owned)),
+            Expr::val(authorization_requirement),
             Expr::val(serde_json::to_string(new.initial_request_headers)?),
             Expr::val(Option::<String>::None),
             Expr::val(Option::<String>::None),
@@ -1244,15 +1254,149 @@ pub(super) async fn current_provider(
     row.map(ProviderWithActiveGenerationRow::decode).transpose()
 }
 
-pub(super) async fn update_source_url(
+/// Source provenance stored beside `source_url` on a Provider record.
+/// `generation_id` records the active Generation that `requirement` was written
+/// for so rolling-upgrade readers detect rows created or regenerated to another
+/// Generation by an older Coral.
+pub(super) struct ProviderSourceProvenance {
+    pub(super) requirement: Option<crate::setup_credentials::StoredRequirement>,
+    pub(super) generation_id: Option<ProviderGenerationId>,
+}
+
+/// Result of checking a Provider's stored authorization requirement against an
+/// expected Generation.
+pub(super) enum StampedRequirement<T> {
+    /// The stamp matched the expected Generation; the stored value (or `None`
+    /// for a server with no OAuth metadata) is authoritative.
+    Current(Option<T>),
+    /// The row is unstamped or stamped for another Generation.
+    Stale,
+}
+
+impl ProviderSourceProvenance {
+    /// Returns the stored requirement when its Generation stamp matches
+    /// `expected_generation`, or [`StampedRequirement::Stale`] otherwise.
+    pub(super) fn requirement_for(
+        &self,
+        expected_generation: &ProviderGenerationId,
+    ) -> StampedRequirement<&crate::setup_credentials::StoredRequirement> {
+        if self.generation_id.as_ref() == Some(expected_generation) {
+            StampedRequirement::Current(self.requirement.as_ref())
+        } else {
+            StampedRequirement::Stale
+        }
+    }
+
+    /// Consumes the stored requirement when its Generation stamp matches
+    /// `expected_generation`, or returns [`StampedRequirement::Stale`] otherwise.
+    pub(super) fn into_requirement_for(
+        self,
+        expected_generation: &ProviderGenerationId,
+    ) -> StampedRequirement<crate::setup_credentials::StoredRequirement> {
+        if self.generation_id.as_ref() == Some(expected_generation) {
+            StampedRequirement::Current(self.requirement)
+        } else {
+            StampedRequirement::Stale
+        }
+    }
+}
+
+/// Source provenance written to a Provider record after a succeeded Publication.
+pub(super) struct SourceProvenanceUpdate<'a> {
+    pub(super) source_url: Option<&'a str>,
+    pub(super) authorization_requirement: Option<&'a crate::setup_credentials::StoredRequirement>,
+    pub(super) authorization_requirement_generation_id: Option<&'a ProviderGenerationId>,
+}
+
+pub(super) async fn provider_source_provenance(
     transaction: &mut Transaction<'_>,
     owner: &WorkspaceId,
     provider_id: &ProviderId,
-    source_url: Option<&str>,
+) -> Result<ProviderSourceProvenance, Error> {
+    let row: Option<(Option<String>, Option<String>)> = transaction
+        .fetch_optional(
+            Query::select()
+                .columns([
+                    ProviderRecords::AuthorizationRequirement,
+                    ProviderRecords::AuthorizationRequirementGenerationId,
+                ])
+                .from(ProviderRecords::Table)
+                .and_where(exact_provider_owner(owner))
+                .and_where(Expr::col(ProviderRecords::Id).eq(provider_id.to_string()))
+                .to_owned(),
+        )
+        .await?;
+    let Some((requirement, generation_id)) = row else {
+        return Ok(ProviderSourceProvenance {
+            requirement: None,
+            generation_id: None,
+        });
+    };
+    Ok(ProviderSourceProvenance {
+        requirement: requirement
+            .as_deref()
+            .map(crate::setup_credentials::StoredRequirement::parse)
+            .transpose()?,
+        generation_id: generation_id
+            .as_deref()
+            .map(ProviderGenerationId::parse)
+            .transpose()
+            .map_err(|_error| {
+                Error::CorruptData(
+                    "Provider has invalid authorization requirement Generation".to_string(),
+                )
+            })?,
+    })
+}
+
+/// Reads the discovered OAuth requirement recorded on one MCP Setup row, if any.
+pub(super) async fn mcp_setup_authorization_requirement(
+    transaction: &mut Transaction<'_>,
+    owner: &WorkspaceId,
+    setup_id: &ProviderSetupId,
+) -> Result<Option<crate::setup_credentials::StoredRequirement>, Error> {
+    let row: Option<(Option<String>,)> = transaction
+        .fetch_optional(
+            Query::select()
+                .column(ProviderSetups::AuthorizationRequirement)
+                .from(ProviderSetups::Table)
+                .and_where(exact_setup_owner(owner))
+                .and_where(Expr::col(ProviderSetups::Id).eq(setup_id.to_string()))
+                .and_where(
+                    Expr::col(ProviderSetups::InputKind).eq(ProviderSetupInputKind::Mcp.as_str()),
+                )
+                .to_owned(),
+        )
+        .await?;
+    row.and_then(|(requirement,)| requirement)
+        .as_deref()
+        .map(crate::setup_credentials::StoredRequirement::parse)
+        .transpose()
+}
+
+pub(super) async fn update_source_provenance(
+    transaction: &mut Transaction<'_>,
+    owner: &WorkspaceId,
+    provider_id: &ProviderId,
+    update: SourceProvenanceUpdate<'_>,
 ) -> Result<(), Error> {
+    let encoded_requirement = update
+        .authorization_requirement
+        .map(crate::setup_credentials::StoredRequirement::to_storage)
+        .transpose()?;
     let statement = Query::update()
         .table(ProviderRecords::Table)
-        .value(ProviderRecords::SourceUrl, source_url)
+        .value(ProviderRecords::SourceUrl, update.source_url)
+        .value(
+            ProviderRecords::AuthorizationRequirement,
+            encoded_requirement,
+        )
+        .value(
+            ProviderRecords::AuthorizationRequirementGenerationId,
+            update
+                .authorization_requirement_generation_id
+                .map(ToString::to_string),
+        )
         .and_where(exact_provider_owner(owner))
         .and_where(Expr::col(ProviderRecords::Id).eq(provider_id.to_string()))
         .to_owned();

@@ -290,6 +290,7 @@
                 "mode": {
                   "type": "string",
                   "enum": [
+                    "built-in",
                     "oidc",
                     "saml"
                   ]
@@ -357,44 +358,67 @@
                 }
               },
               "else": {
-                "required": [
-                  "issuer"
-                ],
-                "anyOf": [
-                  {
-                    "required": [
-                      "client_id"
-                    ]
+                "if": {
+                  "properties": {
+                    "mode": {
+                      "const": "built-in"
+                    }
                   },
-                  {
-                    "required": [
-                      "clientId"
-                    ]
+                  "required": [
+                    "mode"
+                  ]
+                },
+                "then": {
+                  "additionalProperties": false,
+                  "required": [
+                    "mode"
+                  ],
+                  "properties": {
+                    "mode": {
+                      "const": "built-in"
+                    }
                   }
-                ],
-                "properties": {
-                  "issuer": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "client_id": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "clientId": {
-                    "description": "client_id without the underscore, for AWS Marketplace override parameters. An ID of digits may come as a number.",
-                    "type": [
-                      "string",
-                      "integer"
-                    ],
-                    "minLength": 1
-                  },
-                  "idp_entity_id": false,
-                  "sign_in_url": false,
-                  "certificates": false,
-                  "email_attribute": false,
-                  "name_attribute": false,
-                  "bootstrap_owner_name_id": false
+                },
+                "else": {
+                  "required": [
+                    "issuer"
+                  ],
+                  "anyOf": [
+                    {
+                      "required": [
+                        "client_id"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "clientId"
+                      ]
+                    }
+                  ],
+                  "properties": {
+                    "issuer": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "client_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "clientId": {
+                      "description": "client_id without the underscore, for AWS Marketplace override parameters. An ID of digits may come as a number.",
+                      "type": [
+                        "string",
+                        "integer"
+                      ],
+                      "minLength": 1
+                    },
+                    "idp_entity_id": false,
+                    "sign_in_url": false,
+                    "certificates": false,
+                    "email_attribute": false,
+                    "name_attribute": false,
+                    "bootstrap_owner_name_id": false
+                  }
                 }
               }
             }

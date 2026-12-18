@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.19.0](https://github.com/withcoral/coral/compare/v1.18.1...v1.19.0) (2026-12-18)
+
+
+### Features
+
+* **auth:** separate Directory identifiers from sign-in identifiers ([#3979](https://github.com/withcoral/coral/issues/3979)) ([fa868e3](https://github.com/withcoral/coral/commit/fa868e3bb07fbbf0cb97a6cc5775ee9a454dd781))
+* ship a dedicated Run Executor image and harden Coral and web containers ([#4035](https://github.com/withcoral/coral/issues/4035)) ([42a34c7](https://github.com/withcoral/coral/commit/42a34c7d904f79c8e66484545a26339e6bb94040))
+* **ui:** let workspace owners archive from your workspaces, and fit many workspaces in the menu ([#4039](https://github.com/withcoral/coral/issues/4039)) ([935c429](https://github.com/withcoral/coral/commit/935c429b6feb5932721694b7d257f8c7a5c10297))
+
+
+### Bug Fixes
+
+* **chart:** name the Enterprise listing's service account, not an AWS placeholder ([#4058](https://github.com/withcoral/coral/issues/4058)) ([85ff5cd](https://github.com/withcoral/coral/commit/85ff5cd8334e32edadc2aae46cbd764fb1ad6c0e))
+* **providers:** close setup consent on publication and notify OAuth status changes ([#4046](https://github.com/withcoral/coral/issues/4046)) ([a37faf0](https://github.com/withcoral/coral/commit/a37faf066371f8620149cf85ad42825a02746c5d))
+* **ui:** clarify password changes, resets and organization member removal ([#3980](https://github.com/withcoral/coral/issues/3980)) ([3e08c29](https://github.com/withcoral/coral/commit/3e08c29e057fb3f29163be2b6bed6a71822173fb))
+
 ## [1.18.1](https://github.com/withcoral/coral/compare/v1.18.0...v1.18.1) (2026-12-18)
 
 

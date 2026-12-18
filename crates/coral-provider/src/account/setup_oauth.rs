@@ -746,11 +746,7 @@ impl AccountModule {
         )
         .await?;
         let contract = credential.contract.clone();
-        let requirement = loaded
-            .authorization_requirement
-            .as_deref()
-            .map(StoredRequirement::parse)
-            .transpose()?;
+        let requirement = loaded.authorization_requirement.clone();
         let configuration_revision = loaded.configuration_revision;
         let source = loaded
             .setup
@@ -977,9 +973,7 @@ fn flow_of(policy: coral_outbound::DestinationPolicy, loaded: &LoadedSetup) -> R
             if !requirement.device_code {
                 requirement = loaded
                     .authorization_requirement
-                    .as_deref()
-                    .map(StoredRequirement::parse)
-                    .transpose()?
+                    .clone()
                     .ok_or(Error::ProviderSetupNotApplicable)?;
             }
             if let Some((scopes, format)) = contract.authentication().oauth_scopes() {
@@ -1002,7 +996,8 @@ fn flow_of(policy: coral_outbound::DestinationPolicy, loaded: &LoadedSetup) -> R
                     preview.for_policy(policy).contract.clone()
                 });
             let requirement = StoredRequirement::from_contract(&contract)
-                .ok_or(Error::ProviderSetupNotApplicable)?;
+                .ok_or(Error::ProviderSetupNotApplicable)?
+                .with_discovered_bootstrap(loaded.authorization_requirement.as_ref());
             Ok(Flow {
                 kind: FlowKind::Ready,
                 requirement,
