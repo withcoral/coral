@@ -893,7 +893,8 @@ Inside the AI app, the assistant's link reaches the User who invoked the Run.
 - A client that renders MCP Apps shows it as one, when the assistant calls the tool that links the app.
 
 Reef holds the request from the moment it exists. The assistant cannot decide it. Coral sends no MCP
-elicitation or unsolicited MCP message. A Required Action Notification only opens the same Reef page.
+elicitation or unsolicited MCP message. A Required Action Notification opens the same Reef page.
+A supported browser also lets the person decide an Approval Request from the notification.
 An Account Connection Request that several Runs wait on is one Required Action in each of their Run Updates.
 Each assistant passes it on, and the first answer settles it for all of them.
 
@@ -905,8 +906,9 @@ preflight
 can see in Reef. The invoking User gets a short time to answer first. An Agent's Approval Request can notify every
 Workspace Owner immediately. Coral sends no reminders while the request stays visible, though a sender crash or
 Desktop restart can cause a repeat. A request that leaves the queue and returns can notify again.
-The message carries safe Coral labels and a link to the Reef page where the person decides. It includes no
-arguments, Account details, Provider or Program text, or controls to decide.
+The message carries safe Coral labels and a link to the Reef page. It includes no arguments, Account details,
+or Provider or Program text. A Web Push notification for an Approval Request can also offer Approve and Decline.
+Either button sends the signed-in person's decision through Reef without a comment.
 _Avoid_: reminder, treating a Required Action as a notification
 
 **Notification Subscription**: One browser profile's Web Push address and keys, registered to one User across
@@ -938,10 +940,10 @@ deadline counts whenever the Run's stream dispatches the Invocation. Declining s
 If policy becomes `disabled`, Coral settles the Invocation with `tool_disabled`. If policy becomes `enabled`, Coral
 closes the Request and continues after its other checks. A later Invocation can create a new request.
 
-The person that the Request names decides it on the Approvals Page. For a Run that a User invoked, that person is the
-invoking User, and the assistant's link opens the page with the Request in review. For a Run that an Agent invoked, that
-person is a Workspace Owner. Reef remains available for every Request. An active browser is not required, and existing
-Requests survive a temporary Reef outage.
+The person that the Request names can decide it on the Approvals Page or from Web Push.
+For a Run that a User invoked, that person is the invoking User, and the assistant's link opens the page with
+the Request in review. For a Run that an Agent invoked, that person is a Workspace Owner. Reef remains
+available for every Request. An active browser is not required, and existing Requests survive a temporary Reef outage.
 
 _Avoid_: per-Invocation approval URL, Program pause payload
 

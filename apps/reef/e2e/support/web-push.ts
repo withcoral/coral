@@ -329,6 +329,7 @@ export function displayedNotifications(page: Page) {
       body,
       tag,
       navigate: data?.navigate,
+      ...(data?.approval && { data: { approval: data.approval } }),
       icon,
     }))
   })
@@ -344,11 +345,13 @@ export async function turnOnNotifications(page: Page, subscription: PushSubscrip
 }
 
 interface ClickedWorker {
-  registration: { getNotifications(filter: { tag: string }): Promise<unknown[]> }
+  registration: {
+    getNotifications(filter: { tag: string }): Promise<{ actions: { action: string }[] }[]>
+  }
   clients: { openWindow?: (url: string) => Promise<null> }
   NotificationEvent: new (
     type: string,
-    init: { notification: unknown },
+    init: { notification: unknown; action: string },
   ) => Event & { waitUntil: (work: Promise<unknown>) => void }
   dispatchEvent(event: Event): boolean
 }
@@ -358,31 +361,40 @@ interface ClickedWorker {
  * input, so Reef's worker handles the event itself. Returns the address of the
  * window that the worker asks for, which only a real click may open.
  */
-export async function clickNotification(page: Page, tag: string): Promise<string | undefined> {
+export async function clickNotification(
+  page: Page,
+  shownTag: string,
+  clickedAction = '',
+): Promise<string | undefined> {
   const worker = page
     .context()
     .serviceWorkers()
     .find((candidate) => new URL(candidate.url()).pathname === '/sw.js')
   if (!worker) throw new Error('No running Reef worker')
-  return worker.evaluate(async (shown) => {
-    const scope = self as unknown as ClickedWorker
-    const [notification] = await scope.registration.getNotifications({ tag: shown })
-    if (!notification) throw new Error('The browser shows no such notification')
-    let opened: string | undefined
-    scope.clients.openWindow = async (url) => {
-      opened = url
-      return null
-    }
-    try {
-      const event = new scope.NotificationEvent('notificationclick', { notification })
-      const work: Promise<unknown>[] = []
-      // Only an event of the browser's own may extend its life.
-      event.waitUntil = (pending) => void work.push(pending)
-      scope.dispatchEvent(event)
-      await Promise.all(work)
-    } finally {
-      delete scope.clients.openWindow
-    }
-    return opened
-  }, tag)
+  return worker.evaluate(
+    async ({ tag, action }) => {
+      const scope = self as unknown as ClickedWorker
+      const [notification] = await scope.registration.getNotifications({ tag })
+      if (!notification) throw new Error('The browser shows no such notification')
+      if (action && !notification.actions.some((button) => button.action === action))
+        throw new Error('The notification has no ' + action + ' button')
+      let opened: string | undefined
+      scope.clients.openWindow = async (url) => {
+        opened = url
+        return null
+      }
+      try {
+        const event = new scope.NotificationEvent('notificationclick', { notification, action })
+        const work: Promise<unknown>[] = []
+        // Only an event of the browser's own may extend its life.
+        event.waitUntil = (pending) => void work.push(pending)
+        scope.dispatchEvent(event)
+        await Promise.all(work)
+      } finally {
+        delete scope.clients.openWindow
+      }
+      return opened
+    },
+    { tag: shownTag, action: clickedAction },
+  )
 }

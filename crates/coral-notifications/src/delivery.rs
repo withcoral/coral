@@ -4,11 +4,11 @@ use crate::approval_repository as deliveries;
 use base64::Engine as _;
 use coral_db::{Clock, Transaction, UnixNanos};
 use coral_outbound::{EndpointUrl, PushClient, PushEndpoint, PushFailure, PushHosts};
-use coral_run::RequiredActionNotification;
 use coral_run::history_repository::NOTIFICATION_QUEUE;
+use coral_run::{RequiredActionNotification, RequiredActionRequest};
 use coral_telemetry::metric::{self, WebPushFailure};
 use coral_telemetry::safe;
-use coral_workspace::{AuthenticatedUser, OrganizationModule, UserId};
+use coral_workspace::{AuthenticatedUser, OrganizationModule, UserId, WorkspaceId};
 use http::{Request, StatusCode, header};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use std::sync::Arc;
@@ -25,6 +25,7 @@ struct Notification<'a> {
     body: &'a str,
     path: &'a str,
     tag: &'a str,
+    request: Option<(&'a WorkspaceId, &'a RequiredActionRequest)>,
     ttl: Duration,
 }
 
@@ -41,15 +42,27 @@ impl Notification<'_> {
         // budget. Shorten only visible text, never the address or identity.
         let mut title = self.title.to_owned();
         let mut body = self.body.to_owned();
+        let mut notification = serde_json::Map::new();
+        notification.insert("navigate".into(), format!("{reef}{}", self.path).into());
+        notification.insert("tag".into(), self.tag.into());
+        notification.insert(
+            "icon".into(),
+            format!("{reef}/notification-icon.png").into(),
+        );
+        if let Some((workspace, RequiredActionRequest::InvocationApproval(id))) = self.request {
+            notification.insert(
+                "data".into(),
+                serde_json::json!({
+                    "approval": format!("workspaces/{workspace}/approvals/{id}")
+                }),
+            );
+        }
         let plaintext = loop {
+            notification.insert("title".into(), title.as_str().into());
+            notification.insert("body".into(), body.as_str().into());
             let bytes = serde_json::to_vec(&serde_json::json!({
                 "web_push": 8030,
-                "notification": {
-                    "title": title, "body": body,
-                    "navigate": format!("{reef}{}", self.path),
-                    "tag": self.tag,
-                    "icon": format!("{reef}/notification-icon.png"),
-                }
+                "notification": notification,
             }))
             .map_err(|_failure| Error::Unavailable)?;
             if bytes.len() < 2048 {
@@ -526,7 +539,7 @@ impl WebPush {
         key: &SecretKey,
         now: UnixNanos,
     ) -> Result<(), Rejection> {
-        let user = &claim.due.recipient.user;
+        let recipient = &claim.due.recipient;
         let action = &approval.action;
         let ttl = action.deadline.saturating_duration_since(now);
         if ttl.is_zero() {
@@ -537,10 +550,18 @@ impl WebPush {
             body: &action.body,
             path: &action.action_path,
             tag: &action.id,
+            request: Some((&recipient.workspace, &recipient.request)),
             ttl,
         };
-        self.post(client, user, &approval.browser, key, &message, now)
-            .await
+        self.post(
+            client,
+            &recipient.user,
+            &approval.browser,
+            key,
+            &message,
+            now,
+        )
+        .await
     }
 
     /// Record the first observation. The first send is due at `due`.
@@ -589,6 +610,7 @@ impl WebPush {
             body: "Notifications are on in this browser.",
             path: "/settings/notifications",
             tag: "coral-test",
+            request: None,
             ttl: Duration::from_secs(60),
         };
         self.post(client, user.user_id(), &browser, &key, &message, now)
@@ -754,6 +776,7 @@ mod tests {
             body: "Hello",
             path: "/settings/notifications",
             tag: "test",
+            request: None,
             ttl: Duration::from_secs(30),
         };
         let build = |message: &Notification<'_>| {
@@ -802,28 +825,36 @@ mod tests {
             })
         );
         let long_body = "🌊\"".repeat(512);
-        let oversized = build(&Notification {
-            body: &long_body,
-            ..message
-        })
-        .unwrap();
-        let trimmed =
-            web_push_native::decrypt(oversized.into_body(), &secret, &browser.auth).unwrap();
-        assert!(trimmed.len() < 2048);
-        let value: serde_json::Value = serde_json::from_slice(&trimmed).unwrap();
-        let notification = value.get("notification").unwrap();
-        assert_eq!(
-            notification.get("navigate").unwrap(),
-            "https://reef.example.test/settings/notifications"
-        );
-        assert_eq!(notification.get("tag").unwrap(), "test");
-        assert!(
-            notification
-                .get("body")
-                .unwrap()
-                .as_str()
-                .unwrap()
-                .ends_with('…')
-        );
+        let workspace = WorkspaceId::parse("11111111-1111-4111-8111-111111111111").unwrap();
+        for (request, data) in [
+            (
+                "approval/22222222-2222-4222-8222-222222222222",
+                Some(serde_json::json!({
+                    "approval": "workspaces/11111111-1111-4111-8111-111111111111/approvals/22222222-2222-4222-8222-222222222222"
+                })),
+            ),
+            ("connection/33333333-3333-4333-8333-333333333333", None),
+        ] {
+            let request = RequiredActionRequest::parse(request).unwrap();
+            let oversized = build(&Notification {
+                body: &long_body,
+                request: Some((&workspace, &request)),
+                ..message
+            })
+            .unwrap();
+            let trimmed =
+                web_push_native::decrypt(oversized.into_body(), &secret, &browser.auth).unwrap();
+            assert!(trimmed.len() < 2048);
+            let value: serde_json::Value = serde_json::from_slice(&trimmed).unwrap();
+            let notification = value.get("notification").unwrap();
+            assert_eq!(
+                notification.get("navigate").unwrap(),
+                "https://reef.example.test/settings/notifications"
+            );
+            assert_eq!(notification.get("tag").unwrap(), "test");
+            assert_eq!(notification.get("data"), data.as_ref());
+            let body = notification.get("body").unwrap().as_str().unwrap();
+            assert!(body.ends_with('…'));
+        }
     }
 }

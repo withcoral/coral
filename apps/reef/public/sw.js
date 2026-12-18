@@ -1,6 +1,6 @@
 // The browser requires an active Service Worker for PushManager. This worker
-// leaves page requests alone and reads no activity stream. Its one request
-// asks which requests still wait, before it displays a push.
+// leaves page requests alone and reads no activity stream. It checks the queue
+// before display and sends decisions from notification buttons.
 self.addEventListener('install', (event) => event.waitUntil(self.skipWaiting()))
 
 function reefDestination(value) {
@@ -9,6 +9,10 @@ function reefDestination(value) {
   if (url.origin === self.location.origin && url.protocol === 'https:') return url.href
 }
 
+const APPROVAL_ACTIONS = [
+  { action: 'approve', title: 'Approve' },
+  { action: 'decline', title: 'Decline' },
+]
 const TEST_TAG = 'coral-test'
 // A browser can end its permission to receive pushes when a push shows nothing,
 // so a push for a request that left the queue still shows, and says so.
@@ -43,16 +47,45 @@ async function display(event) {
   if (!navigate || !notification.title) return
   const { title, tag } = notification
   const icon = reefDestination(notification.icon)
-  const body = (await stale(tag)) ? STALE_BODY : notification.body
-  return self.registration.showNotification(title, { body, tag, icon, data: { navigate } })
+  const departed = await stale(tag)
+  const approval = departed ? undefined : notification.data?.approval
+  return self.registration.showNotification(title, {
+    body: departed ? STALE_BODY : notification.body,
+    tag,
+    icon,
+    data: approval ? { navigate, approval } : { navigate },
+    actions: approval ? APPROVAL_ACTIONS : [],
+  })
 }
 
 self.addEventListener('push', (event) => {
   event.waitUntil(display(event))
 })
 
+async function click(navigate, name, decision) {
+  if (name && APPROVAL_ACTIONS.some(({ action }) => action === decision)) {
+    try {
+      const response = await fetch('/notifications/decision', {
+        method: 'POST',
+        credentials: 'same-origin',
+        redirect: 'manual',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name, decision }),
+      })
+      if (response.ok) {
+        const { state } = await response.json()
+        if (state === (decision === 'approve' ? 'approved' : 'declined')) return
+      }
+    } catch {
+      // The approval page can show whether the decision reached Coral.
+    }
+  }
+  return self.clients.openWindow(navigate)
+}
+
 self.addEventListener('notificationclick', (event) => {
-  const navigate = reefDestination(event.notification.data?.navigate)
+  const data = event.notification.data
+  const navigate = reefDestination(data?.navigate)
   event.notification.close()
-  if (navigate) event.waitUntil(self.clients.openWindow(navigate))
+  if (navigate) event.waitUntil(click(navigate, data.approval, event.action))
 })

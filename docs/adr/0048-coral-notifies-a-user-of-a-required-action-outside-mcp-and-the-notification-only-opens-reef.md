@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: superseded by ADR-0051
 ---
 
 # Coral notifies a User of a Required Action outside MCP, and the notification only opens Reef

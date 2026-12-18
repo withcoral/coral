@@ -6902,7 +6902,7 @@ pub struct ActivitySettledApproval {
     #[prost(message, optional, tag = "8")]
     pub run: ::core::option::Option<ActivityRun>,
 }
-/// Approves or declines one request, after the caller has reviewed its arguments.
+/// Approves or declines one request.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct DecideApprovalRequest {
     /// workspaces/{workspace}/approvals/{approval}.

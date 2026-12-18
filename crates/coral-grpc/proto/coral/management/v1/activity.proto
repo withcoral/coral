@@ -1045,7 +1045,7 @@ message ActivitySettledApproval {
   // The Run that asked. Its action_page is absent, sub_agent_id is empty, and sub_agent_turn is zero.
   ActivityRun run = 8;
 }
-// Approves or declines one request, after the caller has reviewed its arguments.
+// Approves or declines one request.
 message DecideApprovalRequest {
   // workspaces/{workspace}/approvals/{approval}.
   string name = 1;

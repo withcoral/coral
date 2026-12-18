@@ -24,5 +24,5 @@ Reef's dependencies by hand. Each was a request path or packaging step that no o
   while notifications are on, even with no window open. It compares successive lists in memory, shows entries
   when due and closes removed ones where possible. On a notification click, Desktop checks that the path stays
   on Reef's origin, then opens or focuses the Coral window at that path. Coral owns the
-  audience, timing and words ([ADR 0048](0048-coral-notifies-a-user-of-a-required-action-outside-mcp-and-the-notification-only-opens-reef.md)).
+  audience, timing and words ([ADR 0051](0051-a-signed-in-user-can-decide-an-approval-request-from-web-push.md)).
   The switch and native notifications stay in Desktop. Reef needs no Desktop marker.

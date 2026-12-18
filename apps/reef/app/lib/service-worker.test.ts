@@ -4,6 +4,7 @@ import { expect, it, onTestFinished, vi } from 'vitest'
 
 const origin = 'https://reef.example.test'
 const navigate = origin + '/settings/notifications'
+const approval = 'workspaces/work/approvals/1'
 
 function worker(fetch?: (path: string, init: RequestInit) => Promise<Response>) {
   const handlers = new Map<string, (event: unknown) => void>()
@@ -62,6 +63,55 @@ it('displays the supplied notification offline and opens its Reef destination on
   expect(openWindow).toHaveBeenCalledExactlyOnceWith(navigate)
 })
 
+it.each([
+  ['approve', 'approved'],
+  ['decline', 'declined'],
+])('records %s without opening a window', async (action, state) => {
+  const fetch = vi.fn(async () => Response.json({ state }))
+  const { dispatch, openWindow } = worker(fetch)
+  const close = vi.fn()
+  await dispatch('notificationclick', {
+    action,
+    notification: { data: { navigate, approval }, close },
+  })
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(
+    '/notifications/decision',
+    expect.objectContaining({
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: approval, decision: action }),
+    }),
+  )
+  expect(close).toHaveBeenCalledOnce()
+  expect(openWindow).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['a click on the body', '', () => Response.json({ state: 'approved' })],
+  ['a different decision', 'approve', () => Response.json({ state: 'declined' })],
+  ['a refusal', 'decline', () => new Response(null, { status: 403 })],
+  [
+    'a failed send',
+    'approve',
+    () => {
+      throw new TypeError('offline')
+    },
+  ],
+])('opens the approval page for %s', async (_case, action, answer) => {
+  const fetch = vi.fn(async () => answer())
+  const { dispatch, openWindow } = worker(fetch)
+  const close = vi.fn()
+  const page = origin + '/' + approval
+  await dispatch('notificationclick', {
+    action,
+    notification: { data: { navigate: page, approval }, close },
+  })
+  expect(fetch).toHaveBeenCalledTimes(action ? 1 : 0)
+  expect(close).toHaveBeenCalledOnce()
+  expect(openWindow).toHaveBeenCalledExactlyOnceWith(page)
+})
+
 it('never opens a foreign destination supplied to a notification click', async () => {
   const { dispatch, openWindow } = worker()
   await dispatch('notificationclick', {
@@ -89,7 +139,13 @@ it.each([
 ])('displays a push for %s', async (_case, answer, stale) => {
   const fetch = vi.fn(async (_path: string, _init: RequestInit) => answer())
   const { push, showNotification, postMessage } = worker(fetch)
-  const notification = { title: 'Ledger', body: 'Charge', tag: 'work/approval/1', navigate }
+  const notification = {
+    title: 'Ledger',
+    body: 'Charge',
+    tag: 'work/approval/1',
+    navigate,
+    data: { approval },
+  }
   await push(notification)
   // A page that lists notifications during display can break clicks in Chrome on macOS.
   expect(postMessage).not.toHaveBeenCalled()
@@ -102,9 +158,23 @@ it.each([
     expect.objectContaining({
       body: stale ? "You don't need to answer this request now." : 'Charge',
       tag: 'work/approval/1',
-      data: { navigate },
+      data: stale ? { navigate } : { navigate, approval },
     }),
   )
+  expect(showNotification.mock.calls[0]![1]).toMatchObject({
+    actions: stale
+      ? []
+      : [
+          { action: 'approve', title: 'Approve' },
+          { action: 'decline', title: 'Decline' },
+        ],
+  })
+})
+
+it('shows no actions for an older approval push without a resource name', async () => {
+  const { push, showNotification } = worker()
+  await push({ title: 'Ledger', tag: 'work/approval/1', navigate: origin + '/' + approval })
+  expect(showNotification.mock.calls[0]![1]).toMatchObject({ actions: [] })
 })
 
 it('aborts a stalled queue read after three seconds and shows the original push', async () => {

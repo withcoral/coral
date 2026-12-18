@@ -35,6 +35,7 @@ test('Only the enabled Owners receive the exact Agent approval while Reef is clo
     title: 'Billing needs approval',
     body: 'Ledger: coral.providers.ledger.charge · Invoices',
     navigate: target.baseURL + '/' + approval,
+    data: { approval },
     tag: `${workspace}/approval/${approval.split('/').at(-1)}`,
     icon: target.baseURL + '/notification-icon.png',
   }
@@ -99,6 +100,21 @@ test('Only the enabled Owners receive the exact Agent approval while Reef is clo
   })
   expect(service.deliveries.length - beforePromotion).toBe(all.length)
   expect(deliveredLinks('Pat', 0)).toEqual([])
+})
+
+test('An Owner approves an Agent request from the notification without opening Reef', async (context) => {
+  const { api, owner, enable, service, ask, name } = await approvalPush(context)
+  await ask()
+  await expect.poll(() => service.messages.length, { timeout: 10_000 }).toBe(1)
+  const { actions } = await api.activity.browseRequiredActions({ workspace: name })
+  const approval = approvalName(actions[0])
+  const [message] = service.messages
+  await enable(owner, 'desk', async ({ page }) => {
+    await deliverPush(page, message)
+    expect(await clickNotification(page, message.notification.tag, 'approve')).toBeUndefined()
+    expect((await api.activity.inspectApproval({ name: approval })).state).toBe('approved')
+    await expect.poll(() => displayedNotifications(page)).toEqual([])
+  })
 })
 
 /** How many of `paths` are one browser's. */

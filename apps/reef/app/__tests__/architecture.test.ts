@@ -668,6 +668,10 @@ const actionsWithoutMutationForm = new Map([
     'activity-observe.ts',
     'a read-only SSE stream: assertManagementOrigin, then the session deadline',
   ],
+  [
+    'notification-decision.ts',
+    'The Service Worker has no CSRF token. A decision requires a session, assertManagementOrigin and Sec-Fetch-Site: same-origin.',
+  ],
   ['logout.tsx', 'outside the protected boundary: validates its own CSRF token'],
 ])
 

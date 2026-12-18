@@ -265,7 +265,8 @@ fn account_path(workspace: &WorkspaceId, provider: &coral_provider::ProviderId) 
 }
 
 /// Four labels at most. Even if every byte needs JSON quoting, leave
-/// 512 bytes of a 2 KiB message for the fixed text, ID, path and envelope.
+/// 512 bytes of a 2 KiB message for fixed text, ID, path, approval name and
+/// envelope. Web Push shortens the visible text further if needed.
 fn notification_label(label: &str, fallback: &str) -> String {
     const LIMIT: usize = 192;
     // Keep labels on one line and remove invisible formatting before measuring the text.

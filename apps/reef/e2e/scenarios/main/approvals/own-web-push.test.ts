@@ -64,6 +64,7 @@ test(
       title: 'Approve a tool call',
       body: 'Ledger: coral.providers.ledger.charge · Invoices',
       navigate: target.baseURL + '/' + approval,
+      data: { approval },
       tag: `${workspace}/approval/${approval.split('/').at(-1)}`,
       icon: target.baseURL + '/notification-icon.png',
     }
