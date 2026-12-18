@@ -24,6 +24,8 @@ Set up Amazon EKS, Amazon RDS for PostgreSQL, routing with TLS and an OIDC ident
 <Tabs>
   <Tab title="Community Edition">
     Open the Coral Community Edition listing on AWS Marketplace. Select **Continue to Subscribe**, and accept the terms.
+
+    The Community Edition needs no IAM role. Go to [Create the Secret](#create-the-secret).
   </Tab>
   <Tab title="Enterprise Edition">
     1. Open the Coral Enterprise Edition listing on AWS Marketplace. Select **Request private offer**, and send the form.
@@ -34,8 +36,6 @@ Set up Amazon EKS, Amazon RDS for PostgreSQL, routing with TLS and an OIDC ident
 
 ## Create the service-linked role
 
-<Note>Only the Enterprise Edition needs this step.</Note>
-
 AWS License Manager needs a service-linked role in your AWS account. Create it once for each account:
 
 ```shell
@@ -45,10 +45,6 @@ aws iam create-service-linked-role --aws-service-name license-manager.amazonaws.
 If the role exists already, the command fails. You can ignore that error. Opening License Manager in the AWS console also creates the role.
 
 ## Create the service account and IAM role
-
-<Note>
-  Only the Enterprise Edition needs this step. With the Community Edition, the chart makes the `coral` ServiceAccount, and Coral needs no IAM role.
-</Note>
 
 The Enterprise listing runs the `coral` pods as a ServiceAccount that you make. Give it an IAM role with the AWS managed policy `AWSLicenseManagerConsumptionPolicy`. The listing installs Coral in the `coral` namespace. This guide names the ServiceAccount `coral`.
 
@@ -168,9 +164,7 @@ Then open `https://<coral-host>` and sign in.
 
 ## Network access to AWS License Manager
 
-<Note>Only the Enterprise Edition calls AWS License Manager.</Note>
-
-The `coral` pods call AWS License Manager over HTTPS, at `license-manager.<region>.amazonaws.com`, in the region that the pods run in. They connect directly: `coral` does not use `HTTPS_PROXY` for this call. Allow it in your firewall, with the other destinations in [What needs outside access](/getting-started/self-host/kubernetes#what-needs-outside-access).
+With the Enterprise Edition, the `coral` pods call AWS License Manager over HTTPS, at `license-manager.<region>.amazonaws.com`, in the region that the pods run in. They connect directly: `coral` does not use `HTTPS_PROXY` for this call. Allow it in your firewall, with the other destinations in [What needs outside access](/getting-started/self-host/kubernetes#what-needs-outside-access).
 
 ### Private clusters
 
