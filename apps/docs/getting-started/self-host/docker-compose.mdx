@@ -1,7 +1,7 @@
 ---
 title: "Deploying Coral with Docker Compose"
 sidebarTitle: "Docker Compose"
-description: "Deploy Coral for your team with Docker Compose, with SQLite or Postgres, your OIDC identity provider and TLS at your reverse proxy."
+description: "Deploy Coral for your team with Docker Compose, with Built-in Sign-in, SQLite or Postgres, and TLS at your reverse proxy."
 ---
 
 Set up Coral with Docker Compose, with SQLite or Postgres as its database.
@@ -10,15 +10,9 @@ Set up Coral with Docker Compose, with SQLite or Postgres as its database.
 
 ## Before you start
 
+This guide starts with **Built-in Sign-in**, so you need no identity provider to deploy. TLS termination and your host names are the first step that remains. You can [connect an identity provider](/guides/connect-an-identity-provider) later.
+
 - **Hostnames.** Coral serves the UI, its auth server and its MCP server on three public HTTPS URLs. This guide uses `<coral-host>`, `auth.<coral-host>` and `mcp.<coral-host>`. If you only have one hostname, see [Using a single hostname](#using-a-single-hostname).
-- **OIDC client.** Create an OAuth/OIDC client at your identity provider and register this redirect URI:
-
-  ```text
-  https://auth.<coral-host>/auth/oidc/callback
-  ```
-
-  Coral derives the redirect URI from `listeners.auth.public_url`. There is no separate setting for it.
-
 - **Images.** `latest` is the newest stable release. To pin a version, use a tag from the [releases page](https://github.com/withcoral/coral/releases) without the leading `v`, such as `ghcr.io/withcoral/coral:1.0.0`. The images are built for `linux/amd64` only. On an arm64 host, such as an Apple Silicon Mac, add `platform: linux/amd64` to the `coral` and `coral-web` services to run them under emulation. Under emulation with Rosetta, search matches by words only. See [Older CPUs](/getting-started/self-host#older-cpus).
 
 ## Deploy
@@ -42,7 +36,6 @@ services:
       - coral-state:/var/lib/coral
     environment:
       CORAL_SESSION_SIGNING_KEY: ${CORAL_SESSION_SIGNING_KEY} # Used to sign JWT tokens
-      CORAL_OIDC_CLIENT_SECRET: ${CORAL_OIDC_CLIENT_SECRET}
       CORAL_CONFIG: |
         [listeners.grpc]
         bind = "0.0.0.0:14555"
@@ -62,10 +55,7 @@ services:
         signing_key_env = "CORAL_SESSION_SIGNING_KEY"
 
         [auth.provider]
-        issuer = "https://your-idp.example.com"
-        client_id = "..."
-        client_secret_env = "CORAL_OIDC_CLIENT_SECRET"
-        bootstrap_owner_subject = "..."   # `sub` claim of the organization owner; see "Choosing the organization owner"
+        mode = "built-in"
   coral-web:
     image: ghcr.io/withcoral/coral-web:latest
     depends_on:
@@ -120,7 +110,6 @@ services:
       CORAL_DATABASE_URL: postgres://coral:${POSTGRES_PASSWORD}@localhost/coral?host=/var/run/postgresql
       CORAL_CREDENTIALS_KEY: ${CORAL_CREDENTIALS_KEY}
       CORAL_SESSION_SIGNING_KEY: ${CORAL_SESSION_SIGNING_KEY}
-      CORAL_OIDC_CLIENT_SECRET: ${CORAL_OIDC_CLIENT_SECRET}
       CORAL_CONFIG: |
         [listeners.grpc]
         bind = "0.0.0.0:14555"
@@ -143,10 +132,7 @@ services:
         signing_key_env = "CORAL_SESSION_SIGNING_KEY"
 
         [auth.provider]
-        issuer = "https://your-idp.example.com"
-        client_id = "..."
-        client_secret_env = "CORAL_OIDC_CLIENT_SECRET"
-        bootstrap_owner_subject = "..."   # `sub` claim of the organization owner; see "Choosing the organization owner"
+        mode = "built-in"
 
         [database]
         backend = "postgres"
@@ -214,9 +200,6 @@ If your Postgres server uses a custom CA for TLS, add the CA bundle to the Coral
 # openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt -outform DER | base64 -w0
 CORAL_SESSION_SIGNING_KEY=...
 
-# Client secret from your OIDC provider's application settings.
-CORAL_OIDC_CLIENT_SECRET=...
-
 # Coral web session secret, at least 32 characters.
 # openssl rand -hex 32
 CORAL_WEB_SESSION_SECRET=...
@@ -279,18 +262,38 @@ mcp.<coral-host> {
 }
 ```
 
-5. Open the Coral UI in your browser at `https://<coral-host>` and sign in. When the `bootstrap_owner_subject` user signs in before any workspace exists, Coral creates a `General` workspace for you; otherwise, create your first workspace in the Coral UI. Then follow the instructions in the Coral UI to connect an MCP client. Each workspace has its own MCP endpoint:
+5. Claim your deployment as the first organization owner. On first start, while the organization has no owner, `coral` prints a one-time claim link in its startup logs. Read it with `docker compose logs coral`:
+
+   ```text
+   No organization owner yet. To claim this Coral, open: https://auth.<coral-host>/claim?value=...
+   ```
+
+   Open that link in your browser to set your email, name and password. You become the first organization owner, and the claim link never opens again.
+
+   <Note>
+     The claim link lives only in the memory of the `coral` process that printed
+     it. Restarting `coral` replaces an unused claim link. Run one `coral`
+     container until you finish the claim.
+   </Note>
+
+6. Open the Coral UI at `https://<coral-host>`, sign in with your email and password, and create your first workspace. Then follow the instructions in the Coral UI to connect an MCP client. Each workspace has its own MCP endpoint:
 
    ```text
    https://mcp.<coral-host>/workspaces/<workspace-id>/mcp
    ```
 
-## Choosing the organization owner
+## Managing people with Built-in Sign-in
 
-`bootstrap_owner_subject` is the `sub` claim that your identity provider issues for the user who becomes the organization owner. It is not an email address. With Google, it is a numeric account ID. Other providers usually show it as the user ID in their admin console. You can also read it from the `sub` claim of an ID token issued to that user.
+- **Invite teammates.** Open **Settings → Members** from the account menu and click **Invite**. Coral creates each member immediately and shows a one-time **Credential Link** valid for 7 days. Send that link to the person; Coral sends no email. They open it to set their name and password, then sign in at `https://<coral-host>`.
+- **Change or reset a password.** Change your own password from **Profile** in the account menu. If a user loses their password, open **Settings → Members** as an organization owner, select **New link** from their menu and send them the new Credential Link.
+- **Recover an organization owner.** When no organization owner can sign in, run `coral recover-owner` inside the running `coral` container on your host:
 
-- Set it before that user signs in to Coral for the first time. Coral assigns the role at a user's first sign-in and does not change the role of a user who has already signed in. If no workspace exists when that owner signs in, Coral also creates a `General` workspace with that user as its workspace owner.
-- If you do not know the value yet, remove the line. An empty string is not valid and stops Coral from starting. Without an owner, Coral disables organization admin operations.
+  ```shell
+  docker compose exec coral coral recover-owner <owner-email>
+  ```
+
+  Coral prints a 7-day single-use Credential Link for that organization owner.
+- **Connect an identity provider later.** When you are ready to sign in through OIDC or SAML 2.0, follow [Connect an identity provider](/guides/connect-an-identity-provider).
 
 ## Offering a Coral plugin
 
@@ -329,7 +332,7 @@ Your reverse proxy must send the auth server's paths to the auth listener, and e
 	email ops@example.com
 }
 <coral-host> {
-	@auth path /oauth/* /auth/oidc/* /.well-known/oauth-authorization-server /.well-known/jwks.json
+	@auth path /oauth/* /auth/* /claim /credential-link /change-password /.well-known/oauth-authorization-server /.well-known/jwks.json
 	reverse_proxy @auth coral:8779
 	reverse_proxy coral:14556
 }
@@ -342,9 +345,9 @@ Then add `"8443:8443"` to the `ports` of the Caddy service.
 
 With this layout:
 
-- The redirect URI to register is `https://<coral-host>/auth/oidc/callback`.
 - Your users open the UI at `https://<coral-host>:8443`.
 - A workspace's MCP endpoint is `https://<coral-host>/workspaces/<workspace-id>/mcp`.
+- If you later [connect an identity provider](/guides/connect-an-identity-provider), your OIDC redirect URI is `https://<coral-host>/auth/oidc/callback`.
 
 ## Upgrade
 

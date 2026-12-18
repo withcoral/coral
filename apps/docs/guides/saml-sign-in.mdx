@@ -12,7 +12,7 @@ With SAML sign-in (`mode = "saml"`), your users sign in to Coral with SAML 2.0 i
 
 SAML sign-in needs the [Enterprise Edition](/reference/editions) with a valid License. Without a License, Coral runs as the Community Edition: it starts and logs a warning, returns 404 on `/auth/saml/metadata`, and refuses every sign-in with `saml_needs_enterprise`. Coral deletes nothing; once you add a License and restart Coral, SAML sign-in works again. See [Run without a License](/reference/editions#run-without-a-license).
 
-For the full list of `[auth.provider]` keys and defaults, see the [configuration reference](/reference/configuration#sign-in-with-saml).
+For the full list of `[auth.provider]` keys and defaults, see the [configuration reference](/reference/configuration#sign-in-with-saml). To move an existing Built-in Sign-in deployment to SAML, see [Connect an identity provider](/guides/connect-an-identity-provider).
 
 ## Before you start
 

@@ -630,14 +630,28 @@ The Coral UI keeps your users signed in through a web session that Coral holds. 
 
 `mode` sets how your users sign in. A deployment uses one sign-in mode at a time.
 
+- With `mode = "built-in"`, Coral checks passwords itself with no identity provider. See [Built-in Sign-in](#built-in-sign-in).
 - Without `mode`, or with `mode = "oidc"`, Coral signs users in through an OIDC identity provider. See [Sign in with OIDC](#sign-in-with-oidc).
 - With `mode = "saml"`, Coral signs users in with SAML 2.0. See [Sign in with SAML](#sign-in-with-saml).
 
 Each mode accepts only its own keys. If `[auth.provider]` holds a key that the mode does not know, such as a key of another mode, Coral does not start. The error names the key and the mode. For example, `required_claims` and `[auth.provider.access_token]` apply to OIDC only.
 
+#### Built-in Sign-in
+
+With `mode = "built-in"`, Coral signs users in with email and password, with no identity provider. Built-in Sign-in is available in every [edition](/reference/editions) and accepts no other keys under `[auth.provider]`:
+
+```toml
+[auth.provider]
+mode = "built-in"
+```
+
+- On first start while no organization owner exists, Coral prints a one-time claim link in its startup logs (`<listeners.auth.public_url>/claim?value=...`).
+- To issue a 7-day single-use Credential Link when no organization owner can sign in, run `coral recover-owner <owner-email>` beside the running server.
+- To move a Built-in Sign-in deployment to OIDC or SAML 2.0, see [Connect an identity provider](/guides/connect-an-identity-provider). Once any user holds an identifier from an identity provider, Coral refuses to start with `mode = "built-in"`.
+
 #### Sign in with OIDC
 
-These keys apply when `mode` is omitted or set to `"oidc"`.
+These keys apply when `mode` is omitted or set to `"oidc"`. For step-by-step setup or moving from Built-in Sign-in, see [Connect an identity provider](/guides/connect-an-identity-provider).
 
 | Key                       | Description                                                                                                                   | Required                                                                                                           | Default                          |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | -------------------------------- |

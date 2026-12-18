@@ -18,9 +18,10 @@ To try Coral without a Postgres server, use [Docker Compose](/getting-started/se
 
 ## Prerequisites
 
+This guide starts with **Built-in Sign-in**, so you need no identity provider to install. Postgres, routing and TLS for your host names are the first step that remains. You can [connect an identity provider](/guides/connect-an-identity-provider) (OIDC, or [SAML 2.0](/guides/saml-sign-in) in the [Enterprise Edition](/reference/editions)) later.
+
 - **Kubernetes 1.35 or later**, and Helm 3.8 or later.
 - **Postgres**, with pgvector 0.7 or later and `pg_trgm`. Create both extensions in Coral's database before you install, or give Coral's database role permission to create them. See [Postgres needs pgvector](/getting-started/self-host#postgres-needs-pgvector). If your server does not have pgvector, set `semantic_search_enabled: false` under `config.search` in your values. Coral connects with `sslmode=verify-full`: if a private CA signs your server's certificate, see [Postgres with a private CA](#postgres-with-a-private-ca).
-- **An OIDC or SAML 2.0 identity provider.** For OIDC, register `https://auth.<coral-host>/auth/oidc/callback` as the redirect URI, or `https://<hosts.auth>/auth/oidc/callback` if you set `hosts.auth`. For SAML 2.0 ([Enterprise Edition](/reference/editions)), register `https://auth.<coral-host>/auth/saml/acs` as the ACS URL and `https://auth.<coral-host>/auth/saml/metadata` as the Audience URI (SP Entity ID), or `https://<hosts.auth>/auth/saml/acs` and `https://<hosts.auth>/auth/saml/metadata` if you set `hosts.auth`.
 - **Routing and TLS** for three hosts: `<coral-host>`, `auth.<coral-host>` and `mcp.<coral-host>`. For example, an ingress controller or a Gateway, with certificates from cert-manager or your load balancer. See [Routing](#routing).
 
 The `coral` image holds the model for [semantic search](/getting-started/self-host#semantic-search), so the pods need no network access to get it.
@@ -48,7 +49,7 @@ Google Kubernetes Engine and Azure Kubernetes Service should work, but Coral doe
    | `CORAL_DATABASE_URL`        | Connection URL of the Postgres database, such as `postgres://coral:PASSWORD@db.example.com:5432/coral?sslmode=verify-full`                       |
    | `CORAL_CREDENTIALS_KEY`     | Encrypts provider credentials. Generate it with `openssl rand -base64 32`. Keep a copy with your database backups.                               |
    | `CORAL_SESSION_SIGNING_KEY` | Signs sign-in tokens. Generate it with the command below.                                                                                         |
-   | `CORAL_OIDC_CLIENT_SECRET`  | The client secret from your OIDC provider. Omit when `config.auth.provider.mode` is `saml`.                                                       |
+   | `CORAL_OIDC_CLIENT_SECRET`  | Optional. The client secret from your OIDC provider. Omit when `config.auth.provider.mode` is `built-in` or `saml`.                               |
    | `CORAL_WEB_SESSION_SECRET`  | Signs the UI's session cookies. Generate it with `openssl rand -hex 32`.                                                                          |
    | `CORAL_RUN_EXECUTOR_TOKEN`  | Lets Run Executors connect to Coral. At least 32 characters. Generate it with `openssl rand -hex 32`. Omit when `runExecutors.enabled` is `false`. |
    | `CORAL_LICENSE`             | Optional. Your License, for the [Enterprise Edition](/reference/editions). Also set `secrets.license.enabled: true`.                              |
@@ -60,7 +61,6 @@ Google Kubernetes Engine and Azure Kubernetes Service should work, but Coral doe
      --from-literal=CORAL_DATABASE_URL='postgres://coral:PASSWORD@db.example.com:5432/coral?sslmode=verify-full' \
      --from-literal=CORAL_CREDENTIALS_KEY="$(openssl rand -base64 32)" \
      --from-literal=CORAL_SESSION_SIGNING_KEY="$(openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt -outform DER | base64 | tr -d '\n')" \
-     --from-literal=CORAL_OIDC_CLIENT_SECRET='...' \
      --from-literal=CORAL_WEB_SESSION_SECRET="$(openssl rand -hex 32)" \
      --from-literal=CORAL_RUN_EXECUTOR_TOKEN="$(openssl rand -hex 32)"
    ```
@@ -72,16 +72,19 @@ Google Kubernetes Engine and Azure Kubernetes Service should work, but Coral doe
    ```yaml
    host: <coral-host>
 
+   # Run one coral pod until you claim the first organization owner,
+   # then remove this block to use the default 2 replicas.
+   coral:
+     replicas: 1
+
    # Coral's config.toml. See the configuration reference.
    config:
      auth:
        provider:
-         issuer: https://your-idp.example.com
-         client_id: "..."
-         bootstrap_owner_subject: "..."
+         mode: built-in
    ```
 
-   The chart writes the listeners, the database, the secrets and the Run Executor settings of `config.toml`. Set any other [Coral setting](/reference/configuration) under `config`. For SAML 2.0 sign-in ([Enterprise Edition](/reference/editions)), set `mode: saml`, `idp_entity_id`, `sign_in_url` and `certificates` under `config.auth.provider`, add `CORAL_LICENSE` to your Secret, and set `secrets.license.enabled: true`. The install fails if `config` sets a key that the chart writes, or if your values have a key that the chart does not know. The chart's [`values.yaml`](https://github.com/withcoral/coral/blob/main/charts/coral/values.yaml) lists every value.
+   The chart writes the listeners, the database, the secrets and the Run Executor settings of `config.toml`. Set any other [Coral setting](/reference/configuration) under `config`. To configure OIDC or SAML 2.0 instead, see [Connect an identity provider](/guides/connect-an-identity-provider) and [Sign in with SAML](/guides/saml-sign-in). The install fails if `config` sets a key that the chart writes, or if your values have a key that the chart does not know. The chart's [`values.yaml`](https://github.com/withcoral/coral/blob/main/charts/coral/values.yaml) lists every value.
 
    By default, sign-in uses `auth.<coral-host>` and MCP uses `mcp.<coral-host>`. To use other hosts, set `hosts.auth` and `hosts.mcp`.
 
@@ -96,7 +99,30 @@ Google Kubernetes Engine and Azure Kubernetes Service should work, but Coral doe
 
    Run `helm upgrade` with the same arguments as `helm install` to apply a change to your values.
 
-6. Open the Coral UI at `https://<coral-host>` and sign in. When the `bootstrap_owner_subject` user signs in before any workspace exists, Coral creates a `General` workspace for you; otherwise, create your first workspace in the Coral UI. Then follow the instructions in the Coral UI to connect an MCP client through `https://mcp.<coral-host>`, or `https://<hosts.mcp>` if you set `hosts.mcp`.
+6. Claim your deployment as the first organization owner. While the organization has no owner, the `coral` pod prints a one-time claim link in its startup logs:
+
+   ```shell
+   kubectl logs -n coral deploy/coral
+   ```
+
+   Look for `No organization owner yet. To claim this Coral, open: https://auth.<coral-host>/claim?value=...`. Open that link in your browser to set your email, name and password. You become the first organization owner, and the claim link never opens again.
+
+   Each `coral` pod holds its own claim link in memory and accepts only its own, which is why `coral.replicas` starts at `1`. Once you finish the claim, remove `coral.replicas: 1` from `values.yaml` and run `helm upgrade` to scale back to 2 replicas.
+
+7. Open the Coral UI at `https://<coral-host>`, sign in with your email and password, and create your first workspace. Then follow the instructions in the Coral UI to connect an MCP client through `https://mcp.<coral-host>`, or `https://<hosts.mcp>` if you set `hosts.mcp`.
+
+### Managing people with Built-in Sign-in
+
+- **Invite teammates.** Open **Settings → Members** from the account menu and click **Invite**. Coral creates each member immediately and shows a one-time **Credential Link** valid for 7 days. Send that link to the person; Coral sends no email. They open it to set their name and password, then sign in at `https://<coral-host>`.
+- **Change or reset a password.** Change your own password from **Profile** in the account menu. If a user loses their password, open **Settings → Members** as an organization owner, select **New link** from their menu and send them the new Credential Link.
+- **Recover an organization owner.** When no organization owner can sign in, run `coral recover-owner` in a running `coral` pod:
+
+  ```shell
+  kubectl exec -n coral deploy/coral -- coral recover-owner <owner-email>
+  ```
+
+  Coral prints a 7-day single-use Credential Link for that organization owner.
+- **Connect an identity provider later.** When you are ready to sign in through OIDC or SAML 2.0, follow [Connect an identity provider](/guides/connect-an-identity-provider).
 
 ### Install without Helm
 
@@ -210,7 +236,7 @@ tls:
     key: ca.crt
 ```
 
-The pods trust this CA as well as the public CAs, so they still reach your OIDC provider. Restart the pods after you change the CA.
+The pods trust this CA as well as the public CAs, so they still reach external providers and your identity provider. Restart the pods after you change the CA.
 
 ### Examples
 
@@ -349,8 +375,8 @@ spec:
         key: rds!db-0123abcd-4567-89ef-0123-456789abcdef
         property: password
   # A JSON object with CORAL_CREDENTIALS_KEY, CORAL_SESSION_SIGNING_KEY,
-  # CORAL_OIDC_CLIENT_SECRET, CORAL_WEB_SESSION_SECRET and
-  # CORAL_RUN_EXECUTOR_TOKEN, and CORAL_LICENSE if you have a License.
+  # CORAL_WEB_SESSION_SECRET and CORAL_RUN_EXECUTOR_TOKEN, plus
+  # CORAL_OIDC_CLIENT_SECRET for OIDC and CORAL_LICENSE if you have a License.
   dataFrom:
     - extract:
         key: coral/prod
@@ -749,7 +775,7 @@ You can run Coral in a cluster that cannot reach the internet. Pull the images f
 | Destination                                                  | Called by              | When                                                                                                                  |
 | ------------------------------------------------------------ | ---------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | Your Postgres server                                         | `coral`                | Always                                                                                                                |
-| Your OIDC provider                                           | `coral`                | When a user signs in                                                                                                  |
+| Your OIDC provider                                           | `coral`                | Only when you use OIDC sign-in; not needed with Built-in Sign-in                                                      |
 | `auth.<coral-host>`, or `hosts.auth`                         | `coral`, `coral-web`   | When a user signs in. The pods call it through your routing, so they must reach its address.                          |
 | Each provider's API, and its OAuth authorization server      | `coral`                | When a program calls a provider's tool, and when a user connects an account                                           |
 | An OpenAPI document or MCP server URL                        | `coral`                | When a user adds a provider from a URL                                                                                |

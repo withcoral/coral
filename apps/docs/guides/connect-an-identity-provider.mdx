@@ -1,0 +1,96 @@
+---
+title: "Connect an identity provider"
+description: "Move a Built-in Sign-in deployment to an OIDC or SAML 2.0 identity provider, or configure OIDC on a new deployment."
+---
+
+A Coral deployment uses one sign-in mode at a time. When you move from Built-in Sign-in to an OIDC or [SAML 2.0](/guides/saml-sign-in) identity provider, your existing users keep their organization role, workspace memberships, provider accounts and history.
+
+<Warning>
+  There is no way back after the first person joins. Once any user holds an
+  identifier from an identity provider, Coral refuses to start with
+  `mode = "built-in"`.
+</Warning>
+
+## Before you move from Built-in Sign-in
+
+Complete both checks while `mode = "built-in"` is still active:
+
+1. **Check each email on the Members page.** As an organization owner, open **Settings → Members** from the account menu, check every member's email and update any wrong address with **Change email**. This matters most for invited members who have not set a password yet: Coral matches them by their verified email from your identity provider.
+2. **Test that every organization owner can sign in.** Sign in with your current Coral email and password (for example in a private browser window, not only through an existing session), and ask every other organization owner to do the same. If an owner cannot sign in, issue a **Credential Link** with **New link** on **Settings → Members** — or run `coral recover-owner <owner-email>` — while `mode = "built-in"` is still active (`coral recover-owner` only runs in Built-in Sign-in mode).
+
+## Set up your identity provider
+
+- **OIDC.** Create an OAuth/OIDC application at your identity provider (such as Okta, Google Workspace or WorkOS) and register this redirect URI:
+
+  ```text
+  https://auth.<coral-host>/auth/oidc/callback
+  ```
+
+  Coral derives the redirect URI from `listeners.auth.public_url`. If you set a custom auth host or use a [single hostname](/getting-started/self-host/docker-compose#using-a-single-hostname), replace `auth.<coral-host>` with that host.
+
+- **SAML 2.0** ([Enterprise Edition](/reference/editions)). Follow [Sign in with SAML](/guides/saml-sign-in) to register Coral and configure `mode = "saml"`, then continue with [First sign-in after the move](#first-sign-in-after-the-move).
+
+## Switch Coral to OIDC and restart
+
+<Tabs>
+<Tab title="Docker Compose">
+
+1. Add `CORAL_OIDC_CLIENT_SECRET=...` to your `.env` file and pass `CORAL_OIDC_CLIENT_SECRET: ${CORAL_OIDC_CLIENT_SECRET}` under `coral.environment` in your compose file.
+2. Replace `[auth.provider]` in `CORAL_CONFIG` (remove `mode = "built-in"`):
+
+   ```toml
+   [auth.provider]
+   issuer = "https://your-idp.example.com"
+   client_id = "..."
+   client_secret_env = "CORAL_OIDC_CLIENT_SECRET"
+   ```
+
+3. Restart Coral with `docker compose up -d`.
+
+</Tab>
+<Tab title="Kubernetes (Helm)">
+
+1. Add `CORAL_OIDC_CLIENT_SECRET` to your release Secret:
+
+   ```shell
+   kubectl -n coral patch secret coral --type merge \
+     -p '{"stringData":{"CORAL_OIDC_CLIENT_SECRET":"..."}}'
+   ```
+
+2. Replace `config.auth.provider` in `values.yaml` (the chart writes `client_secret_env` for you):
+
+   ```yaml
+   host: <coral-host>
+
+   config:
+     auth:
+       provider:
+         issuer: https://your-idp.example.com
+         client_id: "..."
+   ```
+
+3. Run `helm upgrade` with your values file to roll the `coral` pods.
+
+</Tab>
+</Tabs>
+
+See [`[auth.provider]`](/reference/configuration#sign-in-with-oidc) for all OIDC settings, including `admission = "invited"` and `required_claims`.
+
+<Note>
+  **New deployments only:** omit `bootstrap_owner_subject` when moving from
+  Built-in Sign-in, because your existing organization owners keep their role
+  when they join. On a brand-new deployment with no organization owner yet, set
+  `bootstrap_owner_subject` to the identity provider's `sub` claim (not an email
+  address) before that user signs in for the first time. Coral assigns the
+  organization owner role and creates a `General` workspace when no workspace
+  exists yet.
+</Note>
+
+## First sign-in after the move
+
+- **Users with a password type their Coral email and password once more.** At their first sign-in through the identity provider, Coral shows **Link your existing account**. They enter the email and password they used with Built-in Sign-in to join their existing Coral user, keeping their organization role, workspace memberships, provider accounts and history. Their email at the identity provider does not have to match their previous Coral email. Joining retires their password and any unused Credential Link.
+- **New users without an existing Coral user** click **Continue as a new user**. Do not choose this if you have an existing Coral user: Coral cannot merge two users later.
+- **Forgotten password before joining.** While a user still holds a password and has not joined, an organization owner can still select **New link** for them on **Settings → Members** so they can set a new password and join.
+- **Invited members without a password.** A member invited under Built-in Sign-in who never set a password joins automatically without a password when their verified email from the identity provider matches their invited email.
+- **Active sessions stay signed in.** Switching sign-in modes ends no session. Open Coral UI sessions and connected MCP clients keep working until their refresh grant ends.
+- **No way back.** Once the first person joins through the identity provider, Coral refuses to start with `mode = "built-in"`. Once every password user has joined or been removed, the join page no longer appears.

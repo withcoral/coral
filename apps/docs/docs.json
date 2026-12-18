@@ -113,6 +113,7 @@
           "guides/concepts",
           "guides/permissions",
           "guides/notifications",
+          "guides/connect-an-identity-provider",
           "guides/saml-sign-in",
           {
             "group": "Providers",
