@@ -21,6 +21,10 @@ export interface ActionResult {
   message?: string
   /** The people a batch refused, so the dialog keeps only them for a retry. */
   refused?: string[]
+  /** The refused people whom Coral cannot find in the organization, so the dialog marks them. */
+  notFound?: string[]
+  /** Shows `error` as a warning: nothing failed, but the dialog needs you to act. */
+  warning?: boolean
   agentDisplayName?: string
   mcpEndpoint?: string
 }

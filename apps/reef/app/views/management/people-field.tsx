@@ -24,6 +24,7 @@ export function PeopleField({
   value,
   onChange,
   acceptTyped,
+  warning,
 }: {
   /** The form field name. */
   name: string
@@ -34,6 +35,8 @@ export function PeopleField({
   onChange: (values: string[]) => void
   /** Turns typed text that the list does not offer into a value, or null. Omit it to offer only the list. */
   acceptTyped?: (text: string) => string | null
+  /** The warning on a value's chip, such as why the form refused it, or null for none. */
+  warning?: (value: string) => string | null
 }) {
   const id = useId()
   const [query, setQuery] = useState('')
@@ -123,11 +126,11 @@ export function PeopleField({
                 Array.isArray(chosen)
                   ? chosen.map((item, _, all) => {
                       // Two chips with one name show their emails too.
-                      const { name: chipName, label: full } = entryOf(item)
+                      const { name: chipName, label: full, value: v } = entryOf(item)
                       const twin = all.some((o) => o !== item && entryOf(o).name === chipName)
                       const chip = twin ? full : chipName
                       return (
-                        <Combobox.Chip key={item}>
+                        <Combobox.Chip key={item} warning={warning?.(v) ?? undefined}>
                           <Combobox.ChipLabel>{chip}</Combobox.ChipLabel>
                           <Combobox.ChipRemove aria-label={`Remove ${chip}`} />
                         </Combobox.Chip>
@@ -140,6 +143,27 @@ export function PeopleField({
               id={id}
               bare
               maxLength={320}
+              // Pasted text with more than one email adds each of them, so you
+              // can paste a list from a sheet or an email's recipients.
+              onPaste={(event) => {
+                if (!acceptTyped) return
+                const found = (event.clipboardData.getData('text').match(EMAILS) ?? []).map(
+                  (text) => text.replace(/^mailto:/i, '').replace(/[.:!?]+$/, ''),
+                )
+                if (found.length < 2) return
+                // The text you were typing stays as it is.
+                event.preventDefault()
+                const seen = new Set(value.map((v) => v.toLowerCase()))
+                const added: string[] = []
+                for (const text of found) {
+                  const v = acceptTyped(text)
+                  // The same limit as typing, which the input's maxLength sets.
+                  if (!v || v.length > 320 || seen.has(v.toLowerCase())) continue
+                  seen.add(v.toLowerCase())
+                  added.push(v)
+                }
+                if (added.length > 0) onChange([...value, ...added])
+              }}
               placeholder={value.length > 0 ? '' : placeholder}
             />
           </Combobox.Chips>
@@ -157,6 +181,11 @@ export function PeopleField({
     </div>
   )
 }
+
+// Emails in pasted text, apart from the commas, spaces, quotes and angle
+// brackets that lists and recipient lines put around them. A `mailto:` before
+// one, or a sentence's full stop after it, comes off afterwards.
+const EMAILS = /[^\s,;<>"'()]+@[^\s,;<>"'()]+/g
 
 /** An item's value, its text in the list, and its name on a chip. */
 interface Entry {
