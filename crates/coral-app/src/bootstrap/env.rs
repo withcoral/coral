@@ -118,6 +118,20 @@ pub(crate) fn env_var_name(setting: &str, configured: &str) -> Result<String, St
     Ok(name.to_owned())
 }
 
+/// Validates one environment variable name, or two during a bearer token
+/// rotation, trimming each name through [`env_var_name`].
+pub(crate) fn token_env_names(setting: &str, names: &[String]) -> Result<Vec<String>, String> {
+    if !(1..=2).contains(&names.len()) {
+        return Err(format!(
+            "{setting} must name one environment variable, or two during a rotation"
+        ));
+    }
+    names
+        .iter()
+        .map(|name| env_var_name(setting, name))
+        .collect()
+}
+
 #[expect(
     clippy::disallowed_methods,
     reason = "coral-app is the single owner of process environment access."

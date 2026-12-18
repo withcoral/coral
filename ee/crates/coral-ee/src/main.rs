@@ -40,6 +40,7 @@ fn extensions(edition: coral_edition::EditionCheck) -> coral_app::Extensions {
         secret_store_kinds,
         sign_in_modes,
         enterprise_features,
+        ..coral_app::Extensions::default()
     }
 }
 

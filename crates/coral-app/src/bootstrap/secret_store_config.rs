@@ -384,6 +384,24 @@ mod tests {
                 "listeners.run_executor.token_env",
             ),
             (
+                "[listeners.mcp]\npublic_url = 'https://mcp.example.test'\n\
+                 [listeners.auth]\npublic_url = 'https://auth.example.test'\n\
+                 [auth.session]\nsigning_key_file = 'session.key'\n\
+                 [auth.provider]\nmode = 'built-in'\n\
+                 [auth.provisioning]\nmode = 'test-directory'\ntoken_env = ' MYCO_PROV '\n"
+                    .to_owned(),
+                "auth.provisioning.token_env",
+            ),
+            (
+                "[listeners.mcp]\npublic_url = 'https://mcp.example.test'\n\
+                 [listeners.auth]\npublic_url = 'https://auth.example.test'\n\
+                 [auth.session]\nsigning_key_file = 'session.key'\n\
+                 [auth.provider]\nmode = 'built-in'\n\
+                 [auth.provisioning]\nmode = 'test-directory'\ntoken_env = ['OTHER_PROV', 'MYCO_PROV']\n"
+                    .to_owned(),
+                "auth.provisioning.token_env",
+            ),
+            (
                 store("vault").replace("'SECRET'", "'MYCO_SECRET'"),
                 "secret_stores[0].secret_env",
             ),
@@ -403,7 +421,13 @@ mod tests {
             );
         }
         validate(&format!(
-            "[credentials]\nkey_env = 'OTHER_KEY'\n{}{env_store}",
+            "[credentials]\nkey_env = 'OTHER_KEY'\n\
+             [listeners.mcp]\npublic_url = 'https://mcp.example.test'\n\
+             [listeners.auth]\npublic_url = 'https://auth.example.test'\n\
+             [auth.session]\nsigning_key_file = 'session.key'\n\
+             [auth.provider]\nmode = 'built-in'\n\
+             [auth.provisioning]\nmode = 'test-directory'\ntoken_env = 'OTHER_PROV'\n\
+             {}{env_store}",
             store("vault")
         ))
         .expect("no named variable is under the prefix");

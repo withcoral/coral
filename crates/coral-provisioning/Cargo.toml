@@ -1,0 +1,35 @@
+[package]
+name = "coral-provisioning"
+description = "The provisioning mode: how a build adds inbound Directory provisioning."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+# The test mode, for tests of the contract and of core. Only dev-dependencies
+# enable it.
+test-support = []
+
+[dependencies]
+axum.workspace = true
+coral-auth.workspace = true
+coral-credentials.workspace = true
+coral-db.workspace = true
+serde.workspace = true
+serde_path_to_error.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+url.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
+tower = { workspace = true, features = ["util"] }

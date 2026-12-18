@@ -20,6 +20,11 @@ use super::sealed_handshake::HandshakeKeys;
 use crate::oauth_resource::CanonicalOauthUrl;
 use coral_auth::SessionTokenIssuer;
 use coral_outbound::{Configured, EndpointUrl};
+use coral_provisioning::{
+    DirectoryLinkAttribute, ProvisioningCredentials, ProvisioningEnvironment, ProvisioningMode,
+    ProvisioningModeFactory, ProvisioningModeName, ProvisioningModes, ProvisioningSettings,
+    SettingError as ProvisioningSettingError,
+};
 use coral_sign_in::{
     Admission, ModeEnvironment, ModeName, ModeSettings, SettingError, SignInMode, SignInModes,
 };
@@ -49,6 +54,7 @@ const CONFLICTING_KEY_SOURCES: &str = "configure only one of signing_key_env or 
 pub struct AuthSettings {
     auth: RawAuthSettings,
     sign_in: SignIn<OidcProviderSettings>,
+    provisioning: Option<ValidatedProvisioningSettings>,
     bind_addr: SocketAddr,
     authorization_server: AuthorizationServerSettings,
 }
@@ -68,6 +74,8 @@ pub(crate) struct RawAuthSettings {
     /// Read by the mode that its `mode` names: [`provider_choice`].
     provider: toml::Table,
     directory: Option<RawDirectorySettings>,
+    /// Read by core and the mode that its `mode` names: [`provisioning_choice`].
+    provisioning: Option<toml::Table>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -146,6 +154,7 @@ impl AuthSettings {
         listener: &AuthListenerSettings,
         web: Option<&WebSettings>,
         modes: &SignInModes,
+        provisioning_modes: &ProvisioningModes,
     ) -> Result<Option<Self>, AuthServerError> {
         let issuer = listener.validate(auth.is_some())?;
         let web_client = web.and_then(WebClient::from_settings);
@@ -157,12 +166,22 @@ impl AuthSettings {
             return Ok(None);
         };
         auth.validate()?;
+        if auth.directory.is_some() && auth.provisioning.is_some() {
+            return Err(config_error(
+                "configure [auth.directory] or [auth.provisioning], not both",
+            ));
+        }
         if let Some(directory) = &mut auth.directory {
             directory.validate()?;
         }
         let issuer =
             issuer.ok_or_else(|| config_error("[auth] requires listeners.auth.public_url"))?;
         let sign_in = provider_choice(std::mem::take(&mut auth.provider), &issuer, modes)?;
+        let provisioning = auth
+            .provisioning
+            .take()
+            .map(|table| provisioning_choice(table, &sign_in, provisioning_modes))
+            .transpose()?;
         if let Some(web) = &web_client {
             // Do not count the derived registration as a duplicate of an
             // explicitly listed audience. Explicit duplicates still fail in
@@ -184,6 +203,7 @@ impl AuthSettings {
         Ok(Some(Self {
             auth,
             sign_in,
+            provisioning,
             bind_addr: listener.bind.unwrap_or(DEFAULT_BIND_ADDR),
             authorization_server,
         }))
@@ -252,6 +272,10 @@ impl AuthSettings {
             .directory
             .map(|directory| directory.resolve(get_var))
             .transpose()?;
+        let provisioning = self
+            .provisioning
+            .map(|provisioning| provisioning.resolve(get_var))
+            .transpose()?;
         let key = self.auth.session.load_signing_key(config_path, get_var)?;
         let access_token_ttl = Duration::from_secs(self.auth.session.access_token_ttl_seconds);
         let session_tokens = SessionTokenIssuer::new(
@@ -270,6 +294,7 @@ impl AuthSettings {
                 refresh_token_ttl: Duration::from_secs(self.auth.session.refresh_token_ttl_seconds),
                 sign_in,
                 directory,
+                provisioning,
                 handshake_keys: Arc::new(handshake_keys),
             },
             session_tokens,
@@ -290,6 +315,7 @@ pub(crate) struct ResolvedAuthSettings {
     refresh_token_ttl: Duration,
     sign_in: SignIn<ResolvedOidcProvider>,
     directory: Option<ResolvedDirectorySettings>,
+    provisioning: Option<ResolvedProvisioningSettings>,
     /// Seals sign-in state into browsers; derived from the session signing key.
     handshake_keys: Arc<HandshakeKeys>,
 }
@@ -398,6 +424,16 @@ impl ResolvedAuthSettings {
 
     /// How an Organization Owner invites people in this deployment.
     pub(crate) fn invite_mode(&self) -> coral_workspace::InviteMode {
+        if let Some(provisioning) = &self.provisioning {
+            if !provisioning.allow_owner_invitations {
+                return coral_workspace::InviteMode::None;
+            }
+            return if self.is_built_in() {
+                coral_workspace::InviteMode::CredentialLink
+            } else {
+                coral_workspace::InviteMode::IdentityProvider
+            };
+        }
         if self.is_built_in() {
             coral_workspace::InviteMode::CredentialLink
         } else if self.admission() == Admission::Invited || self.directory.is_some() {
@@ -410,6 +446,38 @@ impl ResolvedAuthSettings {
     /// Outbound external directory synchronization settings, when configured.
     pub(crate) const fn directory(&self) -> Option<&ResolvedDirectorySettings> {
         self.directory.as_ref()
+    }
+
+    /// The provisioning mode name configured in `[auth.provisioning]`, when
+    /// present.
+    pub(crate) fn provisioning_mode_name(&self) -> Option<ProvisioningModeName> {
+        self.provisioning
+            .as_ref()
+            .map(ResolvedProvisioningSettings::mode_name)
+    }
+
+    /// Resolved `[auth.provisioning]` settings, when configured.
+    #[cfg(test)]
+    pub(crate) const fn provisioning(&self) -> Option<&ResolvedProvisioningSettings> {
+        self.provisioning.as_ref()
+    }
+
+    /// Builds the configured inbound provisioning mode over `database` and
+    /// `clock`, or returns `Ok(None)` when `[auth.provisioning]` is absent.
+    ///
+    /// # Errors
+    /// Returns [`AuthServerError::Config`] when the registered factory rejects
+    /// its settings or environment.
+    pub(super) fn provisioning_mode(
+        &self,
+        database: Arc<coral_db::Database>,
+        clock: Arc<dyn coral_db::Clock>,
+    ) -> Result<Option<Arc<dyn ProvisioningMode>>, AuthServerError> {
+        let Some(provisioning) = &self.provisioning else {
+            return Ok(None);
+        };
+        let coral_url = parse_coral_url(&self.authorization_server.issuer)?;
+        provisioning.build(coral_url, database, clock).map(Some)
     }
 
     pub(super) fn matches_session_token_issuer(&self, issuer: &SessionTokenIssuer) -> bool {
@@ -895,6 +963,250 @@ pub(super) fn invalid_provider(message: impl fmt::Display) -> AuthServerError {
     ))
 }
 
+/// Validated `[auth.provisioning]` configuration before `token_env` values are
+/// read from the environment.
+#[derive(Clone)]
+struct ValidatedProvisioningSettings {
+    factory: Arc<dyn ProvisioningModeFactory>,
+    token_env: Vec<String>,
+    link_by: Option<DirectoryLinkAttribute>,
+    allow_owner_invitations: bool,
+    settings: ProvisioningSettings,
+}
+
+impl ValidatedProvisioningSettings {
+    fn resolve(
+        self,
+        get_var: &impl Fn(&str) -> Result<Option<String>, String>,
+    ) -> Result<ResolvedProvisioningSettings, AuthServerError> {
+        let mut raw_tokens = Vec::with_capacity(self.token_env.len());
+        for env_name in &self.token_env {
+            let raw = Zeroizing::new(
+                get_var(env_name)
+                    .map_err(|_error| {
+                        config_error("auth.provisioning.token_env could not be read")
+                    })?
+                    .ok_or_else(|| {
+                        config_error(format!(
+                            "auth.provisioning.token_env names `{env_name}`, which is not set"
+                        ))
+                    })?,
+            );
+            raw_tokens.push(raw);
+        }
+        let credentials =
+            ProvisioningCredentials::from_tokens(raw_tokens).map_err(|(index, invalid)| {
+                let env_name = self.token_env.get(index).map_or("", String::as_str);
+                config_error(format!(
+                    "auth.provisioning.token_env names `{env_name}`, whose value {invalid}"
+                ))
+            })?;
+        Ok(ResolvedProvisioningSettings {
+            factory: self.factory,
+            credentials,
+            link_by: self.link_by,
+            allow_owner_invitations: self.allow_owner_invitations,
+            settings: self.settings,
+        })
+    }
+}
+
+/// Resolved `[auth.provisioning]` settings holding constant-time bearer token
+/// verifiers and the registered mode factory.
+pub(crate) struct ResolvedProvisioningSettings {
+    factory: Arc<dyn ProvisioningModeFactory>,
+    credentials: ProvisioningCredentials,
+    link_by: Option<DirectoryLinkAttribute>,
+    allow_owner_invitations: bool,
+    settings: ProvisioningSettings,
+}
+
+impl fmt::Debug for ResolvedProvisioningSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ResolvedProvisioningSettings")
+            .field("mode", &self.factory.name())
+            .field("credentials", &self.credentials)
+            .field("link_by", &self.link_by)
+            .field("allow_owner_invitations", &self.allow_owner_invitations)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ResolvedProvisioningSettings {
+    pub(crate) fn mode_name(&self) -> ProvisioningModeName {
+        self.factory.name()
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn link_by(&self) -> Option<DirectoryLinkAttribute> {
+        self.link_by
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn allow_owner_invitations(&self) -> bool {
+        self.allow_owner_invitations
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn credentials(&self) -> &ProvisioningCredentials {
+        &self.credentials
+    }
+
+    fn build(
+        &self,
+        coral_url: Url,
+        database: Arc<coral_db::Database>,
+        clock: Arc<dyn coral_db::Clock>,
+    ) -> Result<Arc<dyn ProvisioningMode>, AuthServerError> {
+        let environment = ProvisioningEnvironment {
+            coral_url,
+            credentials: self.credentials.clone(),
+            link_by: self.link_by,
+            allow_owner_invitations: self.allow_owner_invitations,
+            database,
+            clock,
+        };
+        self.factory
+            .build(&self.settings, environment)
+            .map_err(|error| provisioning_setting_error(self.factory.name().as_str(), &error))
+    }
+}
+
+/// Reads core fields from `[auth.provisioning]` (`mode`, `token_env`,
+/// `link_by`, `allow_owner_invitations`) and validates any remaining keys
+/// against the selected [`ProvisioningModeFactory`].
+fn provisioning_choice(
+    mut table: toml::Table,
+    sign_in: &SignIn<OidcProviderSettings>,
+    modes: &ProvisioningModes,
+) -> Result<ValidatedProvisioningSettings, AuthServerError> {
+    let mode_name = match table.remove("mode") {
+        None => return Err(config_error("auth.provisioning: missing field `mode`")),
+        Some(toml::Value::String(mode)) => mode,
+        Some(_) => return Err(missing_provisioning_mode(None, modes)),
+    };
+    let Some(factory) = modes.get(&mode_name) else {
+        return Err(missing_provisioning_mode(Some(&mode_name), modes));
+    };
+    let token_env = match table.remove("token_env") {
+        None => return Err(config_error("auth.provisioning: missing field `token_env`")),
+        Some(value) => parse_provisioning_token_env(value)?,
+    };
+    let link_by = match table.remove("link_by") {
+        None => None,
+        Some(toml::Value::String(value)) => match value.as_str() {
+            "external_id" => Some(DirectoryLinkAttribute::ExternalId),
+            "user_name" => Some(DirectoryLinkAttribute::UserName),
+            _ => {
+                return Err(invalid_provisioning(
+                    "link_by: must be `external_id` or `user_name`",
+                ));
+            }
+        },
+        Some(_) => return Err(invalid_provisioning("link_by: unsupported value")),
+    };
+    if matches!(sign_in, SignIn::BuiltIn(_)) {
+        if link_by.is_some() {
+            return Err(invalid_provisioning(
+                "link_by cannot be set when auth.provider.mode is `built-in`",
+            ));
+        }
+    } else if link_by.is_none() {
+        return Err(invalid_provisioning(
+            "link_by is required with an Identity Provider sign-in mode (set `external_id` or `user_name`)",
+        ));
+    }
+    let allow_owner_invitations = match table.remove("allow_owner_invitations") {
+        None => false,
+        Some(toml::Value::Boolean(value)) => value,
+        Some(_) => {
+            return Err(invalid_provisioning(
+                "allow_owner_invitations: unsupported value",
+            ));
+        }
+    };
+    let settings = ProvisioningSettings::new(table);
+    factory
+        .validate(&settings)
+        .map_err(|error| provisioning_setting_error(factory.name().as_str(), &error))?;
+    Ok(ValidatedProvisioningSettings {
+        factory: Arc::clone(factory),
+        token_env,
+        link_by,
+        allow_owner_invitations,
+        settings,
+    })
+}
+
+fn parse_provisioning_token_env(value: toml::Value) -> Result<Vec<String>, AuthServerError> {
+    const SETTING: &str = "auth.provisioning.token_env";
+    let names = match value {
+        toml::Value::String(name) => vec![name],
+        toml::Value::Array(items) => {
+            if !(1..=2).contains(&items.len()) {
+                return Err(config_error(format!(
+                    "{SETTING} must name one environment variable, or two during a rotation"
+                )));
+            }
+            items
+                .into_iter()
+                .map(|item| match item {
+                    toml::Value::String(name) => Ok(name),
+                    _ => Err(invalid_provisioning("token_env: unsupported value")),
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        }
+        _ => return Err(invalid_provisioning("token_env: unsupported value")),
+    };
+    crate::bootstrap::token_env_names(SETTING, &names).map_err(config_error)
+}
+
+fn invalid_provisioning(message: impl fmt::Display) -> AuthServerError {
+    AuthServerError::Config(format!(
+        "invalid auth configuration: auth.provisioning.{message}"
+    ))
+}
+
+fn provisioning_setting_error(mode: &str, error: &ProvisioningSettingError) -> AuthServerError {
+    if error.is_unknown() {
+        invalid_provisioning(format!(
+            "{}: not a setting of provisioning mode `{mode}`",
+            error.field()
+        ))
+    } else if error.field().is_empty() {
+        config_error(format!("auth.provisioning: {}", error.reason()))
+    } else {
+        config_error(format!("auth.provisioning.{error}"))
+    }
+}
+
+/// The one refusal for every provisioning `mode` this build lacks, `value`
+/// being the string it holds, if any. It repeats the value only when it has
+/// the form of a provisioning mode's name, since an operator can paste a
+/// secret under the wrong key.
+fn missing_provisioning_mode(value: Option<&str>, modes: &ProvisioningModes) -> AuthServerError {
+    let mut names: Vec<&str> = modes.names().collect();
+    names.sort_unstable();
+    let mode = match value.filter(|value| ProvisioningModeName::is_name(value)) {
+        Some(value) => format!("provisioning mode `{value}`"),
+        None => "such provisioning mode".to_owned(),
+    };
+    if names.is_empty() {
+        invalid_provisioning(format!(
+            "mode: this build has no {mode} (no provisioning modes are available in this build)"
+        ))
+    } else {
+        let names = names
+            .into_iter()
+            .map(|name| format!("`{name}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        invalid_provisioning(format!(
+            "mode: this build has no {mode}. The provisioning modes of this build: {names}"
+        ))
+    }
+}
+
 fn validate_issuer(label: &str, raw: &str, root_only: bool) -> Result<String, AuthServerError> {
     let url = validate_endpoint(label, raw)?;
     if url.as_url().query().is_some() {
@@ -946,7 +1258,7 @@ mod tests {
     use super::*;
 
     use crate::auth::test_config::{PROVIDER, SESSION, test_modes};
-    use crate::bootstrap::{auth_settings, auth_settings_with};
+    use crate::bootstrap::{auth_settings, auth_settings_with, auth_settings_with_modes};
 
     /// Local override of the shared fixture: the trailing slash proves
     /// `validate_issuer` normalizes it away, and the rejection table rewrites
@@ -2259,6 +2571,506 @@ mod tests {
                 "{bad_token:.16}: {error}"
             );
             assert!(!error.contains("secret"), "{bad_token:.16}: {error}");
+        }
+    }
+
+    fn test_provisioning_modes() -> ProvisioningModes {
+        ProvisioningModes::default().with(Arc::new(
+            coral_provisioning::testing::TestProvisioningModeFactory::new(),
+        ))
+    }
+
+    fn resolve_with_modes(
+        raw: &str,
+        sign_in_modes: &SignInModes,
+        provisioning_modes: &ProvisioningModes,
+        get_var: &impl Fn(&str) -> Result<Option<String>, String>,
+    ) -> Result<ResolvedAuthSettings, String> {
+        let temp = signing_key_dir();
+        let settings = auth_settings_with_modes(raw, sign_in_modes, provisioning_modes)?
+            .expect("auth settings");
+        settings
+            .resolve_runtime_dependencies(&temp.path().join("config.toml"), get_var)
+            .map(|(resolved, _issuer)| resolved)
+            .map_err(|error| error.to_string())
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "table test covering every valid [auth.provisioning] + sign-in mode combination"
+    )]
+    fn provisioning_accepts_every_valid_sign_in_combination_and_computes_invite_mode() {
+        use coral_workspace::InviteMode;
+
+        const TOKEN_A: &str = "canary-provisioning-alpha-token-0123456789";
+        const TOKEN_B: &str = "canary-provisioning-bravo-token-0123456789";
+        let env = |name: &str| match name {
+            "PROV_A" => Ok(Some(TOKEN_A.to_owned())),
+            "PROV_B" => Ok(Some(TOKEN_B.to_owned())),
+            _ => Ok(None),
+        };
+        let oidc_open = valid("");
+        let oidc_invited = valid("").replace(
+            "client_id = 'upstream-client'",
+            "client_id = 'upstream-client'\nadmission = 'invited'",
+        );
+        let idp_mode = with_mode("'test'", "sign_in_url = 'https://idp.example.test/start'\n");
+        let built_in = with_mode("'built-in'", "");
+        let sign_in = test_modes();
+        let provisioning = test_provisioning_modes();
+
+        for (
+            case,
+            base,
+            prov_toml,
+            expected_link,
+            expected_allow,
+            expected_invite,
+            expected_tokens,
+        ) in [
+            (
+                "OIDC open + external_id + default allow_owner_invitations",
+                oidc_open.as_str(),
+                "mode = 'test-directory'\ntoken_env = ' PROV_A '\nlink_by = 'external_id'\n",
+                Some(DirectoryLinkAttribute::ExternalId),
+                false,
+                InviteMode::None,
+                1,
+            ),
+            (
+                "OIDC open + user_name + allow_owner_invitations = true + rotated tokens",
+                oidc_open.as_str(),
+                "mode = 'test-directory'\ntoken_env = ['PROV_A', ' PROV_B ']\nlink_by = 'user_name'\nallow_owner_invitations = true\n",
+                Some(DirectoryLinkAttribute::UserName),
+                true,
+                InviteMode::IdentityProvider,
+                2,
+            ),
+            (
+                "OIDC invited + allow_owner_invitations = false suppresses invites",
+                oidc_invited.as_str(),
+                "mode = 'test-directory'\ntoken_env = 'PROV_A'\nlink_by = 'external_id'\nallow_owner_invitations = false\n",
+                Some(DirectoryLinkAttribute::ExternalId),
+                false,
+                InviteMode::None,
+                1,
+            ),
+            (
+                "OIDC invited + allow_owner_invitations = true keeps IdentityProvider",
+                oidc_invited.as_str(),
+                "mode = 'test-directory'\ntoken_env = 'PROV_A'\nlink_by = 'external_id'\nallow_owner_invitations = true\n",
+                Some(DirectoryLinkAttribute::ExternalId),
+                true,
+                InviteMode::IdentityProvider,
+                1,
+            ),
+            (
+                "registered IdP mode + external_id + default allow_owner_invitations",
+                idp_mode.as_str(),
+                "mode = 'test-directory'\ntoken_env = 'PROV_A'\nlink_by = 'external_id'\n",
+                Some(DirectoryLinkAttribute::ExternalId),
+                false,
+                InviteMode::None,
+                1,
+            ),
+            (
+                "registered IdP mode + user_name + allow_owner_invitations = true",
+                idp_mode.as_str(),
+                "mode = 'test-directory'\ntoken_env = 'PROV_A'\nlink_by = 'user_name'\nallow_owner_invitations = true\n",
+                Some(DirectoryLinkAttribute::UserName),
+                true,
+                InviteMode::IdentityProvider,
+                1,
+            ),
+            (
+                "built-in without link_by + default allow_owner_invitations",
+                built_in.as_str(),
+                "mode = 'test-directory'\ntoken_env = 'PROV_A'\n",
+                None,
+                false,
+                InviteMode::None,
+                1,
+            ),
+            (
+                "built-in without link_by + allow_owner_invitations = true",
+                built_in.as_str(),
+                "mode = 'test-directory'\ntoken_env = ['PROV_A', 'PROV_B']\nallow_owner_invitations = true\n",
+                None,
+                true,
+                InviteMode::CredentialLink,
+                2,
+            ),
+        ] {
+            let raw = format!("{base}\n[auth.provisioning]\n{prov_toml}");
+            let settings = resolve_with_modes(&raw, &sign_in, &provisioning, &env)
+                .unwrap_or_else(|error| panic!("{case}: {error}"));
+            assert_eq!(settings.invite_mode(), expected_invite, "{case}");
+            let resolved_prov = settings.provisioning().expect("provisioning settings");
+            assert_eq!(
+                resolved_prov.mode_name().as_str(),
+                "test-directory",
+                "{case}"
+            );
+            assert_eq!(resolved_prov.link_by(), expected_link, "{case}");
+            assert_eq!(
+                resolved_prov.allow_owner_invitations(),
+                expected_allow,
+                "{case}"
+            );
+            assert_eq!(resolved_prov.credentials().len(), expected_tokens, "{case}");
+            assert!(
+                resolved_prov
+                    .credentials()
+                    .admits(Some(&format!("Bearer {TOKEN_A}"))),
+                "{case}"
+            );
+            assert_eq!(
+                resolved_prov
+                    .credentials()
+                    .admits(Some(&format!("Bearer {TOKEN_B}"))),
+                expected_tokens == 2,
+                "{case}"
+            );
+            let debug = format!("{resolved_prov:?}");
+            assert!(!debug.contains(TOKEN_A), "{case}: {debug}");
+            assert!(!debug.contains(TOKEN_B), "{case}: {debug}");
+        }
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "table test covering every [auth.provisioning] startup refusal and secret-scrubbing invariant"
+    )]
+    fn provisioning_rejects_invalid_configurations_and_never_echoes_secrets() {
+        const SECRET: &str = "Sk_Live_Prov_0123456789abcdef";
+
+        let oidc = valid("");
+        let idp_mode = with_mode("'test'", "sign_in_url = 'https://idp.example.test/start'\n");
+        let built_in = with_mode("'built-in'", "");
+        let sign_in = test_modes();
+        let registered = test_provisioning_modes();
+        let empty = ProvisioningModes::default();
+
+        for (case, raw, prov_modes, expected) in [
+            (
+                "provisioning without [auth] session/provider",
+                "[auth.provisioning]\nmode = 'test-directory'\ntoken_env = 'PROV_A'\nlink_by = 'external_id'\n"
+                    .to_owned(),
+                &registered,
+                "missing field",
+            ),
+            (
+                "provisioning alongside [auth.directory]",
+                format!(
+                    "{oidc}\n[auth.directory]\nurl = 'https://directory.example.test/v1'\ntoken_env = 'DIR_TOKEN'\n\
+                     [auth.provisioning]\nmode = 'test-directory'\ntoken_env = 'PROV_A'\nlink_by = 'external_id'\n"
+                ),
+                &registered,
+                "configure [auth.directory] or [auth.provisioning], not both",
+            ),
+            (
+                "non-table provisioning section",
+                oidc.replace("[auth]\n", &format!("[auth]\nprovisioning = '{SECRET}'\n")),
+                &registered,
+                "auth.provisioning: unsupported value",
+            ),
+            (
+                "missing mode",
+                format!("{oidc}\n[auth.provisioning]\ntoken_env = 'PROV_A'\nlink_by = 'external_id'\n"),
+                &registered,
+                "auth.provisioning: missing field `mode`",
+            ),
+            (
+                "unknown mode in plain build without provisioning modes",
+                format!("{oidc}\n[auth.provisioning]\nmode = 'test-directory'\ntoken_env = 'PROV_A'\nlink_by = 'external_id'\n"),
+                &empty,
+                "auth.provisioning.mode: this build has no provisioning mode `test-directory`",
+            ),
+            (
+                "unknown mode lists available provisioning modes",
+                format!("{oidc}\n[auth.provisioning]\nmode = 'other-dir'\ntoken_env = 'PROV_A'\nlink_by = 'external_id'\n"),
+                &registered,
+                "auth.provisioning.mode: this build has no provisioning mode `other-dir`. The provisioning modes of this build: `test-directory`",
+            ),
+            (
+                "malformed secret mode is never repeated",
+                format!("{oidc}\n[auth.provisioning]\nmode = '{SECRET}'\ntoken_env = 'PROV_A'\nlink_by = 'external_id'\n"),
+                &empty,
+                "auth.provisioning.mode: this build has no such provisioning mode",
+            ),
+            (
+                "non-string mode is never repeated",
+                format!("{oidc}\n[auth.provisioning]\nmode = 42\ntoken_env = 'PROV_A'\nlink_by = 'external_id'\n"),
+                &registered,
+                "auth.provisioning.mode: this build has no such provisioning mode",
+            ),
+            (
+                "missing token_env",
+                format!("{oidc}\n[auth.provisioning]\nmode = 'test-directory'\nlink_by = 'external_id'\n"),
+                &registered,
+                "auth.provisioning: missing field `token_env`",
+            ),
+            (
+                "empty token_env string",
+                format!("{oidc}\n[auth.provisioning]\nmode = 'test-directory'\ntoken_env = ''\nlink_by = 'external_id'\n"),
+                &registered,
+                "auth.provisioning.token_env must not be empty",
+            ),
+            (
+                "token_env containing '=' never leaks secret",
+                format!("{oidc}\n[auth.provisioning]\nmode = 'test-directory'\ntoken_env = 'BAD={SECRET}'\nlink_by = 'external_id'\n"),
+                &registered,
+                "auth.provisioning.token_env must not contain '=' or NUL",
+            ),
+            (
+                "empty token_env array",
+                format!("{oidc}\n[auth.provisioning]\nmode = 'test-directory'\ntoken_env = []\nlink_by = 'external_id'\n"),
+                &registered,
+                "auth.provisioning.token_env must name one environment variable, or two during a rotation",
+            ),
+            (
+                "three token_env entries",
+                format!("{oidc}\n[auth.provisioning]\nmode = 'test-directory'\ntoken_env = ['A', 'B', 'C']\nlink_by = 'external_id'\n"),
+                &registered,
+                "auth.provisioning.token_env must name one environment variable, or two during a rotation",
+            ),
+            (
+                "non-string token_env",
+                format!("{oidc}\n[auth.provisioning]\nmode = 'test-directory'\ntoken_env = 42\nlink_by = 'external_id'\n"),
+                &registered,
+                "auth.provisioning.token_env: unsupported value",
+            ),
+            (
+                "non-string element inside token_env array",
+                format!("{oidc}\n[auth.provisioning]\nmode = 'test-directory'\ntoken_env = ['PROV_A', 42]\nlink_by = 'external_id'\n"),
+                &registered,
+                "auth.provisioning.token_env: unsupported value",
+            ),
+            (
+                "missing link_by on OIDC",
+                format!("{oidc}\n[auth.provisioning]\nmode = 'test-directory'\ntoken_env = 'PROV_A'\n"),
+                &registered,
+                "auth.provisioning.link_by is required",
+            ),
+            (
+                "missing link_by on registered IdP mode",
+                format!("{idp_mode}\n[auth.provisioning]\nmode = 'test-directory'\ntoken_env = 'PROV_A'\n"),
+                &registered,
+                "auth.provisioning.link_by is required",
+            ),
+            (
+                "link_by external_id rejected on built-in",
+                format!("{built_in}\n[auth.provisioning]\nmode = 'test-directory'\ntoken_env = 'PROV_A'\nlink_by = 'external_id'\n"),
+                &registered,
+                "auth.provisioning.link_by cannot be set when auth.provider.mode is `built-in`",
+            ),
+            (
+                "link_by user_name rejected on built-in",
+                format!("{built_in}\n[auth.provisioning]\nmode = 'test-directory'\ntoken_env = 'PROV_A'\nlink_by = 'user_name'\n"),
+                &registered,
+                "auth.provisioning.link_by cannot be set when auth.provider.mode is `built-in`",
+            ),
+            (
+                "invalid link_by value never echoes secret",
+                format!("{oidc}\n[auth.provisioning]\nmode = 'test-directory'\ntoken_env = 'PROV_A'\nlink_by = '{SECRET}'\n"),
+                &registered,
+                "auth.provisioning.link_by: must be `external_id` or `user_name`",
+            ),
+            (
+                "non-string link_by never echoes value",
+                format!("{oidc}\n[auth.provisioning]\nmode = 'test-directory'\ntoken_env = 'PROV_A'\nlink_by = 99\n"),
+                &registered,
+                "auth.provisioning.link_by: unsupported value",
+            ),
+            (
+                "non-bool allow_owner_invitations never echoes secret",
+                format!("{oidc}\n[auth.provisioning]\nmode = 'test-directory'\ntoken_env = 'PROV_A'\nlink_by = 'external_id'\nallow_owner_invitations = '{SECRET}'\n"),
+                &registered,
+                "auth.provisioning.allow_owner_invitations: unsupported value",
+            ),
+            (
+                "unknown field names mode and never echoes secret",
+                format!("{oidc}\n[auth.provisioning]\nmode = 'test-directory'\ntoken_env = 'PROV_A'\nlink_by = 'external_id'\ntoken = '{SECRET}'\n"),
+                &registered,
+                "auth.provisioning.token: not a setting of provisioning mode `test-directory`",
+            ),
+            (
+                "unknown nested table names mode and never echoes secret",
+                format!("{oidc}\n[auth.provisioning]\nmode = 'test-directory'\ntoken_env = 'PROV_A'\nlink_by = 'external_id'\n[auth.provisioning.extra]\nsecret = '{SECRET}'\n"),
+                &registered,
+                "auth.provisioning.extra: not a setting of provisioning mode `test-directory`",
+            ),
+        ] {
+            let Err(error) = auth_settings_with_modes(&raw, &sign_in, prov_modes) else {
+                panic!("{case}: expected refusal for {raw}");
+            };
+            assert!(
+                error.contains(expected),
+                "{case}: expected `{expected}`, got `{error}`"
+            );
+            assert!(!error.contains(SECRET), "{case}: secret leaked: {error}");
+            assert!(!error.contains("42"), "{case}: literal leaked: {error}");
+            assert!(!error.contains("99"), "{case}: literal leaked: {error}");
+        }
+    }
+
+    #[test]
+    fn provisioning_token_resolution_fails_closed_without_leaking_secrets() {
+        let sign_in = SignInModes::default();
+        let provisioning = test_provisioning_modes();
+        let raw = format!(
+            "{}\n[auth.provisioning]\nmode = 'test-directory'\ntoken_env = ['PROV_A', 'PROV_B']\nlink_by = 'external_id'\n",
+            valid("")
+        );
+        let valid_a = "canary-valid-provisioning-token-alpha-0123456789";
+
+        let unset = resolve_with_modes(&raw, &sign_in, &provisioning, &|name| {
+            Ok((name == "PROV_A").then(|| valid_a.to_owned()))
+        })
+        .err()
+        .expect("missing second rotation token");
+        assert!(
+            unset.contains("auth.provisioning.token_env names `PROV_B`, which is not set"),
+            "{unset}"
+        );
+
+        let unreadable = resolve_with_modes(&raw, &sign_in, &provisioning, &|_| {
+            Err("host-secret-detail".to_owned())
+        })
+        .err()
+        .expect("unreadable token_env");
+        assert!(
+            unreadable.contains("auth.provisioning.token_env could not be read"),
+            "{unreadable}"
+        );
+        assert!(!unreadable.contains("host-secret-detail"), "{unreadable}");
+
+        for bad_token in [
+            "",
+            "short-secret-canary",
+            "canary-secret-with space-0123456789",
+            "canary-secret-newline-0123456789\n",
+            &format!("canary-secret-{}", "x".repeat(16 * 1024)),
+        ] {
+            let error = resolve_with_modes(&raw, &sign_in, &provisioning, &|name| match name {
+                "PROV_A" => Ok(Some(valid_a.to_owned())),
+                "PROV_B" => Ok(Some(bad_token.to_owned())),
+                _ => Ok(None),
+            })
+            .err()
+            .expect("malformed bearer token");
+            assert!(
+                error.contains("auth.provisioning.token_env names `PROV_B`"),
+                "{bad_token:.20}: {error}"
+            );
+            assert!(
+                !error.contains("canary") && !error.contains("secret"),
+                "{bad_token:.20}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn provisioning_forwards_remaining_keys_to_registered_mode_settings() {
+        const SECRET: &str = "Sk_Live_CustomMode_0123456789";
+
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct CustomSettings {
+            max_page_size: u16,
+        }
+
+        struct CustomFactory;
+        struct CustomMode;
+
+        impl ProvisioningMode for CustomMode {
+            fn router(&self) -> axum::Router {
+                axum::Router::new()
+            }
+
+            fn is_enabled(&self) -> bool {
+                true
+            }
+        }
+
+        impl ProvisioningModeFactory for CustomFactory {
+            fn name(&self) -> ProvisioningModeName {
+                ProvisioningModeName::new("custom-dir").expect("valid mode name")
+            }
+
+            fn validate(
+                &self,
+                settings: &ProvisioningSettings,
+            ) -> Result<(), ProvisioningSettingError> {
+                let parsed: CustomSettings = settings.check()?;
+                if parsed.max_page_size == 0 {
+                    return Err(ProvisioningSettingError::new(
+                        "max_page_size",
+                        "must be greater than 0",
+                    ));
+                }
+                Ok(())
+            }
+
+            fn build(
+                &self,
+                settings: &ProvisioningSettings,
+                _environment: ProvisioningEnvironment,
+            ) -> Result<Arc<dyn ProvisioningMode>, ProvisioningSettingError> {
+                self.validate(settings)?;
+                Ok(Arc::new(CustomMode))
+            }
+        }
+
+        let sign_in = SignInModes::default();
+        let modes = ProvisioningModes::default().with(Arc::new(CustomFactory));
+        let base = valid("");
+
+        assert!(
+            auth_settings_with_modes(
+                &format!(
+                    "{base}\n[auth.provisioning]\nmode = 'custom-dir'\ntoken_env = 'PROV_A'\n\
+                     link_by = 'external_id'\nmax_page_size = 100\n"
+                ),
+                &sign_in,
+                &modes,
+            )
+            .expect("valid custom provisioning settings")
+            .is_some()
+        );
+
+        for (extra, expected) in [
+            (
+                String::new(),
+                "auth.provisioning: missing field `max_page_size`",
+            ),
+            (
+                "max_page_size = 0\n".to_owned(),
+                "auth.provisioning.max_page_size: must be greater than 0",
+            ),
+            (
+                format!("max_page_size = '{SECRET}'\n"),
+                "auth.provisioning.max_page_size: unsupported value",
+            ),
+            (
+                format!("max_page_size = 10\nextra = '{SECRET}'\n"),
+                "auth.provisioning.extra: not a setting of provisioning mode `custom-dir`",
+            ),
+        ] {
+            let raw = format!(
+                "{base}\n[auth.provisioning]\nmode = 'custom-dir'\ntoken_env = 'PROV_A'\n\
+                 link_by = 'external_id'\n{extra}"
+            );
+            let error = auth_settings_with_modes(&raw, &sign_in, &modes)
+                .err()
+                .expect("rejected custom provisioning settings");
+            assert!(
+                error.contains(expected),
+                "expected `{expected}`, got `{error}`"
+            );
+            assert!(!error.contains(SECRET), "secret leaked: {error}");
         }
     }
 }

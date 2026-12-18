@@ -1532,3 +1532,71 @@ fn apache_coral_binary_stays_community_with_no_features_when_cloud_is_configured
         .expect("runtime stops after stdin closes");
     assert_eq!(status.code(), Some(0), "{status}");
 }
+
+/// ADR 0033 & #3969: the Apache-2.0 `coral` binary registers no provisioning
+/// modes, so any `[auth.provisioning]` configuration refuses startup before
+/// initializing state or binding listeners, naming a valid unavailable mode
+/// while never echoing malformed values or tokens.
+#[test]
+fn apache_coral_binary_refuses_provisioning_configuration_at_startup() {
+    const TOKEN_ENV: &str = "CORAL_TEST_PROVISIONING_TOKEN";
+    const TOKEN_CANARY: &str = "canary-plain-binary-provisioning-token-0123456789";
+    const SECRET_MODE: &str = "Sk_Live_Secret_Mode_Canary";
+
+    for (case, mode, expected_stderr) in [
+        (
+            "named unavailable mode",
+            "directory",
+            "auth.provisioning.mode: this build has no provisioning mode `directory`",
+        ),
+        (
+            "malformed secret mode",
+            SECRET_MODE,
+            "auth.provisioning.mode: this build has no such provisioning mode",
+        ),
+    ] {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let state_root = temp.path().join("coral-state");
+        write_default_auth_state_root(
+            &state_root,
+            &format!(
+                "issuer = 'https://accounts.example.test'\n\
+                 client_id = 'upstream-client'\n\
+                 client_secret = 'test-secret'\n\
+                 [auth.provisioning]\n\
+                 mode = '{mode}'\n\
+                 token_env = '{TOKEN_ENV}'\n\
+                 link_by = 'external_id'\n"
+            ),
+        );
+
+        let mut command = runtime_command(&state_root);
+        command
+            .env_remove("CORAL_LOCAL_WEB_URL")
+            .env(TOKEN_ENV, TOKEN_CANARY);
+        let output = Command::from_std(command)
+            .timeout(EXIT_TIMEOUT)
+            .output()
+            .expect("run plain coral binary with [auth.provisioning]");
+        assert_eq!(output.status.code(), Some(1), "{case}: {:?}", output.status);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            !stdout.contains("Coral gRPC server listening")
+                && !stdout.contains("Coral MCP HTTP server"),
+            "{case}: refused startup must not serve listeners: {stdout}"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(expected_stderr),
+            "{case}: expected `{expected_stderr}`, got stderr: {stderr}"
+        );
+        assert!(
+            !stderr.contains(TOKEN_CANARY) && !stderr.contains(SECRET_MODE),
+            "{case}: refusal stderr leaked secret: {stderr}"
+        );
+        assert!(
+            !state_root.join("coral.db").exists(),
+            "{case}: refused startup must leave fresh state root uninitialized"
+        );
+    }
+}
