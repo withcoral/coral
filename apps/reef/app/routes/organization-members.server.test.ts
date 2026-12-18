@@ -296,13 +296,15 @@ it('projects roles, upstream disablement, and sole-owner workspaces', async () =
   ])
 })
 
-// Catches: unaccepted invitations or post-migration unjoined users shown as Enabled,
+// Catches: unaccepted invitations or post-migration/pre-added unjoined users shown as Enabled,
+// plain identity-provider pre-additions labeled as Invited without a directory hook,
 // unset credential flags treated as a missing password, Disabled losing precedence,
 // or password and email actions diverging from the rules after a move to an identity provider.
 it.each([
   {
     label: 'credential_link',
     mode: InviteMode.CREDENTIAL_LINK,
+    canResend: false,
     expectedMode: 'credential_link',
     emailEditable: true,
     rows: [
@@ -350,8 +352,51 @@ it.each([
     ] as const,
   },
   {
-    label: 'identity_provider',
+    label: 'identity_provider (without directory hook)',
     mode: InviteMode.IDENTITY_PROVIDER,
+    canResend: false,
+    expectedMode: 'identity_provider',
+    emailEditable: false,
+    rows: [
+      [
+        member('joined', true, OrganizationRole.OWNER, {
+          hasSignInCredential: false,
+          hasUserIdentifier: true,
+        }),
+        { state: 'Enabled', canMakeCredentialLink: false, hasSignInCredential: false },
+      ],
+      [
+        member('unjoinedCred', true, OrganizationRole.MEMBER, {
+          hasSignInCredential: true,
+          hasUserIdentifier: false,
+        }),
+        { state: 'Not joined', canMakeCredentialLink: true, hasSignInCredential: true },
+      ],
+      [
+        member('preAdded', true, OrganizationRole.MEMBER, {
+          hasSignInCredential: false,
+          hasUserIdentifier: false,
+        }),
+        { state: 'Not joined', canMakeCredentialLink: false, hasSignInCredential: false },
+      ],
+      [
+        member('suspended', false, OrganizationRole.MEMBER, {
+          upstreamDisabled: true,
+          hasSignInCredential: false,
+          hasUserIdentifier: false,
+        }),
+        { state: 'Disabled', canMakeCredentialLink: false, hasSignInCredential: false },
+      ],
+      [
+        member('rolling', true, OrganizationRole.MEMBER),
+        { state: 'Enabled', canMakeCredentialLink: false, hasSignInCredential: undefined },
+      ],
+    ] as const,
+  },
+  {
+    label: 'identity_provider (with directory hook)',
+    mode: InviteMode.IDENTITY_PROVIDER,
+    canResend: true,
     expectedMode: 'identity_provider',
     emailEditable: false,
     rows: [
@@ -422,6 +467,7 @@ it.each([
   {
     label: 'none (after moving to an identity provider)',
     mode: InviteMode.NONE,
+    canResend: false,
     expectedMode: 'none',
     emailEditable: false,
     rows: [
@@ -477,12 +523,14 @@ it.each([
   },
 ])(
   'derives member State and Built-in Sign-in action flags in $label mode',
-  async ({ mode, expectedMode, emailEditable, rows }) => {
+  async ({ mode, canResend, expectedMode, emailEditable, rows }) => {
     inviteMode = mode
+    canResendInvitation = canResend
     canChangeEmail = emailEditable
     listedMemberships = rows.map(([m]) => m)
     const result = await loader(authRouteTestArgs(new Request(url), {}))
     expect(result.data.inviteMode).toBe(expectedMode)
+    expect(result.data.canResendInvitation).toBe(canResend)
     expect(result.data.canChangeEmail).toBe(emailEditable)
     expect(
       result.data.memberships.map((m) => [
@@ -605,11 +653,13 @@ it.each([
   expect(result).toMatchObject({ init: { status }, data: { error } })
 })
 
-// Catches: invite submissions dropping Coral's Credential Link, failing to coerce
-// an absent link to null, or dropping the trimmed email and idempotency key.
+// Catches: invite/add submissions dropping Coral's Credential Link, failing to coerce
+// an absent link to null, using invite wording for pre-added members, or dropping the
+// trimmed email and idempotency key.
 it.each([
   [
-    'present',
+    'invite with credential link',
+    {},
     'https://coral.example.com/oauth/credential?token=once',
     {
       error: null,
@@ -618,7 +668,8 @@ it.each([
     },
   ],
   [
-    'absent',
+    'invite without credential link',
+    {},
     undefined,
     {
       error: null,
@@ -626,9 +677,19 @@ it.each([
       message: 'Member invited.',
     },
   ],
-] as const)('passes Coral credentialLink through on invite when %s', async (_, link, expected) => {
+  [
+    'plain identity-provider pre-addition',
+    { mode: 'add' },
+    undefined,
+    {
+      error: null,
+      credential: null,
+      message: 'Member added.',
+    },
+  ],
+] as const)('handles %s', async (_, extraFields, link, expected) => {
   credentialLink = link
-  const result = await invite({ email: ' New@Example.com ' })
+  const result = await invite({ email: ' New@Example.com ', ...extraFields })
   expect(result).toMatchObject({ data: expected })
   expect(invited).toEqual([
     { email: 'New@Example.com', requestId: requestIdFor(requestId, 'new@example.com') },
@@ -655,12 +716,14 @@ it('derives a per-email idempotency key from the invite dialog requestId', async
 it.each([
   [
     'a named current member',
+    {},
     coralRefusal(Code.AlreadyExists, 'EMAIL_HELD', { membership: 'organizationMemberships/ada' }),
     409,
     'ada already uses this email address. Enter a different email address.',
   ],
   [
     'an invited member with no display name yet',
+    {},
     coralRefusal(Code.AlreadyExists, 'EMAIL_HELD', {
       membership: 'organizationMemberships/unnamed',
     }),
@@ -669,23 +732,39 @@ it.each([
   ],
   [
     'a deployment whose sign-in mode forbids invitations',
+    {},
     coralRefusal(Code.FailedPrecondition, 'NOT_ALLOWED_BY_SIGN_IN'),
     409,
     'Your sign-in settings do not allow this action. Reload the page.',
   ],
   [
     'an external directory rate limit',
+    {},
     coralRefusal(Code.ResourceExhausted, 'DIRECTORY_RATE_LIMITED'),
     429,
     'The external directory has too many requests. Wait a moment. Then try again.',
   ],
-] as const)('surfaces invite refusal for %s', async (_, err, status, error) => {
+  [
+    'a generic outage while inviting',
+    {},
+    new ConnectError('UNAVAILABLE', Code.Unavailable),
+    503,
+    'Coral could not invite this person. Coral is not available.',
+  ],
+  [
+    'a generic outage while pre-adding a member',
+    { mode: 'add' },
+    new ConnectError('UNAVAILABLE', Code.Unavailable),
+    503,
+    'Coral could not add this person. Coral is not available.',
+  ],
+] as const)('surfaces invite refusal for %s', async (_, extraFields, err, status, error) => {
   listedMemberships = [
     ...listedMemberships,
     member('unnamed', true, OrganizationRole.MEMBER, { displayName: '', email: 'u@x.io' }),
   ]
   inviteError = err
-  const result = await invite({ email: 'ada@example.com' })
+  const result = await invite({ email: 'ada@example.com', ...extraFields })
   expect(result).toMatchObject({ init: { status }, data: { error } })
   expect('data' in result && result.data).not.toHaveProperty('credential')
 })

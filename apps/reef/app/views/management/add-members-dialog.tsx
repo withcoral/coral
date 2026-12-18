@@ -5,7 +5,12 @@ import { Picker } from '@/wax/components/picker'
 
 import { ActionDialog, ROLE_OPTIONS } from './forms'
 import { PeopleField } from './people-field'
-import type { FormContext, InviteModeView, PersonView } from './types'
+import {
+  sendsOrganizationInvitation,
+  type FormContext,
+  type InviteModeView,
+  type PersonView,
+} from './types'
 import * as styles from './management.css'
 
 /**
@@ -26,6 +31,7 @@ export function AddMembersDialog({
   disabled,
   form,
   inviteMode = 'none',
+  canResendInvitation,
   labelClassName,
 }: {
   /** Organization members who are not in the workspace, or null when you cannot list them. */
@@ -44,6 +50,7 @@ export function AddMembersDialog({
   disabled: boolean
   form: FormContext
   inviteMode?: InviteModeView
+  canResendInvitation?: boolean
   /** Styles the button's label, such as a toolbar's `toolbarActionLabel`. */
   labelClassName?: string
 }) {
@@ -56,6 +63,9 @@ export function AddMembersDialog({
   const noun = role === 'owner' ? 'owner' : 'member'
 
   const canInvite = organizationEmails !== null
+  // An older Coral Instance leaves `canResendInvitation` unset (`undefined`), keeping
+  // the previous release's invite wording during a rolling upgrade (ADR 0046).
+  const sendsInvitation = sendsOrganizationInvitation(inviteMode, canResendInvitation ?? true)
   const known = new Set((organizationEmails ?? []).map(key))
   const disabledKeys = new Set((disabledEmails ?? []).map(key))
   const outsiders = canInvite ? emails.filter((e) => !known.has(key(e))) : []
@@ -91,7 +101,7 @@ export function AddMembersDialog({
         finalFocus={trigger}
         size="l"
         title="Add members"
-        description={addMembersDescription(candidates, inviteMode, canInvite)}
+        description={addMembersDescription(candidates, inviteMode, canInvite, canResendInvitation)}
         submit={emails.length > 1 ? `Add ${emails.length} ${noun}s` : `Add ${noun}`}
         form={form}
         intent="addMember"
@@ -104,15 +114,27 @@ export function AddMembersDialog({
         confirm={
           outsiders.length > 0
             ? {
-                title: one ? 'Invite this person?' : `Invite ${outsiders.length} people?`,
-                description: one
-                  ? 'This person is not in your organization. Invite them to add them to this workspace.'
-                  : 'These people are not in your organization. Invite them to add them to this workspace.',
+                title: sendsInvitation
+                  ? one
+                    ? 'Invite this person?'
+                    : `Invite ${outsiders.length} people?`
+                  : one
+                    ? 'Add this person to your organization?'
+                    : `Add ${outsiders.length} people to your organization?`,
+                description: sendsInvitation
+                  ? one
+                    ? 'This person is not in your organization. Invite them to add them to this workspace.'
+                    : 'These people are not in your organization. Invite them to add them to this workspace.'
+                  : one
+                    ? 'This person is not in your organization. Coral does not send an email or link. Add them to your organization and this workspace.'
+                    : 'These people are not in your organization. Coral does not send an email or link. Add them to your organization and this workspace.',
                 children: (
                   <ul
                     ref={questionList}
                     className={styles.questionList}
-                    aria-label="People to invite"
+                    aria-label={
+                      sendsInvitation ? 'People to invite' : 'People to add to your organization'
+                    }
                   >
                     {outsiders.map((e, index) => (
                       <li key={e} className={styles.questionRow}>
@@ -134,7 +156,7 @@ export function AddMembersDialog({
                   </ul>
                 ),
                 primary: true,
-                submit: 'Invite and add',
+                submit: sendsInvitation ? 'Invite and add' : 'Add to organization',
               }
             : null
         }
@@ -169,7 +191,10 @@ export function AddMembersDialog({
             />
           </div>
         </div>
-        {/* Sent only once you choose to invite: the question stops the form before that. */}
+        {/* Sent only once you choose to invite or add: the question stops the form before that. */}
+        {outsiders.length > 0 && !sendsInvitation && (
+          <input type="hidden" name="mode" value="add" />
+        )}
         {outsiders.map((e) => (
           <input key={e} type="hidden" name="invite" value={e} />
         ))}
@@ -188,12 +213,18 @@ function addMembersDescription(
   candidates: PersonView[] | null,
   inviteMode: InviteModeView,
   canInvite: boolean,
+  canResendInvitation: boolean | undefined,
 ) {
   if (canInvite) return 'Choose people or enter their email.'
   if (inviteMode !== 'none') {
+    // An older Coral Instance leaves `canResendInvitation` unset (`undefined`), keeping
+    // the previous release's invite wording during a rolling upgrade (ADR 0046).
+    const action = sendsOrganizationInvitation(inviteMode, canResendInvitation ?? true)
+      ? 'invite'
+      : 'add'
     return candidates
-      ? 'Choose people or enter their email. If a person has not signed in yet, ask an organization owner to invite them first.'
-      : 'Enter the email of a member of your organization. To add someone new, ask an organization owner to invite them first.'
+      ? `Choose people or enter their email. If a person is not in your organization yet, ask an organization owner to ${action} them first.`
+      : `Enter the email of a member of your organization. To add someone new, ask an organization owner to ${action} them first.`
   }
   return candidates
     ? 'Choose people or enter their email. A person appears here after they sign in to Coral.'

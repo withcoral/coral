@@ -248,8 +248,10 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
             _ => None,
         };
         let directory_available = active_directory_emails.is_some();
+        let can_resend_invitation = self.organization_people.can_resend_invitation();
         let query = OrganizationMembershipQuery {
             active_directory_emails: active_directory_emails.unwrap_or_default(),
+            can_resend_invitation,
             order,
             after,
             size,
@@ -287,7 +289,7 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
             next_page_token,
             invite_mode: invite_mode(self.context.invite_mode).into(),
             can_change_email: self.context.invite_mode.can_change_email(),
-            can_resend_invitation: self.organization_people.can_resend_invitation(),
+            can_resend_invitation,
             applied_order: wire_order.into(),
         }))
     }

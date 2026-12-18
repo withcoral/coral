@@ -64,7 +64,7 @@ pub enum OrganizationMemberState {
     Enabled,
     /// Enabled Membership still awaiting invitation acceptance.
     Invited,
-    /// Enabled Membership with no external identifier while invites are off.
+    /// Enabled Membership with no external identifier when Coral sends no invitation.
     NotJoined,
     /// Suspended by an upstream identity directory.
     Disabled,
@@ -82,32 +82,31 @@ impl OrganizationMemberState {
         }
     }
 
-    /// Classifies one Organization Membership's state for `invite_mode`.
+    /// The state assigned to an enabled but unjoined Membership.
+    ///
+    /// Built-in Sign-in (`CredentialLink`) issues a one-time link, and an
+    /// identity-provider deployment with an outbound directory hook
+    /// (`can_resend_invitation`) sends an invitation; both classify unjoined
+    /// Members as [`Self::Invited`]. Plain identity-provider pre-addition and
+    /// `InviteMode::None` send nothing, so unjoined Members classify as
+    /// [`Self::NotJoined`].
     #[must_use]
-    pub const fn classify(
-        upstream_disabled: bool,
-        invite_mode: InviteMode,
-        has_sign_in_credential: bool,
-        has_user_identifier: bool,
-    ) -> Self {
-        if upstream_disabled {
-            return Self::Disabled;
-        }
+    pub const fn unjoined(invite_mode: InviteMode, can_resend_invitation: bool) -> Self {
         match invite_mode {
-            InviteMode::CredentialLink if !has_sign_in_credential => Self::Invited,
-            InviteMode::IdentityProvider if !has_user_identifier => Self::Invited,
-            InviteMode::None if !has_user_identifier => Self::NotJoined,
-            _ => Self::Enabled,
+            InviteMode::CredentialLink => Self::Invited,
+            InviteMode::IdentityProvider if can_resend_invitation => Self::Invited,
+            InviteMode::IdentityProvider | InviteMode::None => Self::NotJoined,
         }
     }
 
-    /// The rank assigned to an enabled but unjoined Membership for `invite_mode`.
+    /// Classifies one Organization Membership's state from its disabled flag,
+    /// whether the Member has joined, and the deployment's unjoined state.
     #[must_use]
-    pub const fn unjoined_rank(invite_mode: InviteMode) -> u8 {
-        match invite_mode {
-            InviteMode::None => Self::NotJoined.rank(),
-            InviteMode::CredentialLink | InviteMode::IdentityProvider => Self::Invited.rank(),
+    pub const fn classify(upstream_disabled: bool, joined: bool, unjoined: Self) -> Self {
+        if upstream_disabled {
+            return Self::Disabled;
         }
+        if joined { Self::Enabled } else { unjoined }
     }
 }
 
@@ -422,6 +421,11 @@ pub struct OrganizationMembershipQuery {
     /// Normalized emails active in this Organization's upstream directory.
     /// Display evidence only. Never used to grant access or link identities.
     pub active_directory_emails: HashSet<String>,
+    /// Whether an identity-provider deployment sends invitations through an
+    /// outbound directory hook (`can_resend_invitation`). When `false`,
+    /// unjoined identity-provider Members classify as
+    /// [`OrganizationMemberState::NotJoined`].
+    pub can_resend_invitation: bool,
     /// Sort order for the page.
     pub order: MemberOrder,
     /// Continuation cursor matching [`Self::order`].
@@ -1029,5 +1033,50 @@ mod tests {
             AgentCursor::from_cursor(AgentOrder::NameAsc, &agent_cursor.to_cursor()),
             Some(agent_cursor)
         );
+    }
+
+    // Catches: plain identity-provider deployments (without a directory hook)
+    // classifying unjoined Members as Invited instead of NotJoined, or breaking
+    // Built-in Sign-in / directory-backed Invitation classification.
+    #[test]
+    fn organization_member_state_distinguishes_plain_idp_from_sent_invitations() {
+        for (mode, can_resend, expected_unjoined) in [
+            (InviteMode::None, false, OrganizationMemberState::NotJoined),
+            (InviteMode::None, true, OrganizationMemberState::NotJoined),
+            (
+                InviteMode::CredentialLink,
+                false,
+                OrganizationMemberState::Invited,
+            ),
+            (
+                InviteMode::IdentityProvider,
+                false,
+                OrganizationMemberState::NotJoined,
+            ),
+            (
+                InviteMode::IdentityProvider,
+                true,
+                OrganizationMemberState::Invited,
+            ),
+        ] {
+            let unjoined = OrganizationMemberState::unjoined(mode, can_resend);
+            assert_eq!(unjoined, expected_unjoined, "{mode:?} {can_resend}");
+            assert_eq!(
+                OrganizationMemberState::classify(true, false, unjoined),
+                OrganizationMemberState::Disabled
+            );
+            assert_eq!(
+                OrganizationMemberState::classify(true, true, unjoined),
+                OrganizationMemberState::Disabled
+            );
+            assert_eq!(
+                OrganizationMemberState::classify(false, true, unjoined),
+                OrganizationMemberState::Enabled
+            );
+            assert_eq!(
+                OrganizationMemberState::classify(false, false, unjoined),
+                expected_unjoined
+            );
+        }
     }
 }

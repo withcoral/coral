@@ -307,32 +307,16 @@ async fn refresh_profile(
     tx.commit().await.unwrap();
 }
 
-async fn walk_org_members(
+async fn walk_org_members_query(
     directory: &UserDirectory,
     owner: &AuthenticatedUser,
     invite_mode: coral_workspace::InviteMode,
-    order: coral_workspace::MemberOrder,
-    role: Option<OrganizationRole>,
-    state: Option<coral_workspace::OrganizationMemberState>,
-    query: Option<&str>,
+    mut query: coral_workspace::OrganizationMembershipQuery,
 ) -> Vec<UserId> {
-    let mut after = None;
     let mut out = Vec::new();
     loop {
         let page = directory
-            .list_organization_memberships_query(
-                owner,
-                invite_mode,
-                &coral_workspace::OrganizationMembershipQuery {
-                    active_directory_emails: HashSet::new(),
-                    order,
-                    after,
-                    size: coral_db::PageSize::new(2).unwrap(),
-                    role,
-                    state,
-                    query: query.map(str::to_owned),
-                },
-            )
+            .list_organization_memberships_query(owner, invite_mode, &query)
             .await
             .unwrap();
         out.extend(
@@ -343,17 +327,44 @@ async fn walk_org_members(
         match page.next_after {
             Some(cursor) => {
                 let parsed = coral_workspace::MemberCursor::from_organization_cursor(
-                    order,
+                    query.order,
                     &cursor.to_cursor(),
                 )
                 .expect("cursor parses");
                 assert_eq!(parsed, cursor);
-                after = Some(parsed);
+                query.after = Some(parsed);
             }
             None => break,
         }
     }
     out
+}
+
+async fn walk_org_members(
+    directory: &UserDirectory,
+    owner: &AuthenticatedUser,
+    invite_mode: coral_workspace::InviteMode,
+    order: coral_workspace::MemberOrder,
+    role: Option<OrganizationRole>,
+    state: Option<coral_workspace::OrganizationMemberState>,
+    query: Option<&str>,
+) -> Vec<UserId> {
+    walk_org_members_query(
+        directory,
+        owner,
+        invite_mode,
+        coral_workspace::OrganizationMembershipQuery {
+            active_directory_emails: HashSet::new(),
+            can_resend_invitation: false,
+            order,
+            after: None,
+            size: coral_db::PageSize::new(2).unwrap(),
+            role,
+            state,
+            query: query.map(str::to_owned),
+        },
+    )
+    .await
 }
 
 struct OrgMemberQueryFixture {
@@ -555,6 +566,7 @@ async fn accepted_invitation_is_active_before_first_sign_in() {
             "ludo@withcoral.com".to_owned(),
         ]
         .into(),
+        can_resend_invitation: true,
         order: MemberOrder::StateAsc,
         after: None,
         size: coral_db::PageSize::new(1).unwrap(),
@@ -614,46 +626,77 @@ async fn accepted_invitation_is_active_before_first_sign_in() {
     }
 }
 
+async fn walk_state_filter(
+    directory: &UserDirectory,
+    owner: &AuthenticatedUser,
+    invite_mode: coral_workspace::InviteMode,
+    can_resend_invitation: bool,
+    order: coral_workspace::MemberOrder,
+    state: coral_workspace::OrganizationMemberState,
+) -> Vec<UserId> {
+    walk_org_members_query(
+        directory,
+        owner,
+        invite_mode,
+        coral_workspace::OrganizationMembershipQuery {
+            active_directory_emails: HashSet::new(),
+            can_resend_invitation,
+            order,
+            after: None,
+            size: coral_db::PageSize::new(2).unwrap(),
+            role: None,
+            state: Some(state),
+            query: None,
+        },
+    )
+    .await
+}
+
 // Catches: organization membership role/state/query filters misbehaving across
 // invite modes or SQLite/Postgres, or accepting a mismatched cursor shape.
 #[tokio::test]
 async fn organization_memberships_query_filters_and_rejects_mismatched_cursors() {
     use coral_workspace::{
-        InviteMode, MemberCursor, MemberOrder, OrganizationMemberState, OrganizationMembershipQuery,
+        InviteMode as Mode, MemberCursor, MemberOrder, OrganizationMemberState as State,
+        OrganizationMembershipQuery,
     };
 
     let f = org_member_query_fixture().await;
-    assert_eq!(
-        walk_org_members(
+    let unjoined = vec![f.alberto_id.clone(), f.anna_id.clone(), f.brad_id.clone()];
+    for (mode, resend, state, expected) in [
+        (
+            Mode::CredentialLink,
+            false,
+            State::Invited,
+            vec![f.anna_id.clone(), f.brad_id.clone()],
+        ),
+        (Mode::None, false, State::NotJoined, unjoined.clone()),
+        (
+            Mode::IdentityProvider,
+            false,
+            State::NotJoined,
+            unjoined.clone(),
+        ),
+        (Mode::IdentityProvider, false, State::Invited, Vec::new()),
+        (Mode::IdentityProvider, true, State::Invited, unjoined),
+        (Mode::IdentityProvider, true, State::NotJoined, Vec::new()),
+    ] {
+        let got = walk_state_filter(
             &f.directory,
             &f.owner,
-            InviteMode::CredentialLink,
+            mode,
+            resend,
             MemberOrder::NameAsc,
-            None,
-            Some(OrganizationMemberState::Invited),
-            None,
+            state,
         )
-        .await,
-        vec![f.anna_id.clone(), f.brad_id.clone()]
-    );
+        .await;
+        assert_eq!(got, expected, "{mode:?} resend={resend} {state:?}");
+    }
     assert_eq!(
         walk_org_members(
             &f.directory,
             &f.owner,
-            InviteMode::None,
-            MemberOrder::NameAsc,
-            None,
-            Some(OrganizationMemberState::NotJoined),
-            None,
-        )
-        .await,
-        vec![f.alberto_id, f.anna_id.clone(), f.brad_id]
-    );
-    assert_eq!(
-        walk_org_members(
-            &f.directory,
-            &f.owner,
-            InviteMode::CredentialLink,
+            Mode::CredentialLink,
             MemberOrder::NameAsc,
             Some(OrganizationRole::Member),
             None,
@@ -666,7 +709,7 @@ async fn organization_memberships_query_filters_and_rejects_mismatched_cursors()
         walk_org_members(
             &f.directory,
             &f.owner,
-            InviteMode::CredentialLink,
+            Mode::CredentialLink,
             MemberOrder::NameAsc,
             None,
             None,
@@ -679,9 +722,10 @@ async fn organization_memberships_query_filters_and_rejects_mismatched_cursors()
         f.directory
             .list_organization_memberships_query(
                 &f.owner,
-                InviteMode::CredentialLink,
+                Mode::CredentialLink,
                 &OrganizationMembershipQuery {
                     active_directory_emails: HashSet::new(),
+                    can_resend_invitation: false,
                     order: MemberOrder::NameAsc,
                     after: Some(MemberCursor::UserId(f.owner_id)),
                     size: coral_db::PageSize::new(2).unwrap(),
@@ -919,34 +963,46 @@ async fn directory_identifier_only_members_report_has_user_identifier_false_acro
 
     let mut all_four = dir_only_ids.clone();
     all_four.push(dir_with_pw.clone());
-    // `walk_org_members` uses page size 2; 3+ matching members force `next_after`
+    // `walk_state_filter` uses page size 2; 3+ matching members force `next_after`
     // cursor continuation across multiple pages in both `EmailAsc` and `StateAsc`.
     for order in [MemberOrder::EmailAsc, MemberOrder::StateAsc] {
-        for (mode, state, expected) in [
+        for (mode, can_resend, state, expected) in [
             (
                 InviteMode::IdentityProvider,
+                false,
+                OrganizationMemberState::NotJoined,
+                all_four.as_slice(),
+            ),
+            (
+                InviteMode::IdentityProvider,
+                true,
                 OrganizationMemberState::Invited,
                 all_four.as_slice(),
             ),
             (
                 InviteMode::None,
+                false,
                 OrganizationMemberState::NotJoined,
                 all_four.as_slice(),
             ),
             (
                 InviteMode::CredentialLink,
+                false,
                 OrganizationMemberState::Invited,
                 dir_only_ids.as_slice(),
             ),
         ] {
             let mut actual =
-                walk_org_members(&directory, &owner, mode, order, None, Some(state), None).await;
+                walk_state_filter(&directory, &owner, mode, can_resend, order, state).await;
             let mut want = expected.to_vec();
             if order == MemberOrder::StateAsc {
                 actual.sort();
                 want.sort();
             }
-            assert_eq!(actual, want, "{order:?} {mode:?} {state:?}");
+            assert_eq!(
+                actual, want,
+                "{order:?} {mode:?} resend={can_resend} {state:?}"
+            );
         }
     }
 }

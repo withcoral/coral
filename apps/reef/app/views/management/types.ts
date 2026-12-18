@@ -1,5 +1,17 @@
 export type InviteModeView = 'none' | 'credential_link' | 'identity_provider'
 export type MemberState = 'Enabled' | 'Invited' | 'Not joined' | 'Disabled'
+/**
+ * Whether adding an organization member sends an invitation or issues a one-time link.
+ * Plain identity-provider pre-addition creates the membership without sending anything.
+ */
+export function sendsOrganizationInvitation(
+  inviteMode: InviteModeView,
+  canResendInvitation = false,
+): boolean {
+  return (
+    inviteMode === 'credential_link' || (inviteMode === 'identity_provider' && canResendInvitation)
+  )
+}
 export interface PersonView {
   user: string
   name: string

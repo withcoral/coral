@@ -9858,6 +9858,9 @@ pub struct Workspace {
     /// How an Organization Owner invites people in this deployment.
     #[prost(enumeration = "InviteMode", tag = "14")]
     pub invite_mode: i32,
+    /// Whether an Organization Owner can resend an invitation to an unjoined Member.
+    #[prost(bool, optional, tag = "15")]
+    pub can_resend_invitation: ::core::option::Option<bool>,
 }
 /// First-party creation request.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -15167,10 +15170,12 @@ pub enum OrganizationMemberState {
     /// Enabled and joined. Includes accepted invitations before sign-in when
     /// include_directory_status is true and the directory confirms membership.
     Enabled = 1,
-    /// Enabled but awaiting first sign-in. Excludes confirmed acceptances when
-    /// include_directory_status is true and directory status is available.
+    /// Enabled and awaiting an invitation to be accepted. Excludes confirmed
+    /// acceptances when include_directory_status is true and directory status
+    /// is available.
     Invited = 2,
-    /// Enabled with no external identifier while invites are off.
+    /// Enabled with no external identifier when Coral does not send an
+    /// invitation.
     NotJoined = 3,
     /// Suspended by an upstream identity directory.
     Disabled = 4,
