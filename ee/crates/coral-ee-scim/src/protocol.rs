@@ -219,9 +219,9 @@ where
     }
 }
 
-/// SCIM path parameter extractor that reports malformed percent-encoding or
-/// invalid UTF-8 as an RFC 7644 `400 invalidSyntax` JSON error instead of
-/// Axum's default plain-text rejection.
+/// SCIM path parameter extractor that reports invalid UTF-8 or deserialization
+/// failures in path parameters as an RFC 7644 `400 invalidSyntax` JSON error
+/// instead of Axum's default plain-text rejection.
 #[derive(Debug, Clone)]
 pub struct ScimPath<T>(pub T);
 
