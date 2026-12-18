@@ -7,19 +7,20 @@
 //! consumes the link atomically, and renders the completion page.
 
 use std::borrow::Cow;
-use std::fmt::{self, Write as _};
+use std::fmt::Write as _;
 
 use axum::extract::{RawQuery, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;
 use coral_auth::credential_links::{
-    self, CredentialLinkEligibility, CredentialLinkError, InspectedCredentialLink,
+    self, CREDENTIAL_LINK_PATH, CredentialLinkEligibility, CredentialLinkError,
+    InspectedCredentialLink,
 };
 use coral_auth::sign_in_credentials::{NewPassword, PasswordRefusal};
 use coral_db::UnixNanos;
 use coral_telemetry::safe;
 use coral_workspace::ProfileName;
-use url::{Url, form_urlencoded};
+use url::form_urlencoded;
 use zeroize::Zeroizing;
 
 use super::super::query;
@@ -28,38 +29,7 @@ use super::AuthorizationServerHttpState;
 use super::approval_page::{self, BrowserBinding, escape_html, render_template};
 use super::response::{direct_error, direct_server_error};
 
-/// Canonical path on the authorization server for the page behind a Credential Link.
-pub const CREDENTIAL_LINK_PATH: &str = "/credential-link";
-
 const PAGE_TEMPLATE: &str = include_str!("credential_link_page/page.html");
-
-/// The full URL behind a Credential Link, carrying its secret value once.
-pub struct CredentialLinkUrl(Zeroizing<String>);
-
-impl CredentialLinkUrl {
-    /// Exposes the complete URL string (`<auth_public_url>/credential-link?value=<value>`).
-    #[must_use]
-    pub fn expose(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Debug for CredentialLinkUrl {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("CredentialLinkUrl(<redacted>)")
-    }
-}
-
-/// Builds the full URL behind a Credential Link for an authorization server at
-/// `auth_public_url` (`<auth_public_url>/credential-link?value=<value>`).
-#[must_use]
-pub fn credential_link_url(auth_public_url: &Url, value: &str) -> CredentialLinkUrl {
-    let mut url = auth_public_url.clone();
-    url.set_path(CREDENTIAL_LINK_PATH);
-    url.set_fragment(None);
-    url.query_pairs_mut().clear().append_pair("value", value);
-    CredentialLinkUrl(Zeroizing::new(url.into()))
-}
 
 /// Inspects a Credential Link without consuming it and renders the form when usable.
 pub(super) async fn get(
@@ -434,9 +404,8 @@ mod tests {
     };
     use reqwest::StatusCode;
     use reqwest::header::{CONTENT_TYPE, COOKIE, ORIGIN, SET_COOKIE};
-    use url::Url;
 
-    use super::{CREDENTIAL_LINK_PATH, credential_link_url};
+    use super::CREDENTIAL_LINK_PATH;
     use crate::auth::authorization_server::approval_page::APPROVAL_PAGE_STYLES;
     use crate::auth::authorization_server::test_state::{
         assert_approval_page_headers, authenticated, browser, cookie_pair, database, http_state,
@@ -704,20 +673,6 @@ mod tests {
             .expect("one embedded stylesheet")
             .0;
         assert_eq!(styles, APPROVAL_PAGE_STYLES, "{case}");
-    }
-
-    #[test]
-    fn credential_link_url_uses_canonical_path_and_query_parameter_and_redacts_debug() {
-        let base = Url::parse("https://auth.example.test/").unwrap();
-        let secret = "coral_cl_abc+1/2=";
-        let url = credential_link_url(&base, secret);
-        assert_eq!(
-            url.expose(),
-            "https://auth.example.test/credential-link?value=coral_cl_abc%2B1%2F2%3D"
-        );
-        let debug = format!("{url:?}");
-        assert!(!debug.contains(secret));
-        assert!(!debug.contains("coral_cl_"));
     }
 
     #[test]

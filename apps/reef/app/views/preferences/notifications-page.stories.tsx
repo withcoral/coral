@@ -4,7 +4,7 @@ import { expect, fn, within } from 'storybook/test'
 import { NotificationsPage } from './notifications-page'
 
 const meta = {
-  title: 'Reef/Notifications',
+  title: 'Reef/Settings/Notifications',
   component: NotificationsPage,
   parameters: { layout: 'fullscreen' },
   decorators: [
@@ -30,19 +30,6 @@ export const Sending: Story = {
       'true',
     )
     await expect(canvas.getByRole('switch')).toHaveAttribute('aria-disabled', 'true')
-  },
-}
-
-export const Accepted: Story = {
-  args: { enabled: true, status: 'accepted' },
-  play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement)
-    const result = canvas
-      .getAllByRole('status')
-      .find((status) => status.textContent?.includes('push service'))
-    await expect(result).toHaveTextContent('The push service accepted your test notification.')
-    await expect(result).toBeVisible()
-    await expect(result).toAppearBefore(canvas.getByRole('switch'))
   },
 }
 
@@ -76,5 +63,38 @@ export const Unavailable: Story = {
     const canvas = within(canvasElement)
     await expect(canvas.queryByRole('switch')).toBeNull()
     await expect(canvas.getByText('This browser does not support Web Push.')).toBeVisible()
+  },
+}
+
+export const BeforeHomeScreen: Story = {
+  args: {
+    unavailable: 'Add Coral to your Home Screen to get notifications.',
+    homeScreenGuide: true,
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.queryByRole('switch')).toBeNull()
+    const guide = canvas.getByRole('list', { name: 'Add Coral to your Home Screen' })
+    await expect(
+      within(guide)
+        .getAllByRole('listitem')
+        .map((step) => step.textContent),
+    ).toEqual([
+      'Tap Share.',
+      'Tap Add to Home Screen.',
+      'Open Coral from the Home Screen.',
+      'Turn on notifications there.',
+    ])
+  },
+}
+
+export const OldIos: Story = {
+  args: { unavailable: 'You need iOS or iPadOS 16.4 or later to get notifications.' },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.queryByRole('list', { name: 'Add Coral to your Home Screen' })).toBeNull()
+    await expect(
+      canvas.getByText('You need iOS or iPadOS 16.4 or later to get notifications.'),
+    ).toBeVisible()
   },
 }

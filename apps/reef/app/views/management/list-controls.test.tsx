@@ -6,6 +6,7 @@ import {
   comparePeopleByName,
   nextSortDirection,
   nextSortParams,
+  sortWorkspaces,
   useDebouncedQuery,
   useTableSort,
 } from './list-controls'
@@ -128,4 +129,28 @@ describe('list-controls', () => {
     act(() => server.result.current.control.by('email'))
     expect(onUpdate).toHaveBeenCalledWith({ sort: 'email', dir: null })
   })
+})
+
+const ws = (id: string, displayName: string, state: 'active' | 'archived') => ({
+  name: `workspaces/${id}`,
+  displayName,
+  state,
+})
+const rows = [
+  ws('c', 'beta', 'archived'),
+  ws('a', 'Alpha', 'active'),
+  ws('d', 'Beta', 'active'),
+  ws('b', 'alpha', 'archived'),
+]
+
+// Catches: a sort that ignores its direction, keeps state ties out of name
+// order, or leaves two workspaces with one name in no fixed order.
+it.each([
+  ['name', 'ascending', ['a', 'b', 'c', 'd']],
+  // Names that differ only in case tie, and keep their resource-name order.
+  ['name', 'descending', ['c', 'd', 'a', 'b']],
+  ['state', 'ascending', ['a', 'd', 'b', 'c']],
+  ['state', 'descending', ['b', 'c', 'a', 'd']],
+] as const)('sorts workspaces by %s, %s', (column, direction, expected) => {
+  expect(sortWorkspaces(rows, column, direction).map((w) => w.name.slice(-1))).toEqual(expected)
 })

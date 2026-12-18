@@ -1,31 +1,24 @@
 import { useDeferredValue, useRef, useState } from 'react'
 import { CatalogToolbar } from '@/components/catalog'
+import { SettingsPage } from '@/components/settings/settings-page'
 import { Button, Menu, Table } from '@/wax/components'
 import { Picker, type PickerOption } from '@/wax/components/picker'
-import { Pill } from '@/wax/components/pill'
-import { TruncatedList } from '@/components/truncated-list'
 import { StatePill } from './access'
 import { ActionDialog } from './forms'
-import { ManagementLayout, trail } from './layout'
 import {
+  sortWorkspaces,
   useDebouncedQuery,
   useListSearchParams,
   useTableSort,
-  WORKSPACE_STATE_RANK,
-  type SortDirection,
   type WorkspaceListQuery,
   type WorkspaceSortColumn,
   type WorkspaceStateFilter,
 } from './list-controls'
+import { OwnerPills } from './owner-pills'
 import { PeopleField } from './people-field'
-import { personLabel, personName } from './person'
+import { personLabel } from './person'
 import { filterQuery } from '@/wax/utils/filter-query'
-import type {
-  FormContext,
-  OrganizationPersonView,
-  OrganizationWorkspaceView,
-  OwnerView,
-} from './types'
+import type { FormContext, OrganizationPersonView, OrganizationWorkspaceView } from './types'
 
 const STATE_FILTERS: readonly PickerOption<WorkspaceStateFilter>[] = [
   { value: 'all', label: 'All states', icon: 'ListFilter' },
@@ -34,24 +27,6 @@ const STATE_FILTERS: readonly PickerOption<WorkspaceStateFilter>[] = [
 ]
 
 const FILTER_ID = 'workspaces-filter'
-
-function sortWorkspaces(
-  rows: readonly OrganizationWorkspaceView[],
-  column: WorkspaceSortColumn,
-  direction: SortDirection,
-): OrganizationWorkspaceView[] {
-  const way = direction === 'ascending' ? 1 : -1
-  return rows.toSorted((a, b) => {
-    if (column === 'state') {
-      return (
-        way * (WORKSPACE_STATE_RANK[a.state] - WORKSPACE_STATE_RANK[b.state]) ||
-        Table.compareText(a.displayName, b.displayName) ||
-        a.name.localeCompare(b.name)
-      )
-    }
-    return way * Table.compareText(a.displayName, b.displayName) || a.name.localeCompare(b.name)
-  })
-}
 
 /**
  * Every workspace in the organization, for an organization owner. It shows
@@ -118,10 +93,12 @@ export function OrganizationWorkspacesPage({
         sortDirection,
       )
   return (
-    <ManagementLayout breadcrumbs={trail([], 'Workspaces')} titled compact>
-      {/* The toolbar holds the page's title, so it stays when no rows do. */}
+    <SettingsPage
+      title="Workspaces"
+      description="Assign owners to any workspace in your organization. Archive or restore a workspace. You do not have to be a member of it."
+      docsUrl="https://withcoral.com/docs/guides/concepts#workspaces"
+    >
       <CatalogToolbar
-        title="Workspaces"
         filter={{
           id: FILTER_ID,
           label: 'Filter workspaces',
@@ -179,11 +156,7 @@ export function OrganizationWorkspacesPage({
                 <StatePill workspace={w} />
               </Table.Cell>
               <Table.Cell>
-                {w.owners.length === 0 ? (
-                  'No owner'
-                ) : (
-                  <OwnerPills owners={w.owners} currentUser={currentUser} />
-                )}
+                <OwnerPills owners={w.owners} currentUser={currentUser} />
               </Table.Cell>
               <Table.Cell actions>
                 <WorkspaceActions
@@ -200,32 +173,7 @@ export function OrganizationWorkspacesPage({
       {nextPage && (
         <Button.InternalLink to={pageHref('page', nextPage)}>Next workspaces</Button.InternalLink>
       )}
-    </ManagementLayout>
-  )
-}
-
-/** The owners on one line. Owners that do not fit move to a "+N" tooltip. */
-function OwnerPills({ owners, currentUser }: { owners: OwnerView[]; currentUser: string }) {
-  const pill = (o: OwnerView) => {
-    const label = personName(o.profile, currentUser)
-    return (
-      <Pill key={o.user} title={o.profile.email || undefined}>
-        {o.enabled ? label : `${label} · Disabled`}
-      </Pill>
-    )
-  }
-  return (
-    <TruncatedList
-      items={owners}
-      getKey={(o) => o.user}
-      renderItem={pill}
-      renderOverflowContent={(hidden) => hidden.map(pill)}
-      renderOverflowTrigger={(count) => (
-        <Pill as="button" aria-label={`${count} more owners`}>
-          +{count}
-        </Pill>
-      )}
-    />
+    </SettingsPage>
   )
 }
 
@@ -253,7 +201,7 @@ function WorkspaceActions({
     archive: {
       title: 'Archive workspace',
       intent: 'archiveWorkspace',
-      description: `Archiving ${w.displayName} blocks new runs, unsent tool calls and settings changes. Coral keeps the history. You can restore the workspace.`,
+      description: `After you archive ${w.displayName}, it takes no new runs, unsent tool calls or settings changes. Its activity stays. You can restore it here.`,
     },
     restore: {
       title: 'Restore workspace',

@@ -6,7 +6,7 @@ import {
   assertUserAccountRemainsRetired,
   prepareOffboardingAccount,
 } from '../../../support/offboarding.ts'
-import { breadcrumb, programRunner, type RunUpdate } from '../../../support/providers.ts'
+import { programRunner, type RunUpdate } from '../../../support/providers.ts'
 import { WorkspaceRole } from '../../../generated/coral/management/v1/workspace_pb.ts'
 import { openSettings } from '../../../support/settings.ts'
 
@@ -71,7 +71,7 @@ test('Organization owner removes current work across workspaces through Members 
       await page.goto('/')
       await openSettings(page, 'Members')
       await step('Remove the selected organization member', async () => {
-        await breadcrumb(page, 'Members').waitFor()
+        await page.getByRole('heading', { name: 'Members', level: 1, exact: true }).waitFor()
         const row = page
           .getByRole('row')
           // The member's hover title holds the name and the email.

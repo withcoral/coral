@@ -1,9 +1,24 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { isRouteErrorResponse, useFetcher, useNavigate, useRouteError } from 'react-router'
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FocusEvent,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react'
+import {
+  isRouteErrorResponse,
+  useFetcher,
+  useNavigate,
+  useNavigation,
+  useRouteError,
+} from 'react-router'
 import { EmptyPage } from '@/components/empty-page'
 import { useFollowRequiredActions } from '@/lib/use-action-signal'
 import { useRevalidateWhileVisible } from '@/lib/use-revalidate-while-visible'
-import { Button, Dialog, Table, Typography } from '@/wax/components'
+import { Button, Card, Dialog, Table, Typography } from '@/wax/components'
 import { Icon, type IconName } from '@/wax/components/icon'
 import { Pill, type PillColor } from '@/wax/components/pill'
 import { Deadline } from '@/wax/components/deadline'
@@ -141,8 +156,8 @@ function nextPending(approvals: PendingAction[], decided: ApprovalDetail) {
     ?.action.name
 }
 
-/** One row per pending Approval Request, most urgent first. Arguments stay in the review,
- * which the address opens beside the list.
+/** One card per pending Approval Request, most urgent first. Arguments stay in the review,
+ * which the address opens in a drawer over the cards.
  * The page follows the shell's approval revision. While that signal is down, it may be stale,
  * so the page says so and takes no decision. */
 export function ApprovalsPage({
@@ -169,38 +184,30 @@ export function ApprovalsPage({
   /** The workspace's providers, which name each call by its logo and tool. */
   providers?: ProviderMark[]
 }) {
-  // One cursor around both tables, so the arrows move through them as one list.
+  // One cursor around the cards and the history, so the arrows move through them as one list.
   const list = Table.useRowCursor()
   const live = useFollowRequiredActions(workspacePath, 'approvals', revision)
   const history = useHistory(settled, workspacePath)
+  const headingId = useId()
+  const reviewFocus = useShowFocusedReview(selected)
   return (
     <ActionReviewSession request={review?.detail}>
       <ProviderMarksContext value={providers}>
         <PageLayout variant="split" breadcrumbs={trail([], 'Approvals')}>
           <ActivityConnectedContext value={live}>
             <div className={styles.page}>
-              <div className={styles.list} ref={list}>
+              <div className={styles.list} ref={list} {...reviewFocus}>
                 {!live && (
                   <Typography.BodySmall role="status">
                     Approvals are unavailable.
                   </Typography.BodySmall>
                 )}
-                <Table.Container
-                  ariaLabel="Pending approvals"
-                  variant="card"
-                  layout="fixed"
-                  columns={[
-                    {
-                      label: approvals.length
-                        ? `Waiting on you · ${approvals.length}`
-                        : 'Waiting on you',
-                      width: { fill: 1 },
-                    },
-                  ]}
-                >
-                  <Table.Head />
+                <section className={styles.pending} aria-labelledby={headingId}>
+                  <Typography.BodyLargeStrong as="h2" id={headingId}>
+                    {approvals.length ? `Waiting on you · ${approvals.length}` : 'Waiting on you'}
+                  </Typography.BodyLargeStrong>
                   {approvals.length === 0 && live && (
-                    <Table.Status>
+                    <div className={styles.status}>
                       {history.rows.length || history.more || history.unavailable ? (
                         <Typography.Body>Nothing to approve.</Typography.Body>
                       ) : (
@@ -211,18 +218,28 @@ export function ApprovalsPage({
                           description="Requests that need your approval appear here. Decided and expired requests appear below them."
                         />
                       )}
-                    </Table.Status>
+                    </div>
                   )}
-                  <Table.Body>
-                    {approvals.map((pending) => (
-                      <ApprovalRow
-                        key={pending.action.name}
-                        pending={pending}
-                        open={pending.action.name === selected}
-                      />
-                    ))}
-                  </Table.Body>
-                </Table.Container>
+                  {approvals.length > 0 && (
+                    <Card.List aria-label="Pending approvals">
+                      {approvals.map((pending) => (
+                        <ApprovalCard
+                          key={pending.action.name}
+                          pending={pending}
+                          open={pending.action.name === selected}
+                          // A card's buttons leave the Tab order while a review is open: Review
+                          // is how the keyboard moves between cards.
+                          tabbable={selected === null}
+                          // The open card decides only while its drawer's exact read says it can.
+                          unavailable={
+                            pending.action.name === selected &&
+                            !(review?.detail.name === selected && review.detail.actionable)
+                          }
+                        />
+                      ))}
+                    </Card.List>
+                  )}
+                </section>
                 {history.unavailable && (
                   <Typography.BodySmall role="status">
                     Approval history is unavailable.
@@ -285,7 +302,57 @@ export function ApprovalsPage({
   )
 }
 
-/** The review of the request the address opens. After your decision it moves down the list;
+/** With a review open, a card or history row that the keyboard reaches shows its review, so a
+ * control under the drawer never holds focus unseen. A press navigates by itself, so only a
+ * move after a key counts, wherever the key was pressed. */
+function useShowFocusedReview(selected: string | null) {
+  const navigate = useNavigate()
+  const navigation = useNavigation()
+  const byKeyboard = useRef(false)
+  // Where the page is going: the request whose read is loading, else the one it shows.
+  const destination = navigation.location
+    ? new URLSearchParams(navigation.location.search).get(REVIEW_PARAM)
+    : selected
+  useEffect(() => {
+    const key = () => (byKeyboard.current = true)
+    const pointer = () => (byKeyboard.current = false)
+    window.addEventListener('keydown', key, true)
+    window.addEventListener('pointerdown', pointer, true)
+    return () => {
+      window.removeEventListener('keydown', key, true)
+      window.removeEventListener('pointerdown', pointer, true)
+    }
+  }, [])
+  const onFocus = (event: FocusEvent<HTMLElement>) => {
+    const link = event.target
+    if (!selected || !(link instanceof HTMLAnchorElement) || !link.hasAttribute('data-row-link'))
+      return
+    if (!byKeyboard.current) return
+    const request = new URL(link.href).searchParams.get(REVIEW_PARAM)
+    if (request === destination) return
+    void navigate(link.getAttribute('href') ?? '', { replace: true, preventScrollReset: true })
+  }
+  // Enter on a link whose review is already on show goes into that review, as opening it does.
+  // It acts on the key, before the link activates, so no read starts; a click, or a key with a
+  // modifier, keeps the link's own behavior.
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key !== 'Enter' || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
+      return
+    const link = event.target
+    if (!selected || !(link instanceof HTMLAnchorElement) || !link.hasAttribute('data-row-link'))
+      return
+    if (new URL(link.href).searchParams.get(REVIEW_PARAM) !== selected) return
+    const close = document.querySelector<HTMLElement>(
+      `.${styles.drawer} button[aria-label="Close review"]`,
+    )
+    if (!close) return
+    event.preventDefault()
+    close.focus()
+  }
+  return { onFocus, onKeyDown }
+}
+
+/** The review of the request the address opens, over the cards. After your decision it moves down the list;
  * a request that someone else settles stays open, showing its outcome. */
 function ReviewRail({
   approvals,
@@ -334,7 +401,6 @@ function ReviewRail({
   return (
     <Dialog.Rail
       {...drawer}
-      docked
       // With an unsent comment, the rail stays while the review asks whether to discard it.
       onOpenChange={(open) => (!open && unsent ? close() : drawer.onOpenChange(open))}
     >
@@ -344,6 +410,7 @@ function ReviewRail({
           size="xl"
           placement="right"
           fullWidthOnMobile
+          className={styles.drawer}
           ref={popup}
           // As in Activity: focus goes to the close control, so Escape closes the review.
           initialFocus={() =>
@@ -418,36 +485,49 @@ export function ApprovalsErrorBoundary() {
   )
 }
 
-function ApprovalRow({ pending, open }: { pending: PendingAction; open: boolean }) {
+/** The request as a question, its call and deadline, then its decision and its review. The
+ * open card keeps Decline and Approve: they decide the open review's request. */
+function ApprovalCard({
+  pending,
+  open,
+  unavailable,
+  tabbable,
+}: {
+  pending: PendingAction
+  open: boolean
+  unavailable: boolean
+  tabbable: boolean
+}) {
   const { action, run } = pending
   const question = approvalQuestion(run)
   const href = reviewHref(action.name)
   return (
-    <Table.Row to={href} selected={open} preventScrollReset>
-      {/* One cell, so the actions wrap under the request on a narrow screen. */}
-      <Table.Cell wrap>
-        <span className={styles.row}>
-          <span className={styles.request}>
-            <Table.RowLink to={href}>{question}</Table.RowLink>
-            <CallMeta callPath={action.callPath} run={run}>
-              <Deadline at={action.deadline} />
-            </CallMeta>
-          </span>
-          <span className={styles.actions}>
-            {/* The open review decides this request, and keeps your comment. */}
-            {!open && <QuickDecision name={action.name} label={question} />}
-            <Button.InternalLink
-              variant="secondary"
-              to={href}
-              preventScrollReset
-              aria-label={`Review: ${question}`}
-            >
-              Review
-            </Button.InternalLink>
-          </span>
-        </span>
-      </Table.Cell>
-    </Table.Row>
+    <Card.Item data-row-item>
+      <Card.Card title={question} titleLines={3} selected={open}>
+        <CallMeta callPath={action.callPath} run={run}>
+          <Deadline at={action.deadline} />
+        </CallMeta>
+        <div className={styles.actions}>
+          <QuickDecision
+            name={action.name}
+            label={question}
+            unavailable={unavailable}
+            open={open}
+            tabbable={tabbable}
+          />
+          <Button.InternalLink
+            variant="secondary"
+            to={href}
+            preventScrollReset
+            aria-label={`Review: ${question}`}
+            aria-current={open ? 'true' : undefined}
+            rowLink
+          >
+            Review
+          </Button.InternalLink>
+        </div>
+      </Card.Card>
+    </Card.Item>
   )
 }
 

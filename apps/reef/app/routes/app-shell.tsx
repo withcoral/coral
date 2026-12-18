@@ -12,7 +12,7 @@ import type { Route } from './+types/app-shell'
 import { requestAuthContext } from '@/auth/server-context'
 import type { BrowserAuth, RequestAuth } from '@/auth/types'
 import { Sidebar } from '@/components/sidebar'
-import { renewNotifications } from '@/lib/web-push'
+import { closeStaleNotifications, renewNotifications } from '@/lib/web-push'
 import { loadActionCounts } from '@/lib/action-count.server'
 import { LocalDeploymentContext } from '@/lib/deployment'
 import { EditionContext } from '@/lib/edition'
@@ -119,6 +119,19 @@ export default function AppShell({ loaderData }: Route.ComponentProps) {
   }, [loaderData.currentUser])
 
   const actionSignal = useActionSignal(loaderData.actionCounts)
+  // The signal only says when to look. The read of the current requests decides
+  // what is stale, so a count that is missing or behind closes nothing.
+  const closeStale = useEffectEvent((currentUser: string) => {
+    if (loaderData.auth.mode === 'required')
+      void closeStaleNotifications(currentUser).catch(() => {})
+  })
+  const queueRevision = JSON.stringify(
+    Object.entries(actionSignal.counts ?? {}).map(([path, count]) => [path, count?.revisions]),
+  )
+  useEffect(() => {
+    if (loaderData.currentUser) closeStale(loaderData.currentUser)
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- A queue change says when to look again. The effect reads nothing from it.
+  }, [loaderData.currentUser, queueRevision])
   const rootData = useRouteLoaderData('root') as { sidebarIsMinimized: boolean } | undefined
   const location = useLocation()
   const matches = useMatches()
@@ -144,6 +157,7 @@ export default function AppShell({ loaderData }: Route.ComponentProps) {
                 secretStoresEnabled={loaderData.secretStoresEnabled}
                 cloudManaged={Boolean(loaderData.edition?.cloudManaged)}
                 consoleUrl={loaderData.consoleUrl}
+                organizationName={loaderData.edition?.organizationName}
                 newerRelease={loaderData.newerRelease}
                 userName={loaderData.userName}
                 initialIsMinimized={rootData?.sidebarIsMinimized ?? false}

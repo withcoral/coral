@@ -65,7 +65,8 @@ secrets:
   webSessionSecret:
     secretName: ""
     key: CORAL_WEB_SESSION_SECRET
-  # Without a License, Coral runs as the Community Edition.
+  # Without a License, and with config.license.aws_marketplace unset, Coral
+  # runs as the Community Edition.
   license:
     enabled: false
     secretName: ""
@@ -122,7 +123,12 @@ otel:
 # Coral's config.toml, merged on top of the settings the chart writes. The
 # render fails if this sets a key the chart owns. Set at least
 # auth.provider (issuer and client_id for OIDC, or mode: saml with
-# idp_entity_id, sign_in_url and certificates for SAML).
+# idp_entity_id, sign_in_url and certificates for SAML). Set
+# license.aws_marketplace to check a Marketplace Agreement for the Enterprise
+# Edition. For AWS Marketplace override parameters, whose keys refuse
+# underscores, auth.provider.clientId is client_id,
+# license.awsMarketplace is license.aws_marketplace, and its productId is
+# product_id. The render fails if an alias and its key differ.
 config: {}
 
 # A PodDisruptionBudget for each component with 2 or more replicas, so a node
@@ -171,10 +177,18 @@ coral:
 
   # Annotations on the pods.
   podAnnotations: {}
-  # The pods run as their own ServiceAccount, named <release>. Its annotations
-  # can give the pods cloud access, such as eks.amazonaws.com/role-arn for
-  # IRSA. EKS Pod Identity binds to the ServiceAccount's name.
+  # The pods run as their own ServiceAccount, named <release> unless name
+  # says otherwise. Its annotations can give the pods cloud access, such as
+  # eks.amazonaws.com/role-arn for IRSA. EKS Pod Identity binds to the
+  # ServiceAccount's name.
   serviceAccount:
+    # Set create: false to run the pods as a ServiceAccount that you made,
+    # such as with `eksctl create iamserviceaccount`, and name it in name.
+    # The chart then makes none for coral, and takes no annotations.
+    create: true
+    # The ServiceAccount's name. Empty means <release>. It cannot be web's or
+    # the Run Executors' ServiceAccount.
+    name: ""
     annotations: {}
   # More env vars, envFrom sources, volumes and volume mounts for the
   # coral container, as Kubernetes writes them.

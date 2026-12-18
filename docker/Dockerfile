@@ -70,8 +70,8 @@ RUN --mount=type=cache,id=coral-cargo-registry,target=/usr/local/cargo/registry,
     set -eu; \
     test -n "$CORAL_GIT_SHA"; \
     case "$TARGETARCH" in \
-    amd64) v8_sha=b6683e9afcb77fbd8cb2c3acf45d34d52029ab216b332522c95179c12f0fed3c ;; \
-    arm64) v8_sha=c40196bbf182532e583f65b7daf0196fdbb3354e6fac59b31d0539c20f931f3d ;; \
+    amd64) v8_sha=c5182b69b5530da17d086a99deb595509af439cc26cc3612713087ebd75b7894 ;; \
+    arm64) v8_sha=cba08428385cbcd7f62e0ebd47646a65656372d6e762356f7212cb0d5dfafbe7 ;; \
     *) echo "unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; \
     esac; \
     RUSTY_V8_ARCHIVE_SHA256="$v8_sha" cargo build --locked --release -p coral-ee --bin coral-ee; \

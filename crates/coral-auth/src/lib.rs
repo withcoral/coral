@@ -28,8 +28,8 @@
 //!
 //! Every login looks for its User in the store for User Identifiers first. A
 //! Subject that the store lacks is then looked for in `users.subject`, among
-//! the Users that hold no identifier, and linked: the release before this one
-//! writes only that column. A first login mints one random Coral User identity. Concurrent first logins
+//! the Users that hold no sign-in identifier (`subject` or `name_id`) in the
+//! store yet, and linked: the release before this one writes only that column. A first login mints one random Coral User identity. Concurrent first logins
 //! converge on that identity, and later logins preserve it. A subject already
 //! bound to another configured issuer is never rebound automatically. Failed
 //! provisioning commits no directory or Membership change. Only the explicitly
@@ -58,7 +58,10 @@ pub mod user_tokens;
 
 pub use authentication::{AuthenticationError, PrincipalAuthentication, WorkspaceFixedBy};
 pub use session::{IssuedAccessToken, SessionTokenError, SessionTokenIssuer};
-pub use user_identifiers::{UserIdentifier, UserIdentifierKind};
+pub use user_identifiers::{
+    DirectoryIdentifierError, DirectoryIdentifierKind, DirectoryUserNameMatch,
+    StoredDirectoryIdentifiers, UserIdentifier, UserIdentifierKind,
+};
 
 use std::sync::Arc;
 
@@ -1130,8 +1133,12 @@ impl UserDirectory {
     }
 
     /// Finds the current Organization Member matching `email` who holds no
-    /// upstream identity-provider identifier, distinguishing an unjoined
-    /// invitation from a Member holding a Sign-in Credential.
+    /// Identity Provider sign-in identifier, distinguishing an unjoined
+    /// invitation (holding neither any User Identifier nor a Sign-in
+    /// Credential) from a Member holding a Sign-in Credential (even if they
+    /// hold a Directory identifier). A Member holding a Directory identifier
+    /// without a Sign-in Credential is excluded from verified-email join and
+    /// resolves as [`UnboundEmailMember::NotFound`] (ADR 0045).
     ///
     /// The caller must hold [`OrganizationModule::hold_profile_updates_in_transaction`].
     /// Holds the matched Member's Organization Membership before checking for a
@@ -1152,6 +1159,8 @@ impl UserDirectory {
                 }
                 if sign_in_credentials::exists(&mut *tx, &user_id).await? {
                     Ok(UnboundEmailMember::SignInCredential(user_id))
+                } else if user_identifiers::has_any_directory(&mut *tx, &user_id).await? {
+                    Ok(UnboundEmailMember::NotFound)
                 } else {
                     Ok(UnboundEmailMember::UnjoinedInvitation(user_id))
                 }
@@ -1210,7 +1219,9 @@ impl UserDirectory {
         select_unique_email_member(tx, candidates, EmailMatchPolicy::OwnerDesignation).await
     }
 
-    /// Whether `user_id` already holds an upstream identity-provider identifier.
+    /// Whether `user_id` holds an Identity Provider sign-in identifier
+    /// (`subject`, `name_id`, or legacy `users.subject`). Directory identifiers
+    /// alone do not count.
     ///
     /// # Errors
     ///
@@ -1219,15 +1230,17 @@ impl UserDirectory {
         tx: &mut Transaction<'_>,
         user_id: &UserId,
     ) -> Result<bool, Error> {
-        if user_identifiers::has_any(&mut *tx, user_id).await? {
+        if user_identifiers::has_any_sign_in(&mut *tx, user_id).await? {
             return Ok(true);
         }
         repository::has_subject(&mut *tx, user_id).await
     }
 
-    /// Whether any User in the deployment holds an upstream identity-provider
-    /// identifier — either in `user_identifiers` or on an unlinked legacy
-    /// `users` row written by an earlier release during a rolling upgrade.
+    /// Whether any User in the deployment holds an Identity Provider sign-in
+    /// identifier (`subject` or `name_id`) — either in `user_identifiers` or on
+    /// an unlinked legacy `users` row written by an earlier release during a
+    /// rolling upgrade. Directory identifiers alone do not count, leaving
+    /// Built-in Sign-in available (ADR 0045).
     ///
     /// Opens a read snapshot so `SQLite` does not take a write lock.
     ///
@@ -1236,7 +1249,7 @@ impl UserDirectory {
     /// Returns a database failure.
     pub async fn has_any_upstream_identity(database: &Database) -> Result<bool, coral_db::Error> {
         let mut transaction = database.begin_read_snapshot().await?;
-        let exists = user_identifiers::any_exists(&mut transaction).await?
+        let exists = user_identifiers::any_sign_in_exists(&mut transaction).await?
             || repository::any_subject_exists(&mut transaction).await?;
         transaction.commit().await?;
         Ok(exists)
@@ -1258,6 +1271,8 @@ impl UserDirectory {
             match kind {
                 UserIdentifierKind::Subject => subject = Some(value),
                 UserIdentifierKind::NameId => name_id = Some(value),
+                UserIdentifierKind::DirectoryUserName | UserIdentifierKind::DirectoryExternalId => {
+                }
             }
         }
         let (idp_iss, stored_subject) = match repository::upstream_subject(&mut *tx, user_id)
@@ -1279,6 +1294,112 @@ impl UserDirectory {
             idp_sub: subject.or(stored_subject),
             name_id,
         })
+    }
+
+    /// Reads the Directory identifiers (`directory_user_name`,
+    /// `directory_external_id`) stored for `user_id` inside `tx`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a persistence or corrupt-data error.
+    pub async fn directory_identifiers_in_transaction(
+        tx: &mut Transaction<'_>,
+        user_id: &UserId,
+    ) -> Result<StoredDirectoryIdentifiers, Error> {
+        user_identifiers::directory_identifiers(&mut *tx, user_id).await
+    }
+
+    /// Sets or replaces `user_id`'s Directory identifier of `kind` to `value`
+    /// inside `tx`, storing `value` with its exact original bytes and returning
+    /// `true` when inserted or changed (`false` when `user_id` already holds
+    /// those exact bytes).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DirectoryIdentifierError::Conflict`] when another User already
+    /// holds `value` (case-insensitively for `DirectoryIdentifierKind::UserName`,
+    /// byte-for-byte for `DirectoryIdentifierKind::ExternalId`), or a
+    /// persistence or corrupt-data error.
+    pub async fn set_directory_identifier_in_transaction(
+        tx: &mut Transaction<'_>,
+        user_id: &UserId,
+        kind: DirectoryIdentifierKind,
+        value: &str,
+        linked_at: UnixNanos,
+    ) -> Result<bool, DirectoryIdentifierError> {
+        user_identifiers::set_directory_identifier(tx, user_id, kind, value, linked_at).await
+    }
+
+    /// Removes `user_id`'s Directory identifier of `kind` inside `tx`,
+    /// returning `true` when one existed. Never affects sign-in identifiers.
+    ///
+    /// # Errors
+    ///
+    /// Returns a persistence error.
+    pub async fn remove_directory_identifier_in_transaction(
+        tx: &mut Transaction<'_>,
+        user_id: &UserId,
+        kind: DirectoryIdentifierKind,
+    ) -> Result<bool, Error> {
+        Ok(user_identifiers::remove_directory_identifier(tx, user_id, kind).await?)
+    }
+
+    /// Finds the Coral User holding `directory_external_id` with exact bytes
+    /// `value` inside `tx`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a persistence or corrupt-data error.
+    pub async fn find_by_directory_external_id_in_transaction(
+        tx: &mut Transaction<'_>,
+        value: &str,
+    ) -> Result<Option<UserId>, Error> {
+        user_identifiers::find(
+            &mut *tx,
+            UserIdentifier::new(UserIdentifierKind::DirectoryExternalId, value),
+        )
+        .await
+    }
+
+    /// Case-insensitively finds the Coral User holding `directory_user_name`
+    /// matching `value` inside `tx`, returning both the `UserId` and the stored
+    /// exact bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns a persistence or corrupt-data error.
+    pub async fn find_by_directory_user_name_in_transaction(
+        tx: &mut Transaction<'_>,
+        value: &str,
+    ) -> Result<Option<DirectoryUserNameMatch>, Error> {
+        user_identifiers::find_directory_user_name(&mut *tx, value).await
+    }
+
+    /// Whether `user_id` holds any Directory identifier (`directory_user_name`
+    /// or `directory_external_id`) inside `tx`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a persistence or corrupt-data error.
+    pub async fn has_directory_identifier_in_transaction(
+        tx: &mut Transaction<'_>,
+        user_id: &UserId,
+    ) -> Result<bool, Error> {
+        user_identifiers::has_any_directory(&mut *tx, user_id).await
+    }
+
+    /// The Users among `users` holding any Directory identifier
+    /// (`directory_user_name` or `directory_external_id`), read in one
+    /// statement inside `tx`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a persistence or corrupt-data error.
+    pub async fn directory_identifier_holders_among_in_transaction(
+        tx: &mut Transaction<'_>,
+        users: &[&UserId],
+    ) -> Result<std::collections::HashSet<UserId>, Error> {
+        user_identifiers::directory_holders_among(tx, users).await
     }
 
     /// Creates a pre-provisioned User row with no upstream identifier yet.
@@ -1501,7 +1622,9 @@ impl UserDirectory {
                 !item.membership.enabled(),
                 invite_mode,
                 item.has_sign_in_credential,
-                item.has_user_identifier,
+                item.has_user_identifier
+                    || (invite_mode == coral_workspace::InviteMode::IdentityProvider
+                        && query.active_in_directory(&item.profile)),
             );
             coral_workspace::MemberCursor::for_organization_member(
                 query.order,
@@ -1601,7 +1724,7 @@ async fn provision_membership_and_profile(
     } else {
         OrganizationRole::Member
     };
-    let membership = OrganizationModule::provision_login_in_transaction(
+    let membership = match OrganizationModule::provision_login_in_transaction(
         transaction,
         &ChangeContext::new(
             AuthenticatedUser::organization_member(user_id.clone(), initial_role),
@@ -1609,7 +1732,19 @@ async fn provision_membership_and_profile(
             trace_id,
         ),
     )
-    .await?;
+    .await
+    {
+        Ok(membership) => membership,
+        Err(coral_workspace::Error::PermissionDenied(
+            coral_workspace::Denial::OrganizationMembershipRequired,
+        )) => {
+            return Ok((
+                AuthenticatedUser::without_organization_membership(user_id),
+                false,
+            ));
+        }
+        Err(error) => return Err(Error::Organization(error)),
+    };
     OrganizationModule::refresh_profile_in_transaction(
         transaction,
         &user_id,
@@ -1644,7 +1779,8 @@ async fn find_identifier_holder(
 
 /// Finds the User that holds `identifier` in the store, or links a User from
 /// the release before this one whose Subject lives only in `users.subject`
-/// while holding no identifier in the store yet.
+/// while holding no sign-in identifier (`subject` or `name_id`) in the store
+/// yet.
 async fn find_or_link_identifier(
     transaction: &mut Transaction<'_>,
     identifier: UserIdentifier<'_>,
@@ -1693,6 +1829,7 @@ fn login_email_counts_as_verified(login: &UpstreamLogin<'_>, trust_provider_emai
             Some(false) => false,
         },
         UserIdentifierKind::NameId => true,
+        UserIdentifierKind::DirectoryUserName | UserIdentifierKind::DirectoryExternalId => false,
     }
 }
 
@@ -1742,6 +1879,7 @@ async fn select_unique_email_member(
             EmailMatchPolicy::UnjoinedOnly => {
                 !removed
                     && !has_upstream_identity
+                    && !user_identifiers::has_any(&mut *tx, &candidate).await?
                     && hold_current_membership_if_present(tx, &candidate).await?
                     && !sign_in_credentials::exists(&mut *tx, &candidate).await?
             }
@@ -2107,6 +2245,22 @@ pub(crate) mod tests {
         let directory = UserDirectory::new(fixture.database());
         let dana = insert_user_as_the_release_before(&fixture, "dana").await;
 
+        // Even if a Directory identifier was linked before the legacy Subject
+        // migrated into `user_identifiers`, the legacy Subject fallback still
+        // finds Dana rather than creating a duplicate User.
+        let db = fixture.database();
+        let mut tx = db.begin().await.unwrap();
+        UserDirectory::set_directory_identifier_in_transaction(
+            &mut tx,
+            &dana,
+            crate::DirectoryIdentifierKind::UserName,
+            "dana@example.test",
+            coral_db::UnixNanos::new(1),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+
         assert_eq!(
             directory
                 .provision_login(login("https://other.test", "dana", None, 1))
@@ -2181,6 +2335,135 @@ pub(crate) mod tests {
             );
             assert_holders(&fixture, &[(subject("erin"), Some(&erin))]).await;
         }
+    }
+
+    async fn authority_row(db: &coral_db::Database, user: &UserId) -> (i64, i64, i64) {
+        use sea_query::ExprTrait as _;
+
+        db.fetch_optional(
+            Query::select()
+                .columns(["revision", "upstream_disabled", "removed"].map(Alias::new))
+                .from(Alias::new("organization_authority_records"))
+                .and_where(sea_query::Expr::col(Alias::new("user_id")).eq(user.as_str()))
+                .to_owned(),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+    }
+
+    /// ADR 0049: a User whose Organization Membership is both removed
+    /// (`removed = 1`) and suspended (`upstream_disabled = 1`) cannot return
+    /// by signing in — `removed` stays `1`, revision and lifecycle events stay
+    /// unchanged, and the login resolves as `Disabled` across OIDC Subject,
+    /// `NameID`, and legacy `users.subject` rows.
+    #[tokio::test]
+    async fn a_removed_and_suspended_user_cannot_return_by_signing_in() {
+        use coral_test_support::{change, provision_user};
+        use coral_workspace::{IfMatch, OrganizationModule, OrganizationRole};
+
+        type MakeLogin = fn(i64) -> VerifiedLogin<'static>;
+
+        let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+        let db = fixture.database();
+        let organization = OrganizationModule::new(db.clone());
+        let directory = UserDirectory::new(db.clone()).with_bootstrap_owner(subject("owner"));
+        let owner_id = provisioned(
+            directory
+                .provision_login(login(ISSUER, "owner", Some("Owner"), 1))
+                .await
+                .unwrap(),
+        );
+        let owner = organization
+            .resolve_user_authority(&owner_id)
+            .await
+            .unwrap();
+
+        let oidc_id = provisioned(
+            directory
+                .provision_login(login(ISSUER, "gone-oidc", Some("Oidc"), 2))
+                .await
+                .unwrap(),
+        );
+        let nid_id = provisioned(
+            directory
+                .provision_login(name_id_login("gone-nid", Some("Nid"), 3))
+                .await
+                .unwrap(),
+        );
+        let legacy_id = insert_user_as_the_release_before(&fixture, "gone-legacy").await;
+        provision_user(db.clone(), legacy_id.as_str(), OrganizationRole::Member).await;
+
+        for (idx, user_id) in [&oidc_id, &nid_id, &legacy_id].into_iter().enumerate() {
+            coral_test_support::set_upstream_disabled(&db, user_id, true).await;
+            remove_organization_member(
+                db.clone(),
+                &change(owner.clone(), 10 + i64::try_from(idx).unwrap(), 'a'),
+                user_id,
+                &IfMatch::any(),
+            )
+            .await;
+            let (_rev, upstream_disabled, removed) = authority_row(&db, user_id).await;
+            assert_eq!((upstream_disabled, removed), (1, 1));
+        }
+
+        let events_before = organization
+            .list_lifecycle_events(&owner)
+            .await
+            .unwrap()
+            .len();
+        let cases: [(&str, &UserId, MakeLogin); 3] = [
+            ("OIDC Subject", &oidc_id, |at| {
+                login(ISSUER, "gone-oidc", Some("Return"), at)
+            }),
+            ("NameID", &nid_id, |at| {
+                name_id_login("gone-nid", Some("Return"), at)
+            }),
+            ("legacy users.subject", &legacy_id, |at| {
+                login(ISSUER, "gone-legacy", Some("Return"), at)
+            }),
+        ];
+
+        for (case, user_id, make_login) in cases {
+            let row_before = authority_row(&db, user_id).await;
+            assert_eq!(
+                directory.provision_login(make_login(50)).await.unwrap(),
+                LoginProvisioning::Disabled,
+                "{case}"
+            );
+            assert_eq!(
+                directory.resolve_login(make_login(51)).await.unwrap(),
+                super::LoginResolution::Completed(LoginProvisioning::Disabled),
+                "{case}"
+            );
+            assert_eq!(authority_row(&db, user_id).await, row_before, "{case}");
+            let members = directory
+                .list_organization_memberships(&owner, &coral_test_support::page_request(None, 100))
+                .await
+                .unwrap()
+                .items;
+            assert!(members.iter().all(|m| m.membership.user_id() != user_id));
+        }
+        assert_eq!(
+            organization
+                .list_lifecycle_events(&owner)
+                .await
+                .unwrap()
+                .len(),
+            events_before
+        );
+        assert_holders(&fixture, &[(subject("gone-legacy"), Some(&legacy_id))]).await;
+
+        coral_test_support::set_upstream_disabled(&db, &oidc_id, false).await;
+        assert_eq!(
+            directory
+                .provision_login(login(ISSUER, "gone-oidc", Some("Returned"), 60))
+                .await
+                .unwrap(),
+            LoginProvisioning::Provisioned(oidc_id.clone())
+        );
+        let (_rev, upstream_disabled, removed) = authority_row(&db, &oidc_id).await;
+        assert_eq!((upstream_disabled, removed), (0, 0));
     }
 
     /// The first Owner is named by a kind and a value. An OIDC login is always

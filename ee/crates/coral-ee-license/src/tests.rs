@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-Coral-Enterprise
 
 use chrono::NaiveDate;
-use coral_edition::{Edition, EditionSource, NoticeLevel};
+use coral_credentials::Secret;
+use coral_edition::{Edition, EditionSource, LicenseNotice, LicenseSources, NoticeLevel};
 use pasetors::keys::{AsymmetricKeyPair, Generate};
 use pasetors::paserk::{FormatAsPaserk, Id};
 use pasetors::version4::{PublicToken, V4};
@@ -84,6 +85,30 @@ const CUSTOMER: &str = "Acme Corp";
 
 fn date(text: &str) -> NaiveDate {
     NaiveDate::parse_from_str(text, "%Y-%m-%d").expect(text)
+}
+
+/// A runtime for a synchronous test to drive startup's async step on.
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime")
+}
+
+impl LicensedEdition {
+    /// Takes `license` alone, as startup does from a `[license]` with no
+    /// Marketplace Agreement.
+    fn apply(
+        &self,
+        license: Option<&str>,
+        today: NaiveDate,
+    ) -> Result<Vec<LicenseNotice>, Refusal> {
+        let license = license.map(|text| Secret::new(text.to_owned()).expect("one line"));
+        let sources = LicenseSources {
+            license: license.as_ref(),
+            marketplace: None,
+        };
+        runtime().block_on(self.apply_sources(sources, today))
+    }
 }
 
 /// A released build trusting `trusted` and refusing `revoked`, released on

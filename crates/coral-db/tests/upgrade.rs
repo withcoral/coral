@@ -1154,3 +1154,53 @@ async fn assert_each_row<const N: usize>(
         assert_eq!(rows, [(a, b, c)], "{query}");
     }
 }
+
+// A Cell can restart before the Control Plane is reachable. Keep access, pause
+// state and the revision that protects a newer push from a stale poll.
+#[tokio::test]
+async fn upgrade_preserves_the_last_cloud_grant() {
+    let before = coral_test_support::migration_plan_before(step_named("cloud grant"));
+    for row in [
+        None,
+        Some(("team", "community", "[]", None)),
+        Some(("team", "community", "[]", Some("payment_required"))),
+        Some((
+            "enterprise",
+            "enterprise",
+            r#"["external-secret-stores"]"#,
+            Some("spend_limit_reached"),
+        )),
+    ] {
+        let fixture = TestDatabase::new(&before).await.unwrap();
+        let mut expected = Vec::new();
+        if let Some((plan, edition, features, reason)) = row {
+            let pause = reason.map_or_else(|| "NULL".to_owned(), |value| format!("'{value}'"));
+            fixture
+                .execute_fixture_sql(&format!(
+                    "INSERT INTO cloud_state (singleton, revision, plan, features_json, executions_paused_reason, synced_at)
+                     VALUES (1, 7, '{plan}', '{features}', {pause}, 42)"
+                ))
+                .await
+                .unwrap();
+            expected.push((
+                7,
+                edition.to_owned(),
+                features.to_owned(),
+                reason.map(str::to_owned),
+                42,
+            ));
+        }
+        fixture.upgrade().await.unwrap();
+        let db = fixture.database();
+        let mut tx = db.begin_read_snapshot().await.unwrap();
+        let grants: Vec<(i64, String, String, Option<String>, i64)> = tx
+            .fetch_all_sql(
+                "SELECT revision, edition, features_json, executions_paused_reason, synced_at FROM cloud_grant",
+                Values(vec![]),
+            )
+            .await
+            .unwrap();
+        assert_eq!(grants, expected, "{row:?}");
+        tx.commit().await.unwrap();
+    }
+}

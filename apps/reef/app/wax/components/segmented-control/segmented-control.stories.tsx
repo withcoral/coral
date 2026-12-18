@@ -35,6 +35,33 @@ export const Default: Story = {}
 export const SecondSelected: Story = { args: { initial: 'file' } }
 export const Disabled: Story = { args: { disabled: true } }
 
+export const FullWidth: Story = {
+  render: function FullWidthDemo() {
+    const [value, setValue] = useState<'list' | 'grid'>('list')
+    return (
+      <SegmentedControl
+        fullWidth
+        label="View"
+        value={value}
+        onChange={setValue}
+        options={[
+          { value: 'list', label: 'List' },
+          { value: 'grid', label: 'Grid', suffix: <strong>New</strong> },
+        ]}
+      />
+    )
+  },
+  play: async ({ canvas }) => {
+    const list = canvas.getByRole('radio', { name: 'List' })
+    const grid = canvas.getByRole('radio', { name: 'Grid New' })
+    const group = canvas.getByRole('radiogroup', { name: 'View' })
+    await expect(Math.abs(list.offsetWidth - grid.offsetWidth)).toBeLessThanOrEqual(1)
+    await expect(group.offsetWidth).toBe(group.parentElement!.clientWidth)
+    await userEvent.click(canvas.getByText('New'))
+    await expect(grid).toBeChecked()
+  },
+}
+
 const accessOptions = [
   { value: 'allow', label: 'Allow', icon: 'CircleCheck' },
   { value: 'approve', label: 'Ask', icon: 'Hand' },

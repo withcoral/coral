@@ -166,7 +166,8 @@ pub(super) async fn holders_among(
 }
 
 /// Whether some current Organization Member holds a Sign-in Credential and no
-/// User Identifier (neither in `user_identifiers` nor on `users.subject`).
+/// Identity Provider sign-in identifier (`subject`/`name_id` in
+/// `user_identifiers`, or legacy `users.subject`).
 pub(super) async fn has_unjoined_current_member(
     tx: &mut Transaction<'_>,
 ) -> Result<bool, coral_db::Error> {

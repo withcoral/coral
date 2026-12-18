@@ -3,12 +3,30 @@ import { Code, ConnectError } from '@connectrpc/connect'
 import type { Route } from './+types/web-push'
 import { requestAuthContext } from '@/auth/server-context'
 import { failureReason, field, management, mutationForm } from '@/lib/management.server'
+import { readSnapshot } from '@/lib/notifications.server'
 
 function refused(status: number, error: string) {
   return Response.json({ error }, { status })
 }
 
-/** The first key request may create a signing key, so all operations use POST. */
+/** Names the signed-in person's current requests, for the Service Worker and
+ * the page. A worker holds no CSRF token, and this read changes nothing. Only a
+ * complete snapshot answers: a reader calls a request stale when this list
+ * lacks it. */
+export async function loader({ request, context }: Route.LoaderArgs) {
+  const auth = context.get(requestAuthContext)
+  if (auth.mode === 'disabled') throw new Response('Not found', { status: 404 })
+  const headers = { 'cache-control': 'no-store' }
+  try {
+    const notifications = await readSnapshot(management(context).activity, request.signal)
+    return Response.json({ ids: notifications.map(({ id }) => id) }, { headers })
+  } catch (error) {
+    const [status, message] = failureReason(error, '')
+    return Response.json({ error: message }, { status, headers })
+  }
+}
+
+/** The first key request may create a signing key, so all other operations use POST. */
 export async function action({ request, context }: Route.ActionArgs) {
   const auth = context.get(requestAuthContext)
   if (auth.mode === 'disabled') throw new Response('Not found', { status: 404 })

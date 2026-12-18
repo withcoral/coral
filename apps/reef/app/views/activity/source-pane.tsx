@@ -5,7 +5,7 @@ import { downloadText } from '@/wax/utils/download'
 import { payloadQuery } from '@/wax/utils/filter-query'
 import * as Button from '@/wax/components/button'
 import { CopyButton } from '@/wax/components/button/copy-button'
-import { AnnotatedCodeBlock, sourceLines } from '@/wax/components/code-block'
+import { AnnotatedCodeBlock } from '@/wax/components/code-block'
 import * as Dialog from '@/wax/components/dialog'
 import { FindControls } from '@/wax/components/find-controls'
 import type { Highlight } from '@/wax/components/highlighted-matches'
@@ -74,7 +74,7 @@ function useSourceView(source: Source, initialPretty: boolean) {
  * An explicit "no recorded location" message replaces a guessed one when the
  * selected record has a call but no mapped range.
  *
- * Show one-line programs formatted by default. The dialog starts in the current view and
+ * Show every source formatted by default. The dialog starts in the current view and
  * keeps its own setting. Copy and Download always use the original source.
  */
 export function SourcePane({
@@ -95,8 +95,7 @@ export function SourcePane({
     [document.code, location?.line, location?.column],
   )
   const source = { document, title, formatted, location, revealKey }
-  const singleLine = useMemo(() => sourceLines(document.code.trim()).length === 1, [document.code])
-  const view = useSourceView(source, singleLine)
+  const view = useSourceView(source, true)
   const missing = missingLocationMessage && (
     <div className={styles.missing} role="status">
       <Icon name="MapPinOff" size="14" color="inherit" />

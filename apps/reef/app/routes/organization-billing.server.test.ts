@@ -7,7 +7,6 @@ import { csrfTokenForRequest } from '@/auth/csrf.server'
 import {
   CloudBillingSchema,
   CloudCollectionMethod,
-  CloudPlan,
   CloudSubscriptionState,
 } from '@/generated/coral/management/v1/cloud_pb'
 import { CloudExecutionsPausedReason } from '@/generated/coral/management/v1/edition_pb'
@@ -18,6 +17,17 @@ const coral = vi.hoisted(() => ({ transport: undefined as unknown }))
 vi.mock('@/lib/coral-request.server', () => ({
   managementTransportForRequest: () => coral.transport,
 }))
+
+const research = {
+  name: 'Research',
+  price: '£270',
+  cadence: '/ year',
+  allowance: '15,000 runs',
+  lead: 'Includes',
+  highlights: ['Sample reports'],
+  current: true,
+  contactSales: false,
+}
 
 let billing: MessageInitShape<typeof CloudBillingSchema>
 let portalUrl = 'https://billing.stripe.com/p/session/test_123'
@@ -30,14 +40,11 @@ beforeEach(() => {
   vi.resetAllMocks()
   portalUrl = 'https://billing.stripe.com/p/session/test_123'
   billing = {
-    plan: CloudPlan.TEAM,
-    features: [],
-    scheduledPlan: CloudPlan.UNSPECIFIED,
+    display: { plans: [research], portalLabel: 'Manage card & invoices' },
     state: CloudSubscriptionState.TRIALING,
     trialEndsAt: '2026-12-24T00:00:00Z',
     currentPeriodStart: '2026-12-10T00:00:00Z',
     currentPeriodEnd: '2027-01-10T00:00:00Z',
-    selfServe: true,
     collectionMethod: CloudCollectionMethod.CHARGE_AUTOMATICALLY,
     executions: {
       used: 1200n,
@@ -53,15 +60,8 @@ beforeEach(() => {
         return billing
       },
       switchCloudPlan: (request) => {
-        switchPlan(request.plan)
-        return {
-          ...billing,
-          plan: request.plan,
-          scheduledPlan:
-            billing.plan === CloudPlan.ENTERPRISE && request.plan === CloudPlan.TEAM
-              ? CloudPlan.TEAM
-              : CloudPlan.UNSPECIFIED,
-        }
+        switchPlan(request.changeId)
+        return billing
       },
       setCloudSpendLimit: (request) => {
         setSpendLimit(request.monthlySpendLimitCents)
@@ -125,14 +125,16 @@ it('projects current plan, trial state, usage, and optional spend limit', async 
     billing.executionsPausedReason = CloudExecutionsPausedReason.SPEND_LIMIT_REACHED
     const result = await load()
     expect(result.data.view).toEqual({
-      plan: 'team',
-      scheduledPlan: null,
+      plans: [{ ...research, change: null }],
+      scheduledChange: null,
+      overageRate: null,
+      portalLabel: 'Manage card & invoices',
+      canSetSpendLimit: false,
       state: 'trialing',
       trialEndsAt: '2026-12-24T00:00:00Z',
       trialDaysLeft: 14,
       currentPeriodStart: '2026-12-10T00:00:00Z',
       currentPeriodEnd: '2027-01-10T00:00:00Z',
-      selfServe: true,
       collectionMethod: 'charge_automatically',
       executions: {
         used: 1200,
@@ -147,24 +149,56 @@ it('projects current plan, trial state, usage, and optional spend limit', async 
   }
 })
 
-it('switches between Team and Enterprise plans and rejects unknown plan values', async () => {
-  const upgraded = await post({ intent: 'switchPlan', plan: 'enterprise' })
-  expect(upgraded).toMatchObject({
-    data: { error: null, message: 'Updated plan to Enterprise.' },
-  })
-  expect(switchPlan).toHaveBeenCalledExactlyOnceWith(CloudPlan.ENTERPRISE)
+it('refuses missing or ambiguous current terms', async () => {
+  for (const display of [undefined, { plans: [] }, { plans: [research, research] }]) {
+    billing.display = display
+    await expect(load()).rejects.toMatchObject({ status: 503 })
+  }
+})
 
-  billing.plan = CloudPlan.ENTERPRISE
-  const downgraded = await post({ intent: 'switchPlan', plan: 'team' })
-  expect(downgraded).toMatchObject({
-    data: {
-      error: null,
-      message: 'Scheduled switch to Team at the end of this billing period.',
-    },
+it('preserves unknown usage terms instead of quoting a zero overage', async () => {
+  billing.executions = { used: 15000n }
+  expect((await load()).data.view.executions).toEqual({
+    used: 15000,
+    included: null,
+    estimatedOverageCents: null,
   })
-  expect(switchPlan).toHaveBeenLastCalledWith(CloudPlan.TEAM)
+})
 
-  await expect(post({ intent: 'switchPlan', plan: 'pro' })).rejects.toMatchObject({ status: 400 })
+it('uses the offered terms even for a Plan unknown to Reef and submits only the change ID', async () => {
+  billing.display = {
+    plans: [
+      {
+        ...research,
+        comparison: {
+          period: 'Yearly',
+          savings: 'Save £30',
+          name: 'Research',
+          price: '£22.50',
+          unit: 'per month',
+          billing: '£270 billed yearly',
+        },
+        change: {
+          id: 'opaque_411',
+          label: 'Keep Research',
+          confirmation: 'Keep your current terms.',
+          primary: false,
+        },
+      },
+    ],
+    scheduledChange: 'Switches in March.',
+    overageRate: '$2 per 1,000 runs',
+    portalLabel: 'View invoices',
+    canSetSpendLimit: true,
+  }
+  expect((await load()).data.view).toMatchObject(billing.display)
+  const updated = await post({ intent: 'switchPlan', changeId: 'opaque_411' })
+  expect(updated).toMatchObject({ data: { error: null, message: 'Updated subscription.' } })
+  expect(switchPlan).toHaveBeenCalledExactlyOnceWith('opaque_411')
+  await expect(post({ intent: 'switchPlan', changeId: '' })).rejects.toMatchObject({ status: 400 })
+  await expect(post({ intent: 'switchPlan', plan: 'enterprise' })).rejects.toMatchObject({
+    status: 400,
+  })
 })
 
 it('validates $0+ monthly overage limits without an extra getCloudBilling round-trip, sets cents, and clears the limit', async () => {
@@ -199,7 +233,7 @@ it('validates $0+ monthly overage limits without an extra getCloudBilling round-
       dollars,
     })
     expect(saved).toMatchObject({
-      data: { error: null, message: 'Saved monthly overage limit.' },
+      data: { error: null },
     })
     expect(setSpendLimit).toHaveBeenLastCalledWith(expectedCents)
   }
@@ -208,13 +242,13 @@ it('validates $0+ monthly overage limits without an extra getCloudBilling round-
   // Clear limit -> undefined.
   const cleared = await post({ intent: 'setSpendLimit', limitMode: 'clear' })
   expect(cleared).toMatchObject({
-    data: { error: null, message: 'Removed monthly overage limit.' },
+    data: { error: null },
   })
   expect(setSpendLimit).toHaveBeenLastCalledWith(undefined)
 })
 
 it.each([
-  ['switchPlan', { intent: 'switchPlan', plan: 'enterprise' }],
+  ['switchPlan', { intent: 'switchPlan', changeId: 'opaque_411' }],
   ['setSpendLimit', { intent: 'setSpendLimit', limitMode: 'clear' }],
   ['openPortal', { intent: 'openPortal' }],
 ] as const)('returns 404 Not found when %s hits an unmanaged Coral Instance', async (_, fields) => {

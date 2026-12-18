@@ -25,6 +25,8 @@ export const container = style({
   display: 'flex',
   flexDirection: 'column',
   height: '100%',
+  // Below a notice in a column, the page shrinks to the height that is left.
+  minHeight: 0,
   minWidth: 0,
   overflow: 'hidden',
 })
@@ -107,6 +109,8 @@ export const frame = recipe({
   variants: {
     variant: {
       standard: { marginInline: 'auto', maxWidth: 960, minHeight: '100%' },
+      // A 768px column, with the page's gutters on either side.
+      narrow: { marginInline: 'auto', maxWidth: 768 + 2 * 24, minHeight: '100%' },
       wide: { minHeight: '100%' },
       // A split page's panes start close under the top bar and end as close
       // to the bottom, so their tables get the height.

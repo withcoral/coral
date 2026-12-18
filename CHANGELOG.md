@@ -1,5 +1,87 @@
 # Changelog
 
+## [1.18.1](https://github.com/withcoral/coral/compare/v1.18.0...v1.18.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **chart:** find the sign-in picker in Reef 1.17.0, so the upgrade check can pass ([2dd1dd2](https://github.com/withcoral/coral/commit/2dd1dd2cf5a1bb9e3eaa7a7c544f3ed8d01cae05))
+
+## [1.18.0](https://github.com/withcoral/coral/compare/v1.17.0...v1.18.0) (2026-12-18)
+
+
+### Features
+
+* **auth:** accept built-in sign-in in every build ([#3955](https://github.com/withcoral/coral/issues/3955)) ([f07b0c6](https://github.com/withcoral/coral/commit/f07b0c65a27fa2574e9254837b3d33dc9ea7b495))
+* **auth:** serve the page behind a Credential Link ([#3830](https://github.com/withcoral/coral/issues/3830)) ([0834333](https://github.com/withcoral/coral/commit/0834333898cd0eb96d3fea8b2b2b3df3dd96eed2))
+* **auth:** serve the page that joins a user with their password ([#3872](https://github.com/withcoral/coral/issues/3872)) ([166775b](https://github.com/withcoral/coral/commit/166775b4514dd125e139c8c202722cd784b3f87d))
+* **chart:** add AWS Marketplace overlays for the Community and Enterprise listings ([#4015](https://github.com/withcoral/coral/issues/4015)) ([6f1409b](https://github.com/withcoral/coral/commit/6f1409b1ce6a3515a548832a26cb238ee32adea7)), closes [#3994](https://github.com/withcoral/coral/issues/3994)
+* **chart:** let an install bring its own service account ([#4002](https://github.com/withcoral/coral/issues/4002)) ([4bac449](https://github.com/withcoral/coral/commit/4bac449290624d81aea0c7a8349b4a8d0b79726d))
+* **chart:** turn on the License Manager check from the Enterprise listing ([#4032](https://github.com/withcoral/coral/issues/4032)) ([23df2f6](https://github.com/withcoral/coral/commit/23df2f6368dc132faeadf1eb43c8f0e9a87c54de))
+* **desktop:** show native notifications for approvals and account connections ([#3921](https://github.com/withcoral/coral/issues/3921)) ([1fa63ca](https://github.com/withcoral/coral/commit/1fa63caaa327d5cdf4e7dbd2408a504c4001d972))
+* **license:** name the AWS Marketplace Agreement and its end when the check passes ([#4031](https://github.com/withcoral/coral/issues/4031)) ([181d76b](https://github.com/withcoral/coral/commit/181d76bb776d169fe2df2dbcfd3191aaabd484ed))
+* **license:** recheck the AWS Marketplace Agreement every hour ([#4030](https://github.com/withcoral/coral/issues/4030)) ([0a554eb](https://github.com/withcoral/coral/commit/0a554ebe903fef3cfcb1efc351ce21ead975707d))
+* **license:** set the Edition from an AWS Marketplace Agreement ([#4022](https://github.com/withcoral/coral/issues/4022)) ([2852c97](https://github.com/withcoral/coral/commit/2852c97dfff6a3f62249da757bd97e4655c83501))
+* **notifications:** give Reef safe Required Action summaries ([#3919](https://github.com/withcoral/coral/issues/3919)) ([4072e0d](https://github.com/withcoral/coral/commit/4072e0dde110bb1c7c52ad7645a19bd23ef2b6cd))
+* **notifications:** hold a User's own request before its Web Push ([#3986](https://github.com/withcoral/coral/issues/3986)) ([9d3f9f1](https://github.com/withcoral/coral/commit/9d3f9f1d65deef82733e9d2a008aa1446ceab7a6))
+* **notifications:** register browsers for Web Push ([#3939](https://github.com/withcoral/coral/issues/3939)) ([0426321](https://github.com/withcoral/coral/commit/04263217748d6e67f2e371da7c7e58777f572a04))
+* **notifications:** retry a failed Web Push, close stale notifications, and read the queue on its own signal ([#4001](https://github.com/withcoral/coral/issues/4001)) ([20425e2](https://github.com/withcoral/coral/commit/20425e20f37a789ac8ff0b3c3ba57394407c7fe9))
+* **notifications:** send Agent approval requests to browsers by Web Push ([#3965](https://github.com/withcoral/coral/issues/3965)) ([bb7e0a4](https://github.com/withcoral/coral/commit/bb7e0a4f99b07ff42f2b571426168a3444821033))
+* **notifications:** stream the local Owner’s current requests through Reef ([#3920](https://github.com/withcoral/coral/issues/3920)) ([ae57b34](https://github.com/withcoral/coral/commit/ae57b3482a0b426397f3d4de83a0f4ebd3df4b62))
+* **release:** release each stable Coral to AWS Marketplace ([#4023](https://github.com/withcoral/coral/issues/4023)) ([a3b5035](https://github.com/withcoral/coral/commit/a3b50352a074a949853de26edaed0a6c131e5ef1))
+* **search:** bound &gt;512-token Provider Tool index text and update ADR 0035 ([#3847](https://github.com/withcoral/coral/issues/3847)) ([4bbf0fc](https://github.com/withcoral/coral/commit/4bbf0fc5ceaa1150659cf5cdf24a949c2dcb5da3))
+* **ui:** add full-width segmented controls with inline label details ([#4026](https://github.com/withcoral/coral/issues/4026)) ([8afcc6a](https://github.com/withcoral/coral/commit/8afcc6a15afcb3361750d2d9d681cc487afb1e9a))
+* **ui:** add the profile page for Built-in Sign-in ([#3938](https://github.com/withcoral/coral/issues/3938)) ([c0e2c52](https://github.com/withcoral/coral/commit/c0e2c525879b6b66a9b5a61bfca85b8d3b0a6bcb))
+* **ui:** always show the Activity timeline marks ([#3855](https://github.com/withcoral/coral/issues/3855)) ([190b51d](https://github.com/withcoral/coral/commit/190b51d5e500fc66513c874c1f3b433387b3ee6b))
+* **ui:** bring appearance and notifications together in Preferences ([#4025](https://github.com/withcoral/coral/issues/4025)) ([1f2fe1f](https://github.com/withcoral/coral/commit/1f2fe1fdb6c94019de6e87b7ef82a2fb1e8d5826))
+* **ui:** give settings pages one header, and split Appearance from Notifications ([#4038](https://github.com/withcoral/coral/issues/4038)) ([74a6a42](https://github.com/withcoral/coral/commit/74a6a42f62e38078c3bd169e39725690b87bc07f))
+* **ui:** highlight Activity timeline rows with a quiet green fill ([#3891](https://github.com/withcoral/coral/issues/3891)) ([6a8ae54](https://github.com/withcoral/coral/commit/6a8ae547906a5a00abacdaa584f7ba56d4897b45))
+* **ui:** install Coral as a Home Screen web app and offer notifications once ([#4019](https://github.com/withcoral/coral/issues/4019)) ([e326289](https://github.com/withcoral/coral/commit/e32628947e33865f43d3159266ecddf086126dbd))
+* **ui:** invite people from outside the organization when adding workspace members ([#4027](https://github.com/withcoral/coral/issues/4027)) ([d4f89eb](https://github.com/withcoral/coral/commit/d4f89eb1f7f5be88d5377dcd04d9e625b1022a95))
+* **ui:** make a new credential link and change an email on the members page ([#3899](https://github.com/withcoral/coral/issues/3899)) ([9102309](https://github.com/withcoral/coral/commit/9102309a59371b0ba77b56d0041e2370f8dbeed4))
+* **ui:** manage browser notifications in Settings ([#3941](https://github.com/withcoral/coral/issues/3941)) ([93251a8](https://github.com/withcoral/coral/commit/93251a8569d250ed4fdad866c65e55ffffce0cdb))
+* **ui:** name the organization at the top of the sidebar in Cloud ([#4037](https://github.com/withcoral/coral/issues/4037)) ([8d19bed](https://github.com/withcoral/coral/commit/8d19bed8020d485ba8d4957f6679634b031d1c09))
+* **ui:** pretty-print programs in the source pane with Prettier ([#3951](https://github.com/withcoral/coral/issues/3951)) ([ee2eb22](https://github.com/withcoral/coral/commit/ee2eb22947b8293e69d723d1c42f09f351a5d8c2))
+* **ui:** pretty-print saved tool source like programs ([ab67016](https://github.com/withcoral/coral/commit/ab6701607b628f20aa2429732a89009dd7868455))
+* **ui:** redesign the Billing & Usage page ([#3985](https://github.com/withcoral/coral/issues/3985)) ([734f136](https://github.com/withcoral/coral/commit/734f13640a8a9c211449f839e0a76a77d55fd3f3))
+* **ui:** send a test notification to this browser ([#3944](https://github.com/withcoral/coral/issues/3944)) ([d30a08a](https://github.com/withcoral/coral/commit/d30a08aa533d6997f48109a555432426c75efb74))
+* **ui:** show pending approvals as cards with the review in a drawer ([ef41548](https://github.com/withcoral/coral/commit/ef41548f850f5bd7a5e12061ead3932b8f89e8c2))
+* **ui:** show the picked Activity record at once, without a slide ([df8890b](https://github.com/withcoral/coral/commit/df8890bc31303067df97ae8ec3deca8f3d9a2ad1))
+* **ui:** show the Tools rail at once and stream each provider's tools ([4b43182](https://github.com/withcoral/coral/commit/4b43182728f84b4e554177c13335f21591844f7b))
+* **ui:** sort and filter members, workspaces, and agents ([#3962](https://github.com/withcoral/coral/issues/3962)) ([905270d](https://github.com/withcoral/coral/commit/905270d2850e89a2ace5733bfc2007f92e31c092))
+* **ui:** widen the content beside a panel to 560px ([#3958](https://github.com/withcoral/coral/issues/3958)) ([fab7dd6](https://github.com/withcoral/coral/commit/fab7dd64fa271f3b594dce3f88ba3f0dc93f468c))
+* use runtime grants and render Cloud billing offers in Reef ([#3983](https://github.com/withcoral/coral/issues/3983)) ([9a23bf5](https://github.com/withcoral/coral/commit/9a23bf56040bea04f2eecc7c3eb4eb4a9a31f5c0))
+
+
+### Bug Fixes
+
+* **agent:** prevent nested sub-agent calls ([e2a17be](https://github.com/withcoral/coral/commit/e2a17be2ab89ca6c86f78f158b0cc303f5add89b))
+* align Built-in invite mode, OAuth loopback checks, error facts, and Run clock injection ([a8f459c](https://github.com/withcoral/coral/commit/a8f459cdcddb65dcb8ac07b5e398b9d205c1496b))
+* **auth:** return full Credential Link URLs and add Built-in Sign-in Reel journey ([#3978](https://github.com/withcoral/coral/issues/3978)) ([0178ec7](https://github.com/withcoral/coral/commit/0178ec704105aa2b5abe4fffd7bd461c1df6d489))
+* **chart:** keep Coral pods off arm64 nodes ([#3950](https://github.com/withcoral/coral/issues/3950)) ([e413f2e](https://github.com/withcoral/coral/commit/e413f2e1adaf4fbcd1d99e3b47b72289da0b9001))
+* **images:** drop npm from coral-web, and fail releases on fixable critical findings ([#4009](https://github.com/withcoral/coral/issues/4009)) ([78f6232](https://github.com/withcoral/coral/commit/78f6232c464d7a34fc0e1914c986ce1ff6fc67b2))
+* lower Cloud monthly overage limit floor to $0 and clarify copy ([#3961](https://github.com/withcoral/coral/issues/3961)) ([285dc53](https://github.com/withcoral/coral/commit/285dc53cee1995a783bf44c5b75a83b072ea909b))
+* **notifications:** end Web Push subscriptions after access loss or inactivity ([#3940](https://github.com/withcoral/coral/issues/3940)) ([24ba36a](https://github.com/withcoral/coral/commit/24ba36a3d643ebbf8e6293cfdd131d89762b3fc5))
+* **providers:** continue MCP issuer discovery after a redirect ([#4014](https://github.com/withcoral/coral/issues/4014)) ([e438a9f](https://github.com/withcoral/coral/commit/e438a9f8e6668ded80eae70600fe7aaabd3f2301))
+* **recipes:** list PostHog's reads and writes as separate tools ([#3987](https://github.com/withcoral/coral/issues/3987)) ([491bcab](https://github.com/withcoral/coral/commit/491bcab312dd6aed00f3b15d65f5ba5250140699)), closes [#3724](https://github.com/withcoral/coral/issues/3724)
+* **run:** finish a Tool call made during the Shutdown Drain on the next Coral Instance ([#3894](https://github.com/withcoral/coral/issues/3894)) ([400d34a](https://github.com/withcoral/coral/commit/400d34a2b1a34058925ff158065fe4dddc553da7))
+* **ui:** align Preferences text sizes and use the theme colour for the notification icon ([#4028](https://github.com/withcoral/coral/issues/4028)) ([d07c194](https://github.com/withcoral/coral/commit/d07c194b0967e84475c67ecfc0af58a5060ef44a))
+* **ui:** avoid 500 spans and error logs on client disconnects ([#3953](https://github.com/withcoral/coral/issues/3953)) ([61df861](https://github.com/withcoral/coral/commit/61df861aea76675993cc6e7fc7f8dd80fdcdafda))
+* **ui:** compare billing plans by period below usage ([#4033](https://github.com/withcoral/coral/issues/4033)) ([696beae](https://github.com/withcoral/coral/commit/696beae6e71acdf54cc6bb01c53a15848496eee7))
+* **ui:** distinguish usage resets from subscription renewals ([#4016](https://github.com/withcoral/coral/issues/4016)) ([f83e876](https://github.com/withcoral/coral/commit/f83e8768c9625455038ba48e17bb3f1ce20284f9))
+* **ui:** explain Coral GitHub App installation in the GitHub recipes ([#3960](https://github.com/withcoral/coral/issues/3960)) ([16f85f2](https://github.com/withcoral/coral/commit/16f85f2ebf19b9ea50baa2078f33160ebae86d48))
+* **ui:** keep long timeline bars drawn at the deepest zoom ([e0af43c](https://github.com/withcoral/coral/commit/e0af43c3a6b4174da75566e80d4e2cf88da57f31))
+* **ui:** keep row clicks at the foot of a sideways-scrolling table ([dece96d](https://github.com/withcoral/coral/commit/dece96d243681c91309e9e6be84f31906c27b5ce))
+* **ui:** keep the waiting hatch the same at every timeline zoom ([40d80b3](https://github.com/withcoral/coral/commit/40d80b37d6c39df7ce6cf4a49e84ad5052de5c47))
+* **ui:** mark disabled organization members in Add members ([#4036](https://github.com/withcoral/coral/issues/4036)) ([8a75ce0](https://github.com/withcoral/coral/commit/8a75ce08b6a54812e4be362f41eab9c4700f7186))
+* **ui:** open the request from a Chrome notification on macOS, count waiting requests on the Dock icon, and format every program by default ([#4017](https://github.com/withcoral/coral/issues/4017)) ([3aa90a2](https://github.com/withcoral/coral/commit/3aa90a2ea4940f07cb38473e29b975680e61fabb))
+* **ui:** show accepted Cloud organization invitations as Active ([#4007](https://github.com/withcoral/coral/issues/4007)) ([539d753](https://github.com/withcoral/coral/commit/539d75361888337873869da9ae3b42b9b4c4b735))
+
+
+### Performance Improvements
+
+* **activity:** batch task summary and tool path reads and parallelize trace expansion ([fa1de29](https://github.com/withcoral/coral/commit/fa1de29ea718dc905ba45856bbcddd111ffa25aa))
+
 ## [1.17.0](https://github.com/withcoral/coral/compare/v1.16.0...v1.17.0) (2026-12-11)
 
 

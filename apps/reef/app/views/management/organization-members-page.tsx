@@ -1,12 +1,12 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { useFetcher } from 'react-router'
 import { toolbarActionLabel } from '@/components/catalog'
+import { SettingsPage } from '@/components/settings/settings-page'
 import { Banner, Button, Dialog, Inputs, Menu, Typography } from '@/wax/components'
 import { CodeBlock } from '@/wax/components/code-block'
 import { Picker } from '@/wax/components/picker'
 import { addToast } from '@/wax/components/toast'
 import { ActionDialog, ActionDialogContent, ActionNotice, ROLE_OPTIONS } from './forms'
-import { ManagementLayout, trail } from './layout'
 import { useListSearchParams, type MemberListQuery } from './list-controls'
 import { MembersTable } from './members-table'
 import { personLabel, personName } from './person'
@@ -18,6 +18,7 @@ import type {
   OrganizationPersonView,
   PersonView,
 } from './types'
+import { useEdition } from '@/lib/edition'
 import * as styles from './management.css'
 
 export interface OrganizationMembershipView {
@@ -84,6 +85,7 @@ export function OrganizationMembersPage({
   form: FormContext
 }) {
   const { pageHref } = useListSearchParams(['page'])
+  const cloudManaged = useEdition()?.cloudManaged
   const [inviteOpen, setInviteOpen] = useState(false)
   const inviteTrigger = useRef<HTMLButtonElement>(null)
   const [newLinkTarget, setNewLinkTarget] = useState<NewLinkTarget | null>(null)
@@ -98,7 +100,11 @@ export function OrganizationMembersPage({
     }
   }, [resendFetcher.data, resendFetcher.state])
   return (
-    <ManagementLayout breadcrumbs={trail([], 'Members')} titled compact>
+    <SettingsPage
+      title="Members"
+      description="Manage the people in your organization and their roles."
+      docsUrl="https://withcoral.com/docs/guides/permissions#user-roles"
+    >
       {/* Mounted at page root so a revalidation cannot drop an open one-time link. */}
       <InviteMemberDialog
         open={inviteOpen}
@@ -116,6 +122,7 @@ export function OrganizationMembersPage({
       <ActionNotice result={resendFetcher.data} />
       <MembersTable
         ariaLabel="Members"
+        enabledLabel={cloudManaged ? 'Active' : 'Enabled'}
         currentUser={currentUser}
         states={organizationStates(inviteMode, memberships, list?.state)}
         list={list}
@@ -161,7 +168,7 @@ export function OrganizationMembersPage({
       {nextPage && (
         <Button.InternalLink to={pageHref('page', nextPage)}>Next members</Button.InternalLink>
       )}
-    </ManagementLayout>
+    </SettingsPage>
   )
 }
 

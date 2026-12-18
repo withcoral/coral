@@ -1,10 +1,9 @@
 import { useId, useState } from 'react'
 import { Form } from 'react-router'
-import { CatalogToolbar } from '@/components/catalog'
 import { DocumentSubmitButton } from '@/components/document-submit-button'
+import { SettingsPage } from '@/components/settings/settings-page'
 import type { FormContext } from '@/views/management/types'
 import { Banner, Button, Dialog, Inputs, Typography } from '@/wax/components'
-import { PageLayout } from '@/wax/components/page-layout'
 import { SettingsRemoval } from '@/wax/components/settings-layout'
 import * as styles from './cloud.css'
 
@@ -29,13 +28,12 @@ export function OrganizationGeneralPage({
   const confirmed = organizationName.length > 0 && typedName.trim() === organizationName
 
   return (
-    <PageLayout breadcrumbs={[{ id: 'current', type: 'text', text: 'General' }]} titled compact>
-      <CatalogToolbar title="General" />
+    <SettingsPage title="General" description="Manage your Coral Cloud organization.">
       {error && <Banner variant="error">{error}</Banner>}
 
       <SettingsRemoval
         title="Delete organization"
-        description="Delete this organization, all workspaces, agents, credentials, and execution history. This cancels your subscription."
+        description="Delete this organization, all workspaces, agents, credentials, and run history. This cancels your subscription."
         action={
           <Dialog.Root
             open={dialogOpen}
@@ -53,7 +51,7 @@ export function OrganizationGeneralPage({
                 <Dialog.Popup>
                   <Dialog.Title>Delete organization</Dialog.Title>
                   <Dialog.Description>
-                    Delete {organizationName} and all workspaces, agents, credentials, and execution
+                    Delete {organizationName} and all workspaces, agents, credentials, and run
                     history. You cannot undo this.
                   </Dialog.Description>
                   <Form
@@ -101,6 +99,6 @@ export function OrganizationGeneralPage({
           </Dialog.Root>
         }
       />
-    </PageLayout>
+    </SettingsPage>
   )
 }

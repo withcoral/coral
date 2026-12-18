@@ -391,6 +391,7 @@ impl BootedEngine {
         let child_exits = spawn_child_exits(&modules.runs, exited_children);
         let mut passes = Passes::default();
         start_passes(&mut passes, &modules, usage_reporting);
+        start_agreement_recheck(&mut passes, license.edition.clone(), &modules.clock);
         start_license_recheck(&mut passes, license, &modules.clock);
         let search_reconcile = modules.search_index.spawn_reconcile_task();
         let (search_model, search_model_delivery) = search_model.map(SearchModel::start).unzip();
@@ -855,6 +856,7 @@ fn start_passes(passes: &mut Passes, modules: &Modules, usage: Option<UsageRepor
             }
         });
     }
+    start_approval_notifications(passes, modules);
     {
         let push = modules.web_push.clone();
         let clock = Arc::clone(clock);
@@ -919,6 +921,30 @@ fn start_passes(passes: &mut Passes, modules: &Modules, usage: Option<UsageRepor
     }
 }
 
+fn start_approval_notifications(passes: &mut Passes, modules: &Modules) {
+    use coral_notifications::ApprovalDeliveries;
+
+    let deliveries = ApprovalDeliveries::new(modules.web_push.clone(), Arc::clone(&modules.clock));
+    {
+        let deliveries = deliveries.clone();
+        let schedule = Schedule::every(ApprovalDeliveries::INTERVAL);
+        passes.start("approval_notifications", schedule, move || {
+            let deliveries = deliveries.clone();
+            async move { deliveries.pass().await.map_err(|error| error.code()) }
+        });
+    }
+    let schedule = Schedule::every(ApprovalDeliveries::CLEANUP_INTERVAL);
+    passes.start("approval_notification_cleanup", schedule, move || {
+        let deliveries = deliveries.clone();
+        async move {
+            deliveries
+                .discard_obsolete()
+                .await
+                .map_err(|error| error.code())
+        }
+    });
+}
+
 /// Schedules the License recheck. When it finds that Coral must stop, it
 /// logs why and says so on the lapse channel, which the launcher waits on.
 /// The Edition does not change before Coral stops.
@@ -945,6 +971,31 @@ fn start_license_recheck(
                 });
             }
             std::future::ready(Ok(()))
+        },
+    );
+}
+
+/// Schedules the Marketplace Agreement recheck: each hour, and first an
+/// hour after startup, which checked already. Each Coral Instance runs it,
+/// and one of them calls the marketplace. Whatever it finds, the Edition
+/// stays as it is; it only logs.
+fn start_agreement_recheck(
+    passes: &mut Passes,
+    edition: coral_edition::EditionCheck,
+    clock: &Arc<dyn coral_db::Clock>,
+) {
+    let interval = coral_edition::AGREEMENT_RECHECK_INTERVAL;
+    let clock = Arc::clone(clock);
+    passes.start(
+        "agreement_recheck",
+        Schedule::every(interval).first_after(interval),
+        move || {
+            let edition = edition.clone();
+            let now = clock.now();
+            async move {
+                super::server::trace_license_notices(&edition.recheck_agreement(now).await);
+                Ok(())
+            }
         },
     );
 }

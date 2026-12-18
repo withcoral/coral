@@ -14,6 +14,7 @@ base64.workspace = true
 coral-credentials.workspace = true
 coral-db.workspace = true
 coral-outbound = { workspace = true, features = ["transport"] }
+coral-run.workspace = true
 coral-telemetry.workspace = true
 coral-workspace.workspace = true
 http.workspace = true
@@ -23,11 +24,12 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
 tracing.workspace = true
+uuid.workspace = true
 web-push-native.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
 coral-test-support.workspace = true
 tempfile.workspace = true
-tokio.workspace = true

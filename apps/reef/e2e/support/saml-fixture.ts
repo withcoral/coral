@@ -10,7 +10,7 @@ import {
   type KeyObject,
 } from 'node:crypto'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
-import { createServer, type RequestListener } from 'node:http'
+import { type RequestListener } from 'node:http'
 import { createServer as createSecureServer } from 'node:https'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -19,7 +19,7 @@ import { inflateRawSync } from 'node:zlib'
 
 import { escape } from './artifacts.ts'
 import type { FixtureAddress } from './config.ts'
-import { serveFixtureOAuthClient } from './oidc-fixture.ts'
+import { startFixtureOAuthClient } from './oidc-fixture.ts'
 import { validateFixtureTLS } from './provider-fixtures.ts'
 
 const execFileAsync = promisify(execFile)
@@ -391,24 +391,15 @@ export async function startSamlIdentityProvider(options: {
 
   // Loopback HTTP OAuth client metadata + callback so tests can mint a genuine
   // Reef-audience bearer token for management gRPC inspection, matching oidc-fixture.ts.
-  let clientOrigin = ''
-  const clientServer = createServer((request, response) => {
-    response.setHeader('Cache-Control', 'no-store')
-    const url = new URL(request.url ?? '/', clientOrigin)
-    if (serveFixtureOAuthClient(request, response, url, clientOrigin)) return
-    response.writeHead(404).end()
-  })
+  let client: Awaited<ReturnType<typeof startFixtureOAuthClient>>
   try {
-    await new Promise<void>((resolve, reject) => {
-      clientServer.once('error', reject)
-      clientServer.listen(0, '127.0.0.1', resolve)
-    })
+    client = await startFixtureOAuthClient()
   } catch (error) {
     idpServer.closeAllConnections()
     idpServer.close()
     throw error
   }
-  clientOrigin = `http://127.0.0.1:${(clientServer.address() as { port: number }).port}`
+  const clientOrigin = client.origin
 
   let closing: Promise<void> | undefined
   const close = () => {
@@ -417,10 +408,7 @@ export async function startSamlIdentityProvider(options: {
         idpServer.closeAllConnections()
         idpServer.close((error) => (error ? reject(error) : resolve()))
       }),
-      new Promise<void>((resolve, reject) => {
-        clientServer.closeAllConnections()
-        clientServer.close((error) => (error ? reject(error) : resolve()))
-      }),
+      client.close(),
     ]).then(() => {})
     return closing
   }

@@ -1,7 +1,7 @@
 //! Organization persistence mechanics. All operations join the caller's transaction;
 //! authority policy, sequencing, and commit/rollback belong to `OrganizationModule`.
 
-use coral_db::{Transaction, UnixNanos, Version};
+use coral_db::{DatabaseSystem, Transaction, UnixNanos, Version};
 use sea_query::{CaseStatement, Expr, ExprTrait as _, Iden, IntoColumnRef, OnConflict, Query};
 
 use super::{
@@ -61,25 +61,40 @@ pub(super) async fn insert_membership_if_absent(
     Ok(inserted == 1)
 }
 
-pub(super) async fn removed_version(
+pub(super) struct RemovedAuthority {
+    pub(super) revision: Version,
+    pub(super) upstream_disabled: bool,
+}
+
+pub(super) async fn removed_authority(
     tx: &mut Transaction<'_>,
     user_id: &UserId,
-) -> Result<Option<Version>, Error> {
-    let row: Option<(i64,)> = tx
+) -> Result<Option<RemovedAuthority>, Error> {
+    let row: Option<(i64, i64)> = tx
         .fetch_optional(
             Query::select()
-                .column(OrganizationAuthorityRecords::Revision)
+                .columns([
+                    OrganizationAuthorityRecords::Revision,
+                    OrganizationAuthorityRecords::UpstreamDisabled,
+                ])
                 .from(OrganizationAuthorityRecords::Table)
                 .and_where(Expr::col(OrganizationAuthorityRecords::UserId).eq(user_id.as_str()))
                 .and_where(Expr::col(OrganizationAuthorityRecords::Removed).eq(1_i64))
                 .to_owned(),
         )
         .await?;
-    row.map(|(revision,)| decode_version(revision)).transpose()
+    row.map(|(revision, upstream_disabled)| {
+        Ok(RemovedAuthority {
+            revision: decode_version(revision)?,
+            upstream_disabled: upstream_disabled == 1,
+        })
+    })
+    .transpose()
 }
 
-/// Restores a removed Membership with the sign-in's role. The recorded
-/// disablement stays as removal left it, so removal never lifts it.
+/// Restores a removed, non-suspended Membership with the sign-in's role.
+/// A suspended User (`upstream_disabled = 1`) cannot return by signing in
+/// (ADR 0049).
 pub(super) async fn rejoin_membership(
     tx: &mut Transaction<'_>,
     user_id: &UserId,
@@ -95,6 +110,7 @@ pub(super) async fn rejoin_membership(
                 .value(OrganizationAuthorityRecords::Revision, revision)
                 .and_where(Expr::col(OrganizationAuthorityRecords::UserId).eq(user_id.as_str()))
                 .and_where(Expr::col(OrganizationAuthorityRecords::Removed).eq(1_i64))
+                .and_where(Expr::col(OrganizationAuthorityRecords::UpstreamDisabled).eq(0_i64))
                 .and_where(Expr::col(OrganizationAuthorityRecords::Revision).eq(revision - 1))
                 .to_owned(),
         )
@@ -329,7 +345,11 @@ pub async fn current_memberships_query(
             ))
             .eq(0_i64),
         );
-    let needs_profile = query.order != MemberOrder::UserId || query.query.is_some();
+    let check_directory =
+        invite_mode == InviteMode::IdentityProvider && !query.active_directory_emails.is_empty();
+    let needs_profile = query.order != MemberOrder::UserId
+        || query.query.is_some()
+        || (check_directory && query.state.is_some());
     if needs_profile {
         crate::profile_repository::left_join(&mut statement, user_col);
     }
@@ -345,21 +365,17 @@ pub async fn current_memberships_query(
     let state_rank_expr = if query.state.is_some()
         || matches!(query.order, MemberOrder::StateAsc | MemberOrder::StateDesc)
     {
-        let joined = joined_predicate(Expr::col(user_col));
-        let unjoined_rank = i64::from(OrganizationMemberState::unjoined_rank(invite_mode));
-        let expr: Expr = CaseStatement::new()
-            .case(
-                Expr::col((
-                    OrganizationAuthorityRecords::Table,
-                    OrganizationAuthorityRecords::UpstreamDisabled,
-                ))
-                .ne(0_i64),
-                i64::from(OrganizationMemberState::Disabled.rank()),
-            )
-            .case(joined.not(), unjoined_rank)
-            .finally(i64::from(OrganizationMemberState::Enabled.rank()))
-            .into();
-        Some(expr)
+        let mut joined = joined_predicate(Expr::col(user_col));
+        // Rank accepted invitations before filtering and applying the cursor.
+        // Their sign-in identity remains unlinked until the first sign-in.
+        if check_directory {
+            joined = joined.or(directory_match(
+                system,
+                crate::profile_repository::email_sort_expr(system, user_col),
+                serde_json::to_string(&query.active_directory_emails)?,
+            ));
+        }
+        Some(member_state_rank(invite_mode, joined))
     } else {
         None
     };
@@ -396,6 +412,32 @@ pub async fn current_memberships_query(
     )?;
     statement.limit(query.size.lookahead_limit());
     fetch_memberships(tx, statement).await
+}
+
+// The state expression can appear in the filter, cursor and sort. Bind one
+// JSON array each time so the number of parameters is independent of size.
+fn directory_match(system: DatabaseSystem, email: Expr, emails_json: String) -> Expr {
+    let sql = match system {
+        DatabaseSystem::Sqlite => "? IN (SELECT value FROM json_each(?))",
+        DatabaseSystem::Postgres => "$1 IN (SELECT jsonb_array_elements_text($2::jsonb))",
+    };
+    Expr::cust_with_exprs(sql, [email, Expr::val(emails_json)])
+}
+
+fn member_state_rank(invite_mode: InviteMode, joined: Expr) -> Expr {
+    let unjoined_rank = i64::from(OrganizationMemberState::unjoined_rank(invite_mode));
+    CaseStatement::new()
+        .case(
+            Expr::col((
+                OrganizationAuthorityRecords::Table,
+                OrganizationAuthorityRecords::UpstreamDisabled,
+            ))
+            .ne(0_i64),
+            i64::from(OrganizationMemberState::Disabled.rank()),
+        )
+        .case(joined.not(), unjoined_rank)
+        .finally(i64::from(OrganizationMemberState::Enabled.rank()))
+        .into()
 }
 
 /// SQL predicate: whether `user_id_col` holds an enabled current Organization

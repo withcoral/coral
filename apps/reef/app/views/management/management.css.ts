@@ -237,6 +237,8 @@ export const organizationMemberActions = style({
 // The role menu alone, as wide as the role column in the add dialog.
 export const roleField = style({ display: 'flex', flexDirection: 'column', gap: 8, width: 140 })
 export const addField = style({ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 })
+// The people a stacked question is about; a long list scrolls.
+export const questionList = style([plainList, { gap: 2, maxHeight: 200, overflowY: 'auto' }])
 
 // A page's name as its heading, with an editor in its place while you rename it.
 export const nameHeading = style({
@@ -287,3 +289,14 @@ export const grants = style({
 export const grantsEmpty = style({ color: theme.content.tertiary })
 // The edit button sits after the last pill, however many wrap.
 export const grantsEdit = style({ flexShrink: 0 })
+
+// One person in a stacked question, with the button that takes them out.
+export const questionRow = style({
+  alignItems: 'center',
+  display: 'flex',
+  gap: 8,
+  justifyContent: 'space-between',
+  minWidth: 0,
+})
+// A long email wraps anywhere, so its row keeps the remove button in reach.
+export const questionEmail = style({ minWidth: 0, overflowWrap: 'anywhere' })

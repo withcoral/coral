@@ -5,27 +5,37 @@ import {
   disableNotifications,
   enabledFor,
   enableNotifications,
+  onBrowserChange,
   publicKey,
   PushRefusal,
   sendTestNotification,
-  unavailableReason,
+  unavailability,
 } from '@/lib/web-push'
-import { NotificationsPage } from '@/views/notifications/notifications-page'
+import { NotificationsPage } from '@/views/preferences/notifications-page'
+import { addToast } from '@/wax/components/toast'
 
-type Support = { unavailable: string } | { key: Uint8Array<ArrayBuffer> } | { keyError: string }
+type Support =
+  | { unavailable: string; homeScreenGuide?: boolean }
+  | { key: Uint8Array<ArrayBuffer> }
+  | { keyError: string }
 
 export default function SettingsNotifications() {
   const { auth, currentUser } = useRouteLoaderData<typeof loader>('routes/app-shell')!
   const csrf = auth.mode === 'required' ? auth.csrfToken : undefined
   const [support, setSupport] = useState<Support>({ unavailable: 'Checking notification support…' })
   const [browser, setBrowser] = useState({ enabled: false, blocked: false })
-  const [status, setStatus] = useState<'change' | 'test' | 'accepted'>()
+  const [status, setStatus] = useState<'change' | 'test'>()
   const [error, setError] = useState<string>()
 
   const checkKey = useEffectEvent(async (): Promise<Support> => {
+    // With sign-in off, nobody can sign in. The desktop app has its own switch.
+    if (auth.mode !== 'required')
+      return {
+        unavailable: 'Use Show notifications in the desktop app menu to get notifications.',
+      }
     if (!currentUser || !csrf) return { unavailable: 'Notifications require a signed-in browser.' }
-    const reason = unavailableReason()
-    if (reason) return { unavailable: reason }
+    const unavailable = unavailability()
+    if (unavailable) return unavailable
     try {
       return { key: await publicKey(csrf) }
     } catch (failure) {
@@ -39,7 +49,7 @@ export default function SettingsNotifications() {
   })
 
   const refresh = useCallback(() => {
-    if (!currentUser || unavailableReason()) return
+    if (!currentUser || unavailability()) return
     setBrowser({ enabled: enabledFor(currentUser), blocked: Notification.permission === 'denied' })
   }, [currentUser])
 
@@ -50,12 +60,10 @@ export default function SettingsNotifications() {
       if (!('unavailable' in result)) refresh()
       setSupport(result)
     })
-    window.addEventListener('storage', refresh)
-    window.addEventListener('focus', refresh)
+    const stop = onBrowserChange(refresh)
     return () => {
       active = false
-      window.removeEventListener('storage', refresh)
-      window.removeEventListener('focus', refresh)
+      stop()
     }
   }, [refresh])
 
@@ -87,11 +95,16 @@ export default function SettingsNotifications() {
     setError(undefined)
     try {
       await sendTestNotification(currentUser, csrf)
-      setStatus('accepted')
+      // A page cannot see that the system blocks the browser, so the toast says where to look.
+      addToast('success', {
+        title: 'Test notification sent.',
+        description:
+          'If you do not see it, allow notifications for your browser in your system settings.',
+      })
     } catch (failure) {
-      setStatus(undefined)
       setError(failure instanceof PushRefusal ? failure.message : 'Cannot confirm the test result.')
     } finally {
+      setStatus(undefined)
       refresh()
     }
   }
@@ -102,6 +115,7 @@ export default function SettingsNotifications() {
       blocked={browser.blocked}
       status={status}
       onTest={sendTest}
+      homeScreenGuide={'unavailable' in support && support.homeScreenGuide}
       unavailable={
         'unavailable' in support
           ? support.unavailable

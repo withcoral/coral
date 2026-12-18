@@ -168,7 +168,7 @@ it.each<[InviteModeView, PersonView[] | null, string]>([
   [
     'identity_provider',
     null,
-    'Enter the email of a member of your organization. If they have not signed in yet, ask an organization owner to invite them first.',
+    'Enter the email of a member of your organization. To add someone new, ask an organization owner to invite them first.',
   ],
 ])(
   'shows the %s hint when candidates is %j',

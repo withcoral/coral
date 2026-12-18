@@ -11,6 +11,19 @@ export const group = style({
   overflowX: 'auto',
   padding: 2,
 })
+
+export const fullWidth = style([
+  group,
+  {
+    boxShadow: `inset 0 0 0 1px ${theme.stroke.primary}`,
+    display: 'grid',
+    gridAutoColumns: 'minmax(0, 1fr)',
+    gridAutoFlow: 'column',
+    padding: 4,
+    width: '100%',
+  },
+])
+
 export const segment = recipe({
   base: {
     background: 'transparent',
@@ -26,6 +39,12 @@ export const segment = recipe({
     whiteSpace: 'nowrap',
     ...theme.typography.buttonStrong,
     selectors: {
+      [`${fullWidth} &`]: {
+        minWidth: 0,
+        overflowWrap: 'anywhere',
+        paddingInline: 8,
+        whiteSpace: 'normal',
+      },
       '&:hover:not(:disabled)': { color: theme.content.primary },
       '&:focus-visible': { outline: `2px solid ${theme.stroke.focused}`, outlineOffset: -2 },
       '&:disabled': { color: theme.content.disabled, cursor: 'not-allowed' },
@@ -54,7 +73,10 @@ export const segment = recipe({
       },
       false: {},
     },
-    size: { default: {}, small: {} },
+    size: {
+      default: { selectors: { [`${fullWidth} &`]: { minHeight: 34 } } },
+      small: {},
+    },
   },
   compoundVariants: [
     // A small control fits inside a compact table row.
@@ -89,6 +111,8 @@ globalStyle(`${icon} svg, ${icon} svg *`, {
 
 // Only a labelled segment's icon sits before words; an icon alone stays centred.
 export const labelIcon = style({ marginInlineEnd: 6, verticalAlign: '-0.2em' })
+// Keep the detail together when a narrow segment wraps.
+export const suffix = style({ display: 'inline-block', marginInlineStart: 2, maxWidth: '100%' })
 // A segment's count reads as a quieter number after its label.
 export const count = style({
   color: theme.content.tertiary,

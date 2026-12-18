@@ -146,6 +146,28 @@ pub enum PushFailure {
     Network,
 }
 
+/// What a push service answered. Never its untrusted body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PushAnswer {
+    /// The status of the POST.
+    pub status: reqwest::StatusCode,
+    /// How long the service asked the sender to wait, from `Retry-After`.
+    pub retry_after: Option<Duration>,
+}
+
+/// `Retry-After` as a wait: seconds, or a date measured from the answer's
+/// own `Date`, so that no local clock is read.
+fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    let text = |name| headers.get(name)?.to_str().ok().map(str::trim);
+    let value = text(reqwest::header::RETRY_AFTER)?;
+    if value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return value.parse().ok().map(Duration::from_secs);
+    }
+    let until = httpdate::parse_http_date(value).ok()?;
+    let sent = httpdate::parse_http_date(text(reqwest::header::DATE)?).ok()?;
+    Some(until.duration_since(sent).unwrap_or_default())
+}
+
 /// Sends encrypted notifications only to approved HTTPS push services.
 #[derive(Clone)]
 pub struct PushClient {
@@ -155,6 +177,9 @@ pub struct PushClient {
 }
 
 impl PushClient {
+    /// The deadline of one push POST.
+    pub const TIMEOUT: Duration = Duration::from_secs(10);
+
     /// Builds separate clients so an operator allowance never relaxes vendor DNS checks.
     /// # Errors
     /// Returns a client initialization error.
@@ -168,12 +193,7 @@ impl PushClient {
         resolver: Arc<dyn Resolve>,
     ) -> Result<Self, reqwest::Error> {
         let client = |policy, resolver| {
-            Client::with_resolver(
-                policy,
-                Duration::from_secs(10),
-                resolver,
-                IdleConnections::Close,
-            )
+            Client::with_resolver(policy, Self::TIMEOUT, resolver, IdleConnections::Close)
         };
         Ok(Self {
             hosts,
@@ -188,7 +208,8 @@ impl PushClient {
         &self.hosts
     }
 
-    /// POST once. Return only the service status, never its untrusted body.
+    /// POST once. Return only the status and the wait that the service asked
+    /// for, never its untrusted body.
     /// # Errors
     /// Refuses changed destinations and reports bounded network failures.
     pub async fn post(
@@ -196,7 +217,7 @@ impl PushClient {
         endpoint: &EndpointUrl<crate::PushEndpoint>,
         headers: reqwest::header::HeaderMap,
         encrypted: Vec<u8>,
-    ) -> Result<reqwest::StatusCode, PushFailure> {
+    ) -> Result<PushAnswer, PushFailure> {
         let url = endpoint.as_url();
         self.hosts
             .endpoint(url.as_str())
@@ -213,7 +234,10 @@ impl PushClient {
             .body(encrypted)
             .send()
             .await
-            .map(|response| response.status())
+            .map(|response| PushAnswer {
+                status: response.status(),
+                retry_after: retry_after(response.headers()),
+            })
             .map_err(|error| match FetchError::from(error) {
                 FetchError::DestinationRejected => PushFailure::Blocked,
                 FetchError::Http(error) if error.is_timeout() => PushFailure::Timeout,
@@ -365,6 +389,35 @@ mod tests {
         fn resolve(&self, _name: Name) -> Resolving {
             let answers = self.0.clone();
             Box::pin(async move { Ok(Box::new(answers.into_iter()) as Addrs) })
+        }
+    }
+
+    /// A wait read wrongly retries too soon, or holds a delivery for no reason.
+    #[test]
+    fn retry_after_is_seconds_or_a_date_after_the_answers_own_date() {
+        use reqwest::header::{DATE, HeaderMap, HeaderValue, RETRY_AFTER};
+        const SENT: &str = "Wed, 16 Dec 2026 10:00:00 GMT";
+        for (wait, date, expected) in [
+            (Some("120"), None, Some(120)),
+            (Some(" 0 "), None, Some(0)),
+            (Some("Wed, 16 Dec 2026 10:02:00 GMT"), Some(SENT), Some(120)),
+            (Some("Wed, 16 Dec 2026 09:00:00 GMT"), Some(SENT), Some(0)),
+            (Some("Wed, 16 Dec 2026 10:02:00 GMT"), None, None),
+            (Some("-5"), None, None),
+            (Some("soon"), Some(SENT), None),
+            (None, Some(SENT), None),
+        ] {
+            let mut headers = HeaderMap::new();
+            for (name, value) in [(RETRY_AFTER, wait), (DATE, date)] {
+                if let Some(value) = value {
+                    headers.insert(name, HeaderValue::from_static(value));
+                }
+            }
+            assert_eq!(
+                retry_after(&headers),
+                expected.map(Duration::from_secs),
+                "{wait:?} {date:?}"
+            );
         }
     }
 

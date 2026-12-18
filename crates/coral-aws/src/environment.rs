@@ -60,6 +60,17 @@ impl Environment {
         Some((variable, proxy, var("NO_PROXY")))
     }
 
+    /// The region the process runs in, as AWS sets it for a container or a
+    /// pod: `AWS_REGION`, else `AWS_DEFAULT_REGION`. An empty value counts as
+    /// unset.
+    #[must_use]
+    pub fn region(&self) -> Option<&str> {
+        ["AWS_REGION", "AWS_DEFAULT_REGION"]
+            .iter()
+            .find_map(|name| self.0.get(*name).filter(|value| !value.is_empty()))
+            .map(String::as_str)
+    }
+
     pub(crate) fn to_aws(&self) -> aws_types::os_shim_internal::Env {
         aws_types::os_shim_internal::Env::from((*self.0).clone())
     }

@@ -99,11 +99,23 @@ impl PushEndpoint {
     }
 }
 
+impl EndpointUrl<PushEndpoint> {
+    /// Whether the endpoint's host is under the Windows push service's name.
+    #[must_use]
+    pub fn is_windows(&self) -> bool {
+        self.as_url().host_str().is_some_and(windows)
+    }
+}
+
+fn windows(host: &str) -> bool {
+    host.ends_with(".notify.windows.com")
+}
+
 pub(super) fn vendor(host: &str) -> bool {
     matches!(
         host,
         "fcm.googleapis.com" | "updates.push.services.mozilla.com"
-    ) || ((host.ends_with(".push.apple.com") || host.ends_with(".notify.windows.com"))
+    ) || ((host.ends_with(".push.apple.com") || windows(host))
         && valid_host(&Host::Domain(host.to_owned())))
 }
 

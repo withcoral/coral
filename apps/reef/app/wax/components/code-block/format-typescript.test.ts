@@ -34,3 +34,11 @@ it.each([
     expect(await formatTypeScript(source)).toBeNull()
   },
 )
+
+it('breaks a call at the print width it is given', async () => {
+  const source = 'const a = foo(argumentNumberOne, argumentNumberTwo, argumentNumberThree);'
+  expect(await formatTypeScript(source, undefined, 1, 120)).toBeNull()
+  expect((await formatTypeScript(source, undefined, 1, 40))?.code).toBe(
+    'const a = foo(\n  argumentNumberOne,\n  argumentNumberTwo,\n  argumentNumberThree,\n);',
+  )
+})

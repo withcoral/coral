@@ -54,7 +54,8 @@ impl SettingsError {
 /// One identity's checked settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
-    pub(crate) aws_account_id: String,
+    /// The account the credentials must be in, or `None` for any account.
+    pub(crate) aws_account_id: Option<String>,
     pub(crate) region: String,
     pub(crate) profile: Option<String>,
     pub(crate) role_arn: Option<String>,
@@ -95,11 +96,86 @@ impl Settings {
             return Err(SettingsError::RoleInAnotherAccount);
         }
         Ok(Self {
-            aws_account_id: aws_account_id.to_owned(),
+            aws_account_id: Some(aws_account_id.to_owned()),
             region: region.to_owned(),
             profile: profile.map(str::to_owned),
             role_arn: role_arn.map(str::to_owned),
         })
+    }
+
+    /// Settings for credentials in any account, from the default chain, in
+    /// `region`. Signing asks STS nothing: for a caller, such as AWS License
+    /// Manager's check, that has no account to name, because AWS decides by
+    /// the caller's account itself.
+    #[must_use]
+    pub fn in_any_account(region: &Region) -> Self {
+        Self {
+            aws_account_id: None,
+            region: region.0.clone(),
+            profile: None,
+            role_arn: None,
+        }
+    }
+}
+
+/// An AWS region's name, checked for its shape, such as `eu-west-2`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Region(String);
+
+impl Region {
+    /// `value`, trimmed, as a region.
+    ///
+    /// # Errors
+    /// Returns [`SettingsError::Region`] when `value` is not a region name.
+    pub fn parse(value: &str) -> Result<Self, SettingsError> {
+        let value = value.trim();
+        if is_region(value) {
+            Ok(Self(value.to_owned()))
+        } else {
+            Err(SettingsError::Region)
+        }
+    }
+
+    /// The region's name.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The origin of AWS's `service` endpoint in the region, in the `aws`,
+    /// `aws-cn` and `aws-us-gov` partitions, such as
+    /// `https://secretsmanager.eu-west-2.amazonaws.com/`. `None` in an
+    /// isolated partition or the European Sovereign Cloud, whose endpoints
+    /// have other domains.
+    #[must_use]
+    pub fn endpoint(&self, service: &str) -> Option<String> {
+        let mut parts = self.0.split('-');
+        let (Some(area), Some(location)) = (parts.next(), parts.next()) else {
+            return None;
+        };
+        if location.starts_with("iso") || area == "eusc" {
+            return None;
+        }
+        let domain = if area == "cn" {
+            "amazonaws.com.cn"
+        } else {
+            "amazonaws.com"
+        };
+        Some(format!("https://{service}.{}.{domain}/", self.0))
+    }
+}
+
+/// The bare error code in an AWS error type, which may carry a namespace
+/// before `#` and a URL after `:`.
+#[must_use]
+pub fn error_code(error_type: &str) -> &str {
+    let code = error_type.rsplit('#').next().unwrap_or(error_type);
+    code.split(':').next().unwrap_or(code)
+}
+
+impl std::fmt::Display for Region {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
     }
 }
 

@@ -79,6 +79,8 @@ export function MembersTable({
   currentUser,
   rows,
   states,
+  enabledLabel = 'Enabled',
+  title,
   titleInfo,
   action,
   list,
@@ -89,6 +91,9 @@ export function MembersTable({
   rows: MemberRow[]
   /** When set, adds a State filter menu with these choices. */
   states?: readonly [MemberState, ...MemberState[]]
+  enabledLabel?: 'Active' | 'Enabled'
+  /** The page's h1, in the toolbar. Absent when the page has a header of its own. */
+  title?: string
   /** An info tip beside the title. */
   titleInfo?: ReactNode
   /** The page's main action, at the end of the toolbar. */
@@ -131,12 +136,13 @@ export function MembersTable({
     onUpdate: update,
   })
 
+  const stateLabel = (value: MemberState) => (value === 'Enabled' ? enabledLabel : value)
   const stateFilters: readonly PickerOption<'all' | MemberState>[] | null = states
     ? [
         { value: 'all', label: 'All states', icon: 'ListFilter' },
         ...states.map((value) => ({
           value,
-          label: value,
+          label: stateLabel(value),
           icon: MEMBER_STATES[value].icon,
         })),
       ]
@@ -159,9 +165,9 @@ export function MembersTable({
       )
   return (
     <>
-      {/* The toolbar holds the page's title, so it stays when no rows do. */}
+      {/* The toolbar stays when no rows do. */}
       <CatalogToolbar
-        title="Members"
+        title={title}
         titleInfo={titleInfo}
         action={action}
         filter={{
@@ -253,7 +259,7 @@ export function MembersTable({
               <Table.Cell>
                 <Pill color={MEMBER_STATES[row.state].color} title={row.stateTitle}>
                   <Icon color="inherit" name={MEMBER_STATES[row.state].icon} size="14" />
-                  {row.state}
+                  {stateLabel(row.state)}
                 </Pill>
               </Table.Cell>
               <Table.Cell actions>{row.actions}</Table.Cell>

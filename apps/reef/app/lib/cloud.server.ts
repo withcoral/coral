@@ -2,32 +2,15 @@ import { Code, ConnectError } from '@connectrpc/connect'
 import {
   type CloudBilling,
   CloudCollectionMethod,
-  CloudPlan,
   CloudSubscriptionState,
 } from '@/generated/coral/management/v1/cloud_pb'
 import { cloudPausedReason } from '@/lib/edition.server'
 import { actionFailure } from '@/lib/management.server'
 import {
   type CloudBillingView,
-  type CloudPlanId,
   type CloudSubscriptionStateId,
   trialDaysRemaining,
 } from '@/views/cloud/types'
-
-function planId(plan: CloudPlan): CloudPlanId {
-  return plan === CloudPlan.ENTERPRISE ? 'enterprise' : 'team'
-}
-
-function scheduledPlanId(plan: CloudPlan): CloudPlanId | null {
-  switch (plan) {
-    case CloudPlan.TEAM:
-      return 'team'
-    case CloudPlan.ENTERPRISE:
-      return 'enterprise'
-    default:
-      return null
-  }
-}
 
 function subscriptionStateId(state: CloudSubscriptionState): CloudSubscriptionStateId {
   switch (state) {
@@ -56,33 +39,68 @@ function safeUint64Number(value: bigint, fieldName: string): number {
   return converted
 }
 
+function optionalUint64Number(value: bigint | undefined, fieldName: string): number | null {
+  return value === undefined ? null : safeUint64Number(value, fieldName)
+}
+
 export function cloudBillingView(billing: CloudBilling, nowMs = Date.now()): CloudBillingView {
   const trialEndsAt = billing.trialEndsAt || null
+  const display = billing.display
+  if (!display || display.plans.filter((plan) => plan.current).length !== 1) {
+    throw new ConnectError('Missing or ambiguous current plan', Code.Unavailable)
+  }
   return {
-    plan: planId(billing.plan),
-    scheduledPlan: scheduledPlanId(billing.scheduledPlan),
+    plans: display.plans.map((plan) => ({
+      comparison: plan.comparison && {
+        period: plan.comparison.period,
+        savings: plan.comparison.savings,
+        name: plan.comparison.name,
+        price: plan.comparison.price,
+        unit: plan.comparison.unit,
+        billing: plan.comparison.billing,
+      },
+      name: plan.name,
+      price: plan.price,
+      cadence: plan.cadence,
+      allowance: plan.allowance,
+      lead: plan.lead,
+      highlights: plan.highlights,
+      current: plan.current,
+      contactSales: plan.contactSales,
+      change: plan.change
+        ? {
+            id: plan.change.id,
+            label: plan.change.label,
+            confirmation: plan.change.confirmation,
+            primary: plan.change.primary,
+          }
+        : null,
+    })),
+    scheduledChange: display.scheduledChange || null,
+    overageRate: display.overageRate || null,
+    portalLabel: display.portalLabel || null,
+    canSetSpendLimit: display.canSetSpendLimit,
     state: subscriptionStateId(billing.state),
     trialEndsAt,
     trialDaysLeft: trialDaysRemaining(trialEndsAt, nowMs),
     currentPeriodStart: billing.currentPeriodStart,
     currentPeriodEnd: billing.currentPeriodEnd,
-    selfServe: billing.selfServe,
     collectionMethod:
       billing.collectionMethod === CloudCollectionMethod.SEND_INVOICE
         ? 'send_invoice'
         : 'charge_automatically',
     executions: {
       used: safeUint64Number(billing.executions?.used ?? 0n, 'executions.used'),
-      included: safeUint64Number(billing.executions?.included ?? 0n, 'executions.included'),
-      estimatedOverageCents: safeUint64Number(
-        billing.executions?.estimatedOverageCents ?? 0n,
+      included: optionalUint64Number(billing.executions?.included, 'executions.included'),
+      estimatedOverageCents: optionalUint64Number(
+        billing.executions?.estimatedOverageCents,
         'executions.estimatedOverageCents',
       ),
     },
-    monthlySpendLimitCents:
-      billing.monthlySpendLimitCents !== undefined
-        ? safeUint64Number(billing.monthlySpendLimitCents, 'monthlySpendLimitCents')
-        : null,
+    monthlySpendLimitCents: optionalUint64Number(
+      billing.monthlySpendLimitCents,
+      'monthlySpendLimitCents',
+    ),
     executionsPausedReason: cloudPausedReason(billing.executionsPausedReason),
   }
 }

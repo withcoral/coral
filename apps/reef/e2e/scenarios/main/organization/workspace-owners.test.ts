@@ -3,7 +3,6 @@ import { createActors } from '../../../support/actors.ts'
 import { WorkspaceRole } from '../../../generated/coral/management/v1/workspace_pb.ts'
 import { withBrowserSession } from '../../../support/browser-session.ts'
 import { managementClients } from '../../../support/management.ts'
-import { breadcrumb } from '../../../support/providers.ts'
 import { organizationWorkspaceRow, pickPerson } from '../../../support/members.ts'
 import { openSettings } from '../../../support/settings.ts'
 
@@ -20,7 +19,7 @@ test('Organization Owner assigns several Owners to a Workspace in one submission
       await step('Assign yourself and Bob from the Workspaces table', async () => {
         await page.goto('/')
         await openSettings(page, 'Workspaces')
-        await breadcrumb(page, 'Workspaces').waitFor()
+        await page.getByRole('heading', { name: 'Workspaces', level: 1, exact: true }).waitFor()
         const row = await organizationWorkspaceRow(page, name)
         await row.getByRole('button', { name: `Actions for ${name}`, exact: true }).click()
         await page.getByRole('menuitem', { name: 'Assign owners', exact: true }).click()

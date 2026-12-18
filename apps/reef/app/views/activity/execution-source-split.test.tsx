@@ -209,7 +209,7 @@ it('never attributes the parent Run’s failure location to a tool selection', (
   expect(document.querySelector('[data-line="2"]')).not.toHaveAttribute('data-highlighted')
 })
 
-it('highlights the stored tool line and switches to the one-line program in formatted view', async () => {
+it('highlights the stored tool line and shows the tool and the program in formatted view', async () => {
   const privateTool = 'workspaces/finance/privateTools/notify'
   const detail = context({
     source: 'const x=1;return x;',
@@ -233,9 +233,14 @@ it('highlights the stored tool line and switches to the one-line program in form
   const { rerender } = render(split(log))
   expect(screen.getByText('Private tool snapshot: billing.notify')).toBeInTheDocument()
   expect(screen.getByRole('status')).toHaveTextContent('Line 2')
+  // Every source opens formatted whenever Prettier changes it, with the stored line mapped.
+  const toggle = await screen.findByRole('button', { name: 'Pretty-print source', pressed: true })
+  expect(toggle).toBeEnabled()
+  expect(document.body).toHaveTextContent('console.log("sent");')
+  await userEvent.click(toggle)
   expect(screen.getByRole('button', { name: 'Pretty-print source', pressed: false })).toBeEnabled()
 
-  // The multiline tool's default must not carry over to the one-line program.
+  // The tool's choice must not carry over to the one-line program.
   rerender(split(null))
   expect(
     await screen.findByRole('button', { name: 'Pretty-print source', pressed: true }),

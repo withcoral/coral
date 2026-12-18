@@ -21,7 +21,7 @@ export interface SyntheticUser {
 
 export interface AuthenticationTarget {
   issuerURL: string
-  /** OIDC provider origin, or loopback OAuth client-metadata origin in SAML mode. */
+  /** OIDC provider origin, or loopback OAuth client-metadata origin in SAML and Built-in modes. */
   oidcURL: string
   owner: SyntheticUser
 }
@@ -48,13 +48,10 @@ export interface PublishedIdentityProvider {
   clientSecret: string
 }
 
-export async function startIdentityProvider(
-  coralCallback: string,
-  reefOrigin: string,
+async function startHttpServer(
+  listener: RequestListener,
   published?: PublishedIdentityProvider,
-) {
-  let handler = starting
-  const listener: RequestListener = (request, response) => handler(request, response)
+): Promise<{ origin: string; host: string; close: () => Promise<void> }> {
   const server = published
     ? createSecureServer(
         { cert: await readFile(published.certFile), key: await readFile(published.keyFile) },
@@ -70,9 +67,31 @@ export async function startIdentityProvider(
     if (published) server.listen(443, '0.0.0.0', resolve)
     else server.listen(0, '127.0.0.1', resolve)
   })
-  const origin = published
-    ? `https://${published.host}`
-    : `http://127.0.0.1:${(server.address() as { port: number }).port}`
+  const host = published
+    ? published.host
+    : `127.0.0.1:${(server.address() as { port: number }).port}`
+  const origin = published ? `https://${host}` : `http://${host}`
+  let closing: Promise<void> | undefined
+  const close = () => {
+    closing ??= new Promise<void>((resolve, reject) => {
+      server.closeAllConnections()
+      server.close((error) => (error ? reject(error) : resolve()))
+    })
+    return closing
+  }
+  return { origin, host, close }
+}
+
+export async function startIdentityProvider(
+  coralCallback: string,
+  reefOrigin: string,
+  published?: PublishedIdentityProvider,
+) {
+  let handler = starting
+  const { origin, close } = await startHttpServer(
+    (request, response) => handler(request, response),
+    published,
+  )
   const accounts = new Map<string, SyntheticUser & { emailVerified: boolean }>()
   const register = (
     label: string,
@@ -87,14 +106,6 @@ export async function startIdentityProvider(
   const owner = register('Organization Owner', true, undefined, published?.ownerSubject)
   const clientId = FIXTURE_CLIENT_ID
   const clientSecret = published?.clientSecret ?? randomBytes(32).toString('hex')
-  let closing: Promise<void> | undefined
-  const close = () => {
-    closing ??= new Promise<void>((resolve, reject) => {
-      server.closeAllConnections()
-      server.close((error) => (error ? reject(error) : resolve()))
-    })
-    return closing
-  }
   try {
     const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
     const provider = new Provider(origin, {
@@ -321,4 +332,31 @@ export function serveFixtureOAuthClient(
     return true
   }
   return false
+}
+
+/**
+ * Starts a loopback HTTP listener serving the trusted fixture OAuth client
+ * metadata (`/.well-known/oauth-client`) and callback (`/fixture/callback`)
+ * for sign-in modes that have no OIDC fixture server to share a listener with
+ * (SAML and Built-in Sign-in).
+ */
+export async function startFixtureOAuthClient(): Promise<{
+  origin: string
+  close: () => Promise<void>
+}> {
+  let origin = ''
+  let expectedHost = ''
+  const started = await startHttpServer((request, response) => {
+    if (request.headers.host !== expectedHost) {
+      response.writeHead(403).end()
+      return
+    }
+    response.setHeader('Cache-Control', 'no-store')
+    const url = new URL(request.url ?? '/', origin)
+    if (serveFixtureOAuthClient(request, response, url, origin)) return
+    response.writeHead(404).end()
+  })
+  origin = started.origin
+  expectedHost = started.host
+  return { origin, close: started.close }
 }

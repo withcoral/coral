@@ -1,6 +1,8 @@
 //! Sort orders, filters, and plain-text composite cursors for Workspace and
 //! Organization lists (ADR 0037).
 
+use std::collections::HashSet;
+
 use coral_db::PageSize;
 
 use crate::{
@@ -60,7 +62,7 @@ pub enum MemberOrder {
 pub enum OrganizationMemberState {
     /// Active and joined (or no join step required).
     Enabled,
-    /// Enabled Membership awaiting first sign-in under an invite mode.
+    /// Enabled Membership still awaiting invitation acceptance.
     Invited,
     /// Enabled Membership with no external identifier while invites are off.
     NotJoined,
@@ -417,6 +419,9 @@ impl MemberCursor {
 /// Page, sort, and filter parameters for Organization Memberships.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OrganizationMembershipQuery {
+    /// Normalized emails active in this Organization's upstream directory.
+    /// Display evidence only. Never used to grant access or link identities.
+    pub active_directory_emails: HashSet<String>,
     /// Sort order for the page.
     pub order: MemberOrder,
     /// Continuation cursor matching [`Self::order`].
@@ -429,6 +434,17 @@ pub struct OrganizationMembershipQuery {
     pub state: Option<OrganizationMemberState>,
     /// Optional trimmed, ASCII-lowercased substring filter on name or email.
     pub query: Option<String>,
+}
+
+impl OrganizationMembershipQuery {
+    /// Whether the listed Member's email matches an active directory membership.
+    #[must_use]
+    pub fn active_in_directory(&self, profile: &UserProfile) -> bool {
+        profile.email.as_deref().is_some_and(|email| {
+            self.active_directory_emails
+                .contains(&crate::profile::email_key(email))
+        })
+    }
 }
 
 /// Page, sort, and filter parameters for Workspace Memberships.

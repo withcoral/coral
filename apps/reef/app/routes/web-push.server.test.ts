@@ -5,7 +5,7 @@ import { csrfTokenForRequest } from '@/auth/csrf.server'
 import { authRouteTestArgs } from '@/auth/server-context.test-helper'
 import { hostedRuntimeConfig, requiredAuthConfig } from '@/auth/test-config'
 import { coralRefusal, fakeManagementTransport } from '@/lib/management.test-support'
-import { action } from './web-push'
+import { action, loader } from './web-push'
 
 const coral = vi.hoisted(() => ({ transport: undefined as unknown }))
 vi.mock('@/lib/coral-request.server', () => ({
@@ -181,4 +181,57 @@ it('rejects local deployments and hosted requests without a CSRF token', async (
   await expect(
     action(authRouteTestArgs(req.clone(), {}, 'token', hostedRuntimeConfig)),
   ).rejects.toMatchObject({ status: 403 })
+})
+
+// The Service Worker holds no CSRF token, so the queue is read with a GET.
+const read = () => loader(authRouteTestArgs(new Request(url), {}, 'token', hostedRuntimeConfig))
+
+it('names the current requests and none of their text', async () => {
+  coral.transport = fakeManagementTransport({
+    activity: {
+      async *readRequiredActionNotifications() {
+        yield { id: 'work/approval/1', title: 'Billing needs approval', body: 'Ledger' }
+        yield { id: 'work/connection/2', title: 'Connect your Ledger account' }
+      },
+    },
+  })
+  const response = await read()
+  expect(response.status).toBe(200)
+  expect(response.headers.get('cache-control')).toBe('no-store')
+  expect(await response.json()).toEqual({ ids: ['work/approval/1', 'work/connection/2'] })
+})
+
+it.each([
+  {
+    case: 'a read that fails after its first request',
+    status: 503,
+    activity: {
+      async *readRequiredActionNotifications() {
+        yield { id: 'work/approval/1' }
+        throw coralRefusal(Code.Unavailable, 'UNAVAILABLE')
+      },
+    },
+  },
+  {
+    case: 'an older Coral whose first page is not the whole queue',
+    status: 503,
+    activity: {
+      browseRequiredActions: () => ({
+        actions: [{ notification: { id: 'work/approval/1' } }],
+        actionCount: 2n,
+      }),
+    },
+  },
+  { case: 'an older Coral without the read', status: 503, activity: {} },
+])('names no request after $case', async ({ activity, status }) => {
+  coral.transport = fakeManagementTransport({ activity })
+  const response = await read()
+  expect(response.status).toBe(status)
+  expect(await response.json()).not.toHaveProperty('ids')
+})
+
+it('has no queue for the Service Worker of a local deployment', async () => {
+  await expect(loader(authRouteTestArgs(new Request(url), {}, null))).rejects.toMatchObject({
+    status: 404,
+  })
 })

@@ -204,10 +204,12 @@ impl AwsIdentity {
                 {
                     previous.in_account
                 }
-                _ => {
-                    caller_account(&loaded.config, credentials.clone()).await?
-                        == self.settings.aws_account_id
-                }
+                _ => match &self.settings.aws_account_id {
+                    Some(account) => {
+                        caller_account(&loaded.config, credentials.clone()).await? == *account
+                    }
+                    None => true,
+                },
             };
             checked.insert(Checked {
                 credentials,
@@ -223,7 +225,7 @@ impl AwsIdentity {
 
     async fn load(&self) -> Result<Loaded, Error> {
         let region = Region::new(self.settings.region.clone());
-        let mut loader = aws_config::defaults(BehaviorVersion::v2026_11_17())
+        let mut loader = aws_config::defaults(BehaviorVersion::v2026_12_14())
             .env(self.env.to_aws())
             .http_client(self.http_client.clone())
             .region(region.clone())

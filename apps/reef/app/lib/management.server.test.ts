@@ -275,7 +275,7 @@ describe('actionFailure', () => {
     ],
     [
       'EXECUTIONS_PAUSED',
-      'Ask an organization owner to increase or remove the monthly overage limit at /organization/billing to resume program executions.',
+      'Ask an organization owner to increase or remove the monthly overage limit at /organization/billing to resume program runs.',
     ],
   ])('words the known reason %s instead of its code', (reason, message) => {
     const result = actionFailure(

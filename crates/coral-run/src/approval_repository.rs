@@ -494,6 +494,7 @@ pub(super) async fn insert_pending(
             .to_owned(),
     )
     .await?;
+    tx.ring_on_commit(crate::required_actions_repository::NOTIFICATION_QUEUE);
     Ok(())
 }
 
@@ -529,6 +530,9 @@ pub(super) async fn update_pending(
                 .to_owned(),
         )
         .await?;
+    if changed == 1 {
+        tx.ring_on_commit(crate::required_actions_repository::NOTIFICATION_QUEUE);
+    }
     Ok(changed == 1)
 }
 

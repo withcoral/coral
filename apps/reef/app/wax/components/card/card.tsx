@@ -27,7 +27,11 @@ interface CardBaseProps {
   headerPill?: CardHeaderPill
   icon?: ReactNode
   interactive?: boolean
+  /** Marks the card whose detail is open elsewhere, with a dark border and grey tint. */
+  selected?: boolean
   title: string
+  /** Lines of the title shown before it is cut off; one line when unset. */
+  titleLines?: number
 }
 
 /**
@@ -60,7 +64,9 @@ export function Card<T extends ElementType = 'div'>(
     icon,
     interactive,
     ref,
+    selected,
     title,
+    titleLines,
     ...others
   } = props
   const { action: slot, ...plain } = others as typeof others & { action?: ReactNode }
@@ -82,7 +88,12 @@ export function Card<T extends ElementType = 'div'>(
     <>
       <span className={styles.header}>
         {icon}
-        <Typography.BodyLargeStrong className={styles.title} truncate>
+        <Typography.BodyLargeStrong
+          className={classNames(styles.title, titleLines && styles.titleClamp)}
+          style={titleLines ? { WebkitLineClamp: titleLines } : undefined}
+          truncate={!titleLines}
+          title={titleLines ? title : undefined}
+        >
           {title}
         </Typography.BodyLargeStrong>
         {pill}
@@ -123,7 +134,7 @@ export function Card<T extends ElementType = 'div'>(
   }
 
   return (
-    <Container as={Component} interactive={isInteractive} {...componentProps}>
+    <Container as={Component} interactive={isInteractive} selected={selected} {...componentProps}>
       {content}
     </Container>
   )

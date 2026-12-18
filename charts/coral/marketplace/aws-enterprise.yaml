@@ -1,0 +1,55 @@
+# The AWS Marketplace Enterprise listing. A push to the listing merges this
+# into values.yaml. Buyers set the placeholders below through the listing's
+# override parameters, whose keys AWS limits: no underscores, at most 50
+# characters, at most 15 of them. `make chart-checks` lints the chart with it.
+
+# Placeholder: the `host` override parameter.
+host: coral.example.com
+
+config:
+  auth:
+    provider:
+      # Placeholders: the `config.auth.provider.issuer` and
+      # `config.auth.provider.clientId` override parameters. clientId is
+      # client_id under a key with no underscore. OIDC only: the listing
+      # leaves Built-in Sign-in out.
+      issuer: https://idp.example.com
+      clientId: coral
+  # The `config.license.awsMarketplace.productId` override parameter, whose
+  # default is the listing's product ID: Coral checks the buyer's Marketplace
+  # Agreement with AWS License Manager. productId is product_id, and
+  # awsMarketplace aws_marketplace, under keys with no underscore.
+  license:
+    awsMarketplace:
+      productId: prod-q653n3a26keu6
+
+usageReports:
+  enabled: false
+
+# The listing's Marketplace ECR repositories, by tag: AWS takes no digest.
+# coral and coral-web take the chart's appVersion. Envoy keeps
+# web.envoy.image.tag from values.yaml, so the push copies Envoy under that
+# tag.
+coral:
+  image:
+    registry: 709825985650.dkr.ecr.us-east-1.amazonaws.com
+    repository: coral/enterprise/coral
+    digest: ""
+  # The buyer brings coral's service account, with its IAM role (IRSA or EKS
+  # Pod Identity). Placeholder: the listing's `coral.serviceAccount.name`
+  # override parameter sets it from ${AWSMP_SERVICE_ACCOUNT}, which the
+  # buyer names at launch.
+  serviceAccount:
+    create: false
+    name: coral-marketplace
+
+web:
+  image:
+    registry: 709825985650.dkr.ecr.us-east-1.amazonaws.com
+    repository: coral/enterprise/coral-web
+    digest: ""
+  envoy:
+    image:
+      registry: 709825985650.dkr.ecr.us-east-1.amazonaws.com
+      repository: coral/enterprise/envoy
+      digest: ""

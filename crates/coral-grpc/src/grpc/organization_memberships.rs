@@ -1,12 +1,16 @@
 use super::status::{self, invalid, safe_status};
 use super::workspaces::{RollingPageToken, auth_error, change, error, invite_mode, profile};
 use super::{GrpcServices, ResourcePath, management as wire};
-use coral_auth::credential_links::CredentialLinkIssuance;
+use coral_auth::credential_links::{
+    CredentialLinkIssuance, IssuedCredentialLink, credential_link_url,
+};
+use coral_telemetry::safe;
 use coral_workspace::{
-    IfMatch, MemberCursor, MemberOrder, OrganizationMemberState, OrganizationMembershipQuery,
-    OrganizationRole, RequestId, UserId, parse_list_query,
+    IfMatch, InviteMode, MemberCursor, MemberOrder, OrganizationMemberState,
+    OrganizationMembershipQuery, OrganizationRole, RequestId, UserId, parse_list_query,
 };
 use tonic::{Request, Response, Status};
+use url::Url;
 
 pub(super) fn member_name(user: &UserId) -> String {
     format!("organizationMemberships/{user}")
@@ -71,6 +75,7 @@ impl GrpcServices {
             upstream_disabled: Some(membership.upstream_disabled()),
             has_sign_in_credential: None,
             has_user_identifier: None,
+            active_in_directory: None,
             invite_mode: invite_mode(self.context.invite_mode).into(),
         }
     }
@@ -84,6 +89,32 @@ impl GrpcServices {
         view.has_user_identifier = Some(listed.has_user_identifier);
         view
     }
+
+    fn credential_link_base_url(&self, needed: bool) -> Result<Option<Url>, Status> {
+        if !needed {
+            return Ok(None);
+        }
+        let issuer = self
+            .context
+            .authentication
+            .issuer()
+            .ok_or_else(status::internal)?;
+        let url = Url::parse(issuer).map_err(|_error| status::internal())?;
+        if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
+            return Err(status::internal());
+        }
+        Ok(Some(url))
+    }
+}
+
+fn format_credential_link(
+    auth_public_url: Option<&Url>,
+    issued: &IssuedCredentialLink,
+) -> Result<String, Status> {
+    let auth_public_url = auth_public_url.ok_or_else(status::internal)?;
+    Ok(credential_link_url(auth_public_url, issued.value.expose())
+        .expose()
+        .to_owned())
 }
 
 fn parse_role(value: i32) -> Result<OrganizationRole, Status> {
@@ -195,7 +226,30 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
             MemberCursor::UserId,
             |t| MemberCursor::from_organization_cursor(order, t),
         )?;
+        // Only the Members page asks for directory state. Other lists (for
+        // example, the workspace owner picker) need no Control Plane call.
+        // An older or unavailable Control Plane leaves the local state intact.
+        let active_directory_emails = match &self.cloud {
+            Some(cloud)
+                if input.include_directory_status
+                    && self.context.invite_mode == InviteMode::IdentityProvider =>
+            {
+                cloud
+                    .active_member_emails(&actor)
+                    .await
+                    .inspect_err(|error| {
+                        tracing::warn!(
+                            error.type = safe::kind(error.code()),
+                            "Could not read directory memberships. Using local sign-in state."
+                        );
+                    })
+                    .ok()
+            }
+            _ => None,
+        };
+        let directory_available = active_directory_emails.is_some();
         let query = OrganizationMembershipQuery {
+            active_directory_emails: active_directory_emails.unwrap_or_default(),
             order,
             after,
             size,
@@ -211,7 +265,13 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
         let memberships = page
             .items
             .into_iter()
-            .map(|listed| self.listed_membership(listed))
+            .map(|listed| {
+                let active =
+                    directory_available.then(|| query.active_in_directory(&listed.profile));
+                let mut member = self.listed_membership(listed);
+                member.active_in_directory = active;
+                member
+            })
             .collect();
         let next_page_token = token.sorted_next_page_token(
             is_legacy,
@@ -239,6 +299,8 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
         let actor = self.management_user(&request).await?;
         let input = request.into_inner();
         let request_id = RequestId::parse(&input.request_id).map_err(error)?;
+        let auth_public_url =
+            self.credential_link_base_url(self.context.invite_mode == InviteMode::CredentialLink)?;
         let invited = self
             .organization_people
             .invite(
@@ -249,11 +311,14 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
             )
             .await
             .map_err(people_error)?;
+        let credential_link = invited
+            .credential_link
+            .as_ref()
+            .map(|issued| format_credential_link(auth_public_url.as_ref(), issued))
+            .transpose()?;
         Ok(Response::new(wire::InviteOrganizationMemberResponse {
             membership: Some(self.listed_membership(invited.member)),
-            credential_link: invited
-                .credential_link
-                .map(|issued| issued.value.expose().to_owned()),
+            credential_link,
         }))
     }
 
@@ -284,13 +349,15 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
             self.context.authentication.signs_in(),
             self.context.invite_mode,
         );
+        let auth_public_url =
+            self.credential_link_base_url(issuance != CredentialLinkIssuance::Off)?;
         let issued = self
             .organization_people
             .make_credential_link(&actor, &user, &request_id, issuance, actor.now())
             .await
             .map_err(people_error)?;
         Ok(Response::new(wire::MakeCredentialLinkResponse {
-            credential_link: issued.value.expose().to_owned(),
+            credential_link: format_credential_link(auth_public_url.as_ref(), &issued)?,
         }))
     }
 

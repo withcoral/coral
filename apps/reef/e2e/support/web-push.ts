@@ -1,12 +1,14 @@
 import { execFile, type ExecFileException } from 'node:child_process'
 import { createDecipheriv, createECDH, hkdfSync, randomBytes, type ECDH } from 'node:crypto'
-import { buffer } from 'node:stream/consumers'
 import { mkdir } from 'node:fs/promises'
 import { createServer, request as proxyRequest } from 'node:http'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { buffer } from 'node:stream/consumers'
 import { promisify } from 'node:util'
-import { inject, type TestContext } from 'vitest'
+import type { Page } from 'playwright'
+import { expect, inject, type TestContext } from 'vitest'
+
 import { provisionSiblingDatabase } from '../../../../scripts/postgres.ts'
 import type { FixtureAddress } from './config.ts'
 import { listen } from './provider-fixtures.ts'
@@ -40,9 +42,16 @@ async function registrations(sqliteFile: string, postgresURL?: string) {
   }
 }
 
+interface Delivery {
+  path: string
+  message: { notification: { navigate: string; tag: string } }
+  ttl: number
+  urgency: string | string[] | undefined
+}
+
 // RFC 8291. Each supplied browser has its own key pair. Only the addressed
 // browser can authenticate the single encrypted record and read the JSON.
-function decrypt(record: Buffer, receiver: ECDH, auth: Buffer) {
+function decrypt(record: Buffer, receiver: ECDH, auth: Buffer): Delivery['message'] {
   const salt = record.subarray(0, 16)
   const sender = record.subarray(21, 21 + record[20])
   const info = Buffer.concat([Buffer.from('WebPush: info\0'), receiver.getPublicKey(), sender])
@@ -62,22 +71,54 @@ function decrypt(record: Buffer, receiver: ECDH, auth: Buffer) {
 async function pushService(context: TestContext, address: FixtureAddress) {
   const browsers = new Map<string, { receiver: ECDH; auth: Buffer }>()
   const requests: string[] = []
-  const messages: unknown[] = []
-  const service = { status: 201 as number | Promise<number>, requests, messages }
+  const deliveries: Delivery[] = []
+  const ended: { path: string; accepted: boolean }[] = []
+  const service = {
+    get messages() {
+      return deliveries.map((row) => row.message)
+    },
+    status: 201 as number | Promise<number>,
+    /** The answer to one browser's path, in place of `status`. */
+    statuses: new Map<string, number | Promise<number>>(),
+    requests,
+    deliveries,
+    /** The paths of the POSTs that the service accepted, in the order of their answers. */
+    get accepted() {
+      return ended.filter((post) => post.accepted).map((post) => post.path)
+    },
+    /**
+     * In one order, each POST that the service accepted and each that the sender gave up on
+     * before its answer.
+     */
+    ended,
+  }
   const { origin } = await listen(
     context,
     createServer(async (request, response) => {
-      requests.push(request.url!)
+      const path = request.url!
+      requests.push(path)
+      response.once('close', () => {
+        if (!response.writableFinished) ended.push({ path, accepted: false })
+      })
       try {
-        const browser = browsers.get(request.url!)
+        const browser = browsers.get(path)
         if (
           !browser ||
           request.method !== 'POST' ||
           request.headers['content-encoding'] !== 'aes128gcm'
         )
           return response.writeHead(400).end()
-        messages.push(decrypt(await buffer(request), browser.receiver, browser.auth))
-        const status = await service.status
+        const message = decrypt(await buffer(request), browser.receiver, browser.auth)
+        deliveries.push({
+          path,
+          message,
+          ttl: Number(request.headers.ttl),
+          urgency: request.headers.urgency,
+        })
+        const status = await (service.statuses.get(path) ?? service.status)
+        if (status >= 200 && status < 300) {
+          response.once('finish', () => ended.push({ path, accepted: true }))
+        }
         if (status === 307) response.setHeader('Location', '/redirected')
         response.writeHead(status).end('Untrusted service response')
       } catch {
@@ -149,6 +190,7 @@ export async function webPushStack(context: TestContext, enabled = true) {
     ...bootstrap,
     postgresURL: db.postgresURL,
     authenticated: true,
+    multiInstance: bootstrap.suite === 'multi-instance',
     runDir: logs,
     webPush: { origin: https.origin, host: address.advertisedHost, enabled },
     privateNetworkAccess: 'https',
@@ -160,6 +202,7 @@ export async function webPushStack(context: TestContext, enabled = true) {
   return {
     target,
     service,
+    address,
     registered: () => registrations(sqliteFile, db.postgresURL),
     async sync(subject: string, disabled: boolean) {
       const response = await fetch(`${lifecycle.url}/lifecycle/v1/members/sync`, {
@@ -177,4 +220,169 @@ export async function webPushStack(context: TestContext, enabled = true) {
       return response.json()
     },
   }
+}
+
+// Keep the real HTTPS origin and Service Worker. Supply the two browser APIs
+// that would otherwise need a person and a vendor push service.
+export async function supplyBrowser(
+  page: Page,
+  subscriptions: PushSubscriptionJSON[],
+  initial: NotificationPermission,
+) {
+  // Tabs in the same browser share one PushManager subscription.
+  await page.context().addInitScript(
+    ({ addresses, permission }) => {
+      if (!window.PushManager || !window.Notification) return
+      // A permission belongs to the site, so every tab of the browser reads the same one.
+      const grant = () => localStorage.getItem('permission') ?? permission
+      Object.defineProperties(Notification, {
+        permission: { get: grant },
+        requestPermission: {
+          value: async () => {
+            sessionStorage.setItem('prompts', String(Number(sessionStorage.getItem('prompts')) + 1))
+            localStorage.setItem('permission', 'granted')
+            return 'granted'
+          },
+        },
+      })
+      function current() {
+        const key = localStorage.getItem('pushKey')
+        if (!key) return null
+        const generation = Number(localStorage.getItem('generation'))
+        const browser = addresses[generation]
+        return {
+          endpoint: browser.endpoint,
+          options: { applicationServerKey: new Uint8Array(JSON.parse(key)).buffer },
+          toJSON: () => browser,
+          unsubscribe: async () => {
+            localStorage.removeItem('pushKey')
+            localStorage.setItem('generation', String(generation + 1))
+            return true
+          },
+        }
+      }
+      Object.defineProperties(PushManager.prototype, {
+        getSubscription: { value: async () => current() },
+        subscribe: {
+          value: async (options: PushSubscriptionOptionsInit) => {
+            if (grant() !== 'granted' || !options.userVisibleOnly || current())
+              throw new Error('Invalid subscription')
+            const key = options.applicationServerKey as Uint8Array
+            if (key.length !== 65 || key[0] !== 4) throw new Error('Invalid server key')
+            localStorage.setItem('pushKey', JSON.stringify([...key]))
+            return current()
+          },
+        },
+      })
+    },
+    { addresses: subscriptions, permission: initial },
+  )
+}
+
+// Chromium takes over where the fake push service stops. Deliver the decrypted
+// payload through the registered worker and read back the browser notification.
+export async function deliverPush(page: Page, payload: Delivery['message']) {
+  const { origin } = new URL(page.url())
+  await page.context().grantPermissions(['notifications'], { origin })
+  const session = await page.context().newCDPSession(page)
+  const notifications = { service: 'notifications' } as const
+  try {
+    let registrationId = ''
+    session.on('ServiceWorker.workerRegistrationUpdated', ({ registrations: workers }) => {
+      const worker = workers.find((row) => !row.isDeleted && row.scopeURL === origin + '/')
+      if (worker) registrationId = worker.registrationId
+    })
+    await session.send('ServiceWorker.enable')
+    await expect.poll(() => registrationId).toBeTruthy()
+
+    // Reading getNotifications() while Chromium is displaying a push can leave
+    // the list empty for good. Wait for Chromium's display event first. It
+    // replays recorded events, and a retry can reuse the same tag.
+    await session.send('BackgroundService.clearEvents', notifications)
+    await session.send('BackgroundService.startObserving', notifications)
+    await session.send('BackgroundService.setRecording', { ...notifications, shouldRecord: true })
+    let displayedTag: string | undefined
+    session.on(
+      'BackgroundService.backgroundServiceEventReceived',
+      ({ backgroundServiceEvent: event }) => {
+        if (event.eventName === 'Notification displayed') displayedTag = event.instanceId
+      },
+    )
+    await session.send('ServiceWorker.deliverPushMessage', {
+      origin,
+      registrationId,
+      data: JSON.stringify(payload),
+    })
+    await expect.poll(() => displayedTag, { timeout: 15_000 }).toBe(payload.notification.tag)
+  } finally {
+    await session.send('BackgroundService.setRecording', { ...notifications, shouldRecord: false })
+    await session.detach()
+  }
+}
+
+export function displayedNotifications(page: Page) {
+  return page.evaluate(async () => {
+    const registration = await navigator.serviceWorker.ready
+    const notifications = await registration.getNotifications()
+    return notifications.map(({ title, body, tag, icon, data }) => ({
+      title,
+      body,
+      tag,
+      navigate: data?.navigate,
+      icon,
+    }))
+  })
+}
+
+/** Turns notifications on with the switch in Settings, for a browser at `subscription`. */
+export async function turnOnNotifications(page: Page, subscription: PushSubscriptionJSON) {
+  await supplyBrowser(page, [subscription], 'granted')
+  expect((await page.goto('/settings/notifications'))?.status()).toBe(200)
+  const toggle = page.getByRole('switch', { name: 'Notifications in this browser' })
+  await toggle.click()
+  await expect.poll(() => toggle.isChecked()).toBe(true)
+}
+
+interface ClickedWorker {
+  registration: { getNotifications(filter: { tag: string }): Promise<unknown[]> }
+  clients: { openWindow?: (url: string) => Promise<null> }
+  NotificationEvent: new (
+    type: string,
+    init: { notification: unknown },
+  ) => Event & { waitUntil: (work: Promise<unknown>) => void }
+  dispatchEvent(event: Event): boolean
+}
+
+/**
+ * A person's click on the notification with this tag. Chromium takes no such
+ * input, so Reef's worker handles the event itself. Returns the address of the
+ * window that the worker asks for, which only a real click may open.
+ */
+export async function clickNotification(page: Page, tag: string): Promise<string | undefined> {
+  const worker = page
+    .context()
+    .serviceWorkers()
+    .find((candidate) => new URL(candidate.url()).pathname === '/sw.js')
+  if (!worker) throw new Error('No running Reef worker')
+  return worker.evaluate(async (shown) => {
+    const scope = self as unknown as ClickedWorker
+    const [notification] = await scope.registration.getNotifications({ tag: shown })
+    if (!notification) throw new Error('The browser shows no such notification')
+    let opened: string | undefined
+    scope.clients.openWindow = async (url) => {
+      opened = url
+      return null
+    }
+    try {
+      const event = new scope.NotificationEvent('notificationclick', { notification })
+      const work: Promise<unknown>[] = []
+      // Only an event of the browser's own may extend its life.
+      event.waitUntil = (pending) => void work.push(pending)
+      scope.dispatchEvent(event)
+      await Promise.all(work)
+    } finally {
+      delete scope.clients.openWindow
+    }
+    return opened
+  }, tag)
 }

@@ -3,7 +3,13 @@ import { expect, test } from 'vitest'
 import { loginActor, newUser, signIn } from '../../../support/actors.ts'
 import { withBrowserSession } from '../../../support/browser-session.ts'
 import { managementClients } from '../../../support/management.ts'
-import { webPushStack } from '../../../support/web-push.ts'
+import { openSettings } from '../../../support/settings.ts'
+import {
+  deliverPush,
+  displayedNotifications,
+  supplyBrowser,
+  webPushStack,
+} from '../../../support/web-push.ts'
 
 test('Disabling or removing a member ends Web Push in both signed-in browsers', async (context) => {
   const { target, registered, sync } = await webPushStack(context)
@@ -60,62 +66,6 @@ test('Disabling or removing a member ends Web Push in both signed-in browsers', 
   }
 })
 
-// Keep the real HTTPS origin and Service Worker. Supply the two browser APIs
-// that would otherwise need a person and a vendor push service.
-async function supplyBrowser(
-  page: Page,
-  subscriptions: PushSubscriptionJSON[],
-  initial: NotificationPermission,
-) {
-  // Tabs in the same browser share one PushManager subscription.
-  await page.context().addInitScript(
-    ({ addresses, permission }) => {
-      if (!window.PushManager || !window.Notification) return
-      const grant = () => sessionStorage.getItem('permission') ?? permission
-      Object.defineProperties(Notification, {
-        permission: { get: grant },
-        requestPermission: {
-          value: async () => {
-            sessionStorage.setItem('prompts', String(Number(sessionStorage.getItem('prompts')) + 1))
-            sessionStorage.setItem('permission', 'granted')
-            return 'granted'
-          },
-        },
-      })
-      function current() {
-        const key = localStorage.getItem('pushKey')
-        if (!key) return null
-        const generation = Number(localStorage.getItem('generation'))
-        const browser = addresses[generation]
-        return {
-          endpoint: browser.endpoint,
-          options: { applicationServerKey: new Uint8Array(JSON.parse(key)).buffer },
-          toJSON: () => browser,
-          unsubscribe: async () => {
-            localStorage.removeItem('pushKey')
-            localStorage.setItem('generation', String(generation + 1))
-            return true
-          },
-        }
-      }
-      Object.defineProperties(PushManager.prototype, {
-        getSubscription: { value: async () => current() },
-        subscribe: {
-          value: async (options: PushSubscriptionOptionsInit) => {
-            if (grant() !== 'granted' || !options.userVisibleOnly || current())
-              throw new Error('Invalid subscription')
-            const key = options.applicationServerKey as Uint8Array
-            if (key.length !== 65 || key[0] !== 4) throw new Error('Invalid server key')
-            localStorage.setItem('pushKey', JSON.stringify([...key]))
-            return current()
-          },
-        },
-      })
-    },
-    { addresses: subscriptions, permission: initial },
-  )
-}
-
 function waitForRenewal(page: Page) {
   return page.waitForResponse(
     (response) =>
@@ -127,51 +77,13 @@ function waitForRenewal(page: Page) {
 const toggle = (page: Page) => page.getByRole('switch', { name: 'Notifications in this browser' })
 const prompts = (page: Page) => page.evaluate(() => Number(sessionStorage.getItem('prompts')))
 const menu = (page: Page) => page.getByRole('button', { name: /^Open account menu for / })
-const accepted = (page: Page) =>
-  page.getByRole('status').filter({ hasText: 'The push service accepted your test notification.' })
+// A toast confirms the test, so the page itself does not move.
+const accepted = (page: Page) => page.getByText('Test notification sent.')
 
-// Chromium takes over where the fake push service stops. Deliver the decrypted
-// payload through the registered worker and read back the browser notification.
-async function deliverPush(page: Page, payload: unknown) {
-  const { origin } = new URL(page.url())
-  await page.context().grantPermissions(['notifications'], { origin })
-  const session = await page.context().newCDPSession(page)
-  try {
-    let registrationId = ''
-    session.on('ServiceWorker.workerRegistrationUpdated', ({ registrations }) => {
-      const worker = registrations.find((row) => !row.isDeleted && row.scopeURL === origin + '/')
-      if (worker) registrationId = worker.registrationId
-    })
-    await session.send('ServiceWorker.enable')
-    await expect.poll(() => registrationId).toBeTruthy()
-    await session.send('ServiceWorker.deliverPushMessage', {
-      origin,
-      registrationId,
-      data: JSON.stringify(payload),
-    })
-  } finally {
-    await session.detach()
-  }
-}
-
-function displayedNotifications(page: Page) {
-  return page.evaluate(async () => {
-    const registration = await navigator.serviceWorker.ready
-    const notifications = await registration.getNotifications()
-    return notifications.map(({ title, body, tag, data }) => ({
-      title,
-      body,
-      tag,
-      navigate: data?.navigate,
-    }))
-  })
-}
-
-async function openNotifications(page: Page) {
-  await menu(page).click()
-  await page.getByRole('menuitem', { name: 'Settings' }).click()
+async function openNotifications(page: Page, enabled = false) {
+  await openSettings(page, 'Notifications')
   await toggle(page).waitFor()
-  expect(await toggle(page).isChecked()).toBe(false)
+  expect(await toggle(page).isChecked()).toBe(enabled)
 }
 
 test('A member manages Web Push separately in two browsers', async (context) => {
@@ -180,33 +92,39 @@ test('A member manages Web Push separately in two browsers', async (context) => 
   const member = await newUser(context, 'Sam', true, undefined, target)
   const before = await registered()
 
-  async function enable(page: Page, name: string, permission: NotificationPermission) {
+  async function supply(page: Page, name: string, permission: NotificationPermission) {
     await supplyBrowser(
       page,
       [service.browser(name), service.browser(name + '-new'), service.browser(name + '-fresh')],
       permission,
     )
     await signIn(page, member, target)
-    await openNotifications(page)
     expect(await prompts(page)).toBe(0)
-    await toggle(page).click()
-    await expect.poll(() => toggle(page).isChecked()).toBe(true)
-    expect(await prompts(page)).toBe(permission === 'default' ? 1 : 0)
   }
 
   await withBrowserSession(
     context,
     async ({ page, step }) => {
-      await step('Allow notifications in this browser', async () => {
-        await enable(page, 'first', 'default')
+      await step('Allow notifications with the switch', async () => {
+        await supply(page, 'first', 'default')
+        await openNotifications(page)
+        expect(await prompts(page)).toBe(0)
+        expect(await registered()).toBe(before)
+        await toggle(page).click()
+        await expect.poll(() => toggle(page).isChecked()).toBe(true)
+        expect(await prompts(page)).toBe(1)
         expect(await registered()).toBe(before + 1)
       })
       await withBrowserSession(
         context,
         async ({ page: other, step: otherStep }) => {
-          await otherStep('Use an existing permission in the other browser', async () => {
-            await enable(other, 'second', 'granted')
-            expect(await registered()).toBe(before + 2)
+          await otherStep('Allow notifications in a second browser', async () => {
+            await supply(other, 'second', 'default')
+            await openNotifications(other)
+            await toggle(other).click()
+            await expect.poll(() => toggle(other).isChecked()).toBe(true)
+            await expect.poll(registered).toBe(before + 2)
+            expect(await prompts(other)).toBe(1)
           })
           await step('Send one encrypted test to the first browser only', async () => {
             await page.getByRole('button', { name: 'Send a test' }).click()
@@ -217,6 +135,7 @@ test('A member manages Web Push separately in two browsers', async (context) => 
               body: 'Notifications are on in this browser.',
               tag: 'coral-test',
               navigate: target.baseURL + '/settings/notifications',
+              icon: target.baseURL + '/notification-icon.png',
             }
             expect(service.messages).toEqual([{ web_push: 8030, notification }])
             await deliverPush(page, service.messages[0])

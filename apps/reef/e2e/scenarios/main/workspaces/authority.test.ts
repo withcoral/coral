@@ -71,7 +71,7 @@ test('Organization Owner governance, eligible Memberships, and private server pa
       })
       await step('Organization Owner assigns themselves as an Owner', async () => {
         await openSettings(page, 'Workspaces')
-        await breadcrumb(page, 'Workspaces').waitFor()
+        await page.getByRole('heading', { name: 'Workspaces', level: 1, exact: true }).waitFor()
         const row = await organizationWorkspaceRow(page, name)
         await row.getByText('Active', { exact: true }).waitFor()
         await row.getByTitle(alice.email, { exact: true }).waitFor()

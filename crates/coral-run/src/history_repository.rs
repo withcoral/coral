@@ -10,6 +10,11 @@ use sea_query::{
     SimpleExpr,
 };
 
+pub use crate::required_actions_repository::{
+    NOTIFICATION_QUEUE, notification_recipient_column, notification_recipient_waits,
+    notification_recipients,
+};
+
 /// Authorized source-free Run positions for upper-owner grouping in the same snapshot.
 #[must_use]
 pub fn run_positions(authority: &HistoryAuthority) -> SelectStatement {

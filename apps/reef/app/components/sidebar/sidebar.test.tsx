@@ -60,36 +60,75 @@ test('with no workspace open, the switcher lists the workspaces and shows no pag
   for (const item of items) expect(item).not.toBeChecked()
 })
 
-// Catches: a row copying another workspace's URL, the menu closing before you
-// see that the copy happened, or what changes a workspace coming back beside the
-// list you switch from.
-test('each workspace row in the switcher copies its own MCP URL', async () => {
-  render('/workspaces/ops')
-  let copied = ''
-  const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
-  Object.defineProperty(navigator, 'clipboard', {
-    configurable: true,
-    value: { writeText: async (text: string) => void (copied = text) },
+// Catches: the way to your workspaces' settings going missing, or a row command
+// (such as copying a URL) coming back beside the workspaces you switch between.
+test('the switcher creates a workspace and opens the list of yours', async () => {
+  render('/workspaces/ops/tools')
+  await userEvent.click(switcher())
+  expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
+    'Create workspace',
+    'Manage workspaces',
+  ])
+  expect(screen.getByRole('menuitem', { name: 'Manage workspaces' })).toHaveAttribute(
+    'href',
+    '/settings/workspaces',
+  )
+})
+
+const many = (count: number) =>
+  Array.from({ length: count }, (_, i) => workspace(`w${i + 1}`, `Workspace ${i + 1}`, 'member'))
+const names = (items: HTMLElement[]) => items.map((item) => item.getAttribute('aria-label'))
+
+// Catches: a long list pushing the menu's commands out of reach, the current
+// workspace hidden in the submenu, or a submenu that holds just one workspace.
+test.each<[string, number, string, string[], string[]]>([
+  [
+    'six workspaces list in full',
+    6,
+    '/workspaces/w1',
+    ['Workspace 1', 'Workspace 2', 'Workspace 3', 'Workspace 4', 'Workspace 5', 'Workspace 6'],
+    [],
+  ],
+  [
+    'eight list five, and the rest in the submenu',
+    8,
+    '/workspaces/w2',
+    ['Workspace 1', 'Workspace 2', 'Workspace 3', 'Workspace 4', 'Workspace 5'],
+    ['Workspace 6', 'Workspace 7', 'Workspace 8'],
+  ],
+  [
+    'a current workspace past the first five takes the fifth row',
+    8,
+    '/workspaces/w8',
+    ['Workspace 1', 'Workspace 2', 'Workspace 3', 'Workspace 4', 'Workspace 8'],
+    ['Workspace 5', 'Workspace 6', 'Workspace 7'],
+  ],
+])('in the switcher, %s', async (_, count, entry, inMenu, overflow) => {
+  render(entry, { active: many(count) })
+  await userEvent.click(switcher())
+  const menu = within(screen.getByRole('group', { name: 'Workspaces' }))
+  expect(names(menu.getAllByRole('menuitemradio'))).toEqual(inMenu)
+  const more = screen.queryByRole('menuitem', { name: /^And \d+ more workspaces/ })
+  if (overflow.length === 0) return expect(more).toBeNull()
+  expect(more).toHaveTextContent(`And ${overflow.length} more`)
+  await userEvent.click(more!)
+  const submenu = within(await screen.findByRole('group', { name: 'More workspaces' }))
+  expect(names(submenu.getAllByRole('menuitemradio'))).toEqual(overflow)
+})
+
+// Catches: a pending action in a workspace the submenu holds, which no row in the menu shows.
+test('the submenu trigger counts the pending actions of the workspaces it holds', async () => {
+  render('/workspaces/w1', {
+    active: many(8),
+    actionCounts: {
+      '/workspaces/w2': { total: '1', approvals: '1', connections: '0' },
+      '/workspaces/w7': { total: '2', approvals: '2', connections: '0' },
+    },
   })
-  try {
-    await userEvent.click(switcher())
-    // The switcher is for switching: every other command is a row's copy, or creates a workspace.
-    expect(
-      screen
-        .getAllByRole('menuitem')
-        .map((item) => item.getAttribute('aria-label') ?? item.textContent),
-    ).toEqual(['Copy Operations MCP URL', 'Copy Research MCP URL', 'Create workspace'])
-    await userEvent.click(screen.getByRole('menuitem', { name: 'Copy Research MCP URL' }))
-    expect(
-      await screen.findByRole('menuitem', { name: 'Copy Research MCP URL: copied' }),
-    ).toBeInTheDocument()
-  } finally {
-    if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard)
-    else delete (navigator as { clipboard?: Clipboard }).clipboard
-  }
-  expect(copied).toBe('https://coral.example.com/mcp/research')
-  // The menu stays open, and you stay in the workspace you were in.
-  expect(switcher()).toHaveAccessibleName('Workspace: Operations')
+  await userEvent.click(switcher())
+  expect(
+    screen.getByRole('menuitem', { name: 'And 3 more workspaces. 2 pending actions' }),
+  ).toHaveTextContent('2')
 })
 
 // Catches: the current workspace vanishing when the shell could not list workspaces.
@@ -120,8 +159,6 @@ test.each([false, true])(
       screen.getAllByRole('menuitemradio').map((item) => item.getAttribute('aria-label')),
     ).toEqual(['Operations', 'Research'])
     for (const item of screen.getAllByRole('menuitemradio')) expect(item).not.toBeChecked()
-    // An archived workspace takes no new calls, so the menu offers no endpoint for it.
-    expect(screen.queryByRole('menuitem', { name: /^Copy Old ops/ })).toBeNull()
   },
 )
 
@@ -144,18 +181,17 @@ test('archiving the current workspace leaves it open as archived', async () => {
 })
 
 // Catches: Settings disappearing from the account menu or opening another page
-// than Notifications (the first page of the settings nav for every user).
+// than Appearance (the first page of the settings nav for every user).
 test.each<[string, boolean]>([
   ['an organization owner', true],
   ['an organization member', false],
 ])(
-  'the account menu offers Settings pointing to Notifications for %s',
+  'the account menu offers Settings pointing to Appearance for %s',
   async (_, organizationOwner) => {
     render('/workspaces/ops/approvals', { organizationOwner })
     await userEvent.click(screen.getByRole('button', { name: /^Open account menu/ }))
-    await screen.findByRole('menuitem', { name: 'Appearance' })
-    const settings = screen.getByRole('menuitem', { name: 'Settings' })
-    expect(settings.getAttribute('href')).toBe('/settings/notifications')
+    const settings = await screen.findByRole('menuitem', { name: 'Settings' })
+    expect(settings.getAttribute('href')).toBe('/settings/appearance')
   },
 )
 
@@ -163,16 +199,8 @@ test.each<[string, boolean]>([
 // local deployment, hiding it from organization members, opening a new tab instead of
 // switching in place, or showing a separate billing link Reef cannot authorize.
 test.each<[string, RenderOptions, string[]]>([
-  [
-    'console URL unset',
-    { consoleUrl: null, organizationOwner: true },
-    ['Appearance', 'Settings', 'Sign out'],
-  ],
-  [
-    'console URL empty',
-    { consoleUrl: '', organizationOwner: true },
-    ['Appearance', 'Settings', 'Sign out'],
-  ],
+  ['console URL unset', { consoleUrl: null, organizationOwner: true }, ['Settings', 'Sign out']],
+  ['console URL empty', { consoleUrl: '', organizationOwner: true }, ['Settings', 'Sign out']],
   [
     'local deployment with console URL set',
     {
@@ -180,37 +208,37 @@ test.each<[string, RenderOptions, string[]]>([
       consoleUrl: 'https://console.withcoral.com',
       organizationOwner: true,
     },
-    ['Appearance', 'Settings', 'Local user'],
+    ['Settings', 'Local user'],
   ],
   [
     'signed-in member with console URL set',
     { consoleUrl: 'https://console.withcoral.com', organizationOwner: false },
-    ['Appearance', 'Settings', 'Switch organization', 'Sign out'],
+    ['Settings', 'Switch organization', 'Sign out'],
   ],
   [
     'signed-in owner with console URL set',
     { consoleUrl: 'https://console.withcoral.com', organizationOwner: true },
-    ['Appearance', 'Settings', 'Switch organization', 'Sign out'],
+    ['Settings', 'Switch organization', 'Sign out'],
   ],
   [
     'Built-in Sign-in member',
     { builtInSignIn: true, organizationOwner: false },
-    ['Appearance', 'Profile', 'Settings', 'Sign out'],
+    ['Profile', 'Settings', 'Sign out'],
   ],
   [
     'Built-in Sign-in owner',
     { builtInSignIn: true, organizationOwner: true },
-    ['Appearance', 'Profile', 'Settings', 'Sign out'],
+    ['Profile', 'Settings', 'Sign out'],
   ],
   [
     'local deployment even if builtInSignIn is true',
     { auth: { mode: 'disabled' }, builtInSignIn: true, organizationOwner: true },
-    ['Appearance', 'Settings', 'Local user'],
+    ['Settings', 'Local user'],
   ],
 ])('the account menu for %s shows the expected items', async (_, options, expectedItems) => {
   render('/workspaces/ops/approvals', options)
   await userEvent.click(screen.getByRole('button', { name: /^Open account menu/ }))
-  await screen.findByRole('menuitem', { name: 'Appearance' })
+  await screen.findByRole('menuitem', { name: 'Settings' })
   expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual(expectedItems)
   const profileLink = screen.queryByRole('menuitem', { name: 'Profile' })
   if (expectedItems.includes('Profile')) {
@@ -236,9 +264,9 @@ test('in the settings their nav takes the place of the switcher and shows Your a
   const personal = screen.getByRole('group', { name: 'Your account' })
   const organization = screen.getByRole('group', { name: 'Organization' })
   expect(personal.compareDocumentPosition(organization)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
-  expect(within(personal).getByRole('link', { name: 'Notifications' })).toHaveAttribute(
+  expect(within(personal).getByRole('link', { name: 'Appearance' })).toHaveAttribute(
     'href',
-    '/settings/notifications',
+    '/settings/appearance',
   )
   expect(within(organization).getByRole('link', { name: 'Workspaces' })).toHaveAttribute(
     'aria-current',
@@ -349,18 +377,6 @@ test.each<[string, boolean, BrowserAuth]>([
 ])('%s shows the workspace members: %s', (_, shown, auth) => {
   const { container } = render('/workspaces/ops', { auth })
   expect(links(container).includes('/workspaces/ops/members')).toBe(shown)
-})
-
-test('the account menu keeps the chosen appearance for the next load', async () => {
-  onTestFinished(() => localStorage.clear())
-  render('/workspaces/ops')
-  await userEvent.click(screen.getByRole('button', { name: /^Open account menu/ }))
-  await userEvent.click(screen.getByRole('menuitem', { name: 'Appearance' }))
-  expect(await screen.findByRole('menuitemradio', { name: 'System' })).toBeChecked()
-  await userEvent.click(screen.getByRole('menuitemradio', { name: 'Light' }))
-  expect(screen.getByRole('menuitemradio', { name: 'Light' })).toBeChecked()
-  // The pre-hydration script in root.tsx reads this key before the first paint.
-  expect(localStorage.getItem('coral:theme')).toBe('"light"')
 })
 
 // Catches: initials made from a placeholder, such as "LU" for the local user.

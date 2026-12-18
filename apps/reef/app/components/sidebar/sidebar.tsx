@@ -6,9 +6,7 @@ import { Avatar } from '@/wax/components/avatar'
 import type { IconName } from '@/wax/components/icon'
 import { Sidebar as WaxSidebar } from '@/wax/components/sidebar'
 import { SidebarBadge, SidebarButton } from '@/wax/components/sidebar-button/sidebar-button'
-import { useCopy } from '@/wax/components/button/use-copy'
-import { useTheme } from '@/wax/theme/theme-provider'
-import { ActionDialog, NameInput } from '@/views/management/forms'
+import { CreateWorkspaceDialog } from '@/views/management/create-workspace-dialog'
 import type { FormContext, WorkspaceView } from '@/views/management/types'
 import type { ActionCount } from '@/lib/activity-live-types'
 import { settingsPath } from '@/components/settings/settings-nav'
@@ -46,6 +44,8 @@ interface SidebarProps {
   cloudManaged?: boolean
   /** External organization console base URL without a trailing slash; null when unset. */
   consoleUrl?: string | null
+  /** Heads the sidebar in place of Coral's brand. Only managed Cloud knows it; elsewhere the brand stays. */
+  organizationName?: string
   userName?: string
   initialIsMinimized: boolean
   workspaces?: SidebarWorkspace[]
@@ -125,27 +125,6 @@ function pendingElsewhere(
   return count && current ? { ...count, text: `${count.text} in other workspaces` } : count
 }
 
-/**
- * Copies one Workspace's MCP URL from its row in the switcher's menu. With a
- * pointer it takes the avatar's place while you point at the row. The menu
- * stays open, and the item's icon and name say that the copy happened. It is an
- * item of its own beside the Workspace's, so the arrow keys reach it.
- */
-function CopyEndpointItem({ workspace: w }: { workspace: SidebarWorkspace }) {
-  const [copied, copy] = useCopy()
-  const name = `Copy ${w.displayName} MCP URL`
-  return (
-    <Menu.Item
-      icon={copied ? 'Check' : 'Copy'}
-      ariaLabel={copied ? `${name}: copied` : name}
-      tooltip={copied ? 'Copied' : 'Copy MCP URL'}
-      closeOnClick={false}
-      className={styles.menuRowAction}
-      onClick={() => void copy(w.mcpEndpoint)}
-    />
-  )
-}
-
 /** The accessible name carries the count the badge shows. */
 function named(label: string, count?: Pending) {
   return count ? `${label}. ${count.text}` : label
@@ -199,6 +178,7 @@ export function Sidebar({ initialIsMinimized, ...props }: SidebarProps) {
   const cameFrom = props.area === 'settings' ? /^\/workspaces\/[^/?#]+/.exec(back)?.[0] : undefined
   return (
     <WaxSidebar
+      organizationName={props.organizationName}
       home={props.workspace?.path ?? cameFrom ?? '/'}
       isMinimized={isMinimized}
       onToggle={toggleSidebar}
@@ -359,14 +339,12 @@ function SidebarContents({
             {accountLabel}
           </Menu.Trigger>
           <Menu.Content align={isMinimized ? 'end' : 'start'} side={isMinimized ? 'right' : 'top'}>
-            <AppearanceMenu />
-            <Menu.Separator />
             {showProfile && (
               <Menu.Item to="/profile" icon="User">
                 Profile
               </Menu.Item>
             )}
-            <Menu.Item to={settingsPath.notifications} icon="Settings">
+            <Menu.Item to={settingsPath.appearance} icon="Settings">
               Settings
             </Menu.Item>
             {switchOrganizationUrl && (
@@ -392,9 +370,31 @@ function SidebarContents({
   )
 }
 
+/** How many Workspaces the switcher's menu lists before it moves the rest to a submenu. */
+const SWITCHER_LISTED = 5
+
 /**
- * Names the current Workspace and opens the menu that switches to another.
- * Each row also copies its Workspace's MCP URL, and the menu creates a Workspace.
+ * Splits the Workspaces between the switcher's menu and its submenu, in listing
+ * order. The menu always lists the current Workspace. The submenu never holds
+ * just one Workspace: its row would take the room that Workspace needs.
+ */
+function splitWorkspaces(
+  active: SidebarWorkspace[],
+  current: SidebarWorkspace | undefined,
+): { listed: SidebarWorkspace[]; overflow: SidebarWorkspace[] } {
+  if (active.length <= SWITCHER_LISTED + 1) return { listed: active, overflow: [] }
+  const at = active.findIndex((w) => w.path === current?.path)
+  const listed =
+    at < SWITCHER_LISTED
+      ? active.slice(0, SWITCHER_LISTED)
+      : [...active.slice(0, SWITCHER_LISTED - 1), active[at]]
+  const shown = new Set(listed.map((w) => w.path))
+  return { listed, overflow: active.filter((w) => !shown.has(w.path)) }
+}
+
+/**
+ * Names the current Workspace and opens the menu that switches to another. The
+ * menu also creates a Workspace, and opens the list of yours in the settings.
  */
 function WorkspaceSwitcher({
   workspace,
@@ -434,44 +434,68 @@ function WorkspaceSwitcher({
   // Only an active Workspace shows its avatar. An archived one shows the archive's icon.
   const shown = currentArchived ? undefined : workspace
   const icon: IconName = currentArchived ? 'Archive' : 'Folders'
+  const { listed, overflow } = splitWorkspaces(active, workspace)
+  // The current Workspace shows its counts on its pages; the others here.
+  const item = (w: SidebarWorkspace) => {
+    const count =
+      w.path === workspace?.path ? undefined : pending(actionCounts?.[w.path]?.total, 'action')
+    return (
+      <Menu.RadioItem
+        key={w.path}
+        as={Link}
+        to={w.path}
+        value={w.path}
+        aria-label={named(w.displayName, count)}
+        leading={menuAvatar(w)}
+        trailing={
+          <span className={styles.menuCount}>
+            <SidebarBadge badge={count?.badge} />
+          </span>
+        }
+      >
+        {w.displayName}
+      </Menu.RadioItem>
+    )
+  }
+  // The trigger of the rest carries their count, so no pending action hides behind it.
+  const overflowCount = pendingElsewhere(overflow, undefined, actionCounts)
   const sections = [
     active.length > 0 && (
-      <Menu.RadioGroup key="active" ariaLabel="Workspaces" value={workspace?.path ?? ''}>
-        {active.map((w) => {
-          // The current Workspace shows its counts on its pages; the others here.
-          const count =
-            w.path === workspace?.path
-              ? undefined
-              : pending(actionCounts?.[w.path]?.total, 'action')
-          return (
-            // One row: the Workspace, then the action that copies its MCP URL.
-            <div key={w.path} role="none" className={styles.menuRow}>
-              <Menu.RadioItem
-                as={Link}
-                to={w.path}
-                value={w.path}
-                aria-label={named(w.displayName, count)}
-                className={styles.menuRowItem}
-                leading={menuAvatar(w)}
-                trailing={
-                  <span className={styles.menuCount}>
-                    <SidebarBadge badge={count?.badge} />
-                  </span>
-                }
-              >
-                {w.displayName}
-              </Menu.RadioItem>
-              {w.mcpEndpoint && <CopyEndpointItem workspace={w} />}
-            </div>
-          )
-        })}
-      </Menu.RadioGroup>
+      <Fragment key="active">
+        <Menu.RadioGroup ariaLabel="Workspaces" value={workspace?.path ?? ''}>
+          {listed.map(item)}
+        </Menu.RadioGroup>
+        {overflow.length > 0 && (
+          <Menu.Submenu>
+            <Menu.SubmenuTrigger
+              ariaLabel={named(`And ${overflow.length} more workspaces`, overflowCount)}
+              trailing={
+                <span className={styles.menuCount}>
+                  <SidebarBadge badge={overflowCount?.badge} />
+                </span>
+              }
+            >
+              And {overflow.length} more
+            </Menu.SubmenuTrigger>
+            <Menu.SubmenuContent className={styles.menu}>
+              <Menu.RadioGroup ariaLabel="More workspaces" value={workspace?.path ?? ''}>
+                {overflow.map(item)}
+              </Menu.RadioGroup>
+            </Menu.SubmenuContent>
+          </Menu.Submenu>
+        )}
+      </Fragment>
     ),
-    form && (
-      <Menu.Item key="create" icon="Plus" onClick={() => setCreate(true)}>
-        Create workspace
+    <Fragment key="manage">
+      {form && (
+        <Menu.Item icon="Plus" onClick={() => setCreate(true)}>
+          Create workspace
+        </Menu.Item>
+      )}
+      <Menu.Item to={settingsPath.workspaces} icon="Settings">
+        Manage workspaces
       </Menu.Item>
-    ),
+    </Fragment>,
   ].filter((section): section is React.ReactElement => Boolean(section))
 
   return (
@@ -504,44 +528,13 @@ function WorkspaceSwitcher({
         </Menu.Content>
       </Menu.Container>
       {form && (
-        <ActionDialog
+        <CreateWorkspaceDialog
           open={createAt === location.key}
           onOpenChange={setCreate}
           finalFocus={trigger}
-          title="Create workspace"
-          description="Create a workspace to manage providers and run programs. You become its first owner."
           form={form}
-          intent="createWorkspace"
-          action="/workspaces"
-        >
-          <NameInput label="Workspace name" />
-        </ActionDialog>
+        />
       )}
     </>
-  )
-}
-
-const appearanceOptions = [
-  { value: 'system', label: 'System' },
-  { value: 'light', label: 'Light' },
-  { value: 'dark', label: 'Dark' },
-] as const
-
-function AppearanceMenu() {
-  const { setTheme, themePreference } = useTheme()
-
-  return (
-    <Menu.Submenu>
-      <Menu.SubmenuTrigger icon="SunMoon">Appearance</Menu.SubmenuTrigger>
-      <Menu.SubmenuContent>
-        <Menu.RadioGroup onValueChange={setTheme} value={themePreference}>
-          {appearanceOptions.map((option) => (
-            <Menu.RadioItem closeOnClick={false} key={option.value} value={option.value}>
-              {option.label}
-            </Menu.RadioItem>
-          ))}
-        </Menu.RadioGroup>
-      </Menu.SubmenuContent>
-    </Menu.Submenu>
   )
 }

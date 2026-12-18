@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: LicenseRef-Coral-Enterprise
 
-//! The released Coral binary. Without a License or `[cloud]` it runs like the
-//! `coral` binary, apart from the Secret Store kinds and the sign-in mode
-//! `saml` it can build: each fails closed unless a License (enabling all of
-//! them) or `[cloud]` (enabling the granted subset) enables its
-//! `EnterpriseFeatureId`. A configured License or `[cloud]` origin that fails
-//! its check refuses the start, and an Evaluation License stops Coral when it
-//! ends (ADR 0038).
+//! The released Coral binary. Without a License, an AWS Marketplace
+//! Agreement or `[cloud]` it runs like the `coral` binary, apart from the
+//! Secret Store kinds and the sign-in mode `saml` it can build: each fails
+//! closed unless a License or an agreement (enabling all of them) or
+//! `[cloud]` (enabling the granted subset) enables its `EnterpriseFeatureId`.
+//! A configured License or `[cloud]` origin that fails its check refuses the
+//! start. An agreement whose check fails starts on the end a check saved
+//! when that end covers the build, and otherwise refuses. An Evaluation
+//! License stops Coral when it ends (ADRs 0038 and 0050).
 
 use std::process::ExitCode;
 use std::sync::Arc;

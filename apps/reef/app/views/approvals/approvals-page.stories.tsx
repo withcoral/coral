@@ -119,9 +119,63 @@ const reading = {
   }),
 }
 
-// The review beside the list: a pending request, then one that someone else settled.
+// The review in its drawer over the cards: a pending request, then one that someone else settled.
 export const Reviewing: Story = {
   args: { ...Pending.args, selected: approval.name, review: reading },
+}
+
+// A busy workspace: 200 identical requests, the first one's review open. The cards scroll with
+// the page, and the drawer floats over them.
+const MANY = 200
+const many = Array.from({ length: MANY }, (_, index) => ({
+  action: {
+    ...approval,
+    name: `${workspace}/approvals/many-${index}`,
+    callPath: 'coral.providers.calendar.createEvent',
+    deadline: minutesAfterStoryNow(13),
+  },
+  run: {
+    ...run,
+    name: `${workspace}/runs/many-${index}`,
+    agent: '',
+    actorLabel: 'You',
+    intent: 'Submit 99 additional calendar test events for approval',
+  },
+}))
+
+// The review is the selected request's own: a calendar call, as the card says.
+export const Hundreds: Story = {
+  args: {
+    ...Pending.args,
+    approvals: many,
+    selected: many[0].action.name,
+    review: {
+      ...reading,
+      detail: {
+        ...reading.detail,
+        name: many[0].action.name,
+        run: many[0].run.name,
+        invocation: `${workspace}/invocations/many-0`,
+        provider: `${workspace}/providers/calendar`,
+        callPath: many[0].action.callPath,
+        providerLabel: 'Calendar',
+        arguments: '{"title":"Test event 1"}',
+        deadline: many[0].action.deadline,
+      },
+      context: {
+        ...reading.context,
+        run: many[0].run,
+        source: 'return await coral.providers.calendar.createEvent({ title: "Test event 1" })',
+      },
+      call: invocationRow(many[0].run.name, 'many-0', {
+        agent: '',
+        provider: `${workspace}/providers/calendar`,
+        tool: 'createEvent',
+        callPath: 'calendar.createEvent',
+        sourceLocation: { document: { kind: 'program' }, line: 1, column: 14 },
+      }),
+    },
+  },
 }
 
 export const SettledInReview: Story = {
@@ -152,6 +206,11 @@ export const Empty: Story = { args: { workspacePath: path, approvals: [] } }
 
 // Pending requests first, then what already happened, with more to load.
 export const WithHistory: Story = { args: { ...Pending.args, settled: history } }
+
+// The drawer over the cards and the history, whose links the drawer's edge can cover.
+export const ReviewingWithHistory: Story = {
+  args: { ...Reviewing.args, settled: history },
+}
 
 // Nothing waits: the page says so above history.
 export const NothingPending: Story = {

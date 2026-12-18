@@ -2,6 +2,7 @@ import { ConnectError, Code } from '@connectrpc/connect'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { authRouteTestArgs } from '@/auth/server-context.test-helper'
 import { WorkspaceMembershipOrder } from '@/generated/coral/management/v1/membership_pb'
+import { OrganizationRole } from '@/generated/coral/management/v1/organization_membership_pb'
 import {
   InviteMode,
   WorkspaceRole,
@@ -24,8 +25,19 @@ const person = (id: string, email: string, enabled = true) => ({
   profile: { user: `users/${id}`, displayName: id, email },
 })
 let added: { email: string; requestId: string }[]
+let invited: { email: string; requestId: string }[]
+// Invites and adds in the order the action makes them.
+let calls: string[]
 let refuse: Set<string>
+let refuseInvite: Set<string>
+// How Coral refuses to invite someone already invited, by email.
+let alreadyInvited: Map<string, ConnectError>
+// The workspace was deleted, or you lost access to it, after the page loaded.
+let workspaceGone: boolean
+// People Coral cannot find in the organization.
+let unknown: Set<string>
 let inviteMode: InviteMode
+let currentRole: OrganizationRole
 let listOrganization: () => { memberships: ReturnType<typeof person>[] }
 let lastMembersRequest: {
   pageToken: string
@@ -37,8 +49,15 @@ let appliedMembersOrder: WorkspaceMembershipOrder
 
 beforeEach(() => {
   added = []
+  invited = []
+  calls = []
   refuse = new Set()
+  refuseInvite = new Set()
+  alreadyInvited = new Map()
+  workspaceGone = false
+  unknown = new Set()
   inviteMode = InviteMode.UNSPECIFIED
+  currentRole = OrganizationRole.MEMBER
   lastMembersRequest = null
   appliedMembersOrder = WorkspaceMembershipOrder.NAME_ASC
   listOrganization = () => ({
@@ -52,12 +71,15 @@ beforeEach(() => {
   })
   coral.transport = fakeManagementTransport({
     workspaces: {
-      getWorkspace: ({ name }) => ({
-        name,
-        effectiveRole: WorkspaceRole.OWNER,
-        state: WorkspaceState.ACTIVE,
-        inviteMode,
-      }),
+      getWorkspace: ({ name }) => {
+        if (workspaceGone) throw new ConnectError('not found', Code.NotFound)
+        return {
+          name,
+          effectiveRole: WorkspaceRole.OWNER,
+          state: WorkspaceState.ACTIVE,
+          inviteMode,
+        }
+      },
     },
     memberships: {
       // Ada is on the first page of members and Ben on the second.
@@ -94,24 +116,38 @@ beforeEach(() => {
       createWorkspaceMembership: (request) => {
         const { email } = request
         if (refuse.has(email)) throw new ConnectError('exists', Code.AlreadyExists)
+        if (unknown.has(email)) throw new ConnectError('not found', Code.NotFound)
         added.push({ email, requestId: request.requestId })
+        calls.push(`add ${email}`)
         return { profile: { displayName: email.split('@')[0] } }
       },
     },
     organizationMemberships: {
       listOrganizationMemberships: () => listOrganization(),
+      inviteOrganizationMember: (request) => {
+        const { email } = request
+        if (refuseInvite.has(email)) throw new ConnectError('denied', Code.PermissionDenied)
+        const refusal = alreadyInvited.get(email)
+        if (refusal) throw refusal
+        invited.push({ email, requestId: request.requestId })
+        calls.push(`invite ${email}`)
+        return {}
+      },
+      getCurrentOrganizationMembership: () => ({ role: currentRole, inviteMode }),
     },
   })
 })
 
 // A signed-in deployment: a local one has no members page.
 const load = () => loader(authRouteTestArgs(new Request(url), { workspace }))
-const add = (...emails: string[]) => {
+const add = (...emails: string[]) => addAndInvite(emails, [])
+const addAndInvite = (emails: string[], invites: string[]) => {
   const form = new FormData()
   form.set('intent', 'addMember')
   form.set('role', 'member')
   form.set('requestId', requestId)
   for (const email of emails) form.append('email', email)
+  for (const email of invites) form.append('invite', email)
   return action(
     authRouteTestArgs(new Request(url, { method: 'POST', headers: { origin }, body: form }), {
       workspace,
@@ -179,9 +215,253 @@ it.each([
     }
     const result = await load()
     expect(result.data.candidates).toBeNull()
+    expect(result.data.organizationEmails).toBeNull()
+    expect(result.data.disabledEmails).toBeNull()
     expect(result.data.inviteMode).toBe(expectedMode)
   },
 )
+
+// Catches: a disabled member or one already in the workspace offered as
+// someone to invite, or an offer to invite where Coral cannot.
+it.each([
+  ['identity_provider', InviteMode.IDENTITY_PROVIDER, ['ada', 'ben', 'cy', 'eli']],
+  ['credential_link', InviteMode.CREDENTIAL_LINK, null],
+  ['none', InviteMode.UNSPECIFIED, null],
+] as const)('gives organization owners every organization email for %s', async (_, mode, ids) => {
+  inviteMode = mode
+  const result = await load()
+  expect(result.data.organizationEmails).toEqual(ids?.map((id) => `${id}@example.com`) ?? null)
+})
+
+// Catches: a disabled member's email entered with no mark until Coral refuses
+// it, in any invite mode.
+it.each([
+  ['identity_provider', InviteMode.IDENTITY_PROVIDER],
+  ['credential_link', InviteMode.CREDENTIAL_LINK],
+  ['none', InviteMode.UNSPECIFIED],
+] as const)('tells organization owners which members are disabled for %s', async (_, mode) => {
+  inviteMode = mode
+  const result = await load()
+  expect(result.data.disabledEmails).toEqual(['cy@example.com'])
+})
+
+// Catches: an add before its invite, which Coral refuses as someone it cannot
+// find, or an invite that shares the add's idempotency key or changes when the
+// form is resent.
+it('invites the people the form names before adding them, each with keys of their own', async () => {
+  await addAndInvite(['ben@example.com', 'New@example.com'], ['new@example.com'])
+  expect(calls).toEqual(['add ben@example.com', 'invite New@example.com', 'add New@example.com'])
+  const keys = [...invited, ...added].map((c) => c.requestId)
+  expect(new Set(keys).size).toBe(3)
+  for (const key of keys) expect(key).toMatch(UUID)
+
+  invited = []
+  await addAndInvite(['ben@example.com', 'New@example.com'], ['new@example.com'])
+  expect(invited.map((i) => i.requestId)).toEqual([keys[0]])
+})
+
+// Catches: a form that invites someone it does not add.
+it('refuses to invite someone the form does not add', async () => {
+  await expect(addAndInvite(['ben@example.com'], ['new@example.com'])).rejects.toMatchObject({
+    status: 400,
+  })
+  expect(calls).toEqual([])
+})
+
+// Catches: an add tried after its invite failed, or a failed invite reported as an add.
+it('does not add someone whose invite fails', async () => {
+  refuseInvite = new Set(['new@example.com'])
+  const result = await addAndInvite(['ben@example.com', 'new@example.com'], ['new@example.com'])
+  expect(calls).toEqual(['add ben@example.com'])
+  expect(result).toMatchObject({
+    data: {
+      error: expect.stringMatching(/^Coral added ben\. new@example\.com: Coral could not invite/),
+      refused: ['new@example.com'],
+      notFound: [],
+    },
+  })
+})
+
+// Catches: someone invited meanwhile, in another tab or by another owner, or
+// an invite that already ran before a retry, reported as a failed invite and
+// never added.
+it.each([
+  [
+    'the organization already holds their email',
+    new ConnectError('EMAIL_HELD', Code.AlreadyExists),
+  ],
+  [
+    'their invite already ran',
+    new ConnectError('REQUEST_ALREADY_APPLIED', Code.FailedPrecondition),
+  ],
+])('adds someone when %s', async (_, refusal) => {
+  alreadyInvited = new Map([['new@example.com', refusal]])
+  const result = await addAndInvite(['new@example.com'], ['new@example.com'])
+  expect(calls).toEqual(['add new@example.com'])
+  expect(result).toMatchObject({ data: { error: null } })
+})
+
+// Catches: one person sent twice, in two cases, so the second invite or add
+// replays the first one's key and fails.
+it('adds an email once whatever its case', async () => {
+  await addAndInvite(['New@example.com', 'new@example.com'], ['new@example.com'])
+  expect(calls).toEqual(['invite New@example.com', 'add New@example.com'])
+})
+
+// Catches: a workspace you can no longer reach shown as people who are not in
+// the organization, with their chips marked.
+it('reports a workspace you can no longer reach as an error, not as missing people', async () => {
+  unknown = new Set(['ana@example.com', 'bo@example.com'])
+  workspaceGone = true
+  const result = await add('ana@example.com', 'bo@example.com')
+  expect(result).toMatchObject({
+    data: { refused: ['ana@example.com', 'bo@example.com'], notFound: [] },
+  })
+  expect(result).not.toMatchObject({ data: { warning: true } })
+})
+
+// Catches: people Coral cannot find shown as an error, left unmarked, or told
+// to do what their organization role or invite mode does not allow.
+it.each([
+  [
+    'a member, where an identity provider invites',
+    OrganizationRole.MEMBER,
+    InviteMode.IDENTITY_PROVIDER,
+    'To add someone new, ask an organization owner to invite them.',
+  ],
+  [
+    'an owner, where an identity provider invites',
+    OrganizationRole.OWNER,
+    InviteMode.IDENTITY_PROVIDER,
+    'To add someone new, invite them to your organization first.',
+  ],
+  [
+    'anyone, where nobody invites',
+    OrganizationRole.OWNER,
+    InviteMode.UNSPECIFIED,
+    'To add someone new, ask them to sign in to Coral first.',
+  ],
+] as const)('warns %s about people Coral cannot find', async (_, role, mode, hint) => {
+  currentRole = role
+  inviteMode = mode
+  unknown = new Set(['ana@example.com', 'bo@example.com'])
+  const result = await add('ben@example.com', 'ana@example.com', 'bo@example.com')
+  // Nothing failed, so the answer is not an error status.
+  expect(result).toMatchObject({ init: null })
+  expect(result).toMatchObject({
+    data: {
+      error: `Coral added ben. 2 people are not in your organization. Check their emails. ${hint}`,
+      warning: true,
+      refused: ['ana@example.com', 'bo@example.com'],
+      notFound: ['ana@example.com', 'bo@example.com'],
+    },
+  })
+})
+
+// Catches: an organization owner told to invite someone who is already in the
+// organization, but whom an external directory disabled, or an enabled member
+// whom Coral cannot add called disabled.
+it.each([
+  [
+    'a disabled member',
+    ['cy@example.com'],
+    'An external directory lists cy as disabled. You cannot add them.',
+  ],
+  [
+    'disabled members',
+    ['cy@example.com', 'Dan@example.com'],
+    'An external directory lists 2 people as disabled. You cannot add them.',
+  ],
+  [
+    'a disabled member and someone outside the organization',
+    ['cy@example.com', 'ana@example.com'],
+    'An external directory lists cy as disabled. You cannot add them. ana@example.com is not in your organization. Check the email. To add someone new, invite them to your organization first.',
+  ],
+  [
+    'an enabled member Coral cannot add',
+    ['ben@example.com'],
+    'ben@example.com is not in your organization. Check the email. To add someone new, invite them to your organization first.',
+  ],
+])('names %s to an organization owner', async (_, emails, warning) => {
+  currentRole = OrganizationRole.OWNER
+  inviteMode = InviteMode.IDENTITY_PROVIDER
+  listOrganization = () => ({
+    memberships: [
+      person('ben', 'ben@example.com'),
+      person('cy', 'cy@example.com', false),
+      person('dan', 'dan@example.com', false),
+    ],
+  })
+  unknown = new Set(emails)
+  const result = await add(...emails)
+  expect(result).toMatchObject({
+    data: { error: warning, warning: true, refused: emails, notFound: emails },
+  })
+})
+
+it('names a disabled member beside the people Coral added', async () => {
+  currentRole = OrganizationRole.OWNER
+  unknown = new Set(['cy@example.com'])
+  const result = await add('ben@example.com', 'cy@example.com')
+  expect(result).toMatchObject({
+    data: {
+      error: 'Coral added ben. An external directory lists cy as disabled. You cannot add them.',
+    },
+  })
+})
+
+// Catches: a disabled member told to get an invite when Reef cannot tell who
+// is disabled.
+it('drops the hint about inviting when Reef cannot tell who is disabled', async () => {
+  currentRole = OrganizationRole.OWNER
+  inviteMode = InviteMode.IDENTITY_PROVIDER
+  listOrganization = () => {
+    throw new ConnectError('unavailable', Code.Unavailable)
+  }
+  unknown = new Set(['cy@example.com'])
+  const result = await add('cy@example.com')
+  expect(result).toMatchObject({
+    data: { error: 'cy@example.com is not in your organization. Check the email.', warning: true },
+  })
+})
+
+// Catches: a member, who cannot list the organization, losing the warning.
+it('warns a member about a disabled person as someone Coral cannot find', async () => {
+  currentRole = OrganizationRole.MEMBER
+  inviteMode = InviteMode.IDENTITY_PROVIDER
+  unknown = new Set(['cy@example.com'])
+  const result = await add('cy@example.com')
+  expect(result).toMatchObject({
+    data: {
+      error:
+        'cy@example.com is not in your organization. Check the email. To add someone new, ask an organization owner to invite them.',
+      warning: true,
+    },
+  })
+})
+
+it('names the one person Coral cannot find', async () => {
+  unknown = new Set(['ana@example.com'])
+  const result = await add('ana@example.com')
+  expect(result).toMatchObject({
+    data: {
+      error:
+        'ana@example.com is not in your organization. Check the email. To add someone new, ask them to sign in to Coral first.',
+      warning: true,
+    },
+  })
+})
+
+// Catches: a refusal that is not about finding the person hidden in a warning.
+it('reports other refusals beside people Coral cannot find as an error', async () => {
+  refuse = new Set(['cy@example.com'])
+  unknown = new Set(['ana@example.com'])
+  const result = await add('cy@example.com', 'ana@example.com')
+  expect(result).toMatchObject({
+    data: { refused: ['cy@example.com', 'ana@example.com'], notFound: ['ana@example.com'] },
+  })
+  expect(result).not.toMatchObject({ data: { warning: true } })
+})
 
 // Catches: one idempotency key shared across several adds, which the server
 // would treat as one request, or keys that change when the form is resent.

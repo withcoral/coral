@@ -12,8 +12,7 @@ service CloudService {
     option idempotency_level = IDEMPOTENT;
   }
 
-  // Switches a self-serve Subscription between Team and Enterprise, or cancels
-  // a scheduled period-end downgrade.
+  // Accepts a change offered by the Control Plane.
   rpc SwitchCloudPlan(SwitchCloudPlanRequest) returns (CloudBilling);
 
   // Sets or clears the Organization's optional monthly overage spend limit.
@@ -33,8 +32,11 @@ message GetCloudBillingRequest {}
 
 // Switches the Organization's self-serve Subscription Plan.
 message SwitchCloudPlanRequest {
-  // Target Plan (`CLOUD_PLAN_TEAM` or `CLOUD_PLAN_ENTERPRISE`).
-  CloudPlan plan = 1;
+  reserved 1;
+  reserved "plan";
+
+  // Opaque ID offered in the billing view.
+  string change_id = 2;
 }
 
 // Sets or clears the Organization's optional monthly overage spend limit.
@@ -66,12 +68,9 @@ message DeleteCloudOrganizationResponse {}
 
 // Current billing summary and Execution usage of a managed Cloud Organization.
 message CloudBilling {
-  // Current active Plan.
-  CloudPlan plan = 1;
-  // Enabled Enterprise Feature ids granted by the Control Plane.
-  repeated string features = 2;
-  // Scheduled period-end Plan switch, or `CLOUD_PLAN_UNSPECIFIED` when none is scheduled.
-  CloudPlan scheduled_plan = 3;
+  reserved 1, 2, 3, 8;
+  reserved "plan", "features", "scheduled_plan", "self_serve";
+
   // Current Subscription lifecycle state.
   CloudSubscriptionState state = 4;
   // ISO-8601 trial end timestamp when `state` is `CLOUD_SUBSCRIPTION_STATE_TRIALING`.
@@ -80,8 +79,6 @@ message CloudBilling {
   string current_period_start = 6;
   // ISO-8601 current billing-period end timestamp.
   string current_period_end = 7;
-  // True when Organization Owners can self-serve Plan switches and card management.
-  bool self_serve = 8;
   // Payment collection method (`Card` vs `Invoice`).
   CloudCollectionMethod collection_method = 9;
   // Current billing-period Execution counts and estimated overage.
@@ -90,26 +87,84 @@ message CloudBilling {
   optional uint64 monthly_spend_limit_cents = 11;
   // Current Execution pause reason, or `CLOUD_EXECUTIONS_PAUSED_REASON_UNSPECIFIED` when live.
   CloudExecutionsPausedReason executions_paused_reason = 12;
+  // Commercial terms and available actions.
+  CloudBillingDisplay display = 13;
+}
+
+// Commercial terms as plain text, with the actions available to this Organization.
+message CloudBillingDisplay {
+  // Comparison cards in display order. Exactly one is current.
+  repeated CloudBillingOption plans = 1;
+  // Pending change and effective date, if any.
+  string scheduled_change = 2;
+  // Overage rate, if applicable.
+  string overage_rate = 3;
+  // Label for opening the payment portal, empty when unavailable.
+  string portal_label = 4;
+  // Whether monthly overage limits can be edited.
+  bool can_set_spend_limit = 5;
+}
+
+// Commercial terms of a Plan, for display only.
+message CloudBillingOption {
+  // Display name.
+  string name = 1;
+  // Formatted price or contract label.
+  string price = 2;
+  // Billing frequency, empty for custom pricing.
+  string cadence = 3;
+  // Included runs or contract duration.
+  string allowance = 4;
+  // Introduction to the highlights.
+  string lead = 5;
+  // Included benefits.
+  repeated string highlights = 6;
+  // This is the Organization's current Plan.
+  bool current = 7;
+  // Offer a link to contact sales.
+  bool contact_sales = 8;
+  // Change the Owner can currently confirm, if any.
+  CloudBillingChange change = 9;
+  // Optional comparison terms. The current subscription still uses the full terms above.
+  CloudBillingComparison comparison = 10;
+}
+
+// Text for comparing prices across billing periods. No field identifies an offer.
+message CloudBillingComparison {
+  // Options with the same period label appear together.
+  string period = 1;
+  // Optional savings shown beside the period label.
+  string savings = 2;
+  // Short display name within the period.
+  string name = 3;
+  // Price for comparison.
+  string price = 4;
+  // Unit of the comparison price.
+  string unit = 5;
+  // Amount and frequency actually billed.
+  string billing = 6;
+}
+
+// One change. The server validates the ID against current terms on submission.
+message CloudBillingChange {
+  // Opaque change ID to send back unchanged.
+  string id = 1;
+  // Button and dialog title.
+  string label = 2;
+  // Price and consequences to confirm before submitting.
+  string confirmation = 3;
+  // Emphasize this action in the comparison.
+  bool primary = 4;
 }
 
 // Current billing-period Execution usage and estimated overage.
 message CloudExecutionUsage {
   // Executions used in the current billing period.
   uint64 used = 1;
-  // Executions pre-paid in the Plan's base fee (`25,000` Team / `100,000` Enterprise).
-  uint64 included = 2;
-  // Estimated overage charges in cents (`$4.00 / 1,000` above `included`).
-  uint64 estimated_overage_cents = 3;
-}
-
-// Managed Cloud Subscription Plan.
-enum CloudPlan {
-  // Unknown or unset Plan.
-  CLOUD_PLAN_UNSPECIFIED = 0;
-  // Team Plan (`$99/month`, Community Edition).
-  CLOUD_PLAN_TEAM = 1;
-  // Enterprise Plan (`$499/month`, Enterprise Edition).
-  CLOUD_PLAN_ENTERPRISE = 2;
+  // Included Executions, unset when the allowance is unknown.
+  optional uint64 included = 2;
+  // Estimated overage in cents, unset when the price is unknown.
+  optional uint64 estimated_overage_cents = 3;
 }
 
 // Managed Cloud Subscription lifecycle state.

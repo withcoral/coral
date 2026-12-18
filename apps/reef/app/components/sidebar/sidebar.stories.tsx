@@ -89,6 +89,11 @@ export const Collapsed: Story = { args: { initialIsMinimized: true } }
 const openSwitcher: Story['play'] = async ({ canvas }) => {
   await userEvent.click(canvas.getByRole('button', { name: /^Workspace: / }))
 }
+/** Managed Cloud names the organization in place of Coral's brand. */
+export const CloudOrganization: Story = { args: { organizationName: 'acme', cloudManaged: true } }
+export const CollapsedCloudOrganization: Story = {
+  args: { ...CloudOrganization.args, initialIsMinimized: true },
+}
 export const Switcher: Story = { play: openSwitcher }
 // Each other Workspace shows its own count in the menu.
 export const SwitcherActionCount: Story = { ...ActionCount, play: openSwitcher }
@@ -115,20 +120,43 @@ export const CollapsedManyWorkspaces: Story = {
   },
   parameters: { initialEntry: '/workspaces/demo/tools' },
 }
-// The menu scrolls; the sidebar keeps one Workspace's pages.
+const manyWorkspaces = Array.from({ length: 24 }, (_, i) => ({
+  displayName: i === 0 ? 'Operations team' : `Workspace ${i + 1}`,
+  path: i === 0 ? '/workspaces/demo' : `/workspaces/w${i}`,
+  effectiveRole: 'owner',
+  mcpEndpoint: 'https://coral.example.com/mcp',
+  etag: 'etag',
+  state: 'active',
+}))
+// The menu lists five workspaces. The rest sit in a submenu.
 export const ManyWorkspaces: Story = {
   play: openSwitcher,
-  args: {
-    workspaces: Array.from({ length: 24 }, (_, i) => ({
-      displayName: i === 0 ? 'Operations team' : `Workspace ${i + 1}`,
-      path: i === 0 ? '/workspaces/demo' : `/workspaces/w${i}`,
-      effectiveRole: 'owner',
-      mcpEndpoint: 'https://coral.example.com/mcp',
-      etag: 'etag',
-      state: 'active',
-    })),
-  },
+  args: { workspaces: manyWorkspaces },
   parameters: { initialEntry: '/workspaces/demo/tools' },
+}
+// The submenu is no taller than its bound, and scrolls.
+export const ManyWorkspacesMore: Story = {
+  ...ManyWorkspaces,
+  play: async (context) => {
+    await openSwitcher(context)
+    const body = within(context.canvasElement.ownerDocument.body)
+    await userEvent.hover(await body.findByRole('menuitem', { name: /^And 19 more workspaces/ }))
+    await body.findByRole('group', { name: 'More workspaces' })
+  },
+}
+// A current workspace past the first five takes the fifth row. The submenu's
+// trigger counts the pending actions of the workspaces it holds.
+export const ManyWorkspacesCurrentLater: Story = {
+  play: openSwitcher,
+  args: {
+    workspaces: manyWorkspaces,
+    workspace: manyWorkspaces[12],
+    actionCounts: {
+      '/workspaces/w2': { total: '1', approvals: '1', connections: '0' },
+      '/workspaces/w20': { total: '3', approvals: '2', connections: '1' },
+    },
+  },
+  parameters: { initialEntry: '/workspaces/w12/tools' },
 }
 export const LocalUser: Story = {
   args: { auth: { mode: 'disabled' }, userName: undefined },

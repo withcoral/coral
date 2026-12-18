@@ -1,6 +1,6 @@
 import { Combobox as BaseCombobox } from '@base-ui/react/combobox'
 import classNames from 'classnames'
-import { FocusEventHandler, KeyboardEventHandler, RefObject } from 'react'
+import { ClipboardEventHandler, FocusEventHandler, KeyboardEventHandler, RefObject } from 'react'
 
 import * as styles from './combobox.css'
 
@@ -13,6 +13,8 @@ export interface InputProps {
   maxLength?: number
   onBlur?: FocusEventHandler<HTMLInputElement>
   onKeyDown?: KeyboardEventHandler<HTMLInputElement>
+  /** Runs before pasted text lands; call `preventDefault` to take the text yourself. */
+  onPaste?: ClipboardEventHandler<HTMLInputElement>
   placeholder?: string
   ref?: RefObject<HTMLInputElement | null>
   /** Announces the field as required without blocking the form's own submission. */
@@ -28,6 +30,7 @@ export function Input({
   maxLength,
   onBlur,
   onKeyDown,
+  onPaste,
   placeholder,
   ref,
   required,
@@ -42,6 +45,7 @@ export function Input({
       maxLength={maxLength}
       onBlur={onBlur}
       onKeyDown={onKeyDown}
+      onPaste={onPaste}
       placeholder={placeholder}
       ref={ref}
     />

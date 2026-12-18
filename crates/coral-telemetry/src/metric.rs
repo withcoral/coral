@@ -30,7 +30,7 @@ pub use attribute::{
     DbSystem, DropReason, EmbedBatchOutcome, GateKind, Interface, InvocationEnd, ModelCallOutcome,
     OutputKind, PrincipalKind, ProviderProtocol, RequestOutcome, RunExecutorKind, RunPhase,
     RunStatus, SecretStoreRead, SignalKind, SubAgentTurnOutcome, TerminationReason, TokenType,
-    ToolEffect, TransactionOutcome, UpstreamOutcome, VisibilityPath,
+    ToolEffect, TransactionOutcome, UpstreamOutcome, VisibilityPath, WebPushFailure,
 };
 
 /// Histogram bounds for a duration in seconds, from 5 ms to an hour.
@@ -142,6 +142,7 @@ struct Catalog {
     sub_agent_model_call_duration: Histogram<f64>,
     sub_agent_model_call_tokens: Histogram<u64>,
     sub_agent_compactions: Counter<u64>,
+    web_push_failures: Counter<u64>,
     telemetry_dropped: Counter<u64>,
 }
 
@@ -661,6 +662,11 @@ impl Metrics {
                 "coral.sub_agent.compactions",
                 "{compaction}",
                 "Compactions of a Sub-agent's thread, done or skipped.",
+            ),
+            web_push_failures: counter(
+                "coral.web_push.failures",
+                "{attempt}",
+                "Web Push attempts that the push service did not accept, or that Coral did not send to a refused destination.",
             ),
             telemetry_dropped: counter(
                 "coral.telemetry.dropped",
@@ -1409,6 +1415,16 @@ pub fn sub_agent_compacted(outcome: CompactionOutcome) {
         catalog
             .sub_agent_compactions
             .add(1, &[KeyValue::new("outcome", outcome.as_str())]);
+    });
+}
+
+/// Counts one Web Push attempt that the push service did not accept, or
+/// that Coral did not send to a refused destination.
+pub fn web_push_failed(failure: WebPushFailure) {
+    with(|catalog| {
+        catalog
+            .web_push_failures
+            .add(1, &[KeyValue::new("failure.code", failure.as_str())]);
     });
 }
 

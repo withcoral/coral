@@ -4,7 +4,11 @@ import { createServer } from 'node:net'
 import { join } from 'node:path'
 
 import type { FixtureAddress } from './config.ts'
-import { startIdentityProvider, type AuthenticationTarget } from './oidc-fixture.ts'
+import {
+  startFixtureOAuthClient,
+  startIdentityProvider,
+  type AuthenticationTarget,
+} from './oidc-fixture.ts'
 import { startSamlIdentityProvider, type SamlIdentityProvider } from './saml-fixture.ts'
 
 export type PortReservation = Awaited<ReturnType<typeof reservePort>>
@@ -42,11 +46,16 @@ export interface SessionLifetimes {
   webSessionMaxAgeSeconds?: number
 }
 
+export type SignInModeOption =
+  | { kind: 'oidc' }
+  | { kind: 'saml'; tlsFixtures?: FixtureAddress }
+  | { kind: 'built-in' }
+
 export async function prepareAuthenticatedTarget(
   stateDirs: string[],
   front?: { authURL: string; mcpURL: string },
   session: SessionLifetimes = {},
-  saml?: { tlsFixtures?: FixtureAddress },
+  mode: SignInModeOption = { kind: 'oidc' },
   webPushOrigin?: string,
 ) {
   const reservations: PortReservation[] = []
@@ -83,10 +92,10 @@ export async function prepareAuthenticatedTarget(
     let owner: AuthenticationTarget['owner']
     let providerConfig: string
     let coralEnv: Record<string, string>
-    if (saml) {
+    if (mode.kind === 'saml') {
       samlProvider = await startSamlIdentityProvider({
         coralOrigin: authURL,
-        tlsFixtures: saml.tlsFixtures,
+        tlsFixtures: mode.tlsFixtures,
       })
       provider = samlProvider
       clientOrigin = samlProvider.clientOrigin
@@ -101,6 +110,16 @@ idp_entity_id = ${q(samlProvider.idpEntityId)}
 sign_in_url = ${q(samlProvider.signInURL)}
 certificates = [${q(samlProvider.certificatePem)}]
 bootstrap_owner_name_id = ${q(samlProvider.owner.nameId)}
+`
+      coralEnv = {}
+    } else if (mode.kind === 'built-in') {
+      const client = await startFixtureOAuthClient()
+      provider = client
+      clientOrigin = client.origin
+      // Built-in Sign-in has no bootstrap owner; the first Owner claims via Coral's stdout claim URL.
+      owner = { subject: '', label: '', email: '' }
+      providerConfig = `[auth.provider]
+mode = 'built-in'
 `
       coralEnv = {}
     } else {
@@ -124,6 +143,8 @@ bootstrap_owner_subject = ${q(idp.owner.subject)}
     })
     for (const stateDir of stateDirs)
       await writeFile(join(stateDir, 'session.pk8'), privateKey, { mode: 0o600 })
+    // One reserved port, so only the first instance serves the lifecycle API.
+    const lifecycleOf = (index: number) => (index === 0 && lifecycle ? [lifecycle] : [])
     const config = (index: number) => `
 [listeners.grpc]
 bind = '127.0.0.1:0'
@@ -135,13 +156,13 @@ bind = '127.0.0.1:${mcp?.port ?? 0}'
 public_url = ${q(mcpURL)}
 [listeners.web]
 public_url = ${q(webURL)}
-${
-  lifecycle
-    ? `[listeners.lifecycle]
-bind = '127.0.0.1:${lifecycle.port}'
-token_env = 'E2E_LIFECYCLE_TOKEN'`
-    : ''
-}
+${lifecycleOf(index)
+  .map(
+    ({ port }) => `[listeners.lifecycle]
+bind = '127.0.0.1:${port}'
+token_env = 'E2E_LIFECYCLE_TOKEN'`,
+  )
+  .join('')}
 [auth]
 # Loopback web navigation does not confer HTTPS metadata client trust.
 # OAuth resources and trusted clients remain explicit.
@@ -174,11 +195,7 @@ ${providerConfig}`
       /** Each instance's own auth listener origin, which the proxy forwards to. */
       authOrigins: auth.map((reservation) => reservation.url),
       /** The ports instance `index` binds, for `startProcess` to release. */
-      coralPorts: (index: number) => [
-        auth[index],
-        ...(mcp ? [mcp] : []),
-        ...(lifecycle ? [lifecycle] : []),
-      ],
+      coralPorts: (index: number) => [auth[index], ...(mcp ? [mcp] : []), ...lifecycleOf(index)],
       lifecycle: lifecycle && { url: lifecycle.url, token: coralEnv.E2E_LIFECYCLE_TOKEN },
       /** Reef's port, for `startProcess` to release. */
       webPort: web,

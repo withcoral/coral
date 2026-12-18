@@ -138,7 +138,7 @@ export function switchNotifications(app: ElectronApplication, toggle = false) {
   }, toggle)
 }
 
-/** Copies a workspace's own MCP URL from its row in the switcher and reads the system clipboard. */
+/** Copies a workspace's own MCP URL from its Overview and reads the system clipboard. */
 export async function copyMcpEndpoint(page: Page, app: ElectronApplication, workspace: string) {
   const nav = page.getByRole('navigation', { name: 'Coral', exact: true })
   await copyWorkspaceMcpUrl(page, workspace, nav)

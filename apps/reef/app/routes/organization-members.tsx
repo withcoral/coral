@@ -38,6 +38,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     const listParams = parseOrganizationMembersListParams(new URL(request.url))
     const [result, current, workspaces, candidates] = await Promise.all([
       api.listOrganizationMemberships({
+        includeDirectoryStatus: true,
         pageToken: listParams.pageToken,
         orderBy: listParams.orderBy,
         role: listParams.role,
@@ -95,7 +96,12 @@ function organizationMemberState(
 ): MemberState {
   if (!membership.enabled) return 'Disabled'
   if (inviteMode === 'credential_link' && membership.hasSignInCredential === false) return 'Invited'
-  if (inviteMode === 'identity_provider' && membership.hasUserIdentifier === false) return 'Invited'
+  if (
+    inviteMode === 'identity_provider' &&
+    membership.hasUserIdentifier === false &&
+    !membership.activeInDirectory
+  )
+    return 'Invited'
   if (inviteMode === 'none' && membership.hasUserIdentifier === false) return 'Not joined'
   return 'Enabled'
 }

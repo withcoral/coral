@@ -1,0 +1,76 @@
+suite: aws marketplace community listing
+release:
+  name: prod
+values:
+  - ../marketplace/aws-community.yaml
+templates:
+  - templates/coral.yaml
+  - templates/web.yaml
+  - templates/run-executor.yaml
+  - templates/configmap.yaml
+tests:
+  - it: pulls every image from the listing's Marketplace repos, by tag
+    documentSelector:
+      path: kind
+      value: Deployment
+      matchMany: true
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[*].image
+          pattern: ^709825985650\.dkr\.ecr\.us-east-1\.amazonaws\.com/coral/coral:1\.17\.0$
+        template: templates/coral.yaml
+      - matchRegex:
+          path: spec.template.spec.containers[*].image
+          pattern: ^709825985650\.dkr\.ecr\.us-east-1\.amazonaws\.com/coral/coral:1\.17\.0$
+        template: templates/run-executor.yaml
+      - matchRegex:
+          path: spec.template.spec.containers[*].image
+          pattern: ^709825985650\.dkr\.ecr\.us-east-1\.amazonaws\.com/coral/coral-web:1\.17\.0$
+        template: templates/web.yaml
+      - matchRegex:
+          path: spec.template.spec.initContainers[*].image
+          pattern: ^709825985650\.dkr\.ecr\.us-east-1\.amazonaws\.com/coral/envoy:[^@]+$
+        template: templates/web.yaml
+    chart:
+      appVersion: 1.17.0
+
+  - it: sends no Usage Reports
+    template: templates/coral.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CORAL_DISABLE_USAGE_DATA
+            value: "1"
+
+  - it: signs in through OIDC, with no other sign-in mode
+    template: templates/configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["config.toml"]
+          pattern: '\[auth\.provider\][^\[]*issuer = "https://'
+      - notMatchRegex:
+          path: data["config.toml"]
+          pattern: '\[auth\.provider\][^\[]*\smode = '
+
+  - it: lets the listing's clientId override parameter replace the placeholder
+    template: templates/configmap.yaml
+    set:
+      config.auth.provider.clientId: buyer-client
+    asserts:
+      - matchRegex:
+          path: data["config.toml"]
+          pattern: '\[auth\.provider\][^\[]*client_id = "buyer-client"'
+      - notMatchRegex:
+          path: data["config.toml"]
+          pattern: clientId
+
+  - it: leaves the AWS Marketplace check off
+    template: templates/configmap.yaml
+    asserts:
+      - notMatchRegex:
+          path: data["config.toml"]
+          pattern: aws_marketplace

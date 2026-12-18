@@ -21,9 +21,8 @@ pub mod telemetry;
 mod workspace_mcp_urls;
 
 pub use auth::{
-    AuthServerError, AuthSettings, CREDENTIAL_LINK_PATH, CoralAuthorizationServer,
-    CredentialLinkUrl, RunningCoralAuthorizationServer, WorkspaceAuthentication,
-    credential_link_url,
+    AuthServerError, AuthSettings, CoralAuthorizationServer, RunningCoralAuthorizationServer,
+    WorkspaceAuthentication,
 };
 pub use bootstrap::{
     AppError, Extensions, LOCAL_OUTBOUND_DEFAULTS, Launch, LifecycleServerError, ListenerReadiness,

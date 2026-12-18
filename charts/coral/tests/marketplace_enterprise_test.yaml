@@ -1,0 +1,109 @@
+suite: aws marketplace enterprise listing
+release:
+  name: prod
+values:
+  - ../marketplace/aws-enterprise.yaml
+templates:
+  - templates/coral.yaml
+  - templates/web.yaml
+  - templates/run-executor.yaml
+  - templates/configmap.yaml
+  - templates/serviceaccount.yaml
+tests:
+  - it: pulls every image from the listing's Marketplace repos, by tag
+    documentSelector:
+      path: kind
+      value: Deployment
+      matchMany: true
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[*].image
+          pattern: ^709825985650\.dkr\.ecr\.us-east-1\.amazonaws\.com/coral/enterprise/coral:1\.17\.0$
+        template: templates/coral.yaml
+      - matchRegex:
+          path: spec.template.spec.containers[*].image
+          pattern: ^709825985650\.dkr\.ecr\.us-east-1\.amazonaws\.com/coral/enterprise/coral:1\.17\.0$
+        template: templates/run-executor.yaml
+      - matchRegex:
+          path: spec.template.spec.containers[*].image
+          pattern: ^709825985650\.dkr\.ecr\.us-east-1\.amazonaws\.com/coral/enterprise/coral-web:1\.17\.0$
+        template: templates/web.yaml
+      - matchRegex:
+          path: spec.template.spec.initContainers[*].image
+          pattern: ^709825985650\.dkr\.ecr\.us-east-1\.amazonaws\.com/coral/enterprise/envoy:[^@]+$
+        template: templates/web.yaml
+    chart:
+      appVersion: 1.17.0
+
+  - it: sends no Usage Reports
+    template: templates/coral.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CORAL_DISABLE_USAGE_DATA
+            value: "1"
+
+  - it: signs in through OIDC, with no other sign-in mode
+    template: templates/configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["config.toml"]
+          pattern: '\[auth\.provider\][^\[]*issuer = "https://'
+      - notMatchRegex:
+          path: data["config.toml"]
+          pattern: '\[auth\.provider\][^\[]*\smode = '
+
+  - it: lets the listing's clientId override parameter replace the placeholder
+    template: templates/configmap.yaml
+    set:
+      config.auth.provider.clientId: buyer-client
+    asserts:
+      - matchRegex:
+          path: data["config.toml"]
+          pattern: '\[auth\.provider\][^\[]*client_id = "buyer-client"'
+      - notMatchRegex:
+          path: data["config.toml"]
+          pattern: clientId
+
+  - it: makes no service account for coral, only web's and the Run Executors'
+    template: templates/serviceaccount.yaml
+    asserts:
+      - containsDocument:
+          kind: ServiceAccount
+          apiVersion: v1
+          name: prod-web
+        documentSelector:
+          path: metadata.name
+          value: prod-web
+      - containsDocument:
+          kind: ServiceAccount
+          apiVersion: v1
+          name: prod-run-executor
+        documentSelector:
+          path: metadata.name
+          value: prod-run-executor
+      - notEqual:
+          path: metadata.labels["app.kubernetes.io/component"]
+          value: coral
+
+  - it: turns on the AWS Marketplace check with the Enterprise listing's product ID
+    template: templates/configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["config.toml"]
+          pattern: '\[license\.aws_marketplace\]\s+product_id = "prod-q653n3a26keu6"'
+
+  # The key is the listing's override parameter, so it keeps AWS's rules: dots
+  # but no underscores, 50 characters at most.
+  - it: lets the listing's config.license.awsMarketplace.productId override parameter replace the product ID
+    template: templates/configmap.yaml
+    set:
+      config.license.awsMarketplace.productId: prod-other
+    asserts:
+      - matchRegex:
+          path: data["config.toml"]
+          pattern: '\[license\.aws_marketplace\]\s+product_id = "prod-other"'

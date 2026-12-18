@@ -13,13 +13,20 @@ export const getSubscription = vi.fn<() => Promise<typeof subscription | null>>(
 )
 export const subscribe = vi.fn()
 export const unregister = vi.fn(async () => true)
-const registration = { pushManager: { getSubscription, subscribe }, unregister }
+/** The notifications this browser still shows. A test names them by tag. */
+export const shown: { tag: string; close: () => void }[] = []
+const registration = {
+  pushManager: { getSubscription, subscribe },
+  unregister,
+  getNotifications: async () => [...shown],
+}
 export const getRegistration = vi.fn<() => Promise<typeof registration | undefined>>(
   async () => registration,
 )
 
 export function stubPushBrowser() {
   subscription.unsubscribe.mockReset()
+  shown.length = 0
   vi.stubGlobal('isSecureContext', true)
   vi.stubGlobal('Notification', { permission: 'granted', requestPermission: vi.fn() })
   vi.stubGlobal('PushManager', vi.fn())

@@ -1686,6 +1686,7 @@ pub mod provider_setup_service_client {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     use tonic::codegen::http::Uri;
@@ -1983,6 +1984,7 @@ pub(crate) mod provider_setup_service_server {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     /// Generated trait containing gRPC methods that should be implemented for use with ProviderSetupServiceServer.
@@ -2519,6 +2521,7 @@ pub mod provider_service_client {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     use tonic::codegen::http::Uri;
@@ -3027,6 +3030,7 @@ pub(crate) mod provider_service_server {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     /// Generated trait containing gRPC methods that should be implemented for use with ProviderServiceServer.
@@ -4472,6 +4476,7 @@ pub mod provider_account_service_client {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     use tonic::codegen::http::Uri;
@@ -4907,6 +4912,7 @@ pub(crate) mod provider_account_service_server {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     /// Generated trait containing gRPC methods that should be implemented for use with ProviderAccountServiceServer.
@@ -7665,6 +7671,7 @@ pub mod activity_service_client {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     use tonic::codegen::http::Uri;
@@ -8430,6 +8437,7 @@ pub(crate) mod activity_service_server {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     /// Generated trait containing gRPC methods that should be implemented for use with ActivityServiceServer.
@@ -10029,6 +10037,7 @@ pub mod workspace_service_client {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     use tonic::codegen::http::Uri;
@@ -10289,6 +10298,7 @@ pub(crate) mod workspace_service_server {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     /// Generated trait containing gRPC methods that should be implemented for use with WorkspaceServiceServer.
@@ -11062,6 +11072,7 @@ pub mod agent_service_client {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     use tonic::codegen::http::Uri;
@@ -11281,6 +11292,7 @@ pub(crate) mod agent_service_server {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     /// Generated trait containing gRPC methods that should be implemented for use with AgentServiceServer.
@@ -11668,6 +11680,7 @@ pub mod agent_registration_service_client {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     use tonic::codegen::http::Uri;
@@ -11855,6 +11868,7 @@ pub(crate) mod agent_registration_service_server {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     /// Generated trait containing gRPC methods that should be implemented for use with AgentRegistrationServiceServer.
@@ -12367,6 +12381,7 @@ pub mod edition_service_client {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     use tonic::codegen::http::Uri;
@@ -12489,6 +12504,7 @@ pub(crate) mod edition_service_server {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     /// Generated trait containing gRPC methods that should be implemented for use with EditionServiceServer.
@@ -12669,11 +12685,11 @@ pub(crate) mod edition_service_server {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GetCloudBillingRequest {}
 /// Switches the Organization's self-serve Subscription Plan.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SwitchCloudPlanRequest {
-    /// Target Plan (`CLOUD_PLAN_TEAM` or `CLOUD_PLAN_ENTERPRISE`).
-    #[prost(enumeration = "CloudPlan", tag = "1")]
-    pub plan: i32,
+    /// Opaque ID offered in the billing view.
+    #[prost(string, tag = "2")]
+    pub change_id: ::prost::alloc::string::String,
 }
 /// Sets or clears the Organization's optional monthly overage spend limit.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -12707,17 +12723,8 @@ pub struct DeleteCloudOrganizationRequest {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct DeleteCloudOrganizationResponse {}
 /// Current billing summary and Execution usage of a managed Cloud Organization.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct CloudBilling {
-    /// Current active Plan.
-    #[prost(enumeration = "CloudPlan", tag = "1")]
-    pub plan: i32,
-    /// Enabled Enterprise Feature ids granted by the Control Plane.
-    #[prost(string, repeated, tag = "2")]
-    pub features: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
-    /// Scheduled period-end Plan switch, or `CLOUD_PLAN_UNSPECIFIED` when none is scheduled.
-    #[prost(enumeration = "CloudPlan", tag = "3")]
-    pub scheduled_plan: i32,
     /// Current Subscription lifecycle state.
     #[prost(enumeration = "CloudSubscriptionState", tag = "4")]
     pub state: i32,
@@ -12730,9 +12737,6 @@ pub struct CloudBilling {
     /// ISO-8601 current billing-period end timestamp.
     #[prost(string, tag = "7")]
     pub current_period_end: ::prost::alloc::string::String,
-    /// True when Organization Owners can self-serve Plan switches and card management.
-    #[prost(bool, tag = "8")]
-    pub self_serve: bool,
     /// Payment collection method (`Card` vs `Invoice`).
     #[prost(enumeration = "CloudCollectionMethod", tag = "9")]
     pub collection_method: i32,
@@ -12745,6 +12749,100 @@ pub struct CloudBilling {
     /// Current Execution pause reason, or `CLOUD_EXECUTIONS_PAUSED_REASON_UNSPECIFIED` when live.
     #[prost(enumeration = "CloudExecutionsPausedReason", tag = "12")]
     pub executions_paused_reason: i32,
+    /// Commercial terms and available actions.
+    #[prost(message, optional, tag = "13")]
+    pub display: ::core::option::Option<CloudBillingDisplay>,
+}
+/// Commercial terms as plain text, with the actions available to this Organization.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct CloudBillingDisplay {
+    /// Comparison cards in display order. Exactly one is current.
+    #[prost(message, repeated, tag = "1")]
+    pub plans: ::prost::alloc::vec::Vec<CloudBillingOption>,
+    /// Pending change and effective date, if any.
+    #[prost(string, tag = "2")]
+    pub scheduled_change: ::prost::alloc::string::String,
+    /// Overage rate, if applicable.
+    #[prost(string, tag = "3")]
+    pub overage_rate: ::prost::alloc::string::String,
+    /// Label for opening the payment portal, empty when unavailable.
+    #[prost(string, tag = "4")]
+    pub portal_label: ::prost::alloc::string::String,
+    /// Whether monthly overage limits can be edited.
+    #[prost(bool, tag = "5")]
+    pub can_set_spend_limit: bool,
+}
+/// Commercial terms of a Plan, for display only.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CloudBillingOption {
+    /// Display name.
+    #[prost(string, tag = "1")]
+    pub name: ::prost::alloc::string::String,
+    /// Formatted price or contract label.
+    #[prost(string, tag = "2")]
+    pub price: ::prost::alloc::string::String,
+    /// Billing frequency, empty for custom pricing.
+    #[prost(string, tag = "3")]
+    pub cadence: ::prost::alloc::string::String,
+    /// Included runs or contract duration.
+    #[prost(string, tag = "4")]
+    pub allowance: ::prost::alloc::string::String,
+    /// Introduction to the highlights.
+    #[prost(string, tag = "5")]
+    pub lead: ::prost::alloc::string::String,
+    /// Included benefits.
+    #[prost(string, repeated, tag = "6")]
+    pub highlights: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// This is the Organization's current Plan.
+    #[prost(bool, tag = "7")]
+    pub current: bool,
+    /// Offer a link to contact sales.
+    #[prost(bool, tag = "8")]
+    pub contact_sales: bool,
+    /// Change the Owner can currently confirm, if any.
+    #[prost(message, optional, tag = "9")]
+    pub change: ::core::option::Option<CloudBillingChange>,
+    /// Optional comparison terms. The current subscription still uses the full terms above.
+    #[prost(message, optional, tag = "10")]
+    pub comparison: ::core::option::Option<CloudBillingComparison>,
+}
+/// Text for comparing prices across billing periods. No field identifies an offer.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CloudBillingComparison {
+    /// Options with the same period label appear together.
+    #[prost(string, tag = "1")]
+    pub period: ::prost::alloc::string::String,
+    /// Optional savings shown beside the period label.
+    #[prost(string, tag = "2")]
+    pub savings: ::prost::alloc::string::String,
+    /// Short display name within the period.
+    #[prost(string, tag = "3")]
+    pub name: ::prost::alloc::string::String,
+    /// Price for comparison.
+    #[prost(string, tag = "4")]
+    pub price: ::prost::alloc::string::String,
+    /// Unit of the comparison price.
+    #[prost(string, tag = "5")]
+    pub unit: ::prost::alloc::string::String,
+    /// Amount and frequency actually billed.
+    #[prost(string, tag = "6")]
+    pub billing: ::prost::alloc::string::String,
+}
+/// One change. The server validates the ID against current terms on submission.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CloudBillingChange {
+    /// Opaque change ID to send back unchanged.
+    #[prost(string, tag = "1")]
+    pub id: ::prost::alloc::string::String,
+    /// Button and dialog title.
+    #[prost(string, tag = "2")]
+    pub label: ::prost::alloc::string::String,
+    /// Price and consequences to confirm before submitting.
+    #[prost(string, tag = "3")]
+    pub confirmation: ::prost::alloc::string::String,
+    /// Emphasize this action in the comparison.
+    #[prost(bool, tag = "4")]
+    pub primary: bool,
 }
 /// Current billing-period Execution usage and estimated overage.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -12752,45 +12850,12 @@ pub struct CloudExecutionUsage {
     /// Executions used in the current billing period.
     #[prost(uint64, tag = "1")]
     pub used: u64,
-    /// Executions pre-paid in the Plan's base fee (`25,000` Team / `100,000` Enterprise).
-    #[prost(uint64, tag = "2")]
-    pub included: u64,
-    /// Estimated overage charges in cents (`$4.00 / 1,000` above `included`).
-    #[prost(uint64, tag = "3")]
-    pub estimated_overage_cents: u64,
-}
-/// Managed Cloud Subscription Plan.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
-#[repr(i32)]
-pub enum CloudPlan {
-    /// Unknown or unset Plan.
-    Unspecified = 0,
-    /// Team Plan (`$99/month`, Community Edition).
-    Team = 1,
-    /// Enterprise Plan (`$499/month`, Enterprise Edition).
-    Enterprise = 2,
-}
-impl CloudPlan {
-    /// String value of the enum field names used in the ProtoBuf definition.
-    ///
-    /// The values are not transformed in any way and thus are considered stable
-    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
-    pub fn as_str_name(&self) -> &'static str {
-        match self {
-            Self::Unspecified => "CLOUD_PLAN_UNSPECIFIED",
-            Self::Team => "CLOUD_PLAN_TEAM",
-            Self::Enterprise => "CLOUD_PLAN_ENTERPRISE",
-        }
-    }
-    /// Creates an enum from field names used in the ProtoBuf definition.
-    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
-        match value {
-            "CLOUD_PLAN_UNSPECIFIED" => Some(Self::Unspecified),
-            "CLOUD_PLAN_TEAM" => Some(Self::Team),
-            "CLOUD_PLAN_ENTERPRISE" => Some(Self::Enterprise),
-            _ => None,
-        }
-    }
+    /// Included Executions, unset when the allowance is unknown.
+    #[prost(uint64, optional, tag = "2")]
+    pub included: ::core::option::Option<u64>,
+    /// Estimated overage in cents, unset when the price is unknown.
+    #[prost(uint64, optional, tag = "3")]
+    pub estimated_overage_cents: ::core::option::Option<u64>,
 }
 /// Managed Cloud Subscription lifecycle state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
@@ -12884,6 +12949,7 @@ pub mod cloud_service_client {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     use tonic::codegen::http::Uri;
@@ -12997,8 +13063,7 @@ pub mod cloud_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
-        /// Switches a self-serve Subscription between Team and Enterprise, or cancels
-        /// a scheduled period-end downgrade.
+        /// Accepts a change offered by the Control Plane.
         pub async fn switch_cloud_plan(
             &mut self,
             request: impl tonic::IntoRequest<super::SwitchCloudPlanRequest>,
@@ -13125,6 +13190,7 @@ pub(crate) mod cloud_service_server {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     /// Generated trait containing gRPC methods that should be implemented for use with CloudServiceServer.
@@ -13136,8 +13202,7 @@ pub(crate) mod cloud_service_server {
             &self,
             request: tonic::Request<super::GetCloudBillingRequest>,
         ) -> std::result::Result<tonic::Response<super::CloudBilling>, tonic::Status>;
-        /// Switches a self-serve Subscription between Team and Enterprise, or cancels
-        /// a scheduled period-end downgrade.
+        /// Accepts a change offered by the Control Plane.
         async fn switch_cloud_plan(
             &self,
             request: tonic::Request<super::SwitchCloudPlanRequest>,
@@ -13540,6 +13605,7 @@ pub mod task_service_client {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     use tonic::codegen::http::Uri;
@@ -13660,6 +13726,7 @@ pub(crate) mod task_service_server {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     /// Generated trait containing gRPC methods that should be implemented for use with TaskServiceServer.
@@ -14055,6 +14122,7 @@ pub mod workspace_membership_service_client {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     use tonic::codegen::http::Uri;
@@ -14330,6 +14398,7 @@ pub(crate) mod workspace_membership_service_server {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     /// Generated trait containing gRPC methods that should be implemented for use with WorkspaceMembershipServiceServer.
@@ -14848,6 +14917,11 @@ pub struct OrganizationMembership {
     /// How an Organization Owner invites people in this deployment.
     #[prost(enumeration = "InviteMode", tag = "10")]
     pub invite_mode: i32,
+    /// Whether the Member's email matches an active directory membership.
+    /// Unset when directory status was not requested or was unavailable.
+    /// Display only. This does not link a sign-in identity or grant access.
+    #[prost(bool, optional, tag = "11")]
+    pub active_in_directory: ::core::option::Option<bool>,
 }
 /// Inspects the authenticated User's own current Membership and profile.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -14873,6 +14947,10 @@ pub struct ListOrganizationMembershipsRequest {
     /// Optional case-insensitive substring filter on display name or email.
     #[prost(string, tag = "6")]
     pub query: ::prost::alloc::string::String,
+    /// Include accepted invitations in the enabled state before first sign-in.
+    /// Older servers and deployments without a Cloud directory use local state.
+    #[prost(bool, tag = "7")]
+    pub include_directory_status: bool,
 }
 /// One page of current Organization Memberships.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -15086,9 +15164,11 @@ impl OrganizationMembershipOrder {
 pub enum OrganizationMemberState {
     /// No state filter; include every current Member.
     Unspecified = 0,
-    /// Enabled and joined (or no join step required).
+    /// Enabled and joined. Includes accepted invitations before sign-in when
+    /// include_directory_status is true and the directory confirms membership.
     Enabled = 1,
-    /// Enabled and awaiting first sign-in under an active invite mode.
+    /// Enabled but awaiting first sign-in. Excludes confirmed acceptances when
+    /// include_directory_status is true and directory status is available.
     Invited = 2,
     /// Enabled with no external identifier while invites are off.
     NotJoined = 3,
@@ -15129,6 +15209,7 @@ pub mod organization_membership_service_client {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     use tonic::codegen::http::Uri;
@@ -15494,6 +15575,7 @@ pub(crate) mod organization_membership_service_server {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     /// Generated trait containing gRPC methods that should be implemented for use with OrganizationMembershipServiceServer.
@@ -16306,6 +16388,7 @@ pub mod organization_workspace_service_client {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     use tonic::codegen::http::Uri;
@@ -16524,6 +16607,7 @@ pub(crate) mod organization_workspace_service_server {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     /// Generated trait containing gRPC methods that should be implemented for use with OrganizationWorkspaceServiceServer.
@@ -17035,6 +17119,7 @@ pub mod tool_policy_service_client {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     use tonic::codegen::http::Uri;
@@ -17190,6 +17275,7 @@ pub(crate) mod tool_policy_service_server {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     /// Generated trait containing gRPC methods that should be implemented for use with ToolPolicyServiceServer.
@@ -17531,6 +17617,7 @@ pub mod private_tool_service_client {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     use tonic::codegen::http::Uri;
@@ -17722,6 +17809,7 @@ pub(crate) mod private_tool_service_server {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     /// Generated trait containing gRPC methods that should be implemented for use with PrivateToolServiceServer.
@@ -18048,6 +18136,7 @@ pub mod release_service_client {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     use tonic::codegen::http::Uri;
@@ -18173,6 +18262,7 @@ pub(crate) mod release_service_server {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     /// Generated trait containing gRPC methods that should be implemented for use with ReleaseServiceServer.
@@ -18525,6 +18615,7 @@ pub mod secret_store_service_client {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     use tonic::codegen::http::Uri;
@@ -18771,6 +18862,7 @@ pub(crate) mod secret_store_service_server {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     /// Generated trait containing gRPC methods that should be implemented for use with SecretStoreServiceServer.
@@ -19487,6 +19579,7 @@ pub mod shared_tool_service_client {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     use tonic::codegen::http::Uri;
@@ -19798,6 +19891,7 @@ pub(crate) mod shared_tool_service_server {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     /// Generated trait containing gRPC methods that should be implemented for use with SharedToolServiceServer.
@@ -20526,6 +20620,7 @@ pub mod sub_agent_model_service_client {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     use tonic::codegen::http::Uri;
@@ -20825,6 +20920,7 @@ pub(crate) mod sub_agent_model_service_server {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     /// Generated trait containing gRPC methods that should be implemented for use with SubAgentModelServiceServer.
@@ -21471,6 +21567,7 @@ pub mod usage_data_service_client {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     use tonic::codegen::http::Uri;
@@ -21621,6 +21718,7 @@ pub(crate) mod usage_data_service_server {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     /// Generated trait containing gRPC methods that should be implemented for use with UsageDataServiceServer.
