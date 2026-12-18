@@ -9,7 +9,12 @@ import { SidebarBadge, SidebarButton } from '@/wax/components/sidebar-button/sid
 import { CreateWorkspaceDialog } from '@/views/management/create-workspace-dialog'
 import type { FormContext, WorkspaceView } from '@/views/management/types'
 import type { ActionCount } from '@/lib/activity-live-types'
-import { settingsPath } from '@/components/settings/settings-nav'
+import {
+  settingsNav,
+  settingsPath,
+  type SettingsNavItem,
+  type SettingsReader,
+} from '@/components/settings/settings-nav'
 import { useReturnTo } from '@/components/settings/use-return-to'
 import { SettingsSidebar } from './settings-sidebar'
 import * as styles from './sidebar.css'
@@ -44,7 +49,10 @@ interface SidebarProps {
   cloudManaged?: boolean
   /** External organization console base URL without a trailing slash; null when unset. */
   consoleUrl?: string | null
-  /** Heads the sidebar in place of Coral's brand. Only managed Cloud knows it; elsewhere the brand stays. */
+  /**
+   * Heads the sidebar in place of Coral's brand, and opens the organization's
+   * menu. Only managed Cloud knows it; elsewhere the brand stays.
+   */
   organizationName?: string
   userName?: string
   initialIsMinimized: boolean
@@ -169,8 +177,62 @@ function workspaceDestinations(
   ]
 }
 
+/**
+ * The organization's sections that its menu opens, in the settings nav's order.
+ * General is the first page of the organization's settings, so the menu names
+ * it so, with the settings' icon: the building is Switch organization's.
+ */
+const organizationMenuSections: Partial<
+  Record<SettingsNavItem['id'], { label: string; icon: IconName }>
+> = {
+  general: { label: 'Organization settings', icon: 'Settings' },
+  members: { label: 'Members', icon: 'Users' },
+  billing: { label: 'Billing & Usage', icon: 'CreditCard' },
+}
+
+/**
+ * The organization's menu: the sections of its settings that a reader may open,
+ * then the way to another organization. Undefined when it would hold nothing,
+ * so the organization's name links home instead.
+ */
+function organizationMenu(reader: SettingsReader, switchOrganizationUrl?: string) {
+  const sections = settingsNav(reader).flatMap((section) => {
+    const item = organizationMenuSections[section.id]
+    return item ? [{ ...item, id: section.id, to: section.to }] : []
+  })
+  if (sections.length === 0 && !switchOrganizationUrl) return undefined
+  return (
+    <>
+      {sections.map((section) => (
+        <Menu.Item key={section.id} to={section.to} icon={section.icon}>
+          {section.label}
+        </Menu.Item>
+      ))}
+      {sections.length > 0 && switchOrganizationUrl && <Menu.Separator />}
+      {switchOrganizationUrl && (
+        <Menu.Item href={switchOrganizationUrl} icon="Building2">
+          Switch organization
+        </Menu.Item>
+      )}
+    </>
+  )
+}
+
 export function Sidebar({ initialIsMinimized, ...props }: SidebarProps) {
   const { isMinimized, toggleSidebar } = useSidebarState(initialIsMinimized)
+  const people = props.auth?.mode === 'required'
+  const reader: SettingsReader = {
+    organizationOwner: props.organizationOwner ?? false,
+    people,
+    secretStoresEnabled: props.secretStoresEnabled ?? true,
+    cloudManaged: props.cloudManaged ?? false,
+  }
+  const switchOrganizationUrl =
+    people && props.consoleUrl ? `${props.consoleUrl}/organizations` : undefined
+  // The organization's menu holds Switch organization. Without one, the account menu does.
+  const organization = props.organizationName
+    ? organizationMenu(reader, switchOrganizationUrl)
+    : undefined
   // A tab that opened on the settings goes back home.
   const back = useReturnTo(props.area === 'settings', '/')
   // The brand opens the Overview of the workspace you are in. In the settings
@@ -179,11 +241,21 @@ export function Sidebar({ initialIsMinimized, ...props }: SidebarProps) {
   return (
     <WaxSidebar
       organizationName={props.organizationName}
+      organizationMenu={organization}
+      organizationDetail={people ? (reader.organizationOwner ? 'Owner' : 'Member') : undefined}
       home={props.workspace?.path ?? cameFrom ?? '/'}
       isMinimized={isMinimized}
       onToggle={toggleSidebar}
     >
-      {(minimized) => <SidebarContents {...props} back={back} isMinimized={minimized} />}
+      {(minimized) => (
+        <SidebarContents
+          {...props}
+          reader={reader}
+          switchOrganizationUrl={organization ? undefined : switchOrganizationUrl}
+          back={back}
+          isMinimized={minimized}
+        />
+      )}
     </WaxSidebar>
   )
 }
@@ -195,17 +267,19 @@ function SidebarContents({
   auth = { mode: 'disabled' },
   area = 'work',
   builtInSignIn = false,
-  organizationOwner = false,
-  secretStoresEnabled = true,
-  cloudManaged = false,
-  consoleUrl,
   userName,
   workspaces = [],
   workspace,
   form,
+  reader,
+  switchOrganizationUrl,
   back,
   isMinimized,
 }: Omit<SidebarProps, 'initialIsMinimized'> & {
+  /** Decides which sections the organization's settings show. */
+  reader: SettingsReader
+  /** The account menu's way to another organization, when the organization's menu does not hold it. */
+  switchOrganizationUrl?: string
   /** Where the settings' way back goes. */
   back: string
   isMinimized: boolean
@@ -214,11 +288,9 @@ function SidebarContents({
   // Without a name there are no initials to show, so the account keeps the user icon.
   const name = auth.mode === 'required' ? userName?.trim() : undefined
   const accountLabel = auth.mode === 'disabled' ? 'Local user' : name || 'Account'
-  const people = auth.mode === 'required'
+  const people = reader.people
   const showProfile = people && builtInSignIn
   const inSettings = area === 'settings'
-  const reader = { organizationOwner, people, secretStoresEnabled, cloudManaged }
-  const switchOrganizationUrl = people && consoleUrl ? `${consoleUrl}/organizations` : undefined
   const logout = useRef<HTMLFormElement>(null)
   // You open a Workspace only as its member, so every entry here is one of yours.
   // The route's Workspace is fresher than the list, and stands in when the list

@@ -94,6 +94,27 @@ export const CloudOrganization: Story = { args: { organizationName: 'acme', clou
 export const CollapsedCloudOrganization: Story = {
   args: { ...CloudOrganization.args, initialIsMinimized: true },
 }
+const openOrganizationMenu: Story['play'] = async ({ canvas }) => {
+  await userEvent.click(canvas.getByRole('button', { name: /^Organization: / }))
+}
+/** An owner's organization menu opens its settings, members and billing, and other organizations. */
+export const CloudOrganizationMenu: Story = {
+  args: {
+    ...CloudOrganization.args,
+    organizationOwner: true,
+    consoleUrl: 'https://console.withcoral.com',
+  },
+  play: openOrganizationMenu,
+}
+export const CollapsedCloudOrganizationMenu: Story = {
+  args: { ...CloudOrganizationMenu.args, initialIsMinimized: true },
+  play: openOrganizationMenu,
+}
+// A member may open none of the organization's pages, only another organization.
+export const CloudMemberOrganizationMenu: Story = {
+  args: { ...CloudOrganization.args, consoleUrl: 'https://console.withcoral.com' },
+  play: openOrganizationMenu,
+}
 export const Switcher: Story = { play: openSwitcher }
 // Each other Workspace shows its own count in the menu.
 export const SwitcherActionCount: Story = { ...ActionCount, play: openSwitcher }

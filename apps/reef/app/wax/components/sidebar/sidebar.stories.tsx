@@ -1,11 +1,12 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { createRoutesStub, Link } from 'react-router'
 import { expect, userEvent, waitFor, within } from 'storybook/test'
 
 import { resizeViewport } from '@/wax/storybook/browser'
 
 import { AppFrame } from '@/wax/components/app-frame'
+import * as Menu from '@/wax/components/menu'
 import { PageLayout } from '@/wax/components/page-layout'
 import { SidebarButton } from '@/wax/components/sidebar-button/sidebar-button'
 import { Typography } from '@/wax/components/typography'
@@ -16,10 +17,14 @@ import { Sidebar } from './sidebar'
 function Example({
   brandLabel,
   organizationName,
+  organizationMenu,
+  organizationDetail,
   minimized,
 }: {
   brandLabel?: string
   organizationName?: string
+  organizationMenu?: ReactNode
+  organizationDetail?: string
   minimized: boolean
 }) {
   const [isMinimized, setIsMinimized] = useState(minimized)
@@ -29,6 +34,8 @@ function Example({
         <Sidebar
           brandLabel={brandLabel}
           organizationName={organizationName}
+          organizationMenu={organizationMenu}
+          organizationDetail={organizationDetail}
           home="/"
           isMinimized={isMinimized}
           onToggle={() => setIsMinimized(!isMinimized)}
@@ -135,6 +142,65 @@ export const LongOrganizationName: Story = {
   args: { organizationName: 'northwind-traders-international' },
 }
 
+const organizationMenu = (
+  <>
+    <Menu.Item to="/settings" icon="Settings">
+      Organization settings
+    </Menu.Item>
+    <Menu.Separator />
+    <Menu.Item href="https://example.com/organizations" icon="Building2">
+      Switch organization
+    </Menu.Item>
+  </>
+)
+
+/** An app with the organization's menu shows the name as the row that opens it. */
+export const WithOrganizationMenu: Story = {
+  args: { organizationName: 'acme', organizationMenu, organizationDetail: 'Owner' },
+  // Catches: a menu row off the centre line of the page's top bar, a name that
+  // still links home, or a menu that does not say whose it is.
+  play: async ({ canvasElement }) => {
+    if (!(await resizeViewport(1280, 800))) return
+    const canvas = within(canvasElement)
+    const sidebar = canvas.getByRole('navigation', { name: 'Coral' })
+    const trigger = within(sidebar).getByRole('button', { name: 'Organization: acme' })
+    await expect(centre(trigger)).toBe(centre(canvasElement.querySelector('main header')!))
+    await expect(within(sidebar).queryByRole('link', { name: 'acme' })).not.toBeInTheDocument()
+
+    await userEvent.click(trigger)
+    const page = within(canvasElement.ownerDocument.body)
+    const menu = await page.findByRole('menu')
+    // The menu fades in, so wait for it rather than check once.
+    await waitFor(() => expect(within(menu).getByText('Owner')).toBeVisible())
+    await expect(within(menu).getByRole('menuitem', { name: 'Switch organization' })).toBeVisible()
+  },
+}
+
+/** The rail keeps the organization's square, which still opens its menu. */
+export const CollapsedWithOrganizationMenu: Story = {
+  args: { ...WithOrganizationMenu.args, minimized: true },
+  // Catches: a rail that drops the organization's menu, or shows the name cut down.
+  play: async ({ canvas }) => {
+    const trigger = canvas.getByRole('button', { name: 'Organization: acme' })
+    await expect(trigger).toBeVisible()
+    await waitFor(() => expect(within(trigger).getByText('acme')).not.toBeVisible())
+  },
+}
+
+export const LongOrganizationNameMenu: Story = {
+  args: { ...WithOrganizationMenu.args, organizationName: 'northwind-traders-international' },
+  // Catches: a long name that runs under the collapse toggle, or a row that
+  // leaves no gap before it.
+  play: async ({ canvas }) => {
+    if (!(await resizeViewport(1280, 800))) return
+    const trigger = canvas.getByRole('button', { name: /^Organization: / })
+    const toggle = canvas.getByRole('button', { name: 'Collapse sidebar' })
+    await expect(trigger.getBoundingClientRect().right).toBeLessThan(
+      toggle.getBoundingClientRect().left,
+    )
+  },
+}
+
 /** On a phone the sidebar is a drawer. It shows its labels, also for a person who collapsed it. */
 export const Drawer: Story = {
   args: { minimized: true },
@@ -157,4 +223,9 @@ export const Drawer: Story = {
 export const DrawerWithOrganization: Story = {
   ...Drawer,
   args: { minimized: true, organizationName: 'northwind-traders-international' },
+}
+
+export const DrawerWithOrganizationMenu: Story = {
+  ...Drawer,
+  args: { ...LongOrganizationNameMenu.args, minimized: true },
 }

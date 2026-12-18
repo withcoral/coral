@@ -199,6 +199,39 @@ export const identityMinimized = style({
   paddingInline: 6,
   width: COLLAPSED_ICON_BUTTON_WIDTH_PX,
 })
+// The organization's menu opens from a sidebar row as wide as the workspace
+// switcher's, up to the cell's end reserve: a gap before the collapse toggle
+// on the web. The row's own padding puts its 20px square on the x = 29px
+// column, so the cell adds none at the start, and none at all on the rail,
+// where the row is the rail's 34px.
+export const identityMenu = style({
+  paddingInlineStart: 0,
+  selectors: { [`&${identityMinimized}`]: { paddingInline: 0 } },
+})
+// As wide as the workspace switcher's menu.
+export const organizationMenu = style({ width: 240 })
+// The organization's square and name head its menu, with your role beneath.
+export const organizationHeader = style({
+  alignItems: 'center',
+  display: 'flex',
+  gap: 10,
+})
+export const organizationHeaderText = style({
+  display: 'flex',
+  flexDirection: 'column',
+  minWidth: 0,
+})
+export const organizationHeaderName = style({
+  ...theme.typography.bodyStrong,
+  color: theme.content.primary,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+})
+export const organizationHeaderDetail = style({
+  ...theme.typography.bodySmall,
+  color: theme.content.tertiary,
+})
 // The organization's name and Coral's mark share one cell: the name while
 // expanded, the mark on the collapsed rail. The one leaving hides at once, so
 // the name never shows cut down to the rail's width over the mark. The mark
