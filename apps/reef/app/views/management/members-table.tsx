@@ -165,7 +165,7 @@ export function MembersTable({
       )
   return (
     <>
-      {/* The toolbar holds the page's title, so it stays when no rows do. */}
+      {/* The toolbar stays when no rows do. */}
       <CatalogToolbar
         title={title}
         titleInfo={titleInfo}

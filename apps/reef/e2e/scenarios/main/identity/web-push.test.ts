@@ -3,6 +3,7 @@ import { expect, test } from 'vitest'
 import { loginActor, newUser, signIn } from '../../../support/actors.ts'
 import { withBrowserSession } from '../../../support/browser-session.ts'
 import { managementClients } from '../../../support/management.ts'
+import { openSettings } from '../../../support/settings.ts'
 import {
   deliverPush,
   displayedNotifications,
@@ -80,10 +81,7 @@ const menu = (page: Page) => page.getByRole('button', { name: /^Open account men
 const accepted = (page: Page) => page.getByText('Test notification sent.')
 
 async function openNotifications(page: Page, enabled = false) {
-  await menu(page).click()
-  await page.getByRole('menuitem', { name: 'Settings' }).click()
-  await page.getByRole('link', { name: 'Notifications' }).click()
-  await page.getByRole('heading', { name: 'Notifications', level: 1 }).waitFor()
+  await openSettings(page, 'Notifications')
   await toggle(page).waitFor()
   expect(await toggle(page).isChecked()).toBe(enabled)
 }

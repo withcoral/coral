@@ -50,8 +50,6 @@ export const test = style({
   alignItems: 'center',
   justifyContent: 'space-between',
   flexWrap: 'wrap',
-  borderTop: divider,
-  paddingTop: 16,
   gap: 14,
 })
 export const message = style({

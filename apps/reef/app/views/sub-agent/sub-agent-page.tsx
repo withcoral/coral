@@ -55,7 +55,7 @@ export function SubAgentPage({
   return (
     <SettingsPage
       title="Sub-agent"
-      description="A Coral agent that your agents can query in natural language."
+      description="Set up the Coral agent that your agents can query in natural language."
     >
       {refused && !refused.field && (
         <Banner variant="error" title="Coral did not save the model">

@@ -28,7 +28,7 @@ export function SettingsPage({
   children: ReactNode
 }) {
   return (
-    <PageLayout tabTitle={title} titled variant="narrow">
+    <PageLayout tabTitle={title} variant="narrow">
       <div className={styles.header}>
         <PageHeader
           title={title}

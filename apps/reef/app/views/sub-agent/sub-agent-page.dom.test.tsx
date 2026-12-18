@@ -186,7 +186,7 @@ it.each([
 ])('says what the sub-agent is and what comes next', (current, next) => {
   render({ model: current })
   expect(
-    screen.getByText('A Coral agent that your agents can query in natural language.', {
+    screen.getByText('the Coral agent that your agents can query in natural language.', {
       exact: false,
     }),
   ).toBeInTheDocument()

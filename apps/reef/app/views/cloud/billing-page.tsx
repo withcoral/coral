@@ -140,10 +140,7 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
       : null
 
   return (
-    <SettingsPage
-      title="Billing & Usage"
-      description="Manage your plan, see your usage and limit your overage."
-    >
+    <SettingsPage title="Billing & Usage" description="Manage your plan and your usage.">
       <Card.Container as="section" aria-label="Current plan">
         <div className={styles.currentPlan}>
           <div className={styles.currentPlanSummary}>

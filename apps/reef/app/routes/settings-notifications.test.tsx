@@ -110,14 +110,10 @@ it('confirms an accepted test in a toast and adds nothing to the page', async ()
     ),
   )
   await enableNotifications(currentUser, 'csrf', key)
-  render(
-    <>
-      <Stub />
-      <ToastContainer />
-    </>,
-  )
+  const { container } = render(<Stub />)
+  render(<ToastContainer />)
   const send = await screen.findByRole('button', { name: 'Send a test' })
-  const page = screen.getByRole('region', { name: 'Notifications in this browser' }).textContent
+  const page = container.textContent
   await user.click(send)
   expect(await screen.findByText('Test notification sent.')).toBeVisible()
   expect(
@@ -125,7 +121,7 @@ it('confirms an accepted test in a toast and adds nothing to the page', async ()
       'If you do not see it, allow notifications for your browser in your system settings.',
     ),
   ).toBeVisible()
-  expect(screen.getByRole('region', { name: 'Notifications in this browser' }).textContent).toBe(
-    page,
-  )
+  // The toast renders outside the page, so the page reads as it did before the test.
+  await waitFor(() => expect(send).not.toHaveAttribute('aria-busy', 'true'))
+  expect(container.textContent).toBe(page)
 })
