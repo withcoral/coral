@@ -352,6 +352,10 @@ function NewCredentialLinkDialog({
   )
 }
 
+function passwordAction(membership: OrganizationMembershipView) {
+  return membership.hasSignInCredential ? 'Reset password' : 'Set up password'
+}
+
 function NewLinkConfirmStep({
   membership,
   self,
@@ -371,27 +375,28 @@ function NewLinkConfirmStep({
     csrf: form.csrf,
     requestId: crypto.randomUUID(),
   }))
-  const label = personLabel(membership.profile)
-  const passwordNotice = membership.hasSignInCredential
+  const reset = membership.hasSignInCredential
+  const verb = reset ? 'reset' : 'set'
+  const instruction = self
+    ? `Use a one-time link to ${verb} your password.`
+    : `Give ${personLabel(membership.profile)} a one-time link to ${verb} their password.`
+  const passwordNotice = reset
     ? self
-      ? ' Your current password still works until you use the new link.'
-      : ' Their current password still works until they use the new link.'
+      ? ' Your current password works until you choose a new one.'
+      : ' Their current password works until they choose a new one.'
     : ''
-  const description = self
-    ? `Make a new one-time link for yourself. Any existing link stops working.${passwordNotice}`
-    : `Make a new one-time link for ${label}. Any existing link stops working.${passwordNotice}`
   return (
     <ActionDialogContent
-      title="Make a new link"
-      submit="Make new link"
-      description={description}
+      title={passwordAction(membership)}
+      submit={reset ? 'Create reset link' : 'Create setup link'}
+      description={`${instruction}${passwordNotice} Any previous link stops working immediately.`}
       intent="makeCredentialLink"
       name={membership.name}
       form={requestForm}
       onPendingChange={onPendingChange}
       onCancel={onClose}
       validateSuccess={(result) =>
-        !result.credential ? 'Close this dialog. Make a new link again.' : null
+        !result.credential ? 'Close this dialog and create another link.' : null
       }
       onSuccess={(result) => {
         if (result.credential) onCredentialLink(result.credential)
@@ -526,7 +531,7 @@ function OrganizationMembershipActions({
             </Menu.Item>
           )}
           {m.canMakeCredentialLink && (
-            <Menu.Item onClick={() => onNewLink(trigger)}>New link</Menu.Item>
+            <Menu.Item onClick={() => onNewLink(trigger)}>{passwordAction(m)}</Menu.Item>
           )}
           {canChangeEmail && (
             <Menu.Item

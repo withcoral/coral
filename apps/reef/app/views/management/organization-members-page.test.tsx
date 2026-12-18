@@ -377,11 +377,11 @@ it('offers Resend invitation only on Invited rows when enabled and submits direc
   expect(submitted[1]!.requestId).not.toBe(submitted[0]!.requestId)
 })
 
-// Catches: showing New link on ineligible rows, issuing a link without
+// Catches: showing password links on ineligible rows, issuing a link without
 // confirming first, showing or omitting the existing-password notice on the
 // wrong branch, losing the revealed link on Escape or revalidation, or minting
 // a second requestId on retry / reusing one across separate opens.
-it('confirms New link with credential-aware copy and reveals the one-time link safely', async () => {
+it('distinguishes password reset from setup and reveals the one-time link safely', async () => {
   const link = 'https://coral.example.com/oauth/credential?token=reissued'
   let rows = [
     member('ada', 'Ada', 'Enabled', 'Owner', {
@@ -435,7 +435,7 @@ it('confirms New link with credential-aware copy and reveals the one-time link s
 
   const user = userEvent.setup()
 
-  // Ineligible member (e.g. joined IdP user or email-only post-move user) has no New link action.
+  // Ineligible member (e.g. joined IdP user or email-only post-move user) has no password link action.
   await user.click(await screen.findByRole('button', { name: 'Actions for Dee' }))
   expect((await screen.findAllByRole('menuitem')).map((item) => item.textContent)).toEqual([
     'Change role',
@@ -445,12 +445,14 @@ it('confirms New link with credential-aware copy and reveals the one-time link s
 
   // Self with an existing password: mentions your current password and cancels cleanly without submitting.
   await user.click(screen.getByRole('button', { name: 'Actions for Ada' }))
-  await user.click(await screen.findByRole('menuitem', { name: 'New link' }))
-  const selfConfirm = await screen.findByRole('dialog', { name: 'Make a new link' })
+  await user.click(await screen.findByRole('menuitem', { name: 'Reset password' }))
+  const selfConfirm = await screen.findByRole('dialog', { name: 'Reset password' })
   expect(submitted).toHaveLength(0)
-  expect(within(selfConfirm).getByText(/Any existing link stops working\./)).toBeTruthy()
   expect(
-    within(selfConfirm).getByText(/Your current password still works until you use the new link\./),
+    within(selfConfirm).getByText(/Any previous link stops working immediately\./),
+  ).toBeTruthy()
+  expect(
+    within(selfConfirm).getByText(/Your current password works until you choose a new one\./),
   ).toBeTruthy()
   await user.click(within(selfConfirm).getByRole('button', { name: 'Cancel' }))
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
@@ -458,16 +460,21 @@ it('confirms New link with credential-aware copy and reveals the one-time link s
 
   // Invited user without a password yet: omits the existing-password sentence.
   await user.click(screen.getByRole('button', { name: 'Actions for Cy' }))
-  await user.click(await screen.findByRole('menuitem', { name: 'New link' }))
-  const invitedConfirm = await screen.findByRole('dialog', { name: 'Make a new link' })
-  expect(within(invitedConfirm).getByText(/Any existing link stops working\./)).toBeTruthy()
-  expect(within(invitedConfirm).queryByText(/password/i)).toBeNull()
+  await user.click(await screen.findByRole('menuitem', { name: 'Set up password' }))
+  const invitedConfirm = await screen.findByRole('dialog', { name: 'Set up password' })
+  expect(
+    within(invitedConfirm).getByText(/Any previous link stops working immediately\./),
+  ).toBeTruthy()
+  expect(
+    within(invitedConfirm).getByText(/Give Cy a one-time link to set their password\./),
+  ).toBeTruthy()
+  expect(within(invitedConfirm).queryByText(/current password/i)).toBeNull()
 
   // Refusal keeps the confirmation open and retrying inside it reuses the same requestId.
   nextResponse = {
     error: 'Coral could not make a new link. Coral is not available.',
   }
-  await user.click(within(invitedConfirm).getByRole('button', { name: 'Make new link' }))
+  await user.click(within(invitedConfirm).getByRole('button', { name: 'Create setup link' }))
   expect(
     await within(invitedConfirm).findByText(
       'Coral could not make a new link. Coral is not available.',
@@ -476,9 +483,9 @@ it('confirms New link with credential-aware copy and reveals the one-time link s
 
   // Missing credential in a non-error response also stays open with recovery guidance.
   nextResponse = { error: null, credential: null, message: 'New link created.' }
-  await user.click(within(invitedConfirm).getByRole('button', { name: 'Make new link' }))
+  await user.click(within(invitedConfirm).getByRole('button', { name: 'Create setup link' }))
   expect(
-    await within(invitedConfirm).findByText('Close this dialog. Make a new link again.'),
+    await within(invitedConfirm).findByText('Close this dialog and create another link.'),
   ).toBeTruthy()
   expect(submitted).toHaveLength(2)
   expect(submitted[1]!.requestId).toBe(submitted[0]!.requestId)
@@ -489,14 +496,15 @@ it('confirms New link with credential-aware copy and reveals the one-time link s
   // reveals the one-time link with focus on Copy link, blocks Escape, and survives revalidation.
   nextResponse = { error: null, credential: link, message: 'New link created.' }
   await user.click(screen.getByRole('button', { name: 'Actions for Ben' }))
-  await user.click(await screen.findByRole('menuitem', { name: 'New link' }))
-  const memberConfirm = await screen.findByRole('dialog', { name: 'Make a new link' })
+  await user.click(await screen.findByRole('menuitem', { name: 'Reset password' }))
+  const memberConfirm = await screen.findByRole('dialog', { name: 'Reset password' })
   expect(
-    within(memberConfirm).getByText(
-      /Their current password still works until they use the new link\./,
-    ),
+    within(memberConfirm).getByText(/Give Ben a one-time link to reset their password\./),
   ).toBeTruthy()
-  await user.click(within(memberConfirm).getByRole('button', { name: 'Make new link' }))
+  expect(
+    within(memberConfirm).getByText(/Their current password works until they choose a new one\./),
+  ).toBeTruthy()
+  await user.click(within(memberConfirm).getByRole('button', { name: 'Create reset link' }))
 
   const linkDialog = await screen.findByRole('dialog', { name: 'Save the one-time link' })
   // Revalidation has already removed Ben's row from the table behind the open dialog.
@@ -533,9 +541,9 @@ it('confirms New link with credential-aware copy and reveals the one-time link s
 
   // Self-issued link reveal addresses the owner directly in second person.
   await user.click(screen.getByRole('button', { name: 'Actions for Ada' }))
-  await user.click(await screen.findByRole('menuitem', { name: 'New link' }))
-  const selfConfirmAgain = await screen.findByRole('dialog', { name: 'Make a new link' })
-  await user.click(within(selfConfirmAgain).getByRole('button', { name: 'Make new link' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Reset password' }))
+  const selfConfirmAgain = await screen.findByRole('dialog', { name: 'Reset password' })
+  await user.click(within(selfConfirmAgain).getByRole('button', { name: 'Create reset link' }))
   const selfLinkDialog = await screen.findByRole('dialog', { name: 'Save the one-time link' })
   expect(within(selfLinkDialog).getByText(/Open it to set your password\./)).toBeTruthy()
   await user.click(within(selfLinkDialog).getByRole('button', { name: 'Close' }))
@@ -559,7 +567,7 @@ it('offers Change email only when allowed, surfaces named-holder refusal, and su
   ]
   const user = userEvent.setup()
 
-  // After a move to an identity provider, New link stays for unjoined password
+  // After a move to an identity provider, password reset stays available to unjoined password
   // holders, while Change email does not appear for anyone.
   const withoutEmailChange = renderRoute(
     <OrganizationMembersPage
@@ -575,7 +583,7 @@ it('offers Change email only when allowed, surfaces named-holder refusal, and su
   )
   await user.click(screen.getByRole('button', { name: 'Actions for Ben' }))
   expect((await screen.findAllByRole('menuitem')).map((item) => item.textContent)).toEqual([
-    'New link',
+    'Reset password',
     'Change role',
     'Remove from organization',
   ])
@@ -626,7 +634,7 @@ it('offers Change email only when allowed, surfaces named-holder refusal, and su
   // Self dialog uses second-person title and allows a case-only edit.
   await user.click(screen.getByRole('button', { name: 'Actions for Ada' }))
   expect((await screen.findAllByRole('menuitem')).map((item) => item.textContent)).toEqual([
-    'New link',
+    'Reset password',
     'Change email',
     'Change role',
     'Remove from organization',

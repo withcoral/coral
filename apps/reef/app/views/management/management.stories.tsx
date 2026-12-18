@@ -1346,11 +1346,12 @@ export const OrganizationMemberActions: Story = {
   play: async ({ canvas, canvasElement }) => {
     await resizeViewport(390, 844)
     await userEvent.click(canvas.getByRole('button', { name: 'Actions for Sam Rivera' }))
-    const item = await within(canvasElement.ownerDocument.body).findByRole('menuitem', {
-      name: 'Remove from organization',
-    })
-    const label = within(item).getByText('Remove from organization')
-    await waitFor(() => expect(label.scrollWidth).toBeLessThanOrEqual(label.clientWidth))
+    const body = within(canvasElement.ownerDocument.body)
+    for (const name of ['Reset password', 'Remove from organization']) {
+      const item = await body.findByRole('menuitem', { name })
+      const label = within(item).getByText(name)
+      await waitFor(() => expect(label.scrollWidth).toBeLessThanOrEqual(label.clientWidth))
+    }
   },
 }
 export const InviteOrganizationMemberDialog: Story = {
@@ -1379,8 +1380,8 @@ export const NewCredentialLinkDialog: Story = {
   play: async ({ canvas, canvasElement }) => {
     await openMemberDialog(canvas, canvasElement, {
       actionsName: 'Actions for Sam Rivera',
-      menuItem: 'New link',
-      dialogName: 'Make a new link',
+      menuItem: 'Reset password',
+      dialogName: 'Reset password',
     })
   },
 }
