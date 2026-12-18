@@ -260,7 +260,9 @@ jobs:
           echo "images=$(jq -Rnc '[inputs]' <<<"$listing_images")" >> "$GITHUB_OUTPUT"
 
       # helm package is not reproducible, so a chart already pushed by an
-      # earlier run stays as it is.
+      # earlier run stays as it is. Its files must match the chart built
+      # here: anyone who can push to the Marketplace registry could have put
+      # it there, and the change set below hands it to AWS.
       - name: Push the chart
         id: chart
         if: ${{ steps.choose.outputs.version != '' }}
@@ -269,10 +271,18 @@ jobs:
           VERSION: ${{ steps.choose.outputs.version }}
         run: |
           set -euo pipefail
+          work="$RUNNER_TEMP/marketplace"
           repository="${MARKETPLACE_REGISTRY}/coral/charts"
           [ "$LISTING" = community ] || repository="${MARKETPLACE_REGISTRY}/coral/${LISTING}/charts"
           if crane digest "${repository}/coral:${VERSION}" > /dev/null 2>&1; then
-            echo "${repository}/coral:${VERSION} is already there"
+            mkdir -p "$work/built" "$work/existing"
+            tar -xzf "$work/coral-${VERSION}.tgz" -C "$work/built"
+            helm pull "oci://${repository}/coral" --version "$VERSION" --untar --untardir "$work/existing"
+            if ! diff -r "$work/built/coral" "$work/existing/coral"; then
+              echo "${repository}/coral:${VERSION} differs from the chart built from the signed release." >&2
+              exit 1
+            fi
+            echo "${repository}/coral:${VERSION} is already there and matches"
           else
             helm push "$RUNNER_TEMP/marketplace/coral-${VERSION}.tgz" "oci://${repository}"
           fi
