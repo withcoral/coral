@@ -114,7 +114,6 @@
           "guides/permissions",
           "guides/notifications",
           "guides/connect-an-identity-provider",
-          "guides/saml-sign-in",
           {
             "group": "Providers",
             "pages": [
@@ -154,6 +153,11 @@
     {
       "source": "/guides/query-databases",
       "destination": "/guides/providers/databases",
+      "permanent": true
+    },
+    {
+      "source": "/guides/saml-sign-in",
+      "destination": "/guides/connect-an-identity-provider#sign-in-with-saml",
       "permanent": true
     }
   ],

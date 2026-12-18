@@ -18,7 +18,7 @@ To try Coral without a Postgres server, use [Docker Compose](/getting-started/se
 
 ## Prerequisites
 
-This guide starts with **Built-in Sign-in**, so you need no identity provider to install. Postgres, routing and TLS for your host names are the first step that remains. You can [connect an identity provider](/guides/connect-an-identity-provider) (OIDC, or [SAML 2.0](/guides/saml-sign-in) in the [Enterprise Edition](/reference/editions)) later.
+This guide starts with **Built-in Sign-in**, so you need no identity provider to install. Postgres, routing and TLS for your host names are the first step that remains. You can [connect an identity provider](/guides/connect-an-identity-provider) (OIDC, or [SAML 2.0](/guides/connect-an-identity-provider#sign-in-with-saml) in the [Enterprise Edition](/reference/editions)) later.
 
 - **Kubernetes 1.35 or later**, and Helm 3.8 or later.
 - **Postgres**, with pgvector 0.7 or later and `pg_trgm`. Create both extensions in Coral's database before you install, or give Coral's database role permission to create them. See [Postgres needs pgvector](/getting-started/self-host#postgres-needs-pgvector). If your server does not have pgvector, set `semantic_search_enabled: false` under `config.search` in your values. Coral connects with `sslmode=verify-full`: if a private CA signs your server's certificate, see [Postgres with a private CA](#postgres-with-a-private-ca).
@@ -84,7 +84,7 @@ Google Kubernetes Engine and Azure Kubernetes Service should work, but Coral doe
          mode: built-in
    ```
 
-   The chart writes the listeners, the database, the secrets and the Run Executor settings of `config.toml`. Set any other [Coral setting](/reference/configuration) under `config`. To configure OIDC or SAML 2.0 instead, see [Connect an identity provider](/guides/connect-an-identity-provider) and [Sign in with SAML](/guides/saml-sign-in). The install fails if `config` sets a key that the chart writes, or if your values have a key that the chart does not know. The chart's [`values.yaml`](https://github.com/withcoral/coral/blob/main/charts/coral/values.yaml) lists every value.
+   The chart writes the listeners, the database, the secrets and the Run Executor settings of `config.toml`. Set any other [Coral setting](/reference/configuration) under `config`. To configure OIDC or SAML 2.0 instead, see [Connect an identity provider](/guides/connect-an-identity-provider). The install fails if `config` sets a key that the chart writes, or if your values have a key that the chart does not know. The chart's [`values.yaml`](https://github.com/withcoral/coral/blob/main/charts/coral/values.yaml) lists every value.
 
    By default, sign-in uses `auth.<coral-host>` and MCP uses `mcp.<coral-host>`. To use other hosts, set `hosts.auth` and `hosts.mcp`.
 
