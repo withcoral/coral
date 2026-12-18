@@ -63,6 +63,7 @@ pub struct CoralAuthorizationServer {
     clock: Arc<dyn coral_db::Clock>,
     readiness: Option<crate::ListenerReadiness>,
     workspace_workflow: Option<coral_administration::WorkspaceWorkflow>,
+    provisioning_mode: Option<Arc<dyn coral_provisioning::ProvisioningMode>>,
 }
 
 impl CoralAuthorizationServer {
@@ -131,6 +132,8 @@ impl CoralAuthorizationServer {
         if !settings.matches_session_token_issuer(&session_tokens) {
             return Err(AuthServerError::SessionIssuerMismatch);
         }
+        let provisioning_mode =
+            settings.provisioning_mode(Arc::clone(&database), Arc::clone(&clock))?;
         Ok(Self {
             outbound_policy,
             settings: Arc::new(settings),
@@ -141,6 +144,7 @@ impl CoralAuthorizationServer {
             clock,
             readiness: None,
             workspace_workflow: None,
+            provisioning_mode,
         })
     }
 
@@ -174,7 +178,13 @@ impl CoralAuthorizationServer {
                 "local auth-support bind must be loopback".to_owned(),
             ));
         }
-        start_listener(bind, health_routes(Router::new(), Some(readiness)), None).await
+        start_listener(
+            bind,
+            health_routes(Router::new(), Some(readiness)),
+            None,
+            None,
+        )
+        .await
     }
 
     /// Starts local auth support with the Provider domain's upstream callback,
@@ -201,6 +211,7 @@ impl CoralAuthorizationServer {
                 ),
                 Some(readiness),
             ),
+            None,
             None,
         )
         .await
@@ -281,17 +292,24 @@ impl CoralAuthorizationServer {
             first_owner_claim.clone(),
             self.clock,
         )?;
-        state.sign_in_mode.started(state.clock.now());
+        let now = state.clock.now();
+        state.sign_in_mode.started(now);
+        let mut router = auth_router(state);
+        if let Some(provisioning) = &self.provisioning_mode {
+            provisioning.started(now);
+            router = router.merge(provisioning.router());
+        }
         start_listener(
             bind_addr,
             health_routes(
                 coral_telemetry::trace_http_routes(
-                    auth_router(state),
+                    router,
                     coral_telemetry::metric::Interface::Auth,
                 ),
                 self.readiness,
             ),
             first_owner_claim,
+            self.provisioning_mode,
         )
         .await
     }
@@ -419,6 +437,7 @@ async fn start_listener(
     bind_addr: SocketAddr,
     router: Router,
     first_owner_claim: Option<claim_page::FirstOwnerClaim>,
+    provisioning_mode: Option<Arc<dyn coral_provisioning::ProvisioningMode>>,
 ) -> Result<RunningCoralAuthorizationServer, AuthServerError> {
     let listener = TcpListener::bind(bind_addr)
         .await
@@ -447,6 +466,7 @@ async fn start_listener(
         local_addr,
         endpoint_uri,
         first_owner_claim,
+        provisioning_mode,
         shutdown_tx: Some(shutdown_tx),
         task: Some(task),
     })
@@ -462,6 +482,7 @@ pub struct RunningCoralAuthorizationServer {
     local_addr: SocketAddr,
     endpoint_uri: String,
     first_owner_claim: Option<claim_page::FirstOwnerClaim>,
+    provisioning_mode: Option<Arc<dyn coral_provisioning::ProvisioningMode>>,
     shutdown_tx: Option<oneshot::Sender<()>>,
     task: Option<JoinHandle<std::io::Result<()>>>,
 }
@@ -490,6 +511,17 @@ impl RunningCoralAuthorizationServer {
             .as_ref()
             .and_then(claim_page::FirstOwnerClaim::claim_url)
             .map(|url| url.as_str().to_owned())
+    }
+
+    /// Whether a configured inbound provisioning mode is currently enabled.
+    ///
+    /// Queried live on every call (never cached at startup). Returns `false`
+    /// when `[auth.provisioning]` is not configured.
+    #[must_use]
+    pub fn is_provisioning_enabled(&self) -> bool {
+        self.provisioning_mode
+            .as_ref()
+            .is_some_and(|mode| mode.is_enabled())
     }
 
     /// Requests graceful shutdown and joins the HTTP server task.
@@ -1069,6 +1101,7 @@ pub(in crate::auth) mod test_state {
             state.settings.bind_addr(),
             super::auth_router(state),
             first_owner_claim,
+            None,
         )
         .await
         .expect("the listener starts")
@@ -2354,5 +2387,116 @@ mod tests {
         }
 
         server.shutdown().await.expect("shutdown");
+    }
+
+    /// A registered provisioning mode's router mounts onto `[listeners.auth]`
+    /// inside `trace_http_routes(..., Interface::Auth)` before `/healthz` and
+    /// `/readyz`, receives `started(now)` once, and answers `is_enabled()` live.
+    #[tokio::test]
+    async fn provisioning_mode_mounts_traced_routes_runs_started_and_checks_enabled_live() {
+        use coral_provisioning::DirectoryLinkAttribute;
+        use coral_provisioning::testing::{
+            CapturedEnvironment, TEST_STATUS_PATH, TestProvisioningModeFactory,
+        };
+        use reqwest::StatusCode;
+
+        const TRACE: &str = "0af7651916cd43dd8448eb211c80319c";
+        const TOKEN: &str = "canary-auth-server-provisioning-token-0123456789";
+
+        let now = coral_db::UnixNanos::new(1_810_000_000_000_000_000);
+        let clock = Arc::new(coral_test_support::ManualClock::starting_at(now));
+        let factory = Arc::new(TestProvisioningModeFactory::new());
+        let prov_modes = coral_provisioning::ProvisioningModes::default().with(factory.clone());
+        let dir = config(&format!(
+            "{AUTHORIZATION_SERVER}{PROVIDER}\n\
+             [auth.provisioning]\nmode = 'test-directory'\ntoken_env = 'PROV_TOKEN'\n\
+             link_by = 'external_id'\n"
+        ));
+        let config_path = dir.path().join("config.toml");
+        let raw = fs::read_to_string(&config_path).unwrap();
+        let settings = crate::bootstrap::auth_settings_with_modes(
+            &raw,
+            &coral_sign_in::SignInModes::default(),
+            &prov_modes,
+        )
+        .unwrap()
+        .unwrap();
+        let (resolved, session_tokens) = settings
+            .resolve_runtime_dependencies(&config_path, &|name| {
+                Ok((name == "PROV_TOKEN").then(|| TOKEN.to_owned()))
+            })
+            .expect("resolved runtime dependencies");
+        let fixture = database().await;
+        let capture = coral_telemetry::testing::SpanCapture::default();
+        let _subscriber = tracing::subscriber::set_default(capture.subscriber());
+        let server = CoralAuthorizationServer::from_resolved_settings(
+            resolved,
+            session_tokens,
+            loopback_policy(),
+            fixture.database(),
+            clock,
+        )
+        .expect("build authorization server")
+        .with_readiness(crate::ListenerReadiness::from_database(fixture.database()))
+        .with_workspace_workflow(super::test_workspace_workflow(&fixture.database()))
+        .start()
+        .await
+        .expect("start authorization server");
+
+        assert_eq!(factory.started_calls(), 1);
+        assert_eq!(factory.started_at(), Some(now));
+        assert_eq!(
+            factory.captured_environment(),
+            Some(CapturedEnvironment {
+                coral_url: "http://localhost:9080/".to_owned(),
+                token_count: 1,
+                link_by: Some(DirectoryLinkAttribute::ExternalId),
+                allow_owner_invitations: false,
+            })
+        );
+        assert!(server.is_provisioning_enabled());
+
+        let endpoint = server.endpoint_uri().to_string();
+        let client = reqwest::Client::new();
+        let status_url = format!("{endpoint}{TEST_STATUS_PATH}");
+        for (n, enabled, token, expected) in [
+            (1, true, None, StatusCode::UNAUTHORIZED),
+            (2, true, Some(TOKEN), StatusCode::OK),
+            (3, false, Some(TOKEN), StatusCode::FORBIDDEN),
+        ] {
+            factory.set_enabled(enabled);
+            assert_eq!(server.is_provisioning_enabled(), enabled);
+            let mut req = client
+                .get(&status_url)
+                .header("traceparent", format!("00-{TRACE}-b7ad6b716920333{n}-01"));
+            if let Some(bearer) = token {
+                req = req.bearer_auth(bearer);
+            }
+            assert_eq!(req.send().await.unwrap().status(), expected);
+        }
+        factory.set_enabled(true);
+        assert!(server.is_provisioning_enabled());
+
+        for probe in ["/healthz", "/readyz"] {
+            let status = client
+                .get(format!("{endpoint}{probe}"))
+                .send()
+                .await
+                .unwrap()
+                .status();
+            assert_eq!(status, StatusCode::OK, "{probe}");
+        }
+        server.shutdown().await.expect("shutdown");
+
+        let spans = capture.finished();
+        assert!(
+            spans
+                .iter()
+                .all(|s| s.span_context.trace_id().to_string() == TRACE),
+            "probes must open no span: {spans:?}"
+        );
+        let expected_span = format!("GET {TEST_STATUS_PATH}");
+        let matching = spans.iter().filter(|s| s.name == expected_span).count();
+        assert_eq!(matching, 3, "every request must open a span: {spans:?}");
     }
 }

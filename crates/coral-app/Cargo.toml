@@ -60,6 +60,7 @@ coral-embed.workspace = true
 coral-mcp.workspace = true
 coral-policy.workspace = true
 coral-provider.workspace = true
+coral-provisioning.workspace = true
 coral-release.workspace = true
 coral-usage.workspace = true
 coral-secret-store.workspace = true
@@ -81,6 +82,7 @@ coral-run-executor = { workspace = true, features = ["test-support"] }
 coral-telemetry = { workspace = true, features = ["test-support"] }
 coral-workspace = { workspace = true, features = ["test-fixtures"] }
 coral-provider = { workspace = true, features = ["test-fixtures"] }
+coral-provisioning = { workspace = true, features = ["test-support"] }
 coral-search = { workspace = true, features = ["test-fixtures"] }
 tonic-health.workspace = true
 coral-test-support.workspace = true

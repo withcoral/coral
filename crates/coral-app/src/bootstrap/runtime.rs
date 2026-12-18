@@ -36,6 +36,10 @@ pub struct Extensions {
     /// refuses the start. `oidc` and `built-in` are the build's own: a mode
     /// registered under either name never runs.
     pub sign_in_modes: coral_sign_in::SignInModes,
+    /// The provisioning modes this binary adds. Core registers none, so a
+    /// `[auth.provisioning]` section in a build that adds no matching mode
+    /// refuses the start.
+    pub provisioning_modes: coral_provisioning::ProvisioningModes,
     /// The Enterprise Features this binary contains, which Reef shows with
     /// their state. Core registers none.
     pub enterprise_features: coral_edition::EnterpriseFeatures,
@@ -310,6 +314,7 @@ pub struct RunningRuntime {
     mcp_http: RunningMcpHttpServer,
     lifecycle: Option<RunningLifecycleServer>,
     sign_in_mode: Option<coral_sign_in::ModeName>,
+    provisioning_mode: Option<coral_provisioning::ProvisioningModeName>,
     #[cfg(test)]
     invite_mode: coral_workspace::InviteMode,
 }
@@ -398,6 +403,25 @@ impl RunningRuntime {
         self.sign_in_mode.map(coral_sign_in::ModeName::as_str)
     }
 
+    /// The provisioning mode configured in `[auth.provisioning]`, or `None`
+    /// when inbound provisioning is not configured.
+    #[must_use]
+    pub fn provisioning_mode(&self) -> Option<&'static str> {
+        self.provisioning_mode
+            .map(coral_provisioning::ProvisioningModeName::as_str)
+    }
+
+    /// Whether a configured inbound provisioning mode is currently enabled.
+    ///
+    /// Queried live on every call (never cached at startup). Returns `false`
+    /// when `[auth.provisioning]` is not configured.
+    #[must_use]
+    pub fn is_provisioning_enabled(&self) -> bool {
+        self.auth_support
+            .as_ref()
+            .is_some_and(RunningCoralAuthorizationServer::is_provisioning_enabled)
+    }
+
     /// The state of the search model's files. `None` when `[search]
     /// semantic_search_enabled` is off: then nothing looks for the files
     /// and nothing downloads them.
@@ -451,6 +475,7 @@ impl RunningRuntime {
                 mcp_http,
                 lifecycle,
                 sign_in_mode: _,
+                provisioning_mode: _,
                 #[cfg(test)]
                 invite_mode,
             } = self;
@@ -498,6 +523,9 @@ async fn start_inner(builder: PreparedServerBuilder) -> Result<RunningRuntime, R
     let sign_in_mode = session_auth
         .as_ref()
         .map(super::server_config::SessionAuthSettings::sign_in_mode);
+    let provisioning_mode = session_auth
+        .as_ref()
+        .and_then(super::server_config::SessionAuthSettings::provisioning_mode);
 
     // The `Engine` first, then each listener over it.
     let Composition {
@@ -569,6 +597,7 @@ async fn start_inner(builder: PreparedServerBuilder) -> Result<RunningRuntime, R
         mcp_http,
         lifecycle,
         sign_in_mode,
+        provisioning_mode,
         #[cfg(test)]
         invite_mode,
     })

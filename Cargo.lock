@@ -1276,6 +1276,7 @@ dependencies = [
  "coral-outbound",
  "coral-policy",
  "coral-provider",
+ "coral-provisioning",
  "coral-release",
  "coral-run",
  "coral-run-executor",
@@ -1762,6 +1763,27 @@ dependencies = [
  "url",
  "uuid",
  "wiremock",
+ "zeroize",
+]
+
+[[package]]
+name = "coral-provisioning"
+version = "1.19.0"
+dependencies = [
+ "axum",
+ "coral-auth",
+ "coral-credentials",
+ "coral-db",
+ "serde",
+ "serde_path_to_error",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "toml",
+ "tower",
+ "url",
  "zeroize",
 ]
 

@@ -138,6 +138,7 @@ mod tests {
             "127.0.0.1:0".parse().unwrap(),
             router(accounts.clone(), Arc::new(coral_db::SystemClock)),
             None,
+            None,
         )
         .await
         .unwrap();
@@ -147,6 +148,7 @@ mod tests {
                 super::super::start_listener(
                     address,
                     router(accounts.clone(), Arc::new(coral_db::SystemClock)),
+                    None,
                     None,
                 )
                 .await,
@@ -214,6 +216,7 @@ mod tests {
         let callback = super::super::start_listener(
             address,
             router(accounts, Arc::new(coral_db::SystemClock)),
+            None,
             None,
         )
         .await

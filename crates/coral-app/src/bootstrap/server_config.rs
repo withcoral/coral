@@ -75,12 +75,14 @@ impl ServerConfigFile {
     fn auth_settings(
         &mut self,
         modes: &coral_sign_in::SignInModes,
+        provisioning_modes: &coral_provisioning::ProvisioningModes,
     ) -> Result<Option<AuthSettings>, AppError> {
         AuthSettings::from_sections(
             self.auth.take(),
             &self.listeners.auth,
             self.listeners.web.as_ref(),
             modes,
+            provisioning_modes,
         )
         .map_err(AppError::Auth)
     }
@@ -176,11 +178,12 @@ impl LoadedServerConfig {
     pub(crate) fn built_in_auth_public_url(
         &self,
         modes: &coral_sign_in::SignInModes,
+        provisioning_modes: &coral_provisioning::ProvisioningModes,
     ) -> Result<Option<url::Url>, AppError> {
         let document = Document::parse(&self.raw).map_err(AppError::ConfigDecode)?;
         let mut file = ServerConfigFile::decode(document)?;
         Ok(file
-            .auth_settings(modes)?
+            .auth_settings(modes, provisioning_modes)?
             .and_then(|settings| settings.built_in_issuer_url()))
     }
 
@@ -205,7 +208,10 @@ impl LoadedServerConfig {
         let document = Document::parse(&self.raw).map_err(AppError::ConfigDecode)?;
         let named_variables = secret_store_config::named_variables(document.table());
         let mut file = ServerConfigFile::decode(document)?;
-        let auth = file.auth_settings(&launcher.extensions.sign_in_modes)?;
+        let auth = file.auth_settings(
+            &launcher.extensions.sign_in_modes,
+            &launcher.extensions.provisioning_modes,
+        )?;
         let ServerConfigFile {
             mut listeners,
             runtime,
@@ -1309,21 +1315,10 @@ impl TokenEnv {
     fn validate(&mut self, setting: &'static str) -> Result<(), AppError> {
         let names = match self {
             Self::One(name) => vec![std::mem::take(name)],
-            Self::Rotation(names) if (1..=2).contains(&names.len()) => std::mem::take(names),
-            Self::Rotation(_) => {
-                return Err(refused(
-                    setting,
-                    "must name one environment variable, or two during a rotation",
-                ));
-            }
+            Self::Rotation(names) => std::mem::take(names),
         };
-        let validated = names
-            .iter()
-            .map(|name| {
-                super::env_var_name(setting, name)
-                    .map_err(|message| AppError::config(setting, message))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let validated = super::token_env_names(setting, &names)
+            .map_err(|message| AppError::config(setting, message))?;
         *self = Self::Rotation(validated);
         Ok(())
     }
@@ -1634,6 +1629,11 @@ impl SessionAuthSettings {
         self.settings.sign_in_mode_name()
     }
 
+    /// The provisioning mode configured in `[auth.provisioning]`, when present.
+    pub(crate) fn provisioning_mode(&self) -> Option<coral_provisioning::ProvisioningModeName> {
+        self.settings.provisioning_mode_name()
+    }
+
     /// Outbound external directory synchronization settings, when configured.
     pub(crate) const fn directory(&self) -> Option<&crate::auth::ResolvedDirectorySettings> {
         self.settings.directory()
@@ -1869,6 +1869,11 @@ pub(super) mod tests {
         let launcher = Launcher {
             extensions: crate::Extensions {
                 secret_store_kinds: kinds.clone(),
+                provisioning_modes: coral_provisioning::ProvisioningModes::default().with(
+                    std::sync::Arc::new(
+                        coral_provisioning::testing::TestProvisioningModeFactory::new(),
+                    ),
+                ),
                 ..crate::Extensions::default()
             },
             ..Launcher::default()
@@ -1887,10 +1892,24 @@ pub(super) mod tests {
         raw: &str,
         modes: &coral_sign_in::SignInModes,
     ) -> Result<Option<crate::auth::AuthSettings>, String> {
+        auth_settings_with_modes(
+            raw,
+            modes,
+            &coral_provisioning::ProvisioningModes::default(),
+        )
+    }
+
+    /// [`auth_settings`] in a build whose binary adds `modes` and
+    /// `provisioning_modes`.
+    pub(crate) fn auth_settings_with_modes(
+        raw: &str,
+        modes: &coral_sign_in::SignInModes,
+        provisioning_modes: &coral_provisioning::ProvisioningModes,
+    ) -> Result<Option<crate::auth::AuthSettings>, String> {
         super::Document::parse(raw)
             .map_err(AppError::ConfigDecode)
             .and_then(super::ServerConfigFile::decode)
-            .and_then(|mut file| file.auth_settings(modes))
+            .and_then(|mut file| file.auth_settings(modes, provisioning_modes))
             .map_err(|error| match error {
                 AppError::Auth(error) => error.to_string(),
                 AppError::ConfigDecode(error) => {
@@ -1944,6 +1963,43 @@ pub(super) mod tests {
         if let Err(error) = validated_launched(&built_in_raw, &launcher) {
             panic!("a build with extra modes also starts with `mode = 'built-in'`: {error}");
         }
+    }
+
+    /// Startup validates `[auth.provisioning]` against the provisioning modes
+    /// the launching binary adds, refusing an unregistered mode before writing
+    /// state.
+    #[test]
+    fn validate_checks_the_launchers_provisioning_modes() {
+        let raw = format!(
+            "{}\n[auth.provisioning]\nmode = 'test-directory'\ntoken_env = 'PROV_TOKEN'\n\
+             link_by = 'external_id'\n",
+            authenticated(
+                "[listeners.mcp]\npublic_url = 'https://mcp.example.test'\n",
+                "",
+            )
+        );
+        let launcher = Launcher {
+            extensions: crate::Extensions {
+                provisioning_modes: coral_provisioning::ProvisioningModes::default().with(
+                    std::sync::Arc::new(
+                        coral_provisioning::testing::TestProvisioningModeFactory::new(),
+                    ),
+                ),
+                ..crate::Extensions::default()
+            },
+            ..Launcher::default()
+        };
+        if let Err(error) = validated_launched(&raw, &launcher) {
+            panic!("a launch that adds the test provisioning mode starts with it: {error}");
+        }
+        let Err(error) = validated(&raw) else {
+            panic!("a launch that adds no provisioning mode refuses `mode = 'test-directory'`");
+        };
+        assert!(
+            matches!(&error, AppError::Auth(_))
+                && error.to_string().contains("auth.provisioning.mode: "),
+            "{error}"
+        );
     }
 
     /// The `[otel]` settings startup reads from `raw`, beside the web origin
