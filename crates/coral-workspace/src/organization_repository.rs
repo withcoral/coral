@@ -61,25 +61,40 @@ pub(super) async fn insert_membership_if_absent(
     Ok(inserted == 1)
 }
 
-pub(super) async fn removed_version(
+pub(super) struct RemovedAuthority {
+    pub(super) revision: Version,
+    pub(super) upstream_disabled: bool,
+}
+
+pub(super) async fn removed_authority(
     tx: &mut Transaction<'_>,
     user_id: &UserId,
-) -> Result<Option<Version>, Error> {
-    let row: Option<(i64,)> = tx
+) -> Result<Option<RemovedAuthority>, Error> {
+    let row: Option<(i64, i64)> = tx
         .fetch_optional(
             Query::select()
-                .column(OrganizationAuthorityRecords::Revision)
+                .columns([
+                    OrganizationAuthorityRecords::Revision,
+                    OrganizationAuthorityRecords::UpstreamDisabled,
+                ])
                 .from(OrganizationAuthorityRecords::Table)
                 .and_where(Expr::col(OrganizationAuthorityRecords::UserId).eq(user_id.as_str()))
                 .and_where(Expr::col(OrganizationAuthorityRecords::Removed).eq(1_i64))
                 .to_owned(),
         )
         .await?;
-    row.map(|(revision,)| decode_version(revision)).transpose()
+    row.map(|(revision, upstream_disabled)| {
+        Ok(RemovedAuthority {
+            revision: decode_version(revision)?,
+            upstream_disabled: upstream_disabled == 1,
+        })
+    })
+    .transpose()
 }
 
-/// Restores a removed Membership with the sign-in's role. The recorded
-/// disablement stays as removal left it, so removal never lifts it.
+/// Restores a removed, non-suspended Membership with the sign-in's role.
+/// A suspended User (`upstream_disabled = 1`) cannot return by signing in
+/// (ADR 0049).
 pub(super) async fn rejoin_membership(
     tx: &mut Transaction<'_>,
     user_id: &UserId,
@@ -95,6 +110,7 @@ pub(super) async fn rejoin_membership(
                 .value(OrganizationAuthorityRecords::Revision, revision)
                 .and_where(Expr::col(OrganizationAuthorityRecords::UserId).eq(user_id.as_str()))
                 .and_where(Expr::col(OrganizationAuthorityRecords::Removed).eq(1_i64))
+                .and_where(Expr::col(OrganizationAuthorityRecords::UpstreamDisabled).eq(0_i64))
                 .and_where(Expr::col(OrganizationAuthorityRecords::Revision).eq(revision - 1))
                 .to_owned(),
         )

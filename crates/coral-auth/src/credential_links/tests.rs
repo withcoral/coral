@@ -1332,3 +1332,129 @@ fn credential_link_url_uses_canonical_path_query_and_redacts_debug() {
     assert!(!debug.contains("coral_cl_"));
     assert_eq!(url.into_zeroizing().as_str(), expected);
 }
+
+async fn seed_directory_user(
+    fixture: &Fixture,
+    email: &str,
+    kind: crate::DirectoryIdentifierKind,
+    value: &str,
+    initial_name: Option<&str>,
+) -> UserId {
+    let db = fixture.database.database();
+    let user = fixture.invite(email).await;
+    let mut tx = db.begin().await.unwrap();
+    if let Some(name) = initial_name {
+        OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
+            .await
+            .unwrap();
+        OrganizationModule::set_profile_name_in_transaction(
+            &mut tx,
+            &user,
+            &ProfileName::parse(name).unwrap(),
+        )
+        .await
+        .unwrap();
+    }
+    UserDirectory::set_directory_identifier_in_transaction(&mut tx, &user, kind, value, NOW)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    user
+}
+
+// Catches: Credential Link issuance or post-move eligibility treating Directory
+// identifiers as sign-in identifiers, or consuming a Credential Link
+// overwriting a Directory-controlled profile name.
+#[tokio::test]
+async fn directory_identifier_users_remain_credential_link_eligible_and_keep_profile_name() {
+    use super::CredentialLinkIssuance as Policy;
+    use crate::DirectoryIdentifierKind as DirKind;
+
+    let fixture = Fixture::new().await;
+    let db = fixture.database.database();
+    let cases = [
+        (
+            "directory_user_name with name",
+            "ada@dir.test",
+            DirKind::UserName,
+            "ada@example.test",
+            Some("Ada Directory"),
+        ),
+        (
+            "directory_external_id without name",
+            "bea@dir.test",
+            DirKind::ExternalId,
+            "ext-bea",
+            None,
+        ),
+    ];
+
+    for (case, email, kind, value, initial_name) in cases {
+        let user = seed_directory_user(&fixture, email, kind, value, initial_name).await;
+        let issue = |policy| {
+            let db = db.clone();
+            let owner = fixture.owner.clone();
+            let user = user.clone();
+            let now = fixture.clock.now();
+            async move { super::issue(&db, &owner, &user, &RequestId::generate(), policy, now).await }
+        };
+
+        let built_in_link = issue(Policy::BuiltIn).await.unwrap();
+        assert_eq!(
+            fixture
+                .consume(built_in_link.value.expose(), "Submitted Name", FIRST_PW)
+                .await
+                .unwrap(),
+            user,
+            "{case}"
+        );
+        assert_eq!(
+            fixture.check_pw(&user, FIRST_PW).await,
+            PasswordCheck::Matches
+        );
+        assert_eq!(fixture.profile(&user).await.name.as_deref(), initial_name);
+
+        let recovery_link = issue(Policy::UnjoinedCredentialHolders).await.unwrap();
+        let inspected = super::inspect(
+            &db,
+            recovery_link.value.expose(),
+            CredentialLinkEligibility::UnjoinedCredentialHolder,
+            fixture.clock.now(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (inspected.name.as_deref(), inspected.has_sign_in_credential),
+            (initial_name, true)
+        );
+        assert_eq!(
+            fixture
+                .consume_eligible(
+                    recovery_link.value.expose(),
+                    "Another Submitted Name",
+                    SECOND_PW,
+                    CredentialLinkEligibility::UnjoinedCredentialHolder,
+                )
+                .await
+                .unwrap(),
+            user
+        );
+        assert_eq!(
+            fixture.check_pw(&user, SECOND_PW).await,
+            PasswordCheck::Matches
+        );
+        assert_eq!(fixture.profile(&user).await.name.as_deref(), initial_name);
+
+        fixture
+            .bind_identity(&user, crate::UpstreamIdentity::NameId(value))
+            .await;
+        assert!(matches!(
+            issue(Policy::UnjoinedCredentialHolders).await,
+            Err(CredentialLinkError::NotAllowedBySignIn)
+        ));
+        let after_bind_link = fixture.create(&user).await;
+        fixture
+            .assert_ineligible(case, after_bind_link.value.expose(), &user, Some(SECOND_PW))
+            .await;
+    }
+}

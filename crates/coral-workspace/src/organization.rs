@@ -196,9 +196,12 @@ impl OrganizationModule {
     /// This host-only seam is not a self-service role setter. The Adapter must
     /// select Member unless this exact verified identity is the configured
     /// bootstrap Owner. A repeated login cannot promote or re-enable a User,
-    /// and a rejoin keeps the disablement recorded before the removal.
+    /// and a removed User who is also suspended (`removed = 1` and
+    /// `upstream_disabled = 1`) cannot return by signing in (ADR 0049).
     /// # Errors
-    /// Returns invalid input or persistence failure.
+    /// Returns [`Error::PermissionDenied`] (`OrganizationMembershipRequired`)
+    /// when a removed User is suspended or the actor carries no initial role,
+    /// or an invalid input or persistence failure.
     pub async fn provision_login(
         &self,
         context: &ChangeContext,
@@ -211,8 +214,11 @@ impl OrganizationModule {
 
     /// Joins login-directory provisioning so identity and Membership commit atomically.
     /// The caller supplies verified identity and the host-selected initial role.
+    /// Refuses return with [`Error::PermissionDenied`]
+    /// (`OrganizationMembershipRequired`) when the User's Membership is both
+    /// removed and suspended, keeping `removed = 1` (ADR 0049).
     /// # Errors
-    /// Returns invalid input or persistence failure; never commits independently.
+    /// Returns refusal, invalid input, or persistence failure; never commits independently.
     pub async fn provision_login_in_transaction(
         tx: &mut Transaction<'_>,
         context: &ChangeContext,
@@ -226,8 +232,14 @@ impl OrganizationModule {
             ))?;
         let user_id = context.actor().user_id();
         let mut created = repository::insert_membership_if_absent(tx, user_id, role).await?;
-        if !created && let Some(removed) = repository::removed_version(tx, user_id).await? {
-            repository::rejoin_membership(tx, user_id, role, next_version(removed)?.get()).await?;
+        if !created && let Some(removed) = repository::removed_authority(tx, user_id).await? {
+            if removed.upstream_disabled {
+                return Err(Error::PermissionDenied(
+                    crate::Denial::OrganizationMembershipRequired,
+                ));
+            }
+            repository::rejoin_membership(tx, user_id, role, next_version(removed.revision)?.get())
+                .await?;
             created = true;
         }
         if created {

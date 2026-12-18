@@ -125,8 +125,14 @@ pub(super) async fn find_for_users(
 #[derive(Iden)]
 enum UserIdentifiers {
     Table,
+    Kind,
     UserId,
 }
+
+/// Mirrors `coral-auth`'s Identity Provider sign-in identifier kinds
+/// (`Subject`, `NameId`); `coral-workspace` sits below `coral-auth` and reads
+/// `user_identifiers` directly for email-candidate eligibility.
+const SIGN_IN_IDENTIFIER_KINDS: [&str; 2] = ["subject", "name_id"];
 
 #[derive(Iden)]
 enum DirectoryUsers {
@@ -144,8 +150,8 @@ pub(super) struct EmailCandidate {
 }
 
 /// Every `user_profiles` row whose normalized key equals `email`, paired with
-/// whether `email_verified = 1` and whether the User holds a `user_identifiers`
-/// row or legacy `users.subject`.
+/// whether `email_verified = 1` and whether the User holds an Identity Provider
+/// sign-in identifier (`subject`, `name_id`) or legacy `users.subject`.
 pub(super) async fn email_candidates(
     tx: &mut Transaction<'_>,
     email: &str,
@@ -156,6 +162,10 @@ pub(super) async fn email_candidates(
         .and_where(
             Expr::col((UserIdentifiers::Table, UserIdentifiers::UserId))
                 .equals((UserProfiles::Table, UserProfiles::UserId)),
+        )
+        .and_where(
+            Expr::col((UserIdentifiers::Table, UserIdentifiers::Kind))
+                .is_in(SIGN_IN_IDENTIFIER_KINDS),
         )
         .to_owned();
     let subject = Query::select()

@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use coral_db::{QueryExecutor, RowLock, Transaction};
 use sea_query::{ColumnRef, Expr, ExprTrait as _, Iden, Query, UnionType};
 
-use crate::user_identifiers::repository::UserIdentifiers;
+use crate::user_identifiers::repository::{SIGN_IN_KIND_NAMES, UserIdentifiers};
 use crate::{Error, UpstreamLogin, UserId};
 
 #[derive(sqlx::FromRow)]
@@ -60,8 +60,8 @@ enum Users {
     LastLoginAtUnixNanos,
 }
 
-/// The User whose `users.subject` is `subject` and who holds no User
-/// Identifier in the store.
+/// The User whose `users.subject` is `subject` and who holds no sign-in
+/// identifier (`subject` or `name_id`) in the store.
 pub(super) async fn find_unlinked_subject(
     transaction: &mut Transaction<'_>,
     subject: &str,
@@ -72,7 +72,7 @@ pub(super) async fn find_unlinked_subject(
                 .column(Users::UserId)
                 .from(Users::Table)
                 .and_where(Expr::col(Users::Subject).eq(subject))
-                .and_where(no_stored_identifier((Users::Table, Users::UserId)))
+                .and_where(no_stored_sign_in_identifier((Users::Table, Users::UserId)))
                 .to_owned(),
         )
         .await?;
@@ -192,7 +192,7 @@ pub(crate) async fn fetch_user_id_set(
         .collect()
 }
 
-fn has_stored_identifier_expr(member_user_id: Expr) -> Expr {
+fn has_stored_sign_in_identifier_expr(member_user_id: Expr) -> Expr {
     Expr::exists(
         Query::select()
             .expr(Expr::val(1_i64))
@@ -200,14 +200,23 @@ fn has_stored_identifier_expr(member_user_id: Expr) -> Expr {
             .and_where(
                 Expr::col((UserIdentifiers::Table, UserIdentifiers::UserId)).eq(member_user_id),
             )
+            .and_where(
+                Expr::col((UserIdentifiers::Table, UserIdentifiers::Kind))
+                    .is_in(SIGN_IN_KIND_NAMES),
+            )
             .to_owned(),
     )
 }
 
-/// SQL predicate: whether `member_user_id` holds a User Identifier in the
-/// store or a legacy OIDC Subject on `users.subject`.
-fn has_identifier_expr(member_user_id: Expr) -> Expr {
-    let in_store = has_stored_identifier_expr(member_user_id.clone());
+fn no_stored_sign_in_identifier(user: impl sea_query::IntoColumnRef) -> Expr {
+    has_stored_sign_in_identifier_expr(Expr::col(user)).not()
+}
+
+/// SQL predicate: whether `member_user_id` holds an Identity Provider sign-in
+/// identifier (`subject` or `name_id`) in `user_identifiers`, or a legacy OIDC
+/// Subject on `users.subject`.
+fn has_sign_in_identifier_expr(member_user_id: Expr) -> Expr {
+    let in_store = has_stored_sign_in_identifier_expr(member_user_id.clone());
     let on_users = Expr::exists(
         Query::select()
             .expr(Expr::val(1_i64))
@@ -219,22 +228,20 @@ fn has_identifier_expr(member_user_id: Expr) -> Expr {
     in_store.or(on_users)
 }
 
-fn no_stored_identifier(user: impl sea_query::IntoColumnRef) -> Expr {
-    has_stored_identifier_expr(Expr::col(user)).not()
-}
-
-/// Restricts `query` to rows whose `user` holds neither a User Identifier in
-/// `user_identifiers` nor a legacy Subject on `users.subject`.
+/// Restricts `query` to rows whose `user` holds neither an Identity Provider
+/// sign-in identifier (`subject` or `name_id`) in `user_identifiers` nor a
+/// legacy Subject on `users.subject`. Directory identifiers alone do not
+/// exclude a User.
 pub(crate) fn restrict_without_upstream_identity(
     query: &mut sea_query::SelectStatement,
     user: ColumnRef,
 ) {
-    query.and_where(has_identifier_expr(Expr::col(user)).not());
+    query.and_where(has_sign_in_identifier_expr(Expr::col(user)).not());
 }
 
-/// Every User selected by `restrict` who holds a User Identifier in the store
-/// or a Subject from before the store on `users.subject`, read in one
-/// statement.
+/// Every User selected by `restrict` who holds an Identity Provider sign-in
+/// identifier (`subject` or `name_id`) in the store or a Subject from before
+/// the store on `users.subject`, read in one statement.
 async fn upstream_identity_holders(
     tx: &mut Transaction<'_>,
     restrict: impl Fn(&mut sea_query::SelectStatement, ColumnRef),
@@ -249,7 +256,8 @@ async fn upstream_identity_holders(
     let mut identifiers = Query::select();
     identifiers
         .column(UserIdentifiers::UserId)
-        .from(UserIdentifiers::Table);
+        .from(UserIdentifiers::Table)
+        .and_where(Expr::col(UserIdentifiers::Kind).is_in(SIGN_IN_KIND_NAMES));
     restrict(
         &mut identifiers,
         ColumnRef::Column(UserIdentifiers::UserId.into()),
@@ -277,7 +285,7 @@ pub(super) async fn list_organization_memberships_query(
             crate::sign_in_credentials::repository::has_credential_expr(member_user_id)
         }
         coral_workspace::InviteMode::IdentityProvider | coral_workspace::InviteMode::None => {
-            has_identifier_expr(member_user_id)
+            has_sign_in_identifier_expr(member_user_id)
         }
     };
     Ok(
