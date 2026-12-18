@@ -17,7 +17,7 @@ use super::{
     OrganizationLifecycleAction, OrganizationMembership, OrganizationModule, absent_target,
     hold_target, next_version, read_membership, repository, require_owner,
 };
-use crate::profile::{MAX_EMAIL_BYTES, ProfileName};
+use crate::profile::{ProfileName, parse_email};
 use crate::{
     AuthenticatedUser, ChangeContext, Error, IfMatch, OrganizationRole, RequestId, TraceId, UserId,
 };
@@ -244,7 +244,7 @@ impl OrganizationModule {
             occurred_at,
             trace_id,
         );
-        repository::record_event(tx, &context, user, OrganizationLifecycleAction::Created).await?;
+        repository::record_event(tx, &context, user, &OrganizationLifecycleAction::Created).await?;
         crate::profile::insert_owner_profile(tx, user, profile).await?;
         read_membership(tx, user).await
     }
@@ -279,7 +279,7 @@ impl OrganizationModule {
                 "a new User already has an Organization Membership".into(),
             ));
         }
-        repository::record_event(tx, context, user, OrganizationLifecycleAction::Created).await?;
+        repository::record_event(tx, context, user, &OrganizationLifecycleAction::Created).await?;
         crate::profile::write_owner_email(tx, user, email.text, email.key).await?;
         let membership = read_membership(tx, user).await?;
         let profile = crate::profile::read_profile(tx, user).await?;
@@ -295,7 +295,8 @@ impl OrganizationModule {
     /// Denies a caller who is not a current enabled Owner, refuses with
     /// [`Error::EmailChangesOff`], [`Error::InvalidInput`],
     /// [`Error::OrganizationMembershipNotFound`],
-    /// [`Error::OrganizationAuthorityConflict`] and [`Error::EmailHeld`].
+    /// [`Error::OrganizationAuthorityConflict`],
+    /// [`Error::ProfileManagedByDirectory`], and [`Error::EmailHeld`].
     pub async fn change_email(
         &self,
         context: &ChangeContext,
@@ -319,6 +320,12 @@ impl OrganizationModule {
         if !if_match.admits(membership.version) {
             return Err(Error::OrganizationAuthorityConflict);
         }
+        if self
+            .is_directory_managed_in_transaction(&mut tx, user)
+            .await?
+        {
+            return Err(Error::ProfileManagedByDirectory);
+        }
         refuse_held(&mut tx, &email, Some(user)).await?;
         if crate::profile::stored_email(&mut tx, user)
             .await?
@@ -335,7 +342,7 @@ impl OrganizationModule {
             &mut tx,
             context,
             user,
-            OrganizationLifecycleAction::EmailUpdated,
+            &OrganizationLifecycleAction::EmailUpdated,
         )
         .await?;
         let profile = crate::profile::read_profile(&mut tx, user).await?;
@@ -353,21 +360,9 @@ struct OwnerEmail<'a> {
 
 impl<'a> OwnerEmail<'a> {
     /// Accepts one `@` between two parts that are not empty, with no space or
-    /// control character, and a key of at most [`MAX_EMAIL_BYTES`].
+    /// control character, and a key of at most [`crate::profile::MAX_EMAIL_BYTES`].
     fn parse(written: &'a str) -> Result<Self, Error> {
-        let text = written.trim();
-        let key = crate::profile::email_key(text);
-        let one_at = text.split_once('@').is_some_and(|(local, domain)| {
-            !local.is_empty() && !domain.is_empty() && !domain.contains('@')
-        });
-        if !one_at
-            || key.len() > MAX_EMAIL_BYTES
-            || text.chars().any(|c| c.is_whitespace() || c.is_control())
-        {
-            return Err(Error::InvalidInput(
-                "an email needs one @ between two parts, with no spaces".into(),
-            ));
-        }
+        let (text, key) = parse_email(written)?;
         Ok(Self { text, key })
     }
 }

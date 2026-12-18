@@ -210,6 +210,14 @@ pub(super) fn error(error: coral_workspace::Error) -> Status {
         E::EmailAdmissionOff | E::EmailChangesOff | E::ProfileNameChangesOff => {
             (tonic::Code::FailedPrecondition, "NOT_ALLOWED_BY_SIGN_IN")
         }
+        E::ProfileManagedByDirectory => (
+            tonic::Code::FailedPrecondition,
+            "PROFILE_MANAGED_BY_DIRECTORY",
+        ),
+        E::DirectoryManagedUserActive => (
+            tonic::Code::FailedPrecondition,
+            "DIRECTORY_MANAGED_USER_ACTIVE",
+        ),
         E::RequestAlreadyApplied => (tonic::Code::FailedPrecondition, "REQUEST_ALREADY_APPLIED"),
         E::MembershipAlreadyExists => (tonic::Code::AlreadyExists, "MEMBERSHIP_ALREADY_EXISTS"),
         E::WorkspaceArchived => (tonic::Code::FailedPrecondition, "WORKSPACE_ARCHIVED"),
@@ -919,6 +927,16 @@ mod tests {
                 E::ProfileNameChangesOff,
                 Code::FailedPrecondition,
                 "NOT_ALLOWED_BY_SIGN_IN",
+            ),
+            (
+                E::ProfileManagedByDirectory,
+                Code::FailedPrecondition,
+                "PROFILE_MANAGED_BY_DIRECTORY",
+            ),
+            (
+                E::DirectoryManagedUserActive,
+                Code::FailedPrecondition,
+                "DIRECTORY_MANAGED_USER_ACTIVE",
             ),
             (
                 E::WorkspaceArchived,

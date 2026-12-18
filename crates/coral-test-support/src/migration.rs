@@ -86,14 +86,17 @@ pub fn edited_migration_plan(edit: impl Fn(Vec<Migration>) -> Vec<Migration>) ->
 }
 
 /// Columns added after an older upgrade test's starting schema (migration 80's
-/// resource versions plus migration 93's `upstream_disabled`) that the current
-/// Workspace and Organization Modules read or write when arranging fixtures.
-const POST_SNAPSHOT_FIXTURE_COLUMNS: [(&str, &str, &str); 8] = [
+/// resource versions, migration 93's `upstream_disabled`, and migration 113's
+/// structured profile names) that the current Workspace and Organization
+/// Modules read or write when arranging fixtures.
+const POST_SNAPSHOT_FIXTURE_COLUMNS: [(&str, &str, &str); 10] = [
     (
         "organization_authority_records",
         "upstream_disabled",
         "BIGINT NOT NULL DEFAULT 0",
     ),
+    ("user_profiles", "given_name", "TEXT"),
+    ("user_profiles", "family_name", "TEXT"),
     (
         "workspace_memberships",
         "version",
@@ -112,7 +115,8 @@ const POST_SNAPSHOT_FIXTURE_COLUMNS: [(&str, &str, &str); 8] = [
 ];
 
 /// Adds the columns added after an older upgrade test's starting schema
-/// (resource versions plus `upstream_disabled`) so the test can arrange
+/// (resource versions, `upstream_disabled`, and migration 113's structured
+/// profile-name columns `given_name` and `family_name`) so the test can arrange
 /// Organization Memberships, Workspaces, Memberships and Agents through the
 /// current modules before running the upgrade. Coral itself never runs on a
 /// schema older than its plan. Call [`drop_resource_version_columns`] before

@@ -1,9 +1,9 @@
 //! Authority preparation is separate from destructive writes so owning domains
 //! can retire current work and record evidence before authority disappears.
 use crate::{
-    AuthoritySource, ChangeContext, Error, EventDetail, IfMatch, LifecycleAction,
-    LifecycleTargetKind, Principal, PrincipalId, PrincipalKind, UserId, WorkspaceAction,
-    WorkspaceId, WorkspaceModule,
+    AuthoritySource, ChangeContext, DirectoryProvisioning, Error, EventDetail, IfMatch,
+    LifecycleAction, LifecycleTargetKind, Principal, PrincipalId, PrincipalKind, UserId,
+    WorkspaceAction, WorkspaceId, WorkspaceModule,
 };
 use coral_db::{Transaction, TransactionToken, Version};
 
@@ -109,13 +109,16 @@ impl PreparedAccessRemoval {
 
 impl WorkspaceModule {
     /// Checks in the caller's read snapshot that `actor` may remove `user` at
-    /// `if_match` with `transfer_to`, returning `(membership, stored_email)`
-    /// without writing or holding rows.
+    /// `if_match` with `transfer_to` under `directory_provisioning`, returning
+    /// `(membership, stored_email)` without writing or holding rows.
     ///
     /// # Errors
     /// Rejects absent Owner authority, missing target Membership, a stale
-    /// `if_match`, loss of the last enabled Organization Owner, and loss of a
-    /// Workspace's sole designated Owner without an enabled transfer target.
+    /// `if_match`, loss of the last enabled Organization Owner, an active
+    /// Directory-managed User ([`Error::DirectoryManagedUserActive`]) when
+    /// `directory_provisioning` is [`DirectoryProvisioning::Configured`], and
+    /// loss of a Workspace's sole designated Owner without an enabled transfer
+    /// target.
     pub async fn precheck_organization_member_removal_in_transaction(
         &self,
         tx: &mut Transaction<'_>,
@@ -123,8 +126,16 @@ impl WorkspaceModule {
         user: &UserId,
         if_match: &IfMatch,
         transfer_to: Option<&UserId>,
+        directory_provisioning: DirectoryProvisioning,
     ) -> Result<(crate::OrganizationMembership, Option<String>), Error> {
-        let membership = crate::organization::precheck_removal(tx, actor, user, if_match).await?;
+        let membership = crate::organization::precheck_removal(
+            tx,
+            actor,
+            user,
+            if_match,
+            directory_provisioning,
+        )
+        .await?;
         check_sole_owner_transfer(tx, user, transfer_to).await?;
         let email = crate::profile::stored_email(tx, user).await?;
         Ok((membership, email))
@@ -134,15 +145,40 @@ impl WorkspaceModule {
     /// # Errors
     /// Rejects absent authority, a stale precondition, loss of the last enabled Organization
     /// Owner, and loss of a Workspace's last designated Owner without a transfer target.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "keep the three removal targets and their ordered authority holds together"
-    )]
     pub async fn prepare_access_removal_in_transaction(
         &self,
         tx: &mut Transaction<'_>,
         context: &ChangeContext,
         target: AccessRemovalTarget<'_>,
+    ) -> Result<PreparedAccessRemoval, Error> {
+        self.prepare_access_removal_with_provisioning_in_transaction(
+            tx,
+            context,
+            target,
+            DirectoryProvisioning::Unconfigured,
+        )
+        .await
+    }
+
+    /// Authorizes, locks, and prepares exact access loss under
+    /// `directory_provisioning` without removing authority.
+    ///
+    /// # Errors
+    /// Rejects absent authority, a stale precondition, loss of the last enabled
+    /// Organization Owner, removing an active Directory-managed User
+    /// ([`Error::DirectoryManagedUserActive`]) when `directory_provisioning` is
+    /// [`DirectoryProvisioning::Configured`], and loss of a Workspace's last
+    /// designated Owner without a transfer target.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keep the removal targets and their ordered authority holds together"
+    )]
+    pub async fn prepare_access_removal_with_provisioning_in_transaction(
+        &self,
+        tx: &mut Transaction<'_>,
+        context: &ChangeContext,
+        target: AccessRemovalTarget<'_>,
+        directory_provisioning: DirectoryProvisioning,
     ) -> Result<PreparedAccessRemoval, Error> {
         // The Organization guard precedes ordered User holds and Workspace holds.
         // Organization removal holds the target User while enumerating Workspaces;
@@ -216,8 +252,15 @@ impl WorkspaceModule {
                 if_match,
                 transfer_to,
             } => {
-                crate::organization::prepare_removal(tx, context, user, if_match, transfer_to)
-                    .await?;
+                crate::organization::prepare_removal(
+                    tx,
+                    context,
+                    user,
+                    if_match,
+                    transfer_to,
+                    directory_provisioning,
+                )
+                .await?;
                 hold_all_workspaces_for_user(tx, user, &mut lost).await?;
                 // Every Workspace is held, so no Membership change can alter the
                 // Owner counts before the transfer commits.

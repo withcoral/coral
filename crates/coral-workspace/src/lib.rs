@@ -112,15 +112,17 @@ mod profile_repository;
 pub use management::{
     AgentAccessBlocker, AgentInspection, MAX_LIST_PAGE_SIZE, ResourceMetadata, WorkspaceInspections,
 };
-pub use profile::{MAX_PROFILE_NAME_CHARS, ProfileName, UserProfile, VerifiedUserProfile};
+pub use profile::{
+    DirectoryUserProfile, MAX_PROFILE_NAME_CHARS, ProfileName, UserProfile, VerifiedUserProfile,
+};
 mod agent_repository;
 mod agent_types;
 mod error;
 mod organization;
 pub use organization::{
-    EmailAdmission, EmailChanges, FirstOwnerProfile, InviteMode, OrganizationLifecycleAction,
-    OrganizationLifecycleEvent, OrganizationMembership, OrganizationModule, OwnerDesignationChange,
-    ProfileNameChanges, UpstreamSyncState,
+    DirectoryProvisioning, DirectoryUserChange, EmailAdmission, EmailChanges, FirstOwnerProfile,
+    InviteMode, OrganizationLifecycleAction, OrganizationLifecycleEvent, OrganizationMembership,
+    OrganizationModule, OwnerDesignationChange, ProfileNameChanges, UpstreamSyncState,
 };
 /// Narrow repository facet for authorized Organization Member directory reads.
 /// Only owning repositories compose SQL with this facet; domain callers receive typed records.
@@ -128,6 +130,8 @@ pub mod organization_member_repository {
     pub use crate::organization::{current_memberships_query, restrict_current_members};
     pub use crate::profile_repository::restrict_current_members_with_email;
 }
+#[cfg(test)]
+mod directory_tests;
 #[cfg(test)]
 mod member_email_tests;
 #[cfg(test)]

@@ -904,6 +904,8 @@ mod tests {
         let profile = UserProfile {
             user_id: user_id.clone(),
             name: Some("Saúl / Ops: Team".to_string()),
+            given_name: None,
+            family_name: None,
             email: Some("Saul@WithCoral.com".to_string()),
             local: false,
         };
@@ -989,6 +991,8 @@ mod tests {
         let creator = UserProfile {
             user_id: UserId::parse("550e8400-e29b-41d4-a716-446655440002").unwrap(),
             name: None,
+            given_name: None,
+            family_name: None,
             email: Some("brad@withcoral.com".to_string()),
             local: false,
         };
