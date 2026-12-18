@@ -95,7 +95,7 @@ export function OrganizationWorkspacesPage({
   return (
     <SettingsPage
       title="Workspaces"
-      description="Manage every workspace in your organization, including those you are not a member of. Assign owners, or archive and restore a workspace."
+      description="Assign owners to any workspace in your organization, or archive and restore it. This list includes workspaces you are not a member of."
       docsUrl="https://withcoral.com/docs/guides/concepts#workspaces"
     >
       <CatalogToolbar
@@ -201,7 +201,7 @@ function WorkspaceActions({
     archive: {
       title: 'Archive workspace',
       intent: 'archiveWorkspace',
-      description: `Archiving ${w.displayName} blocks new runs, unsent tool calls and settings changes. Coral keeps the history. You can restore the workspace.`,
+      description: `After you archive ${w.displayName}, it takes no new runs, unsent tool calls or settings changes. Its activity stays. You can restore it here.`,
     },
     restore: {
       title: 'Restore workspace',

@@ -8,10 +8,36 @@ export function workspaceSwitcher(scope: Page | Locator): Locator {
 /**
  * A workspace in the open switcher menu. The menu sits outside the sidebar, so
  * this looks on the page. An item's name may also carry its pending actions.
+ * Past the first five, a workspace is in the page only once
+ * `showEveryWorkspace` opens the submenu that holds the rest.
  */
 export function switcherWorkspace(page: Page, name: string): Locator {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   return page.getByRole('menuitemradio', { name: new RegExp(`^${escaped}(\\. \\d+ pending |$)`) })
+}
+
+/**
+ * Opens the "And N more" submenu of the open switcher, when it has one, so
+ * that every workspace is in the page. Says whether it opened one.
+ */
+export async function showEveryWorkspace(page: Page) {
+  await page.getByRole('menu').first().waitFor()
+  const more = page.getByRole('menuitem', { name: /^And \d+ more workspaces/ })
+  if ((await more.count()) === 0) return false
+  await more.click()
+  await page.getByRole('group', { name: 'More workspaces', exact: true }).waitFor()
+  return true
+}
+
+/** Opens a workspace from the switcher, from its submenu when the workspace is past the first five. */
+export async function openSwitcherWorkspace(
+  page: Page,
+  name: string,
+  scope: Page | Locator = page,
+) {
+  await workspaceSwitcher(scope).click()
+  await showEveryWorkspace(page)
+  await switcherWorkspace(page, name).click()
 }
 
 /** Opens the form that creates a workspace, from the switcher's menu. */
@@ -48,8 +74,7 @@ export async function copyWorkspaceMcpUrl(
   workspace: string,
   scope: Page | Locator = page,
 ) {
-  await workspaceSwitcher(scope).click()
-  await switcherWorkspace(page, workspace).click()
+  await openSwitcherWorkspace(page, workspace, scope)
   const quickStart = page.getByRole('region', { name: 'Connect your MCP client', exact: true })
   await quickStart.getByRole('tab', { name: 'Other', exact: true }).click()
   await quickStart.getByRole('button', { name: 'Copy MCP URL', exact: true }).click()
@@ -57,15 +82,22 @@ export async function copyWorkspaceMcpUrl(
 }
 
 /**
- * Opens the switcher, reads its menu, and closes it again, so the open menu
- * does not cover the page for the next step.
+ * Opens the switcher with every workspace in it, its submenu included, reads
+ * it, and closes it again, so the open menu does not cover the page for the
+ * next step.
  */
 export async function readSwitcher<T>(page: Page, read: () => Promise<T>): Promise<T> {
   await workspaceSwitcher(page).click()
-  const menu = page.getByRole('menu')
-  await menu.waitFor()
+  const more = await showEveryWorkspace(page)
   const result = await read()
+  // Escape closes one menu at a time: the submenu first, then the switcher.
+  if (more) {
+    await page.keyboard.press('Escape')
+    await page
+      .getByRole('group', { name: 'More workspaces', exact: true })
+      .waitFor({ state: 'detached' })
+  }
   await page.keyboard.press('Escape')
-  await menu.waitFor({ state: 'detached' })
+  await page.getByRole('menu').first().waitFor({ state: 'detached' })
   return result
 }

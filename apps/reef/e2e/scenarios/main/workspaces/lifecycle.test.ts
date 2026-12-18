@@ -9,6 +9,7 @@ import {
 } from '../../../support/settings.ts'
 import {
   readSwitcher,
+  showEveryWorkspace,
   openCreateWorkspace,
   openYourWorkspaces,
   switcherWorkspace,
@@ -129,6 +130,7 @@ test('Workspace creation, rename, archive from the organization and from your wo
         await page
           .getByRole('menuitemradio', { name: `${name} second`, exact: true, checked: true })
           .waitFor()
+        await showEveryWorkspace(page)
         await switcherWorkspace(page, renamed).click()
         await page.waitForURL(overview)
         await breadcrumb(page, renamed).waitFor()

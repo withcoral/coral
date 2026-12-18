@@ -23,6 +23,7 @@ export function MemberWorkspacesPage({
   workspaces,
   currentUser,
   people,
+  organizationOwner,
   form,
 }: {
   workspaces: MemberWorkspaceView[]
@@ -30,6 +31,8 @@ export function MemberWorkspacesPage({
   currentUser: string
   /** False in a local deployment. Its one person owns every workspace, so it shows no owners. */
   people: boolean
+  /** An organization owner also has Organization > Workspaces, which lists every workspace. */
+  organizationOwner: boolean
   form: FormContext
 }) {
   const [input, setInput] = useState('')
@@ -54,81 +57,85 @@ export function MemberWorkspacesPage({
   return (
     <SettingsPage
       title="Your workspaces"
-      description="Open the workspaces you are a member of. Archive or restore the ones you own."
+      description={
+        organizationOwner
+          ? 'Open the workspaces you are a member of. Archive or restore the ones you own. To manage every workspace in the organization, go to Organization > Workspaces.'
+          : 'Open the workspaces you are a member of. Archive or restore the ones you own.'
+      }
       docsUrl="https://withcoral.com/docs/guides/concepts#workspaces"
     >
-      <CatalogToolbar
-        filter={{
-          id: FILTER_ID,
-          label: 'Filter workspaces',
-          shortcut: '$mod+f',
-          value: input,
-          onChange: setInput,
-        }}
-      />
-      <Table.Container
-        ref={table}
-        ariaLabel="Your workspaces"
-        variant="card"
-        layout="fixed"
-        columns={[
-          { width: { fill: 2 } },
-          { width: 'fill' },
-          ...(people ? [{ width: { fill: 2 } }] : []),
-          { ariaLabel: 'Actions', width: 48 },
-        ]}
-      >
-        <Table.Head>
-          <Table.Row>
-            <Table.SortHeading sort={sort} column="name">
-              Name
-            </Table.SortHeading>
-            <Table.SortHeading sort={sort} column="state">
-              State
-            </Table.SortHeading>
-            {people && <Table.Heading>Owners</Table.Heading>}
-            <Table.Heading ariaLabel="Actions" />
-          </Table.Row>
-        </Table.Head>
-        {workspaces.length === 0 ? (
-          <Table.Status>
-            <EmptyPage
-              fullSize={false}
-              iconName="Folders"
-              title="No workspaces yet"
-              description="Create a workspace, or ask a workspace owner to add you to theirs."
-              action={
-                <Button.Container ref={createTrigger} onClick={() => setCreateOpen(true)}>
-                  <Button.Icon name="Plus" />
-                  <Button.Text>Create workspace</Button.Text>
-                </Button.Container>
-              }
-            />
-          </Table.Status>
-        ) : (
-          shown.length === 0 && <Table.Status>No workspaces match “{query.text}”.</Table.Status>
-        )}
-        <Table.Body>
-          {shown.map((w) => (
-            <Table.Row key={w.name} to={w.path}>
-              <Table.Cell title={w.displayName}>
-                <Table.RowLink to={w.path}>{w.displayName}</Table.RowLink>
-              </Table.Cell>
-              <Table.Cell>
-                <StatePill workspace={w} />
-              </Table.Cell>
-              {people && (
-                <Table.Cell>
-                  <OwnerPills owners={w.owners} currentUser={currentUser} />
-                </Table.Cell>
-              )}
-              <Table.Cell actions>
-                {w.role === 'owner' && <WorkspaceActions workspace={w} form={form} />}
-              </Table.Cell>
-            </Table.Row>
-          ))}
-        </Table.Body>
-      </Table.Container>
+      {workspaces.length === 0 ? (
+        <EmptyPage
+          fullSize={false}
+          iconName="Folders"
+          title="No workspaces yet"
+          description="Create a workspace. To join a workspace, ask its owner to add you."
+          action={
+            <Button.Container ref={createTrigger} onClick={() => setCreateOpen(true)}>
+              <Button.Icon name="Plus" />
+              <Button.Text>Create workspace</Button.Text>
+            </Button.Container>
+          }
+        />
+      ) : (
+        <>
+          <CatalogToolbar
+            filter={{
+              id: FILTER_ID,
+              label: 'Filter workspaces',
+              shortcut: '$mod+f',
+              value: input,
+              onChange: setInput,
+            }}
+          />
+          <Table.Container
+            ref={table}
+            ariaLabel="Your workspaces"
+            variant="card"
+            layout="fixed"
+            columns={[
+              { width: { fill: 2 } },
+              { width: 'fill' },
+              ...(people ? [{ width: { fill: 2 } }] : []),
+              { ariaLabel: 'Actions', width: 48 },
+            ]}
+          >
+            <Table.Head>
+              <Table.Row>
+                <Table.SortHeading sort={sort} column="name">
+                  Name
+                </Table.SortHeading>
+                <Table.SortHeading sort={sort} column="state">
+                  State
+                </Table.SortHeading>
+                {people && <Table.Heading>Owners</Table.Heading>}
+                <Table.Heading ariaLabel="Actions" />
+              </Table.Row>
+            </Table.Head>
+            {shown.length === 0 && <Table.Status>No workspaces match “{query.text}”.</Table.Status>}
+            <Table.Body>
+              {shown.map((w) => (
+                <Table.Row key={w.name} to={w.path}>
+                  <Table.Cell title={w.displayName}>
+                    <Table.RowLink to={w.path}>{w.displayName}</Table.RowLink>
+                  </Table.Cell>
+                  <Table.Cell>
+                    <StatePill workspace={w} />
+                  </Table.Cell>
+                  {people && (
+                    <Table.Cell>
+                      <OwnerPills owners={w.owners} currentUser={currentUser} />
+                    </Table.Cell>
+                  )}
+                  <Table.Cell actions>
+                    {w.role === 'owner' && <WorkspaceActions workspace={w} form={form} />}
+                  </Table.Cell>
+                </Table.Row>
+              ))}
+            </Table.Body>
+          </Table.Container>
+        </>
+      )}
       <CreateWorkspaceDialog
         open={createOpen}
         onOpenChange={setCreateOpen}
@@ -177,7 +184,7 @@ function WorkspaceActions({
         title={title}
         description={
           archive
-            ? `Archiving ${w.displayName} blocks new runs, unsent tool calls and settings changes. Its activity stays. You can restore it here.`
+            ? `After you archive ${w.displayName}, it takes no new runs, unsent tool calls or settings changes. Its activity stays. You can restore it here.`
             : `Restore ${w.displayName} to allow new runs and settings changes.`
         }
         intent={archive ? 'archive' : 'restore'}

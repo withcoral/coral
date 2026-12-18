@@ -41,13 +41,14 @@ function view(
   }
 }
 
-function render({ people = true, shown = workspaces } = {}) {
+function render({ people = true, shown = workspaces, organizationOwner = false } = {}) {
   const posted: Record<string, FormDataEntryValue>[] = []
   const result = renderRoute(
     <MemberWorkspacesPage
       workspaces={shown}
       currentUser={you.user}
       people={people}
+      organizationOwner={organizationOwner}
       form={{ csrf: 'test-csrf', requestId: 'test-request' }}
     />,
     {
@@ -86,7 +87,7 @@ test('archiving from a row asks first, then archives that workspace', async () =
   await userEvent.click(screen.getByRole('button', { name: 'Actions for Operations' }))
   await userEvent.click(await screen.findByRole('menuitem', { name: 'Archive workspace' }))
   const dialog = await screen.findByRole('dialog', { name: 'Archive workspace' })
-  expect(dialog).toHaveTextContent('Archiving Operations blocks new runs')
+  expect(dialog).toHaveTextContent('After you archive Operations, it takes no new runs')
   expect(posted).toEqual([])
   await userEvent.click(within(dialog).getByRole('button', { name: 'Archive workspace' }))
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
@@ -132,9 +133,23 @@ test.each([
   ).toEqual(owners)
 })
 
-// Catches: someone with no workspace left on a page with nothing to do.
+// Catches: someone with no workspace left on a page with nothing to do, or
+// given a filter and a table over nothing.
 test('with no workspace, the page offers to create one', async () => {
   render({ shown: [] })
+  expect(screen.queryByRole('table')).toBeNull()
+  expect(screen.queryByLabelText('Filter workspaces')).toBeNull()
   await userEvent.click(screen.getByRole('button', { name: 'Create workspace' }))
   expect(await screen.findByRole('dialog', { name: 'Create workspace' })).toBeInTheDocument()
+})
+
+// Catches: an organization owner who cannot tell this page from
+// Organization > Workspaces, or a member sent to a page Coral refuses them.
+test.each([
+  ['an organization owner', true, true],
+  ['an organization member', false, false],
+])('%s is told where every workspace is: %s', (_, organizationOwner, told) => {
+  render({ organizationOwner })
+  expect(screen.getByLabelText('Filter workspaces')).toBeInTheDocument()
+  expect(screen.queryByText(/go to Organization > Workspaces/) !== null).toBe(told)
 })

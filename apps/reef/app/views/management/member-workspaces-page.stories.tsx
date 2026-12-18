@@ -49,6 +49,7 @@ const meta = {
     ],
     currentUser: you.user,
     people: true,
+    organizationOwner: false,
     form: { csrf: 'storybook', requestId: 'storybook' },
   },
 } satisfies Meta<typeof MemberWorkspacesPage>
@@ -56,6 +57,8 @@ export default meta
 type Story = StoryObj<typeof meta>
 
 export const Default: Story = {}
+// An organization owner learns where every workspace is.
+export const OrganizationOwner: Story = { args: { organizationOwner: true } }
 // One person owns every workspace, so the page shows no owners.
 export const LocalDeployment: Story = {
   args: {

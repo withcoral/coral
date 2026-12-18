@@ -63,7 +63,6 @@ export interface OrganizationPersonView {
   name: string
   profile: PersonView
 }
-/** A workspace as an organization owner sees it. */
 /** A workspace you are a member of, as your settings list it. */
 export interface MemberWorkspaceView {
   name: string
@@ -77,6 +76,7 @@ export interface MemberWorkspaceView {
   /** Who to ask for a change you cannot make. Empty in a local deployment, which has no people. */
   owners: OwnerView[]
 }
+/** A workspace as an organization owner sees it. */
 export interface OrganizationWorkspaceView {
   name: string
   displayName: string

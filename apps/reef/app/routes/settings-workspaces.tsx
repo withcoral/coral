@@ -1,19 +1,56 @@
-import { data } from 'react-router'
+import { Code, ConnectError } from '@connectrpc/connect'
+import { data, useRouteLoaderData } from 'react-router'
 import type { Route } from './+types/settings-workspaces'
+import type { loader as shellLoader } from './app-shell'
+import type { Workspace } from '@/generated/coral/management/v1/workspace_pb'
+import type { WorkspaceOwner } from '@/generated/coral/management/v1/membership_pb'
 import {
   actionFailure,
+  collectPages,
   field,
   formContext,
   isLocalDeployment,
   management,
   managementFailure,
   mutationForm,
+  type ManagementApi,
 } from '@/lib/management.server'
 import { memberWorkspaceView } from '@/lib/management-views.server'
 import { memberWorkspaces } from '@/lib/workspace-route.server'
 import { MemberWorkspacesPage } from '@/views/management/member-workspaces-page'
 
 export { ManagementErrorBoundary as ErrorBoundary } from '@/views/management/management-error'
+
+/** This many owner reads run at once, so a person in many workspaces does not flood Coral. */
+const OWNER_READS = 6
+
+/**
+ * Reads the owners of each Workspace, a few at a time. A Workspace whose
+ * owners Coral no longer shows you, because you left it after the list, comes
+ * back as null.
+ */
+async function ownersOf(api: ManagementApi, workspaces: Workspace[], signal: AbortSignal) {
+  const owners: (WorkspaceOwner[] | null)[] = []
+  let next = 0
+  const worker = async () => {
+    while (next < workspaces.length) {
+      const at = next++
+      const parent = workspaces[at]!.name
+      try {
+        owners[at] = await collectPages(
+          (pageToken) =>
+            api.memberships.listWorkspaceOwners({ parent, pageSize: 100, pageToken }, { signal }),
+          (page) => page.owners,
+        )
+      } catch (error) {
+        if (!(error instanceof ConnectError && error.code === Code.NotFound)) throw error
+        owners[at] = null
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(OWNER_READS, workspaces.length) }, worker))
+  return owners
+}
 
 /**
  * Every Workspace you are a member of, archived ones too: the switcher lists
@@ -26,15 +63,12 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     const signal = request.signal
     const people = !isLocalDeployment(context)
     const workspaces = await memberWorkspaces(api, signal)
-    const owners = await Promise.all(
-      workspaces.map(async (w) =>
-        people
-          ? (await api.memberships.listWorkspaceOwners({ parent: w.name }, { signal })).owners
-          : [],
-      ),
-    )
+    const owners = people ? await ownersOf(api, workspaces, signal) : workspaces.map(() => [])
     return data({
-      workspaces: workspaces.map((w, i) => memberWorkspaceView(w, owners[i])),
+      workspaces: workspaces.flatMap((w, i) => {
+        const listed = owners[i]
+        return listed ? [memberWorkspaceView(w, listed)] : []
+      }),
       currentUser: workspaces[0]?.currentUser ?? '',
       people,
       form: formContext(context),
@@ -72,5 +106,8 @@ export async function action({ request, context }: Route.ActionArgs) {
 }
 
 export default function SettingsWorkspacesRoute({ loaderData }: Route.ComponentProps) {
-  return <MemberWorkspacesPage {...loaderData} />
+  const shell = useRouteLoaderData<typeof shellLoader>('routes/app-shell')
+  return (
+    <MemberWorkspacesPage {...loaderData} organizationOwner={shell?.organizationOwner ?? false} />
+  )
 }
