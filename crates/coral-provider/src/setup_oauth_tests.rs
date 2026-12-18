@@ -1072,6 +1072,8 @@ async fn a_scope_challenge_during_discovery_returns_to_authorization_with_the_ne
         !escalated.authorized,
         "the insufficient credential is scrubbed"
     );
+    assert_eq!(escalated.granted_scope, "read write");
+    assert_eq!(escalated.automatic_refresh, Some(true));
     let authorization = escalated.authorization.unwrap();
     assert_eq!(authorization.state, SetupAuthorizationState::Failed);
     assert_eq!(
@@ -6314,5 +6316,42 @@ async fn publication_closes_live_consent_and_records_expiry_before_inspection() 
                 .state,
             expected
         );
+        if expected == SetupAuthorizationState::Canceled {
+            fixture
+                .harness
+                .fixture
+                .execute_fixture_sql(&format!(
+                    "UPDATE provider_setup_credentials SET authorization_state = 'pending' \
+                     WHERE workspace_id = '{scope}' AND setup_id = '{}'",
+                    setup.id()
+                ))
+                .await
+                .unwrap();
+            let legacy = fixture.authentication(&setup, at + 2).await;
+            assert!(!legacy.authorized);
+            assert!(legacy.authorization.unwrap().authorization_url.is_none());
+        }
     }
+
+    // Older versions consumed the Setup and scrubbed its private flow while
+    // leaving the authorization pending. A later access removal must still work.
+    let other = organization_user(
+        fixture.harness.database.clone(),
+        "user:other-owner",
+        OrganizationRole::Owner,
+    )
+    .await;
+    crate::tests::join_as_owner(&fixture.harness.workspaces, &other, scope).await;
+    coral_administration::AccessLifecycleModule::new(
+        fixture.harness.database.clone(),
+        fixture.harness.workspaces.clone(),
+    )
+    .remove_workspace_member(
+        &change_context(other, 22 + 15 * MINUTE, '5'),
+        scope,
+        owner.user_id(),
+        &IfMatch::any(),
+    )
+    .await
+    .expect("remove the publisher after consent was scrubbed");
 }

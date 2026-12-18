@@ -1474,7 +1474,7 @@ struct Replacement {
     prepared: coral_catalog::PreparedProviderCatalog,
     display_name: ProviderDisplayName,
     /// The reviewed Setup grant that replaces the shared Account.
-    grant: Option<Box<setup_credentials::Provisional>>,
+    grant: Option<Box<setup_credentials::PromotableGrant>>,
 }
 
 /// Moves the Provider to `route`: disconnects the Accounts connected under

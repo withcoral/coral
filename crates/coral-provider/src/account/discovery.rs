@@ -112,19 +112,22 @@ pub(super) async fn load(
     let workspace = loaded.setup.owner();
     let setup = loaded.setup.id();
     if !borrow {
-        let row = setup_repository::load(tx, workspace, setup)
+        let mut row = setup_repository::load(tx, workspace, setup)
             .await?
             .ok_or(Error::AccountRequired)?;
-        if !row.belongs_to(context.actor()) || !row.is_live(context.occurred_at()) {
+        if !row.belongs_to(context.actor()) {
             return Err(Error::AccountRequired);
         }
+        let material = row
+            .take_live_material(context.occurred_at())
+            .ok_or(Error::AccountRequired)?;
         return Ok(DiscoveryCredential {
             fence: DiscoveryFence::Provisional {
                 material_revision: row.credential_generation.clone(),
             },
             material: DiscoveryMaterial::Provisional {
                 generation: row.credential_generation,
-                ciphertext: row.encrypted_credentials.ok_or(Error::AccountRequired)?,
+                ciphertext: material.ciphertext,
             },
             contract: row.contract,
         });

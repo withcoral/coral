@@ -118,17 +118,6 @@ pub enum ProviderSetupState {
 }
 
 impl ProviderSetupState {
-    pub(crate) const fn as_storage_str(&self) -> &'static str {
-        match self {
-            Self::AwaitingConfiguration => "awaiting_configuration",
-            Self::AwaitingAuthorization => "awaiting_authorization",
-            Self::AwaitingDiscovery => "awaiting_discovery",
-            Self::Ready | Self::Consumed(_) => "ready",
-            Self::Expired => "expired",
-            Self::Canceled => "canceled",
-        }
-    }
-
     /// Whether the Setup still awaits authorization or discovery.
     const fn is_pre_ready(&self) -> bool {
         matches!(

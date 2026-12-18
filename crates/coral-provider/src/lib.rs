@@ -45,6 +45,7 @@ pub use reach::{reaches, unreached_tools_in_transaction};
 mod configuration_tests;
 mod repository;
 mod search;
+mod setup;
 pub use search::{
     ActiveGeneration, ActiveProvider, GenerationEntries, ToolEntry,
     active_generation_declaration_fields_in_transaction, active_generations_in_transaction,

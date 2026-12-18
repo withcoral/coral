@@ -22,6 +22,19 @@ use crate::{
     ProviderState,
 };
 
+impl ProviderSetupState {
+    const fn as_storage_str(&self) -> &'static str {
+        match self {
+            Self::AwaitingConfiguration => "awaiting_configuration",
+            Self::AwaitingAuthorization => "awaiting_authorization",
+            Self::AwaitingDiscovery => "awaiting_discovery",
+            Self::Ready | Self::Consumed(_) => "ready",
+            Self::Expired => "expired",
+            Self::Canceled => "canceled",
+        }
+    }
+}
+
 impl ProviderState {
     const fn as_storage_str(self) -> &'static str {
         match self {
@@ -640,23 +653,18 @@ pub(super) async fn pin_setup_input(
     Ok(transaction.execute(statement).await? == 1)
 }
 
-/// Moves a pre-ready Setup between its states, fenced on the expected current state.
-pub(super) async fn update_setup_state(
+/// Only the held state can change. Consumed Setups still store "ready".
+pub(super) async fn transition_setup(
     transaction: &mut Transaction<'_>,
-    owner: &WorkspaceId,
-    setup_id: &ProviderSetupId,
-    from: &[ProviderSetupState],
+    setup: &ProviderSetup,
     to: &ProviderSetupState,
 ) -> Result<bool, Error> {
     let statement = Query::update()
         .table(ProviderSetups::Table)
         .value(ProviderSetups::State, to.as_storage_str())
-        .and_where(exact_setup_owner(owner))
-        .and_where(Expr::col(ProviderSetups::Id).eq(setup_id.to_string()))
-        .and_where(
-            Expr::col(ProviderSetups::State)
-                .is_in(from.iter().map(ProviderSetupState::as_storage_str)),
-        )
+        .and_where(exact_setup_owner(setup.owner()))
+        .and_where(Expr::col(ProviderSetups::Id).eq(setup.id().to_string()))
+        .and_where(Expr::col(ProviderSetups::State).eq(setup.state().as_storage_str()))
         .and_where(Expr::col(ProviderSetups::ConsumedByPublicationId).is_null())
         .to_owned();
     Ok(transaction.execute(statement).await? == 1)
@@ -681,23 +689,43 @@ pub(super) async fn set_setup_discovery_failure(
     Ok(())
 }
 
-pub(super) async fn set_setup_authorization_requirement(
+/// Return the confirmed values to review without re-encoding them. A challenge
+/// from a superseded discovery must leave the newer configuration untouched.
+pub(super) async fn reopen_setup_review(
     transaction: &mut Transaction<'_>,
-    owner: &WorkspaceId,
-    setup_id: &ProviderSetupId,
-    requirement: &str,
-) -> Result<(), Error> {
+    loaded: &LoadedSetup,
+    revision: i64,
+    requirement: Option<&crate::account::setup::StoredRequirement>,
+    failure: &str,
+) -> Result<bool, Error> {
+    let setup = &loaded.setup;
     let statement = Query::update()
         .table(ProviderSetups::Table)
         .value(
-            ProviderSetups::AuthorizationRequirement,
-            Expr::val(requirement),
+            ProviderSetups::State,
+            ProviderSetupState::AwaitingConfiguration.as_storage_str(),
         )
-        .and_where(exact_setup_owner(owner))
-        .and_where(Expr::col(ProviderSetups::Id).eq(setup_id.to_string()))
+        .value(
+            ProviderSetups::AuthorizationRequirement,
+            requirement
+                .map(crate::account::setup::StoredRequirement::to_storage)
+                .transpose()?,
+        )
+        .value(ProviderSetups::ConfigurationRevision, revision)
+        .value(ProviderSetups::ConfigurationPreview, Option::<String>::None)
+        .value(ProviderSetups::DiscoveryFailureCode, failure)
+        .and_where(exact_setup_owner(setup.owner()))
+        .and_where(Expr::col(ProviderSetups::Id).eq(setup.id().to_string()))
+        .and_where(
+            Expr::col(ProviderSetups::State)
+                .eq(ProviderSetupState::AwaitingDiscovery.as_storage_str()),
+        )
+        .and_where(
+            Expr::col(ProviderSetups::ConfigurationRevision).eq(loaded.configuration_revision),
+        )
+        .and_where(Expr::col(ProviderSetups::ConsumedByPublicationId).is_null())
         .to_owned();
-    transaction.execute(statement).await?;
-    Ok(())
+    Ok(transaction.execute(statement).await? == 1)
 }
 
 pub(super) async fn prepare_update_configuration(
@@ -803,17 +831,14 @@ pub(super) async fn apply_setup_confirmation(
     Ok(transaction.execute(statement).await? == 1)
 }
 
-/// Saves a configuration, its revision and a state with no revision
-/// predicate. Its callers own the fence: Update preparation writes the Setup
-/// it has just created, and discovery writes under its credential fence. A
-/// confirmation goes through [`apply_setup_confirmation`].
-pub(super) async fn confirm_setup_configuration(
+/// Seed the draft on a newly prepared Update. Only a later confirmation
+/// can accept these values.
+pub(super) async fn seed_update_configuration(
     transaction: &mut Transaction<'_>,
     owner: &WorkspaceId,
     id: &ProviderSetupId,
     configuration: &str,
     revision: i64,
-    state: &ProviderSetupState,
 ) -> Result<(), Error> {
     transaction
         .execute(
@@ -821,8 +846,6 @@ pub(super) async fn confirm_setup_configuration(
                 .table(ProviderSetups::Table)
                 .value(ProviderSetups::Configuration, configuration)
                 .value(ProviderSetups::ConfigurationRevision, revision)
-                .value(ProviderSetups::ConfigurationPreview, Option::<String>::None)
-                .value(ProviderSetups::State, state.as_storage_str())
                 .and_where(exact_setup_owner(owner))
                 .and_where(Expr::col(ProviderSetups::Id).eq(id.to_string()))
                 .to_owned(),
@@ -973,6 +996,7 @@ pub(super) async fn consume_setup(
         )
         .and_where(exact_setup_owner(owner))
         .and_where(Expr::col(ProviderSetups::Id).eq(setup_id.to_string()))
+        .and_where(Expr::col(ProviderSetups::State).eq(ProviderSetupState::Ready.as_storage_str()))
         .and_where(Expr::col(ProviderSetups::ConsumedByPublicationId).is_null())
         .to_owned();
     Ok(transaction.execute(statement).await? == 1)
