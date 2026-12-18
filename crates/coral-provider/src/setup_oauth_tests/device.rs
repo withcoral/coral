@@ -472,23 +472,27 @@ async fn finished_reconnect(
     device: &DeviceSetup,
     id: crate::account::AuthorizationId,
 ) -> crate::account::Authorization {
-    let mut changes = device.harness.database.subscribe_changes().unwrap();
-    loop {
-        let progress = device
-            .harness
-            .accounts
-            .get_authorization(&device.context, &device.workspace, id)
-            .await
-            .unwrap();
-        if !matches!(
-            progress.state,
-            crate::account::AuthorizationState::Pending
-                | crate::account::AuthorizationState::Exchanging
-        ) {
-            return progress;
+    tokio::time::timeout(coral_test_support::EVENTUALLY, async {
+        let mut changes = device.harness.database.subscribe_changes().unwrap();
+        loop {
+            let progress = device
+                .harness
+                .accounts
+                .get_authorization(&device.context, &device.workspace, id)
+                .await
+                .unwrap();
+            if !matches!(
+                progress.state,
+                crate::account::AuthorizationState::Pending
+                    | crate::account::AuthorizationState::Exchanging
+            ) {
+                break progress;
+            }
+            changes.changed().await.unwrap();
         }
-        changes.changed().await.unwrap();
-    }
+    })
+    .await
+    .expect("device reconnection reaches a terminal state")
 }
 
 async fn reconnected(
