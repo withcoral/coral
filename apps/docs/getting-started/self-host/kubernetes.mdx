@@ -390,7 +390,7 @@ A [secret store](/reference/configuration#secret_stores) in AWS Secrets Manager 
      --role-arn arn:aws:iam::111122223333:role/coral-secrets
    ```
 
-3. Add the store to your values. Secret stores need the [Enterprise Edition](/reference/editions), so add `CORAL_LICENSE` to the Secret and set `secrets.license.enabled: true` too. If you installed from AWS Marketplace, give the role you made for AWS License Manager permission to read the secrets. See [Subscribe and give Coral an IAM role](/getting-started/self-host/aws-marketplace#subscribe-and-give-coral-an-iam-role).
+3. Add the store to your values. Secret stores need the [Enterprise Edition](/reference/editions). With a License, add `CORAL_LICENSE` to the Secret and set `secrets.license.enabled: true` too. If you installed the Enterprise Edition from AWS Marketplace, you need no License: give the role you made for AWS License Manager permission to read the secrets instead. See [Subscribe and give Coral an IAM role](/getting-started/self-host/aws-marketplace#subscribe-and-give-coral-an-iam-role).
 
    ```yaml
    config:
