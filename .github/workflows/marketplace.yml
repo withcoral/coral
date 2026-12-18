@@ -67,6 +67,10 @@ jobs:
       RELEASE_CHART: ghcr.io/withcoral/charts/coral
       CRANE_VERSION: v0.22.1
       CRANE_SHA256: 0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
+      # yq writes the listing's values.yaml, so a runner image's newer yq
+      # could not change it between two runs for one version.
+      YQ_VERSION: v4.55.1
+      YQ_SHA256: 6e92be74575f4a03255b0aff9f7fcba37071a26c955387d4f62ca21ed4e190e9
       TOOLS: ${{ github.workspace }}/../marketplace-tools
       # Who signed the release's images and chart: release.yml, on its tag.
       SIGNER_ISSUER: https://token.actions.githubusercontent.com
@@ -143,33 +147,36 @@ jobs:
           VERSION: ${{ steps.choose.outputs.version }}
         run: git fetch --no-tags --depth=1 origin "refs/tags/v${VERSION}:refs/tags/v${VERSION}"
 
-      # crane comes from a GitHub release download, so the cache keeps it.
+      # crane and yq come from GitHub release downloads, so the cache keeps
+      # them.
       - id: tools
         if: ${{ steps.choose.outputs.version != '' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.TOOLS }}
-          key: marketplace-tools-${{ env.CRANE_VERSION }}
-      - name: Download crane
+          key: marketplace-tools-${{ env.CRANE_VERSION }}-${{ env.YQ_VERSION }}
+      - name: Download crane and yq
         if: ${{ steps.choose.outputs.version != '' && steps.tools.outputs.cache-hit != 'true' }}
         run: |
           set -euo pipefail
           mkdir -p "$TOOLS"
           curl -fsSLo "$TOOLS/crane.tgz" "https://github.com/google/go-containerregistry/releases/download/$CRANE_VERSION/go-containerregistry_Linux_x86_64.tar.gz"
-      - name: Check and unpack crane
+          curl -fsSLo "$TOOLS/yq" "https://github.com/mikefarah/yq/releases/download/$YQ_VERSION/yq_linux_amd64"
+      - name: Check and unpack crane and yq
         if: ${{ steps.choose.outputs.version != '' }}
         run: |
           set -euo pipefail
           cd "$TOOLS"
           printf '%s  %s\n' "$CRANE_SHA256" crane.tgz | sha256sum -c -
+          printf '%s  %s\n' "$YQ_SHA256" yq | sha256sum -c -
           tar -xzf crane.tgz crane
-          chmod +x crane
+          chmod +x crane yq
           echo "$TOOLS" >> "$GITHUB_PATH"
       - if: ${{ steps.choose.outputs.version != '' && steps.tools.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.TOOLS }}
-          key: marketplace-tools-${{ env.CRANE_VERSION }}
+          key: marketplace-tools-${{ env.CRANE_VERSION }}-${{ env.YQ_VERSION }}
       - if: ${{ steps.choose.outputs.version != '' }}
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
@@ -260,7 +267,11 @@ jobs:
           echo "images=$(jq -Rnc '[inputs]' <<<"$listing_images")" >> "$GITHUB_OUTPUT"
 
       # helm package is not reproducible, so a chart already pushed by an
-      # earlier run stays as it is.
+      # earlier run stays as it is. Its files must match the chart built
+      # here: anyone who can push to the Marketplace registry could have put
+      # it there, and the change set below hands it to AWS. yq and helm write
+      # Chart.yaml and values.yaml, so those two compare by content, not
+      # text: a later run with another yq or helm still matches.
       - name: Push the chart
         id: chart
         if: ${{ steps.choose.outputs.version != '' }}
@@ -269,10 +280,22 @@ jobs:
           VERSION: ${{ steps.choose.outputs.version }}
         run: |
           set -euo pipefail
+          work="$RUNNER_TEMP/marketplace"
           repository="${MARKETPLACE_REGISTRY}/coral/charts"
           [ "$LISTING" = community ] || repository="${MARKETPLACE_REGISTRY}/coral/${LISTING}/charts"
           if crane digest "${repository}/coral:${VERSION}" > /dev/null 2>&1; then
-            echo "${repository}/coral:${VERSION} is already there"
+            mkdir -p "$work/built" "$work/existing"
+            tar -xzf "$work/coral-${VERSION}.tgz" -C "$work/built"
+            helm pull "oci://${repository}/coral" --version "$VERSION" --untar --untardir "$work/existing"
+            for file in "$work"/{built,existing}/coral/{Chart,values}.yaml; do
+              yq -o=json 'sort_keys(..)' "$file" > "$file.json"
+              mv "$file.json" "$file"
+            done
+            if ! diff -r "$work/built/coral" "$work/existing/coral"; then
+              echo "${repository}/coral:${VERSION} differs from the chart built from the signed release." >&2
+              exit 1
+            fi
+            echo "${repository}/coral:${VERSION} is already there and matches"
           else
             helm push "$RUNNER_TEMP/marketplace/coral-${VERSION}.tgz" "oci://${repository}"
           fi
