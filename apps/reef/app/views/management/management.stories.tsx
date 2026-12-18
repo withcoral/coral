@@ -1340,6 +1340,19 @@ export const OrganizationMemberStates: Story = {
     />
   ),
 }
+export const OrganizationMemberActions: Story = {
+  parameters: { chromatic: { viewports: [390, 1280] } },
+  render: OrganizationMemberStates.render,
+  play: async ({ canvas, canvasElement }) => {
+    await resizeViewport(390, 844)
+    await userEvent.click(canvas.getByRole('button', { name: 'Actions for Sam Rivera' }))
+    const item = await within(canvasElement.ownerDocument.body).findByRole('menuitem', {
+      name: 'Remove from organization',
+    })
+    const label = within(item).getByText('Remove from organization')
+    await waitFor(() => expect(label.scrollWidth).toBeLessThanOrEqual(label.clientWidth))
+  },
+}
 export const InviteOrganizationMemberDialog: Story = {
   render: OrganizationMemberStates.render,
   play: async ({ canvas, canvasElement }) => {

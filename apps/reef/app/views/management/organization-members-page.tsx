@@ -500,7 +500,7 @@ function OrganizationMembershipActions({
       intent: 'removeOrganizationMember',
       destructive: true,
       disabled: transfer && !transferTo,
-      description: `Remove ${label} from every workspace. This removes their accounts and current private tools. Historical runs remain.`,
+      description: `Remove ${label} from every workspace. This removes their accounts and current private tools. Coral keeps the run history.`,
       onSuccess: undefined,
     },
   }[action ?? 'remove']
@@ -519,7 +519,7 @@ function OrganizationMembershipActions({
         >
           {null}
         </Menu.Trigger>
-        <Menu.Content>
+        <Menu.Content className={styles.organizationMemberActions}>
           {canResend && (
             <Menu.Item disabled={resendPending} onClick={onResend}>
               Resend invitation
