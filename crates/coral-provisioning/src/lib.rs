@@ -117,6 +117,16 @@ pub enum DirectoryLinkAttribute {
 }
 
 impl DirectoryLinkAttribute {
+    /// Parses a `link_by` configuration value (`"external_id"` or `"user_name"`).
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "external_id" => Some(Self::ExternalId),
+            "user_name" => Some(Self::UserName),
+            _ => None,
+        }
+    }
+
     /// The attribute name as `[auth.provisioning] link_by` writes it.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -145,14 +155,14 @@ impl From<DirectoryLinkAttribute> for DirectoryIdentifierKind {
 
 impl<'de> Deserialize<'de> for DirectoryLinkAttribute {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = String::deserialize(deserializer)?;
-        match value.as_str() {
-            "external_id" => Ok(Self::ExternalId),
-            "user_name" => Ok(Self::UserName),
-            _ => Err(serde::de::Error::custom(
+        // Discard serde's type error because it quotes non-string values.
+        let Ok(value) = String::deserialize(deserializer) else {
+            return Err(serde::de::Error::custom(
                 "must be `external_id` or `user_name`",
-            )),
-        }
+            ));
+        };
+        Self::parse(&value)
+            .ok_or_else(|| serde::de::Error::custom("must be `external_id` or `user_name`"))
     }
 }
 

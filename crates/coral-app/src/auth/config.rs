@@ -1092,30 +1092,28 @@ fn provisioning_choice(
         None => return Err(config_error("auth.provisioning: missing field `token_env`")),
         Some(value) => parse_provisioning_token_env(value)?,
     };
-    let link_by = match table.remove("link_by") {
-        None => None,
-        Some(toml::Value::String(value)) => match value.as_str() {
-            "external_id" => Some(DirectoryLinkAttribute::ExternalId),
-            "user_name" => Some(DirectoryLinkAttribute::UserName),
-            _ => {
+    let link_by = match (sign_in, table.remove("link_by")) {
+        (SignIn::BuiltIn(_), Some(_)) => {
+            return Err(invalid_provisioning(
+                "link_by cannot be set when auth.provider.mode is `built-in`",
+            ));
+        }
+        (SignIn::BuiltIn(_), None) => None,
+        (_, None) => {
+            return Err(invalid_provisioning(
+                "link_by is required with an Identity Provider sign-in mode (set `external_id` or `user_name`)",
+            ));
+        }
+        (_, Some(toml::Value::String(value))) => match DirectoryLinkAttribute::parse(&value) {
+            Some(attr) => Some(attr),
+            None => {
                 return Err(invalid_provisioning(
                     "link_by: must be `external_id` or `user_name`",
                 ));
             }
         },
-        Some(_) => return Err(invalid_provisioning("link_by: unsupported value")),
+        (_, Some(_)) => return Err(invalid_provisioning("link_by: unsupported value")),
     };
-    if matches!(sign_in, SignIn::BuiltIn(_)) {
-        if link_by.is_some() {
-            return Err(invalid_provisioning(
-                "link_by cannot be set when auth.provider.mode is `built-in`",
-            ));
-        }
-    } else if link_by.is_none() {
-        return Err(invalid_provisioning(
-            "link_by is required with an Identity Provider sign-in mode (set `external_id` or `user_name`)",
-        ));
-    }
     let allow_owner_invitations = match table.remove("allow_owner_invitations") {
         None => false,
         Some(toml::Value::Boolean(value)) => value,
@@ -2869,6 +2867,18 @@ mod tests {
             (
                 "link_by user_name rejected on built-in",
                 format!("{built_in}\n[auth.provisioning]\nmode = 'test-directory'\ntoken_env = 'PROV_A'\nlink_by = 'user_name'\n"),
+                &registered,
+                "auth.provisioning.link_by cannot be set when auth.provider.mode is `built-in`",
+            ),
+            (
+                "invalid link_by rejected directly on built-in without echoing secret",
+                format!("{built_in}\n[auth.provisioning]\nmode = 'test-directory'\ntoken_env = 'PROV_A'\nlink_by = '{SECRET}'\n"),
+                &registered,
+                "auth.provisioning.link_by cannot be set when auth.provider.mode is `built-in`",
+            ),
+            (
+                "non-string link_by rejected directly on built-in without echoing value",
+                format!("{built_in}\n[auth.provisioning]\nmode = 'test-directory'\ntoken_env = 'PROV_A'\nlink_by = 99\n"),
                 &registered,
                 "auth.provisioning.link_by cannot be set when auth.provider.mode is `built-in`",
             ),

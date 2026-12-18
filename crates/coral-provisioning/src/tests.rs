@@ -67,6 +67,16 @@ fn directory_link_attribute_maps_and_decodes_without_leaking_values() {
         DirectoryIdentifierKind::UserName
     );
 
+    assert_eq!(
+        DirectoryLinkAttribute::parse("external_id"),
+        Some(DirectoryLinkAttribute::ExternalId)
+    );
+    assert_eq!(
+        DirectoryLinkAttribute::parse("user_name"),
+        Some(DirectoryLinkAttribute::UserName)
+    );
+    assert_eq!(DirectoryLinkAttribute::parse(SECRET), None);
+
     for (raw, expected) in [
         (
             "link_by = 'external_id'",
@@ -77,12 +87,19 @@ fn directory_link_attribute_maps_and_decodes_without_leaking_values() {
         let holder: Holder = toml::from_str(raw).expect(raw);
         assert_eq!(holder.link_by, expected, "{raw}");
     }
-    let err = toml::from_str::<Holder>(&format!("link_by = '{SECRET}'"))
-        .err()
-        .expect("invalid link_by");
-    assert!(err.message().contains("external_id"), "{err}");
-    assert!(err.message().contains("user_name"), "{err}");
-    assert!(!err.message().contains(SECRET), "{err}");
+    for (raw, forbidden) in [
+        (format!("link_by = '{SECRET}'"), SECRET),
+        ("link_by = 987654321".to_owned(), "987654321"),
+        ("link_by = true".to_owned(), "true"),
+        (format!("link_by = ['{SECRET}']"), SECRET),
+    ] {
+        let err = toml::from_str::<Holder>(&raw)
+            .err()
+            .expect("invalid link_by");
+        assert!(err.message().contains("external_id"), "{raw}: {err}");
+        assert!(err.message().contains("user_name"), "{raw}: {err}");
+        assert!(!err.message().contains(forbidden), "{raw}: {err}");
+    }
 }
 
 #[test]

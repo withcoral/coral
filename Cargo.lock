@@ -1768,7 +1768,7 @@ dependencies = [
 
 [[package]]
 name = "coral-provisioning"
-version = "1.18.1"
+version = "1.19.0"
 dependencies = [
  "axum",
  "coral-auth",
