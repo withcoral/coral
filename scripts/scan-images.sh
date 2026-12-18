@@ -14,7 +14,7 @@
 # is read from its registry. TRIVY_USERNAME and TRIVY_PASSWORD, when set, sign
 # in to the registry.
 #
-#   scripts/scan-images.sh coral:local coral-web:local
+#   scripts/scan-images.sh coral:local coral-web:local coral-run-executor:local
 #   scripts/scan-images.sh ghcr.io/withcoral/coral:1.18.0
 #
 # Trivy runs from an image pinned by digest. Change the pin only to a release

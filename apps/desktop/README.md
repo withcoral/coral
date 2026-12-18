@@ -216,9 +216,17 @@ Each platform job stages and builds with no credentials. Then
 A release build fails when a credential is missing. xtask also checks that each
 feed matches its packages and that the packed `app-update.yml` names the v1
 feed. The workflow uploads every asset to a draft release and publishes it last.
-The runtime and coral-web images ship in the same release. The workflow builds,
-tests and signs them by digest, and the last job tags them just before it
-publishes the draft, so no artifact is visible until every artifact passed.
+Coral, the Run Executor and coral-web ship in the same release. The workflow
+builds, tests and signs each image by digest. The last job tags them just
+before it publishes the draft.
+
+On the first push of `ghcr.io/withcoral/coral-run-executor`, set the package
+visibility to public so the install checks can pull it by digest. Keep
+`coral-run-executor-staging` internal. CI tests all three Staging images by
+digest and signs and tags them only after the required checks pass.
+Cloud still receives two digests while its pinned chart runs both roles
+from the Coral image. Grant Cloud read access to `coral-run-executor-staging`
+and pin a published chart with `runExecutors.image` before switching dispatch.
 
 The tag, `Cargo.toml` and `package.json` must name one version.
 release-please moves them together. To cut a beta, merge a commit with the

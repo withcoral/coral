@@ -108,8 +108,8 @@ const REEL_ALIAS = 'reel'
 // each new pod of a namespace.
 const READINESS_GATE = 'elbv2.k8s.aws/pod-readiness-gate-inject'
 
-/** Coral's two images, as images.txt pins them by tag and digest. */
-export function pinnedImages(imagesTxt: string) {
+/** Coral's images, as images.txt pins them by tag and digest. */
+export function pinnedImages(imagesTxt: string, { allowLegacy = false } = {}) {
   const pinned = (name: string) => {
     const lines = imagesTxt
       .split('\n')
@@ -120,7 +120,13 @@ export function pinnedImages(imagesTxt: string) {
       throw new Error(`images.txt must pin ghcr.io/withcoral/${name} once, by tag and digest`)
     return lines[0]
   }
-  return { coral: pinned('coral'), web: pinned('coral-web') }
+  // A published chart from before the split takes its executor from coral.
+  const legacy = allowLegacy && !imagesTxt.includes('ghcr.io/withcoral/coral-run-executor:')
+  return {
+    coral: pinned('coral'),
+    web: pinned('coral-web'),
+    executor: legacy ? undefined : pinned('coral-run-executor'),
+  }
 }
 
 /** A run's namespace, database and hosts, as coral-cloud's contract names them. */
@@ -156,14 +162,14 @@ export interface EksInstallOptions {
    * The release's images, pinned by digest, as images.txt lists them. Unset
    * means the chart's own.
    */
-  images?: { coral: string; web: string }
+  images?: { coral: string; web: string; executor?: string }
   /**
    * Rehearse an upgrade: install this published chart first, then upgrade to
    * `chart`, and roll back, when the scenario asks. The chart is a verified
    * packaged `.tgz`, and its images are pinned by digest, as the release's
    * images.txt lists them: a tag could change under the run.
    */
-  upgradeFrom?: { chart: string; images: { coral: string; web: string } }
+  upgradeFrom?: { chart: string; images: { coral: string; web: string; executor?: string } }
   /** Leave the namespace, database and records after the run, for a person to look at. */
   keep: boolean
   /** Where the namespace's objects, events and pod logs go when the run ends. */
@@ -1291,7 +1297,7 @@ function eksValues({
     hosts: { auth: names.hosts.auth, mcp: names.hosts.mcp },
     coral: images ? pinnedImage(images.coral) : {},
     web: images ? pinnedImage(images.web) : {},
-    runExecutors: {},
+    runExecutors: images?.executor ? pinnedImage(images.executor) : {},
     ingress: {
       enabled: true,
       className: 'alb',

@@ -21,6 +21,8 @@ anyhow.workspace = true
 clap.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
+tonic.workspace = true
+tonic-health.workspace = true
 tokio.workspace = true
 uuid.workspace = true
 
@@ -31,13 +33,16 @@ coral-embed.workspace = true
 coral-mcp.workspace = true
 coral-run-executor.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+tempfile.workspace = true
+rustix = { workspace = true, features = ["fs", "process"] }
+
 [dev-dependencies]
 async-trait.workspace = true
 coral-catalog.workspace = true
 coral-db.workspace = true
 coral-run.workspace = true
 coral-grpc.workspace = true
-tonic.workspace = true
 coral-run-executor = { workspace = true, features = ["test-support"] }
 coral-test-support.workspace = true
 reqwest.workspace = true
@@ -47,7 +52,6 @@ coral-v8.workspace = true
 rmcp.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
-tonic-health.workspace = true
 toml.workspace = true
 base64.workspace = true
 coral-auth.workspace = true

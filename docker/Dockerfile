@@ -1,10 +1,8 @@
 # syntax=docker/dockerfile:1.7
-# Coral runtime image: the `coral` executable behind docker/entrypoint.sh.
+# The server and the dedicated Run Executor share one binary layer.
 # It is the released binary, built from ee/crates/coral-ee (ADR 0033).
 
 FROM --platform=$BUILDPLATFORM debian:trixie-slim AS prep
-ARG TARGETARCH
-ARG GRPC_HEALTH_PROBE_VERSION=v0.4.54
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
@@ -34,20 +32,7 @@ RUN --mount=type=cache,id=coral-downloads,target=/var/cache/coral-downloads,shar
     done; \
     check; \
     install -m 0644 model.onnx tokenizer.json "$dir/"
-RUN --mount=type=cache,id=coral-downloads,target=/var/cache/coral-downloads,sharing=locked \
-    set -eu; \
-    case "$TARGETARCH" in \
-    amd64) probe_sha=e25b2f7e50176a909b9036e2c7598d8997b524a87d24af81d92b796e6dfb4897 ;; \
-    arm64) probe_sha=bc77dba74822d2b00c2585d225b77048cdb044407a0541ebf4c12711c2fdf779 ;; \
-    *) echo "unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; \
-    esac; \
-    kept="/var/cache/coral-downloads/grpc_health_probe-${GRPC_HEALTH_PROBE_VERSION}-linux-${TARGETARCH}"; \
-    echo "${probe_sha}  ${kept}" | sha256sum -c - >/dev/null 2>&1 \
-        || curl -fsSL -o "$kept" "https://github.com/grpc-ecosystem/grpc-health-probe/releases/download/${GRPC_HEALTH_PROBE_VERSION}/grpc_health_probe-linux-${TARGETARCH}"; \
-    echo "${probe_sha}  ${kept}" | sha256sum -c -; \
-    install -m 0755 "$kept" /grpc_health_probe; \
-    mkdir -p /state/coral; \
-    chmod 0775 /state/coral
+RUN mkdir -p /state/coral && chmod 0775 /state/coral
 
 FROM rust:1.100-trixie AS source
 ARG TARGETARCH
@@ -77,24 +62,23 @@ RUN --mount=type=cache,id=coral-cargo-registry,target=/usr/local/cargo/registry,
     RUSTY_V8_ARCHIVE_SHA256="$v8_sha" cargo build --locked --release -p coral-ee --bin coral-ee; \
     install -D -m 0755 target/release/coral-ee /coral
 
-FROM debian:trixie-slim
-COPY --from=prep /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-COPY --from=prep /grpc_health_probe /usr/local/bin/grpc_health_probe
+FROM gcr.io/distroless/cc-debian13:nonroot AS binary
 COPY --from=source /coral /usr/local/bin/coral
+HEALTHCHECK --interval=5s --timeout=3s --start-period=30s --retries=6 CMD ["/usr/local/bin/coral", "health-check"]
+
+# This target has no model or volume. The chart passes the subcommand and
+# arguments explicitly so it can also run the server image during upgrades.
+FROM binary AS run-executor
+USER 65532:65532
+ENV CORAL_HEALTHCHECK_ADDR=127.0.0.1:14558
+ENTRYPOINT ["/usr/local/bin/coral"]
+CMD ["run-executor"]
+
+FROM binary AS runtime
 COPY --from=prep --chown=0:0 /opt/coral/ /opt/coral/
-COPY --chown=0:0 --chmod=0755 docker/entrypoint.sh /usr/local/bin/entrypoint.sh
-# g=u (0775) with GID 0 so any uid running with --user <uid>:0 can write the volume.
-# Copying the parent keeps the directory's own mode under Docker and Podman;
-# COPY --chmod on an empty directory does not apply to it under Podman.
+# Copy the parent so Docker and Podman keep mode 0775 for --user <uid>:0.
 COPY --from=prep --chown=0:0 /state/ /var/lib/
 ENV CORAL_CONFIG_DIR=/var/lib/coral/config \
     HOME=/var/lib/coral
 USER 65532:0
-# Healthy means ready: `coral.readiness` answers from the database, while the
-# empty service name only reports that the process is alive. The MCP and auth
-# listeners serve their own /healthz and /readyz. A Run Executor serves
-# `coral.readiness` on its --health-listen address while it is linked to
-# Coral: set CORAL_HEALTHCHECK_ADDR to that address.
-HEALTHCHECK --interval=5s --timeout=3s --start-period=30s --retries=6 \
-    CMD /usr/local/bin/grpc_health_probe -service coral.readiness -addr="${CORAL_HEALTHCHECK_ADDR:-127.0.0.1:14555}"
-ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
+ENTRYPOINT ["/usr/local/bin/coral", "--container"]

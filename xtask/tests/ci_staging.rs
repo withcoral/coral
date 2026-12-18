@@ -149,12 +149,12 @@ fn publish_staging_is_gated_after_required_with_least_privilege() {
     let publish = mapping(jobs, "publish-staging");
     assert_eq!(
         needs_set(publish),
-        BTreeSet::from(["changes".to_owned(), "required".to_owned()])
+        BTreeSet::from(["changes", "build-staging", "images", "required"].map(str::to_owned))
     );
 
     assert_eq!(
         str_field(publish, "if"),
-        "${{ github.repository == 'withcoral/coral' && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.required.result == 'success' && needs.changes.outputs.images != 'false' }}"
+        "${{ !cancelled() && github.repository == 'withcoral/coral' && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.required.result == 'success' && needs.images.result == 'success' && needs.build-staging.result == 'success' && needs.changes.outputs.images != 'false' }}"
     );
 
     let job_permissions = mapping(publish, "permissions");
@@ -165,7 +165,7 @@ fn publish_staging_is_gated_after_required_with_least_privilege() {
 }
 
 #[test]
-fn publish_staging_reuses_image_cache_and_delegates_without_release_marker() {
+fn staging_build_reuses_image_cache_and_promotion_never_rebuilds() {
     let workflow = read_ci_workflow();
     let jobs = mapping(&workflow, "jobs");
     let publish = mapping(jobs, "publish-staging");
@@ -180,9 +180,38 @@ fn publish_staging_reuses_image_cache_and_delegates_without_release_marker() {
         "publish-staging checkout must not persist credentials"
     );
 
-    let builder = find_step_using(steps, "useblacksmith/setup-docker-builder@");
+    let build = mapping(jobs, "build-staging");
+    assert_eq!(
+        str_field(build, "if"),
+        "${{ github.repository == 'withcoral/coral' && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.images == 'true' }}"
+    );
+    let permissions = mapping(build, "permissions");
+    assert_eq!(permissions.len(), 2);
+    assert_eq!(str_field(permissions, "contents"), "read");
+    assert_eq!(str_field(permissions, "packages"), "write");
+    let build_steps = sequence(build, "steps");
+    assert_no_release_build_env(build, "build-staging job env");
+    for step in build_steps.iter().filter_map(Value::as_mapping) {
+        assert_no_release_build_env(step, "build-staging step env");
+    }
+    let builder = find_step_using(build_steps, "useblacksmith/setup-docker-builder@");
     assert_eq!(str_field(mapping(builder, "with"), "cache-key"), "images");
 
+    let images = mapping(jobs, "images");
+    assert!(
+        !images.contains_key("permissions"),
+        "PR image tests inherit only contents: read"
+    );
+    let _archive = find_step_using(build_steps, "./.github/actions/save-install-images");
+    let download = find_step_using(sequence(images, "steps"), "actions/download-artifact@");
+    assert_eq!(
+        str_field(mapping(download, "with"), "name"),
+        "helm-install-images"
+    );
+    for step in steps.iter().filter_map(Value::as_mapping) {
+        let action = step.get("uses").and_then(Value::as_str).unwrap_or_default();
+        assert!(!action.starts_with("useblacksmith/setup-docker-builder@"));
+    }
     let login = find_step_using(steps, "docker/login-action@");
     assert_eq!(str_field(mapping(login, "with"), "registry"), "ghcr.io");
 
@@ -203,15 +232,30 @@ fn publish_staging_reuses_image_cache_and_delegates_without_release_marker() {
         assert_no_release_build_env(step, "publish-staging step env");
     }
 
-    let has_publish_run = steps.iter().filter_map(Value::as_mapping).any(|step| {
-        step.get("run")
-            .and_then(Value::as_str)
-            .is_some_and(|run| run.contains("scripts/publish-staging.sh"))
-    });
-    assert!(
-        has_publish_run,
-        "publish-staging must delegate to scripts/publish-staging.sh"
-    );
+    // Whitelist the one promotion command. A direct Docker build, a build
+    // helper or an extra command in the same run step must all fail here.
+    let commands = steps
+        .iter()
+        .filter_map(Value::as_mapping)
+        .filter_map(|step| step.get("run").and_then(Value::as_str))
+        .collect::<Vec<_>>();
+    assert_eq!(commands, [r#"scripts/publish-staging.sh "$COMMIT_SHA""#]);
+}
+
+#[test]
+fn helm_rehearsals_run_on_pr_images_when_the_staging_build_is_skipped() {
+    let ci = read_ci_workflow();
+    let jobs = mapping(&ci, "jobs");
+    let required = needs_set(mapping(jobs, "required"));
+    for name in ["reel-helm-install", "reel-helm-upgrade"] {
+        let job = mapping(jobs, name);
+        assert!(required.contains(name));
+        let guard = str_field(job, "if");
+        assert!(
+            guard.contains("!cancelled()") && guard.contains("needs.images.result == 'success'"),
+            "{name} must check the image result explicitly because build-staging skips PRs"
+        );
+    }
 }
 
 #[test]

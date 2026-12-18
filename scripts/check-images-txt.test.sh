@@ -41,11 +41,13 @@ yq -i ".web.envoy.image.digest = \"$envoy_digest\"" "$chart/values.yaml"
 
 version="$(yq '.appVersion' "$chart/Chart.yaml")"
 coral="ghcr.io/withcoral/coral:$version"
+executor="ghcr.io/withcoral/coral-run-executor:$version"
 web="ghcr.io/withcoral/coral-web:$version"
 envoy="docker.io/envoyproxy/envoy@$envoy_digest"
 cat >"$REGISTRY_TABLE" <<EOF
 $coral coral-manifest
 $web web-manifest
+$executor executor-manifest
 $envoy envoy-manifest
 ghcr.io/withcoral/other:$version other-manifest
 EOF
@@ -54,9 +56,10 @@ EOF
 good=(
   "$envoy"
   "$web@$(digest web-manifest)"
+  "$executor@$(digest executor-manifest)"
   "$coral@$(digest coral-manifest)"
 )
-if [[ "$(scripts/chart-images.sh "$chart" | sort)" != "$(printf '%s\n' "$coral" "$web" "$envoy" | sort)" ]]; then
+if [[ "$(scripts/chart-images.sh "$chart" | sort)" != "$(printf '%s\n' "$coral" "$web" "$executor" "$envoy" | sort)" ]]; then
   echo "FAIL: the chart renders other images than this test expects:" >&2
   scripts/chart-images.sh "$chart" >&2
   exit 1

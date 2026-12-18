@@ -215,7 +215,7 @@ jobs:
           helm package "$work/listing/coral" --destination "$work"
 
       # Each image the listing's chart renders, from the image the release's
-      # chart renders in the same repository. coral and coral-web go by the
+      # chart renders in the same repository. Coral, Reef and the Run Executor go by the
       # digest that promote tagged and signed, as the whole image index, and
       # Envoy by the digest the chart pins. AWS takes images by tag only.
       - name: Copy the images
@@ -231,7 +231,7 @@ jobs:
               | yq -N '.spec.template.spec | (.initContainers // [], .containers // []) | .[] | .image | select(. != null)' \
               | sort -u
           }
-          # The repository's last path segment: coral, coral-web or envoy.
+          # The repository's last path segment: coral, coral-web, coral-run-executor or envoy.
           name() { local ref="${1%@*}"; ref="${ref##*/}"; echo "${ref%%:*}"; }
           git show "v${VERSION}:charts/coral/ci/default-values.yaml" > "$work/default-values.yaml"
           signer="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@refs/tags/v${VERSION}"

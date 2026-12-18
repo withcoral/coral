@@ -165,16 +165,20 @@ jobs:
             verify "${chart}@${digest}" "$identity"
             gh release download "v${version}" --repo "$GITHUB_REPOSITORY" \
               --pattern images.txt --dir "$into"
-            for name in coral coral-web; do
-              local pattern="ghcr\.io/withcoral/${name}:[^@]+@sha256:[0-9a-f]{64}"
-              if [ "$(grep -cxE "$pattern" "$into/images.txt" || true)" != 1 ]; then
-                echo "v${version}'s images.txt must pin ghcr.io/withcoral/${name} once." >&2
-                exit 1
+            # The signed chart determines whether a separate executor pin is required.
+            local values refs
+            values="$(helm show values "$into"/chart/coral-*.tgz)"
+            local flags=()
+            if [[ "$values" != *withcoral/coral-run-executor* ]]; then
+              flags+=(--allow-legacy)
+              if [[ "$into" == "$RUNNER_TEMP/release" ]]; then
+                echo "REEL_INSTALL_LEGACY_IMAGES=1" >> "$GITHUB_ENV"
               fi
-              local image
-              image="$(grep -xE "$pattern" "$into/images.txt")"
-              verify "ghcr.io/withcoral/${name}@${image##*@}" "$identity"
-            done
+            fi
+            refs="$(scripts/release-image-digests.sh "$into/images.txt" "${flags[@]}")"
+            while read -r image; do
+              verify "$image" "$identity"
+            done <<<"$refs"
           }
           if [ -n "$RELEASE" ]; then pull "$RELEASE" "$RUNNER_TEMP/release"; fi
           if [ -n "$UPGRADE_FROM" ]; then pull "$UPGRADE_FROM" "$RUNNER_TEMP/upgrade-from"; fi

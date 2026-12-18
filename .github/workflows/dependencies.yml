@@ -46,6 +46,8 @@ jobs:
         run: |
           set -euo pipefail
           tag="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
-          version="${tag#v}"
-          scripts/scan-images.sh "ghcr.io/withcoral/coral:${version}" \
-            "ghcr.io/withcoral/coral-web:${version}"
+          # The last release may predate the separate Run Executor.
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" -p images.txt
+          refs="$(scripts/release-image-digests.sh images.txt --allow-legacy)"
+          mapfile -t images <<<"$refs"
+          scripts/scan-images.sh "${images[@]}"

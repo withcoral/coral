@@ -7,9 +7,9 @@
 #
 # RELEASE is a folder holding the release workflow's chart artifact: one
 # packaged coral-<version>.tgz and images.txt. By default the script pulls
-# Coral's two images by the digests images.txt pins, and tags them
-# coral:release and coral-web:release for kind to load. With --air-gapped it
-# pulls nothing: the suite copies images.txt into its own registry.
+# Coral's three images by the digests images.txt pins, and tags them
+# coral:release, coral-run-executor:release and coral-web:release for kind to load.
+# With --air-gapped the suite copies images.txt into its own registry.
 #
 # Needs docker, unless --air-gapped.
 set -euo pipefail
@@ -39,17 +39,14 @@ settings=("REEL_INSTALL_CHART=${charts[0]}")
 if [[ -n "$air_gapped" ]]; then
   settings+=("REEL_INSTALL_IMAGES_TXT=$images")
 else
-  for name in coral coral-web; do
-    lines="$(grep -E "^ghcr\.io/withcoral/${name}:[^@]+@sha256:[0-9a-f]{64}$" "$images" || true)"
-    if [[ -z "$lines" || "$lines" == *$'\n'* ]]; then
-      echo "images.txt must pin ghcr.io/withcoral/${name} once, by tag and digest" >&2
-      exit 1
-    fi
-    # Pull by digest alone: before promote, the release's tag does not exist.
-    image="${lines%:*@*}@${lines##*@}"
+  # Pull by digest alone. Before promotion the release's tags do not exist.
+  refs="$("$(dirname "$0")/release-image-digests.sh" "$images")"
+  while read -r image; do
+    name="${image%@*}"
     docker pull --quiet "$image" >&2
-    docker tag "$image" "${name}:release" >&2
-  done
-  settings+=("REEL_INSTALL_CORAL_IMAGE=coral:release" "REEL_INSTALL_WEB_IMAGE=coral-web:release")
+    docker tag "$image" "${name##*/}:release" >&2
+  done <<<"$refs"
+  settings+=("REEL_INSTALL_CORAL_IMAGE=coral:release" "REEL_INSTALL_WEB_IMAGE=coral-web:release"
+             "REEL_INSTALL_EXECUTOR_IMAGE=coral-run-executor:release")
 fi
 printf '%s\n' "${settings[@]}"

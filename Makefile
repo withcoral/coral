@@ -6,6 +6,7 @@
 # Images build and test with Docker or Podman.
 CONTAINER_ENGINE ?= $(shell command -v docker >/dev/null 2>&1 && echo docker || echo podman)
 DOCKER_IMAGE ?= coral:local
+CORAL_EXECUTOR_DOCKER_IMAGE ?= coral-run-executor:local
 CORAL_WEB_DOCKER_IMAGE ?= coral-web:local
 DOCKER_NO_CACHE ?= 0
 
@@ -51,7 +52,7 @@ install:
 # Images
 # ----------------------------------------------------------------------------
 # docker-build compiles this checkout into the runtime image. docker-test
-# builds both images and starts them together on fresh state. image-scan
+# builds all three images and starts them together on fresh state. image-scan
 # builds nothing: it fails on a fixable critical vulnerability in the images
 # that docker-test built.
 #
@@ -62,6 +63,8 @@ install:
 #   CONTAINER_ENGINE=podman make docker-test
 
 docker-build:
+	@git_sha=$$(git rev-parse --short HEAD); \
+	$(image_build) --build-arg "CORAL_GIT_SHA=$$git_sha" --file docker/Dockerfile --target run-executor --tag "$(CORAL_EXECUTOR_DOCKER_IMAGE)" .
 	@git_sha=$$(git rev-parse --short HEAD); \
 	$(image_build) --build-arg "CORAL_GIT_SHA=$$git_sha" --file docker/Dockerfile --tag "$(DOCKER_IMAGE)" .
 
@@ -76,12 +79,12 @@ reef-docker-build: reef-image-checks
 # prerequisites concurrently and would start it against a half-built image.
 docker-test: docker-build reef-docker-build
 	CONTAINER_ENGINE="$(CONTAINER_ENGINE)" CORAL_IMAGE="$(DOCKER_IMAGE)" \
-	  CORAL_WEB_IMAGE="$(CORAL_WEB_DOCKER_IMAGE)" docker/image-test.sh
+	  CORAL_EXECUTOR_IMAGE="$(CORAL_EXECUTOR_DOCKER_IMAGE)" CORAL_WEB_IMAGE="$(CORAL_WEB_DOCKER_IMAGE)" docker/image-test.sh
 
 # Scans the images that docker-build and reef-docker-build tag. It builds
 # nothing: run it after them, as CI does after docker-test.
 image-scan:
-	CONTAINER_ENGINE="$(CONTAINER_ENGINE)" scripts/scan-images.sh "$(DOCKER_IMAGE)" "$(CORAL_WEB_DOCKER_IMAGE)"
+	CONTAINER_ENGINE="$(CONTAINER_ENGINE)" scripts/scan-images.sh "$(DOCKER_IMAGE)" "$(CORAL_EXECUTOR_DOCKER_IMAGE)" "$(CORAL_WEB_DOCKER_IMAGE)"
 
 rust-lint: lint-migrations lint-proto protocol-level proto-compat dependency-check ee-boundary
 	scripts/check-migrations.sh
