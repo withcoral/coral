@@ -19,7 +19,9 @@ pub(crate) mod oauth_client;
 mod oauth_failure;
 pub use oauth_failure::{AuthorizationDiscoveryFailure, TokenExchangeFailure};
 mod secret_references;
+mod state;
 pub use oauth_client::{OAuthClientAuthentication, OAuthClientConfiguration, OAuthClientStatus};
+use state::{AuthorizationPhase, LoadedAccount, LoadedAuthorization, TerminatedAuthorization};
 #[cfg(test)]
 mod management_tests;
 pub(crate) mod oauth_client_secret_repository;
@@ -94,41 +96,6 @@ pub enum AuthorizationState {
     /// The host deadline elapsed.
     Expired,
 }
-impl TryFrom<String> for AuthorizationState {
-    type Error = Error;
-    fn try_from(value: String) -> Result<Self, Error> {
-        Self::parse(&value)
-    }
-}
-
-impl AuthorizationState {
-    const fn is_open(self) -> bool {
-        matches!(self, Self::Pending | Self::Exchanging)
-    }
-    const fn as_storage_str(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Exchanging => "exchanging",
-            Self::Succeeded => "succeeded",
-            Self::Failed => "failed",
-            Self::Canceled => "canceled",
-            Self::Expired => "expired",
-        }
-    }
-    fn parse(value: &str) -> Result<Self, Error> {
-        match value {
-            "pending" => Ok(Self::Pending),
-            "exchanging" => Ok(Self::Exchanging),
-            "succeeded" => Ok(Self::Succeeded),
-            "failed" => Ok(Self::Failed),
-            "canceled" => Ok(Self::Canceled),
-            "expired" => Ok(Self::Expired),
-            _ => Err(Error::CorruptData(
-                "stored authorization state is not known".into(),
-            )),
-        }
-    }
-}
 
 /// Safe progress; never contains tokens, PKCE verifier, or token response data.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,17 +133,6 @@ impl Authorization {
     pub fn failure_code(&self) -> Option<&str> {
         self.failure_code.as_deref()
     }
-}
-
-/// Owner-only credential readiness and the accepted OAuth grant, never token material.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CredentialStatus {
-    /// Whether this OAuth grant supports automatic refresh.
-    pub automatic_refresh: Option<bool>,
-    /// Permanent rejection or incompatibility requires a new authorization.
-    pub requires_authorization: bool,
-    /// The Reported Grant, verbatim, so authorized humans can read what the service granted.
-    pub granted_scope: String,
 }
 
 /// Secret-free retained credential selection for one Invocation.
@@ -286,7 +242,7 @@ impl CredentialMaterial {
 /// Durable host authorization Module, composed with explicit credential storage.
 #[derive(Clone)]
 pub struct AccountModule {
-    providers: ProviderModule,
+    pub(crate) providers: ProviderModule,
     vault: CredentialVault,
     /// The stores this deployment defines. Grants decide which a Workspace may name.
     secret_stores: coral_secret_store::SecretStores,
@@ -351,100 +307,6 @@ struct AuthorizationReplay {
     actor_user_id: coral_workspace::UserId,
     provider_id: ProviderId,
     request: AuthorizationRequest,
-}
-
-struct LoadedAuthorization {
-    automatic_refresh: Option<bool>,
-    id: AuthorizationId,
-    provider_id: ProviderId,
-    actor_user_id: coral_workspace::UserId,
-    state: AuthorizationState,
-    contract: ProviderCredentialContract,
-    account_id: Option<ProviderAccountId>,
-    authorization_url: Option<String>,
-    user_code: Option<String>,
-    private_flow: Option<String>,
-    expires_at: UnixNanos,
-    intent: intent::AuthorizationIntent,
-    failure_code: Option<String>,
-    granted_scope: Option<String>,
-}
-impl LoadedAuthorization {
-    fn is_user_caller(&self) -> bool {
-        self.intent.is_user()
-    }
-
-    fn view(&self) -> Authorization {
-        Authorization {
-            user_code: (self.state.is_open()
-                && matches!(
-                    self.contract.authentication(),
-                    coral_catalog::AuthenticationConfiguration::OAuthDeviceCode { .. }
-                ))
-            .then(|| self.user_code.clone().unwrap_or_default()),
-            provider_id: self.provider_id.clone(),
-            scope: match self.intent.caller() {
-                Some(intent::Caller::Agent(agent)) => AccountScope::Agent(agent),
-                Some(intent::Caller::User(_)) => AccountScope::User,
-                None => AccountScope::Shared,
-            },
-            automatic_refresh: self.automatic_refresh,
-            id: self.id,
-            state: self.state,
-            account_id: self.account_id,
-            // Projection alone grants no navigation authority. Only the checked
-            // issuance path may populate this field after releasing persistence.
-            authorization_url: None,
-            consent_rejected: false,
-            expires_at: self.expires_at,
-            failure_code: self.failure_code.clone(),
-            granted_scope: self.granted_scope.clone().unwrap_or_default(),
-            credential_fields: self
-                .contract
-                .authentication()
-                .credential_prompts(&std::collections::BTreeMap::new()),
-        }
-    }
-}
-
-struct LoadedAccount {
-    automatic_refresh: Option<bool>,
-    id: ProviderAccountId,
-    provider_id: ProviderId,
-    workspace_id: WorkspaceId,
-    material_revision: String,
-    authorization_version: String,
-    contract: ProviderCredentialContract,
-    encrypted_credentials: String,
-    /// The Secret References stored for this Account's fields. Decoded only for
-    /// a dispatch, so a bad value leaves that Account unusable and every other
-    /// read intact.
-    secret_references: Option<repository::StoredReferences>,
-    user_id: Option<coral_workspace::UserId>,
-    agent_id: Option<coral_workspace::PrincipalId>,
-    requires_authorization: bool,
-    disconnected: bool,
-    granted_scope: String,
-    refresh_attempt_id: Option<String>,
-    refresh_deadline: Option<UnixNanos>,
-    /// When the sealed OAuth access token expires, beside the material, so a
-    /// decision reads it without opening the material. `None` for material
-    /// that does not expire, or that was sealed before the column existed.
-    token_expires_at: Option<UnixNanos>,
-}
-
-impl LoadedAccount {
-    fn requires_authorization_for(&self, contract: &ProviderCredentialContract) -> bool {
-        self.requires_authorization || &self.contract != contract
-    }
-
-    /// Whether this row is still the Account an Invocation selected: the
-    /// same Account and authorization, usable under the retained contract.
-    fn matches_evidence(&self, evidence: &CredentialEvidence) -> bool {
-        self.id == evidence.account_id
-            && self.authorization_version == evidence.authorization_version
-            && !self.requires_authorization_for(&evidence.contract)
-    }
 }
 
 impl AccountModule {
@@ -534,28 +396,6 @@ impl AccountModule {
         self
     }
 
-    /// Starts a durable authorization for secret entry against the active contract.
-    /// Exact management-request replay recovers the same authorization after response loss.
-    /// # Errors
-    /// Requires current Owner authority and a supported non-OAuth credential contract.
-    pub async fn start_secret(
-        &self,
-        context: &ChangeContext,
-        owner: &WorkspaceId,
-        provider_id: &ProviderId,
-        request_id: crate::ManagementRequestId,
-    ) -> Result<Authorization, Error> {
-        self.start(
-            context,
-            owner,
-            provider_id,
-            request_id,
-            None,
-            &AuthorizationTarget::Shared,
-        )
-        .await
-    }
-
     #[expect(
         clippy::too_many_lines,
         reason = "one acceptance transaction owns exact replay, authority, pinned contract, and lifecycle evidence"
@@ -602,7 +442,9 @@ impl AccountModule {
         let user_owned = caller
             .as_ref()
             .is_some_and(|(_, caller)| matches!(caller, Caller::User(_)))
-            || reconnect.as_ref().is_some_and(|row| row.user_id.is_some());
+            || reconnect
+                .as_ref()
+                .is_some_and(|row| row.user_id().is_some());
         let authority = if user_owned {
             scope_authority
         } else {
@@ -641,11 +483,7 @@ impl AccountModule {
             .ok_or(Error::ProviderNotFound)?;
         crate::change::ProviderChange::AuthorizeAccount.permit(access.call_root())?;
         let (account, caller, kind) = if let Some(row) = reconnect {
-            let caller = row
-                .user_id
-                .clone()
-                .map(Caller::User)
-                .or_else(|| row.agent_id.clone().map(Caller::Agent));
+            let caller = row.caller.clone();
             (row, caller, ConnectionIntent::Replace)
         } else {
             let caller = if let Some((target_provider, caller)) = caller {
@@ -664,7 +502,7 @@ impl AccountModule {
             let row =
                 repository::ensure_account(&mut tx, owner, provider_id, caller.as_ref(), &contract)
                     .await?;
-            if !row.disconnected {
+            if !row.is_disconnected() {
                 return Err(Error::AccountRequired);
             }
             (row, caller, ConnectionIntent::Initial)
@@ -689,7 +527,7 @@ impl AccountModule {
         {
             let mut row = load_authorization(&mut tx, owner, id).await?;
             expire(&mut tx, context, owner, authority, &mut row).await?;
-            if row.state.is_open() {
+            if row.is_open() {
                 pending += 1;
             }
         }
@@ -697,26 +535,19 @@ impl AccountModule {
             return Err(Error::PendingAuthorizationLimit);
         }
         let id = AuthorizationId(Uuid::new_v4());
-        let (authorization_url, private_flow) = self.prepare_oauth(id, owner, &contract, oauth)?;
+        let pending_flow = self.prepare_oauth(id, owner, &contract, oauth)?;
         let expires_at = context
             .occurred_at()
             .checked_add(AUTHORIZATION_LIFETIME)
             .ok_or(Error::Internal(crate::InternalFault::Overflow))?;
         let row = LoadedAuthorization {
-            automatic_refresh: None,
             id,
             provider_id: provider_id.clone(),
             actor_user_id: actor.user_id().clone(),
-            state: AuthorizationState::Pending,
             contract,
-            account_id: None,
-            authorization_url,
-            user_code: None,
-            private_flow,
             expires_at,
             intent,
-            failure_code: None,
-            granted_scope: None,
+            phase: AuthorizationPhase::Pending(pending_flow),
         };
         repository::insert_authorization(&mut tx, owner, &request_id, &request_input, &row).await?;
         if matches!(
@@ -791,9 +622,7 @@ impl AccountModule {
             view.credential_fields = row.contract.authentication().credential_prompts(&presented);
         }
         tx.commit().await?;
-        if row.state == AuthorizationState::Pending
-            && let Some(address) = row.authorization_url.as_deref()
-        {
+        if let Some(address) = row.pending_consent_url() {
             match self.providers.consent.issue(address).await {
                 Ok(navigation) => view.authorization_url = Some(navigation),
                 Err(Error::ConsentDestinationRejected) => view.consent_rejected = true,
@@ -827,7 +656,7 @@ impl AccountModule {
         owner: &WorkspaceId,
         id: AuthorizationId,
     ) -> Result<Authorization, Error> {
-        self.end_authorization(context, owner, id, AuthorizationState::Canceled, None)
+        self.end_authorization(context, owner, id, TerminatedAuthorization::Canceled, None)
             .await
     }
 
@@ -836,7 +665,7 @@ impl AccountModule {
         context: &ChangeContext,
         owner: &WorkspaceId,
         id: AuthorizationId,
-        state: AuthorizationState,
+        outcome: TerminatedAuthorization,
         failure_code: Option<&'static str>,
     ) -> Result<Authorization, Error> {
         let actor = context.actor();
@@ -846,14 +675,14 @@ impl AccountModule {
         self.check_authorization_actor(&mut tx, actor, owner, &row)
             .await?;
         expire(&mut tx, context, owner, authority, &mut row).await?;
-        if row.state.is_open() {
+        if row.is_open() {
             finish_authorization(
                 &mut tx,
                 context,
                 owner,
                 authority,
                 &mut row,
-                state,
+                outcome,
                 failure_code,
             )
             .await?;
@@ -1051,19 +880,14 @@ pub async fn retained_account_fact_in_transaction(
     if caller.is_some()
         && row
             .as_ref()
-            .filter(|row| !row.disconnected)
+            .filter(|row| !row.is_disconnected())
             .map(|row| &row.authorization_version)
             != Some(&evidence.authorization_version)
     {
         return Err(Error::AccountAuthorizationChanged);
     }
-    let row = row
-        .filter(|row| row.matches_evidence(evidence))
-        .ok_or(Error::AccountRequired)?;
-    Ok(RetainedAccountFact {
-        refresh_claimed: row.refresh_attempt_id.is_some(),
-        token_expires_at: row.token_expires_at,
-    })
+    let row = row.ok_or(Error::AccountRequired)?;
+    Ok(row.retained(evidence)?.retained_fact())
 }
 
 #[expect(
@@ -1156,10 +980,10 @@ async fn finish_authorization(
     owner: &WorkspaceId,
     authority: AuthoritySource,
     row: &mut LoadedAuthorization,
-    state: AuthorizationState,
+    outcome: TerminatedAuthorization,
     failure_code: Option<&'static str>,
 ) -> Result<(), Error> {
-    repository::end_authorization(tx, owner, row, state, failure_code).await?;
+    repository::end_authorization(tx, owner, row, outcome, failure_code).await?;
     event_visible_to(
         tx,
         context,
@@ -1168,17 +992,14 @@ async fn finish_authorization(
         LifecycleAction::AccountAuthorizationCompleted,
         row.is_user_caller().then_some(&row.actor_user_id),
         &row.id.to_string(),
-        if state == AuthorizationState::Canceled {
+        if outcome == TerminatedAuthorization::Canceled {
             LifecycleOutcome::Accepted
         } else {
             LifecycleOutcome::Failed
         },
     )
     .await?;
-    row.state = state;
-    row.failure_code = failure_code.map(str::to_string);
-    row.granted_scope = None;
-    row.automatic_refresh = None;
+    row.transition_terminated(outcome, failure_code);
     Ok(())
 }
 async fn expire(
@@ -1188,14 +1009,14 @@ async fn expire(
     authority: AuthoritySource,
     row: &mut LoadedAuthorization,
 ) -> Result<(), Error> {
-    if row.state.is_open() && context.occurred_at() >= row.expires_at {
+    if row.is_open() && context.occurred_at() >= row.expires_at {
         finish_authorization(
             tx,
             context,
             owner,
             authority,
             row,
-            AuthorizationState::Expired,
+            TerminatedAuthorization::Expired,
             None,
         )
         .await?;
@@ -1227,7 +1048,7 @@ mod access_removal;
 mod agent;
 pub use access_removal::retire_for_access_removal_in_transaction;
 mod deletion;
-pub use deletion::delete_workspace_provider_current_in_transaction;
+pub(crate) use deletion::delete_workspace_provider_current_in_transaction;
 mod caller;
 mod connection;
 mod personal;
@@ -1250,13 +1071,15 @@ pub mod history_repository;
 mod repository;
 pub(crate) mod setup;
 mod setup_oauth;
-pub(crate) use setup_oauth::{SetupActor, end_in_transaction as end_setup_in_transaction};
+pub(crate) use setup_oauth::{
+    SetupActor, end_in_transaction as end_setup_in_transaction, finish_publication,
+};
 pub(crate) mod setup_repository;
 pub(crate) mod update;
 mod update_repository;
 pub use setup::{
-    ProviderSetupInspection, SetupAuthentication, SetupAuthorization, SetupAuthorizationCompletion,
-    SetupAuthorizationState, SetupConnectReadiness, SetupOAuthClient, SetupPublication,
+    ProviderSetupInspection, SetupAuthentication, SetupAuthorization, SetupAuthorizationState,
+    SetupConnectReadiness, SetupOAuthClient, SetupPublication,
 };
 #[cfg(test)]
 mod input;
@@ -1273,14 +1096,14 @@ pub(crate) async fn cancel_obsolete_authorizations(
     connection::end_for_configuration(tx, owner, provider, context, authority).await?;
     for (scope, id) in repository::provider_open_authorizations(tx, owner, provider).await? {
         let mut row = load_authorization(tx, &scope, id).await?;
-        if row.state.is_open() {
+        if row.is_open() {
             finish_authorization(
                 tx,
                 context,
                 &scope,
                 authority,
                 &mut row,
-                AuthorizationState::Canceled,
+                TerminatedAuthorization::Canceled,
                 Some("configuration_changed"),
             )
             .await?;

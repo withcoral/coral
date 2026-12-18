@@ -1,8 +1,8 @@
 //! Durable Task lifecycle and Principal-specific visibility for Coral.
 //!
 //! This private domain Module is the transport-neutral Interface for starting,
-//! ending, and inspecting Tasks and orchestrating attributed commands above the
-//! Task-free Tools, Search, and Run modules. It generates every Task identity, preserves
+//! ending, and inspecting Tasks and orchestrating attributed Run submissions
+//! above the Task-free Run module. It generates every Task identity, preserves
 //! Workspace and Principal attribution, bounds declared intent, and owns the
 //! one-way transition to a terminal success or failure outcome.
 //!
@@ -19,9 +19,8 @@
 //!   nothing.
 //! - [`TaskModule::get`] and [`TaskModule::list`] apply Principal-specific
 //!   confidentiality through the same Interface used by callers.
-//! - [`TaskCommands`] begins an attempt before work and commits owning mutations,
-//!   typed associations, and completion in one transaction. Search responses are
-//!   retained completely before returning success; other owning content is linked.
+//! - [`TaskCommands`] begins a submission attempt before admission and commits
+//!   Run acceptance, Task association, and attempt completion in one transaction.
 //! - [`TaskModule::activity_roots`] and [`TaskModule::activity_interactions`] read bounded
 //!   summary-only hierarchy pages. Exact scope checks do not browse or count neighbors.
 //!   Context impact sums all retained discovery response bytes and accepted Run totals,
@@ -73,7 +72,7 @@ mod interaction_repository;
 mod repository;
 mod retention;
 mod types;
-pub mod usage_repository;
+pub mod usage;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub use commands::RetainedChange;
 pub use commands::TaskCommands;
@@ -95,8 +94,8 @@ use coral_workspace::{
 
 pub use error::Error;
 pub use types::{
-    FoundTaskId, TASK_FEEDBACK_MAX_CHARS, TASK_INTENT_MAX_CHARS, Task, TaskId, TaskIntent,
-    TaskOutcome,
+    FoundTaskId, INTENT_QUERY_MAX_CHARS, INTENT_QUERY_MIN_CHARS, IntentQuery, MatchingRuns,
+    TASK_FEEDBACK_MAX_CHARS, TASK_INTENT_MAX_CHARS, Task, TaskId, TaskIntent, TaskOutcome,
 };
 
 /// Durable Task lifecycle and visibility Module.
@@ -267,6 +266,26 @@ impl TaskModule {
         let task = interaction_repository::run_task(&mut transaction, workspace_id, run_id).await?;
         transaction.commit().await?;
         Ok(task)
+    }
+
+    /// Whether the Run was submitted by a Sub-agent in this Workspace.
+    /// The caller already acts as the Run's Principal.
+    /// # Errors
+    /// Returns a persistence failure.
+    pub async fn run_started_by_sub_agent(
+        &self,
+        workspace_id: &WorkspaceId,
+        run_id: &coral_run::RunId,
+    ) -> Result<bool, Error> {
+        let mut transaction = self.database.begin_read_snapshot().await?;
+        let started = interaction_repository::run_started_by_sub_agent(
+            &mut transaction,
+            workspace_id,
+            run_id,
+        )
+        .await?;
+        transaction.commit().await?;
+        Ok(started)
     }
 
     /// [`Self::hold_open_in_transaction`], with `refused` deciding what a

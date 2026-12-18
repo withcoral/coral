@@ -82,7 +82,7 @@ test('Local activity streams new records without a sign-in ceremony or a load bu
           // Decide from the Approvals row, without opening the review.
           await page.goto(`/${workspace.name}/approvals`)
           await page
-            .getByRole('table', { name: 'Pending approvals', exact: true })
+            .getByRole('list', { name: 'Pending approvals', exact: true })
             .getByRole('button', { name: /^Decline: / })
             .click()
           await expect

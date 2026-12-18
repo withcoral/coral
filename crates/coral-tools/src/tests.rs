@@ -6,14 +6,17 @@ use std::time::Duration;
 use tokio::sync::Notify;
 
 use coral_catalog::ToolAccessState;
+use coral_run_executor::{
+    AnalysisError, CompileError, CompilerClient, Diagnostics as CompilerDiagnostics,
+    Unavailable as CompilerUnavailable,
+};
 use coral_test_support::{TestDatabase, provision_user as organization_user};
-use coral_v8::CompileFailure;
+use coral_v8::AuthoredToolCompilation;
 use coral_workspace::{
     AuthenticatedPrincipal, IfMatch, OrganizationRole, RequestId, TraceId, WorkspaceDisplayName,
     WorkspaceModule, WorkspaceRole,
 };
 
-use crate::authoring::{AuthoredToolCompiler, PreparedAuthoredTool};
 use crate::{
     AuthoredToolDescription, AuthoredToolSource, Error,
     LifecycleAction as PrivateToolLifecycleAction, PrivateToolChangeContext, PrivateToolDeletion,
@@ -667,15 +670,6 @@ async fn only_designated_owners_inspect_and_delete_agent_private_tools_without_a
             .id(),
         agent_private_tool.id()
     );
-    assert_eq!(
-        fixture
-            .inspection
-            .list_agent(&workspace_owner, &workspace_id, &agent_id)
-            .await
-            .expect("Workspace Owner lists Agent tools")
-            .as_slice(),
-        std::slice::from_ref(&agent_private_tool)
-    );
 
     let owner_private_tool = fixture
         .private_tools
@@ -734,13 +728,6 @@ async fn only_designated_owners_inspect_and_delete_agent_private_tools_without_a
     ));
     assert!(matches!(
         fixture
-            .inspection
-            .list_agent(&member, &workspace_id, &agent_id)
-            .await,
-        Err(Error::PermissionDenied(_))
-    ));
-    assert!(matches!(
-        fixture
             .delete_agent(
                 &private_tool_change(member, 36, 'b'),
                 &workspace_id,
@@ -760,13 +747,6 @@ async fn only_designated_owners_inspect_and_delete_agent_private_tools_without_a
         .await,
     );
     // An Organization Owner without a Membership is denied like any non-Member.
-    assert!(matches!(
-        fixture
-            .inspection
-            .list_agent(&organization_owner, &workspace_id, &agent_id)
-            .await,
-        Err(Error::Workspace(coral_workspace::Error::WorkspaceNotFound))
-    ));
     assert!(matches!(
         fixture
             .inspection
@@ -980,13 +960,17 @@ async fn upgrade_keeps_each_saved_function_as_its_owners_private_tool() {
     assert_eq!(
         fixture
             .inspection
-            .list_agent(&owner, &workspace_id, &agent_id)
+            .get_agent(
+                &owner,
+                &workspace_id,
+                &agent_id,
+                &PrivateToolPath::parse("ops.lookup").expect("path"),
+            )
             .await
-            .expect("the Owner lists the Agent's Private Tools")
-            .iter()
-            .map(|tool| tool.path().as_str())
-            .collect::<Vec<_>>(),
-        ["ops.lookup"]
+            .expect("the Owner inspects the Agent's Private Tool")
+            .path()
+            .as_str(),
+        "ops.lookup"
     );
 }
 
@@ -1064,36 +1048,44 @@ async fn a_compile_failure_keeps_its_cause_and_saves_nothing() {
 
     for (failure, kind, rejection) in [
         (
-            CompileFailure::Rejected("scripted rejection".to_string()),
+            CompileError::Diagnostics(CompilerDiagnostics::Message {
+                kind: "compilation",
+                message: "scripted rejection".to_string(),
+            }),
             "private_tool_admission",
             Some("private_tool_admission_failed"),
         ),
         (
-            CompileFailure::Busy,
+            CompileError::Unavailable(CompilerUnavailable::Busy),
             "compiler_busy",
             Some("authoring_compiler_busy"),
         ),
         (
-            CompileFailure::TimedOut,
+            CompileError::TimedOut,
             "private_tool_compilation_timed_out",
             Some("private_tool_compilation_timed_out"),
         ),
-        (CompileFailure::Stopped, "compiler_worker_stopped", None),
         (
-            CompileFailure::NoCompiler,
+            CompileError::Unavailable(CompilerUnavailable::Stopped),
+            "compiler_worker_stopped",
+            None,
+        ),
+        (
+            CompileError::Unavailable(CompilerUnavailable::NoCompiler),
             "no_compiler",
             Some("authoring_compiler_unavailable"),
         ),
         (
-            CompileFailure::Failed("engine"),
+            CompileError::Unavailable(CompilerUnavailable::Failed("engine")),
             "compiler_unavailable",
             None,
         ),
     ] {
-        let module = PrivateToolModule::with_compiler(
+        let module = PrivateToolModule::with_compiler_client(
             fixture.database.clone(),
             fixture.workspaces.clone(),
-            Arc::new(GatedAuthoredToolCompiler::failing(failure)),
+            Arc::new(GatedCompilerClient::failing(failure)),
+            coral_test_support::TEST_COMPILATION_TIMEOUT,
         );
         let error = module
             .save(
@@ -1157,10 +1149,11 @@ async fn a_save_whose_intent_the_path_refuses_never_compiles_and_changes_nothing
         .await
         .expect("the first save");
     // Every compile times out, so only a check before it can refuse.
-    let timing_out = PrivateToolModule::with_compiler(
+    let timing_out = PrivateToolModule::with_compiler_client(
         fixture.database.clone(),
         fixture.workspaces.clone(),
-        Arc::new(GatedAuthoredToolCompiler::failing(CompileFailure::TimedOut)),
+        Arc::new(GatedCompilerClient::failing(CompileError::TimedOut)),
+        coral_test_support::TEST_COMPILATION_TIMEOUT,
     );
     let missing = PrivateToolPath::parse("reports.missing").expect("path");
     let current = fixture
@@ -1265,10 +1258,11 @@ async fn a_save_whose_intent_the_path_refuses_never_compiles_and_changes_nothing
 async fn concurrent_first_saves_serialize_virtual_namespace_conflicts() {
     let fixture = PrivateToolTestModules::new().await;
     let (workspace_id, principal) = fixture.user_workspace("user:path-conflict-race").await;
-    let private_tools = PrivateToolModule::with_compiler(
+    let private_tools = PrivateToolModule::with_compiler_client(
         fixture.database.clone(),
         fixture.workspaces.clone(),
-        Arc::new(GatedAuthoredToolCompiler::paired()),
+        Arc::new(GatedCompilerClient::paired()),
+        coral_test_support::TEST_COMPILATION_TIMEOUT,
     );
 
     let first_module = private_tools.clone();
@@ -1321,11 +1315,12 @@ async fn concurrent_first_saves_serialize_virtual_namespace_conflicts() {
 async fn private_tool_compilation_holds_no_write_transaction_and_rechecks_active_workspace() {
     let fixture = PrivateToolTestModules::new().await;
     let (workspace_id, principal) = fixture.user_workspace("user:authoring-race").await;
-    let (compiler, compiling, release) = GatedAuthoredToolCompiler::held();
-    let blocked_private_tools = PrivateToolModule::with_compiler(
+    let (compiler, compiling, release) = GatedCompilerClient::held();
+    let blocked_private_tools = PrivateToolModule::with_compiler_client(
         fixture.database.clone(),
         fixture.workspaces.clone(),
         Arc::new(compiler),
+        coral_test_support::TEST_COMPILATION_TIMEOUT,
     );
     let saving_module = blocked_private_tools.clone();
     let saving_workspace = workspace_id.clone();
@@ -1939,11 +1934,11 @@ async fn one_users_private_tools_at_the_same_path_stay_scoped_to_each_workspace(
 
 /// Compiles every source to one fixed declaration once its gate opens. The
 /// gate blocks, so it waits on a blocking worker as a compiler does.
-struct GatedAuthoredToolCompiler {
-    gate: Arc<dyn Fn() -> Result<(), CompileFailure> + Send + Sync>,
+struct GatedCompilerClient {
+    gate: Arc<dyn Fn() -> Result<(), CompileError> + Send + Sync>,
 }
 
-impl GatedAuthoredToolCompiler {
+impl GatedCompilerClient {
     /// Each compilation waits until a second one reaches the gate.
     fn paired() -> Self {
         let barrier = Barrier::new(2);
@@ -1964,11 +1959,12 @@ impl GatedAuthoredToolCompiler {
         let compiler = Self {
             gate: Arc::new(move || {
                 started.notify_one();
+                let stopped = || CompileError::Unavailable(CompilerUnavailable::Stopped);
                 released
                     .lock()
-                    .map_err(|error| error.to_string())?
+                    .map_err(|_error| stopped())?
                     .recv()
-                    .map_err(|error| error.to_string())?;
+                    .map_err(|_error| stopped())?;
                 Ok(())
             }),
         };
@@ -1976,7 +1972,7 @@ impl GatedAuthoredToolCompiler {
     }
 
     /// Compilation always ends in `failure`.
-    fn failing(failure: CompileFailure) -> Self {
+    fn failing(failure: CompileError) -> Self {
         Self {
             gate: Arc::new(move || Err(failure.clone())),
         }
@@ -1984,38 +1980,49 @@ impl GatedAuthoredToolCompiler {
 }
 
 #[async_trait::async_trait]
-impl AuthoredToolCompiler for GatedAuthoredToolCompiler {
+impl CompilerClient for GatedCompilerClient {
     async fn analyze(
         &self,
-        _deadline: std::time::Instant,
+        _time_left: Duration,
+        sources: &[coral_v8::AnalyzedSource],
+    ) -> Result<Vec<coral_v8::SourceReferences>, AnalysisError> {
+        Ok(sources
+            .iter()
+            .map(|_| coral_v8::SourceReferences::default())
+            .collect())
+    }
+
+    async fn compile(
+        &self,
+        _time_left: Duration,
         _source: &str,
-    ) -> Option<coral_v8::SourceReferences> {
-        None
+        _linked_tools: &[coral_v8::LinkedToolSource],
+        _builtin_tools: &coral_v8::BuiltinTools,
+        _callable: Option<&[String]>,
+    ) -> Result<coral_v8::CompiledProgram, CompileError> {
+        unreachable!("authored tools never call CompilerClient::compile")
     }
 
     async fn prepare(
         &self,
-        _deadline: std::time::Instant,
+        _time_left: Duration,
         _source: &str,
+        _builtin_tools: &coral_v8::BuiltinTools,
         _declarations: Option<&coral_v8::CoralDeclarations>,
-    ) -> Result<PreparedAuthoredTool, CompileFailure> {
+    ) -> Result<AuthoredToolCompilation, CompileError> {
         let gate = Arc::clone(&self.gate);
         tokio::task::spawn_blocking(move || gate())
             .await
-            .map_err(|_join_error| CompileFailure::Stopped)??;
-        Ok(PreparedAuthoredTool {
-            declaration: crate::AuthoredToolDeclaration::from_compiler(
-                "declare const _default: () => number;\nexport default _default;\n",
-            )?,
-            declaration_field_projection: crate::AuthoredToolDeclarationFieldProjection::Ready(
-                Vec::new(),
-            ),
-            diagnostics: Vec::new(),
-            diagnostics_truncated: false,
-            linked: Vec::new(),
-            tools: coral_v8::ToolReferences::default(),
-            not_data: None,
-        })
+            .map_err(|_join_error| CompileError::Unavailable(CompilerUnavailable::Stopped))??;
+        Ok(AuthoredToolCompilation::new(
+            "declare const _default: () => number;\nexport default _default;\n".to_string(),
+            Ok(Vec::new()),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            coral_v8::ToolReferences::default(),
+            None,
+        ))
     }
 }
 
@@ -2035,9 +2042,11 @@ impl PrivateToolTestModules {
     }
 
     async fn on_plan(plan: &coral_db::MigrationPlan) -> Self {
-        let compiler = coral_run_executor::InProcessCompiler::new(crate::IsolateLimits::default())
-            .expect("start Private Tool compiler");
-        Self::compiling_through(plan, Arc::new(compiler)).await
+        Self::compiling_through(
+            plan,
+            coral_run_executor::testing::LazyTestCompiler::client(),
+        )
+        .await
     }
 
     async fn compiling_through(
@@ -2196,13 +2205,12 @@ async fn an_agents_authority_is_checked_on_the_modules_clock() {
         .private_tools
         .clone()
         .with_clock(Arc::new(clock.clone()));
-    let shared_tools = crate::SharedToolModule::new(
+    let shared_tools = crate::SharedToolModule::with_compiler_client(
         fixture.database.clone(),
         fixture.workspaces.clone(),
-        crate::IsolateLimits::default(),
+        coral_run_executor::testing::LazyTestCompiler::client(),
         coral_test_support::TEST_COMPILATION_TIMEOUT,
     )
-    .expect("start the Shared Tool compiler")
     .with_clock(Arc::new(clock.clone()));
     let (workspace_id, owner) = fixture.user_workspace("user:clock-owner").await;
     let workspaces = &fixture.workspaces;
@@ -2271,15 +2279,17 @@ async fn an_agents_authority_is_checked_on_the_modules_clock() {
     assert!(expired(delete("kept").await.map(drop)));
     assert!(expired(get("kept").await.map(drop)));
     assert!(expired(list_shared().await.map(drop)));
-    assert_eq!(
-        fixture
-            .inspection
-            .list_agent(&owner, &workspace_id, agent.principal().id())
-            .await
-            .unwrap(),
-        [kept],
-        "a refusal changes nothing"
-    );
+    let id = agent.principal().id();
+    let inspection = &fixture.inspection;
+    let kept_path = PrivateToolPath::parse("kept").unwrap();
+    let late_path = PrivateToolPath::parse("late").unwrap();
+    let current = inspection.get_agent(&owner, &workspace_id, id, &kept_path);
+    assert_eq!(current.await.unwrap(), kept, "a refusal changes nothing");
+    let absent = inspection.get_agent(&owner, &workspace_id, id, &late_path);
+    assert!(matches!(
+        absent.await,
+        Err(Error::NotFound(AuthoredToolKind::Private))
+    ));
 }
 
 #[tokio::test]
@@ -2306,11 +2316,12 @@ async fn agent_authoring_rechecks_lifecycle_and_keeps_previous_source_and_events
             )
             .await
             .unwrap();
-        let (compiler, compiling, release) = GatedAuthoredToolCompiler::held();
-        let module = PrivateToolModule::with_compiler(
+        let (compiler, compiling, release) = GatedCompilerClient::held();
+        let module = PrivateToolModule::with_compiler_client(
             fixture.database.clone(),
             fixture.workspaces.clone(),
             Arc::new(compiler),
+            coral_test_support::TEST_COMPILATION_TIMEOUT,
         );
         let caller = agent.clone();
         let target = workspace_id.clone();
@@ -2384,12 +2395,6 @@ async fn agent_authoring_rechecks_lifecycle_and_keeps_previous_source_and_events
 async fn list_pages_only_the_callers_own_private_tools_in_one_workspace() {
     let fixture = PrivateToolTestModules::new().await;
     let organization = coral_workspace::OrganizationModule::new(fixture.database.clone());
-    let administrator = organization_user(
-        fixture.database.clone(),
-        "user:list-admin",
-        OrganizationRole::Owner,
-    )
-    .await;
     let (workspace_id, owner) = fixture.user_workspace("user:list-owner").await;
     let owner_user = owner.authenticated_user().expect("owner User").clone();
     let (other_workspace, _) = fixture.user_workspace("user:list-elsewhere").await;
@@ -2600,19 +2605,11 @@ async fn list_pages_only_the_callers_own_private_tools_in_one_workspace() {
         entries
     };
     let before = entries().await;
-    let membership = organization
+    organization
         .provision_login(&change(member_user.clone(), 30, 'd'))
         .await
         .expect("current Organization Membership");
-    organization
-        .set_enabled(
-            &change(administrator, 31, 'e'),
-            member_user.user_id(),
-            &IfMatch::version(membership.version()),
-            false,
-        )
-        .await
-        .expect("disable Member");
+    coral_test_support::set_upstream_disabled(&fixture.database, member_user.user_id(), true).await;
     assert!(matches!(
         list(&member, None, 100).await,
         Err(Error::Workspace(coral_workspace::Error::WorkspaceNotFound))

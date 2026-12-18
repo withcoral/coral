@@ -1,7 +1,7 @@
 import { data, useNavigation, useOutletContext } from 'react-router'
 import type { Route } from './+types/tools-selection'
 import type { ToolsData } from './tools'
-import { agentName, managementFailure, privateHeaders } from '@/lib/management.server'
+import { agentName, managementFailure } from '@/lib/management.server'
 import { privateToolDetail } from '@/lib/private-tools.server'
 import { sharedToolDetail } from '@/lib/shared-tools.server'
 import { providerName, toolDetail, uuidOr404 } from '@/lib/providers.server'
@@ -29,7 +29,7 @@ export async function loader({ context, params }: Route.LoaderArgs) {
       (group !== undefined && group !== PRIVATE_GROUP && group !== SHARED_GROUP) ||
       (params.agent !== undefined && group !== PRIVATE_GROUP)
     )
-      throw new Response('Not found', { status: 404, headers: privateHeaders })
+      throw new Response('Not found', { status: 404 })
     const selectedProvider = params.provider ? uuidOr404(params.provider) : null
     const selectedTool = params.tool ?? null
     const selectedToolAgent = params.agent ?? null
@@ -47,17 +47,14 @@ export async function loader({ context, params }: Route.LoaderArgs) {
       if (!selectedProvider) return null
       return toolDetail(api, providerName(workspace.name, selectedProvider), selectedTool)
     }
-    return data(
-      {
-        workspace,
-        group: (group ?? null) as typeof PRIVATE_GROUP | typeof SHARED_GROUP | null,
-        selectedProvider,
-        selectedTool,
-        selectedToolAgent,
-        selectedToolDetail: await detail(),
-      },
-      { headers: privateHeaders },
-    )
+    return data({
+      workspace,
+      group: (group ?? null) as typeof PRIVATE_GROUP | typeof SHARED_GROUP | null,
+      selectedProvider,
+      selectedTool,
+      selectedToolAgent,
+      selectedToolDetail: await detail(),
+    })
   } catch (error) {
     managementFailure(error)
   }
@@ -71,9 +68,14 @@ export default function ToolsSelectionRoute({ loaderData, actionData }: Route.Co
   const provider = group
     ? tree.providers.find((i) => i.kind === group)
     : tree.providers.find((i) => i.id === loaderData.selectedProvider)
+  // A provider's rows can be older than the tool, or still loading, so they cannot
+  // say its tool is missing: this route's loader read the tool, and answered 404
+  // for one Coral does not hold. The shared and the private group arrive whole.
   if (
     ((group || loaderData.selectedProvider) && !provider) ||
-    (selectedTool && !(provider && addressedTool(provider, selectedTool, selectedToolAgent)))
+    (selectedTool &&
+      group &&
+      !(provider && addressedTool(provider, selectedTool, selectedToolAgent)))
   )
     throw new Response('Not found', { status: 404 })
   return (

@@ -168,6 +168,8 @@ impl ChunkBuild {
 #[derive(Debug)]
 pub(crate) struct ChunkBuildView {
     pub(crate) events: usize,
+    /// The highest Run stream request the chunk marks.
+    pub(crate) request_number: Option<u64>,
 }
 
 #[cfg(test)]
@@ -179,6 +181,7 @@ impl ChunkBuildView {
                 .iter()
                 .filter(|item| matches!(item, ChunkItem::Event(_)))
                 .count(),
+            request_number: chunk.request_number,
         }
     }
 }

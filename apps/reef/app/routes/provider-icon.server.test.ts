@@ -53,7 +53,6 @@ it('serves the image with its type in a sandbox', async () => {
     "default-src 'none'; style-src 'unsafe-inline'; sandbox",
   )
   expect(new Uint8Array(await response.arrayBuffer())).toEqual(svg)
-  expect(response.headers.get('Cache-Control')).toBe('private, no-store')
 })
 
 it('answers 404 when the provider has no uploaded icon', async () => {
@@ -66,5 +65,4 @@ it('answers 404 when the provider has no uploaded icon', async () => {
   })
   const response = await load('?v=digest-1')
   expect(response.status).toBe(404)
-  expect(response.headers.get('Cache-Control')).toBe('private, no-store')
 })

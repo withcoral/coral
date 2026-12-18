@@ -22,6 +22,7 @@ import {
   type ActivityListDirection,
 } from './activity-list'
 import { activityPageFetchKey, fetchedActivityPage } from './activity-page-fetch'
+import { activityFilter, activityFilterKey } from './activity-filter'
 import { subscribeActivityStream } from './activity-stream'
 import { useActivityTrace } from './activity-trace-reader'
 import { openRoot } from '@/views/activity/trace'
@@ -270,6 +271,7 @@ export function activityObservation(
 function pageHref(page: ActivityPage, search: string, query: Record<string, string>) {
   const current = new URLSearchParams(search)
   const next = new URLSearchParams({ tree: '1', ...query, [activityPageFetchKey]: 'page' })
+  if (page.query) next.set(activityFilterKey, page.query)
   const expanded = new Set(current.getAll('expand'))
   for (const name of expanded) next.append('expand', name)
   // Records that the page brings in open their child windows where the URL keeps them.
@@ -330,6 +332,10 @@ export function useActivityReader(
   for (const key of keys) {
     if (windowIndependentKeys.has(key) || branchCoordinate(key)) rootQuery.delete(key)
   }
+  // Text too short to filter lists the same records as no text.
+  const filter = activityFilter(query.get(activityFilterKey))
+  rootQuery.delete(activityFilterKey)
+  if (filter) rootQuery.set(activityFilterKey, filter)
   rootQuery.sort()
   const listKey = `${initial.listPath}?${rootQuery}`
   const [reader, setReader] = useState(() => ({

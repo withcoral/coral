@@ -174,7 +174,7 @@ it.each<[InviteModeView, boolean | undefined, PersonView[] | null, string]>([
     'credential_link',
     false,
     null,
-    'Enter the email of a member of your organization. If a person is not in your organization yet, ask an organization owner to invite them first.',
+    'Enter the email of a member of your organization. To add someone new, ask an organization owner to invite them first.',
   ],
   [
     'identity_provider',
@@ -186,7 +186,7 @@ it.each<[InviteModeView, boolean | undefined, PersonView[] | null, string]>([
     'identity_provider',
     false,
     null,
-    'Enter the email of a member of your organization. If a person is not in your organization yet, ask an organization owner to add them first.',
+    'Enter the email of a member of your organization. To add someone new, ask an organization owner to add them first.',
   ],
   [
     'identity_provider',
@@ -198,13 +198,13 @@ it.each<[InviteModeView, boolean | undefined, PersonView[] | null, string]>([
     'identity_provider',
     true,
     null,
-    'Enter the email of a member of your organization. If a person is not in your organization yet, ask an organization owner to invite them first.',
+    'Enter the email of a member of your organization. To add someone new, ask an organization owner to invite them first.',
   ],
   [
     'identity_provider',
     undefined,
     null,
-    'Enter the email of a member of your organization. If a person is not in your organization yet, ask an organization owner to invite them first.',
+    'Enter the email of a member of your organization. To add someone new, ask an organization owner to invite them first.',
   ],
 ])(
   'shows the %s hint (canResendInvitation=%s) when candidates is %j',
@@ -223,5 +223,72 @@ it.each<[InviteModeView, boolean | undefined, PersonView[] | null, string]>([
     await user.click(screen.getByRole('button', { name: 'Add members' }))
     const dialog = await screen.findByRole('dialog', { name: 'Add members' })
     expect(within(dialog).getByText(expectedDescription)).toBeTruthy()
+  },
+)
+
+// Catches: plain identity-provider pre-addition claiming Coral invites outsiders in
+// the stacked Add members confirmation, or directory-backed mode losing Invite wording.
+it.each([
+  {
+    label: 'plain identity-provider pre-addition',
+    canResendInvitation: false,
+    title: 'Add this person to your organization?',
+    description:
+      'This person is not in your organization. Coral does not send an email or link. Add them to your organization and this workspace.',
+    listName: 'People to add to your organization',
+    submit: 'Add to organization',
+    expectedMode: 'add',
+  },
+  {
+    label: 'directory-backed identity-provider invitation',
+    canResendInvitation: true,
+    title: 'Invite this person?',
+    description:
+      'This person is not in your organization. Invite them to add them to this workspace.',
+    listName: 'People to invite',
+    submit: 'Invite and add',
+    expectedMode: null,
+  },
+])(
+  'confirms outsiders with honest copy for $label',
+  async ({ canResendInvitation, title, description, listName, submit, expectedMode }) => {
+    const posted: {
+      invite: FormDataEntryValue[]
+      mode: FormDataEntryValue | null
+    }[] = []
+    renderRoute(
+      () => (
+        <AddMembersDialog
+          candidates={[]}
+          organizationEmails={['ada@example.com']}
+          currentUser="users/me"
+          disabled={false}
+          form={{ csrf: 'test-csrf', requestId: 'test-request' }}
+          inviteMode="identity_provider"
+          canResendInvitation={canResendInvitation}
+        />
+      ),
+      {
+        action: async ({ request }) => {
+          const data = await request.formData()
+          posted.push({ invite: data.getAll('invite'), mode: data.get('mode') })
+          return { error: null, message: '1 person added to the workspace.' }
+        },
+      },
+    )
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Add members' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Add members' })
+    await user.type(
+      within(dialog).getByRole('combobox', { name: 'People' }),
+      'new@example.com{Enter}',
+    )
+    await user.click(within(dialog).getByRole('button', { name: 'Add member' }))
+
+    const confirm = await screen.findByRole('dialog', { name: title })
+    expect(within(confirm).getByText(description)).toBeTruthy()
+    expect(within(confirm).getByRole('list', { name: listName })).toBeTruthy()
+    await user.click(within(confirm).getByRole('button', { name: submit }))
+    expect(posted).toEqual([{ invite: ['new@example.com'], mode: expectedMode }])
   },
 )

@@ -172,7 +172,7 @@ async fn try_take_for(
     taker: &Taker<'_>,
     taken_at_unix_nanos: i64,
 ) -> Option<String> {
-    let mut transaction = runs.database.begin().await.expect("begin the take");
+    let mut transaction = runs.shared.database.begin().await.expect("begin the take");
     let claimed = run_repository::take_oldest(&mut transaction, 1, taker, taken_at_unix_nanos)
         .await
         .expect("take a waiting Run");
@@ -518,7 +518,6 @@ async fn a_run_past_its_deadline_ends_timed_out_first_and_drops_a_late_dispatch_
                 assert_eq!(terminate.reason(), TerminateReason::TimedOut);
                 let run = fixture.run_record(&tool.workspace_id, &run_id).await;
                 assert_eq!(run.state, RunState::TimedOut, "written before Terminate");
-                assert_eq!(run.termination, None, "no termination intent");
                 break;
             }
             run_response::Message::Ended(_) => panic!("Ended before Terminate"),
@@ -721,7 +720,6 @@ async fn a_programs_own_end_ends_its_run_in_one_chunk_with_no_grace() {
             before.chunk_sequence + 1,
             "{case}: one chunk"
         );
-        assert_eq!(run.termination, None, "{case}: no termination intent");
         let rows = fixture.invocation_rows(&tool.workspace_id, &run_id).await;
         assert_eq!(
             rows.iter().map(|row| row.result_kind).collect::<Vec<_>>(),
@@ -741,10 +739,8 @@ async fn a_programs_own_end_ends_its_run_in_one_chunk_with_no_grace() {
 }
 
 /// Catches: a retried end whose first write landed with no answer read as
-/// another writer's, so the stream never hears how its Run ended, the end of
-/// an older build's recorded intent among them; or another writer's end read
-/// as its own, a cancellation an older build wrote with its termination
-/// among them.
+/// another writer's, so the stream never hears how its Run ended; or another
+/// writer's end read as its own, a cancellation among them.
 #[tokio::test]
 async fn a_retried_end_recognizes_only_the_end_it_wrote() {
     use crate::lifecycle::{RequestedTermination, RunTerminationKind as Kind};
@@ -755,10 +751,8 @@ async fn a_retried_end_recognizes_only_the_end_it_wrote() {
         Ours(Kind),
         /// Another end, written by another call.
         Other(Kind),
-        /// An older build's cancellation, with its termination recorded.
-        OlderCancel,
-        /// An earlier attempt ended an older build's recorded intent.
-        OlderIntent(Kind),
+        /// Another writer's cancellation.
+        Cancel,
     }
     for (first, decided, recognized) in [
         (
@@ -777,12 +771,7 @@ async fn a_retried_end_recognizes_only_the_end_it_wrote() {
             Kind::MemoryLimitExceeded,
             false,
         ),
-        (First::OlderCancel, Kind::CpuLimitExceeded, false),
-        (
-            First::OlderIntent(Kind::CpuLimitExceeded),
-            Kind::MemoryLimitExceeded,
-            true,
-        ),
+        (First::Cancel, Kind::CpuLimitExceeded, false),
     ] {
         let case = format!("{first:?}, then {decided:?}");
         let fixture = TestModules::new(Arc::new(ImmediateEngine)).await;
@@ -804,23 +793,11 @@ async fn a_retried_end_recognizes_only_the_end_it_wrote() {
             )
             .await
         };
-        let recorded = async |kind: &str| {
-            assert_eq!(
-                fixture
-                    .inject_fault(&format!(
-                        "UPDATE program_run_records SET termination_kind = '{kind}', \
-                         termination_started_at_unix_nanos = {at}, \
-                         termination_deadline_at_unix_nanos = {at} WHERE id = '{run_id}'"
-                    ))
-                    .await,
-                1
-            );
-        };
         let mut attempted = None;
         match &first {
             First::Ours(kind) => end(*kind, &mut attempted).await.expect("the first write"),
             First::Other(kind) => end(*kind, &mut None).await.expect("another end"),
-            First::OlderCancel => {
+            First::Cancel => {
                 runs.cancel(
                     &tool.principal,
                     &tool.workspace_id,
@@ -829,11 +806,6 @@ async fn a_retried_end_recognizes_only_the_end_it_wrote() {
                 )
                 .await
                 .expect("cancel the Run");
-                recorded("canceled").await;
-            }
-            First::OlderIntent(kind) => {
-                recorded(kind.as_storage_str()).await;
-                end(decided, &mut attempted).await.expect("the first write");
             }
         }
         let answer = end(decided, &mut attempted).await;
@@ -979,5 +951,157 @@ async fn a_stream_loop_writes_no_interruption_once_another_instance_holds_the_st
             fixture.events_after(&tool.workspace_id, &run_id, 0).await,
         ),
         before
+    );
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one dropped-column journey exercises Run acceptance, take, queue gauges, stream execution, required actions, approvals, cancellation, and sweep"
+)]
+/// Catches: any Run lifecycle, queue, history, required-action, approval, or
+/// sweeper query still touching the retired `worker_claim_*` or
+/// `termination_*` columns (or updating `next_event_sequence`), so a future
+/// release that drops those columns after step 0103 fails.
+#[tokio::test]
+async fn runs_operate_with_the_legacy_columns_dropped() {
+    use sea_query::{Alias, Expr, Query};
+
+    let (capture, _measured) = super::metrics::measured();
+    let fixture = TestModules::new(Arc::new(ImmediateEngine)).await;
+    let runs = fixture.runs.clone();
+    let tool = fixture
+        .user_tool("user:dropped-columns", "Dropped legacy columns")
+        .await;
+    fixture.require_approval(&tool).await;
+    let approvals = fixture.approvals();
+
+    for sql in [
+        "DROP INDEX idx_program_run_records_recovery",
+        "ALTER TABLE program_run_records DROP COLUMN worker_claim_id",
+        "ALTER TABLE program_run_records DROP COLUMN worker_claim_expires_at_unix_nanos",
+        "ALTER TABLE program_run_records DROP COLUMN termination_kind",
+        "ALTER TABLE program_run_records DROP COLUMN termination_started_at_unix_nanos",
+        "ALTER TABLE program_run_records DROP COLUMN termination_deadline_at_unix_nanos",
+    ] {
+        fixture
+            .test_database
+            .execute_fixture_sql(sql)
+            .await
+            .unwrap();
+    }
+
+    let (run_id, mut stream) = started(&runs, &tool).await;
+    let queue_clock =
+        coral_test_support::ManualClock::starting_at(coral_db::UnixNanos::new(1_000_000_000));
+    runs.read_queue(&queue_clock)
+        .await
+        .expect("read queue counts without legacy columns");
+    assert_eq!(super::queue::gauges(&capture), [0.0, 0.0, 1.0]);
+
+    stream.request(1, invoke_forecast());
+    let request = wait_for_approval(&approvals, &tool.principal, &tool.workspace_id, &run_id).await;
+    let counts = runs
+        .required_action_counts(&tool.principal, Some(&tool.workspace_id))
+        .await
+        .expect("count required actions without legacy columns");
+    assert_eq!(counts.approvals, 1);
+
+    let decided = approvals
+        .decide(
+            &tool.principal,
+            &tool.workspace_id,
+            &request.id,
+            ApprovalDecision::Approve,
+            None,
+            &TraceId::parse(&"b".repeat(32)).unwrap(),
+        )
+        .await
+        .expect("decide approval without legacy columns");
+    assert_eq!(decided.state, ApprovalState::Approved);
+    wait_until_async(async || {
+        fixture
+            .invocation_rows(&tool.workspace_id, &run_id)
+            .await
+            .iter()
+            .all(|row| row.ended_at_unix_nanos.is_some())
+    })
+    .await;
+
+    stream.request(2, emit(&serde_json::json!({"ok": true})));
+    stream.request(
+        3,
+        request::Kind::Finish(Finish {
+            completion: Some(finish::Completion::ValueJson("42".to_owned())),
+        }),
+    );
+    let end = loop {
+        if let message @ run_response::Message::Ended(_) = stream.next().await {
+            break message;
+        }
+    };
+    assert_eq!(end, ended(WireEnd::Succeeded));
+
+    let observed = runs
+        .observe(
+            &tool.principal,
+            &tool.workspace_id,
+            &run_id,
+            &immediate(None, 100),
+        )
+        .await
+        .expect("observe finished Run");
+    assert_eq!(observed.state(), RunState::Succeeded);
+
+    let (stored_counter,): (i64,) = fixture
+        .database
+        .fetch_optional(
+            Query::select()
+                .column(Alias::new("next_event_sequence"))
+                .from(Alias::new("program_run_records"))
+                .and_where(Expr::col(Alias::new("id")).eq(run_id.to_string()))
+                .to_owned(),
+        )
+        .await
+        .expect("read next_event_sequence")
+        .expect("Run row exists");
+    assert_eq!(
+        stored_counter, 2,
+        "chunk commits no longer update next_event_sequence"
+    );
+
+    let (canceled_id, canceled_stream) = started(&runs, &tool).await;
+    let canceled = runs
+        .cancel(
+            &tool.principal,
+            &tool.workspace_id,
+            &canceled_id,
+            &immediate(None, 100),
+        )
+        .await
+        .expect("cancel Run without legacy columns");
+    assert_eq!(canceled.state(), RunState::Canceled);
+    drop(canceled_stream);
+
+    let (timed_out_id, timed_out_stream) = started(&runs, &tool).await;
+    drop(timed_out_stream);
+    wait_until(|| runs.loops.get(&timed_out_id).is_none()).await;
+    fixture
+        .inject_fault(&format!(
+            "UPDATE program_run_records SET deadline_at_unix_nanos = accepted_at_unix_nanos \
+             WHERE id = '{timed_out_id}'"
+        ))
+        .await;
+    let swept = runs
+        .sweep_runs()
+        .await
+        .expect("sweep Runs without legacy columns")
+        .expect("elected");
+    assert_eq!(swept.ended, 1);
+    assert_eq!(
+        fixture
+            .run_record(&tool.workspace_id, &timed_out_id)
+            .await
+            .state,
+        RunState::TimedOut
     );
 }

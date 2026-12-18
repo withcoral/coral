@@ -53,9 +53,6 @@ enum Reopen {
     Ended(WireEnd),
     /// No actor can be rebuilt for the Run: its Principal is gone.
     Unowned,
-    /// An older build recorded a termination, and the loop that recorded it
-    /// is gone.
-    Terminating(Box<RunRecord>),
     Unavailable(&'static str),
 }
 
@@ -102,9 +99,6 @@ impl RunModule {
                     Ok(()) => link.end(WireEnd::Interrupted),
                     Err(_unanswered) => link.close(Closing::Unavailable("the end is not written")),
                 };
-            }
-            Ok(Reopen::Terminating(run)) => {
-                return self.end_terminating(&run, &claim_id, link).await;
             }
             Ok(Reopen::Unavailable(reason)) => return link.close(Closing::Unavailable(reason)),
             Err(_unanswered) => {
@@ -162,19 +156,6 @@ impl RunModule {
         .await
     }
 
-    /// Ends a Run whose termination an older build's loop recorded and did
-    /// not end the Run with: one chunk ends its open Invocations, whose
-    /// dispatches were lost with that loop, and the Run with the recorded
-    /// termination, under the claim and the head; no grace. The Run Executor
-    /// then learns how it ended.
-    async fn end_terminating(&self, run: &RunRecord, claim_id: &str, link: &StreamLink) {
-        let ended = self.interrupt_on_reopen(run, claim_id).await;
-        if !matches!(ended, Ok(()) | Err(Error::RunEnded)) {
-            return link.close(Closing::Unavailable("the end is not written"));
-        }
-        self.close_served(link, &run.workspace_id, &run.id).await;
-    }
-
     async fn reopen(
         &self,
         opened: &RunRecord,
@@ -203,7 +184,7 @@ impl RunModule {
         run: &RunRecord,
         linked: &LinkedTools,
     ) -> Result<RetainedTools, Error> {
-        let mut snapshot = self.database.begin_read_snapshot().await?;
+        let mut snapshot = self.shared.database.begin_read_snapshot().await?;
         let invocations = invocation_repository::for_run_stream(&mut snapshot, run, &[]).await?;
         let mut retained = HashMap::with_capacity(invocations.len());
         for invocation in &invocations {
@@ -228,7 +209,7 @@ impl RunModule {
         awaited: &[Awaited],
         retained: &RetainedTools,
     ) -> Result<Reopen, Error> {
-        let mut transaction = self.database.begin().await?;
+        let mut transaction = self.shared.database.begin().await?;
         let Some(run) = run_repository::find_exact_in_transaction(
             &mut transaction,
             &opened.workspace_id,
@@ -242,11 +223,8 @@ impl RunModule {
             transaction.commit().await?;
             return Ok(Reopen::Ended(end));
         }
-        if run.termination.is_some() {
-            transaction.commit().await?;
-            return Ok(Reopen::Terminating(Box::new(run)));
-        }
         let actor = match self
+            .shared
             .workspaces
             .run_actor_in_transaction(&mut transaction, &run.principal, &run.workspace_id)
             .await
@@ -281,7 +259,7 @@ impl RunModule {
             .collect();
         let mut invocations =
             invocation_repository::for_run_stream(&mut transaction, &run, &numbers).await?;
-        let now = run.commit_mark(self.now()?);
+        let now = run.commit_mark(self.now());
         let mut events = invocation_lifecycle::settle_lost_dispatches(
             &mut transaction,
             &run,
@@ -377,6 +355,7 @@ impl RunModule {
                 return Ok(None);
             };
             return Ok(self
+                .shared
                 .providers
                 .resolve_authored_tool_in_transaction(
                     transaction,
@@ -389,6 +368,7 @@ impl RunModule {
                 .await?);
         }
         Ok(self
+            .shared
             .providers
             .retained_invocation_tool_in_transaction(
                 transaction,
@@ -420,7 +400,8 @@ impl RunModule {
         if link.moving.load(Ordering::SeqCst) {
             return link.close(Closing::Moved);
         }
-        if let Ok(Some(run)) = run_repository::find_exact(&self.database, workspace_id, id).await
+        if let Ok(Some(run)) =
+            run_repository::find_exact(&self.shared.database, workspace_id, id).await
             && run.state.is_terminal()
         {
             link.end(wire_end(run.state));

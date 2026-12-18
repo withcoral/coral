@@ -19,7 +19,7 @@ use std::future::pending;
 use std::sync::Arc;
 use std::time::Duration;
 
-use coral_db::{ChangeSubscription, Database, UnixNanos};
+use coral_db::{ChangeSubscription, Clock, Database, UnixNanos};
 use coral_telemetry::{metric, safe};
 use tokio::time::Instant;
 
@@ -28,7 +28,7 @@ use crate::compile_wire::{ProtocolError, Read, Takes};
 use crate::compiler::STOPPED;
 use crate::pull::{CompileTurn, LineEnded};
 use crate::relay_repository::{self as rows, Answered, NewRequest, Request, Status, Take, Taken};
-use crate::time::{before, millis, unix_now};
+use crate::time::{before, millis};
 use crate::wire::v1::compile::Call;
 use crate::{CompileError, LocalRunExecutors, PullStreams, Refused, StreamId, Unavailable};
 
@@ -68,6 +68,7 @@ const PLACES: u16 = 64;
 #[derive(Clone)]
 pub(crate) struct CompileRelay {
     database: Arc<Database>,
+    clock: Arc<dyn Clock>,
     instance: Arc<str>,
     /// How long a pickup holds a unit for a probe it answered for another
     /// Coral Instance: [`PROMISE_KEPT`], except in tests.
@@ -103,10 +104,16 @@ impl CompileRelay {
     pub(crate) fn new(database: Arc<Database>, instance: &str) -> Self {
         Self {
             database,
+            clock: Arc::new(coral_db::SystemClock),
             instance: Arc::from(instance),
             promise_kept: PROMISE_KEPT,
             answer_reserve: ANSWER_RESERVE,
         }
+    }
+
+    pub(crate) fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// This relay, holding a unit for a probe it answered for `kept`.
@@ -203,7 +210,7 @@ impl CompileRelay {
         let id = uuid::Uuid::new_v4().to_string();
         // Subscribed before the write, so an answer after it is not missed.
         let mut changes = self.database.subscribe_changes().ok();
-        let now = unix_now();
+        let now = self.clock.now();
         let row_values = NewRequest {
             id: &id,
             requester: &self.instance,
@@ -322,7 +329,7 @@ impl CompileRelay {
     /// The rows a pickup could take, up to [`PLACES`], or none when the read
     /// failed.
     async fn rows_waiting(&self) -> Option<usize> {
-        let take = self.take_at(unix_now(), None);
+        let take = self.take_at(self.clock.now(), None);
         rows::waiting(&self.database, &take, PLACES)
             .await
             .inspect_err(|error| {
@@ -357,7 +364,7 @@ impl CompileRelay {
                 None if !requesters.is_empty() => Some(requesters.as_slice()),
                 None => return false,
             };
-            let now = unix_now();
+            let now = self.clock.now();
             let take = self.take_at(now, from);
             match rows::work_for(&self.database, &take, orphaned_before(now)).await {
                 Ok(true) => {}
@@ -434,7 +441,7 @@ impl CompileRelay {
         deadline: UnixNanos,
     ) {
         let until = before(deadline, self.answer_reserve);
-        let left = until.saturating_duration_since(unix_now());
+        let left = until.saturating_duration_since(self.clock.now());
         let time_left_ms = millis(left);
         let (stream, sent) = match via {
             Via::Free(stream) => (stream, streams.compile(stream, time_left_ms, call)),
@@ -492,7 +499,7 @@ impl CompileRelay {
     /// its reserve.
     async fn take(&self, from: Option<&[String]>) -> Result<Option<Taken>, coral_db::Error> {
         let mut transaction = self.database.begin().await?;
-        let now = unix_now();
+        let now = self.clock.now();
         rows::delete_past(&mut transaction, orphaned_before(now)).await?;
         let taken = rows::take_oldest(&mut transaction, self.take_at(now, from)).await?;
         transaction.commit().await?;

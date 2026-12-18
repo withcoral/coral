@@ -16,8 +16,10 @@ axum.workspace = true
 base64.workspace = true
 coral-auth.workspace = true
 coral-catalog.workspace = true
+coral-cloud.workspace = true
 coral-credentials.workspace = true
 coral-db.workspace = true
+coral-notifications.workspace = true
 coral-edition.workspace = true
 coral-tools.workspace = true
 coral-policy.workspace = true
@@ -31,7 +33,6 @@ coral-task.workspace = true
 coral-telemetry.workspace = true
 coral-workspace.workspace = true
 serde_json.workspace = true
-tracing.workspace = true
 tonic-health.workspace = true
 prost.workspace = true
 prost-types.workspace = true
@@ -39,6 +40,8 @@ tonic.workspace = true
 tonic-prost.workspace = true
 tokio.workspace = true
 tokio-stream.workspace = true
+tracing.workspace = true
+url.workspace = true
 
 [dev-dependencies]
 coral-auth = { workspace = true, features = ["test-support"] }
@@ -58,6 +61,5 @@ tempfile.workspace = true
 tokio-stream = { workspace = true, features = ["net"] }
 uuid.workspace = true
 semver.workspace = true
-url.workspace = true
 wiremock.workspace = true
 zeroize.workspace = true

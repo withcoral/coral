@@ -46,6 +46,7 @@
 //! [`TokenRefusal::Corrupt`], never as a rejected credential.
 
 mod repository;
+pub use repository::hold_web_session_in_transaction;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -59,8 +60,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use coral_db::{Database, QueryExecutor, Transaction, UnixNanos};
 use coral_workspace::{
-    AuthenticatedPrincipal, ChangeContext, OrganizationModule, PreparedAccessRemoval,
-    PrincipalKind, UserId, WorkspaceId, WorkspaceModule,
+    AuthenticatedPrincipal, AuthenticatedUser, ChangeContext, OrganizationModule, OrganizationRole,
+    PreparedAccessRemoval, PrincipalKind, UserId, WorkspaceId, WorkspaceModule,
 };
 use ring::rand::{SecureRandom as _, SystemRandom};
 use sha2::{Digest as _, Sha256};
@@ -72,6 +73,9 @@ use crate::authorization_codes::{
 use crate::oauth_clients::AuthenticatedClient;
 use crate::repository::{StoredUpstreamSubject, upstream_subject};
 use crate::session::{LifetimeBound, UserAccessTokenInput};
+use crate::sign_in_credentials::{
+    self, CredentialFingerprint, NewPassword, PasswordCheck, PasswordRefusal, SignInCredentialError,
+};
 use crate::{IssuedAccessToken, PrivateAudience, SessionTokenIssuer};
 
 /// How long a Refresh Grant can refresh when the operator sets no lifetime.
@@ -197,6 +201,142 @@ pub struct WebSessionToken {
     pub access_token: IssuedAccessToken,
     /// When the session ends.
     pub session_expires_at: UnixNanos,
+}
+
+/// The Web Session and Sign-in Credential digests a short-lived password
+/// ticket binds to. Neither the Web Session handle nor the password hash is
+/// carried in it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct WebSessionPasswordTicket {
+    session_digest: String,
+    credential_fingerprint: [u8; 32],
+}
+
+impl WebSessionPasswordTicket {
+    /// Builds a ticket binding from its stored SHA-256 base64url session digest
+    /// and 32-byte Sign-in Credential fingerprint, rejecting a malformed digest.
+    #[must_use]
+    pub fn try_from_parts(
+        session_digest: String,
+        credential_fingerprint: [u8; 32],
+    ) -> Option<Self> {
+        is_valid_digest(&session_digest).then_some(Self {
+            session_digest,
+            credential_fingerprint,
+        })
+    }
+
+    fn from_verified(session_digest: String, credential_fingerprint: [u8; 32]) -> Self {
+        Self {
+            session_digest,
+            credential_fingerprint,
+        }
+    }
+
+    /// The SHA-256 base64url digest of the Web Session handle.
+    #[must_use]
+    pub fn session_digest(&self) -> &str {
+        &self.session_digest
+    }
+
+    /// The 32-byte SHA-256 fingerprint of the User's stored password hash when
+    /// the ticket was issued.
+    #[must_use]
+    pub const fn credential_fingerprint(&self) -> &[u8; 32] {
+        &self.credential_fingerprint
+    }
+}
+
+impl fmt::Debug for WebSessionPasswordTicket {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("WebSessionPasswordTicket(<redacted>)")
+    }
+}
+
+/// A validated Web Session binding for issuing a short-lived password ticket.
+#[derive(Debug)]
+pub struct PreparedWebSessionPasswordChange {
+    /// The digests the short-lived ticket binds to.
+    pub ticket: WebSessionPasswordTicket,
+    /// When the Web Session itself ends; a password ticket never outlives it.
+    pub session_expires_at: UnixNanos,
+}
+
+/// Auth commits failed-attempt accounting itself. Only a successful password
+/// change needs the caller to finish the transaction.
+pub enum PasswordChange<'db> {
+    /// No credential changed.
+    Unchanged(PasswordChangeOutcome),
+    /// The credential and grants have changed in the open transaction.
+    Pending(sign_in_credentials::CredentialChange<'db>),
+}
+
+/// What a password-change attempt for a Web Session decided.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PasswordChangeOutcome {
+    /// The Sign-in Credential was replaced, failed attempts were cleared, and
+    /// every other Refresh Grant of the User ended while keeping this Web
+    /// Session's grant live.
+    Changed,
+    /// The Web Session ended or expired, the User is no longer an enabled
+    /// Organization Member, or the User's Sign-in Credential changed since the
+    /// ticket was issued.
+    SessionInactive,
+    /// Too many failed attempts in a row; wait this span before trying again.
+    Wait(Duration),
+    /// `current_password` did not match; failed attempts were incremented.
+    WrongCurrentPassword,
+    /// `current_password` matched, and `new_password` broke the password rules.
+    InvalidNewPassword(PasswordRefusal),
+}
+
+/// An infrastructure or stored-data failure during a Web Session password
+/// inspection or change. Never holds a password, hash, handle, or ticket.
+#[derive(Debug, thiserror::Error)]
+pub enum PasswordChangeError {
+    /// The database failed.
+    #[error(transparent)]
+    Database(#[from] coral_db::Error),
+    /// A stored row holds a value Coral could not have written.
+    #[error("stored password-change state is corrupt")]
+    Corrupt(&'static str),
+    /// Password verification or hashing could not run.
+    #[error("the Sign-in Credential could not be hashed")]
+    Hashing,
+}
+
+impl PasswordChangeError {
+    /// The database error behind this one, if any.
+    #[must_use]
+    pub const fn database_error(&self) -> Option<&coral_db::Error> {
+        match self {
+            Self::Database(error) => Some(error),
+            Self::Corrupt(_) | Self::Hashing => None,
+        }
+    }
+
+    /// The database error behind this one, by value, or this error back when
+    /// it holds none.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error itself when no database error is behind it.
+    pub fn into_database_error(self) -> Result<coral_db::Error, Self> {
+        match self {
+            Self::Database(error) => Ok(error),
+            Self::Corrupt(_) | Self::Hashing => Err(self),
+        }
+    }
+
+    /// The stable kind of this failure, for an event's `error.type`.
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Database(error) => error.code(),
+            Self::Corrupt(code) => code,
+            Self::Hashing => "hashing",
+        }
+    }
 }
 
 /// What a successful token request returns.
@@ -533,7 +673,7 @@ impl UserTokens {
         now: UnixNanos,
     ) -> Result<WebSessionToken, TokenRefusal> {
         let digest = digest(handle).ok_or(TokenRefusal::InvalidGrant)?;
-        let session = repository::find_session(&self.database, &digest)
+        let session = repository::find_session(&*self.database, &digest)
             .await?
             .ok_or(TokenRefusal::InvalidGrant)?;
         let scope = &session.scope;
@@ -546,7 +686,7 @@ impl UserTokens {
             .map_err(|error| refusal(&error))?;
         // Tokens carry whole seconds. A session in its last second can carry
         // no token that ends with it, so it is already over.
-        if session.expires_at.whole_seconds() <= now.whole_seconds() {
+        if !session_is_live(session.expires_at, now) {
             return Err(TokenRefusal::InvalidGrant);
         }
         // A Web Session starts from a Reef grant alone, so a session whose
@@ -586,12 +726,300 @@ impl UserTokens {
         let Some(digest) = digest(handle) else {
             return Ok(());
         };
-        match repository::find_session(&self.database, &digest).await? {
+        match repository::find_session(&*self.database, &digest).await? {
             Some(session) if session.scope.client_id == client.client_id() => {
                 self.end_grant(&session.grant_id).await
             }
             _ => Ok(()),
         }
+    }
+
+    /// Validates that `handle` names a live Reef Web Session of `client` whose
+    /// User is a current enabled Organization Member holding a Sign-in
+    /// Credential, and returns the digests a short-lived password ticket binds
+    /// to. Writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`TokenRefusal::InvalidGrant`] when the Web Session is unknown, ended,
+    /// expired, owned by another client, or its User lacks an enabled
+    /// Organization Membership or Sign-in Credential.
+    pub async fn prepare_web_session_password_change(
+        &self,
+        handle: &str,
+        client: &AuthenticatedClient,
+        now: UnixNanos,
+    ) -> Result<PreparedWebSessionPasswordChange, TokenRefusal> {
+        let session_digest = digest(handle).ok_or(TokenRefusal::InvalidGrant)?;
+        let (session, stored) = self
+            .read_live_credentialed_session(&session_digest, now)
+            .await
+            .map_err(|error| match error {
+                PasswordChangeError::Database(db) => repository::unavailable(&db),
+                PasswordChangeError::Corrupt(code) => TokenRefusal::Corrupt(code),
+                PasswordChangeError::Hashing => TokenRefusal::Issuance,
+            })?
+            .filter(|(session, _)| session.scope.client_id == client.client_id())
+            .ok_or(TokenRefusal::InvalidGrant)?;
+        let fingerprint = stored.fingerprint();
+        Ok(PreparedWebSessionPasswordChange {
+            ticket: WebSessionPasswordTicket::from_verified(session_digest, fingerprint),
+            session_expires_at: session.expires_at,
+        })
+    }
+
+    /// Checks in a read snapshot whether `ticket` still names a live Web
+    /// Session of an enabled Organization Member whose Sign-in Credential has
+    /// not changed since `ticket` was issued. Writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns database or corrupt-state failures.
+    pub async fn inspect_web_session_password_change(
+        &self,
+        ticket: &WebSessionPasswordTicket,
+        now: UnixNanos,
+    ) -> Result<bool, PasswordChangeError> {
+        Ok(self
+            .read_password_change_candidate(ticket, now)
+            .await?
+            .is_some())
+    }
+
+    #[cfg(test)]
+    async fn change_web_session_password(
+        &self,
+        ticket: &WebSessionPasswordTicket,
+        current_password: &str,
+        new_password: &str,
+        now: UnixNanos,
+    ) -> Result<PasswordChangeOutcome, PasswordChangeError> {
+        match self
+            .begin_web_session_password_change(ticket, current_password, new_password, now)
+            .await?
+        {
+            PasswordChange::Unchanged(outcome) => Ok(outcome),
+            PasswordChange::Pending(change) => {
+                change.transaction.commit().await?;
+                Ok(PasswordChangeOutcome::Changed)
+            }
+        }
+    }
+
+    /// Checks `current_password` and replaces the User's Sign-in Credential
+    /// with `new_password` for the live Web Session `ticket` names, at `now`.
+    ///
+    /// Uses the same failed-attempt counting and doubling wait (1s..60s after
+    /// 5 failures) as [`sign_in_credentials::check_sign_in`]. On a valid
+    /// change, one transaction replaces the Sign-in Credential, clears failed
+    /// attempts, and ends every Refresh Grant of the User except the one
+    /// backing `ticket`'s Web Session. The caller commits that transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns database, hashing, or corrupt-state failures. Every refusal and
+    /// error leaves the password and grants unchanged.
+    pub async fn begin_web_session_password_change(
+        &self,
+        ticket: &WebSessionPasswordTicket,
+        current_password: &str,
+        new_password: &str,
+        now: UnixNanos,
+    ) -> Result<PasswordChange<'_>, PasswordChangeError> {
+        let Some((user_id, stored)) = self.read_password_change_candidate(ticket, now).await?
+        else {
+            return Ok(PasswordChange::Unchanged(
+                PasswordChangeOutcome::SessionInactive,
+            ));
+        };
+        if let Some(remaining) = stored.active_wait(now) {
+            return Ok(PasswordChange::Unchanged(PasswordChangeOutcome::Wait(
+                remaining,
+            )));
+        }
+        let verified = stored
+            .verify(current_password)
+            .await
+            .map_err(password_change_credential_error)?;
+        let update = match verified {
+            PasswordCheck::DoesNotMatch => PreparedPasswordUpdate::WrongCurrentPassword,
+            PasswordCheck::Matches => match NewPassword::parse(new_password) {
+                Ok(parsed) => {
+                    let new_hash = parsed
+                        .hash()
+                        .await
+                        .map_err(password_change_credential_error)?;
+                    PreparedPasswordUpdate::Replace(new_hash)
+                }
+                Err(refusal) => PreparedPasswordUpdate::InvalidNewPassword(refusal),
+            },
+            PasswordCheck::NoCredential => unreachable!("checked against a stored hash"),
+        };
+        self.finish_web_session_password_change(ticket, &user_id, &stored, update, now)
+            .await
+    }
+
+    async fn read_password_change_candidate(
+        &self,
+        ticket: &WebSessionPasswordTicket,
+        now: UnixNanos,
+    ) -> Result<Option<(UserId, sign_in_credentials::StoredCredential)>, PasswordChangeError> {
+        let Some((session, stored)) = self
+            .read_live_credentialed_session(&ticket.session_digest, now)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let matches_ticket =
+            same_fingerprint(&stored.fingerprint(), &ticket.credential_fingerprint);
+        Ok(matches_ticket.then_some((session.scope.user_id, stored)))
+    }
+
+    async fn read_live_credentialed_session(
+        &self,
+        session_digest: &str,
+        now: UnixNanos,
+    ) -> Result<
+        Option<(
+            repository::PresentedSession,
+            sign_in_credentials::StoredCredential,
+        )>,
+        PasswordChangeError,
+    > {
+        let mut tx = self.database.begin_read_snapshot().await?;
+        let session = match repository::find_stored_session(&mut tx, session_digest).await? {
+            None => {
+                tx.commit().await?;
+                return Ok(None);
+            }
+            Some(repository::StoredSession::Valid(session)) => session,
+            Some(repository::StoredSession::Corrupt(code)) => {
+                rollback(tx).await;
+                return Err(PasswordChangeError::Corrupt(code));
+            }
+        };
+        if !session_is_live(session.expires_at, now) {
+            tx.commit().await?;
+            return Ok(None);
+        }
+        if session.scope.private_audience.is_none() {
+            rollback(tx).await;
+            return Err(PasswordChangeError::Corrupt("corrupt_session_audience"));
+        }
+        let probe = AuthenticatedUser::organization_member(
+            session.scope.user_id.clone(),
+            OrganizationRole::Member,
+        );
+        match MemberAuthority::from_organization_result(
+            self.organization
+                .check_inspection_in_transaction(&mut tx, &probe)
+                .await,
+        ) {
+            Ok(MemberAuthority::Enabled) => {}
+            Ok(MemberAuthority::Inactive) => {
+                tx.commit().await?;
+                return Ok(None);
+            }
+            Err(failure) => {
+                rollback(tx).await;
+                return Err(failure);
+            }
+        }
+        let stored =
+            sign_in_credentials::read_stored_credential(&mut tx, &session.scope.user_id).await?;
+        tx.commit().await?;
+        Ok(stored.map(|stored| (session, stored)))
+    }
+
+    async fn finish_web_session_password_change(
+        &self,
+        ticket: &WebSessionPasswordTicket,
+        user_id: &UserId,
+        checked: &sign_in_credentials::StoredCredential,
+        update: PreparedPasswordUpdate,
+        now: UnixNanos,
+    ) -> Result<PasswordChange<'_>, PasswordChangeError> {
+        let mut tx = self.database.begin().await?;
+        if self.hold_enabled_member(&mut tx, user_id).await? == MemberAuthority::Inactive {
+            rollback(tx).await;
+            return Ok(PasswordChange::Unchanged(
+                PasswordChangeOutcome::SessionInactive,
+            ));
+        }
+        let Some(current) =
+            sign_in_credentials::hold_matching_credential_in_transaction(&mut tx, user_id, checked)
+                .await?
+        else {
+            rollback(tx).await;
+            return Ok(PasswordChange::Unchanged(
+                PasswordChangeOutcome::SessionInactive,
+            ));
+        };
+        let Some((kept_grant_id, session_expires_at)) =
+            repository::hold_live_session_grant(&mut tx, &ticket.session_digest, user_id, now)
+                .await?
+        else {
+            rollback(tx).await;
+            return Ok(PasswordChange::Unchanged(
+                PasswordChangeOutcome::SessionInactive,
+            ));
+        };
+        if !session_is_live(session_expires_at, now) {
+            rollback(tx).await;
+            return Ok(PasswordChange::Unchanged(
+                PasswordChangeOutcome::SessionInactive,
+            ));
+        }
+        if let Some(remaining) = current
+            .clamp_or_active_wait_in_transaction(&mut tx, user_id, now)
+            .await?
+        {
+            tx.commit().await?;
+            return Ok(PasswordChange::Unchanged(PasswordChangeOutcome::Wait(
+                remaining,
+            )));
+        }
+        match update {
+            PreparedPasswordUpdate::WrongCurrentPassword => {
+                current
+                    .record_failed_attempt_in_transaction(&mut tx, user_id, now)
+                    .await?;
+                tx.commit().await?;
+                Ok(PasswordChange::Unchanged(
+                    PasswordChangeOutcome::WrongCurrentPassword,
+                ))
+            }
+            PreparedPasswordUpdate::InvalidNewPassword(refusal) => {
+                rollback(tx).await;
+                Ok(PasswordChange::Unchanged(
+                    PasswordChangeOutcome::InvalidNewPassword(refusal),
+                ))
+            }
+            PreparedPasswordUpdate::Replace(new_hash) => {
+                sign_in_credentials::set_in_transaction(&mut tx, user_id, &new_hash, now)
+                    .await
+                    .map_err(password_change_credential_error)?;
+                repository::delete_user_grants_except(&mut tx, user_id, &kept_grant_id).await?;
+                Ok(PasswordChange::Pending(
+                    sign_in_credentials::CredentialChange {
+                        user_id: user_id.clone(),
+                        transaction: tx,
+                    },
+                ))
+            }
+        }
+    }
+
+    async fn hold_enabled_member(
+        &self,
+        tx: &mut Transaction<'_>,
+        user_id: &UserId,
+    ) -> Result<MemberAuthority, PasswordChangeError> {
+        MemberAuthority::from_organization_result(
+            self.organization
+                .hold_member_in_transaction(tx, user_id)
+                .await,
+        )
     }
 
     /// Deletes a bounded batch of grants whose Web Session expired.
@@ -735,6 +1163,32 @@ impl UserTokens {
     }
 }
 
+/// Start a Reef session for a test that already has a User. Return only its digest.
+/// # Errors
+/// Fails if the grant or session cannot be created.
+#[cfg(feature = "test-support")]
+pub async fn test_web_session_digest(
+    database: &Database,
+    user: &UserId,
+    now: UnixNanos,
+) -> Result<String, TokenRefusal> {
+    let scope = Scope {
+        user_id: user.clone(),
+        client_id: "test".into(),
+        resource: "https://reef.example.test".into(),
+        private_audience: Some(PrivateAudience::Reef),
+        workspace: WorkspaceBinding::None,
+    };
+    let grant_id = uuid::Uuid::new_v4().to_string();
+    let (_, digest) = generate_secret(WEB_SESSION_PREFIX)?;
+    let expires = now.saturating_add(Duration::from_hours(1));
+    let mut tx = database.begin().await.map_err(unavailable)?;
+    repository::insert_grant(&mut tx, &grant_id, &scope, now, expires).await?;
+    repository::insert_session(&mut tx, &digest, &grant_id, expires).await?;
+    tx.commit().await.map_err(unavailable)?;
+    Ok(digest)
+}
+
 /// Ends every Refresh Grant (and cascading Web Session) that `user` holds, in
 /// the caller's transaction, such as when upstream suspends the User.
 ///
@@ -762,7 +1216,7 @@ pub async fn retire_for_access_removal_in_transaction(
 ) -> Result<(), crate::Error> {
     prepared.verify_transaction(tx, context)?;
     if let Some(user) = prepared.departing_organization_member() {
-        repository::delete_user_grants(tx, user).await?;
+        retire_user_grants_in_transaction(tx, user).await?;
         return Ok(());
     }
     for lost in prepared.lost_access() {
@@ -890,4 +1344,67 @@ fn unavailable(error: coral_db::Error) -> TokenRefusal {
 /// the transaction when its connection closes, so the refusal stands.
 async fn rollback(tx: Transaction<'_>) {
     let _result = tx.rollback().await;
+}
+
+enum PreparedPasswordUpdate {
+    WrongCurrentPassword,
+    InvalidNewPassword(PasswordRefusal),
+    Replace(sign_in_credentials::PasswordHash),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MemberAuthority {
+    Enabled,
+    Inactive,
+}
+
+impl MemberAuthority {
+    fn from_organization_result<T>(
+        result: Result<T, coral_workspace::Error>,
+    ) -> Result<Self, PasswordChangeError> {
+        let Err(error) = result else {
+            return Ok(Self::Enabled);
+        };
+        if error.refusal() == Some(coral_workspace::AuthorityRefusal::PermissionDenied) {
+            return Ok(Self::Inactive);
+        }
+        match error.into_database_error() {
+            Ok(database) => Err(PasswordChangeError::Database(database)),
+            Err(_) => Err(PasswordChangeError::Corrupt("corrupt_authority")),
+        }
+    }
+}
+
+fn session_is_live(expires_at: UnixNanos, now: UnixNanos) -> bool {
+    expires_at > now && expires_at.whole_seconds() > now.whole_seconds()
+}
+
+fn is_valid_digest(value: &str) -> bool {
+    value.len() == 43
+        && URL_SAFE_NO_PAD
+            .decode(value)
+            .is_ok_and(|bytes| bytes.len() == 32)
+}
+
+fn same_fingerprint(left: &CredentialFingerprint, right: &CredentialFingerprint) -> bool {
+    use subtle::ConstantTimeEq as _;
+    left.ct_eq(right).into()
+}
+
+fn password_change_credential_error(error: SignInCredentialError) -> PasswordChangeError {
+    if error.workspace_refusal() == Some(coral_workspace::AuthorityRefusal::PermissionDenied) {
+        return PasswordChangeError::Corrupt("corrupt_authority");
+    }
+    match error.into_database_error() {
+        Ok(database) | Err(SignInCredentialError::Database(database)) => {
+            PasswordChangeError::Database(database)
+        }
+        Err(SignInCredentialError::CorruptData) => {
+            PasswordChangeError::Corrupt("corrupt_sign_in_credential")
+        }
+        Err(SignInCredentialError::Hashing) => PasswordChangeError::Hashing,
+        Err(SignInCredentialError::Organization(_)) => {
+            PasswordChangeError::Corrupt("corrupt_authority")
+        }
+    }
 }

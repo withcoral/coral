@@ -1,8 +1,7 @@
 use super::*;
-use coral_credentials::Secret;
-coral_test_support::provider_setup_fixtures!(crate);
 use crate::account_tests::{authorization_request, publish_provider};
 use crate::tests::{change_context, organization_user, test_modules};
+use coral_credentials::Secret;
 use coral_workspace::{IfMatch, OrganizationRole, RequestId, WorkspaceDisplayName};
 
 #[tokio::test]
@@ -494,12 +493,15 @@ async fn pending_authorization_cap_keeps_shared_actors_and_providers_independent
             .await
             .unwrap();
     }
+    let host_client =
+        OAuthClient::from_provider("https://coral.example.test/oauth/callback".into()).unwrap();
     for _ in 0..super::MAX_PENDING_AUTHORIZATIONS {
         accounts
-            .start_secret(
+            .start_authorization(
                 &context,
                 workspace.id(),
                 provider.id(),
+                host_client.clone(),
                 authorization_request(),
             )
             .await
@@ -508,24 +510,32 @@ async fn pending_authorization_cap_keeps_shared_actors_and_providers_independent
     let rejected_request = authorization_request();
     assert!(matches!(
         accounts
-            .start_secret(
+            .start_authorization(
                 &context,
                 workspace.id(),
                 provider.id(),
+                host_client.clone(),
                 rejected_request.clone()
             )
             .await,
         Err(Error::PendingAuthorizationLimit)
     ));
     accounts
-        .start_secret(&other, workspace.id(), provider.id(), rejected_request)
+        .start_authorization(
+            &other,
+            workspace.id(),
+            provider.id(),
+            host_client.clone(),
+            rejected_request,
+        )
         .await
         .expect("another actor has independent capacity; a rejected request reserves nothing");
     accounts
-        .start_secret(
+        .start_authorization(
             &context,
             workspace.id(),
             other_provider.id(),
+            host_client,
             authorization_request(),
         )
         .await

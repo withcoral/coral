@@ -1,13 +1,9 @@
+import { LEASE_MS, RETRY_MS, streamEvents } from './activity-events'
 import type {
   ActivityCountValue,
   ActivityObservation,
   ActivityPageValue,
-  ActivityStreamEvent,
 } from './activity-live-types'
-
-/** Coral heartbeats every 5 seconds. Three missed heartbeats end the authorized view. */
-const LEASE_MS = 15_000
-const RETRY_MS = 2000
 
 interface Streams {
   '/activity/count': { input: undefined; value: ActivityCountValue }
@@ -133,43 +129,5 @@ export function subscribeActivityStream<Path extends keyof Streams>(
       clearTimeout(retry)
       globalThis.removeEventListener?.('offline', offline)
     },
-  }
-}
-
-/** SSE over fetch keeps the bounded reading window in a POST body, not a URL.
- * Exported for tests that read the server adapter's output.
- */
-export async function* streamEvents<Value extends ActivityPageValue | ActivityCountValue>(
-  response: Response,
-): AsyncGenerator<ActivityStreamEvent<Value>> {
-  if (
-    !response.ok ||
-    !response.headers.get('content-type')?.startsWith('text/event-stream') ||
-    !response.body
-  )
-    throw new Error('Activity unavailable')
-  const reader = response.body.getReader()
-  const decoder = new TextDecoder()
-  let pending = ''
-  let data: string[] = []
-  try {
-    while (true) {
-      const { value, done } = await reader.read()
-      if (done) return
-      pending += decoder.decode(value, { stream: true })
-      let end: number
-      while ((end = pending.indexOf('\n')) >= 0) {
-        const line = pending.slice(0, end).replace(/\r$/, '')
-        pending = pending.slice(end + 1)
-        if (line === '') {
-          if (data.length) yield JSON.parse(data.join('\n')) as ActivityStreamEvent<Value>
-          data = []
-        } else if (line === 'data' || line.startsWith('data:')) {
-          data.push(line.slice(5).replace(/^ /, ''))
-        }
-      }
-    }
-  } finally {
-    await reader.cancel()
   }
 }

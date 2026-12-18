@@ -111,12 +111,13 @@ async fn require_current_run(host: &BuiltinHost<'_>, setup: &ProviderSetupId) ->
 /// Ends, as Coral, a Setup that this call prepared but nobody will finish.
 /// Best effort: the Setup still expires at its deadline.
 async fn end_setup(host: &BuiltinHost<'_>, setup: &ProviderSetupId) {
-    let Ok(now) = host.run.now() else {
-        return;
-    };
     let _ended = host
         .providers
-        .abandon_setup(host.workspace_id, setup, coral_db::UnixNanos::new(now))
+        .abandon_setup(
+            host.workspace_id,
+            setup,
+            coral_db::UnixNanos::new(host.run.now()),
+        )
         .await;
 }
 

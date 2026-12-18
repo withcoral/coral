@@ -5,29 +5,27 @@ import {
   useCallback,
   useDeferredValue,
   useEffect,
-  useId,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
 } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 
-import { ActionBar, Banner, Button, Dialog, Inputs, Typography } from '@/wax/components'
+import { ActionBar, Banner, Button, Inputs, Typography } from '@/wax/components'
 import { animations } from '@/wax/animations'
 import { Icon } from '@/wax/components/icon'
 import { KeyboardShortcut } from '@/wax/components/keyboard-shortcut'
 import { HighlightedMatches } from '@/wax/components/highlighted-matches'
 import { Logo } from '@/wax/components/logo'
 import { addToast } from '@/wax/components/toast'
-import { Markdown } from '@/wax/components/markdown'
 import { PageLayout } from '@/wax/components/page-layout'
 import { Picker } from '@/wax/components/picker'
-import { Pill, type PillColor } from '@/wax/components/pill'
-import { Stat } from '@/wax/components/stat'
+import { Pill } from '@/wax/components/pill'
 import { StatusDot } from '@/wax/components/status'
 import { InfoTip, Tooltip } from '@/wax/components/tooltip'
 import { SegmentedControl } from '@/wax/components/segmented-control'
-import { Meter, Sparkline } from '@/wax/components/charts'
+import { Meter } from '@/wax/components/charts'
 import { ToolName } from '@/wax/components/tool-name'
 import * as Table from '@/wax/components/table'
 import { CELL_HEIGHT_PX, groupHeadingHeightPx } from '@/wax/components/table'
@@ -42,7 +40,7 @@ import {
 } from '@/components/catalog'
 import { filterQuery, type FilterQuery } from '@/wax/utils/filter-query'
 import { EmptyPage } from '@/components/empty-page'
-import { PolicyToggle, policyOptions, type PolicyState } from '@/components/policy-toggle'
+import { policyOptions, type PolicyState } from '@/components/policy-toggle'
 import {
   byService,
   sourceButtonLabel,
@@ -53,14 +51,12 @@ import {
 import { useArrivalToast } from '@/lib/use-arrival-toast'
 import { ActionNotice, Fields } from '@/views/management/forms'
 import { ArchivedBanner, trail } from '@/views/management/layout'
-import { SavedAt } from '@/views/management/saved-at'
 
 import {
   AddProviderLauncher,
   needsSourceDetails,
   type AddProviderEntryProps,
 } from '@/views/providers/add-provider'
-import { toolCallPath } from '@/lib/call-root'
 import { ProviderMarksContext } from '@/views/activity/call-tool'
 import { countLabel } from '@/wax/utils/count-label'
 import { catalogMatches } from '@/views/providers/provider-catalog'
@@ -73,17 +69,16 @@ import {
   SHARED_TOOL_REMOVED,
   toolPath,
 } from './addresses'
-import { PrivateToolActions, PrivateToolDetail } from './private-tool-detail'
-import { SharedToolActions, SharedToolDetail, SharedToolProvenance } from './shared-tool-detail'
 import {
-  isSubAgent,
   needsSubAgentConsent,
   SubAgentConsent,
   subAgentOf,
   turnsOn,
   useAskSubAgentConsent,
 } from './sub-agent-consent'
-import { ToolDrawerHeader, ToolIdentity } from './tool-drawer'
+import { HintLabels, PolicySelect, RetryToolsButton } from './tool-controls'
+import { ToolDetailsDrawer } from './tool-details-drawer'
+import { FAILED_TOOLS, LOADING_TOOLS, providerLabel, toolLabel, usageOf } from './tool-labels'
 import { PolicyMutations, usePolicyMutations } from '@/views/providers/policy-mutations'
 import { useReadRecipe } from '@/views/providers/read-recipe'
 import {
@@ -95,7 +90,7 @@ import {
 } from '@/views/providers/selection'
 import type {
   FormContext,
-  ToolHintsView,
+  ProviderToolDetailView,
   ToolView,
   ProviderView,
   ToolCallCounts,
@@ -109,58 +104,6 @@ const bulkPolicyOptions = policyOptions.map(({ icon, ...option }) => ({
   ...option,
   icon: { color: 'secondary' as const, name: icon },
 }))
-
-// One label per declared hint. Coral never assumes a hint the provider did
-// not declare, so a tool without hints shows no label.
-const hintLabels: {
-  hint: keyof ToolHintsView
-  label: string
-  color: PillColor
-  tooltip: string
-}[] = [
-  {
-    hint: 'readOnly',
-    label: 'Read-only',
-    color: 'graySubtle',
-    tooltip: 'The provider says this tool changes nothing.',
-  },
-  {
-    hint: 'destructive',
-    label: 'Destructive',
-    color: 'red',
-    tooltip: 'The provider says this tool can delete or overwrite data.',
-  },
-  {
-    hint: 'idempotent',
-    label: 'Idempotent',
-    color: 'green',
-    tooltip: 'The provider says a repeated call has no further effect.',
-  },
-  {
-    hint: 'openWorld',
-    label: 'Open world',
-    color: 'graySubtle',
-    tooltip: 'The provider says this tool reaches systems outside the provider.',
-  },
-]
-
-/** The hints the provider declared true. A hint declared false or not at all shows nothing. */
-function shownHints(hints: ToolHintsView) {
-  return hintLabels.filter(({ hint }) => hints[hint] === true)
-}
-
-/** The provider's declared hints as small labels, only those declared true. */
-function HintLabels({ hints }: { hints: ToolHintsView }) {
-  return shownHints(hints).map(({ hint, label, color, tooltip }) => (
-    <Tooltip key={hint} content={tooltip} maxWidth={320}>
-      <span className={styles.inlineTooltipTarget} tabIndex={0}>
-        <Pill size="small" variant="outline" color={color}>
-          {label}
-        </Pill>
-      </span>
-    </Tooltip>
-  ))
-}
 
 export function ToolsPage(props: ToolsPageProps) {
   // A call path the page shows, such as one a publish review lists, names its
@@ -176,7 +119,7 @@ export function ToolsPage(props: ToolsPageProps) {
   )
   return (
     <ProviderMarksContext value={marks}>
-      <PolicyMutations catalog={props.providers}>
+      <PolicyMutations catalog={props.providers} readOrder={props.readOrder}>
         <SubAgentConsent workspacePath={props.workspace.path} form={props.form}>
           <ToolsContent {...props} />
         </SubAgentConsent>
@@ -194,6 +137,7 @@ function ToolsContent({
   selectedToolAgent = null,
   selectedToolDetail = null,
   toolCalls = null,
+  toolCallsPending = false,
   form,
   result,
   pending = false,
@@ -299,9 +243,19 @@ function ToolsContent({
           selectedToolDetail={
             tool && detailOf(selectedToolDetail, tool) ? selectedToolDetail : null
           }
+          // The loader found this provider tool, but its row has not arrived.
+          unlistedTool={
+            selected &&
+            !tool &&
+            selectedToolDetail?.kind === 'provider' &&
+            selectedToolDetail.relativePath === selectedToolPath
+              ? selectedToolDetail
+              : null
+          }
           setRailFilter={setRailFilter}
           workspace={w}
           toolCalls={toolCalls}
+          toolCallsPending={toolCallsPending}
         />
       )}
     </PageLayout>
@@ -423,13 +377,6 @@ function CatalogMatch({
   )
 }
 
-// The rail lists the shared and the private group under "Custom tools", so one word names each.
-function providerLabel(provider: ProviderView) {
-  if (provider.kind === 'private') return 'Private'
-  if (provider.kind === 'shared') return 'Shared'
-  return provider.displayName || provider.namespace
-}
-
 /**
  * Whether the loaded detail is that of `tool`. Two private tools can share a
  * path, so a private tool's detail also names whose it is.
@@ -483,19 +430,52 @@ type SearchableProvider = {
   sorted: ToolView[]
 }
 
+// Keyed by a provider's tools, which keep their identity while the provider
+// does not read them again, so one provider's arrival sorts only its own.
+const sortedTools = new WeakMap<ToolView[], ToolView[]>()
+
 function searchableProviders(providers: ProviderView[]): SearchableProvider[] {
-  return providers.map((provider) => ({
-    provider,
-    sorted: sortTools(provider.tools),
-  }))
+  return providers.map((provider) => {
+    let sorted = sortedTools.get(provider.tools)
+    if (!sorted) sortedTools.set(provider.tools, (sorted = sortTools(provider.tools)))
+    return { provider, sorted }
+  })
 }
 
 /**
  * A summary count the reader clicked: the tools it covered at that
  * moment. A later policy change does not move a row out of the filter, so the
  * row the reader just changed stays where it is until the filter changes.
+ * A provider whose tools arrive later adds its matching tools as they arrive.
  */
-type PolicyFilter = { value: PolicyState | 'unavailable'; keys: ReadonlySet<SelectionKey> }
+type PolicyFilter = {
+  value: PolicyState | 'unavailable'
+  keys: ReadonlySet<SelectionKey>
+  /** The providers whose tools the keys were read from. */
+  read: ReadonlySet<string>
+}
+
+/** The filter with the matching tools of the providers it has not read yet and that arrived. */
+function policyFilterWith(
+  filter: Pick<PolicyFilter, 'value'> & Partial<PolicyFilter>,
+  providers: readonly ProviderView[],
+  policies: ReadonlyMap<SelectionKey, PolicyState>,
+): PolicyFilter {
+  const keys = new Set(filter.keys)
+  const read = new Set(filter.read)
+  for (const provider of providers) {
+    if (provider.toolsRead || read.has(provider.id)) continue
+    read.add(provider.id)
+    for (const tool of provider.tools)
+      if (
+        filter.value === 'unavailable'
+          ? !tool.available
+          : effectivePolicy(policies, provider, tool) === filter.value
+      )
+        keys.add(selectionKey(provider.id, tool.key))
+  }
+  return { value: filter.value, keys, read }
+}
 
 function matchingTools(
   { provider, sorted }: SearchableProvider,
@@ -611,8 +591,10 @@ function ToolsTableScreen({
   selectedProvider,
   selectedTool,
   selectedToolDetail,
+  unlistedTool,
   setRailFilter,
   toolCalls,
+  toolCallsPending,
   workspace,
 }: {
   /** An info tip beside the title. */
@@ -635,9 +617,12 @@ function ToolsTableScreen({
   selectedProvider: ProviderView | null
   selectedTool: ToolView | null
   selectedToolDetail: ToolDetailView | null
+  /** A provider tool the address names and Coral holds, which the provider's rows do not list yet. */
+  unlistedTool: ProviderToolDetailView | null
   setRailFilter: (value: string) => void
-  /** Null hides the Calls column. */
+  /** Null while the counts load or when they are unavailable. */
   toolCalls: ToolCallCounts | null
+  toolCallsPending: boolean
   workspace: ToolsPageProps['workspace']
 }) {
   const navigate = useNavigate()
@@ -651,7 +636,6 @@ function ToolsTableScreen({
   const [policyFilter, setPolicyFilter] = useState<PolicyFilter | null>(null)
   // Off, rows sort by name under their headings; on, every tool ranks in one list.
   const [sortByUsage, setSortByUsage] = useState(false)
-  const usageOrder = sortByUsage && toolCalls ? toolCalls : null
   const [selected, setSelected] = useState<Set<SelectionKey>>(new Set())
   // "Show selected" lists the selection as it was when clicked, like a policy
   // filter, so a row the reader unchecks or applies a policy to stays in view.
@@ -688,6 +672,14 @@ function ToolsTableScreen({
   const routeTab = keepsTab ? undefined : selectedProviderId
   if (routeTab !== undefined && routeTab !== lastTab) setLastTab(routeTab)
   const tab = routeTab === undefined ? lastTab : routeTab
+  // The tab's providers whose tools have not arrived. Until none is left, the
+  // policy counts, select all and the usage order would leave their tools out,
+  // so they wait; the filter lists these providers with their status instead.
+  const complete = useMemo(
+    () => !providers.some((p) => p.toolsRead && (tab === null || p.id === tab)),
+    [providers, tab],
+  )
+  const usageOrder = sortByUsage && toolCalls && complete ? toolCalls : null
   // The toolbar filter counts the tab and the search, not what the filter keeps.
   const { policies } = mutations
   const filterCounts = useMemo(() => {
@@ -722,8 +714,12 @@ function ToolsTableScreen({
           listed: listedTools(entry, matching, linked),
         }
       })
-    // A filter, a search or the selected view lists only the providers it leaves a tool in.
-    return filtering ? entries.filter(({ listed }) => listed.length > 0) : entries
+    // A filter, a search or the selected view lists only the providers it leaves a
+    // tool in, and each provider whose tools have not arrived, so the result says
+    // what it does not cover yet.
+    return filtering
+      ? entries.filter(({ provider, listed }) => listed.length > 0 || provider.toolsRead)
+      : entries
   }, [
     filtering,
     policyFilter,
@@ -803,13 +799,17 @@ function ToolsTableScreen({
       tree.push(section)
       flat.push({ kind: 'provider', key, provider })
       if (section.collapsed) continue
-      if (provider.tools.length === 0) {
+      if (provider.toolsRead || provider.tools.length === 0) {
         section.status =
-          provider.kind === 'private'
-            ? 'No private tools yet. Ask your agent to create one.'
-            : provider.kind === 'shared'
-              ? emptySharedStatus
-              : 'No tools yet. Settings remain available.'
+          provider.toolsRead === 'loading'
+            ? LOADING_TOOLS
+            : provider.toolsRead === 'failed'
+              ? FAILED_TOOLS
+              : provider.kind === 'private'
+                ? 'No private tools yet. Ask your agent to create one.'
+                : provider.kind === 'shared'
+                  ? emptySharedStatus
+                  : 'No tools yet. Settings remain available.'
         section.statusIndex = flat.length
         flat.push({
           kind: 'status',
@@ -932,26 +932,17 @@ function ToolsTableScreen({
     selectedToolKey,
     revealIndex,
   )
-  const toolCount = providers.reduce((count, provider) => count + provider.tools.length, 0)
+  // Counted once every provider's tools arrived.
+  const toolCount = providers.some((provider) => provider.toolsRead)
+    ? undefined
+    : providers.reduce((count, provider) => count + provider.tools.length, 0)
   const tabPath = (id: string | null) =>
     providers.find((provider) => provider.id === id)?.path ?? toolsPath
 
-  // A click reads the policies the summary shows, changes in flight included.
-  const policyFilterFor = useCallback(
-    (value: PolicyFilter['value'], inFlight: ReturnType<typeof usePolicyMutations>) => {
-      const keys = new Set<SelectionKey>()
-      for (const provider of providers)
-        for (const tool of provider.tools)
-          if (
-            value === 'unavailable'
-              ? !tool.available
-              : effectivePolicy(inFlight.policies, provider, tool) === value
-          )
-            keys.add(selectionKey(provider.id, tool.key))
-      return { value, keys }
-    },
-    [providers],
-  )
+  // A filter reads the policies the summary shows, changes in flight included.
+  // Tools that arrive after the reader chose it join it; the rows it holds stay.
+  if (policyFilter && providers.some((p) => !p.toolsRead && !policyFilter.read.has(p.id)))
+    setPolicyFilter(policyFilterWith(policyFilter, providers, mutations.policies))
 
   // The selected view clears the searches and opens every provider's tab, so
   // it shows the whole selection.
@@ -1003,6 +994,7 @@ function ToolsTableScreen({
   const [closedKey, setClosedKey] = useState<string | null>(null)
   if (closedKey && routedKey !== closedKey) setClosedKey(null)
   const drawerKey = routedKey === closedKey ? null : routedKey
+  const drawerOpen = drawerKey !== null || unlistedTool !== null
   const activeKey = drawerKey ?? cursor
   // A press outside the cursor's row and the filter ends the cursor; the keys
   // start a new one.
@@ -1042,12 +1034,16 @@ function ToolsTableScreen({
     [activeKey, cursorOrder],
   )
   useEffect(() => {
-    if (!focusCursor.current) return
+    if (!focusCursor.current || !activeStop || drawerOpen) return
+    const mounted =
+      (activeStop.kind === 'heading' && activeStop.depth === 0) ||
+      (activeStop.index >= virtual.range.first && activeStop.index <= virtual.range.last)
+    if (!mounted) return
     const row = tableRef.current?.querySelector<HTMLElement>('[data-active]')
     if (!row) return
     focusCursor.current = false
     row.focus({ preventScroll: true })
-  })
+  }, [activeStop, drawerOpen, virtual.range])
   const moveCursor =
     (step: 1 | -1, inDrawer = false) =>
     (event: KeyboardEvent) => {
@@ -1077,19 +1073,21 @@ function ToolsTableScreen({
   // The drawer is a rail, which closes on Escape only from inside itself. From
   // the table beside it, the page closes it. A menu or a field keeps the key.
   // The rail stops the key before it bubbles to the window, so listen before it does.
-  useEffect(() => {
-    if (!drawerKey) return
-    const closeDrawer = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.repeat) return
-      // A browser or system shortcut keeps its own Escape.
-      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-      if (!cursorKeyApplies(event, { fromFilter: false, overControls: true })) return
-      event.preventDefault()
-      closeSelectedRoute()
-    }
-    window.addEventListener('keydown', closeDrawer, true)
-    return () => window.removeEventListener('keydown', closeDrawer, true)
+  const closeDrawer = useEffectEvent((event: KeyboardEvent) => {
+    if (event.key !== 'Escape' || event.repeat) return
+    // A browser or system shortcut keeps its own Escape.
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    if (!cursorKeyApplies(event, { fromFilter: false, overControls: true })) return
+    event.preventDefault()
+    closeSelectedRoute()
   })
+  useEffect(() => {
+    // A tool whose row is not listed yet opens the drawer with no row key.
+    if (!drawerOpen) return
+    const onKeyDown = (event: KeyboardEvent) => closeDrawer(event)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [drawerOpen])
   const toggleHeading = (stop: Extract<CursorStop, { kind: 'heading' }>) =>
     toggleCollapsed(stop.key, stop.index, stop.depth)
   // On a tool, ← and → step its policy through the toggle's order,
@@ -1218,10 +1216,12 @@ function ToolsTableScreen({
         picker={
           <PolicyFilterBar
             value={policyFilter?.value ?? null}
-            counts={filterCounts}
+            counts={complete ? filterCounts : null}
             onChange={(value) => {
               setSelectedView(null)
-              setPolicyFilter(value ? policyFilterFor(value, mutations) : null)
+              setPolicyFilter(
+                value ? policyFilterWith({ value }, providers, mutations.policies) : null,
+              )
             }}
           />
         }
@@ -1251,7 +1251,7 @@ function ToolsTableScreen({
               columns={[
                 { width: 44 },
                 { width: 'minmax(340px, 1fr)' },
-                ...(toolCalls ? [{ width: 'content' } as const] : []),
+                { width: 'content' },
                 { width: 'max-content' },
               ]}
             >
@@ -1262,7 +1262,12 @@ function ToolsTableScreen({
                       fill
                       checked={allVisibleSelected}
                       indeterminate={visibleSelectedCount > 0 && !allVisibleSelected}
-                      disabled={!canChange || mutations.bulkPending || visibleTools.length === 0}
+                      disabled={
+                        !canChange ||
+                        mutations.bulkPending ||
+                        visibleTools.length === 0 ||
+                        !complete
+                      }
                       onCheckedChange={(checked) => toggleTools(visibleTools, checked)}
                     >
                       <span className={visuallyHidden}>Select all matching tools</span>
@@ -1282,26 +1287,38 @@ function ToolsTableScreen({
                     />
                     Tool name
                   </span>
-                  {toolCalls && (
-                    <Table.Heading
-                      align="center"
-                      className={styles.callsColumn}
-                      sort={sortByUsage ? 'descending' : 'none'}
-                    >
-                      <span className={styles.callsHeading}>
+                  <Table.Heading
+                    align="center"
+                    className={styles.callsColumn}
+                    sort={usageOrder ? 'descending' : 'none'}
+                  >
+                    <span className={styles.callsHeading}>
+                      {toolCalls ? (
                         <Table.SortButton
                           label="Sort by usage"
-                          sort={sortByUsage ? 'descending' : 'none'}
+                          sort={usageOrder ? 'descending' : 'none'}
+                          disabled={!complete}
                           onClick={() => setSortByUsage((on) => !on)}
                         >
                           Usage
                         </Table.SortButton>
-                        <InfoTip ariaLabel="About usage">
-                          {`Your calls and your agents' calls in the last ${toolCalls.days} days.`}
-                        </InfoTip>
-                      </span>
-                    </Table.Heading>
-                  )}
+                      ) : (
+                        <>
+                          Usage
+                          <Typography.BodySmall as="span" variant="tertiary">
+                            {toolCallsPending ? 'Loading…' : 'Unavailable'}
+                          </Typography.BodySmall>
+                        </>
+                      )}
+                      <InfoTip ariaLabel="About usage">
+                        {toolCalls
+                          ? `Your calls and your agents' calls in the last ${toolCalls.days} days.`
+                          : toolCallsPending
+                            ? 'The call counts are loading.'
+                            : 'The call counts are not available now. Reload the page to try again.'}
+                      </InfoTip>
+                    </span>
+                  </Table.Heading>
                   <span role="columnheader" className={styles.policyHeader}>
                     Policy
                   </span>
@@ -1381,6 +1398,7 @@ function ToolsTableScreen({
         <ToolDetailsDrawer
           tool={selectedTool}
           detail={selectedToolDetail}
+          unlisted={unlistedTool}
           toolCalls={toolCalls}
           provider={selectedProvider ?? undefined}
           canChange={canChange}
@@ -1426,11 +1444,8 @@ function useRevealScroll(
   tool: string | null,
   index: number | undefined,
 ) {
-  // The row's latest index, for the scroll below. This effect comes first, so
-  // the scroll reads the index of the same render.
-  const indexRef = useRef(index)
-  useEffect(() => {
-    indexRef.current = index
+  const scrollToTarget = useEffectEvent((depth: number) => {
+    if (index !== undefined) virtual.scrollToIndex(index, { depth })
   })
   const revealed = useRef<{ provider: string | null; tool: string | null }>({
     provider: null,
@@ -1443,10 +1458,8 @@ function useRevealScroll(
       provider === null ||
       (previous.provider === provider && (previous.tool === tool || tool === null))
     if (unchanged) return
-    const target = indexRef.current
     // A tool sits under its provider and group headings; a provider under the head.
-    if (target !== undefined) virtual.scrollToIndex(target, { depth: tool ? 2 : 0 })
-    // oxlint-disable-next-line react-hooks/exhaustive-deps, react/exhaustive-effect-dependencies -- The selected route, not the virtual handle, owns this scroll.
+    scrollToTarget(tool ? 2 : 0)
   }, [provider, tool])
   return useCallback((providerId: string, toolName: string | null = null) => {
     revealed.current = { provider: providerId, tool: toolName }
@@ -1567,7 +1580,7 @@ const TableSections = memo(function TableSections({
           className={styles.providerGroupLabel}
           collapsed={section.collapsed}
           onToggle={() => onToggleCollapsed(section.key, section.index, 0)}
-          count={section.tools.length}
+          count={section.provider.toolsRead ? undefined : section.tools.length}
           total={section.provider.totalCount}
           label={
             <>
@@ -1587,7 +1600,7 @@ const TableSections = memo(function TableSections({
           members={section.tools}
           name={providerLabel(section.provider)}
           provider={section.provider}
-          notices={<ProviderNotices provider={section.provider} />}
+          notices={<ProviderNotices provider={section.provider} collapsed={section.collapsed} />}
           selected={selected}
           toggleTools={toggleTools}
         />
@@ -1599,7 +1612,7 @@ const TableSections = memo(function TableSections({
           ref={virtual.measureRow}
           data-index={section.statusIndex ?? undefined}
         >
-          {section.status}
+          {section.provider.toolsRead === 'failed' ? <FailedToolsStatus /> : section.status}
         </Table.Status>
       )}
       <Table.VirtualGroups groups={section.groups} virtual={virtual}>
@@ -1662,6 +1675,16 @@ const TableSections = memo(function TableSections({
 
 const TOOL_FILTER_ID = 'tool-filter'
 
+/** A provider whose tools did not arrive. */
+function FailedToolsStatus() {
+  return (
+    <span className={styles.noMatchStatus}>
+      <span>{FAILED_TOOLS}</span>
+      <RetryToolsButton />
+    </span>
+  )
+}
+
 // The flags an action's redirect lands on this page with, and what each says.
 const ARRIVAL_FLAGS = [PRIVATE_TOOL_DELETED, SHARED_TOOL_PUBLISHED, SHARED_TOOL_REMOVED] as const
 const ARRIVALS: Record<(typeof ARRIVAL_FLAGS)[number], string> = {
@@ -1670,10 +1693,6 @@ const ARRIVALS: Record<(typeof ARRIVAL_FLAGS)[number], string> = {
   [SHARED_TOOL_REMOVED]: 'Shared tool removed',
 }
 const arrivalToast = (flag: (typeof ARRIVAL_FLAGS)[number]) => ({ title: ARRIVALS[flag] })
-
-/** The name that tells a tool apart in a control's label: two private tools can share a path. */
-const toolLabel = (tool: ToolView) =>
-  tool.agent ? `${tool.relativePath} of agent ${tool.agent.label}` : tool.relativePath
 
 // A heading's key in the collapsed set and the cursor order.
 const providerHeadingKey = (providerId: string) => `provider:${providerId}`
@@ -1700,7 +1719,7 @@ function GroupHeading({
   collapsed,
   onToggle,
   count,
-  total = count,
+  total = count ?? 0,
   label,
   name,
   members,
@@ -1714,8 +1733,8 @@ function GroupHeading({
   canChange: boolean
   collapsed: boolean
   onToggle: () => void
-  /** The tools the heading counts; the checkbox covers `members`. */
-  count: number
+  /** The tools the heading counts; the checkbox covers `members`. None while they load. */
+  count: number | undefined
   /** Every tool under the heading; while a filter hides some, the heading shows both. */
   total?: number
   label: ReactNode
@@ -1759,11 +1778,13 @@ function GroupHeading({
       <span role="cell" className={cell.className}>
         <Table.GroupToggle collapsed={collapsed} label={name} onToggle={onToggle} />
         {label}
-        <Typography.BodySmall as="span" variant="tertiary">
-          {count === total
-            ? countLabel(count, 'tool')
-            : `${count.toLocaleString('en-US')} of ${countLabel(total, 'tool')}`}
-        </Typography.BodySmall>
+        {count !== undefined && (
+          <Typography.BodySmall as="span" variant="tertiary">
+            {count === total
+              ? countLabel(count, 'tool')
+              : `${count.toLocaleString('en-US')} of ${countLabel(total, 'tool')}`}
+          </Typography.BodySmall>
+        )}
         {notices}
       </span>
     </>
@@ -1912,7 +1933,7 @@ const ToolRow = memo(function ToolRow({
   provider: ProviderView
   measure: Ref<HTMLDivElement>
   tool: ToolView
-  /** The tool's calls; null while the table has no Usage column. */
+  /** The tool's calls; null while the counts load or are not available, so the cell stays empty. */
   usage: ToolUsage | null
   /** The busiest tool's calls, which a full bar stands for. */
   maxCalls: number
@@ -2009,16 +2030,16 @@ const ToolRow = memo(function ToolRow({
           </Tooltip>
         )}
       </span>
-      {usage && (
-        <Table.Cell className={styles.callsColumn}>
+      <Table.Cell className={styles.callsColumn}>
+        {usage && (
           <Tooltip content={countLabel(usage.calls, 'call')}>
             <span className={styles.callsBar}>
               <Meter value={usage.calls} max={maxCalls} size="small" />
               <span className={visuallyHidden}>{countLabel(usage.calls, 'call')}</span>
             </span>
           </Tooltip>
-        </Table.Cell>
-      )}
+        )}
+      </Table.Cell>
       <span role="cell" className={styles.policyCell}>
         <PolicySelect canChange={canChange} compact form={form} provider={provider} tool={tool} />
       </span>
@@ -2081,66 +2102,6 @@ function cursorKeyApplies(
   return inDrawer || !target.closest('[role="dialog"], [role="alertdialog"]')
 }
 
-const PolicySelect = memo(function PolicySelect({
-  canChange,
-  compact = false,
-  form,
-  provider,
-  tool,
-}: {
-  canChange: boolean
-  /** Sized for a compact table row. */
-  compact?: boolean
-  form: FormContext
-  provider: ProviderView
-  tool: ToolView
-}) {
-  const mutations = usePolicyMutations()
-  const askSubAgentConsent = useAskSubAgentConsent()
-  const mutation = mutations.state(provider.id, tool.key)
-  const policy = mutation.policy ?? tool.policy
-  const ref = useRef<HTMLFormElement>(null)
-  return (
-    <form
-      method="post"
-      action={provider.path}
-      ref={ref}
-      className={styles.policyCell}
-      aria-busy={mutation.pending}
-    >
-      <Fields form={form} intent="policy" />
-      <input type="hidden" name="provider" value={provider.id} />
-      <input
-        type="hidden"
-        name={SELECTED_TOOL_FIELD}
-        value={encodeSelectedTool({ provider: provider.id, tool: tool.key })}
-      />
-      <PolicyToggle
-        size={compact ? 'small' : undefined}
-        disabled={!canChange || mutation.pending}
-        label={tool.agent ? `Policy for ${toolLabel(tool)}` : 'Policy'}
-        value={policy}
-        onChange={(value) => {
-          if (needsSubAgentConsent(provider, tool, policy, value))
-            return askSubAgentConsent({ provider, tool, access: value })
-          const data = new FormData(ref.current!)
-          data.set('access', value)
-          mutations.submit(data, provider.path)
-        }}
-      />
-      {mutation.failure && (
-        <Tooltip content={mutation.failure.reason} maxWidth={420}>
-          <span className={styles.inlineTooltipTarget} tabIndex={0}>
-            <Pill color="red">
-              {mutation.failure.status === 'failed' ? 'Not saved' : 'Not confirmed'}
-            </Pill>
-          </span>
-        </Tooltip>
-      )}
-    </form>
-  )
-})
-
 /** The table's status when the filter leaves no provider. It counts the
  * selected tools, which are all hidden then, and offers to show them. It says
  * nothing more while none are selected. */
@@ -2176,7 +2137,8 @@ type FilterCounts = Record<PolicyState | 'all' | 'unavailable', number>
 /**
  * Narrows the table to the tools one policy covers, or the unavailable ones. It
  * counts each choice's tools in the tab and the search, and a choice with none
- * is disabled unless it applies.
+ * is disabled unless it applies. Without counts, while tools still load, it
+ * waits: a choice would leave their tools out.
  */
 function PolicyFilterBar({
   value,
@@ -2184,12 +2146,12 @@ function PolicyFilterBar({
   onChange,
 }: {
   value: PolicyFilter['value'] | null
-  counts: FilterCounts
+  counts: FilterCounts | null
   onChange: (value: PolicyFilter['value'] | null) => void
 }) {
   const choices = [
     ...policyOptions,
-    ...(counts.unavailable > 0 || value === 'unavailable'
+    ...((counts?.unavailable ?? 0) > 0 || value === 'unavailable'
       ? [{ value: 'unavailable' as const, label: 'Unavailable', icon: 'CircleAlert' as const }]
       : []),
   ]
@@ -2198,15 +2160,16 @@ function PolicyFilterBar({
       label="Filter tools by policy"
       value={value ?? 'all'}
       onChange={(next) => onChange(next === 'all' ? null : next)}
+      disabled={counts === null}
       options={[
-        { value: 'all', label: 'All', count: counts.all },
+        { value: 'all', label: 'All', count: counts?.all },
         ...choices.map(({ value: choice, label, icon }) => ({
           value: choice,
           label,
           icon,
           withLabel: true,
-          count: counts[choice],
-          disabled: counts[choice] === 0 && value !== choice,
+          count: counts?.[choice],
+          disabled: counts?.[choice] === 0 && value !== choice,
         })),
       ]}
     />
@@ -2225,10 +2188,26 @@ function effectivePolicy(
  * The provider's state beside its name: search indexing and its unavailable
  * tools. Each pairs an icon or words with its color.
  */
-function ProviderNotices({ provider }: { provider: ProviderView }) {
+function ProviderNotices({ provider, collapsed }: { provider: ProviderView; collapsed: boolean }) {
   const unavailable = provider.totalCount - provider.readyCount
   return (
     <>
+      {/* A collapsed provider hides its status row, so its heading tells what did not arrive. */}
+      {collapsed && provider.toolsRead === 'loading' && (
+        <Pill size="small" color="gray">
+          <Icon name="Hourglass" size="14" color="inherit" />
+          {LOADING_TOOLS}
+        </Pill>
+      )}
+      {collapsed && provider.toolsRead === 'failed' && (
+        <>
+          <Pill size="small" color="amber">
+            <Icon name="TriangleAlert" size="14" color="inherit" />
+            {FAILED_TOOLS}
+          </Pill>
+          <RetryToolsButton />
+        </>
+      )}
       {provider.searchIndex?.state === 'pending' && (
         <Tooltip content="Search cannot find these tools yet. Agents can still call them.">
           <span className={styles.inlineTooltipTarget} tabIndex={0}>
@@ -2257,348 +2236,5 @@ function ProviderNotices({ provider }: { provider: ProviderView }) {
         </Pill>
       )}
     </>
-  )
-}
-
-// A tool with no calls, one shared value per window, so a memoized row keeps it.
-const noUsage = new Map<number, ToolUsage>()
-function unused(days: number) {
-  let usage = noUsage.get(days)
-  if (!usage) {
-    usage = { calls: 0, daily: Array.from({ length: days }, () => 0), callers: [] }
-    noUsage.set(days, usage)
-  }
-  return usage
-}
-
-/** A tool's usage over the window; null while Coral cannot count calls. */
-function usageOf(toolCalls: ToolCallCounts | null, provider: ProviderView, tool: ToolView) {
-  if (!toolCalls) return null
-  return toolCalls.tools[selectionKey(provider.id, tool.key)] ?? unused(toolCalls.days)
-}
-
-/** When a day of the window was, counted back from now. */
-function dayAgo(day: number, days: number) {
-  const ago = days - 1 - day
-  return ago === 0 ? 'in the last 24 hours' : ago === 1 ? '1 day ago' : `${ago} days ago`
-}
-
-/** The hovered day's calls, then the window's total. */
-function usageTip(usage: ToolUsage, day: number) {
-  const days = usage.daily.length
-  return (
-    <>
-      <span className={styles.usageTipDay}>
-        {`${countLabel(usage.daily[day] ?? 0, 'call')} ${dayAgo(day, days)}`}
-      </span>
-      <span className={styles.usageTipTotal}>
-        {`${countLabel(usage.calls, 'call')} in ${days} days`}
-      </span>
-    </>
-  )
-}
-
-/** The drawer's policy control, headed as its Usage section is. */
-function ToolPolicySection(props: {
-  canChange: boolean
-  form: FormContext
-  provider: ProviderView
-  tool: ToolView
-}) {
-  const headingId = useId()
-  return (
-    <section aria-labelledby={headingId} className={styles.drawerSection}>
-      <Typography.BodyStrong as="h3" id={headingId}>
-        Policy
-      </Typography.BodyStrong>
-      <PolicySelect {...props} />
-    </section>
-  )
-}
-
-/** One tool's calls over the window: the total, each day, and who called it. */
-function ToolUsageSection({ usage }: { usage: ToolUsage }) {
-  const headingId = useId()
-  const days = usage.daily.length
-  return (
-    <section aria-labelledby={headingId} className={styles.usage}>
-      <Typography.BodyStrong as="h3" id={headingId}>
-        Usage
-      </Typography.BodyStrong>
-      <Stat
-        size="small"
-        icon="Activity"
-        label={`Calls in ${days} days`}
-        value={usage.calls.toLocaleString('en-US')}
-      />
-      <div className={styles.usageChart}>
-        <Sparkline
-          color="neutral"
-          variant="bars"
-          data={usage.daily}
-          fill
-          width={352}
-          height={56}
-          describe={(day) => usageTip(usage, day)}
-        />
-        <span className={styles.usageAxis} aria-hidden>
-          <span>{`${days} days ago`}</span>
-          <span>Last 24 hours</span>
-        </span>
-        {/* The bars are hidden from assistive technology and name a day only on
-            hover, so each day with calls is also read out here. */}
-        <ul aria-label="Calls by day" className={visuallyHidden}>
-          {usage.daily.flatMap((calls, day) =>
-            calls > 0
-              ? [<li key={day}>{`${countLabel(calls, 'call')} ${dayAgo(day, days)}`}</li>]
-              : [],
-          )}
-        </ul>
-      </div>
-      {usage.callers.length > 0 && (
-        <ul aria-label="Callers" className={styles.usageCallers}>
-          {usage.callers.map((caller) => (
-            <li key={caller.key} className={styles.usageCaller}>
-              {caller.agentPath ? (
-                <Link to={caller.agentPath} className={styles.usageCallerName}>
-                  {caller.label}
-                </Link>
-              ) : (
-                <span className={styles.usageCallerName}>{caller.label}</span>
-              )}
-              <Typography.BodySmall
-                as="span"
-                variant="tertiary"
-                className={styles.usageCallerCalls}
-              >
-                {countLabel(caller.calls, 'call')}
-              </Typography.BodySmall>
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
-  )
-}
-
-/** Names the group of the tool the drawer shows, above its name. */
-function drawerGroupLabel(provider: ProviderView, tool: ToolView) {
-  if (provider.kind === 'shared') return 'Shared tool'
-  if (provider.kind === 'private')
-    return tool.agent ? `Private tool of ${tool.agent.label}` : 'Your private tool'
-  return `${providerLabel(provider)} tool`
-}
-
-/** Its children, unless the drawer docks beside the table, whose rows already show them. */
-function UnlessDocked({ children }: { children: ReactNode }) {
-  return Dialog.useRailMode() === 'docked' ? null : children
-}
-
-function ToolDetailsDrawer({
-  provider: routedProvider,
-  canChange,
-  canDelete,
-  workspace,
-  detail: routedDetail,
-  form,
-  tool: routed,
-  toolCalls,
-  onClose,
-  onKeyDown,
-}: {
-  provider: ProviderView | undefined
-  canChange: boolean
-  /** The reader may delete a private tool they can open: the workspace is active. */
-  canDelete: boolean
-  workspace: ToolsPageProps['workspace']
-  /** What the table does not load of `tool`: its prose, or the source of a private or a shared tool. */
-  detail: ToolDetailView | null
-  /** Null shows no usage. */
-  toolCalls: ToolCallCounts | null
-  form: FormContext
-  tool: ToolView | null
-  /** Runs as the close starts, so the URL and the keys follow it at once. */
-  onClose: () => void
-  onKeyDown: (event: KeyboardEvent) => void
-}) {
-  // The drawer lives on the page, so the URL can close it at once. Its exit
-  // then plays with the tool it last showed.
-  const [shown, setShown] = useState({
-    tool: routed,
-    provider: routedProvider,
-    detail: routedDetail,
-  })
-  if (
-    routed &&
-    (routed !== shown.tool || routedProvider !== shown.provider || routedDetail !== shown.detail)
-  ) {
-    setShown({ tool: routed, provider: routedProvider, detail: routedDetail })
-  }
-  const { tool, provider, detail } = shown
-  const saved = detail?.kind === 'private' ? detail : null
-  const shared = detail?.kind === 'shared' ? detail : null
-  const authored = saved ?? shared
-  const prose = detail?.kind === 'provider' ? detail : null
-  const summary = prose?.summary.trim() ?? ''
-  const description = prose?.description.trim() ?? ''
-  const callPath = tool && provider ? toolCallPath(provider.callRoot, tool.relativePath) : ''
-  const usage = tool && provider ? usageOf(toolCalls, provider, tool) : null
-  // A policy change saved here does not reload the catalog, so a publish
-  // starts from the policy the reader now sees, not the loaded one.
-  const mutations = usePolicyMutations()
-  const policy =
-    tool && provider ? (mutations.state(provider.id, tool.key).policy ?? tool.policy) : undefined
-  // The drawer stays open from one tool to the next, so only its content
-  // changes. The content mounts once per tool, which starts it at the top.
-  const popup = useRef<HTMLDivElement>(null)
-  const scrollToTop = useCallback((content: HTMLDivElement | null) => {
-    if (content) popup.current?.scrollTo?.({ top: 0 })
-  }, [])
-  return (
-    // The table stays usable beside the drawer: a press on another row opens that tool.
-    // On a wide screen the drawer docks, as the activity page's does.
-    <Dialog.Rail
-      docked
-      open={routed !== null}
-      onOpenChange={(open) => {
-        if (!open) onClose()
-      }}
-    >
-      <Dialog.Portal>
-        <Dialog.Backdrop />
-        <Dialog.Popup
-          ref={popup}
-          // Floating beside the table, a private or a shared tool shows its source,
-          // which needs the room. Docked, the drawer takes its share of the row.
-          size={provider && holdsAuthoredTools(provider) ? 'xl' : 'm'}
-          placement="right"
-          fullWidthOnMobile
-          onKeyDown={(event) => onKeyDown(event.nativeEvent)}
-        >
-          {tool && provider ? (
-            // Two private tools can have one call path: your own and an agent's.
-            <div key={`${callPath}:${tool.key}`} ref={scrollToTop} className={styles.stack}>
-              <ToolDrawerHeader
-                group={{
-                  label: drawerGroupLabel(provider, tool),
-                  logo: providerLabel(provider),
-                  icons: provider.icons,
-                }}
-                title={tool.relativePath}
-                actions={
-                  saved ? (
-                    <PrivateToolActions
-                      detail={saved}
-                      callPath={callPath}
-                      form={form}
-                      canDelete={canDelete}
-                      // An archived workspace accepts no publish, an owner's included.
-                      publish={
-                        canChange
-                          ? {
-                              workspacePath: workspace.path,
-                              policy: policy ?? tool.policy,
-                              currentUser: workspace.currentUser,
-                            }
-                          : canDelete && workspace.effectiveRole !== 'owner'
-                            ? 'owner-only'
-                            : null
-                      }
-                    />
-                  ) : shared ? (
-                    <SharedToolActions
-                      detail={shared}
-                      callPath={callPath}
-                      form={form}
-                      canChange={canChange}
-                    />
-                  ) : null
-                }
-              />
-              <ToolIdentity
-                callPath={callPath}
-                provenance={
-                  saved ? (
-                    <>
-                      {`Saved by ${tool.agent?.label ?? 'you'} · `}
-                      <SavedAt at={saved.savedAt} />
-                    </>
-                  ) : shared ? (
-                    <SharedToolProvenance detail={shared} currentUser={workspace.currentUser} />
-                  ) : null
-                }
-              />
-              {provider.searchIndex?.state === 'pending' && (
-                <Banner variant="info" title="Indexing…">
-                  Search cannot find this tool yet. Agents can still call it.
-                </Banner>
-              )}
-              {provider.searchIndex?.state === 'failed' && (
-                <Banner variant="info" title="Not in search">
-                  Search cannot find this tool. Agents can still call it.
-                </Banner>
-              )}
-              {isSubAgent(provider, tool) && (policy ?? tool.policy) === 'disabled' && (
-                <Banner variant="info" title="Blocked">
-                  A workspace owner can turn it on. A new base URL for its model blocks it again.
-                </Banner>
-              )}
-              {!tool.available && (
-                <Banner variant="warning" title="Unavailable">
-                  {tool.reasons.join(' ') || 'Coral did not provide a reason.'}
-                </Banner>
-              )}
-              {/* A tool with no description shows none, not a line that says so. */}
-              {authored ? (
-                <Markdown>{authored.description}</Markdown>
-              ) : description && description !== summary ? (
-                <Markdown>{prose!.description}</Markdown>
-              ) : (
-                summary && <Typography.BodySmall as="p">{summary}</Typography.BodySmall>
-              )}
-              {shownHints(tool.hints).length > 0 && (
-                <div className={styles.pills}>
-                  <HintLabels hints={tool.hints} />
-                </div>
-              )}
-              {/* Docked, the drawer sits beside the tool's row, which shows and changes its
-                  policy. Floating, the drawer covers that column, so it shows the policy. */}
-              <UnlessDocked>
-                <ToolPolicySection
-                  canChange={canChange}
-                  form={form}
-                  provider={provider}
-                  tool={tool}
-                />
-              </UnlessDocked>
-              {usage ? (
-                <ToolUsageSection usage={usage} />
-              ) : (
-                toolCalls && (
-                  <Typography.BodySmall as="p" variant="secondary">
-                    {`No calls in the last ${toolCalls.days} days.`}
-                  </Typography.BodySmall>
-                )
-              )}
-              {saved && <PrivateToolDetail detail={saved} />}
-              {shared && (
-                <SharedToolDetail
-                  detail={shared}
-                  form={form}
-                  workspace={workspace}
-                  canChange={canChange}
-                  policy={policy ?? tool.policy}
-                />
-              )}
-            </div>
-          ) : (
-            <>
-              <Dialog.Title>Tool details</Dialog.Title>
-              <Dialog.Close />
-            </>
-          )}
-        </Dialog.Popup>
-      </Dialog.Portal>
-    </Dialog.Rail>
   )
 }

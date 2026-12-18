@@ -48,14 +48,14 @@ pub enum MemberSyncOutcome {
     Updated {
         /// Stable Coral User identity.
         user_id: UserId,
-        /// Effective enabled state (`!manually_disabled && !upstream_disabled`).
+        /// Effective enabled state (`!upstream_disabled`).
         enabled: bool,
     },
     /// The User already held the requested `upstream_disabled` state.
     Unchanged {
         /// Stable Coral User identity.
         user_id: UserId,
-        /// Effective enabled state (`!manually_disabled && !upstream_disabled`).
+        /// Effective enabled state (`!upstream_disabled`).
         enabled: bool,
     },
     /// An unjoined email invitation with no upstream identifier was removed.
@@ -84,7 +84,7 @@ pub struct DesignatedOwner {
     /// Whether the Membership was created, updated, or already held
     /// `role = Owner` with `upstream_disabled = false`.
     pub change: OwnerDesignationChange,
-    /// Effective enabled state (`!manually_disabled && !upstream_disabled`).
+    /// Effective enabled state (`!upstream_disabled`).
     pub enabled: bool,
 }
 
@@ -258,6 +258,8 @@ impl UpstreamLifecycleWorkflow {
 
         if input.upstream_disabled {
             coral_auth::user_tokens::retire_user_grants_in_transaction(&mut tx, &user_id).await?;
+            coral_notifications::remove_user_subscriptions_in_transaction(&mut tx, &user_id)
+                .await?;
         }
         tx.commit().await?;
 

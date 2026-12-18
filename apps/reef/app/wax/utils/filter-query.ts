@@ -4,7 +4,7 @@
  * `(` in it matches as typed and no query is invalid.
  */
 export interface FilterQuery {
-  /** The query as typed, trimmed, for a message such as "No agents match “…”". Empty for no query. */
+  /** The query, trimmed unless the caller supplies already-normalized text. Empty for no query. */
   readonly text: string
   /** Whether any of `texts` matches. An empty query matches everything. */
   matches(...texts: readonly (string | null | undefined)[]): boolean
@@ -34,13 +34,16 @@ type Range = [start: number, end: number]
 
 const EVERYTHING: FilterQuery = { text: '', matches: () => true, ranges: () => [], hits: () => [] }
 
-export function filterQuery(input: string): FilterQuery {
-  const text = input.trim()
+export function filterQuery(
+  input: string,
+  options: { unicode?: boolean; trim?: boolean } = {},
+): FilterQuery {
+  const text = options.trim === false ? input : input.trim()
   if (!text) return EVERYTHING
   // Keep ordinary filters literal, as on main. Payload Find alone reads patterns.
   const literal = text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const finds = new RegExp(literal, 'i')
-  const marks = new RegExp(literal, 'gi')
+  const finds = new RegExp(literal, options.unicode ? 'iu' : 'i')
+  const marks = new RegExp(literal, options.unicode ? 'giu' : 'gi')
   const ranges = (marked: string): Range[] =>
     [...marked.matchAll(marks)].map((match) => [match.index, match.index + match[0].length])
   return {

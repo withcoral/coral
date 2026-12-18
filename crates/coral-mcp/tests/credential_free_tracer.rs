@@ -275,27 +275,27 @@ impl Tracer {
             .await
             .expect("provision the local User");
         let tasks = TaskModule::new(db.clone(), workspaces.clone()).with_clock(clock.clone());
-        let providers = ProviderModule::with_running_catalog(
-            DestinationPolicy::default().with_loopback(coral_outbound::NetworkAccess::HttpAndHttps),
-            db.clone(),
-            workspaces.clone(),
-        );
+        let loopback =
+            DestinationPolicy::default().with_loopback(coral_outbound::NetworkAccess::HttpAndHttps);
+        let providers =
+            ProviderModule::with_running_catalog(loopback, db.clone(), workspaces.clone());
         let policies = ToolPolicyModule::new(db.clone(), workspaces.clone());
-        let private_tools = PrivateToolModule::new(
+        let compiler = coral_run_executor::testing::LazyTestCompiler::client();
+        let private_tools = PrivateToolModule::with_compiler_client(
             db.clone(),
             workspaces.clone(),
-            coral_run::IsolateLimits::default(),
+            compiler.clone(),
             coral_test_support::TEST_COMPILATION_TIMEOUT,
         )
-        .expect("start Private Tool compiler")
         .with_clock(clock.clone());
-        let runs = RunModule::new(
-            DestinationPolicy::default().with_loopback(coral_outbound::NetworkAccess::HttpAndHttps),
+        let runs = RunModule::with_compiler_client(
+            coral_run::RunOutbound::new(loopback),
             db.clone(),
             workspaces.clone(),
             providers.clone(),
             coral_run::RuntimeLimits::default()
                 .with_compilation_timeout(coral_test_support::TEST_COMPILATION_TIMEOUT),
+            compiler,
             coral_run::CoralInstanceId::generate(),
         )
         .expect("start real Program runtime")
@@ -371,7 +371,7 @@ impl Tracer {
             )
             .await
             .expect("register tracer Agent");
-        let commands = coral_task::TaskCommands::new(tasks.clone(), search.clone(), runs.clone());
+        let commands = coral_task::TaskCommands::new(tasks.clone(), runs.clone());
         let modules = McpModules::new(
             workspaces.clone(),
             tasks.clone(),
@@ -2259,13 +2259,14 @@ async fn start_lost_worker(
                 .with_loopback(coral_outbound::NetworkAccess::HttpAndHttps);
             let providers =
                 ProviderModule::with_running_catalog(policy, database.clone(), workspaces.clone());
-            let runs = RunModule::new(
-                policy,
+            let runs = RunModule::with_compiler_client(
+                coral_run::RunOutbound::new(policy),
                 database.clone(),
                 workspaces,
                 providers,
                 coral_run::RuntimeLimits::default()
                     .with_compilation_timeout(coral_test_support::TEST_COMPILATION_TIMEOUT),
+                coral_run_executor::testing::LazyTestCompiler::client(),
                 coral_run::CoralInstanceId::generate(),
             )
             .expect("the lost worker's own Program runtime");
@@ -3859,5 +3860,3 @@ fn change(
         TraceId::parse(&trace_digit.to_string().repeat(32)).expect("trace id"),
     )
 }
-
-coral_test_support::provider_setup_fixtures!(coral_provider);

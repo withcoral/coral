@@ -99,3 +99,10 @@ tests:
           value:
             port: 14558
             service: coral.readiness
+
+  - it: renders no Run Executor Deployment when runExecutors.enabled is false
+    set:
+      runExecutors.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0

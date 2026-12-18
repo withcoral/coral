@@ -1,5 +1,5 @@
 /** @vitest-environment happy-dom */
-import { act } from '@testing-library/react'
+import { act, fireEvent, screen } from '@testing-library/react'
 import { useLayoutEffect } from 'react'
 import { Code, ConnectError } from '@connectrpc/connect'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -336,6 +336,7 @@ function open(world: ReturnType<typeof coral>, task: string) {
   return {
     /** Each record live mode selected after it opened, in order. */
     records,
+    address,
     /** Each time live mode left a Run that still ran. */
     steals,
     /** Observation reads only the records near the viewport, away from the newest. */
@@ -412,6 +413,32 @@ function open(world: ReturnType<typeof coral>, task: string) {
     },
   }
 }
+
+it(
+  'keeps the open Task while typing a filter with page Live on',
+  async () => {
+    const world = coral()
+    world.start('wanted', { ended: true })
+    const current = world.start('current', { ended: true })
+    const view = open(world, 'current')
+    await view.selects(current)
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Filter tasks' }), {
+      target: { value: 'wanted' },
+    })
+    await vi.waitFor(() => expect(view.address().get('q')).toBe('wanted'), {
+      timeout: STEP_TIMEOUT_MS,
+    })
+    await act(() => vi.advanceTimersByTimeAsync(MIN_LIVE_RECORD_STAY_MS))
+    expect(view.address().get('record')).toBe(current)
+    expect(view.address().get('live')).toBe('latest')
+    let next = ''
+    await view.change(() => {
+      next = world.start('wanted-next')
+    })
+    await view.selects(next)
+  },
+  JOURNEY_TIMEOUT_MS,
+)
 
 it(
   'keeps a Run that runs while new Tasks arrive deep in its logs, then moves to the newest Run that runs',

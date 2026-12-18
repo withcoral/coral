@@ -12,6 +12,7 @@ import {
   type RefObject,
 } from 'react'
 import { Container as ScrollArea } from '@/wax/components/scroll-area'
+import { shownHeight, SIDEWAYS_ATTRIBUTE } from '@/wax/utils/scroll-padding'
 
 import { usePinnedGroup } from './pinned-group'
 import { ReadingPosition } from './reading-position'
@@ -19,7 +20,7 @@ import { ReadingPosition } from './reading-position'
 import type { Column } from './columns'
 import { columnStyle } from './columns'
 import { ColumnsProvider } from './columns-context'
-import type { TableDensity, TableGroupHeadings, TableVariant } from './constants'
+import type { TableDensity, TableGroupHeadings, TableRowHighlight, TableVariant } from './constants'
 import {
   CELL_HEIGHT_PX,
   GROUP_DEPTH_PROPERTY,
@@ -73,6 +74,8 @@ interface ContainerAutoLayoutProps extends ContainerBaseProps {
   onPinnedGroupChange?: never
   /** The sideways scroll leaves no room for a vertical one. Needs `layout="fixed"`. */
   bounded?: never
+  /** The open row's edge in forced colors takes a scroll row's padding. Needs `layout="scroll"`. */
+  rowHighlight?: never
 }
 
 interface ContainerFixedBaseProps extends ContainerBaseProps {
@@ -80,6 +83,8 @@ interface ContainerFixedBaseProps extends ContainerBaseProps {
   layout: 'fixed'
   /** The rows scroll inside `Table.Body`, or an ancestor does; the table never does. */
   onPinnedGroupChange?: never
+  /** The open row's edge in forced colors takes a scroll row's padding. Needs `layout="scroll"`. */
+  rowHighlight?: never
 }
 
 type ContainerFixedLayoutProps = ContainerFixedBaseProps &
@@ -112,6 +117,12 @@ interface ContainerScrollLayoutProps extends ContainerBaseProps {
   maxRows?: never
   /** A scroll table always takes the height its flex parent leaves. */
   bounded?: never
+  /**
+   * How the open row (`Table.Row selected`) and the current row (`Table.Row active`) show.
+   * `outline` rings the current row. `fill` tints both rows pale green instead, for a table
+   * that shows them often; the open row's edge bar still sets it apart.
+   */
+  rowHighlight?: TableRowHighlight
   /**
    * Reports the `id` of the top-level `Table.Group` whose heading sits pinned
    * under the head, or null before the first one, whenever it changes.
@@ -169,6 +180,7 @@ export function Container({
   onReadingStartChange,
   revealRecord,
   onVisibleRecordsChange,
+  rowHighlight = 'outline',
   staticRows = false,
   variant = 'plain',
 }: ContainerProps) {
@@ -182,6 +194,7 @@ export function Container({
     HEADING_HEIGHT_PX[density],
     groupHeadingHeight,
   )
+  const columnStyles = columnStyle(columns, layout)
   if (maxRows !== undefined && !(Number.isInteger(maxRows) && maxRows > 0))
     throw new RangeError('Table maxRows must be a positive integer.')
 
@@ -218,6 +231,7 @@ export function Container({
             groupHeadings === 'prominent' && styles.prominentGroupHeadings,
             staticRows && styles.staticRows,
             focusable && styles.focusableTable,
+            rowHighlight === 'fill' && styles.filledRowHighlight,
             unpinned && styles.unpinnedHeadings,
             className,
           )}
@@ -230,7 +244,7 @@ export function Container({
           onScroll={onScroll}
           style={
             {
-              ...columnStyle(columns, layout),
+              ...columnStyles,
               ...bounds,
               [GROUP_HEADING_HEIGHT_PROPERTY]: `${groupHeadingHeight}px`,
             } as CSSProperties
@@ -248,7 +262,8 @@ export function Container({
 /**
  * Whether a scroll table is too short to pin its group headings: the headings one above
  * the other, one for each level of groups it holds, would leave no room for a row under
- * them. Its headings then scroll with their rows, so every row can still show in full.
+ * them, above the lane at its foot when it scrolls sideways. Its headings then scroll with
+ * their rows, so every row can still show in full.
  */
 function useUnpinnedHeadings(
   table: RefObject<HTMLDivElement | null>,
@@ -269,15 +284,20 @@ function useUnpinnedHeadings(
         )
       // A row as tall as a heading, under every level of headings.
       setUnpinned(
-        levels > 0 && element.clientHeight - headingHeight < (levels + 1) * groupHeadingHeight,
+        levels > 0 && shownHeight(element) - headingHeight < (levels + 1) * groupHeadingHeight,
       )
     }
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(element)
-    // Groups open and close between resizes, which changes how many levels pin.
+    // Groups open and close between resizes, which changes how many levels pin, and the
+    // lane comes and goes with no resize.
     const mutations = new MutationObserver(measure)
-    mutations.observe(element, { childList: true, subtree: true })
+    mutations.observe(element, {
+      attributeFilter: [SIDEWAYS_ATTRIBUTE],
+      childList: true,
+      subtree: true,
+    })
     return () => {
       observer.disconnect()
       mutations.disconnect()

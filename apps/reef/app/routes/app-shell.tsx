@@ -1,3 +1,4 @@
+import { useEffect, useEffectEvent } from 'react'
 import { OrganizationRole } from '@/generated/coral/management/v1/organization_membership_pb'
 import {
   data,
@@ -11,6 +12,7 @@ import type { Route } from './+types/app-shell'
 import { requestAuthContext } from '@/auth/server-context'
 import type { BrowserAuth, RequestAuth } from '@/auth/types'
 import { Sidebar } from '@/components/sidebar'
+import { closeStaleNotifications, renewNotifications } from '@/lib/web-push'
 import { loadActionCounts } from '@/lib/action-count.server'
 import { LocalDeploymentContext } from '@/lib/deployment'
 import { EditionContext } from '@/lib/edition'
@@ -18,12 +20,13 @@ import { editionView } from '@/lib/edition.server'
 import { runtimeConfigContext } from '@/lib/runtime-config.server'
 import { ActionSignalContext, useActionSignal } from '@/lib/use-action-signal'
 import { memberWorkspaces } from '@/lib/workspace-route.server'
-import { WorkspaceState } from '@/generated/coral/management/v1/workspace_pb'
+import { InviteMode, WorkspaceState } from '@/generated/coral/management/v1/workspace_pb'
 import { ShellFormContext } from '@/views/management/forms'
+import { PausedExecutionsBanner } from '@/views/cloud/paused-executions-banner'
 import { ToastContainer } from '@/wax/components/toast'
 import { BreadcrumbRoot } from '@/wax/components/breadcrumbs/breadcrumbs'
 import { AppFrame } from '@/wax/components/app-frame'
-import { formContext, management, managementFailure, privateHeaders } from '@/lib/management.server'
+import { formContext, management, managementFailure } from '@/lib/management.server'
 import { sidebarWorkspaceView } from '@/lib/management-views.server'
 import { toolGroupAddress } from '@/views/tools/addresses'
 import type { SidebarWorkspace } from '@/components/sidebar/sidebar'
@@ -51,24 +54,26 @@ export async function loader({ request, context }: Route.LoaderArgs) {
           )
         : false,
     ])
-    return data(
-      {
-        actionCounts,
-        edition,
-        organizationOwner,
-        secretStoresEnabled,
-        consoleUrl: context.get(runtimeConfigContext).consoleUrl,
-        newerRelease:
-          organizationOwner && release?.release
-            ? { version: release.release.version, notesUrl: release.release.notesUrl }
-            : undefined,
-        auth: browserAuth(context.get(requestAuthContext)),
-        userName: profile?.displayName.trim() || profile?.email.trim() || undefined,
-        workspaces: workspaces.map(sidebarWorkspaceView),
-        form: formContext(context),
-      },
-      { headers: privateHeaders },
-    )
+    const auth = browserAuth(context.get(requestAuthContext))
+    const builtInSignIn =
+      auth.mode === 'required' && membership?.inviteMode === InviteMode.CREDENTIAL_LINK
+    return data({
+      actionCounts,
+      builtInSignIn,
+      edition,
+      organizationOwner,
+      secretStoresEnabled,
+      consoleUrl: context.get(runtimeConfigContext).consoleUrl,
+      newerRelease:
+        organizationOwner && release?.release
+          ? { version: release.release.version, notesUrl: release.release.notesUrl }
+          : undefined,
+      auth,
+      currentUser: profile?.user,
+      userName: profile?.displayName.trim() || profile?.email.trim() || undefined,
+      workspaces: workspaces.map(sidebarWorkspaceView),
+      form: formContext(context),
+    })
   } catch (error) {
     managementFailure(error)
   }
@@ -102,7 +107,31 @@ function browserAuth(auth: RequestAuth): BrowserAuth {
     : { mode: 'disabled' }
 }
 export default function AppShell({ loaderData }: Route.ComponentProps) {
+  // CSRF masks change on every loader revalidation. Renew once per signed-in
+  // document, without making notification availability a condition of opening it.
+  const renew = useEffectEvent((currentUser: string) => {
+    const { auth } = loaderData
+    if (auth.mode === 'required')
+      void renewNotifications(currentUser, auth.csrfToken).catch(() => {})
+  })
+  useEffect(() => {
+    if (loaderData.currentUser) renew(loaderData.currentUser)
+  }, [loaderData.currentUser])
+
   const actionSignal = useActionSignal(loaderData.actionCounts)
+  // The signal only says when to look. The read of the current requests decides
+  // what is stale, so a count that is missing or behind closes nothing.
+  const closeStale = useEffectEvent((currentUser: string) => {
+    if (loaderData.auth.mode === 'required')
+      void closeStaleNotifications(currentUser).catch(() => {})
+  })
+  const queueRevision = JSON.stringify(
+    Object.entries(actionSignal.counts ?? {}).map(([path, count]) => [path, count?.revisions]),
+  )
+  useEffect(() => {
+    if (loaderData.currentUser) closeStale(loaderData.currentUser)
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- A queue change says when to look again. The effect reads nothing from it.
+  }, [loaderData.currentUser, queueRevision])
   const rootData = useRouteLoaderData('root') as { sidebarIsMinimized: boolean } | undefined
   const location = useLocation()
   const matches = useMatches()
@@ -123,9 +152,12 @@ export default function AppShell({ loaderData }: Route.ComponentProps) {
                 actionCounts={actionSignal.counts}
                 auth={loaderData.auth}
                 area={inSettings ? 'settings' : 'work'}
+                builtInSignIn={loaderData.builtInSignIn}
                 organizationOwner={loaderData.organizationOwner}
                 secretStoresEnabled={loaderData.secretStoresEnabled}
+                cloudManaged={Boolean(loaderData.edition?.cloudManaged)}
                 consoleUrl={loaderData.consoleUrl}
+                organizationName={loaderData.edition?.organizationName}
                 newerRelease={loaderData.newerRelease}
                 userName={loaderData.userName}
                 initialIsMinimized={rootData?.sidebarIsMinimized ?? false}
@@ -136,6 +168,13 @@ export default function AppShell({ loaderData }: Route.ComponentProps) {
             }
           >
             <ToastContainer />
+            {loaderData.edition?.cloudManaged && loaderData.edition.executionsPausedReason && (
+              <PausedExecutionsBanner
+                reason={loaderData.edition.executionsPausedReason}
+                organizationOwner={loaderData.organizationOwner}
+                form={loaderData.form}
+              />
+            )}
             {/* Every page in a workspace names it first in its breadcrumb. */}
             <BreadcrumbRoot
               value={

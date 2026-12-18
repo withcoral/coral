@@ -2,13 +2,7 @@
 
 use std::time::Duration;
 
-use coral_db::{Clock as _, UnixNanos};
-
-/// Now, on the clock that rows and leases record their deadlines by across
-/// Coral Instances.
-pub(crate) fn unix_now() -> UnixNanos {
-    coral_db::SystemClock.now()
-}
+use coral_db::UnixNanos;
 
 /// The instant `span` before `instant`, or the first instant a row can hold
 /// when the difference passes it.

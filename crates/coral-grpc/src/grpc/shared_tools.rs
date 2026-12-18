@@ -1,12 +1,10 @@
 use super::authored_tools::{correctable, diagnostic, error, private_tool_agent};
 use super::policies::{access, access_state};
-use super::resource;
 use super::status::invalid;
 use super::workspaces::{change, next_after, page_request, timestamp, workspace_id};
-use super::{GrpcServices, management as wire};
+use super::{GrpcServices, ResourcePath, management as wire};
 use coral_tools::{
     AuthoredToolDescription, AuthoredToolSource, PrivateToolPath, SharedTool, SharedToolId,
-    SharedToolLifecycleAction, SharedToolLifecycleEvent, SharedToolLifecycleEventKey,
     SharedToolOrigin, SharedToolPath, SharedToolPublish, SharedToolReview, SharedToolRevision,
     SharedToolRevisionOrigin, SharedToolRevisionSummary, SharedToolSummary,
 };
@@ -30,7 +28,7 @@ fn resource_name(workspace: &WorkspaceId, id: &SharedToolId) -> String {
 
 /// The Workspace and identity a Shared Tool's resource name holds.
 fn parse_resource_name(name: &str) -> Result<(WorkspaceId, SharedToolId), Status> {
-    let (workspace, id) = resource(name, "sharedTools")?;
+    let (workspace, id) = ResourcePath::new(name).in_workspace("sharedTools")?;
     let id = SharedToolId::parse(id).map_err(|_error| invalid())?;
     Ok((workspace, id))
 }
@@ -42,23 +40,6 @@ fn summary(workspace: &WorkspaceId, summary: &SharedToolSummary) -> wire::Shared
         revision: summary.current_revision(),
         update_time: Some(timestamp(summary.published_at())),
         name: resource_name(workspace, summary.id()),
-    }
-}
-
-fn event(workspace: &WorkspaceId, event: &SharedToolLifecycleEvent) -> wire::SharedToolEvent {
-    let action = match event.action() {
-        SharedToolLifecycleAction::Published => wire::SharedToolEventAction::Published,
-        SharedToolLifecycleAction::Removed => wire::SharedToolEventAction::Removed,
-    };
-    wire::SharedToolEvent {
-        id: event.id().to_string(),
-        action: action.into(),
-        shared_tool: resource_name(workspace, event.shared_tool_id()),
-        path: event.path().as_str().to_owned(),
-        revision: event.revision(),
-        content_hash: event.content_hash().to_owned(),
-        actor: user_name(event.actor()),
-        event_time: Some(timestamp(event.occurred_at())),
     }
 }
 
@@ -156,7 +137,6 @@ fn origin(
 
 #[tonic::async_trait]
 impl wire::shared_tool_service_server::SharedToolService for GrpcServices {
-    #[tracing::instrument(skip_all, name = "coral.private.list_shared_tools")]
     async fn list_shared_tools(
         &self,
         request: Request<wire::ListSharedToolsRequest>,
@@ -186,7 +166,6 @@ impl wire::shared_tool_service_server::SharedToolService for GrpcServices {
         }))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.get_shared_tool")]
     async fn get_shared_tool(
         &self,
         request: Request<wire::GetSharedToolRequest>,
@@ -203,7 +182,6 @@ impl wire::shared_tool_service_server::SharedToolService for GrpcServices {
         Ok(Response::new(shared_tool(&tool)))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.list_shared_tool_revisions")]
     async fn list_shared_tool_revisions(
         &self,
         request: Request<wire::ListSharedToolRevisionsRequest>,
@@ -221,7 +199,6 @@ impl wire::shared_tool_service_server::SharedToolService for GrpcServices {
         }))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.get_shared_tool_revision")]
     async fn get_shared_tool_revision(
         &self,
         request: Request<wire::GetSharedToolRevisionRequest>,
@@ -242,7 +219,6 @@ impl wire::shared_tool_service_server::SharedToolService for GrpcServices {
         Ok(Response::new(revision(&found)))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.publish_shared_tool")]
     async fn publish_shared_tool(
         &self,
         request: Request<wire::PublishSharedToolRequest>,
@@ -277,7 +253,6 @@ impl wire::shared_tool_service_server::SharedToolService for GrpcServices {
         }))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.remove_shared_tool")]
     async fn remove_shared_tool(
         &self,
         request: Request<wire::RemoveSharedToolRequest>,
@@ -294,40 +269,6 @@ impl wire::shared_tool_service_server::SharedToolService for GrpcServices {
             .map_err(error)?;
         Ok(Response::new(wire::RemoveSharedToolResponse {
             shared_tool: resource_name(&w, &removed),
-        }))
-    }
-
-    #[tracing::instrument(skip_all, name = "coral.private.list_shared_tool_events")]
-    async fn list_shared_tool_events(
-        &self,
-        request: Request<wire::ListSharedToolEventsRequest>,
-    ) -> Result<Response<wire::ListSharedToolEventsResponse>, Status> {
-        let user = self.management_user(&request).await?;
-        let input = request.into_inner();
-        let w = workspace_id(&input.parent)?;
-        let shared_tool = if input.shared_tool.is_empty() {
-            None
-        } else {
-            let (workspace, id) = parse_resource_name(&input.shared_tool)?;
-            if workspace != w {
-                return Err(invalid());
-            }
-            Some(id)
-        };
-        let asked = page_request::<SharedToolLifecycleEventKey>(input.page_size, &input.after)?;
-        let page = self
-            .shared_tools
-            .list_lifecycle_events(
-                &AuthenticatedPrincipal::user(user.into_user()),
-                &w,
-                shared_tool.as_ref(),
-                &asked,
-            )
-            .await
-            .map_err(error)?;
-        Ok(Response::new(wire::ListSharedToolEventsResponse {
-            events: page.items.iter().map(|listed| event(&w, listed)).collect(),
-            next_after: next_after(page.next_after.as_ref()),
         }))
     }
 }

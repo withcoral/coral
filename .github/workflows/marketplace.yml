@@ -1,0 +1,327 @@
+name: AWS Marketplace
+
+# Brings each stable Coral release to the AWS Marketplace listings. It
+# reconciles: each run picks one release for one listing, pushes its images
+# and chart to the listing's Marketplace ECR repositories, starts the
+# AddDeliveryOptions change set that adds it as a version, and exits. AWS
+# checks the version after the run. A later run picks the next one.
+#
+# scripts/marketplace-next.mjs makes the choice. For each listing that is on,
+# Community first, it takes the oldest stable release, from the listing's
+# starting version, that is not a version there yet. It skips a release whose
+# change set (coral-<listing>-X.Y.Z) failed, unless a run by hand sets force,
+# and passes over a listing while a change set runs on its product.
+#
+# It runs when release.yml's promote job finishes, every hour, and by hand.
+# It never gates the release: release.yml only dispatches it.
+#
+# Repository variables:
+#   MARKETPLACE_COMMUNITY_ENABLED, MARKETPLACE_ENTERPRISE_ENABLED:
+#     "true" to push to the listing.
+#   MARKETPLACE_COMMUNITY_FROM, MARKETPLACE_ENTERPRISE_FROM:
+#     the listing's starting version, such as 1.18.0. It must carry the
+#     listing's overlay in charts/coral/marketplace.
+# The marketplace environment's variable AWS_MARKETPLACE_RELEASE_ROLE_ARN
+# names the release role, which trusts only this repository's marketplace
+# environment (withcoral/coral-cloud's infra/marketplace). The environment
+# deploys from main only.
+on:
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Retry a version whose change set failed
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# Two runs could each start a change set for the same version.
+concurrency:
+  group: marketplace
+  cancel-in-progress: false
+
+jobs:
+  push:
+    name: Push the next release to a listing
+    # With both listings off, as before the release role exists, it runs
+    # nothing.
+    if: >-
+      ${{ github.ref == 'refs/heads/main'
+      && (vars.MARKETPLACE_COMMUNITY_ENABLED == 'true' || vars.MARKETPLACE_ENTERPRISE_ENABLED == 'true') }}
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    environment: marketplace
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # Takes the release role through GitHub's OIDC token.
+      id-token: write
+    env:
+      AWS_REGION: us-east-1
+      MARKETPLACE_REGISTRY: 709825985650.dkr.ecr.us-east-1.amazonaws.com
+      COMMUNITY_PRODUCT: prod-lmj75jtesi7zc
+      ENTERPRISE_PRODUCT: prod-q653n3a26keu6
+      # Helm adds the chart's name: the chart is ghcr.io/withcoral/charts/coral.
+      RELEASE_CHART: ghcr.io/withcoral/charts/coral
+      CRANE_VERSION: v0.22.1
+      CRANE_SHA256: 0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
+      # yq writes the listing's values.yaml, so a runner image's newer yq
+      # could not change it between two runs for one version.
+      YQ_VERSION: v4.55.1
+      YQ_SHA256: 6e92be74575f4a03255b0aff9f7fcba37071a26c955387d4f62ca21ed4e190e9
+      TOOLS: ${{ github.workspace }}/../marketplace-tools
+      # Who signed the release's images and chart: release.yml, on its tag.
+      SIGNER_ISSUER: https://token.actions.githubusercontent.com
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: apps/reef/.node-version
+          package-manager-cache: false
+
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_MARKETPLACE_RELEASE_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: marketplace-${{ github.run_id }}
+
+      # A release is shipped once promote attached images.txt: by then its
+      # images are tagged and its chart pushed and signed.
+      - name: Choose the next release and listing
+        id: choose
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force || false }}
+          COMMUNITY_ENABLED: ${{ vars.MARKETPLACE_COMMUNITY_ENABLED }}
+          COMMUNITY_FROM: ${{ vars.MARKETPLACE_COMMUNITY_FROM }}
+          ENTERPRISE_ENABLED: ${{ vars.MARKETPLACE_ENTERPRISE_ENABLED }}
+          ENTERPRISE_FROM: ${{ vars.MARKETPLACE_ENTERPRISE_FROM }}
+        run: |
+          set -euo pipefail
+          releases="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft | not)
+              | {tag: .tag_name, prerelease, shipped: ([.assets[].name] | index("images.txt") != null)}' \
+            | jq -s .)"
+          listings='{}'
+          for listing in community enterprise; do
+            upper="${listing^^}"
+            enabled_var="${upper}_ENABLED" from_var="${upper}_FROM" product_var="${upper}_PRODUCT"
+            if [ "${!enabled_var}" != true ]; then
+              echo "The ${listing} listing is off."
+              continue
+            fi
+            if [ -z "${!from_var}" ]; then
+              echo "MARKETPLACE_${upper}_FROM names no starting version for the ${listing} listing." >&2
+              exit 1
+            fi
+            product="${!product_var}"
+            versions="$(aws marketplace-catalog describe-entity --catalog AWSMarketplace \
+              --entity-id "$product" --output json \
+              | jq '[.DetailsDocument.Versions // [] | .[].VersionTitle]')"
+            change_sets="$(aws marketplace-catalog list-change-sets --catalog AWSMarketplace \
+              --filter-list "Name=EntityId,ValueList=$product" --output json \
+              | jq '[.ChangeSetSummaryList[] | {name: .ChangeSetName, status: .Status}]')"
+            listings="$(jq --arg name "$listing" --arg from "${!from_var}" \
+              --argjson versions "$versions" --argjson changeSets "$change_sets" \
+              '.[$name] = {enabled: true, from: $from, versions: $versions, changeSets: $changeSets}' \
+              <<<"$listings")"
+          done
+          jq -n --argjson releases "$releases" --argjson listings "$listings" --argjson force "$FORCE" \
+            '{releases: $releases, listings: $listings, force: $force}' \
+            | node scripts/marketplace-next.mjs | tee -a "$GITHUB_OUTPUT"
+
+      - name: Say there is nothing to push
+        if: ${{ steps.choose.outputs.version == '' }}
+        run: echo "Every listing that is on has each release it can take, or a change set running."
+
+      # The chart and Envoy come from the signed release: its overlay from the
+      # release's tag, which this checkout of main lacks.
+      - name: Fetch the release's tag
+        if: ${{ steps.choose.outputs.version != '' }}
+        env:
+          VERSION: ${{ steps.choose.outputs.version }}
+        run: git fetch --no-tags --depth=1 origin "refs/tags/v${VERSION}:refs/tags/v${VERSION}"
+
+      # crane and yq come from GitHub release downloads, so the cache keeps
+      # them.
+      - id: tools
+        if: ${{ steps.choose.outputs.version != '' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.TOOLS }}
+          key: marketplace-tools-${{ env.CRANE_VERSION }}-${{ env.YQ_VERSION }}
+      - name: Download crane and yq
+        if: ${{ steps.choose.outputs.version != '' && steps.tools.outputs.cache-hit != 'true' }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$TOOLS"
+          curl -fsSLo "$TOOLS/crane.tgz" "https://github.com/google/go-containerregistry/releases/download/$CRANE_VERSION/go-containerregistry_Linux_x86_64.tar.gz"
+          curl -fsSLo "$TOOLS/yq" "https://github.com/mikefarah/yq/releases/download/$YQ_VERSION/yq_linux_amd64"
+      - name: Check and unpack crane and yq
+        if: ${{ steps.choose.outputs.version != '' }}
+        run: |
+          set -euo pipefail
+          cd "$TOOLS"
+          printf '%s  %s\n' "$CRANE_SHA256" crane.tgz | sha256sum -c -
+          printf '%s  %s\n' "$YQ_SHA256" yq | sha256sum -c -
+          tar -xzf crane.tgz crane
+          chmod +x crane yq
+          echo "$TOOLS" >> "$GITHUB_PATH"
+      - if: ${{ steps.choose.outputs.version != '' && steps.tools.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.TOOLS }}
+          key: marketplace-tools-${{ env.CRANE_VERSION }}-${{ env.YQ_VERSION }}
+      - if: ${{ steps.choose.outputs.version != '' }}
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.2
+      - if: ${{ steps.choose.outputs.version != '' }}
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign in to the Marketplace registry
+        if: ${{ steps.choose.outputs.version != '' }}
+        run: |
+          set -euo pipefail
+          password="$(aws ecr get-login-password --region "$AWS_REGION")"
+          crane auth login "$MARKETPLACE_REGISTRY" --username AWS --password-stdin <<<"$password"
+          helm registry login "$MARKETPLACE_REGISTRY" --username AWS --password-stdin <<<"$password"
+
+      # The release's chart, as promote signed it, with the listing's overlay
+      # merged into its values.
+      - name: Build the listing's chart
+        if: ${{ steps.choose.outputs.version != '' }}
+        env:
+          LISTING: ${{ steps.choose.outputs.listing }}
+          VERSION: ${{ steps.choose.outputs.version }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/marketplace"
+          mkdir -p "$work/release" "$work/listing"
+          signer="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@refs/tags/v${VERSION}"
+          digest="$(crane digest "${RELEASE_CHART}:${VERSION}")"
+          cosign verify --certificate-identity "$signer" --certificate-oidc-issuer "$SIGNER_ISSUER" \
+            "${RELEASE_CHART}@${digest}" > /dev/null
+          helm pull "oci://${RELEASE_CHART}" --version "$VERSION" --destination "$work/release"
+          tar -xzf "$work/release/coral-${VERSION}.tgz" -C "$work/listing"
+          git show "v${VERSION}:charts/coral/marketplace/aws-${LISTING}.yaml" > "$work/overlay.yaml"
+          OVERLAY="$work/overlay.yaml" yq -i '. *= load(strenv(OVERLAY))' "$work/listing/coral/values.yaml"
+          helm lint "$work/listing/coral"
+          helm package "$work/listing/coral" --destination "$work"
+
+      # Each image the listing's chart renders, from the image the release's
+      # chart renders in the same repository. Coral, Reef and the Run Executor go by the
+      # digest that promote tagged and signed, as the whole image index, and
+      # Envoy by the digest the chart pins. AWS takes images by tag only.
+      - name: Copy the images
+        id: images
+        if: ${{ steps.choose.outputs.version != '' }}
+        env:
+          VERSION: ${{ steps.choose.outputs.version }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/marketplace"
+          render() {
+            helm template coral "$1" "${@:2}" \
+              | yq -N '.spec.template.spec | (.initContainers // [], .containers // []) | .[] | .image | select(. != null)' \
+              | sort -u
+          }
+          # The repository's last path segment: coral, coral-web, coral-run-executor or envoy.
+          name() { local ref="${1%@*}"; ref="${ref##*/}"; echo "${ref%%:*}"; }
+          git show "v${VERSION}:charts/coral/ci/default-values.yaml" > "$work/default-values.yaml"
+          signer="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@refs/tags/v${VERSION}"
+          release_images="$(render "$work/release/coral-${VERSION}.tgz" -f "$work/default-values.yaml")"
+          listing_images="$(render "$work/coral-${VERSION}.tgz")"
+          while read -r target; do
+            source_ref="" matches=0
+            while read -r ref; do
+              if [ "$(name "$ref")" = "$(name "$target")" ]; then source_ref="$ref" matches=$((matches + 1)); fi
+            done <<<"$release_images"
+            if [ "$matches" -ne 1 ] || [[ "$target" != "$MARKETPLACE_REGISTRY/"* ]]; then
+              echo "${matches} release images match ${target}; it needs exactly one." >&2
+              exit 1
+            fi
+            if [[ "$source_ref" == *@sha256:* ]]; then
+              digest="${source_ref#*@}"
+            else
+              digest="$(crane digest "$source_ref")"
+              cosign verify --certificate-identity "$signer" --certificate-oidc-issuer "$SIGNER_ISSUER" \
+                "${source_ref%:*}@${digest}" > /dev/null
+            fi
+            if existing="$(crane digest "$target" 2>/dev/null)"; then
+              if [ "$existing" != "$digest" ]; then
+                echo "${target} is ${existing}, not the release's ${digest}." >&2
+                exit 1
+              fi
+              echo "${target} is already there"
+              continue
+            fi
+            crane copy "${source_ref%%@*}@${digest}" "$target"
+            echo "Copied ${source_ref} to ${target}"
+          done <<<"$listing_images"
+          echo "images=$(jq -Rnc '[inputs]' <<<"$listing_images")" >> "$GITHUB_OUTPUT"
+
+      # helm package is not reproducible, so a chart already pushed by an
+      # earlier run stays as it is. Its files must match the chart built
+      # here: anyone who can push to the Marketplace registry could have put
+      # it there, and the change set below hands it to AWS. yq and helm write
+      # Chart.yaml and values.yaml, so those two compare by content, not
+      # text: a later run with another yq or helm still matches.
+      - name: Push the chart
+        id: chart
+        if: ${{ steps.choose.outputs.version != '' }}
+        env:
+          LISTING: ${{ steps.choose.outputs.listing }}
+          VERSION: ${{ steps.choose.outputs.version }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/marketplace"
+          repository="${MARKETPLACE_REGISTRY}/coral/charts"
+          [ "$LISTING" = community ] || repository="${MARKETPLACE_REGISTRY}/coral/${LISTING}/charts"
+          if crane digest "${repository}/coral:${VERSION}" > /dev/null 2>&1; then
+            mkdir -p "$work/built" "$work/existing"
+            tar -xzf "$work/coral-${VERSION}.tgz" -C "$work/built"
+            helm pull "oci://${repository}/coral" --version "$VERSION" --untar --untardir "$work/existing"
+            for file in "$work"/{built,existing}/coral/{Chart,values}.yaml; do
+              yq -o=json 'sort_keys(..)' "$file" > "$file.json"
+              mv "$file.json" "$file"
+            done
+            if ! diff -r "$work/built/coral" "$work/existing/coral"; then
+              echo "${repository}/coral:${VERSION} differs from the chart built from the signed release." >&2
+              exit 1
+            fi
+            echo "${repository}/coral:${VERSION} is already there and matches"
+          else
+            helm push "$RUNNER_TEMP/marketplace/coral-${VERSION}.tgz" "oci://${repository}"
+          fi
+          echo "uri=${repository}/coral:${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Add the version to the listing
+        if: ${{ steps.choose.outputs.version != '' }}
+        env:
+          LISTING: ${{ steps.choose.outputs.listing }}
+          VERSION: ${{ steps.choose.outputs.version }}
+          CHANGE_SET_NAME: ${{ steps.choose.outputs.change-set }}
+          IMAGES: ${{ steps.images.outputs.images }}
+          CHART_URI: ${{ steps.chart.outputs.uri }}
+        run: |
+          set -euo pipefail
+          product_var="${LISTING^^}_PRODUCT"
+          change_set="$RUNNER_TEMP/marketplace/change-set.json"
+          yq -o=json . ".github/marketplace/${LISTING}.yaml" \
+            | jq --arg product "${!product_var}" --arg version "$VERSION" \
+              --arg notes "https://github.com/${GITHUB_REPOSITORY}/releases/tag/v${VERSION}" \
+              --argjson images "$IMAGES" --arg chart "$CHART_URI" \
+              '.Details.HelmDeliveryOptionDetails += {ContainerImages: $images, HelmChartUri: $chart}
+              | [{ChangeType: "AddDeliveryOptions",
+                  Entity: {Type: "ContainerProduct@1.0", Identifier: $product},
+                  DetailsDocument: {Version: {VersionTitle: $version, ReleaseNotes: $notes}, DeliveryOptions: [.]}}]' \
+            > "$change_set"
+          aws marketplace-catalog start-change-set --catalog AWSMarketplace \
+            --change-set-name "$CHANGE_SET_NAME" --change-set "file://${change_set}"
+          echo "Started ${CHANGE_SET_NAME}. AWS checks it; a later run picks the next version."

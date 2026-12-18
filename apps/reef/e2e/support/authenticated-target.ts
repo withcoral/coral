@@ -4,7 +4,11 @@ import { createServer } from 'node:net'
 import { join } from 'node:path'
 
 import type { FixtureAddress } from './config.ts'
-import { startIdentityProvider, type AuthenticationTarget } from './oidc-fixture.ts'
+import {
+  startFixtureOAuthClient,
+  startIdentityProvider,
+  type AuthenticationTarget,
+} from './oidc-fixture.ts'
 import { startSamlIdentityProvider, type SamlIdentityProvider } from './saml-fixture.ts'
 
 export type PortReservation = Awaited<ReturnType<typeof reservePort>>
@@ -42,11 +46,17 @@ export interface SessionLifetimes {
   webSessionMaxAgeSeconds?: number
 }
 
+export type SignInModeOption =
+  | { kind: 'oidc' }
+  | { kind: 'saml'; tlsFixtures?: FixtureAddress }
+  | { kind: 'built-in' }
+
 export async function prepareAuthenticatedTarget(
   stateDirs: string[],
   front?: { authURL: string; mcpURL: string },
   session: SessionLifetimes = {},
-  saml?: { tlsFixtures?: FixtureAddress },
+  mode: SignInModeOption = { kind: 'oidc' },
+  webPushOrigin?: string,
 ) {
   const reservations: PortReservation[] = []
   let provider: { close: () => Promise<void> } | undefined
@@ -71,6 +81,8 @@ export async function prepareAuthenticatedTarget(
     const auth: PortReservation[] = []
     while (auth.length < stateDirs.length) auth.push(await reserve())
     const web = await reserve()
+    const webURL = webPushOrigin ?? web.url
+    const lifecycle = webPushOrigin ? await reserve() : undefined
     const mcp = front ? undefined : await reserve()
     const authURL = front?.authURL ?? auth[0].url
     const mcpURL = front?.mcpURL ?? mcp!.url
@@ -80,10 +92,10 @@ export async function prepareAuthenticatedTarget(
     let owner: AuthenticationTarget['owner']
     let providerConfig: string
     let coralEnv: Record<string, string>
-    if (saml) {
+    if (mode.kind === 'saml') {
       samlProvider = await startSamlIdentityProvider({
         coralOrigin: authURL,
-        tlsFixtures: saml.tlsFixtures,
+        tlsFixtures: mode.tlsFixtures,
       })
       provider = samlProvider
       clientOrigin = samlProvider.clientOrigin
@@ -100,8 +112,18 @@ certificates = [${q(samlProvider.certificatePem)}]
 bootstrap_owner_name_id = ${q(samlProvider.owner.nameId)}
 `
       coralEnv = {}
+    } else if (mode.kind === 'built-in') {
+      const client = await startFixtureOAuthClient()
+      provider = client
+      clientOrigin = client.origin
+      // Built-in Sign-in has no bootstrap owner; the first Owner claims via Coral's stdout claim URL.
+      owner = { subject: '', label: '', email: '' }
+      providerConfig = `[auth.provider]
+mode = 'built-in'
+`
+      coralEnv = {}
     } else {
-      const idp = await startIdentityProvider(`${authURL}/auth/oidc/callback`, web.url)
+      const idp = await startIdentityProvider(`${authURL}/auth/oidc/callback`, webURL)
       provider = idp
       clientOrigin = idp.origin
       owner = idp.owner
@@ -113,6 +135,7 @@ bootstrap_owner_subject = ${q(idp.owner.subject)}
 `
       coralEnv = { E2E_OIDC_CLIENT_SECRET: idp.clientSecret }
     }
+    if (lifecycle) coralEnv.E2E_LIFECYCLE_TOKEN = randomBytes(32).toString('hex')
     const { privateKey } = generateKeyPairSync('ec', {
       namedCurve: 'prime256v1',
       privateKeyEncoding: { format: 'der', type: 'pkcs8' },
@@ -120,6 +143,8 @@ bootstrap_owner_subject = ${q(idp.owner.subject)}
     })
     for (const stateDir of stateDirs)
       await writeFile(join(stateDir, 'session.pk8'), privateKey, { mode: 0o600 })
+    // One reserved port, so only the first instance serves the lifecycle API.
+    const lifecycleOf = (index: number) => (index === 0 && lifecycle ? [lifecycle] : [])
     const config = (index: number) => `
 [listeners.grpc]
 bind = '127.0.0.1:0'
@@ -130,12 +155,19 @@ public_url = ${q(authURL)}
 bind = '127.0.0.1:${mcp?.port ?? 0}'
 public_url = ${q(mcpURL)}
 [listeners.web]
-public_url = ${q(web.url)}
+public_url = ${q(webURL)}
+${lifecycleOf(index)
+  .map(
+    ({ port }) => `[listeners.lifecycle]
+bind = '127.0.0.1:${port}'
+token_env = 'E2E_LIFECYCLE_TOKEN'`,
+  )
+  .join('')}
 [auth]
 # Loopback web navigation does not confer HTTPS metadata client trust.
 # OAuth resources and trusted clients remain explicit.
-allowed_audiences = [${q(web.url)}, ${q(clientOrigin)}]
-trusted_clients = [${q(`${web.url}/.well-known/oauth-client`)}, ${q(`${clientOrigin}/.well-known/oauth-client`)}]
+allowed_audiences = [${q(webURL)}, ${q(clientOrigin)}]
+trusted_clients = [${q(`${webURL}/.well-known/oauth-client`)}, ${q(`${clientOrigin}/.well-known/oauth-client`)}]
 [auth.session]
 signing_key_file = 'session.pk8'
 access_token_ttl_seconds = ${session.accessTokenTtlSeconds ?? 3600}
@@ -153,7 +185,7 @@ ${providerConfig}`
       webEnv: {
         PORT: String(web.port),
         CORAL_WEB_AUTH_MODE: 'required',
-        CORAL_WEB_PUBLIC_URL: web.url,
+        CORAL_WEB_PUBLIC_URL: webURL,
         CORAL_WEB_AUTH_ISSUER: authURL,
         CORAL_WEB_SESSION_SECRET: randomBytes(32).toString('hex'),
         ...(session.webSessionMaxAgeSeconds !== undefined
@@ -163,7 +195,8 @@ ${providerConfig}`
       /** Each instance's own auth listener origin, which the proxy forwards to. */
       authOrigins: auth.map((reservation) => reservation.url),
       /** The ports instance `index` binds, for `startProcess` to release. */
-      coralPorts: (index: number) => [auth[index], ...(mcp ? [mcp] : [])],
+      coralPorts: (index: number) => [auth[index], ...(mcp ? [mcp] : []), ...lifecycleOf(index)],
+      lifecycle: lifecycle && { url: lifecycle.url, token: coralEnv.E2E_LIFECYCLE_TOKEN },
       /** Reef's port, for `startProcess` to release. */
       webPort: web,
       close,

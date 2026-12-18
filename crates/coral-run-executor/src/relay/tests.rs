@@ -21,7 +21,7 @@ use crate::pull::tests::{
     answer, busy_stream as open_busy, compile_42, compiled, dialed_stream as open, fill_compile,
     in_line, next_compile, up,
 };
-use crate::relay_repository::{Take, count, take_oldest};
+use crate::relay_repository::{Take, count, stamps, take_oldest};
 use crate::{CompileError, CompilerClient, PullStreamCompiler, PullStreams, Unavailable};
 
 /// One Coral Instance: its pull streams, its compiler client, and its
@@ -489,4 +489,41 @@ async fn a_relayed_call_waits_in_line_with_the_callers_where_it_is_served() {
         Ok(true),
         "the answer frees the unit for the caller there"
     );
+}
+
+// Catches: `CompileRelay` stamping or judging relayed compile rows with the
+// host's wall clock instead of its injected `coral_db::Clock`.
+#[tokio::test]
+async fn compile_relay_dates_relayed_rows_on_its_injected_clock() {
+    let database = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let start_at = coral_db::UnixNanos::new(978_307_200_000_000_000);
+    let clock = Arc::new(coral_test_support::ManualClock::starting_at(start_at));
+    let requester_streams = PullStreams::default();
+    let requester = PullStreamCompiler::relayed(
+        requester_streams,
+        None,
+        CompileRelay::new(database.database(), "requester").with_clock(clock.clone()),
+    );
+    let server_streams = PullStreams::default();
+    let server_relay = CompileRelay::new(database.database(), "server").with_clock(clock);
+    let pickup = tokio::spawn(server_relay.serve(server_streams.clone()));
+    let (stream, mut sent) = open_busy(&server_streams);
+
+    let budget = Duration::from_secs(5);
+    let call = compiling(&requester, budget);
+    rows_reach(&database.database(), 1).await;
+    let recorded = stamps(&database.database()).await.unwrap();
+    let [(created_at, deadline)] = recorded.as_slice() else {
+        panic!("expected one waiting compile row, got {recorded:?}");
+    };
+    assert_eq!(*created_at, start_at);
+    assert!(
+        *deadline > start_at && *deadline <= start_at.saturating_add(budget),
+        "{deadline:?}"
+    );
+
+    server_streams.let_go(stream);
+    answer(&server_streams, stream, &mut sent).await;
+    assert_eq!(call.await.unwrap().as_deref(), Ok("42"));
+    pickup.abort();
 }

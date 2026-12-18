@@ -1,6 +1,7 @@
 /** @vitest-environment happy-dom */
 import type { MessageInitShape } from '@bufbuild/protobuf'
 import { Code, ConnectError } from '@connectrpc/connect'
+import { useEffect } from 'react'
 import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import {
@@ -56,13 +57,29 @@ const server = ({ request, params }: LoaderFunctionArgs | ActionFunctionArgs) =>
   request.headers.get = (name) => (name.toLowerCase() === 'origin' ? origin : read(name))
   return authRouteTestArgs(request, params as never, null) as never
 }
-function Page() {
+function Page({ onShown }: { onShown: (days: number) => void }) {
   const props = { loaderData: useLoaderData() } as unknown as Route.ComponentProps
+  const { days } = props.loaderData.activity
+  // React runs a parent's effects after its children's, and after every cleanup of the same
+  // commit, so the summary below has dropped the replaced page's read by the time this runs.
+  useEffect(() => onShown(days), [days, onShown])
   return <WorkspaceRoute {...props} />
 }
 
 /** Serves the Overview at `entry` from an in-memory Coral that holds every summary read. */
 async function renderOverview(entry = path) {
+  const lastShown = { days: 0, wake: () => {} }
+  const onShown = (days: number) => {
+    lastShown.days = days
+    lastShown.wake()
+  }
+  /** Resolves once React has run the effects of the page for `days`. The router applies a
+   * navigation in a transition, which React can render after the click returns; until then,
+   * the page it replaces still takes its reads' answers.
+   */
+  const shown = async (days: number) => {
+    while (lastShown.days !== days) await new Promise<void>((wake) => (lastShown.wake = wake))
+  }
   const reads: Read[] = []
   const coralState = { displayName: 'Demo', pageReads: 0 }
   coral.transport = fakeManagementTransport({
@@ -106,7 +123,7 @@ async function renderOverview(entry = path) {
         loader: (args) => loader(server(args)),
         action: (args) => action(server(args)),
         shouldRevalidate: () => true,
-        Component: Page,
+        Component: () => <Page onShown={onShown} />,
         ErrorBoundary,
       },
     ],
@@ -117,7 +134,7 @@ async function renderOverview(entry = path) {
   await screen.findByRole('region', { name: 'Activity summary' })
   // The summary is read once the page's effects run.
   await act(async () => {})
-  return { reads, router, served: coralState }
+  return { reads, router, served: coralState, shown }
 }
 
 const region = () => screen.getByRole('region', { name: 'Activity summary' })
@@ -232,11 +249,12 @@ it('reads the page and the summary again while you look, keeping the numbers unt
 it('never shows a refresh’s late answer as the period you chose', async () => {
   visible()
   vi.useFakeTimers({ shouldAdvanceTime: true })
-  const { reads } = await renderOverview()
+  const { reads, shown } = await renderOverview()
   await reads[0].answer(12)
   await act(async () => vi.advanceTimersByTime(30_000))
   await choose('30 days')
   expect(reads.map((read) => read.days)).toEqual([7, 7, 30])
+  await shown(30)
 
   await reads[1].answer(15)
   expectPending(12)

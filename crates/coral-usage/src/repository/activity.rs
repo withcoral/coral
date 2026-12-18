@@ -1,7 +1,7 @@
 //! The one read of activity that spans modules: reuse of a Private Tool
 //! in a later Task joins Runs, Task interactions and Private Tool
 //! lifecycle Events, so no one module owns it. Every read of one module's
-//! data comes from that module's `usage_repository` instead.
+//! data comes from that module's own usage reads instead.
 //!
 //! The read returns a count and a date. It runs in the caller's read
 //! snapshot, so one report sees one state. It matches one fixed value,

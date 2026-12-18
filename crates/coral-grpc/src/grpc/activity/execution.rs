@@ -1,6 +1,6 @@
 use super::{
-    GrpcServices, PrivateAudience, Request, Response, Status, WorkspaceId, error, limit, resource,
-    wire,
+    GrpcServices, PrivateAudience, Request, ResourcePath, Response, Status, WorkspaceId, error,
+    limit, wire,
 };
 use crate::grpc::status;
 use coral_run::InvocationStatus;
@@ -34,6 +34,17 @@ pub(super) fn run_error(error: coral_run::Error) -> Status {
         coral_run::Error::ShuttingDown => {
             status::safe_status(tonic::Code::Unavailable, "SHUTTING_DOWN")
         }
+        coral_run::Error::ExecutionsPaused {
+            reason,
+            billing_url,
+        } => status::safe_status_with(
+            tonic::Code::FailedPrecondition,
+            "EXECUTIONS_PAUSED",
+            [
+                ("reason", reason.as_str().to_owned()),
+                ("billing_url", billing_url),
+            ],
+        ),
         // Name every remaining variant so a new domain error needs an explicit wire decision.
         coral_run::Error::ProgramAdmission(_)
         | coral_run::Error::CompilationTimedOut
@@ -42,7 +53,6 @@ pub(super) fn run_error(error: coral_run::Error) -> Status {
         | coral_run::Error::PackageTooLarge { .. }
         | coral_run::Error::ProgramRuntimeUnavailable(_)
         | coral_run::Error::ProgramWorkerStopped
-        | coral_run::Error::Clock(_)
         | coral_run::Error::IdentifierIssuance(_)
         | coral_run::Error::ProgramValueTooLarge
         | coral_run::Error::InvalidProgramValue
@@ -511,7 +521,7 @@ pub(super) async fn inspect_run(
         .principal(&request, None, PrivateAudience::Reef)
         .await?;
     let input = request.into_inner();
-    let (workspace, id) = resource(&input.name, "runs")?;
+    let (workspace, id) = ResourcePath::new(&input.name).in_workspace("runs")?;
     let action_after = if input.action_after.is_empty() {
         None
     } else {
@@ -520,7 +530,8 @@ pub(super) async fn inspect_run(
     let account_connection = if input.account_connection.is_empty() {
         None
     } else {
-        let (selected_workspace, id) = resource(&input.account_connection, "accountConnections")?;
+        let (selected_workspace, id) =
+            ResourcePath::new(&input.account_connection).in_workspace("accountConnections")?;
         let id = coral_provider::account::ConnectionRequestId::parse(id)
             .map_err(|_invalid| status::invalid())?;
         (selected_workspace == workspace).then_some(id)
@@ -627,7 +638,7 @@ pub(super) async fn inspect_invocation(
         .principal(&request, None, PrivateAudience::Reef)
         .await?;
     let input = request.into_inner();
-    let (workspace, id) = resource(&input.name, "invocations")?;
+    let (workspace, id) = ResourcePath::new(&input.name).in_workspace("invocations")?;
     let history = services
         .tasks
         .inspect_invocation(

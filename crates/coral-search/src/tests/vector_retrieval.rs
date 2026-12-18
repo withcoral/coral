@@ -26,7 +26,8 @@ use opentelemetry_sdk::trace::SpanData;
 use tokio::sync::watch;
 
 use super::{
-    SMALL_TOOL_SOURCE, TestModules, change, eventually, exported_keys, organization_user, paths,
+    SMALL_TOOL_SOURCE, TestModules, change, eventually_holds, exported_keys, organization_user,
+    paths,
 };
 use crate::retriever::authored_tools::AuthoredToolRetriever;
 use crate::retriever::tools::ToolRetriever;
@@ -909,7 +910,7 @@ async fn a_fused_search_exports_the_query_embedding_and_each_ranking_under_the_s
     // SQLite's connection thread holds the span of each statement until
     // after it has answered it. The search span is the span of the last
     // statement, so the search can return before that span ends.
-    let search_left = eventually(std::time::Duration::from_secs(30), async || {
+    let search_left = eventually_holds(std::time::Duration::from_secs(30), async || {
         exported
             .spans()
             .iter()
@@ -988,7 +989,7 @@ async fn the_search_span_counts_the_authored_tools_each_rule_makes_strong() {
 
         world.search(&search, "moon anchor water").await;
 
-        let left = eventually(std::time::Duration::from_secs(30), async || {
+        let left = eventually_holds(std::time::Duration::from_secs(30), async || {
             exported
                 .spans()
                 .iter()

@@ -17,7 +17,7 @@ use coral_db::Database;
 use coral_run_executor::{CompilerClient, time_left};
 use coral_telemetry::safe;
 use coral_v8::{
-    AnalyzedSource, CallableDeclaration, CompileFailure, CoralDeclarations, SourceReferences,
+    AnalyzedSource, AuthoredToolCompilation, CallableDeclaration, CompileFailure, CoralDeclarations,
 };
 use coral_workspace::{Principal, WorkspaceId};
 use tokio::time::timeout_at;
@@ -51,6 +51,35 @@ pub(crate) struct PreparedAuthoredTool {
 }
 
 impl PreparedAuthoredTool {
+    fn from_compilation(compiled: &AuthoredToolCompilation) -> Result<Self, CompileFailure> {
+        let declaration = AuthoredToolDeclaration::from_compiler(compiled.declaration())?;
+        let declaration_field_projection =
+            AuthoredToolDeclarationFieldProjection::from_compiler(compiled.declaration_fields());
+        let diagnostics_truncated =
+            compiled.diagnostics().len() > AUTHORED_TOOL_DIAGNOSTIC_MAX_COUNT;
+        let diagnostics = compiled
+            .diagnostics()
+            .iter()
+            .take(AUTHORED_TOOL_DIAGNOSTIC_MAX_COUNT)
+            .map(AuthoredToolDiagnostic::from_compiler)
+            .collect();
+        Ok(Self {
+            declaration,
+            declaration_field_projection,
+            diagnostics,
+            diagnostics_truncated,
+            linked: LinkedToolReference::from_compiler(
+                compiled.references(),
+                compiled.shared_references(),
+            )
+            .map_err(|invalid| {
+                format!("at {}:{}: {}", invalid.line, invalid.column, invalid.error)
+            })?,
+            tools: compiled.tools().clone(),
+            not_data: compiled.not_data().map(ToOwned::to_owned),
+        })
+    }
+
     /// Every Call Path the source calls by a literal path, once each, in
     /// path order: Provider and Built-in Tools, the caller's Private Tools
     /// and Shared Tools.
@@ -81,139 +110,83 @@ pub(crate) struct Typing<'a> {
     pub(crate) tools: Option<&'a dyn ToolDeclarationReader>,
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
+struct StubCompilerClient;
+
+#[cfg(any(test, feature = "test-fixtures"))]
 #[async_trait::async_trait]
-pub(crate) trait AuthoredToolCompiler: Send + Sync {
-    /// Waits until a compiler can take a call, for at most the compiler
-    /// client's own bound. The compilation deadline starts after it. `Some`
-    /// is a compiler that holds room for this save's first call, which goes
-    /// through it; `None`: this compiler as it is.
-    async fn ready(&self) -> Result<Option<Arc<dyn AuthoredToolCompiler>>, CompileFailure> {
-        Ok(None)
-    }
-
-    /// Finds the Call Paths to type by `deadline`. `None` leaves the source
-    /// untyped, so `prepare` reports any failure of a source this cannot
-    /// analyze.
-    async fn analyze(&self, deadline: Instant, source: &str) -> Option<SourceReferences>;
-
-    /// Prepares `source`, typed by `declarations` when there are any.
-    async fn prepare(
+impl CompilerClient for StubCompilerClient {
+    async fn analyze(
         &self,
-        deadline: Instant,
-        source: &str,
-        declarations: Option<&CoralDeclarations>,
-    ) -> Result<PreparedAuthoredTool, CompileFailure>;
-}
-
-struct V8AuthoredToolCompiler {
-    compiler: Arc<dyn CompilerClient>,
-    /// The Built-in Tools of this Coral version, which type `coral`. Typing
-    /// is advisory, so a Workspace whose Built-in catalog another Coral
-    /// version wrote costs a save at most a diagnostic.
-    builtin_tools: coral_run_executor::BuiltinTools,
-}
-
-#[async_trait::async_trait]
-impl AuthoredToolCompiler for V8AuthoredToolCompiler {
-    async fn ready(&self) -> Result<Option<Arc<dyn AuthoredToolCompiler>>, CompileFailure> {
-        let held = self.compiler.ready().await.map_err(CompileFailure::from)?;
-        Ok(held.map(|compiler| {
-            Arc::new(Self {
-                compiler,
-                builtin_tools: self.builtin_tools.clone(),
-            }) as Arc<dyn AuthoredToolCompiler>
-        }))
+        _time_left: Duration,
+        sources: &[AnalyzedSource],
+    ) -> Result<Vec<coral_v8::SourceReferences>, coral_run_executor::AnalysisError> {
+        Ok(vec![coral_v8::SourceReferences::default(); sources.len()])
     }
 
-    async fn analyze(&self, deadline: Instant, source: &str) -> Option<SourceReferences> {
-        self.compiler
-            .analyze(
-                time_left(deadline),
-                &[AnalyzedSource::AuthoredTool(source.to_string())],
-            )
-            .await
-            .inspect_err(|failure| {
-                tracing::debug!(
-                    error.type = safe::kind(failure.error.code()),
-                    "Call Path analysis failed; the source is checked untyped"
-                );
-            })
-            .ok()?
-            .pop()
+    async fn compile(
+        &self,
+        _time_left: Duration,
+        _source: &str,
+        _linked_tools: &[coral_v8::LinkedToolSource],
+        _builtin_tools: &coral_run_executor::BuiltinTools,
+        _callable: Option<&[String]>,
+    ) -> Result<coral_v8::CompiledProgram, coral_run_executor::CompileError> {
+        Err(coral_run_executor::CompileError::Unavailable(
+            coral_run_executor::Unavailable::NoCompiler,
+        ))
     }
 
     async fn prepare(
         &self,
-        deadline: Instant,
-        source: &str,
-        declarations: Option<&CoralDeclarations>,
-    ) -> Result<PreparedAuthoredTool, CompileFailure> {
-        let compiled = self
-            .compiler
-            .prepare(
-                time_left(deadline),
-                source,
-                &self.builtin_tools,
-                declarations,
-            )
-            .await?;
-        let declaration = AuthoredToolDeclaration::from_compiler(compiled.declaration())?;
-        let declaration_field_projection =
-            AuthoredToolDeclarationFieldProjection::from_compiler(compiled.declaration_fields());
-        let diagnostics_truncated =
-            compiled.diagnostics().len() > AUTHORED_TOOL_DIAGNOSTIC_MAX_COUNT;
-        let diagnostics = compiled
-            .diagnostics()
-            .iter()
-            .take(AUTHORED_TOOL_DIAGNOSTIC_MAX_COUNT)
-            .map(AuthoredToolDiagnostic::from_compiler)
-            .collect();
-        Ok(PreparedAuthoredTool {
-            declaration,
-            declaration_field_projection,
-            diagnostics,
-            diagnostics_truncated,
-            linked: LinkedToolReference::from_compiler(
-                compiled.references(),
-                compiled.shared_references(),
-            )
-            .map_err(|invalid| {
-                format!("at {}:{}: {}", invalid.line, invalid.column, invalid.error)
-            })?,
-            tools: compiled.tools().clone(),
-            not_data: compiled.not_data().map(ToOwned::to_owned),
-        })
+        _time_left: Duration,
+        _source: &str,
+        _builtin_tools: &coral_run_executor::BuiltinTools,
+        _declarations: Option<&CoralDeclarations>,
+    ) -> Result<coral_v8::AuthoredToolCompilation, coral_run_executor::CompileError> {
+        Ok(coral_v8::AuthoredToolCompilation::new(
+            "declare const _default: () => Promise<number>;\nexport default _default;\n".to_owned(),
+            Ok(Vec::new()),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            coral_v8::ToolReferences::default(),
+            None,
+        ))
     }
 }
 
-/// The authoring compiler over the process's one warm `compiler`, which
-/// types `coral` with this Coral version's Built-in Tools.
-pub(crate) fn v8_compiler(compiler: Arc<dyn CompilerClient>) -> Arc<dyn AuthoredToolCompiler> {
-    Arc::new(V8AuthoredToolCompiler {
-        compiler,
-        builtin_tools: coral_run_executor::BuiltinTools::new(coral_catalog::BuiltinTool::keys()),
-    })
+/// A non-executing compiler client that prepares trivial Authored Tool fixtures
+/// without starting V8, for tests whose subject is not compilation.
+#[cfg(any(test, feature = "test-fixtures"))]
+#[must_use]
+pub fn stub_compiler_client() -> Arc<dyn CompilerClient> {
+    Arc::new(StubCompilerClient)
 }
-
 /// Prepares authored sources of both kinds, through the process's one warm
 /// compiler.
 #[derive(Clone)]
 pub(crate) struct Authoring {
     database: Arc<Database>,
-    compiler: Arc<dyn AuthoredToolCompiler>,
+    compiler: Arc<dyn CompilerClient>,
+    /// The Built-in Tools of this Coral version, which type `coral`. Typing
+    /// is advisory, so a Workspace whose Built-in catalog another Coral
+    /// version wrote costs a save at most a diagnostic.
+    builtin_tools: coral_run_executor::BuiltinTools,
     /// The deadline for preparing one source, including typing and queueing.
     compilation_timeout: Duration,
 }
 
 impl Authoring {
-    pub(crate) const fn new(
+    pub(crate) fn new(
         database: Arc<Database>,
-        compiler: Arc<dyn AuthoredToolCompiler>,
+        compiler: Arc<dyn CompilerClient>,
         compilation_timeout: Duration,
     ) -> Self {
         Self {
             database,
             compiler,
+            builtin_tools: coral_run_executor::BuiltinTools::new(coral_catalog::BuiltinTool::keys()),
             compilation_timeout,
         }
     }
@@ -250,9 +223,16 @@ impl Authoring {
             let deadline = Instant::now() + self.compilation_timeout;
             let preparation = async {
                 let declarations = self
-                    .declarations(&compiler, workspace_id, path, source, typing, deadline)
+                    .declarations(
+                        compiler.as_ref(),
+                        workspace_id,
+                        path,
+                        source,
+                        typing,
+                        deadline,
+                    )
                     .await?;
-                self.compile(&compiler, deadline, path, source, declarations)
+                self.compile(compiler.as_ref(), deadline, path, source, declarations)
                     .await
             };
             timeout_at(deadline.into(), preparation)
@@ -267,7 +247,7 @@ impl Authoring {
     /// Provider and Built-in Tools it names. `None` leaves it untyped.
     async fn declarations(
         &self,
-        compiler: &Arc<dyn AuthoredToolCompiler>,
+        compiler: &dyn CompilerClient,
         workspace_id: &WorkspaceId,
         path: &AuthoredToolPath,
         source: &str,
@@ -279,7 +259,21 @@ impl Authoring {
             return Ok(None);
         };
         let typed = async {
-            let Some(named) = compiler.analyze(typing_deadline, source).await else {
+            let Some(named) = compiler
+                .analyze(
+                    time_left(typing_deadline),
+                    &[AnalyzedSource::AuthoredTool(source.to_string())],
+                )
+                .await
+                .inspect_err(|failure| {
+                    tracing::debug!(
+                        error.type = safe::kind(failure.error.code()),
+                        "Call Path analysis failed; the source is checked untyped"
+                    );
+                })
+                .ok()
+                .and_then(|mut analyzed| analyzed.pop())
+            else {
                 return Ok(None);
             };
             let Ok(linked) =
@@ -406,7 +400,7 @@ impl Authoring {
     /// `deadline`.
     async fn compile(
         &self,
-        compiler: &Arc<dyn AuthoredToolCompiler>,
+        compiler: &dyn CompilerClient,
         deadline: Instant,
         path: &AuthoredToolPath,
         source: &str,
@@ -415,10 +409,17 @@ impl Authoring {
         let kind = path.kind();
         // The error names the kind, so its reason names the path alone.
         let call_path = path.call_path();
-        let compile = compiler.prepare(deadline, source, declarations.as_ref());
+        let compile = compiler.prepare(
+            time_left(deadline),
+            source,
+            &self.builtin_tools,
+            declarations.as_ref(),
+        );
         let prepared = timeout_at(deadline.into(), compile)
             .await
             .map_err(|_elapsed| Error::CompilationTimedOut(kind))?
+            .map_err(CompileFailure::from)
+            .and_then(|compiled| PreparedAuthoredTool::from_compilation(&compiled))
             .map_err(|failure| match failure {
                 CompileFailure::Rejected(message) => {
                     Error::Admission(kind, format!("{call_path}: {message}"))

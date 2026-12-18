@@ -1,0 +1,14 @@
+# Single-replica deployment with local child-process Run Executors.
+# CI renders and validates the chart with it.
+host: coral.example.com
+config:
+  auth:
+    provider:
+      issuer: https://idp.example.com
+      client_id: coral
+coral:
+  replicas: 1
+web:
+  replicas: 1
+runExecutors:
+  enabled: false

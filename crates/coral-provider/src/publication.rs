@@ -86,10 +86,12 @@ use coral_workspace::{
 use crate::account::setup as setup_credentials;
 use crate::change::{Committed, SearchChange};
 use crate::repository as provider_repository;
+#[cfg(any(test, feature = "test-fixtures"))]
+use crate::require_owner;
 use crate::{
     Error, LifecycleAction, LifecycleActor, LifecycleOutcome, ManagementRequestId, Provider,
     ProviderDisplayName, ProviderId, ProviderModule, ProviderSetupId, ProviderState,
-    PublicationDiagnostic, Started, access, require_owner, require_ready,
+    PublicationDiagnostic, Started, access, require_ready,
 };
 use regeneration::Effect;
 
@@ -510,10 +512,8 @@ impl ProviderModule {
             return Err(Error::EtagMismatch);
         }
         // A Setup that reached its deadline publishes nothing, ready or not.
-        let materialized = if current_setup
-            .setup
-            .is_past_deadline(credential_decision_context(context, started).occurred_at())
-        {
+        let decision = credential_decision_context(context, started);
+        let materialized = if current_setup.setup.is_past_deadline(decision.occurred_at()) {
             MaterializationOutcome::Rejected(PublicationDiagnostic::stable(
                 "setup_expired",
                 "the Setup expired before Publication",
@@ -648,12 +648,14 @@ impl ProviderModule {
         {
             return Err(Error::ProviderSetupConsumed);
         }
-        // Every terminal result discards remaining provisional grants after promotion.
-        crate::account::setup_repository::scrub(transaction, &owner, &setup_id).await?;
-        crate::account::oauth_client_secret_repository::delete(
+        crate::account::finish_publication(
             transaction,
+            crate::account::SetupActor::User {
+                context: &decision,
+                authority,
+            },
             &owner,
-            &crate::account::oauth_client_secret_repository::Target::Setup(&setup_id),
+            &setup_id,
         )
         .await?;
         let target_id = applied.terminal.id().to_string();
@@ -1037,6 +1039,7 @@ impl ProviderModule {
     ///
     /// Requires current owner inspection authority. An absent Publication or an
     /// owner mismatch returns [`Error::ProviderPublicationNotFound`].
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub async fn get_regeneration_publication(
         &self,
         actor: &AuthenticatedUser,
@@ -1065,6 +1068,7 @@ impl ProviderModule {
     /// Requires current Workspace Owner authority. An absent Publication
     /// or one from another Workspace returns
     /// [`Error::ProviderPublicationNotFound`].
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub async fn get_publication(
         &self,
         actor: &AuthenticatedUser,
@@ -1470,7 +1474,7 @@ struct Replacement {
     prepared: coral_catalog::PreparedProviderCatalog,
     display_name: ProviderDisplayName,
     /// The reviewed Setup grant that replaces the shared Account.
-    grant: Option<Box<setup_credentials::Provisional>>,
+    grant: Option<Box<setup_credentials::PromotableGrant>>,
 }
 
 /// Moves the Provider to `route`: disconnects the Accounts connected under

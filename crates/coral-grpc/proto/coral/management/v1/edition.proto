@@ -18,6 +18,22 @@ message GetEditionResponse {
   Edition edition = 1;
   // Each Enterprise Feature this build contains. A build lists none it lacks.
   repeated EnterpriseFeature features = 2;
+  // True when Coral runs with `[cloud]` configured.
+  bool cloud_managed = 3;
+  // Why new Program Run Executions are paused, when `cloud_managed` is true.
+  CloudExecutionsPausedReason executions_paused_reason = 4;
+  // The managed Cloud Organization Name (`<name>`), when `cloud_managed` is true.
+  string organization_name = 5;
+}
+
+// Why new Program Run Executions are paused in a managed Cloud deployment.
+enum CloudExecutionsPausedReason {
+  // Executions are live, or the deployment is not paused for a known reason.
+  CLOUD_EXECUTIONS_PAUSED_REASON_UNSPECIFIED = 0;
+  // Billing retries were exhausted or the Subscription was canceled.
+  CLOUD_EXECUTIONS_PAUSED_REASON_PAYMENT_REQUIRED = 1;
+  // Current-period spend reached the configured monthly spend limit.
+  CLOUD_EXECUTIONS_PAUSED_REASON_SPEND_LIMIT_REACHED = 2;
 }
 
 // Whether the deployment runs as the Community or the Enterprise Edition.

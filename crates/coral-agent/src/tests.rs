@@ -1,12 +1,12 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use coral_agent_model::AgentModels;
 use coral_app::{SubAgentDependencies, SubAgentToolsFactory as _};
 use coral_catalog::{ArgumentProblem, BuiltinArguments, BuiltinTool};
 use coral_credentials::CredentialVault;
-use coral_db::{Clock, Database, UnixNanos};
+use coral_db::{Database, UnixNanos};
 use coral_mcp::{HumanInterfaceUrl, McpCaller, McpModules, ToolCallError};
 use coral_outbound::{DestinationPolicy, NetworkAccess};
 use coral_provider::ProviderModule;
@@ -17,11 +17,12 @@ use coral_run::{
 use coral_search::UniversalSearchModule;
 use coral_task::{AttemptKind, AttributedCommand, TaskCommands, TaskId, TaskIntent, TaskModule};
 use coral_test_support::{
-    EVENTUALLY, ManualClock, TEST_COMPILATION_TIMEOUT, TestDatabase, change, provision_user,
+    EVENTUALLY, ManualClock, TEST_COMPILATION_TIMEOUT, TestDatabase, TickingClock, change,
+    provision_user,
 };
 use coral_workspace::{
-    AuthenticatedPrincipal, AuthenticatedUser, IfMatch, OrganizationModule, OrganizationRole,
-    WorkspaceDisplayName, WorkspaceId, WorkspaceModule,
+    AuthenticatedPrincipal, AuthenticatedUser, IfMatch, OrganizationRole, WorkspaceDisplayName,
+    WorkspaceId, WorkspaceModule,
 };
 use rmcp::ErrorData;
 use rmcp::model::{CallToolRequestParams, CallToolResponse};
@@ -97,7 +98,7 @@ impl Lead {
         let (runs, serving) = coral_run::testing::serve_on_run_executor(runs).await;
         let tasks = TaskModule::new(database.clone(), workspaces.clone());
         let search = UniversalSearchModule::new(database.clone(), workspaces.clone());
-        let commands = TaskCommands::new(tasks.clone(), search.clone(), runs.clone());
+        let commands = TaskCommands::new(tasks.clone(), runs.clone());
         let vault_dir = tempfile::tempdir().unwrap();
         let vault = CredentialVault::open(&vault_dir.path().join("key")).unwrap();
         Self {
@@ -373,8 +374,7 @@ async fn call(
     };
     let Some(tool) = BuiltinTool::from_key(name) else {
         let request = CallToolRequestParams::new(name).with_arguments(arguments);
-        let core = caller.modules.core_interface();
-        return match core.call(&caller.mcp, request, None).await? {
+        return match caller.modules.call_tool(&caller.mcp, request).await? {
             CallToolResponse::Complete(result) => Ok(result.structured_content.unwrap()),
             _ => panic!("{name} completes"),
         };
@@ -521,6 +521,76 @@ async fn a_program_that_a_sub_agent_started_cannot_call_coral_agent() {
     let sub_agents: Vec<(String,)> = lead.database.fetch_all(sub_agents).await.unwrap();
     assert_eq!(sub_agents.len(), 1, "nothing started");
     assert_eq!(lead.model.received_requests().await.unwrap().len(), 2);
+}
+
+// ADR 0040 refuses both committed origin and legacy-only provenance.
+#[tokio::test]
+async fn sub_agent_run_cannot_call_or_cancel_an_agent() {
+    for legacy in [false, true] {
+        let lead = Lead::new().await;
+        lead.model_answers(reply("Done.")).await;
+        let task = lead.task().await;
+        let mut command = AttributedCommand::new(
+            lead.actor.clone(),
+            lead.workspace_id.clone(),
+            task.clone(),
+            TaskIntent::parse("Delegate work").unwrap(),
+        );
+        if !legacy {
+            let origin = coral_task::SubAgentOrigin::new(
+                "alpha-beta-gamma-delta",
+                std::num::NonZeroU32::MIN,
+            )
+            .unwrap();
+            command = command.with_sub_agent(origin);
+        }
+        let accepted = lead
+            .modules
+            .commands
+            .submit(&command, "return 0;", 30_000)
+            .await
+            .unwrap();
+        let run = accepted.run_id();
+        if legacy {
+            repository::insert_sub_agent_run(&lead.database, &lead.workspace_id, &task, run)
+                .await
+                .unwrap();
+        }
+        let tools = lead.tools();
+        let caller = || SubAgentCaller {
+            actor: &lead.actor,
+            workspace_id: &lead.workspace_id,
+            run_id: run,
+            stopped: Box::pin(std::future::pending()),
+        };
+        let agent = coral_catalog::AgentArguments::Start {
+            message: "Deeper".into(),
+            wait_ms: Some(0),
+        };
+        let cancel = coral_catalog::CancelAgentArguments {
+            sub_agent_id: "alpha-beta-gamma-delta".into(),
+        };
+        let reason = "an agent started this run, and an agent cannot call an agent";
+        assert!(
+            matches!(tools.agent(caller(), &agent).await, Err(SubAgentError::Unavailable(r)) if r == reason),
+            "legacy: {legacy}"
+        );
+        assert!(
+            matches!(tools.cancel(caller(), &cancel).await, Err(SubAgentError::Unavailable(r)) if r == reason),
+            "legacy: {legacy}"
+        );
+        let rows: Vec<(String,)> = lead
+            .database
+            .fetch_all(
+                Query::select()
+                    .column(Alias::new("id"))
+                    .from(Alias::new("sub_agent_records"))
+                    .to_owned(),
+            )
+            .await
+            .unwrap();
+        assert!(rows.is_empty(), "legacy: {legacy}");
+    }
 }
 
 // Catches: a Turn that hides why the model gave no reply, one that completes
@@ -845,12 +915,8 @@ async fn a_turn_whose_caller_lost_access_stops_as_canceled() {
     let sub_agent_id = started.await.unwrap();
     arrived.await.unwrap();
 
-    let owner = provision_user(lead.database.clone(), "owner", OrganizationRole::Owner).await;
     let lead_id = actor.authenticated_user().unwrap().user_id();
-    OrganizationModule::new(lead.database.clone())
-        .set_enabled(&change(owner, 3, 'b'), lead_id, &IfMatch::any(), false)
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&lead.database, lead_id, true).await;
     release.send(()).unwrap();
 
     let wait = Duration::from_secs(30);
@@ -1057,16 +1123,6 @@ async fn the_next_read_interrupts_a_turn_whose_lease_lapsed() {
     assert_eq!(without_cursor(lapsed), interrupted);
 }
 
-/// A clock that reads one nanosecond later each time.
-#[derive(Debug)]
-struct Ticking(AtomicI64);
-
-impl Clock for Ticking {
-    fn now(&self) -> UnixNanos {
-        UnixNanos::new(self.0.fetch_add(1, Ordering::SeqCst))
-    }
-}
-
 // Catches: a wait that reads a Turn as running until its own deadline after
 // the Turn's lease lapsed, since no write marks the lapse.
 #[tokio::test]
@@ -1077,7 +1133,10 @@ async fn a_wait_returns_once_the_lease_of_its_turn_lapses() {
     let started = result(call(&*lead.tools(), &lead.caller(), "agent", agent).await);
     let mut dependencies = lead.dependencies();
     let lease_end = NOON.saturating_add(TURN_LEASE).get();
-    dependencies.clock = Arc::new(Ticking(AtomicI64::new(lease_end - 1)));
+    dependencies.clock = Arc::new(TickingClock::starting_at(
+        UnixNanos::new(lease_end - 1),
+        Duration::from_nanos(1),
+    ));
     let other = SubAgentFactory.build(dependencies);
 
     let wait = json!({"sub_agent_id": field(&started, "sub_agent_id"), "wait_ms": 30_000});

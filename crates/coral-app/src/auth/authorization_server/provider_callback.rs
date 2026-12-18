@@ -126,19 +126,30 @@ mod tests {
             "components":{"securitySchemes":{"oauth":{"type":"oauth2","flows":{"authorizationCode":{"authorizationUrl":format!("{}/authorize",upstream.uri()),"tokenUrl":format!("{}/token",upstream.uri()),"scopes":{"read":"Read"}}}}}},
             "paths":{"/files":{"get":{"operationId":"listFiles","responses":{"200":{"description":"Files"}}}}}}).to_string()).unwrap();
         let setup = providers
-            .create_openapi_setup(&context, workspace.id(), document)
+            .prepare_setup(
+                &context,
+                workspace.id(),
+                coral_provider::ProviderSetupSource::OpenApiDocument(document),
+                None,
+            )
             .await
             .unwrap();
         let callback = super::super::start_listener(
             "127.0.0.1:0".parse().unwrap(),
             router(accounts.clone(), Arc::new(coral_db::SystemClock)),
+            None,
         )
         .await
         .unwrap();
         let address = callback.local_addr();
         assert!(
             matches!(
-                super::super::start_listener(address, router(accounts.clone(), Arc::new(coral_db::SystemClock))).await,
+                super::super::start_listener(
+                    address,
+                    router(accounts.clone(), Arc::new(coral_db::SystemClock)),
+                    None,
+                )
+                .await,
                 Err(crate::auth::AuthServerError::Bind { address: attempted, source })
                     if attempted == address && source.kind() == std::io::ErrorKind::AddrInUse
             ),
@@ -203,6 +214,7 @@ mod tests {
         let callback = super::super::start_listener(
             address,
             router(accounts, Arc::new(coral_db::SystemClock)),
+            None,
         )
         .await
         .unwrap();

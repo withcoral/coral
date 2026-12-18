@@ -8,6 +8,7 @@ import {
   finishPendingSignOuts,
   oauthCookieName,
   readOAuthTransaction,
+  requestCoralPasswordChangeUrl,
   resolveCoralWebSession,
   signOutCoralWebSession,
 } from './session.server'
@@ -338,6 +339,109 @@ describe('Coral web auth sessions', () => {
       finishPendingSignOuts(new Request('https://coral-web.example.test/'), config),
     ).resolves.toBeNull()
   })
+
+  // Catches: password-ticket requests missing the session handle or client_id,
+  // leaking the raw Web Session handle, or failing to return Coral's change-password URL.
+  it('requests a short-lived password-change URL from Coral without exposing the session handle', async () => {
+    const cookie = await startedSession()
+    const passwordUrl = `${config.issuer}/change-password?ticket=sealed-ticket`
+    const fetch = mockFetch(
+      jsonResponse({ expires_in: 300, ticket: 'sealed-ticket', url: passwordUrl }),
+    )
+
+    const result = await requestCoralPasswordChangeUrl(requestWith(cookie), config)
+
+    expect(result).toEqual({ ok: true, url: passwordUrl })
+    expect(JSON.stringify(result)).not.toContain(HANDLE)
+    const [url, init] = fetch.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe(`${ENDPOINT}/password-ticket`)
+    expect(Object.fromEntries(init.body as URLSearchParams)).toEqual({
+      client_id: authClientId(config),
+      session: HANDLE,
+    })
+    expect(init.redirect).toBe('manual')
+  })
+
+  // Catches: password-ticket failures misclassifying missing/ended sessions,
+  // non-Built-in Sign-in 404s, outages, or off-origin/malformed redirect URLs.
+  it.each([
+    [
+      'no session cookie is present',
+      async () => new Request('https://coral-web.example.test/profile'),
+      undefined,
+      'invalid_grant',
+    ],
+    [
+      'Coral refuses the session as invalid_grant',
+      async () => requestWith(await startedSession()),
+      () => Promise.resolve(jsonResponse({ error: 'invalid_grant' }, 400)),
+      'invalid_grant',
+    ],
+    [
+      'Built-in Sign-in is off (404)',
+      async () => requestWith(await startedSession()),
+      () => Promise.resolve(new Response(null, { status: 404 })),
+      'not_allowed',
+    ],
+    [
+      'Coral is unavailable (503)',
+      async () => requestWith(await startedSession()),
+      () => Promise.resolve(jsonResponse({ error: 'server_error' }, 503)),
+      'unavailable',
+    ],
+    [
+      'Coral cannot be reached',
+      async () => requestWith(await startedSession()),
+      () => Promise.reject(new TypeError('fetch failed')),
+      'unavailable',
+    ],
+    [
+      'the returned URL leaves the issuer origin',
+      async () => requestWith(await startedSession()),
+      () =>
+        Promise.resolve(
+          jsonResponse({ ticket: 't', url: 'https://evil.example/change-password?ticket=t' }),
+        ),
+      'unavailable',
+    ],
+    [
+      'the returned URL points to another path on the issuer',
+      async () => requestWith(await startedSession()),
+      () =>
+        Promise.resolve(
+          jsonResponse({ ticket: 't', url: `${config.issuer}/oauth/authorize?ticket=t` }),
+        ),
+      'unavailable',
+    ],
+    [
+      'the returned URL omits the ticket query parameter',
+      async () => requestWith(await startedSession()),
+      () => Promise.resolve(jsonResponse({ ticket: 't', url: `${config.issuer}/change-password` })),
+      'unavailable',
+    ],
+    [
+      'Coral returns 200 with a missing url field',
+      async () => requestWith(await startedSession()),
+      () => Promise.resolve(jsonResponse({})),
+      'unavailable',
+    ],
+    [
+      'Coral returns 200 with non-JSON text',
+      async () => requestWith(await startedSession()),
+      () => Promise.resolve(new Response('not json', { status: 200 })),
+      'unavailable',
+    ],
+  ] as const)(
+    'reports %s as a safe password-ticket refusal',
+    async (_label, buildRequest, response, expectedReason) => {
+      const fetch = response ? mockFetch(response) : mockFetch()
+
+      const result = await requestCoralPasswordChangeUrl(await buildRequest(), config)
+
+      expect(result).toEqual({ ok: false, reason: expectedReason })
+      if (!response) expect(fetch).not.toHaveBeenCalled()
+    },
+  )
 })
 
 function requestWith(...setCookies: string[]): Request {

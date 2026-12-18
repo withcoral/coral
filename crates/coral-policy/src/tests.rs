@@ -824,9 +824,15 @@ paths:
         .unwrap();
 
     let listed = policies
-        .listed_decisions(&owner, workspace.id(), &provider, None, 1000)
+        .listed_decisions(
+            &owner,
+            workspace.id(),
+            &provider,
+            &coral_test_support::page_request(None, 1000),
+        )
         .await
-        .unwrap();
+        .unwrap()
+        .items;
     let decisions = listed
         .iter()
         .map(|listed| {
@@ -856,32 +862,43 @@ paths:
         "a listed decision is the decision the Policy reads alone"
     );
 
-    // A page of one still carries its lookahead row, and `after` is exclusive.
+    // A page of one returns only that item and names the next cursor; `after` is exclusive.
     let first = policies
-        .listed_decisions(&owner, workspace.id(), &provider, None, 1)
+        .listed_decisions(
+            &owner,
+            workspace.id(),
+            &provider,
+            &coral_test_support::page_request(None, 1),
+        )
         .await
         .unwrap();
-    let [page, _lookahead] = first.as_slice() else {
-        panic!("a page of one and its lookahead row");
+    let [page] = first.items.as_slice() else {
+        panic!("a page of one");
     };
+    assert_eq!(first.next_after.as_ref(), Some(&page.listing.key));
     let last = policies
         .listed_decisions(
             &owner,
             workspace.id(),
             &provider,
-            Some(&page.listing.key),
-            1,
+            &coral_test_support::page_request(first.next_after, 1),
         )
         .await
         .unwrap();
-    let [only] = last.as_slice() else {
+    let [only] = last.items.as_slice() else {
         panic!("one Tool follows the first");
     };
     assert_eq!(only.listing.key.as_str(), "writeOne");
+    assert_eq!(last.next_after, None);
 
     assert!(matches!(
         policies
-            .listed_decisions(&stranger, workspace.id(), &provider, None, 1000)
+            .listed_decisions(
+                &stranger,
+                workspace.id(),
+                &provider,
+                &coral_test_support::page_request(None, 1000),
+            )
             .await,
         Err(crate::Error::Workspace(
             coral_workspace::Error::WorkspaceNotFound
@@ -897,7 +914,12 @@ paths:
         .unwrap();
     assert!(matches!(
         policies
-            .listed_decisions(&owner, other.id(), &provider, None, 1000)
+            .listed_decisions(
+                &owner,
+                other.id(),
+                &provider,
+                &coral_test_support::page_request(None, 1000),
+            )
             .await,
         Err(crate::Error::Provider(
             coral_provider::Error::ProviderNotFound
@@ -906,12 +928,83 @@ paths:
     let absent = coral_provider::ProviderId::parse("11111111-1111-4111-8111-111111111111").unwrap();
     assert!(matches!(
         policies
-            .listed_decisions(&owner, workspace.id(), &absent, None, 1000)
+            .listed_decisions(
+                &owner,
+                workspace.id(),
+                &absent,
+                &coral_test_support::page_request(None, 1000),
+            )
             .await,
         Err(crate::Error::Provider(
             coral_provider::Error::ProviderNotFound
         ))
     ));
+}
+
+#[tokio::test]
+async fn listed_decisions_send_as_many_statements_for_twelve_tools_as_for_two() {
+    async fn decisions_sent(tool_count: usize) -> (usize, u64) {
+        let mut spec = String::from(
+            "openapi: 3.1.0\ninfo: {title: Many, version: 1.0.0}\nservers: [{url: https://api.example.test}]\npaths:\n",
+        );
+        for index in 0..tool_count {
+            use std::fmt::Write as _;
+            write!(
+                spec,
+                "  /items/{index:02}:\n    get:\n      operationId: item{index:02}\n      responses: {{\"200\": {{description: Ok}}}}\n"
+            )
+            .unwrap();
+        }
+        let (fixture, workspaces, providers, policies) = test_modules().await;
+        let owner = organization_user(
+            fixture.database(),
+            "user:decisions-sent",
+            OrganizationRole::Member,
+        )
+        .await;
+        let workspace = workspaces
+            .create(
+                &change(owner.clone(), 10, '1'),
+                WorkspaceDisplayName::parse("Decisions sent").unwrap(),
+            )
+            .await
+            .unwrap();
+        let target = publish_tool(
+            &providers,
+            &owner,
+            workspace.id(),
+            &spec,
+            "items",
+            "item00",
+            20,
+        )
+        .await;
+        let provider = target.provider_id().clone();
+        policies
+            .set_access_state(
+                &change(owner.clone(), 30, '3'),
+                target,
+                ToolAccessState::Disabled,
+            )
+            .await
+            .unwrap();
+        let before = fixture.statements_sent();
+        let page = policies
+            .listed_decisions(
+                &owner,
+                workspace.id(),
+                &provider,
+                &coral_test_support::page_request(None, 20),
+            )
+            .await
+            .unwrap();
+        (page.items.len(), fixture.statements_sent() - before)
+    }
+
+    let (few_rows, few_sent) = decisions_sent(2).await;
+    let (many_rows, many_sent) = decisions_sent(12).await;
+    assert_eq!((few_rows, many_rows), (2, 12));
+    assert_eq!(few_sent, many_sent);
 }
 
 #[tokio::test]
@@ -986,16 +1079,11 @@ async fn disabled_provider_remains_an_administrative_policy_target() {
         .await
         .expect("create Workspace");
     let target = publish_weather_forecast(&providers, &owner, workspace.id(), 51).await;
-    let provider_accesses = providers
-        .inspect_providers(&owner, workspace.id())
-        .await
-        .expect("list Providers");
-    let provider_access = provider_accesses.first().expect("published Provider");
     providers
         .disable_provider(
             &change(owner.clone(), 53, '6'),
-            &workspace.id().clone(),
-            provider_access.id(),
+            workspace.id(),
+            target.provider_id(),
             &IfMatch::any(),
         )
         .await
@@ -1543,21 +1631,12 @@ async fn organization_owner_needs_a_workspace_membership_to_change_policy() {
 
     let removed_organization_owner =
         AuthenticatedUser::without_organization_membership(organization_owner.user_id().clone());
-    let administrator = organization_user(
-        policies.database.clone(),
-        "user:policy-admin",
-        OrganizationRole::Owner,
+    coral_test_support::set_upstream_disabled(
+        &policies.database,
+        organization_owner.user_id(),
+        true,
     )
     .await;
-    coral_workspace::OrganizationModule::new(policies.database.clone())
-        .set_enabled(
-            &change(administrator, 315, '1'),
-            organization_owner.user_id(),
-            &IfMatch::any(),
-            false,
-        )
-        .await
-        .unwrap();
     assert!(matches!(
         policies
             .set_access_state(
@@ -2259,13 +2338,12 @@ async fn test_modules() -> (
     (fixture, workspaces, providers, policies)
 }
 
-coral_test_support::provider_setup_fixtures!(coral_provider);
-
 /// A Workspace with its Built-in, Private and Shared Providers, an Owner, a
 /// Member and an Agent, each with one Private Tool at `people.greet`. The
 /// Owner's tool declares `approval_required`.
 struct PrivateTools {
     policies: ToolPolicyModule,
+    private: coral_tools::PrivateToolModule,
     workspace: coral_workspace::WorkspaceId,
     provider: coral_provider::ProviderId,
     shared_provider: coral_provider::ProviderId,
@@ -2360,13 +2438,12 @@ impl PrivateTools {
             )
             .await
             .expect("authenticate Agent");
-        let functions = coral_tools::PrivateToolModule::new(
+        let private = coral_tools::PrivateToolModule::with_compiler_client(
             database,
             workspaces,
-            coral_tools::IsolateLimits::default(),
+            coral_tools::stub_compiler_client(),
             coral_test_support::TEST_COMPILATION_TIMEOUT,
-        )
-        .expect("the Private Tool module");
+        );
         let mut keys = Vec::new();
         for (principal, declared) in [
             (
@@ -2376,30 +2453,14 @@ impl PrivateTools {
             (AuthenticatedPrincipal::user(member.clone()), None),
             (agent.clone(), None),
         ] {
-            let save = coral_tools::PrivateToolSave::new(
-                coral_tools::PrivateToolPath::parse("people.greet").expect("path"),
-                coral_tools::AuthoredToolDescription::parse("Greet").expect("description"),
-                coral_tools::AuthoredToolSource::parse("export default async () => 1;")
-                    .expect("source"),
-            )
-            .declaring_default(declared);
-            let saved = functions
-                .save(
-                    &coral_tools::PrivateToolChangeContext::new(
-                        principal,
-                        coral_db::UnixNanos::new(20),
-                        coral_workspace::TraceId::parse(&"5".repeat(32)).expect("trace"),
-                    ),
-                    &workspace,
-                    save,
-                )
-                .await
-                .expect("save the Private Tool");
-            keys.push(saved.id().tool_key());
+            keys.push(
+                save_private_tool(&private, &workspace, principal, "people.greet", declared).await,
+            );
         }
         let [owners_tool, members_tool, agents_tool] = keys.try_into().expect("three tools");
         Self {
             policies,
+            private,
             workspace,
             provider,
             shared_provider,
@@ -2415,6 +2476,15 @@ impl PrivateTools {
         }
     }
 
+    async fn save_private(
+        &self,
+        principal: AuthenticatedPrincipal,
+        path: &str,
+        declared: Option<ToolAccessState>,
+    ) -> ToolKey {
+        save_private_tool(&self.private, &self.workspace, principal, path, declared).await
+    }
+
     fn target(&self, tool: &ToolKey) -> ToolPolicyTarget {
         ToolPolicyTarget::new(self.workspace.clone(), self.provider.clone(), tool.clone())
     }
@@ -2426,6 +2496,35 @@ impl PrivateTools {
             .expect("list policy Events")
             .len()
     }
+}
+
+async fn save_private_tool(
+    module: &coral_tools::PrivateToolModule,
+    workspace: &coral_workspace::WorkspaceId,
+    principal: AuthenticatedPrincipal,
+    path: &str,
+    declared: Option<ToolAccessState>,
+) -> ToolKey {
+    let save = coral_tools::PrivateToolSave::new(
+        coral_tools::PrivateToolPath::parse(path).expect("path"),
+        coral_tools::AuthoredToolDescription::parse("Greet").expect("description"),
+        coral_tools::AuthoredToolSource::parse("export default async () => 1;").expect("source"),
+    )
+    .declaring_default(declared);
+    module
+        .save(
+            &coral_tools::PrivateToolChangeContext::new(
+                principal,
+                coral_db::UnixNanos::new(20),
+                coral_workspace::TraceId::parse(&"5".repeat(32)).expect("trace"),
+            ),
+            workspace,
+            save,
+        )
+        .await
+        .expect("save the Private Tool")
+        .id()
+        .tool_key()
 }
 
 // Catches: an Owner who cannot read or set a rule on their own or an
@@ -2632,9 +2731,15 @@ async fn the_private_provider_lists_the_private_tools_whose_rules_each_reader_ma
         );
         async move {
             let mut rows = policies
-                .listed_decisions(&reader, &workspace, &provider, None, 1000)
+                .listed_decisions(
+                    &reader,
+                    &workspace,
+                    &provider,
+                    &coral_test_support::page_request(None, 1000),
+                )
                 .await
                 .expect("list the Private Provider")
+                .items
                 .into_iter()
                 .map(|listed| {
                     (
@@ -2692,13 +2797,12 @@ impl SharedTools {
     async fn new() -> Self {
         let base = PrivateTools::new().await;
         let database = base.policies.database.clone();
-        let shared = coral_tools::SharedToolModule::new(
+        let shared = coral_tools::SharedToolModule::with_compiler_client(
             database.clone(),
             WorkspaceModule::new(database),
-            coral_tools::IsolateLimits::default(),
+            coral_tools::stub_compiler_client(),
             coral_test_support::TEST_COMPILATION_TIMEOUT,
-        )
-        .expect("the Shared Tool module");
+        );
         Self { base, shared }
     }
 
@@ -2777,31 +2881,36 @@ impl SharedTools {
     async fn listed(
         &self,
         reader: &AuthenticatedUser,
-        after: Option<&ToolKey>,
+        after: Option<ToolKey>,
         page_size: u32,
-    ) -> Vec<(ToolKey, String, ToolAccessState, bool)> {
-        self.base
+    ) -> coral_db::Page<(ToolKey, String, ToolAccessState, bool), ToolKey> {
+        let page = self
+            .base
             .policies
             .listed_decisions(
                 reader,
                 &self.base.workspace,
                 &self.base.shared_provider,
-                after,
-                page_size,
+                &coral_test_support::page_request(after, page_size),
             )
             .await
-            .expect("list the Shared Provider")
-            .into_iter()
-            .map(|listed| {
-                assert_eq!(listed.agent, None, "a Shared Tool is no Agent's");
-                (
-                    listed.listing.key,
-                    listed.listing.relative_path,
-                    listed.decision.access_state(),
-                    listed.decision.is_explicit(),
-                )
-            })
-            .collect()
+            .expect("list the Shared Provider");
+        coral_db::Page {
+            items: page
+                .items
+                .into_iter()
+                .map(|listed| {
+                    assert_eq!(listed.agent, None, "a Shared Tool is no Agent's");
+                    (
+                        listed.listing.key,
+                        listed.listing.relative_path,
+                        listed.decision.access_state(),
+                        listed.decision.is_explicit(),
+                    )
+                })
+                .collect(),
+            next_after: page.next_after,
+        }
     }
 }
 
@@ -2836,23 +2945,26 @@ async fn the_shared_provider_lists_the_live_shared_tools_with_their_defaults_to_
     ];
     expected.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
     for reader in [&tools.base.owner, &tools.base.member] {
-        assert_eq!(tools.listed(reader, None, 1000).await, expected);
+        assert_eq!(tools.listed(reader, None, 1000).await.items, expected);
     }
-    // A full page carries one lookahead row, and the next starts after it.
-    assert_eq!(tools.listed(&tools.base.member, None, 1).await, expected);
+    // A full page names the next cursor, and the next page starts after it.
     let [first, rest @ ..] = expected.as_slice() else {
         panic!("two Shared Tools");
     };
-    assert_eq!(
-        tools.listed(&tools.base.member, Some(&first.0), 1).await,
-        rest
-    );
+    let first_page = tools.listed(&tools.base.member, None, 1).await;
+    assert_eq!(first_page.items, std::slice::from_ref(first));
+    assert_eq!(first_page.next_after.as_ref(), Some(&first.0));
+    let second_page = tools
+        .listed(&tools.base.member, first_page.next_after, 1)
+        .await;
+    assert_eq!(second_page.items, rest);
+    assert_eq!(second_page.next_after, None);
 
     // A new revision's default replaces the one before it.
     tools
         .publish("mail.remind", ToolAccessState::Disabled, 1)
         .await;
-    let republished = tools.listed(&tools.base.member, None, 1000).await;
+    let republished = tools.listed(&tools.base.member, None, 1000).await.items;
     assert_eq!(
         republished
             .iter()
@@ -2915,7 +3027,7 @@ async fn an_owner_sets_a_rule_on_a_shared_tool_and_a_member_only_reads_it() {
     for reader in [owner, member] {
         assert_eq!(read(reader).await, (ToolAccessState::Disabled, true));
         assert_eq!(
-            tools.listed(reader, None, 1000).await,
+            tools.listed(reader, None, 1000).await.items,
             [(
                 remind.clone(),
                 "mail.remind".to_owned(),
@@ -3224,4 +3336,189 @@ async fn an_owner_sets_policy_by_call_path_across_roots_in_one_batch() {
         [(Enabled, true), (Enabled, false), (Disabled, true)]
     );
     assert_eq!(base.events().await, events + 2);
+}
+
+// Catches: `ToolPolicyModule::rules` paging authored Tool paths 100 rows at a
+// time once a Workspace holds more than 100 Private or Shared Tools.
+// `authored_tool_path_reads_filter_requested_keys_and_chunk_past_five_hundred`
+// covers requested-key filtering and 500-key statement chunking.
+#[tokio::test]
+async fn rules_read_authored_tool_paths_in_one_statement_past_one_hundred_tools() {
+    use ToolAccessState::{ApprovalRequired, Disabled};
+    let tools = SharedTools::new().await;
+    let base = &tools.base;
+    let remind = tools.publish("mail.remind", ApprovalRequired, 0).await;
+    base.policies
+        .set_access_states(
+            &change(base.owner.clone(), 70, 'b'),
+            vec![
+                (base.target(&base.owners_tool), Disabled),
+                (tools.target(&remind), Disabled),
+            ],
+        )
+        .await
+        .expect("set an initial rule in each authored root");
+    let owner = AuthenticatedPrincipal::user(base.owner.clone());
+
+    let before = base.fixture.statements_sent();
+    let initial = base
+        .policies
+        .rules(&owner, &base.workspace, None, coral_db::UnixNanos::new(80))
+        .await
+        .expect("read initial rules");
+    let small_statements = base.fixture.statements_sent() - before;
+    assert_eq!(initial.len(), 2);
+
+    let mut last_private = base.owners_tool.clone();
+    let mut last_shared = remind.clone();
+    for index in 0..105 {
+        last_private = base
+            .save_private(owner.clone(), &format!("extra.private_{index}"), None)
+            .await;
+        last_shared = tools
+            .publish(&format!("extra.shared_{index}"), ApprovalRequired, 0)
+            .await;
+    }
+
+    let before = base.fixture.statements_sent();
+    let with_unruled = base
+        .policies
+        .rules(&owner, &base.workspace, None, coral_db::UnixNanos::new(80))
+        .await
+        .expect("read rules with >100 unruled authored Tools");
+    assert_eq!(base.fixture.statements_sent() - before, small_statements);
+    assert_eq!(with_unruled, initial);
+
+    base.policies
+        .set_access_states(
+            &change(base.owner.clone(), 75, 'd'),
+            vec![
+                (base.target(&last_private), Disabled),
+                (tools.target(&last_shared), Disabled),
+            ],
+        )
+        .await
+        .expect("set rules past 100 authored Tools");
+
+    let before = base.fixture.statements_sent();
+    let expanded = base
+        .policies
+        .rules(&owner, &base.workspace, None, coral_db::UnixNanos::new(80))
+        .await
+        .expect("read rules across >100 authored Tools");
+    let large_statements = base.fixture.statements_sent() - before;
+
+    assert_eq!(small_statements, large_statements);
+    assert_eq!(
+        expanded.get("coral.private.extra.private_104"),
+        Some(&Disabled)
+    );
+    assert_eq!(
+        expanded.get("coral.shared.extra.shared_104"),
+        Some(&Disabled)
+    );
+}
+
+// Catches: authored Tool path reads sending a query for empty input, returning
+// unrequested Tools from the Workspace, or binding past 500 keys in one query.
+#[tokio::test]
+async fn authored_tool_path_reads_filter_requested_keys_and_chunk_past_five_hundred() {
+    let tools = SharedTools::new().await;
+    let base = &tools.base;
+    let owner = AuthenticatedPrincipal::user(base.owner.clone());
+    let extra_private = base
+        .save_private(owner.clone(), "extra.private_requested", None)
+        .await;
+    let _unrequested_private = base
+        .save_private(owner.clone(), "extra.private_unrequested", None)
+        .await;
+    let remind = tools
+        .publish("mail.remind", ToolAccessState::ApprovalRequired, 0)
+        .await;
+    let extra_shared = tools
+        .publish("extra.shared_requested", ToolAccessState::Enabled, 0)
+        .await;
+    let _unrequested_shared = tools
+        .publish("extra.shared_unrequested", ToolAccessState::Enabled, 0)
+        .await;
+
+    let mut transaction = base
+        .policies
+        .database
+        .begin_read_snapshot()
+        .await
+        .expect("begin read snapshot");
+    let before = base.fixture.statements_sent();
+    assert!(
+        coral_tools::own_private_tool_paths_in_transaction(
+            &mut transaction,
+            &base.workspace,
+            owner.principal(),
+            &[],
+        )
+        .await
+        .expect("empty private tool keys")
+        .is_empty()
+    );
+    assert!(
+        coral_tools::shared_tool_paths_in_transaction(&mut transaction, &base.workspace, &[])
+            .await
+            .expect("empty shared tool keys")
+            .is_empty()
+    );
+    assert_eq!(base.fixture.statements_sent(), before);
+
+    let absent: Vec<_> = (0..503)
+        .map(|index| {
+            ToolKey::parse(&format!("00000000-0000-4000-8000-{index:012}")).expect("absent key")
+        })
+        .collect();
+    let mut private_keys = vec![base.owners_tool.clone()];
+    private_keys.extend(absent.iter().cloned());
+    private_keys.push(extra_private.clone());
+    let before = base.fixture.statements_sent();
+    let private_paths = coral_tools::own_private_tool_paths_in_transaction(
+        &mut transaction,
+        &base.workspace,
+        owner.principal(),
+        &private_keys,
+    )
+    .await
+    .expect("chunked private tool paths");
+    assert_eq!(base.fixture.statements_sent() - before, 2);
+    assert_eq!(private_paths.len(), 2);
+    assert!(private_paths.contains_key(&base.owners_tool));
+    assert_eq!(
+        private_paths
+            .get(&extra_private)
+            .map(coral_tools::PrivateToolPath::as_str),
+        Some("extra.private_requested")
+    );
+
+    let mut shared_keys = vec![remind.clone()];
+    shared_keys.extend(absent);
+    shared_keys.push(extra_shared.clone());
+    let before = base.fixture.statements_sent();
+    let shared_paths = coral_tools::shared_tool_paths_in_transaction(
+        &mut transaction,
+        &base.workspace,
+        &shared_keys,
+    )
+    .await
+    .expect("chunked shared tool paths");
+    assert_eq!(base.fixture.statements_sent() - before, 2);
+    assert_eq!(shared_paths.len(), 2);
+    assert_eq!(
+        shared_paths
+            .get(&remind)
+            .map(coral_tools::SharedToolPath::as_str),
+        Some("mail.remind")
+    );
+    assert_eq!(
+        shared_paths
+            .get(&extra_shared)
+            .map(coral_tools::SharedToolPath::as_str),
+        Some("extra.shared_requested")
+    );
+    transaction.rollback().await.expect("rollback");
 }

@@ -4,6 +4,7 @@ import { activityPageFetchKey } from './activity-page-fetch'
 import { SECRET_STORE_PROBLEMS } from './credential-fields.server'
 import { recipeChoiceById } from './provider-recipes/library.server'
 import type { ProviderLogo } from '@/views/providers/types'
+import { toolCounts } from '@/views/tools/catalog'
 import { Code, ConnectError } from '@connectrpc/connect'
 import { data } from 'react-router'
 import {
@@ -34,13 +35,13 @@ import { selectionKey, type SelectionKey } from '@/views/providers/selection'
 import type { ToolCalls } from './activity-summary'
 import { accountLabels } from '@/views/providers/account-labels'
 import { authorizationDiscoveryMessage } from './authorization-discovery'
-import { privateHeaders, type ManagementApi } from './management.server'
+import { collectPages, coralErrorStatus, type ManagementApi } from './management.server'
 import { OPENAPI_DOCUMENT_SIZE_LABEL } from './provider-input-limits'
 
 // A malformed identifier names nothing, so it reads as not found.
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export function uuidOr404(id: string) {
-  if (!UUID.test(id)) throw new Response('Not found', { status: 404, headers: privateHeaders })
+  if (!UUID.test(id)) throw new Response('Not found', { status: 404 })
   return id.toLowerCase()
 }
 export function providerName(workspace: string, id: string) {
@@ -74,15 +75,11 @@ export async function listAllProviders(
   api: Pick<ManagementApi, 'providers'>,
   parent: string,
   signal?: AbortSignal,
-) {
-  const providers: Provider[] = []
-  let pageToken = ''
-  do {
-    const page = await api.providers.listProviders({ parent, pageSize: 100, pageToken }, { signal })
-    providers.push(...page.providers)
-    pageToken = page.nextPageToken
-  } while (pageToken)
-  return providers
+): Promise<Provider[]> {
+  return collectPages(
+    (pageToken) => api.providers.listProviders({ parent, pageSize: 100, pageToken }, { signal }),
+    (page) => page.providers,
+  )
 }
 /**
  * The logo that stands for a provider: Coral's mark for the Built-in Provider, the icon an
@@ -152,19 +149,14 @@ export async function providerLogos(
   return new Map(logos.flatMap(({ provider, icons }) => (icons ? [[provider.name, icons]] : [])))
 }
 
-export async function listAllTools(api: Pick<ManagementApi, 'providers'>, parent: string) {
-  const tools: ProviderTool[] = []
-  let pageToken = ''
-  do {
-    const page = await api.providers.listTools({
-      parent,
-      pageSize: 100,
-      pageToken,
-    })
-    tools.push(...page.tools)
-    pageToken = page.nextPageToken
-  } while (pageToken)
-  return tools
+export async function listAllTools(
+  api: Pick<ManagementApi, 'providers'>,
+  parent: string,
+): Promise<ProviderTool[]> {
+  return collectPages(
+    (pageToken) => api.providers.listTools({ parent, pageSize: 100, pageToken }),
+    (page) => page.tools,
+  )
 }
 export function accountLabel(route: CredentialRoute | undefined): AccountLabel {
   switch (route?.kind) {
@@ -200,10 +192,7 @@ export function routeFromLabel(value: string): CredentialRoute {
     case 'fixed':
       return { kind: CredentialRoute_Kind.FIXED } as CredentialRoute
     default:
-      throw new Response('Invalid sign-in choice', {
-        status: 400,
-        headers: privateHeaders,
-      })
+      throw new Response('Invalid sign-in choice', { status: 400 })
   }
 }
 
@@ -306,20 +295,21 @@ export async function toolDetail(
 // Coral bounds a page of tools with their decisions to this many.
 const TOOL_ACCESS_PAGE_SIZE = 1000
 
-/** Every tool of a provider with its decision. The page groups and filters them all. */
-export async function listAllToolAccess(api: Pick<ManagementApi, 'policies'>, parent: string) {
-  const tools: ToolAccess[] = []
-  let pageToken = ''
-  do {
-    const page = await api.policies.listToolAccess({
-      parent,
-      pageSize: TOOL_ACCESS_PAGE_SIZE,
-      pageToken,
-    })
-    tools.push(...page.tools)
-    pageToken = page.nextPageToken
-  } while (pageToken)
-  return tools
+/** Every tool of a provider with its decision. The page groups and filters them all.
+ * `signal` ends the whole read, every page of it. */
+export async function listAllToolAccess(
+  api: Pick<ManagementApi, 'policies'>,
+  parent: string,
+  signal?: AbortSignal,
+): Promise<ToolAccess[]> {
+  return collectPages(
+    (pageToken) =>
+      api.policies.listToolAccess(
+        { parent, pageSize: TOOL_ACCESS_PAGE_SIZE, pageToken },
+        { signal },
+      ),
+    (page) => page.tools,
+  )
 }
 
 function enabled(state: ProviderState) {
@@ -359,19 +349,31 @@ export function searchIndexView(provider: Provider): SearchIndexView | null {
   }
 }
 
-export async function providerView(
-  api: ManagementApi,
+/**
+ * A provider's group of the Tools page without its tools: the page shows it
+ * at once, and reads its tools apart with `providerTools`.
+ */
+export function providerHeader(
   provider: Provider,
   workspacePath: string,
   /** Your own account's state for each separate-account provider, by provider name. */
   personalAccounts: ReadonlyMap<string, PersonalAccountState>,
-): Promise<ProviderView> {
+): ProviderView {
   return {
-    ...groupView(provider, (await listAllToolAccess(api, provider.name)).map(toolView)),
+    ...groupView(provider, []),
     kind: provider.builtin ? 'coral' : 'added',
     path: providerPath(workspacePath, provider.name),
     personalAccountAction: personalAccountAction(provider, personalAccounts),
   }
+}
+
+/** Every tool of the provider with this resource name, as the Tools page lists them. */
+export async function providerTools(
+  api: Pick<ManagementApi, 'policies'>,
+  provider: string,
+  signal?: AbortSignal,
+) {
+  return (await listAllToolAccess(api, provider, signal)).map(toolView)
 }
 
 /**
@@ -391,8 +393,7 @@ export function groupView(
     account: accountLabel(provider.credentialRoute),
     blockers: provider.blockers.map(blockerLabel),
     searchIndex: searchIndexView(provider),
-    readyCount: tools.filter((tool) => tool.available).length,
-    totalCount: tools.length,
+    ...toolCounts(tools),
     etag: provider.etag,
     enabled: enabled(provider.state),
     tools,
@@ -478,15 +479,6 @@ const reasons: Record<string, string> = {
   INVALID_PROVIDER_INPUT: 'Coral cannot use this document. Check the fields.',
   ...SECRET_STORE_PROBLEMS,
 }
-const statuses: Partial<Record<Code, number>> = {
-  [Code.Unauthenticated]: 401,
-  [Code.PermissionDenied]: 403,
-  [Code.NotFound]: 404,
-  [Code.InvalidArgument]: 400,
-  [Code.FailedPrecondition]: 409,
-  [Code.AlreadyExists]: 409,
-  [Code.Aborted]: 409,
-}
 const DISCOVERY_PREFIX = 'AUTHORIZATION_DISCOVERY_'
 function failureReason(code: string): string | undefined {
   if (!code.startsWith(DISCOVERY_PREFIX)) return reasons[code]
@@ -497,28 +489,20 @@ function failureReason(code: string): string | undefined {
     "Coral does not support this server's sign-in requirements."
   )
 }
+const providerStatusMessages: Record<number, string> = {
+  401: 'Sign in again to continue.',
+  403: 'You do not have permission for this action.',
+  404: 'Coral cannot find this item. Reload the page.',
+  429: 'Wait a moment. Then try again.',
+  503: 'Reload the page to check whether Coral applied the change before you submit it again.',
+}
 /** Maps a failed Provider mutation to one safe sentence and a status the form can show. */
 export function providerFailure(error: unknown, tool = 'Coral could not apply this change. ') {
-  if (error instanceof Response) throw error
-  if (!(error instanceof ConnectError)) console.error('Unexpected failure in a Reef action:', error)
-  const status = error instanceof ConnectError ? (statuses[error.code] ?? 503) : 503
+  const status = coralErrorStatus(error, { logDefect: 'Unexpected failure in a Reef action:' })
   const reason = error instanceof ConnectError ? failureReason(error.rawMessage) : undefined
   const message =
     reason ??
-    (status === 503
-      ? 'Reload the page to check whether Coral applied the change before you submit it again.'
-      : status === 401
-        ? 'Sign in again to continue.'
-        : status === 403
-          ? 'You do not have permission for this action.'
-          : status === 404
-            ? 'Coral cannot find this item. Reload the page.'
-            : 'Check the form fields. Correct any errors before you try again.')
-  return data(
-    {
-      error: reason ? message : `${tool}${message}`,
-      credential: null,
-    },
-    { status, headers: privateHeaders },
-  )
+    providerStatusMessages[status] ??
+    'Check the form fields. Correct any errors before you try again.'
+  return data({ error: reason ? message : `${tool}${message}` }, { status })
 }

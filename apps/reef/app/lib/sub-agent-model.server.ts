@@ -8,7 +8,7 @@ import {
   type RefusedSave,
   type SettingRefusal,
 } from '@/views/sub-agent/types'
-import { field, privateHeaders } from './management.server'
+import { field } from './management.server'
 
 /** The most that the form takes as arguments, so that Coral refuses what is too large for it. */
 const ARGS_MAX = 64 * 1024
@@ -61,8 +61,7 @@ export function enteredModel(form: FormData) {
 
 function oneOf<T extends string>(choices: readonly T[], value: string): T {
   const choice = choices.find((c) => c === value)
-  if (choice === undefined)
-    throw new Response('Invalid form', { status: 400, headers: privateHeaders })
+  if (choice === undefined) throw new Response('Invalid form', { status: 400 })
   return choice
 }
 

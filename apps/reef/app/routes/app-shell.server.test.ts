@@ -3,23 +3,38 @@ import { Code, ConnectError } from '@connectrpc/connect'
 import { expect, it, vi } from 'vitest'
 import { authRouteTestArgs } from '@/auth/server-context.test-helper'
 import { hostedRuntimeConfig } from '@/auth/test-config'
-import { Edition, EnterpriseFeatureState } from '@/generated/coral/management/v1/edition_pb'
+import {
+  CloudExecutionsPausedReason,
+  Edition,
+  EnterpriseFeatureState,
+} from '@/generated/coral/management/v1/edition_pb'
 import { OrganizationRole } from '@/generated/coral/management/v1/organization_membership_pb'
-import { WorkspaceRole, WorkspaceState } from '@/generated/coral/management/v1/workspace_pb'
+import {
+  InviteMode,
+  WorkspaceRole,
+  WorkspaceState,
+} from '@/generated/coral/management/v1/workspace_pb'
 import { fakeManagementTransport } from '@/lib/management.test-support'
 import { loader, shouldRevalidate } from './app-shell'
 
 const transport = fakeManagementTransport({
   workspaces: {
-    listWorkspaces: ({ pageToken }) =>
-      pageToken === ''
+    listWorkspaces: ({ pageToken }) => {
+      if (noWorkspaces) return { workspaces: [], nextPageToken: '' }
+      return pageToken === ''
         ? {
             workspaces: [workspace(1), workspace(2, WorkspaceState.ARCHIVED)],
             nextPageToken: 'p2',
           }
-        : { workspaces: [workspace(3)], nextPageToken: '' },
+        : { workspaces: [workspace(3)], nextPageToken: '' }
+    },
   },
-  organizationMemberships: { getCurrentOrganizationMembership: () => ({ role }) },
+  organizationMemberships: {
+    getCurrentOrganizationMembership: () => {
+      if (membershipUnavailable) throw new ConnectError('down', Code.Unavailable)
+      return { role, inviteMode }
+    },
+  },
   secretStores: {
     listSecretStores: () => {
       if (secretStores === 'unavailable') throw new ConnectError('down', Code.Unavailable)
@@ -40,11 +55,17 @@ const transport = fakeManagementTransport({
   },
 })
 let role = OrganizationRole.UNSPECIFIED
+let inviteMode = InviteMode.UNSPECIFIED
+let membershipUnavailable = false
+let noWorkspaces = false
 let release: { version: string; notesUrl: string } | undefined | 'unavailable'
 let edition:
   | {
       edition: Edition
       features: readonly { id: string; displayName: string; state: EnterpriseFeatureState }[]
+      cloudManaged?: boolean
+      executionsPausedReason?: CloudExecutionsPausedReason
+      organizationName?: string
     }
   | 'unavailable' = { edition: Edition.COMMUNITY, features: [] }
 let secretStores: 'none defined' | 'off' | 'unavailable' = 'none defined'
@@ -139,6 +160,23 @@ it.each([
     },
     { edition: 'enterprise', features: [{ ...feature, state: 'enabled' }] },
   ],
+  [
+    'a managed Cloud organization with paused executions',
+    {
+      edition: Edition.ENTERPRISE,
+      features: [{ ...feature, state: EnterpriseFeatureState.ENABLED }],
+      cloudManaged: true,
+      executionsPausedReason: CloudExecutionsPausedReason.SPEND_LIMIT_REACHED,
+      organizationName: 'acme',
+    },
+    {
+      edition: 'enterprise',
+      features: [{ ...feature, state: 'enabled' }],
+      cloudManaged: true,
+      executionsPausedReason: 'spend_limit_reached',
+      organizationName: 'acme',
+    },
+  ],
   ['Coral when it cannot answer', 'unavailable', null],
 ] as const)('gives every page the edition of %s', async (_case, answer, expected) => {
   edition = answer
@@ -159,6 +197,111 @@ it.each([
     authRouteTestArgs(new Request('http://reef/activity'), {}, 'test-coral-token', runtime),
   )
   expect(result.data.consoleUrl).toBe(expected)
+})
+
+// Catches: hiding Profile from a Built-in Sign-in member with 0 workspaces, or
+// exposing Profile in local mode, under an identity provider, or against an
+// older Coral Instance whose invite_mode is unset (ADR 0046).
+it.each([
+  [
+    'a Built-in Sign-in member with no workspaces',
+    'test-coral-token',
+    OrganizationRole.MEMBER,
+    InviteMode.CREDENTIAL_LINK,
+    true,
+    false,
+    true,
+  ],
+  [
+    'a Built-in Sign-in owner',
+    'test-coral-token',
+    OrganizationRole.OWNER,
+    InviteMode.CREDENTIAL_LINK,
+    false,
+    false,
+    true,
+  ],
+  [
+    'an identity-provider member',
+    'test-coral-token',
+    OrganizationRole.MEMBER,
+    InviteMode.IDENTITY_PROVIDER,
+    false,
+    false,
+    false,
+  ],
+  [
+    'a deployment with invite_mode none',
+    'test-coral-token',
+    OrganizationRole.MEMBER,
+    InviteMode.NONE,
+    false,
+    false,
+    false,
+  ],
+  [
+    'an older Coral Instance with unset invite_mode',
+    'test-coral-token',
+    OrganizationRole.MEMBER,
+    InviteMode.UNSPECIFIED,
+    false,
+    false,
+    false,
+  ],
+  [
+    'an unavailable membership response',
+    'test-coral-token',
+    OrganizationRole.MEMBER,
+    InviteMode.CREDENTIAL_LINK,
+    false,
+    true,
+    false,
+  ],
+  [
+    'a local deployment even if invite_mode were set',
+    null,
+    OrganizationRole.OWNER,
+    InviteMode.CREDENTIAL_LINK,
+    false,
+    false,
+    false,
+  ],
+] as const)(
+  'projects builtInSignIn for %s',
+  async (_case, token, caseRole, mode, emptyWorkspaces, unavailable, expected) => {
+    role = caseRole
+    inviteMode = mode
+    noWorkspaces = emptyWorkspaces
+    membershipUnavailable = unavailable
+    try {
+      const result = await loader(
+        authRouteTestArgs(
+          new Request('http://reef/'),
+          {},
+          token,
+          token === null ? undefined : hostedRuntimeConfig,
+        ),
+      )
+      expect(result.data.builtInSignIn).toBe(expected)
+      if (emptyWorkspaces) expect(result.data.workspaces).toEqual([])
+    } finally {
+      noWorkspaces = false
+      membershipUnavailable = false
+      inviteMode = InviteMode.UNSPECIFIED
+    }
+  },
+)
+
+// Catches: saving a profile name not revalidating the shell's sidebar account label and avatar.
+it('revalidates the shell after a POST from /profile', () => {
+  expect(
+    shouldRevalidate({
+      currentUrl: new URL('/profile', 'http://reef.test'),
+      nextUrl: new URL('/profile', 'http://reef.test'),
+      formMethod: 'POST',
+      defaultShouldRevalidate: false,
+    } as ShouldRevalidateFunctionArgs),
+  ).toBe(true)
 })
 
 // A row opens its review through the query. The sidebar must not reload for it, but a refresh

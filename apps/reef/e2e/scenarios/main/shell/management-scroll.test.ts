@@ -219,7 +219,7 @@ test('Management bottom actions are reachable by wheel and keyboard in a short v
         await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click()
         await expect.poll(() => confirmation.count()).toBe(0)
         await expect.poll(() => page.getByRole('dialog').count()).toBe(0)
-        await breadcrumb(page, 'Workspaces').waitFor()
+        await page.getByRole('heading', { name: 'Workspaces', level: 1, exact: true }).waitFor()
       },
     )
   })

@@ -2,9 +2,9 @@
 use crate::tests::*;
 use coral_provider::account::AccountModule;
 
+#[derive(Debug)]
 pub(crate) struct TestClock {
     pub(crate) next: AtomicI64,
-    failing: AtomicBool,
 }
 
 impl TestClock {
@@ -15,22 +15,17 @@ impl TestClock {
     pub(crate) const fn starting_at(unix_nanos: i64) -> Self {
         Self {
             next: AtomicI64::new(unix_nanos),
-            failing: AtomicBool::new(false),
         }
     }
 
-    /// Every read from now on fails, as a clock that the host cannot read.
-    pub(crate) fn fail(&self) {
-        self.failing.store(true, Ordering::SeqCst);
+    pub(crate) fn now_unix_nanos(&self) -> i64 {
+        self.next.fetch_add(1, Ordering::SeqCst)
     }
 }
 
-impl Clock for TestClock {
-    fn now_unix_nanos(&self) -> Result<i64, String> {
-        if self.failing.load(Ordering::SeqCst) {
-            return Err("test clock failed".to_string());
-        }
-        Ok(self.next.fetch_add(1, Ordering::SeqCst))
+impl coral_db::Clock for TestClock {
+    fn now(&self) -> coral_db::UnixNanos {
+        coral_db::UnixNanos::new(self.now_unix_nanos())
     }
 }
 
@@ -38,6 +33,15 @@ pub(crate) async fn registered_agent(
     workspaces: &WorkspaceModule,
     owner: &AuthenticatedPrincipal,
     workspace_id: &coral_workspace::WorkspaceId,
+) -> AuthenticatedPrincipal {
+    registered_agent_named(workspaces, owner, workspace_id, "Worker").await
+}
+
+pub(crate) async fn registered_agent_named(
+    workspaces: &WorkspaceModule,
+    owner: &AuthenticatedPrincipal,
+    workspace_id: &coral_workspace::WorkspaceId,
+    name: &str,
 ) -> AuthenticatedPrincipal {
     let issued = workspaces
         .create_agent(
@@ -48,7 +52,7 @@ pub(crate) async fn registered_agent(
             ),
             &RequestId::generate(),
             workspace_id,
-            coral_workspace::AgentDisplayName::parse("Worker").expect("Agent name"),
+            coral_workspace::AgentDisplayName::parse(name).expect("Agent name"),
             None,
         )
         .await
@@ -719,17 +723,6 @@ impl TestModules {
         })
         .await;
         self.run_record(workspace_id, run_id).await
-    }
-
-    /// The previous release's Event counter on the Run row.
-    pub(crate) async fn compatibility_counter(
-        &self,
-        workspace_id: &coral_workspace::WorkspaceId,
-        run_id: &crate::RunId,
-    ) -> i64 {
-        crate::run_repository::next_event_sequence(&self.database, workspace_id, run_id)
-            .await
-            .expect("read the compatibility counter")
     }
 
     /// Every Event after `after_sequence`, from a fresh read snapshot.
@@ -1422,7 +1415,7 @@ pub(crate) async fn admitted_invocation(
     tool: &ToolFixture,
     run_id: &crate::RunId,
 ) -> Arc<crate::invocation::AdmittedInvocation> {
-    let now = fixture.clock.now_unix_nanos().expect("clock");
+    let now = fixture.clock.now_unix_nanos();
     let mut transaction = fixture.database.begin().await.expect("begin resolution");
     let target = fixture
         .providers
@@ -1452,7 +1445,7 @@ pub(crate) async fn admitted_private_invocation(
     run_id: &crate::RunId,
     relative_path: &str,
 ) -> Arc<crate::invocation::AdmittedInvocation> {
-    let now = fixture.clock.now_unix_nanos().expect("clock");
+    let now = fixture.clock.now_unix_nanos();
     let mut transaction = fixture.database.begin().await.expect("begin resolution");
     let target = fixture
         .providers
@@ -1526,23 +1519,11 @@ pub(crate) fn test_invoker(
         false,
     );
     crate::invocation::ToolInvoker::new(
-        None,
-        fixture.providers.clone(),
-        fixture.policies.clone(),
-        None,
-        fixture.runs.search.clone(),
-        None,
-        Arc::default(),
-        Some(test_reef()),
-        fixture.database.clone(),
-        fixture.workspaces.clone(),
+        fixture.runs.shared.clone(),
         tool.principal.clone(),
         &accepted,
         deadline,
         fixture.runs.execution_policy.approval_wait_nanos(),
         run_loop,
-        fixture.upstream.clone(),
-        fixture.clock.clone(),
-        Arc::new(NoopInvocationObserver),
     )
 }

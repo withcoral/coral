@@ -454,7 +454,9 @@ async fn agent_expiry_during_approval_check_is_catchable_and_preserves_computati
         upstream.clone(),
     )
     .await;
-    fixture.runs.invocation_observer = Arc::new(ExpireApprovalAuthority(fixture.clock.clone()));
+    fixture
+        .runs
+        .set_invocation_observer(Arc::new(ExpireApprovalAuthority(fixture.clock.clone())));
     fixture.serve().await;
     let tool = fixture
         .user_tool("user:owner", "Approval expiry race")
@@ -509,7 +511,7 @@ async fn agent_expiry_during_final_checks_blocks_dispatch_but_not_computation() 
     )
     .await;
     let observer = AdvanceEnforcementTime::new(fixture.clock.clone(), 1_000_000);
-    fixture.runs.invocation_observer = observer.clone();
+    fixture.runs.set_invocation_observer(observer.clone());
     fixture.serve().await;
     let tool = fixture.user_tool("user:owner", "Final expiry race").await;
     let (agent, _) = agent_scope(&fixture, &tool.principal, &tool.workspace_id).await;

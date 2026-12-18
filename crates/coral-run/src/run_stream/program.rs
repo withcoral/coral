@@ -1,33 +1,38 @@
 //! The Program of a Run stream: the Run Executor's requests, read in order
-//! on a blocking thread and made as calls on the Run's Program host, which
-//! the in-process isolate calls too. Each request reaches the loop with its
-//! number; the answers go back on the stream.
+//! on an async task and dispatched through the Run's Tool invoker and
+//! output writer. Each request reaches the loop with its number; the
+//! answers go back on the stream.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use coral_catalog::AuthoredToolKind;
 use coral_run_executor::wire::v1::{
-    CoralFailure, Fatal, Finish, FinishEnd, InvocationResult, Location, LogLevel, Permitted,
-    RunRequest, Started, UpstreamOutcome, complete, finish, invocation_result, request,
-    run_request, run_response,
-};
-use coral_v8::{
-    AuthoredLocation, AuthoredSource, ConsoleLevel, ProgramHost, ToolBodyOutcome, ToolCalls,
-    ToolCompletion, ToolHostError,
+    CoralFailure as WireCoralFailure, Fatal, Finish, FinishEnd, InvocationResult, Location,
+    LogLevel, Permitted, RunRequest, Started, UpstreamOutcome, complete, finish, invocation_result,
+    request, run_request, run_response,
 };
 use tokio_stream::StreamExt as _;
+use tracing::Instrument as _;
 
 mod resume;
 
 use super::{StreamLink, StreamRun};
 use crate::engine::{self, ExecutionCompletion};
-use crate::program_output::ProgramOutputWriter;
-use crate::run_stream::run_loop::{LoopHandle, Message};
-use crate::types::{AcceptedRun, HeldRunId};
-use crate::{FinalValue, RunFailure, RunFailureCode, RunModule};
+use crate::execution::ExecutionStop;
+use crate::invocation::{
+    InvocationHostError, PerformedCall, ToolBody, ToolBodyOutcome, ToolCall, ToolInvoker,
+};
+use crate::program_output::{ProgramOutputWriteError, ProgramOutputWriter};
+use crate::run_stream::run_loop::{LoopHandle, Message, RequestTicket};
+use crate::types::{AcceptedRun, HeldRunId, LinkedTool};
+use crate::{
+    CoralFailure, FinalValue, ProgramLogLevel, Rejection, RunFailure, RunFailureCode, RunModule,
+    SourceDocument, SourceLocation,
+};
 
 /// The Run Executor's messages on one Run stream.
 pub(crate) type Requests = Pin<Box<dyn tokio_stream::Stream<Item = RunRequest> + Send>>;
@@ -40,7 +45,7 @@ pub(crate) fn start(
     accepted: &AcceptedRun,
     stream: &Arc<StreamRun>,
     handle: &LoopHandle,
-    invoker: crate::invocation::ToolInvoker,
+    invoker: ToolInvoker,
     deadline_at_unix_nanos: i64,
 ) {
     let Some(requests) = stream
@@ -51,7 +56,7 @@ pub(crate) fn start(
     else {
         return;
     };
-    let now = module.now().unwrap_or(deadline_at_unix_nanos);
+    let now = module.now();
     let cpu_budget = module.cpu_budget.and_then(|budget| {
         accepted
             .time_limit_nanos
@@ -76,36 +81,37 @@ pub(crate) fn start(
         &accepted.held_id(),
         crate::trace::Phase::Execute,
     );
-    // The execute span lasts as long as the Program; each Tool Invocation's
-    // span is its child.
-    let entered = span.span().clone().entered();
-    let host = engine::host::program_host(
-        accepted.linked_snapshots.clone(),
-        invoker,
-        ProgramOutputWriter::new(handle.clone(), accepted.value_limits),
-        accepted.value_limits,
-        cpu_budget,
-        handle.stop(),
-    );
+    let dispatch = current_subscriber();
+    let documents = accepted
+        .linked_snapshots
+        .iter()
+        .filter_map(|(call_path, tool)| {
+            let _path = tool.kind.relative_path(call_path)?;
+            let tool_id = tool.binding.definition().to_owned();
+            let document = match tool.kind {
+                AuthoredToolKind::Private => SourceDocument::PrivateTool {
+                    private_tool_id: tool_id.clone(),
+                },
+                AuthoredToolKind::Shared => SourceDocument::SharedTool {
+                    shared_tool_id: tool_id.clone(),
+                },
+            };
+            Some((tool_id, document))
+        })
+        .collect();
     let mut reader = Reader {
-        runtime: tokio::runtime::Handle::current(),
-        host,
+        span: span.span().clone(),
+        dispatch: dispatch.clone(),
+        trace_id: invoker.trace_id(),
+        stop: handle.stop(),
+        invoker: Arc::new(invoker),
+        output: ProgramOutputWriter::new(handle.clone(), accepted.value_limits),
         run_loop: handle.clone(),
         link: stream.link.clone(),
-        sources: accepted
-            .linked_snapshots
-            .iter()
-            .filter_map(|(call_path, tool)| {
-                let path = tool.kind.relative_path(call_path)?.to_owned();
-                let source = match tool.kind {
-                    AuthoredToolKind::Private => AuthoredSource::PrivateTool { path },
-                    AuthoredToolKind::Shared => AuthoredSource::SharedTool { path },
-                };
-                Some((tool.binding.definition().to_owned(), source))
-            })
-            .collect(),
+        linked_snapshots: accepted.linked_snapshots.clone(),
+        documents,
         performed: Arc::default(),
-        completed: std::collections::HashSet::new(),
+        completed: HashSet::new(),
         last: 0,
         covered: 0,
     };
@@ -115,30 +121,27 @@ pub(crate) fn start(
         .unwrap_or_else(PoisonError::into_inner)
         .take();
     if let Some(resume) = resume {
-        reader.resume(resume, &accepted.linked_snapshots);
+        // Inside the execute span so resumed top-level Performs open their
+        // Invocation spans as its children.
+        span.span().in_scope(|| reader.resume(resume));
     }
-    drop(entered);
     let value_limits = accepted.value_limits;
     let handle = handle.clone();
-    // The reader's thread records its telemetry where this task does. Where
-    // this task has no dispatcher, it is left to find the global one, which
-    // may be set by then.
-    let dispatch = tracing::dispatcher::get_default(Clone::clone);
-    tokio::task::spawn_blocking(move || {
-        let _dispatch = (!dispatch.is::<tracing::subscriber::NoSubscriber>())
-            .then(|| tracing::dispatcher::set_default(&dispatch));
-        let _execute = span;
-        let message = match reader.read(requests, value_limits) {
-            // `Finish` reached the loop, or the reader detached it before
-            // its calls dropped.
-            Read::Finished | Read::Detached => return,
-            Read::Violated => {
-                stream_violated(handle.held_id());
-                Message::ProgramEnded(ExecutionCompletion::ProgramHostTerminated)
-            }
-        };
-        handle.send(message);
-    });
+    tokio::spawn(with_subscriber(
+        dispatch,
+        span.instrument(async move {
+            let message = match reader.read(requests, value_limits).await {
+                // `Finish` reached the loop, or the reader detached it before
+                // its calls dropped.
+                Read::Finished | Read::Detached => return,
+                Read::Violated => {
+                    stream_violated(handle.held_id());
+                    Message::ProgramEnded(ExecutionCompletion::ProgramHostTerminated)
+                }
+            };
+            handle.send(message);
+        }),
+    ));
 }
 
 pub(super) fn stream_violated(held: &HeldRunId) {
@@ -146,6 +149,23 @@ pub(super) fn stream_violated(held: &HeldRunId) {
         coral.run.id = coral_telemetry::safe::id(held),
         "the Run Executor broke the Run stream's protocol; the Run is interrupted"
     );
+}
+
+/// The caller's active subscriber when one is set; `None` leaves spawned
+/// tasks to find the global subscriber, which may be set later.
+fn current_subscriber() -> Option<tracing::Dispatch> {
+    tracing::dispatcher::get_default(|dispatch| {
+        (!dispatch.is::<tracing::subscriber::NoSubscriber>()).then(|| dispatch.clone())
+    })
+}
+
+async fn with_subscriber<F: Future>(dispatch: Option<tracing::Dispatch>, future: F) -> F::Output {
+    match dispatch {
+        Some(dispatch) => {
+            tracing::instrument::WithSubscriber::with_subscriber(future, dispatch).await
+        }
+        None => future.await,
+    }
 }
 
 /// How reading the requests ended.
@@ -158,34 +178,151 @@ enum Read {
     Violated,
 }
 
-/// A permitted Perform, until `Complete`: what completes it, and its body's
+/// A permitted Perform, until `Complete`: the call to complete (or abandon
+/// if the Program ends while its body still runs), and its body for child
 /// calls.
 struct Performed {
-    completion: Box<dyn ToolCompletion>,
-    body: Arc<dyn ToolCalls>,
+    call: Option<PerformedCall>,
+    body: Arc<ToolBody>,
+}
+
+impl Performed {
+    fn new(call: PerformedCall) -> Self {
+        Self {
+            body: call.body(),
+            call: Some(call),
+        }
+    }
+}
+
+impl Drop for Performed {
+    fn drop(&mut self) {
+        if let Some(call) = self.call.take() {
+            call.abandon();
+        }
+    }
+}
+
+#[derive(Default)]
+struct PerformedCalls {
+    inner: Mutex<PerformedState>,
+}
+
+#[derive(Default)]
+struct PerformedState {
+    open: HashMap<u64, Performed>,
+    closed: bool,
+}
+
+impl PerformedCalls {
+    fn insert(&self, number: u64, performed: Performed) {
+        let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        if !state.closed {
+            state.open.insert(number, performed);
+            return;
+        }
+        drop(state);
+        drop(performed);
+    }
+
+    fn body(&self, perform: u64) -> Option<Arc<ToolBody>> {
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .open
+            .get(&perform)
+            .map(|performed| performed.body.clone())
+    }
+
+    fn remove(&self, perform: u64) -> Option<PerformedCall> {
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .open
+            .remove(&perform)
+            .and_then(|mut performed| performed.call.take())
+    }
+
+    fn close(&self) {
+        let open = {
+            let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            state.closed = true;
+            std::mem::take(&mut state.open)
+        };
+        drop(open);
+    }
 }
 
 /// The body a request names as its parent.
 enum Body {
-    Running(Arc<dyn ToolCalls>),
+    Running(Arc<ToolBody>),
     /// A Perform that completed.
     Ended,
     /// A number that is no permitted Perform.
     Unknown,
 }
 
+/// A task panic must stop even noncooperative JavaScript, which may otherwise
+/// keep running without discovering the host defect.
+struct StopPanickingInvocation {
+    stop: Arc<ExecutionStop>,
+    link: Arc<StreamLink>,
+    number: u64,
+    answered: bool,
+}
+
+impl StopPanickingInvocation {
+    fn new(stop: Arc<ExecutionStop>, link: Arc<StreamLink>, number: u64) -> Self {
+        Self {
+            stop,
+            link,
+            number,
+            answered: false,
+        }
+    }
+
+    const fn disarm(&mut self) {
+        self.answered = true;
+    }
+}
+
+impl Drop for StopPanickingInvocation {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.stop.request();
+            if !self.answered {
+                send_outcome(
+                    &self.link,
+                    self.number,
+                    0,
+                    invocation_result::Outcome::Fatal(Fatal {}),
+                );
+            }
+        }
+    }
+}
+
 struct Reader {
-    runtime: tokio::runtime::Handle,
-    host: Arc<engine::host::RunProgramHost>,
+    /// The Run's execute span: each Tool Invocation's span is its child.
+    span: tracing::Span,
+    dispatch: Option<tracing::Dispatch>,
+    /// The Run Trace identifier each Coral Failure names to the Program.
+    trace_id: Option<String>,
+    stop: Arc<ExecutionStop>,
+    invoker: Arc<ToolInvoker>,
+    output: ProgramOutputWriter,
     run_loop: LoopHandle,
     link: Arc<StreamLink>,
-    /// The Program and each linked Tool's source, by the Tool's id.
-    sources: HashMap<String, AuthoredSource>,
-    performed: Arc<Mutex<HashMap<u64, Performed>>>,
+    /// Each linked Private or Shared Tool's complete Call Path to the
+    /// definition the Run retained.
+    linked_snapshots: HashMap<String, LinkedTool>,
+    /// Each linked Tool's retained source document, by the Tool's id.
+    documents: HashMap<String, SourceDocument>,
+    performed: Arc<PerformedCalls>,
     /// The Performs a `Complete` ended, and on a reopened stream every
     /// Perform its rows record as ended: a later call their bodies make is
     /// refused, not a broken protocol.
-    completed: std::collections::HashSet<u64>,
+    completed: HashSet<u64>,
     /// The last request number read.
     last: u64,
     /// The watermark a reopened stream started from: a resent request at
@@ -193,17 +330,25 @@ struct Reader {
     covered: u64,
 }
 
+impl Drop for Reader {
+    fn drop(&mut self) {
+        self.performed.close();
+    }
+}
+
 impl Reader {
-    fn read(mut self, mut requests: Requests, value_limits: coral_value::ValueLimits) -> Read {
+    async fn read(
+        mut self,
+        mut requests: Requests,
+        value_limits: coral_value::ValueLimits,
+    ) -> Read {
         let mut retired = self.link.retired.subscribe();
         loop {
-            let next = self.runtime.block_on(async {
-                tokio::select! {
-                    biased;
-                    _ = retired.wait_for(|retired| *retired) => None,
-                    request = requests.next() => request,
-                }
-            });
+            let next = tokio::select! {
+                biased;
+                _ = retired.wait_for(|retired| *retired) => None,
+                request = requests.next() => request,
+            };
             let request = match next.map(|next| next.message) {
                 Some(Some(run_request::Message::Request(request))) => request,
                 Some(Some(run_request::Message::OutputRejected(rejected))) => {
@@ -252,76 +397,107 @@ impl Reader {
                 });
                 return Read::Finished;
             }
-            // The call the request makes takes the number; one it does not
-            // take leaves nothing for the loop to record.
-            self.run_loop.hand_request(number);
+            let ticket = RequestTicket::new(number, self.run_loop.clone());
             let read = match request.kind {
                 Some(request::Kind::Finish(_)) | None => None,
-                Some(request::Kind::Invoke(invoke)) => self.invoke(number, invoke),
-                Some(request::Kind::Perform(perform)) => self.perform(number, perform),
-                Some(request::Kind::Complete(done)) => self.complete(number, done),
+                Some(request::Kind::Invoke(invoke)) => self.invoke(ticket, invoke),
+                Some(request::Kind::Perform(perform)) => self.perform(ticket, perform),
+                Some(request::Kind::Complete(done)) => self.complete(ticket, done),
                 Some(request::Kind::Emit(emit)) => {
                     let location = self.location(emit.location);
-                    output(self.host.emit(&emit.value_json, location))
+                    valid_output(self.output.emit(ticket, &emit.value_json, location).await)
                 }
                 Some(request::Kind::Log(log)) => {
-                    let level = match log.level() {
-                        LogLevel::Debug => Some(ConsoleLevel::Debug),
-                        LogLevel::Info => Some(ConsoleLevel::Info),
-                        LogLevel::Warn => Some(ConsoleLevel::Warn),
-                        LogLevel::Error => Some(ConsoleLevel::Error),
-                        LogLevel::Unspecified => None,
-                    };
+                    let level = log_level(log.level());
                     let location = self.location(log.location);
-                    level.and_then(|level| output(self.host.log(level, &log.message, location)))
+                    match level {
+                        Some(level) => valid_output(
+                            self.output.log(ticket, level, &log.message, location).await,
+                        ),
+                        None => None,
+                    }
                 }
             };
-            drop(self.run_loop.take_request());
             if read.is_none() {
                 return self.violate();
             }
         }
     }
 
-    /// Starts the Invoke the Program or a permitted Perform's body made.
-    fn invoke(&self, number: u64, invoke: coral_run_executor::wire::v1::Invoke) -> Option<()> {
-        let location = self.location(invoke.location);
-        let future = match invoke.parent.map(|parent| self.body(parent)) {
-            Some(Body::Running(body)) => {
-                body.invoke(invoke.call_path, invoke.arguments_json, location)
-            }
+    /// Resolves the parent body `parent` names, if any, and opens a child
+    /// [`ToolCall`] on it synchronously before reading the next stream
+    /// request. Returns `None` when `parent` names no permitted Perform.
+    fn start_call(
+        &self,
+        parent: Option<u64>,
+        ticket: RequestTicket,
+    ) -> Option<Result<ToolCall, InvocationHostError>> {
+        match parent.map(|parent| self.body(parent)) {
+            None => Some(self.invoker.start(None, ticket)),
+            Some(Body::Running(body)) => Some(self.invoker.start(Some(&body), ticket)),
             Some(Body::Ended) => {
-                let refused = self.parent_ended();
-                Box::pin(async move { Err(refused) })
+                drop(ticket);
+                Some(Err(InvocationHostError::Rejected(
+                    CoralFailure::ParentInvocationEnded.into(),
+                )))
             }
-            Some(Body::Unknown) => return None,
-            None => self
-                .host
-                .clone()
-                .invoke(invoke.call_path, invoke.arguments_json, location),
-        };
-        self.answer(number, future);
+            Some(Body::Unknown) => None,
+        }
+    }
+
+    /// Starts the Invoke the Program or a permitted Perform's body made.
+    fn invoke(
+        &self,
+        ticket: RequestTicket,
+        invoke: coral_run_executor::wire::v1::Invoke,
+    ) -> Option<()> {
+        let number = ticket.number();
+        let call = self.start_call(invoke.parent, ticket)?;
+        let source_location = self.location(invoke.location);
+        self.spawn_answer(number, async move {
+            let call = call?;
+            let arguments = serde_json::from_str(&invoke.arguments_json).map_err(|_error| {
+                InvocationHostError::Rejected(CoralFailure::InvalidInput.into())
+            })?;
+            call.invoke(&invoke.call_path, arguments, source_location)
+                .await
+        });
         Some(())
     }
 
     /// Starts the Perform the Program or a permitted Perform's body made.
-    fn perform(&self, number: u64, perform: coral_run_executor::wire::v1::Perform) -> Option<()> {
-        let location = self.location(perform.location);
-        let permit = match perform.parent.map(|parent| self.body(parent)) {
-            Some(Body::Running(body)) => {
-                body.perform(perform.call_path, perform.arguments_json, location)
-            }
-            Some(Body::Ended) => {
-                let refused = self.parent_ended();
-                Box::pin(async move { Err(refused) })
-            }
-            Some(Body::Unknown) => return None,
-            None => self
-                .host
-                .clone()
-                .perform(perform.call_path, perform.arguments_json, location),
-        };
-        self.permit(number, permit);
+    fn perform(
+        &self,
+        ticket: RequestTicket,
+        perform: coral_run_executor::wire::v1::Perform,
+    ) -> Option<()> {
+        let number = ticket.number();
+        let call = self.start_call(perform.parent, ticket)?;
+        let source_location = self.location(perform.location);
+        // Only the linker performs a call, and only to a Tool the Run linked.
+        let linked = self
+            .linked_snapshots
+            .get(&perform.call_path)
+            .and_then(|linked| {
+                Some((
+                    linked.kind.relative_path(&perform.call_path)?.to_owned(),
+                    linked.clone(),
+                ))
+            });
+        self.spawn_permit(number, async move {
+            let call = call?;
+            let Some((relative_path, linked)) = linked else {
+                return Err(InvocationHostError::Rejected(Rejection::tool_not_found(
+                    &perform.call_path,
+                    Vec::new(),
+                )));
+            };
+            let arguments = serde_json::from_str(&perform.arguments_json).map_err(|_error| {
+                InvocationHostError::Rejected(CoralFailure::InvalidInput.into())
+            })?;
+            call.perform(&relative_path, linked, arguments, source_location)
+                .await
+        });
         Some(())
     }
 
@@ -330,15 +506,18 @@ impl Reader {
         Read::Violated
     }
 
-    fn location(&self, location: Option<Location>) -> Option<AuthoredLocation> {
+    /// Names the Run's retained source for one call site. A Private or Shared
+    /// Tool id without a retained snapshot gives no location rather than a
+    /// guess.
+    fn location(&self, location: Option<Location>) -> Option<SourceLocation> {
         let location = location?;
-        let source = if location.tool_id.is_empty() {
-            AuthoredSource::Program
+        let document = if location.tool_id.is_empty() {
+            SourceDocument::Program
         } else {
-            self.sources.get(&location.tool_id)?.clone()
+            self.documents.get(&location.tool_id)?.clone()
         };
-        Some(AuthoredLocation {
-            source,
+        Some(SourceLocation {
+            document,
             line: location.line,
             column: location.column,
         })
@@ -346,60 +525,67 @@ impl Reader {
 
     /// The body of Perform `perform`, which a request names as its parent.
     fn body(&self, perform: u64) -> Body {
-        let performed = self
-            .performed
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        match performed.get(&perform) {
-            Some(performed) => Body::Running(performed.body.clone()),
+        match self.performed.body(perform) {
+            Some(body) => Body::Running(body),
             // A completed Perform's body ended: its later calls are refused.
             None if self.completed.contains(&perform) => Body::Ended,
             None => Body::Unknown,
         }
     }
 
-    /// The answer to a call whose parent's body ended, as in process.
-    fn parent_ended(&self) -> ToolHostError {
-        let failure = crate::CoralFailure::ParentInvocationEnded;
-        ToolHostError::Rejected {
-            code: failure.code().into(),
-            message: failure.message().into(),
-            trace_id: self.host.trace_id(),
-            suggestions: Vec::new(),
-        }
+    /// Spawns `work` inside the Run's execute span, projects `Ok(value)` into
+    /// `(bytes, outcome)` with `project`, translates errors through
+    /// [`host_failure`], and sends request `number` its `InvocationResult`.
+    fn spawn_call<T, F, P>(&self, number: u64, work: F, project: P)
+    where
+        F: Future<Output = Result<T, InvocationHostError>> + Send + 'static,
+        P: FnOnce(T) -> (usize, invocation_result::Outcome) + Send + 'static,
+    {
+        let link = self.link.clone();
+        let stop = self.stop.clone();
+        let trace_id = self.trace_id.clone();
+        let span = self.span.clone();
+        let dispatch = self.dispatch.clone();
+        // Start independently of stream reads. Run termination owns
+        // cancellation and durable child shutdown.
+        tokio::spawn(with_subscriber(
+            dispatch,
+            async move {
+                let mut panic_guard =
+                    StopPanickingInvocation::new(stop.clone(), link.clone(), number);
+                let result = work.await;
+                panic_guard.disarm();
+                let (bytes, outcome) = match result {
+                    Ok(value) => project(value),
+                    Err(error) => (0, host_failure(&stop, trace_id.as_deref(), error)),
+                };
+                send_outcome(&link, number, bytes, outcome);
+            }
+            .instrument(span),
+        ));
     }
 
-    /// Sends request `number` the answer `future` settles to.
-    fn answer(&self, number: u64, future: coral_v8::ToolFuture) {
-        let link = self.link.clone();
-        self.runtime.spawn(async move {
-            send_result(&link, number, future.await);
+    /// Spawns `work` inside the Run's execute span and sends request `number`
+    /// the answer it settles to.
+    fn spawn_answer<F>(&self, number: u64, work: F)
+    where
+        F: Future<Output = Result<String, InvocationHostError>> + Send + 'static,
+    {
+        self.spawn_call(number, work, |json| {
+            (json.len(), invocation_result::Outcome::ResultJson(json))
         });
     }
 
-    /// Sends Perform `number` its permit once the call is decided, keeping
-    /// what completes it.
-    fn permit(&self, number: u64, permit: coral_v8::PermitFuture) {
-        let link = self.link.clone();
+    /// Spawns `work` inside the Run's execute span and sends Perform `number`
+    /// its permit once decided, keeping what completes it.
+    fn spawn_permit<F>(&self, number: u64, work: F)
+    where
+        F: Future<Output = Result<PerformedCall, InvocationHostError>> + Send + 'static,
+    {
         let performed = self.performed.clone();
-        self.runtime.spawn(async move {
-            let outcome = match permit.await {
-                Ok(completion) => {
-                    performed
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .insert(
-                            number,
-                            Performed {
-                                body: completion.body_calls(),
-                                completion,
-                            },
-                        );
-                    invocation_result::Outcome::Permitted(Permitted {})
-                }
-                Err(error) => failure(error),
-            };
-            send_outcome(&link, number, 0, outcome);
+        self.spawn_call(number, work, move |call| {
+            performed.insert(number, Performed::new(call));
+            (0, invocation_result::Outcome::Permitted(Permitted {}))
         });
     }
 
@@ -407,16 +593,10 @@ impl Reader {
     /// running.
     fn complete(
         &mut self,
-        number: u64,
+        ticket: RequestTicket,
         done: coral_run_executor::wire::v1::Complete,
     ) -> Option<()> {
-        let completion = self
-            .performed
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&done.perform)?
-            .completion;
-        self.completed.insert(done.perform);
+        let number = ticket.number();
         let outcome = match done.outcome? {
             complete::Outcome::ReturnedJson(json) => ToolBodyOutcome::Returned(json),
             complete::Outcome::NotData(not_data) => ToolBodyOutcome::NotData {
@@ -428,31 +608,35 @@ impl Reader {
                 tool_error: threw.tool_error,
             },
         };
-        self.answer(number, completion.complete(outcome));
+        let performed = self.performed.remove(done.perform)?;
+        self.completed.insert(done.perform);
+        drop(ticket);
+        // Marks the body ended synchronously before reading the next stream
+        // request, so any later call of its leftover work is refused.
+        let completes = performed.complete(outcome);
+        self.spawn_answer(number, completes);
         Some(())
+    }
+}
+
+const fn log_level(level: LogLevel) -> Option<ProgramLogLevel> {
+    match level {
+        LogLevel::Debug => Some(ProgramLogLevel::Debug),
+        LogLevel::Info => Some(ProgramLogLevel::Info),
+        LogLevel::Warn => Some(ProgramLogLevel::Warn),
+        LogLevel::Error => Some(ProgramLogLevel::Error),
+        LogLevel::Unspecified => None,
     }
 }
 
 /// An Emission or a Log the Run Executor sent: one the loop refuses for
 /// its value or the budget breaks the protocol, since the Run Executor
 /// checks both first; one it no longer takes is not recorded.
-fn output(written: Result<(), coral_v8::ProgramOutputHostError>) -> Option<()> {
+const fn valid_output(written: Result<(), ProgramOutputWriteError>) -> Option<()> {
     match written {
-        Ok(()) | Err(coral_v8::ProgramOutputHostError::Fatal) => Some(()),
-        Err(
-            coral_v8::ProgramOutputHostError::InvalidValue
-            | coral_v8::ProgramOutputHostError::LimitExceeded,
-        ) => None,
+        Ok(()) | Err(ProgramOutputWriteError::Fatal) => Some(()),
+        Err(ProgramOutputWriteError::InvalidValue | ProgramOutputWriteError::LimitExceeded) => None,
     }
-}
-
-/// Answers request `number` with the value or the error its call ended with.
-fn send_result(link: &StreamLink, number: u64, result: Result<String, ToolHostError>) {
-    let (bytes, outcome) = match result {
-        Ok(json) => (json.len(), invocation_result::Outcome::ResultJson(json)),
-        Err(error) => (0, failure(error)),
-    };
-    send_outcome(link, number, bytes, outcome);
 }
 
 /// Answers request `number` with `outcome`, which counts `bytes`.
@@ -464,29 +648,35 @@ fn send_outcome(link: &StreamLink, number: u64, bytes: usize, outcome: invocatio
     }));
 }
 
-fn failure(error: ToolHostError) -> invocation_result::Outcome {
+/// What the Program receives for an Invocation's failure. A host defect stops
+/// the Program: V8 may still be running noncooperative JavaScript rather than
+/// awaiting this Tool's completion.
+fn host_failure(
+    stop: &ExecutionStop,
+    trace_id: Option<&str>,
+    error: InvocationHostError,
+) -> invocation_result::Outcome {
     match error {
-        ToolHostError::Rejected {
-            code,
-            message,
-            trace_id,
-            suggestions,
-        } => invocation_result::Outcome::CoralFailure(CoralFailure {
-            code: code.into_owned(),
-            message: message.into_owned(),
-            trace_id: trace_id.unwrap_or_default(),
-            suggestions,
-        }),
-        ToolHostError::Upstream {
-            code,
-            message,
+        InvocationHostError::Rejected(failure) => {
+            invocation_result::Outcome::CoralFailure(WireCoralFailure {
+                code: failure.code().to_owned(),
+                message: failure.message().into_owned(),
+                trace_id: trace_id.unwrap_or_default().to_owned(),
+                suggestions: failure.suggestions().to_vec(),
+            })
+        }
+        InvocationHostError::Upstream {
+            rejection,
             outcome_json,
         } => invocation_result::Outcome::UpstreamOutcome(UpstreamOutcome {
-            code: code.into_owned(),
-            message: message.into_owned(),
+            code: rejection.code().to_owned(),
+            message: rejection.message().to_owned(),
             outcome_json,
         }),
-        ToolHostError::Fatal => invocation_result::Outcome::Fatal(Fatal {}),
+        InvocationHostError::Fatal(_private_error) => {
+            stop.request();
+            invocation_result::Outcome::Fatal(Fatal {})
+        }
     }
 }
 

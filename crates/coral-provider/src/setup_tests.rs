@@ -37,7 +37,12 @@ async fn unconfirmed_authentication_review_does_not_require_a_materializable_cat
     }).to_string()).unwrap();
     let setup = h
         .providers
-        .create_openapi_setup(&context, workspace.id(), document)
+        .prepare_setup(
+            &context,
+            workspace.id(),
+            ProviderSetupSource::OpenApiDocument(document),
+            None,
+        )
         .await
         .unwrap();
     let owner = workspace.id().clone();
@@ -265,7 +270,7 @@ async fn upgrade_gives_a_setup_without_a_deadline_the_one_creation_stores() {
     let server = MockServer::start().await;
     let create = || async {
         providers
-            .create_openapi_setup(
+            .prepare_openapi_fixture(
                 &context,
                 owner,
                 coral_catalog::OpenApiDocument::parse(&credential_free_openapi(&server)).unwrap(),
@@ -316,10 +321,13 @@ async fn configuration_confirmation_pins_input_and_invalid_edits_preserve_author
     let server = MockServer::start().await;
     let setup = harness
         .providers
-        .create_openapi_setup(
+        .prepare_setup(
             &context,
             workspace.id(),
-            coral_catalog::OpenApiDocument::parse(&credential_free_openapi(&server)).unwrap(),
+            ProviderSetupSource::OpenApiDocument(
+                coral_catalog::OpenApiDocument::parse(&credential_free_openapi(&server)).unwrap(),
+            ),
+            None,
         )
         .await
         .unwrap();
@@ -954,14 +962,14 @@ async fn anonymous_mcp_catalog_still_requires_explicit_configuration_confirmatio
     let inspect = async |tool: &str| {
         harness
             .providers
-            .inspect_tool(
+            .inspect_tool_summary(
                 &actor,
                 &owner,
                 published.published_provider().unwrap().id(),
-                &coral_catalog::ToolKey::parse(tool).unwrap(),
+                tool,
             )
             .await
-            .map(|tool| tool.key().as_str().to_owned())
+            .map(|tool| tool.key.as_str().to_owned())
     };
     assert_eq!(inspect("search").await.unwrap(), "search");
     assert!(matches!(inspect("lookup").await, Err(Error::ToolNotFound)));
@@ -2082,7 +2090,7 @@ async fn route_none_with_a_sealed_credential_fails_publication_and_scrubs_it() {
     assert_eq!(
         harness
             .providers
-            .inspect_providers(&owner, &scope)
+            .listed_providers(&owner, &scope)
             .await
             .unwrap(),
         [] as [crate::Provider; 0]
@@ -2144,13 +2152,10 @@ impl Choices {
         if let Self::ConfidentialApplication = self {
             let setup = harness
                 .providers
-                .prepare_setup(
+                .prepare_openapi_fixture(
                     &change_context(owner.clone(), 10, '1'),
                     scope,
-                    ProviderSetupSource::OpenApiDocument(
-                        crate::OpenApiDocument::parse(document).unwrap(),
-                    ),
-                    None,
+                    crate::OpenApiDocument::parse(document).unwrap(),
                 )
                 .await
                 .unwrap();
@@ -3138,7 +3143,7 @@ async fn expired_setup_credential_fails_publication_and_creates_no_account() {
     assert_eq!(
         harness
             .providers
-            .inspect_providers(&owner, &scope)
+            .listed_providers(&owner, &scope)
             .await
             .unwrap(),
         [] as [crate::Provider; 0]
@@ -3606,8 +3611,6 @@ async fn compatible_regeneration_discards_temporary_credentials_without_reconnec
     assert_eq!(account.id, grant_id);
     assert_eq!(account.connected_at, Some(UnixNanos::new(20)));
 }
-
-coral_test_support::provider_setup_fixtures!(crate);
 
 #[tokio::test]
 async fn public_setup_refuses_local_source_and_mcp_urls_before_sending() {

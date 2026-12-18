@@ -77,16 +77,12 @@ async fn http_oauth_requests_use_current_user_authority_not_sessions_or_metadata
             .status(),
         401
     );
-    fixture
-        .organization
-        .set_enabled(
-            &fixture.other,
-            fixture.owner.actor().user_id(),
-            &IfMatch::any(),
-            false,
-        )
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(
+        &fixture.database.database(),
+        fixture.owner.actor().user_id(),
+        true,
+    )
+    .await;
     let denied = fixture
         .request(&fixture.workspace)
         .bearer_auth(&token.access_token)
@@ -218,16 +214,12 @@ async fn http_agent_credentials_fix_workspace_identity_and_recheck_every_lifecyc
         before
     );
     // Disabling the provisioning human does not disable the Workspace's Agent.
-    fixture
-        .organization
-        .set_enabled(
-            &fixture.other,
-            fixture.owner.actor().user_id(),
-            &IfMatch::any(),
-            false,
-        )
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(
+        &fixture.database.database(),
+        fixture.owner.actor().user_id(),
+        true,
+    )
+    .await;
     assert_eq!(
         fixture
             .request(&fixture.workspace)
@@ -623,8 +615,7 @@ async fn response_message(response: reqwest::Response) -> serde_json::Value {
 struct Fixture {
     /// Serves the Runs on a Run Executor in this process.
     _serving: coral_run::testing::Serving,
-    _database: coral_test_support::TestDatabase,
-    organization: OrganizationModule,
+    database: coral_test_support::TestDatabase,
     workspaces: WorkspaceModule,
     tasks: coral_task::TaskModule,
     owner: ChangeContext,
@@ -685,8 +676,8 @@ impl Fixture {
             "https://auth.example".into(),
         );
         let tasks = coral_task::TaskModule::new(database.clone(), workspaces.clone());
-        let runs = coral_run::RunModule::new(
-            loopback_policy(),
+        let runs = coral_run::RunModule::with_compiler_client(
+            coral_run::RunOutbound::new(loopback_policy()),
             database.clone(),
             workspaces.clone(),
             ProviderModule::new(
@@ -698,12 +689,13 @@ impl Fixture {
             ),
             coral_run::RuntimeLimits::default()
                 .with_compilation_timeout(coral_test_support::TEST_COMPILATION_TIMEOUT),
+            coral_run_executor::testing::LazyTestCompiler::client(),
             coral_run::CoralInstanceId::generate(),
         )
         .unwrap();
         let (runs, serving) = coral_run::testing::serve_on_run_executor(runs).await;
         let search = coral_search::UniversalSearchModule::new(database.clone(), workspaces.clone());
-        let commands = coral_task::TaskCommands::new(tasks.clone(), search.clone(), runs.clone());
+        let commands = coral_task::TaskCommands::new(tasks.clone(), runs.clone());
         let modules = McpModules::new(
             workspaces.clone(),
             tasks.clone(),
@@ -722,9 +714,8 @@ impl Fixture {
         .await
         .unwrap();
         Self {
-            _database: fixture,
+            database: fixture,
             _serving: serving,
-            organization,
             workspaces,
             tasks,
             owner,

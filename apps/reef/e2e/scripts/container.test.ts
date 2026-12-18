@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { promisify } from 'node:util'
-import { repoRoot, runsRoot } from '../support/config.ts'
+import { reefRoot, repoRoot, runsRoot } from '../support/config.ts'
 
 const exec = promisify(execFile)
 
@@ -154,4 +154,31 @@ if (args[0] === 'run') {
     for (const name of exported) await rm(join(runsRoot, name), { recursive: true, force: true })
     await rm(root, { recursive: true, force: true })
   }
+})
+
+test('container image prebuilds Reef and E2E protos before full repo COPY and CORAL_GIT_SHA', async () => {
+  const [dockerfile, entry] = await Promise.all([
+    readFile(join(reefRoot, 'e2e/container/Dockerfile'), 'utf8'),
+    readFile(join(reefRoot, 'e2e/container/entry.sh'), 'utf8'),
+  ])
+  const instructions = dockerfile
+    .replace(/\\\r?\n\s*/g, ' ')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith('#'))
+
+  const expectedOrder = [
+    /^COPY crates\/coral-grpc\/proto crates\/coral-grpc\/proto$/,
+    /^COPY apps\/reef apps\/reef$/,
+    /^RUN(?=.*\bnpm run build --prefix apps\/reef\b)(?=.*\bnpm run e2e:proto:gen --prefix apps\/reef\b)/,
+    /^COPY \. \.$/,
+    /^ARG CORAL_GIT_SHA\b/,
+  ]
+  let cursor = -1
+  for (const pattern of expectedOrder) {
+    const next = instructions.findIndex((line, index) => index > cursor && pattern.test(line))
+    assert.ok(next > cursor, `Expected Dockerfile instruction matching ${pattern} in order`)
+    cursor = next
+  }
+  assert.match(entry, /^export E2E_PREBUILT_REEF=1$/m)
 })

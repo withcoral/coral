@@ -183,7 +183,6 @@ describe('the account step', () => {
   it('stays on connecting the shared account after Coral refuses its credential', () => {
     const html = render(held, {}, false, {
       error: 'The secret store has no entry at this path. Check the path.',
-      credential: null,
       connecting: 'fixed',
     })
     expect(html).toContain('The secret store has no entry at this path.')
@@ -500,7 +499,7 @@ it.each([
   [
     'an action failure',
     discoveryOAuthDone,
-    { failed: 'A provider already uses this namespace.', error: null, credential: null },
+    { failed: 'A provider already uses this namespace.', error: null },
   ],
   [
     'a consumed Setup publication failure',

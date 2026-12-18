@@ -16,26 +16,27 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use coral_embed::{Embed, EmbedError, MANIFEST};
+use coral_catalog::ToolAccessState;
+use coral_embed::{Embed, EmbedError, IndexText, MANIFEST, Manifest};
 use coral_telemetry::testing::{ExportCapture, MetricCapture, SpanCapture, attribute};
-use coral_workspace::{AuthenticatedUser, IfMatch, WorkspaceId};
+use coral_tools::{
+    AuthoredToolDescription, AuthoredToolSource, SharedToolOrigin, SharedToolPath,
+    SharedToolPublish,
+};
+use coral_workspace::{AuthenticatedPrincipal, IfMatch, WorkspaceId};
 use sea_query::{Alias, Expr, ExprTrait as _, Query};
+use sha2::{Digest as _, Sha256};
 use tokio::sync::watch;
 use tracing_subscriber::layer::SubscriberExt as _;
-use wiremock::MockServer;
 
-use super::{TestModules, change, exported_keys, organization_user};
-use crate::index::BATCH_ROWS;
-use crate::{ModelLoad, SearchIndex};
-
-const USER: &str = "user:search-embedder";
-
-const RECONCILE_INTERVAL: std::time::Duration = std::time::Duration::from_mins(5);
+use super::{RECONCILE_INTERVAL, World, change, eventually_holds, exported_keys};
+use crate::index::{BATCH_ROWS, entity_kind};
+use crate::index_text::WhitespaceEmbed;
+use crate::{ModelLoad, SearchIndex, SearchLimit, SearchQuery, SearchRequest};
 
 #[tokio::test]
 async fn the_embedder_embeds_the_text_the_bench_measured() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer_with_vectors().await;
     let model = FixedVectors::default();
     let index = world.index_with(&model);
     let _background = Background(index.spawn_reconcile_task());
@@ -59,8 +60,7 @@ async fn the_embedder_embeds_the_text_the_bench_measured() {
 
 #[tokio::test]
 async fn a_private_tool_gets_a_vector_of_its_path_description_and_input_names() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer_with_vectors().await;
     let principal = coral_workspace::AuthenticatedPrincipal::user(world.user.clone());
     let saved = world
         .modules
@@ -96,8 +96,7 @@ async fn a_private_tool_gets_a_vector_of_its_path_description_and_input_names() 
 
 #[tokio::test]
 async fn a_row_an_older_coral_changed_gets_no_vector_until_a_pass_indexes_it_again() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer_with_vectors().await;
     let principal = coral_workspace::AuthenticatedPrincipal::user(world.user.clone());
     let saved = world
         .modules
@@ -134,7 +133,7 @@ async fn a_row_an_older_coral_changed_gets_no_vector_until_a_pass_indexes_it_aga
              WHERE doc_id = '{doc_id}'"
         ))
         .await;
-    let ledger = world.publish_ledger().await;
+    let ledger = world.publish_ledger(LEDGER).await;
     index.index_active_generation(world.workspace.clone(), ledger.clone());
     index.settled().await;
     index.embedded().await;
@@ -175,9 +174,8 @@ async fn a_missing_vector_another_revision_or_a_changed_row_is_embedded_again_an
         ("another revision", Staleness::OtherRevision, 1),
         ("changed rows", Staleness::ChangedRows, 3),
     ];
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
-    let ledger = world.publish_ledger().await;
+    let world = World::publish_tracer_with_vectors().await;
+    let ledger = world.publish_ledger(LEDGER).await;
     let model = FixedVectors::default();
     let index = world.index_with(&model);
     let _background = Background(index.spawn_embedder());
@@ -204,9 +202,8 @@ async fn a_missing_vector_another_revision_or_a_changed_row_is_embedded_again_an
 
 #[tokio::test]
 async fn a_row_written_again_with_the_same_text_keeps_its_vector_and_the_model_does_not_run() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
-    let ledger = world.publish_ledger().await;
+    let world = World::publish_tracer_with_vectors().await;
+    let ledger = world.publish_ledger(LEDGER).await;
     let model = FixedVectors::default();
     let index = world.index_with(&model);
     let _background = Background(index.spawn_embedder());
@@ -261,9 +258,8 @@ async fn a_new_generation_runs_the_model_only_for_the_tools_whose_text_changed()
             &["listEntries"],
         ),
     ];
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
-    let ledger = world.publish_ledger().await;
+    let world = World::publish_tracer_with_vectors().await;
+    let ledger = world.publish_ledger(LEDGER).await;
     let model = FixedVectors::default();
     let index = world.index_with(&model);
     let _background = Background(index.spawn_embedder());
@@ -305,13 +301,22 @@ async fn a_new_generation_runs_the_model_only_for_the_tools_whose_text_changed()
     }
 }
 
-/// Stand-in prior `IndexText` revision on the same model while `IndexText::ALL`
-/// holds one variant. Replace with `MANIFEST`'s real prior revision in #3781.
-const PRIOR_REUSABLE_REVISION: &str = "prior-index-text";
+/// Prior shipped `IndexText` revision (`PathTitleDescriptionParameterNames`)
+/// on the same model, retained in `MANIFEST.reusable_embedder_revisions()`.
+fn prior_reusable_revision() -> String {
+    Manifest {
+        index_text: IndexText::PathTitleDescriptionParameterNames,
+        ..MANIFEST
+    }
+    .embedder_revision()
+    .to_string()
+}
+
 const NON_REUSABLE_REVISION: &str = "other-model-revision";
 
 #[tokio::test]
 async fn a_vector_is_a_source_only_of_a_reusable_revision_and_with_its_digest_written_beside_it() {
+    let prior_revision = prior_reusable_revision();
     // Each case changes the vectors of a replaced Generation whose rows are
     // gone, and names how many of the new Generation's three Tools, with
     // the same text, run the model. A digest beside a vector of another
@@ -320,7 +325,7 @@ async fn a_vector_is_a_source_only_of_a_reusable_revision_and_with_its_digest_wr
         ("a vector of a replaced Generation", None, 0_usize, true),
         (
             "a vector of a prior reusable Embedder revision",
-            Some(format!("embedder_revision = '{PRIOR_REUSABLE_REVISION}'")),
+            Some(format!("embedder_revision = '{prior_revision}'")),
             0_usize,
             true,
         ),
@@ -337,14 +342,9 @@ async fn a_vector_is_a_source_only_of_a_reusable_revision_and_with_its_digest_wr
             false,
         ),
     ];
-    let reusable = vec![
-        PRIOR_REUSABLE_REVISION.to_owned(),
-        MANIFEST.embedder_revision().to_string(),
-    ];
     for (case, change, embedded_again, expect_copied) in cases {
-        let upstream = MockServer::start().await;
-        let world = World::publish_tracer(&upstream).await;
-        let ledger = world.publish_ledger().await;
+        let world = World::publish_tracer_with_vectors().await;
+        let ledger = world.publish_ledger(LEDGER).await;
         {
             let seed = world.index_with(&FixedVectors::default());
             let _background = Background(seed.spawn_embedder());
@@ -370,9 +370,7 @@ async fn a_vector_is_a_source_only_of_a_reusable_revision_and_with_its_digest_wr
         // A salted model produces different vectors if it runs, proving reused
         // peer rows copied the stored vectors rather than re-embedding.
         let model = FixedVectors::with_salt(1);
-        let index = world
-            .index_with(&model)
-            .with_embedder_reusable_revisions(reusable.clone());
+        let index = world.index_with(&model);
         let _background = Background(index.spawn_embedder());
 
         world
@@ -407,21 +405,20 @@ async fn a_vector_is_a_source_only_of_a_reusable_revision_and_with_its_digest_wr
 
 #[tokio::test]
 async fn a_prior_reusable_revision_promotes_in_place_without_running_the_model() {
+    let prior_revision = prior_reusable_revision();
     // Each case rewrites stored vector rows and names how many rows run the
     // model on the next drain.
     let cases = [
         (
             "prior reusable revision at the same stamp promotes in place",
-            format!(
-                "UPDATE search_entity_embeddings SET embedder_revision = '{PRIOR_REUSABLE_REVISION}'"
-            ),
+            format!("UPDATE search_entity_embeddings SET embedder_revision = '{prior_revision}'"),
             0_usize,
             true,
         ),
         (
             "prior reusable revision with a new source stamp promotes in place",
             format!(
-                "UPDATE search_entity_embeddings SET embedder_revision = '{PRIOR_REUSABLE_REVISION}'; \
+                "UPDATE search_entity_embeddings SET embedder_revision = '{prior_revision}'; \
                  UPDATE search_entities SET indexed_at_unix_nanos = indexed_at_unix_nanos + 1"
             ),
             0_usize,
@@ -430,7 +427,7 @@ async fn a_prior_reusable_revision_promotes_in_place_without_running_the_model()
         (
             "prior reusable revision with a stale digest re-embeds",
             format!(
-                "UPDATE search_entity_embeddings SET embedder_revision = '{PRIOR_REUSABLE_REVISION}', \
+                "UPDATE search_entity_embeddings SET embedder_revision = '{prior_revision}', \
                  text_sha256_source_indexed_at_unix_nanos = source_indexed_at_unix_nanos - 1"
             ),
             4_usize,
@@ -446,32 +443,20 @@ async fn a_prior_reusable_revision_promotes_in_place_without_running_the_model()
         ),
     ];
 
-    let reusable = vec![
-        PRIOR_REUSABLE_REVISION.to_owned(),
-        MANIFEST.embedder_revision().to_string(),
-    ];
     for (case, setup_sql, expected_embedded, expect_in_place) in cases {
-        assert_cross_revision_promotion_case(
-            case,
-            &setup_sql,
-            &reusable,
-            expected_embedded,
-            expect_in_place,
-        )
-        .await;
+        assert_cross_revision_promotion_case(case, &setup_sql, expected_embedded, expect_in_place)
+            .await;
     }
 }
 
 async fn assert_cross_revision_promotion_case(
     case: &str,
     setup_sql: &str,
-    reusable: &[String],
     expected_embedded: usize,
     expect_in_place: bool,
 ) {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
-    let ledger = world.publish_ledger().await;
+    let world = World::publish_tracer_with_vectors().await;
+    let ledger = world.publish_ledger(LEDGER).await;
     {
         let seed = world.index_with(&FixedVectors::default());
         let _background = Background(seed.spawn_embedder());
@@ -492,9 +477,7 @@ async fn assert_cross_revision_promotion_case(
     // A salted model returns different vectors if it runs, proving promoted
     // rows kept their original stored vectors untouched.
     let model = FixedVectors::with_salt(1);
-    let index = world
-        .index_with(&model)
-        .with_embedder_reusable_revisions(reusable.to_vec());
+    let index = world.index_with(&model);
     let _background = Background(index.spawn_embedder());
     index.embedded().await;
     if expect_in_place {
@@ -530,11 +513,419 @@ async fn assert_cross_revision_promotion_case(
     }
 }
 
+struct UpgradeFixture {
+    long_description: String,
+    long_responses_doc: String,
+    long_inputs_doc: String,
+    promoted_ids: Vec<String>,
+}
+
+async fn seed_prior_revision_upgrade_workspace(
+    world: &World,
+    principal: &AuthenticatedPrincipal,
+) -> UpgradeFixture {
+    let long_description = long_provider_description();
+    let long_provider_doc = long_provider_openapi(&long_description);
+    let long_provider = world
+        .modules
+        .publish_openapi(
+            &world.user,
+            &world.workspace,
+            &long_provider_doc,
+            "docs",
+            55,
+        )
+        .await;
+    let short_private = world
+        .modules
+        .save_source(
+            principal,
+            &world.workspace,
+            "internal.shortHelper",
+            "Short private helper description",
+            "export default function run(input: { query: string }): { ok: boolean } { return { ok: true }; }",
+            60,
+        )
+        .await;
+    let long_private_desc = (0..550)
+        .map(|i| format!("r{i:03}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let long_private = world
+        .modules
+        .save_source(
+            principal,
+            &world.workspace,
+            "internal.longRunbook",
+            &long_private_desc,
+            "export default function run(input: { ticket: string }): { done: boolean } { return { done: true }; }",
+            61,
+        )
+        .await;
+    let shared_tool = world
+        .modules
+        .publish_shared_tool(
+            &world.user,
+            &world.workspace,
+            SharedToolPublish::review(
+                SharedToolPath::parse("team.sharedDigest").unwrap(),
+                SharedToolOrigin::PrivateTool {
+                    owner: principal.principal().clone(),
+                    path: short_private.path().clone(),
+                },
+                AuthoredToolDescription::parse("Weekly team digest shared tool").unwrap(),
+                AuthoredToolSource::parse(
+                    "export default function run(input: { teamId: string }): { summary: string } { return { summary: input.teamId }; }",
+                )
+                .unwrap(),
+                ToolAccessState::Enabled,
+                0,
+            ),
+        )
+        .await;
+
+    {
+        let seed_model = FixedVectors::default();
+        let seed = world.index_with(&seed_model);
+        let _background = Background(seed.spawn_embedder());
+        seed.index_active_generation(world.workspace.clone(), world.tracer.clone());
+        seed.index_active_generation(world.workspace.clone(), long_provider.clone());
+        seed.sync_authored_tool(world.workspace.clone(), short_private.id().clone());
+        seed.sync_authored_tool(world.workspace.clone(), long_private.id().clone());
+        seed.sync_authored_tool(world.workspace.clone(), shared_tool.id().clone());
+        seed.settled().await;
+        seed.embedded().await;
+        world.assert_every_vector_current().await;
+    }
+
+    let long_responses_doc = world.newest_doc_id_titled("Long responses tool").await;
+    let long_inputs_doc = world.newest_doc_id_titled("Long inputs tool").await;
+    let short_op_doc = world.newest_doc_id_titled("Short op").await;
+    let tracer_doc = world.newest_doc_id_titled("Get one weather forecast").await;
+
+    assert_bounded_fields_match_baseline_on_105_inputs(world, &long_inputs_doc).await;
+
+    world
+        .seed_prior_revision_with_baseline_digests(&prior_reusable_revision())
+        .await;
+    UpgradeFixture {
+        long_description,
+        long_responses_doc,
+        long_inputs_doc,
+        promoted_ids: vec![
+            tracer_doc,
+            short_op_doc,
+            short_private.id().to_string(),
+            long_private.id().to_string(),
+            shared_tool.id().to_string(),
+        ],
+    }
+}
+
+async fn assert_bounded_fields_match_baseline_on_105_inputs(world: &World, long_inputs_doc: &str) {
+    // `input.body` plus the first 99 of 105 body properties saturate all 100 slots before any result path.
+    let stored_fields = world.entity_field_names(long_inputs_doc).await;
+    assert!(stored_fields.starts_with("body "));
+    assert_eq!(
+        stored_fields
+            .split(' ')
+            .filter(|word| *word == "in")
+            .count(),
+        99,
+        "`body` plus 99 input properties fill all 100 slots so bounded fields match stored fields"
+    );
+    assert!(
+        !stored_fields.contains("output only field"),
+        "output field is beyond the 100-input cap in both stored and bounded field lists"
+    );
+}
+
+fn assert_shaped_upgrade_documents(model: &FixedVectors, embedded_docs: &[String]) {
+    assert_eq!(
+        embedded_docs.len(),
+        2,
+        "only the two Provider Tools over the token limit run the model: {embedded_docs:?}"
+    );
+    let shaped_responses = embedded_docs
+        .iter()
+        .find(|text| text.contains("Long responses tool"))
+        .expect("longWithResponses was re-embedded");
+    assert!(
+        model.count_tokens(shaped_responses, true).unwrap() <= MANIFEST.max_tokens,
+        "shaped longWithResponses fits within MANIFEST.max_tokens"
+    );
+    assert!(
+        !shaped_responses.contains("Signature verification object")
+            && !shaped_responses.contains("zephyrappendixword")
+            && !shaped_responses.contains("https://")
+            && !shaped_responses.contains("curl ")
+            && !shaped_responses.contains("| 200 |"),
+        "boilerplate stripped from embedded copy: {shaped_responses}"
+    );
+    assert!(
+        shaped_responses.contains("## Commit Details"),
+        "non-appendix headings preserved: {shaped_responses}"
+    );
+    let responses_tail = shaped_responses.lines().last().unwrap_or_default();
+    assert_eq!(
+        responses_tail, "body branch ref repo name a deep content z shallow nested leaf",
+        "bounded field tail preserves inputs + shallow 2xx outputs (including HTTP content) and excludes 4xx and wrapper roots"
+    );
+    assert!(
+        !responses_tail.contains("error code") && !responses_tail.contains("documentation url"),
+        "4xx error fields excluded from bounded field tail"
+    );
+
+    let shaped_inputs = embedded_docs
+        .iter()
+        .find(|text| text.contains("Long inputs tool"))
+        .expect("longInputsOnly was re-embedded");
+    assert!(
+        model.count_tokens(shaped_inputs, true).unwrap() <= MANIFEST.max_tokens,
+        "shaped longInputsOnly fits within MANIFEST.max_tokens"
+    );
+    let inputs_tail = shaped_inputs.lines().last().unwrap_or_default();
+    assert_eq!(
+        model.count_tokens(inputs_tail, false).unwrap(),
+        96,
+        "tail reserve preserves 96 tail field tokens on longInputsOnly"
+    );
+}
+
+#[tokio::test]
+async fn upgrading_from_the_prior_index_text_revision_promotes_short_and_authored_tools_and_shapes_long_provider_tools()
+ {
+    let world = World::publish_tracer_with_vectors().await;
+    let principal = AuthenticatedPrincipal::user(world.user.clone());
+    let fixture = seed_prior_revision_upgrade_workspace(&world, &principal).await;
+    let vectors_before = world.stored_vectors().await;
+
+    // Upgrade drain with a salted model: any row promoted in place via `move_stamps`
+    // keeps its prior vector untouched; any row that re-embeds gets a new vector.
+    let model = FixedVectors::with_salt(1);
+    let index = world.index_with(&model);
+    let _background = Background(index.spawn_embedder());
+    index.embedded().await;
+
+    world.assert_every_vector_current().await;
+    assert!(world.digest_stamps_match_source().await);
+    assert_shaped_upgrade_documents(&model, &model.documents());
+
+    let vectors_after = world.stored_vectors().await;
+    for doc_id in &fixture.promoted_ids {
+        assert_eq!(
+            vectors_after.get(doc_id),
+            vectors_before.get(doc_id),
+            "within-limit Provider Tool or Private/Shared Tool {doc_id} promoted in place without rewriting vector"
+        );
+    }
+    for doc_id in [&fixture.long_responses_doc, &fixture.long_inputs_doc] {
+        assert_ne!(
+            vectors_after.get(doc_id),
+            vectors_before.get(doc_id),
+            "over-limit Provider Tool {doc_id} re-embedded with its shaped index text"
+        );
+    }
+
+    // Raw description stays unstripped in `search_entities.description`, Search Hit
+    // `Description Snippet`, and lexical search.
+    assert_eq!(
+        world.entity_description(&fixture.long_responses_doc).await,
+        fixture.long_description,
+        "search_entities.description retains raw unstripped text"
+    );
+    let page = world
+        .modules
+        .search
+        .search(
+            &principal,
+            &world.workspace,
+            &SearchRequest::query(SearchQuery::parse("zephyrappendixword").unwrap())
+                .with_limit(SearchLimit::parse(10).unwrap()),
+        )
+        .await
+        .expect("lexical search for word stripped from embedded copy");
+    let hit = page
+        .hits()
+        .iter()
+        .find(|hit| hit.call_path().as_str().ends_with("longWithResponses"))
+        .expect("lexical search matches word stripped from embedded copy");
+    assert!(
+        hit.description_snippet()
+            .contains("[commit guide](https://docs.example.test/commits)"),
+        "Description Snippet retains raw unstripped description: {:?}",
+        hit.description_snippet()
+    );
+}
+
+#[tokio::test]
+async fn a_long_provider_tool_whose_generation_was_replaced_or_deleted_is_skipped_cleanly() {
+    #[derive(Clone, Copy, Debug)]
+    enum StaleGenerationCause {
+        Replaced,
+        Deleted,
+    }
+
+    for cause in [
+        StaleGenerationCause::Replaced,
+        StaleGenerationCause::Deleted,
+    ] {
+        let world = World::publish_tracer_with_vectors().await;
+        let long_doc = long_provider_openapi(&long_provider_description());
+        let long_provider = world
+            .modules
+            .publish_openapi(&world.user, &world.workspace, &long_doc, "docs", 55)
+            .await;
+        // Index both Providers without vectors so their rows share one stale batch.
+        world
+            .index_without_vectors(&[&world.tracer, &long_provider])
+            .await;
+
+        match cause {
+            StaleGenerationCause::Replaced => {
+                // Publish a replacement Generation without updating the search index yet.
+                world.regenerate(&long_provider, LEDGER, 61).await;
+            }
+            StaleGenerationCause::Deleted => {
+                world
+                    .modules
+                    .providers
+                    .delete_provider(
+                        &change(world.user.clone(), 80, '9'),
+                        &world.workspace,
+                        &long_provider,
+                        &IfMatch::any(),
+                    )
+                    .await
+                    .expect("delete Provider")
+                    .skip_search();
+            }
+        }
+
+        let metrics = MetricCapture::default();
+        let _measured = tracing::subscriber::set_default(metrics.subscriber());
+        let model = FixedVectors::default();
+        let index = world.index_with(&model);
+        let _background = Background(index.spawn_embedder());
+
+        index.embedded().await;
+        index.observe_backlog().await;
+
+        assert_eq!(
+            world.vectors_of(&world.tracer).await.len(),
+            1,
+            "{cause:?}: healthy sibling within token limit in the same batch still embeds"
+        );
+        // `shortOp` (within token limit) inside `long_provider` needed no catalog snapshot so it
+        // embedded; the two over-limit Tools whose Generation was superseded/deleted were skipped.
+        assert_eq!(
+            world.vectors_of(&long_provider).await.len(),
+            1,
+            "{cause:?}: only the within-limit sibling embedded; both over-limit rows skipped cleanly"
+        );
+        assert_eq!(
+            batch_outcomes(&metrics),
+            ["ok".to_owned()].into(),
+            "{cause:?}: skipping superseded/deleted over-limit rows never fails the batch"
+        );
+        assert_eq!(
+            gauge(&metrics, "coral.search.embed.skipped"),
+            Some(0.0),
+            "{cause:?}: skipped superseded rows do not pollute the model skip list"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_tokenizer_error_during_shaping_triggers_retry_probe_and_row_skip() {
+    #[derive(Clone, Copy, Debug)]
+    enum TokenizerFault {
+        CountTokens,
+        SliceContentTokens,
+    }
+
+    for fault in [
+        TokenizerFault::CountTokens,
+        TokenizerFault::SliceContentTokens,
+    ] {
+        let world = World::publish_tracer_with_vectors().await;
+        let long_doc = long_provider_openapi(&long_provider_description());
+        let long_provider = world
+            .modules
+            .publish_openapi(&world.user, &world.workspace, &long_doc, "docs", 55)
+            .await;
+        world
+            .index_without_vectors(&[&world.tracer, &long_provider])
+            .await;
+        let total_rows = world.entity_stamps().await.len();
+        let bad_doc = world.newest_doc_id_titled("Long responses tool").await;
+
+        let metrics = MetricCapture::default();
+        let spans = SpanCapture::default();
+        let _measured = tracing::subscriber::set_default(
+            tracing_subscriber::Registry::default()
+                .with(metrics.layer())
+                .with(spans.layer()),
+        );
+        let model = FixedVectors::default();
+        match fault {
+            TokenizerFault::CountTokens => model.fail_count_tokens_with("Long responses tool"),
+            TokenizerFault::SliceContentTokens => model.fail_slice_tokens_with("nested leaf"),
+        }
+        let index = world.index_with(&model);
+        let _background = Background(index.spawn_embedder());
+
+        index.embedded().await;
+        index.observe_backlog().await;
+
+        let vectors = world.vectors().await;
+        assert!(
+            !vectors.contains_key(&bad_doc),
+            "{fault:?}: bad row has no vector"
+        );
+        assert_eq!(
+            vectors.len(),
+            total_rows - 1,
+            "{fault:?}: every other row in the batch embedded cleanly"
+        );
+        assert_eq!(
+            gauge(&metrics, "coral.search.embed.skipped"),
+            Some(1.0),
+            "{fault:?}: bad row lands on the skip list"
+        );
+        assert_eq!(
+            batch_outcomes(&metrics),
+            ["failed".to_owned(), "ok".to_owned()].into(),
+            "{fault:?}: batch failed then healthy rows succeeded"
+        );
+        assert_eq!(
+            model.documents_with("Coral"),
+            1,
+            "{fault:?}: health probe ran once after full-batch retry failed"
+        );
+        let failed_batch_rows = spans
+            .finished()
+            .iter()
+            .filter(|span| span.name == "coral.search.embed_batch")
+            .filter(|span| attribute(span, "error.type").as_deref() == Some("embed_failed"))
+            .map(|span| attribute(span, "coral.search.embedder.rows"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            failed_batch_rows,
+            vec![
+                Some(total_rows.to_string()),
+                Some(total_rows.to_string()),
+                Some("1".to_owned()),
+            ],
+            "{fault:?}: initial batch attempt, full-batch retry, and single-row isolation each recorded embed_failed"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_vector_an_older_coral_writes_with_its_column_list_is_kept_and_is_no_source() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
-    let ledger = world.publish_ledger().await;
+    let world = World::publish_tracer_with_vectors().await;
+    let ledger = world.publish_ledger(LEDGER).await;
     let model = FixedVectors::default();
     let index = world.index_with(&model);
     let _background = Background(index.spawn_embedder());
@@ -579,9 +970,8 @@ async fn a_reused_vector_does_not_reach_a_row_that_changed_or_went_before_the_wr
     // the one whose text changed, and the other two reuse a vector. Before
     // the write, one of those two changes and the other goes.
     for case in ["a copy of another row's vector", "a row's own vector"] {
-        let upstream = MockServer::start().await;
-        let world = World::publish_tracer(&upstream).await;
-        let ledger = world.publish_ledger().await;
+        let world = World::publish_tracer_with_vectors().await;
+        let ledger = world.publish_ledger(LEDGER).await;
         {
             let index = world.index_with(&FixedVectors::default());
             let _background = Background(index.spawn_embedder());
@@ -672,19 +1062,22 @@ async fn a_reused_vector_does_not_reach_a_row_that_changed_or_went_before_the_wr
 
 #[tokio::test]
 async fn each_write_exports_the_vectors_it_reused_and_those_the_model_made() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
-    let ledger = world.publish_ledger().await;
+    let world = World::publish_tracer_with_vectors().await;
+    let ledger = world.publish_ledger(LEDGER).await;
+    // Keep the first Generation's spans out of the capture even if they end late.
+    {
+        let seed = world.index_with(&FixedVectors::default());
+        let _background = Background(seed.spawn_embedder());
+        world
+            .index_and_embed(&seed, &[&world.tracer, &ledger])
+            .await;
+    }
+
     let exported = ExportCapture::default();
     let spans = SpanCapture::exporting_to(&exported);
     let _traced = tracing::subscriber::set_default(spans.subscriber());
     let index = world.index_with(&FixedVectors::default());
     let _background = Background(index.spawn_embedder());
-    world
-        .index_and_embed(&index, &[&world.tracer, &ledger])
-        .await;
-    let before = exported.spans().len();
-
     world
         .publish_generation(
             &index,
@@ -694,10 +1087,18 @@ async fn each_write_exports_the_vectors_it_reused_and_those_the_model_made() {
         )
         .await;
 
+    // SQLite's worker can hold the span after it answers the commit.
+    let exported_batch = eventually_holds(coral_test_support::EVENTUALLY, async || {
+        exported
+            .spans()
+            .iter()
+            .any(|span| span.name == "coral.search.embed_batch")
+    })
+    .await;
+    assert!(exported_batch, "the batch span leaves the host");
     let batches = exported
         .spans()
         .into_iter()
-        .skip(before)
         .filter(|span| span.name == "coral.search.embed_batch")
         .collect::<Vec<_>>();
     let [batch] = &batches[..] else {
@@ -729,9 +1130,8 @@ async fn each_write_exports_the_vectors_it_reused_and_those_the_model_made() {
 
 #[tokio::test]
 async fn the_same_text_in_another_workspace_runs_the_model() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
-    let ledger = world.publish_ledger().await;
+    let world = World::publish_tracer_with_vectors().await;
+    let ledger = world.publish_ledger(LEDGER).await;
     let other = world.modules.create_workspace(&world.user).await;
     let model = FixedVectors::default();
     let index = world.index_with(&model);
@@ -764,9 +1164,8 @@ async fn the_same_text_in_another_workspace_runs_the_model() {
 
 #[tokio::test]
 async fn two_embedders_on_the_same_rows_write_each_vector_once() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
-    let ledger = world.publish_ledger().await;
+    let world = World::publish_tracer_with_vectors().await;
+    let ledger = world.publish_ledger(LEDGER).await;
     world.index_without_vectors(&[&world.tracer, &ledger]).await;
     let spans = SpanCapture::default();
     let _traced = tracing::subscriber::set_default(spans.subscriber());
@@ -802,9 +1201,8 @@ async fn two_embedders_on_the_same_rows_write_each_vector_once() {
 
 #[tokio::test]
 async fn a_reconcile_pass_removes_the_vectors_of_a_deleted_provider_and_keeps_the_rest() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
-    let ledger = world.publish_ledger().await;
+    let world = World::publish_tracer_with_vectors().await;
+    let ledger = world.publish_ledger(LEDGER).await;
     let model = FixedVectors::default();
     let index = world.index_with(&model);
     let _background = Background(index.spawn_embedder());
@@ -848,9 +1246,8 @@ async fn a_batch_that_fails_with_the_model_or_the_database_down_skips_nothing_an
         ("the model", 4),
         ("the database", 4),
     ] {
-        let upstream = MockServer::start().await;
-        let world = World::publish_tracer(&upstream).await;
-        let ledger = world.publish_ledger().await;
+        let world = World::publish_tracer_with_vectors().await;
+        let ledger = world.publish_ledger(LEDGER).await;
         let many = world.publish_many(4 * BATCH_ROWS).await;
         let model = FixedVectors::default();
         if down == "the model" {
@@ -884,8 +1281,7 @@ async fn a_batch_that_fails_with_the_model_or_the_database_down_skips_nothing_an
 
 #[tokio::test]
 async fn a_row_that_always_fails_is_skipped_until_its_row_changes_and_holds_back_no_other_row() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer_with_vectors().await;
     // More Tools than one batch holds; the first in document order fails.
     let many = world.publish_many(40).await;
     let model = FixedVectors::default();
@@ -930,8 +1326,7 @@ async fn a_row_that_always_fails_is_skipped_until_its_row_changes_and_holds_back
 /// test. No timer of the test's own races the database writes.
 #[tokio::test]
 async fn four_cores_embed_four_texts_at_once_and_each_search_entity_once() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer_with_vectors().await;
     let many = world.publish_many(4 * BATCH_ROWS).await;
     world.index_without_vectors(&[&many]).await;
     let four_texts = Arc::new(std::sync::Barrier::new(4));
@@ -957,8 +1352,7 @@ async fn four_cores_embed_four_texts_at_once_and_each_search_entity_once() {
 
 #[tokio::test]
 async fn four_cores_write_the_vectors_one_core_writes() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer_with_vectors().await;
     let many = world.publish_many(4 * BATCH_ROWS).await;
     world.index_without_vectors(&[&world.tracer, &many]).await;
     let mut written = Vec::new();
@@ -986,8 +1380,7 @@ async fn the_backlog_goes_to_zero_once_the_embedder_drains_a_provider() {
 }
 
 async fn assert_the_backlog_goes_to_zero_on(cores: usize) {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer_with_vectors().await;
     let metrics = MetricCapture::default();
     let _measured = tracing::subscriber::set_default(metrics.subscriber());
     let (model, index) = world.index_waiting_for_model(cores);
@@ -1019,8 +1412,7 @@ async fn a_row_on_the_skip_list_shows_in_the_skipped_rows_and_its_batch_as_faile
 }
 
 async fn assert_a_skipped_row_shows_in_the_metrics_on(cores: usize) {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer_with_vectors().await;
     let many = world.publish_many(40).await;
     let metrics = MetricCapture::default();
     let _measured = tracing::subscriber::set_default(metrics.subscriber());
@@ -1061,8 +1453,7 @@ async fn a_model_panic_fails_its_batch_and_a_new_thread_embeds_the_rows() {
 }
 
 async fn assert_a_model_panic_fails_one_batch_on(cores: usize) {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer_with_vectors().await;
     let many = world.publish_many(4 * BATCH_ROWS).await;
     let metrics = MetricCapture::default();
     let spans = SpanCapture::default();
@@ -1127,8 +1518,7 @@ fn gauge(metrics: &MetricCapture, name: &str) -> Option<f64> {
 
 #[tokio::test]
 async fn a_failing_row_alone_in_its_batch_is_skipped_and_holds_back_no_other_workspace() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer_with_vectors().await;
     let other = world.modules.create_workspace(&world.user).await;
     let ledger = world
         .modules
@@ -1160,9 +1550,8 @@ async fn a_failing_row_alone_in_its_batch_is_skipped_and_holds_back_no_other_wor
 
 #[tokio::test]
 async fn an_index_write_does_not_wait_for_the_embedder() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
-    let ledger = world.publish_ledger().await;
+    let world = World::publish_tracer_with_vectors().await;
+    let ledger = world.publish_ledger(LEDGER).await;
     let held = Arc::new(std::sync::Barrier::new(2));
     let model = FixedVectors::default().holding_first_text_at(&held);
     let index = world.index_with(&model);
@@ -1234,6 +1623,144 @@ enum Staleness {
     ChangedRows,
 }
 
+fn long_provider_description() -> String {
+    let prose = (0..520)
+        .map(|i| format!("p{i:03}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!(
+        "Read the [commit guide](https://docs.example.test/commits) or https://api.example.test/status.\n\n\
+         ```bash\ncurl -s https://api.example.test/repos/o/r/commits\n```\n\n\
+         | Code | Reason |\n| --- | --- |\n| 200 | OK |\n\n\
+         **Signature verification object**\n\
+         Stripped appendix marker zephyrappendixword for lexical search.\n\n\
+         ## Commit Details\n\
+         {prose}"
+    )
+}
+
+fn long_responses_operation(long_description: &str) -> serde_json::Value {
+    serde_json::json!({
+        "post": {
+            "operationId": "longWithResponses",
+            "summary": "Long responses tool",
+            "description": long_description,
+            "requestBody": {
+                "required": true,
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                                "repoName": { "type": "string" },
+                                "branchRef": { "type": "string" }
+                            }
+                        }
+                    }
+                }
+            },
+            "responses": {
+                "200": {
+                    "description": "OK",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "properties": {
+                                    "aDeep": {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "properties": { "nestedLeaf": { "type": "string" } }
+                                    },
+                                    "zShallow": { "type": "integer" },
+                                    "content": { "type": "string" }
+                                }
+                            }
+                        }
+                    }
+                },
+                "400": {
+                    "description": "Bad Request",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "properties": {
+                                    "errorCode": { "type": "string" },
+                                    "documentationUrl": { "type": "string" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn long_provider_openapi(long_description: &str) -> String {
+    let many_inputs = (0..105)
+        .map(|i| (format!("in{i:03}"), serde_json::json!({ "type": "string" })))
+        .collect::<serde_json::Map<_, _>>();
+    let long_inputs_desc = (0..550)
+        .map(|i| format!("q{i:03}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    serde_json::json!({
+        "openapi": "3.1.0",
+        "info": { "title": "Docs", "version": "1.0.0" },
+        "servers": [{ "url": "https://docs.example.test" }],
+        "paths": {
+            "/short": {
+                "get": {
+                    "operationId": "shortOp",
+                    "summary": "Short op",
+                    "description": "Short operation under the token limit.",
+                    "responses": { "200": { "description": "OK" } }
+                }
+            },
+            "/long-responses": long_responses_operation(long_description),
+            "/long-inputs": {
+                "post": {
+                    "operationId": "longInputsOnly",
+                    "summary": "Long inputs tool",
+                    "description": long_inputs_desc,
+                    "requestBody": {
+                        "required": true,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "additionalProperties": false,
+                                    "properties": many_inputs
+                                }
+                            }
+                        }
+                    },
+                    "responses": {
+                        "200": {
+                            "description": "OK",
+                            "content": {
+                                "application/json": {
+                                    "schema": {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "properties": { "outputOnlyField": { "type": "string" } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    })
+    .to_string()
+}
+
 /// [`LEDGER`] on another server: a new Generation whose Tool texts, which
 /// name no server, stay the same.
 fn ledger_on_another_server() -> String {
@@ -1300,8 +1827,12 @@ struct FixedVectors {
     documents: Arc<Mutex<Vec<String>>>,
     /// A barrier the first texts wait at.
     meeting: Arc<Mutex<Option<Meeting>>>,
-    /// Texts that hold this fail; `None` fails none.
+    /// Texts that hold this fail in `embed_document`; `None` fails none.
     failing: Arc<Mutex<Option<String>>>,
+    /// Texts that hold this fail in `count_tokens`; `None` fails none.
+    failing_count_tokens: Arc<Mutex<Option<String>>>,
+    /// Texts that hold this fail in `slice_content_tokens`; `None` fails none.
+    failing_slice_tokens: Arc<Mutex<Option<String>>>,
     /// The next text panics, which ends the Embedder thread that embeds it.
     panic_next: Arc<AtomicBool>,
     /// Salt mixed into generated vectors so a test can tell stored vectors
@@ -1361,6 +1892,14 @@ impl FixedVectors {
 
     fn fail_texts_with_nothing(&self) {
         *self.failing.lock().unwrap() = None;
+    }
+
+    fn fail_count_tokens_with(&self, part: &str) {
+        *self.failing_count_tokens.lock().unwrap() = Some(part.to_owned());
+    }
+
+    fn fail_slice_tokens_with(&self, part: &str) {
+        *self.failing_slice_tokens.lock().unwrap() = Some(part.to_owned());
     }
 
     /// The texts embedded or tried that hold `part`.
@@ -1432,6 +1971,28 @@ impl Embed for FixedVectors {
         }
         Ok(Self::vector_with_salt(text, self.salt))
     }
+
+    fn count_tokens(&self, text: &str, add_special_tokens: bool) -> Result<usize, EmbedError> {
+        let failing = lock(&self.failing_count_tokens).clone();
+        if failing.is_some_and(|part| text.contains(&part)) {
+            return Err(EmbedError::Output("injected count_tokens fault".to_owned()));
+        }
+        WhitespaceEmbed.count_tokens(text, add_special_tokens)
+    }
+
+    fn slice_content_tokens<'a>(
+        &self,
+        text: &'a str,
+        max_tokens: usize,
+    ) -> Result<&'a str, EmbedError> {
+        let failing = lock(&self.failing_slice_tokens).clone();
+        if failing.is_some_and(|part| text.contains(&part)) {
+            return Err(EmbedError::Output(
+                "injected slice_content_tokens fault".to_owned(),
+            ));
+        }
+        WhitespaceEmbed.slice_content_tokens(text, max_tokens)
+    }
 }
 
 /// `count` as a count of cores, which is never zero.
@@ -1465,42 +2026,11 @@ enum VectorWriteGuard {
     RewritesOnly,
 }
 
-struct World {
-    modules: TestModules,
-    workspace: WorkspaceId,
-    tracer: coral_provider::ProviderId,
-    user: AuthenticatedUser,
-}
-
 impl World {
-    async fn publish_tracer(upstream: &MockServer) -> Self {
-        let modules = TestModules::new().await;
-        let user = organization_user(modules.search.database.clone(), USER).await;
-        let workspace = modules.create_workspace(&user).await;
-        let tracer = modules
-            .publish_tracer(&user, &workspace, &upstream.uri())
-            .await
-            .provider_id;
-        modules.prepare_vectors().await;
-        Self {
-            modules,
-            workspace,
-            tracer,
-            user,
-        }
-    }
-
     /// Publishes [`many_tools`] with `count` Tools.
     async fn publish_many(&self, count: usize) -> coral_provider::ProviderId {
         self.modules
             .publish_openapi(&self.user, &self.workspace, &many_tools(count), "many", 60)
-            .await
-    }
-
-    /// Publishes [`LEDGER`].
-    async fn publish_ledger(&self) -> coral_provider::ProviderId {
-        self.modules
-            .publish_openapi(&self.user, &self.workspace, LEDGER, "ledger", 50)
             .await
     }
 
@@ -1680,7 +2210,100 @@ impl World {
         doc_id.clone()
     }
 
-    /// The document id of the Workspace's newest row titled `title`.
+    /// Reads one text column of `doc_id` from `search_entities`.
+    async fn entity_column(&self, doc_id: &str, column: &str) -> String {
+        let rows: Vec<(String,)> = self
+            .modules
+            .search
+            .database
+            .fetch_all(
+                Query::select()
+                    .column(Alias::new(column))
+                    .from(Alias::new("search_entities"))
+                    .and_where(Expr::col(Alias::new("workspace_id")).eq(self.workspace.to_string()))
+                    .and_where(Expr::col(Alias::new("doc_id")).eq(doc_id))
+                    .to_owned(),
+            )
+            .await
+            .expect("read entity column");
+        let [(value,)] = rows.as_slice() else {
+            panic!("one {column} row for {doc_id}: {rows:?}");
+        };
+        value.clone()
+    }
+
+    /// Reads the raw stored `description` of `doc_id` from `search_entities`.
+    async fn entity_description(&self, doc_id: &str) -> String {
+        self.entity_column(doc_id, "description").await
+    }
+
+    /// Reads the stored `field_names` of `doc_id` from `search_entities`.
+    async fn entity_field_names(&self, doc_id: &str) -> String {
+        self.entity_column(doc_id, "field_names").await
+    }
+
+    /// Rewrites every stored vector in the Workspace to `prior_revision` with
+    /// the SHA-256 of each Search Entity's baseline index text, simulating a
+    /// Workspace embedded under `prior_revision` before upgrade.
+    async fn seed_prior_revision_with_baseline_digests(&self, prior_revision: &str) {
+        let rows: Vec<(String, String, String, String, String, String, String)> = self
+            .modules
+            .search
+            .database
+            .fetch_all(
+                Query::select()
+                    .columns([
+                        Alias::new("doc_id"),
+                        Alias::new("kind"),
+                        Alias::new("qualified_name"),
+                        Alias::new("title"),
+                        Alias::new("description"),
+                        Alias::new("provider_name"),
+                        Alias::new("field_names"),
+                    ])
+                    .from(Alias::new("search_entities"))
+                    .and_where(Expr::col(Alias::new("workspace_id")).eq(self.workspace.to_string()))
+                    .to_owned(),
+            )
+            .await
+            .expect("read workspace search entities");
+        let workspace = self.workspace.to_string();
+        for (doc_id, kind, qualified_name, title, description, provider_name, field_names) in rows {
+            let kind = entity_kind(&kind)
+                .unwrap_or_else(|| panic!("unexpected search entity kind {kind:?}"));
+            let baseline_text =
+                crate::index_text::index_text(&crate::index_text::IndexTextSource {
+                    kind,
+                    qualified_name: &qualified_name,
+                    title: &title,
+                    description: &description,
+                    provider_name: &provider_name,
+                    field_names: &field_names,
+                });
+            let digest_hex = Sha256::digest(baseline_text.as_bytes()).iter().fold(
+                String::with_capacity(64),
+                |mut out, byte| {
+                    use std::fmt::Write as _;
+                    write!(out, "{byte:02x}").expect("writing to a String does not fail");
+                    out
+                },
+            );
+            let digest_sql = match self.modules.search.database.system() {
+                coral_db::DatabaseSystem::Postgres => format!("decode('{digest_hex}', 'hex')"),
+                coral_db::DatabaseSystem::Sqlite => format!("X'{digest_hex}'"),
+            };
+            self.execute(&format!(
+                "UPDATE search_entity_embeddings \
+                 SET embedder_revision = '{prior_revision}', \
+                     text_sha256 = {digest_sql}, \
+                     text_sha256_source_indexed_at_unix_nanos = source_indexed_at_unix_nanos \
+                 WHERE workspace_id = '{workspace}' AND doc_id = '{doc_id}'"
+            ))
+            .await;
+        }
+    }
+
+    /// Reads the document id of the Workspace's newest row titled `title`.
     async fn newest_doc_id_titled(&self, title: &str) -> String {
         let rows: Vec<(String,)> = self
             .modules
@@ -1796,14 +2419,6 @@ impl World {
         self.execute(&sql).await;
     }
 
-    async fn execute(&self, sql: &str) {
-        self.modules
-            .fixture
-            .execute_fixture_sql(sql)
-            .await
-            .expect("change the vector table");
-    }
-
     /// Asserts that each Search Entity of the Workspace has a vector of the
     /// current revision and of its row's stamp, and no other vector exists.
     async fn assert_every_vector_current(&self) {
@@ -1883,33 +2498,23 @@ impl World {
     }
 
     /// Each Search Entity of the Workspace with its source stamp.
-    async fn entity_stamps(&self) -> BTreeMap<String, i64> {
-        let rows: Vec<(String, i64)> = self
-            .modules
-            .search
-            .database
-            .fetch_all(
-                Query::select()
-                    .columns(["doc_id", "indexed_at_unix_nanos"].map(Alias::new))
-                    .from(Alias::new("search_entities"))
-                    .and_where(Expr::col(Alias::new("workspace_id")).eq(self.workspace.to_string()))
-                    .to_owned(),
-            )
-            .await
-            .expect("read the Search Entities");
-        rows.into_iter().collect()
+    async fn entity_stamps(&self) -> BTreeMap<String, coral_db::UnixNanos> {
+        self.row_stamps().await.into_iter().collect()
     }
 
     /// Each vector of the Workspace with its Embedder revision and source
     /// stamp.
-    async fn vectors(&self) -> BTreeMap<String, (String, i64)> {
+    async fn vectors(&self) -> BTreeMap<String, (String, coral_db::UnixNanos)> {
         self.vectors_in(&self.workspace).await
     }
 
     /// Each vector of `workspace` with its Embedder revision and source
     /// stamp.
     /// On `SQLite`, a key row counts only beside its vector.
-    async fn vectors_in(&self, workspace: &WorkspaceId) -> BTreeMap<String, (String, i64)> {
+    async fn vectors_in(
+        &self,
+        workspace: &WorkspaceId,
+    ) -> BTreeMap<String, (String, coral_db::UnixNanos)> {
         let sql = match self.modules.search.database.system() {
             coral_db::DatabaseSystem::Postgres => {
                 "SELECT doc_id, embedder_revision, source_indexed_at_unix_nanos \
@@ -1922,7 +2527,7 @@ impl World {
                  WHERE k.workspace_id = ?1"
             }
         };
-        let rows: Vec<(String, String, i64)> =
+        let rows: Vec<(String, String, coral_db::UnixNanos)> =
             self.read(sql, vec![workspace.to_string().into()]).await;
         rows.into_iter()
             .map(|(doc_id, revision, stamp)| (doc_id, (revision, stamp)))

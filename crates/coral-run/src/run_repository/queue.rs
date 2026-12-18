@@ -2,7 +2,7 @@
 //! reports alike (ADR 0027, Telemetry).
 
 use coral_db::{Transaction, UnixNanos};
-use sea_query::{Asterisk, Condition, Expr, ExprTrait as _, Query};
+use sea_query::{Asterisk, Expr, ExprTrait as _, Query};
 
 use super::take::waiting;
 use super::{ProgramRunRecords, taken};
@@ -22,9 +22,6 @@ pub(crate) struct QueueCounts {
 /// Counts the waiting Runs and the held ones in two statements, whatever
 /// their number. The partial index of waiting Runs serves the first; the
 /// second reads the running Runs alone, by the index that `state` leads.
-/// An older release's Run Owner's Run is neither: a worker claim fences
-/// it, or, once that release recorded its interruption, it started with
-/// no Run Executor.
 pub(crate) async fn queue_counts(tx: &mut Transaction<'_>) -> Result<QueueCounts, Error> {
     let (waiting, oldest_accepted): (i64, Option<UnixNanos>) = tx
         .fetch_optional(
@@ -42,17 +39,7 @@ pub(crate) async fn queue_counts(tx: &mut Transaction<'_>) -> Result<QueueCounts
             Query::select()
                 .expr(Expr::col(Asterisk).count())
                 .from(ProgramRunRecords::Table)
-                .cond_where(
-                    // As `RunRecord::runs_on_run_executor`: a started Run
-                    // is held only when a take gave it to a Run Executor.
-                    taken().add(
-                        Condition::any()
-                            .add(
-                                Expr::col(ProgramRunRecords::ExecutionStartedAtUnixNanos).is_null(),
-                            )
-                            .add(Expr::col(ProgramRunRecords::RunExecutorKind).is_not_null()),
-                    ),
-                )
+                .cond_where(taken())
                 .to_owned(),
         )
         .await?

@@ -1,6 +1,6 @@
 import { Code, ConnectError } from '@connectrpc/connect'
 import { data, redirect, type RouterContextProvider } from 'react-router'
-import { field, privateHeaders, type ManagementApi } from '@/lib/management.server'
+import { field, type ManagementApi } from '@/lib/management.server'
 import { providerPath, providerFailure, routeFromLabel } from '@/lib/providers.server'
 import {
   callbackRedirectUri,
@@ -62,8 +62,7 @@ export function requestAttempt(
   try {
     return parseAttempt(kind, params, etag)
   } catch (error) {
-    if (error instanceof InvalidAttempt)
-      throw new Response(error.message, { status, headers: privateHeaders })
+    if (error instanceof InvalidAttempt) throw new Response(error.message, { status })
     throw error
   }
 }
@@ -110,8 +109,7 @@ export async function attemptAction(
         form,
         target.kind === 'update' ? target.provider : '',
       )
-      if ('problem' in prepared)
-        return data({ error: prepared.problem, credential: null }, { headers: privateHeaders })
+      if ('problem' in prepared) return data({ error: prepared.problem })
       const params = new URLSearchParams({
         setup: prepared.setup.name.split('/').at(-1)!,
       })
@@ -160,30 +158,13 @@ export async function attemptAction(
         params,
         target.kind === 'update' ? field(form, 'etag') : '',
       )
-      return redirect(attemptPath(target.basePath, attempt), {
-        headers: privateHeaders,
-      })
+      return redirect(attemptPath(target.basePath, attempt))
     } catch (error) {
       return providerFailure(error, 'Coral could not read the document or server. ')
     }
   }
   if (intent === 'publish') return publishAttempt(api, target, form)
   const attempt = requestAttempt(target.kind, new URL(request.url).searchParams, '', 400)
-  const publishChecked = (frozen: PublicationAttempt) =>
-    publishFrozen(
-      api,
-      target,
-      requestAttempt(
-        target.kind,
-        attemptParams(
-          frozen.kind === 'update'
-            ? { ...frozen, account: undefined, accountGrant: undefined }
-            : frozen,
-        ),
-        '',
-        400,
-      ),
-    )
   return setupAction(
     api,
     request,
@@ -201,12 +182,21 @@ export async function attemptAction(
           // same request decoding protects it.
           // Save keeps the account setting: an account the URL still carries
           // from an earlier step never reaches the publication.
-          publish: publishChecked,
+          publish: (frozen) =>
+            publishFrozen(
+              api,
+              target,
+              requestAttempt(
+                'update',
+                attemptParams({ ...frozen, account: undefined, accountGrant: undefined }),
+                '',
+                400,
+              ),
+            ),
         }
       : {
           kind: 'workspace',
           workspacePath: target.workspacePath,
-          publish: publishChecked,
         },
   )
 }
@@ -227,11 +217,7 @@ async function publishFrozen(
   target: PublicationTarget & { basePath: string },
   attempt: PublicationAttempt,
 ) {
-  if (attempt.state !== 'frozen')
-    throw new Response('Invalid publication attempt', {
-      status: 400,
-      headers: privateHeaders,
-    })
+  if (attempt.state !== 'frozen') throw new Response('Invalid publication attempt', { status: 400 })
   const setup = setupName(target.parent, attempt.setupId)
   const updating = target.kind === 'update'
   try {
@@ -266,10 +252,7 @@ async function publishFrozen(
   } catch (error) {
     // Action data can leave the browser at the draft URL. Redirect so reload and
     // Retry retain this request even when the Coral response (not Reef HTTP) is lost.
-    if (isLostResponse(error))
-      return redirect(attemptPath(target.basePath, attempt), {
-        headers: privateHeaders,
-      })
+    if (isLostResponse(error)) return redirect(attemptPath(target.basePath, attempt))
     return providerFailure(error, `Coral could not ${updating ? 'update' : 'add'} the provider. `)
   }
 }

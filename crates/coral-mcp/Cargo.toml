@@ -10,7 +10,7 @@ publish = false
 workspace = true
 
 [features]
-# `McpCaller::fixture`, for another crate's tests of a tool surface.
+# `McpCaller::fixture` and `McpModules::call_tool`, for another crate's tests.
 # Dev-dependencies enable this; production crates never do.
 test-fixtures = []
 
@@ -39,6 +39,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 coral-run = { workspace = true, features = ["test-support"] }
+coral-run-executor = { workspace = true, features = ["test-support"] }
 coral-catalog.workspace = true
 coral-telemetry = { workspace = true, features = ["test-support"] }
 coral-outbound.workspace = true
@@ -50,6 +51,11 @@ opentelemetry.workspace = true
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
 tracing-subscriber.workspace = true
 reqwest.workspace = true
-coral-policy.workspace = true
+coral-policy = { workspace = true, features = ["test-fixtures"] }
 coral-provider = { workspace = true, features = ["test-fixtures"] }
+coral-tools = { workspace = true, features = ["test-fixtures"] }
 coral-test-support.workspace = true
+coral-cloud.workspace = true
+coral-edition.workspace = true
+url.workspace = true
+zeroize.workspace = true

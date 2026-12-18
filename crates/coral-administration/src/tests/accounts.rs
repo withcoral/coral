@@ -194,9 +194,8 @@ impl ConnectedScope {
 }
 
 struct AccountFixture {
-    db: coral_test_support::TestDatabase,
+    base: TestBase,
     _key: tempfile::TempDir,
-    workspaces: WorkspaceModule,
     organization: coral_workspace::OrganizationModule,
     lifecycle: AccessLifecycleModule,
     accounts: AccountModule,
@@ -205,33 +204,36 @@ struct AccountFixture {
     workspace: coral_workspace::Workspace,
     provider: ProviderId,
 }
+impl std::ops::Deref for AccountFixture {
+    type Target = TestBase;
+    fn deref(&self) -> &Self::Target {
+        &self.base
+    }
+}
 pub(super) fn request() -> ManagementRequestId {
     ManagementRequestId::parse(&uuid::Uuid::new_v4().to_string()).unwrap()
 }
 impl AccountFixture {
     async fn new() -> Self {
-        let db = fixture().await;
-        let database = db.database();
-        let workspaces = WorkspaceModule::new(database.clone());
-        let owner = provision_user(database.clone(), "user:owner", OrganizationRole::Owner).await;
-        let member =
-            provision_user(database.clone(), "user:member", OrganizationRole::Member).await;
-        let workspace = workspaces
-            .create(
-                &change(&member),
-                WorkspaceDisplayName::parse("Accounts").unwrap(),
-            )
-            .await
-            .unwrap();
-        join_as_owner(&workspaces, &owner, workspace.id()).await;
-        let (provider, accounts, key) =
-            prepare_accounts(database.clone(), workspaces.clone(), &owner, workspace.id()).await;
+        let base = TestBase::with_faults().await;
+        let owner = base.user("user:owner", OrganizationRole::Owner).await;
+        let member = base.user("user:member", OrganizationRole::Member).await;
+        let workspace = base.create_workspace(&member, "Accounts").await;
+        join_as_owner(&base.workspaces, &owner, workspace.id()).await;
+        let (provider, accounts, key) = prepare_accounts(
+            base.database.clone(),
+            base.workspaces.clone(),
+            &owner,
+            workspace.id(),
+        )
+        .await;
+        let organization = base.organization();
+        let lifecycle = base.lifecycle();
         Self {
-            db,
+            base,
             _key: key,
-            lifecycle: AccessLifecycleModule::new(database.clone(), workspaces.clone()),
-            organization: coral_workspace::OrganizationModule::new(database),
-            workspaces,
+            lifecycle,
+            organization,
             accounts,
             owner,
             member,
@@ -507,13 +509,7 @@ async fn initial_connection_without_credentials_is_canceled_and_cannot_fill_a_re
 #[tokio::test(flavor = "multi_thread")]
 async fn organization_offboarding_serializes_concurrent_save_grant_and_initial_connect() {
     let mut f = AccountFixture::new().await;
-    let private_tools = PrivateToolModule::new(
-        f.db.database(),
-        f.workspaces.clone(),
-        coral_tools::IsolateLimits::default(),
-        coral_test_support::TEST_COMPILATION_TIMEOUT,
-    )
-    .unwrap();
+    let private_tools = f.private_tools();
     let principal = AuthenticatedPrincipal::user(f.member.clone());
     save_answer(&private_tools, &principal, f.workspace.id()).await;
     let gate = Arc::new(RemovalGate::default());
@@ -657,15 +653,7 @@ async fn membership_removal_clears_an_organization_owners_account() {
 async fn disablement_and_archive_preserve_current_accounts() {
     let f = AccountFixture::new().await;
     let member_account = f.connect(&f.member).await.account_id.unwrap();
-    f.organization
-        .set_enabled(
-            &change(&f.owner),
-            f.member.user_id(),
-            &IfMatch::any(),
-            false,
-        )
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&f.db.database(), f.member.user_id(), true).await;
     f.accounts
         .get_account(
             &change(&f.member),
@@ -675,10 +663,7 @@ async fn disablement_and_archive_preserve_current_accounts() {
         )
         .await
         .unwrap_err();
-    f.organization
-        .set_enabled(&change(&f.owner), f.member.user_id(), &IfMatch::any(), true)
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&f.db.database(), f.member.user_id(), false).await;
     assert_eq!(
         f.accounts
             .get_account(

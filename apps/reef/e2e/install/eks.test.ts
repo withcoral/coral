@@ -4,7 +4,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
-import { albReady, cleanUpEksRun, albAnswers, startEksInstall, type EksAccount } from './eks.ts'
+import {
+  pinnedImages,
+  albReady,
+  cleanUpEksRun,
+  albAnswers,
+  startEksInstall,
+  type EksAccount,
+} from './eks.ts'
 
 const ACCOUNT: EksAccount = {
   region: 'eu-west-1',
@@ -12,6 +19,7 @@ const ACCOUNT: EksAccount = {
   nodeGroup: 'test-nodes',
   databaseServer: 'test-charts',
   domain: 'k8s-install.example.com',
+  albLogs: 'test-alb-logs',
 }
 
 // What the stand-in AWS CLI finds by the account's domain.
@@ -110,6 +118,7 @@ async function eksRun(
         chart: join(directory, 'coral-1.2.3.tgz'),
         images: {
           coral: `ghcr.io/withcoral/coral:1.2.3@sha256:${'a'.repeat(64)}`,
+          executor: `ghcr.io/withcoral/coral-run-executor:1.2.3@sha256:${'e'.repeat(64)}`,
           web: `ghcr.io/withcoral/coral-web:1.2.3@sha256:${'b'.repeat(64)}`,
         },
         ...(upgradeFrom ? { upgradeFrom: upgradeFrom(directory) } : {}),
@@ -195,6 +204,10 @@ test("a setup routes the docs' ALB to the run's hosts, for the runner and the cl
   const probe = manifests.split(/^---$/m).filter((part) => /name: reel-egress-address/.test(part))
   assert.ok(probe.length > 0)
   assert.doesNotMatch(probe.join(''), /PGPASSWORD|admin-secret/)
+  // It asks with curl, not from a shell: GuardDuty reports a shell that opens
+  // a connection as a reverse shell.
+  assert.match(probe.join(''), /image: curlimages\/curl:[^@\s]+@sha256:[0-9a-f]{64}\n/)
+  assert.match(probe.join(''), /command: \["curl",.*"https:\/\/checkip\.amazonaws\.com"\]/)
   const at = (pattern: RegExp) => {
     const index = calls.findIndex((call) => pattern.test(call))
     assert.notEqual(index, -1, `no call matches ${pattern}`)
@@ -250,13 +263,15 @@ test("a setup routes the docs' ALB to the run's hosts, for the runner and the cl
   })
   assert.equal(chart.coral.image.digest, `sha256:${'a'.repeat(64)}`)
   assert.equal(chart.web.image.digest, `sha256:${'b'.repeat(64)}`)
+  assert.equal(chart.runExecutors.image.digest, `sha256:${'e'.repeat(64)}`)
   assert.equal(chart.ingress.className, 'alb')
   assert.deepEqual(chart.ingress.annotations, {
     'alb.ingress.kubernetes.io/scheme': 'internet-facing',
     'alb.ingress.kubernetes.io/target-type': 'ip',
     'alb.ingress.kubernetes.io/listen-ports': '[{"HTTPS": 443}]',
     'alb.ingress.kubernetes.io/certificate-arn': FOUND.certificateArn,
-    'alb.ingress.kubernetes.io/load-balancer-attributes': 'idle_timeout.timeout_seconds=3600',
+    'alb.ingress.kubernetes.io/load-balancer-attributes':
+      'idle_timeout.timeout_seconds=3600,access_logs.s3.enabled=true,access_logs.s3.bucket=test-alb-logs,access_logs.s3.prefix=chart-test-1',
     'alb.ingress.kubernetes.io/healthcheck-path': '/readyz',
     // The runner's address, then the one the cluster's pods leave by.
     'alb.ingress.kubernetes.io/inbound-cidrs': '198.51.100.4/32,203.0.113.7/32',
@@ -405,4 +420,18 @@ test("a run cancelled while the ALB wait checks the runner's address ends cancel
     { within: 50, pause: 10 },
   ).catch((caught: unknown) => caught)
   assert.equal(error, controller.signal.reason)
+})
+
+test('only a pre-split chart may omit the executor image', () => {
+  const legacy = ['coral', 'coral-web']
+    .map((name) => `ghcr.io/withcoral/${name}:1.2.3@sha256:${'a'.repeat(64)}`)
+    .join('\n')
+  assert.throws(() => pinnedImages(legacy), /coral-run-executor/)
+  assert.equal(pinnedImages(legacy, { allowLegacy: true }).executor, undefined)
+  const executor = `ghcr.io/withcoral/coral-run-executor:1.2.3@sha256:${'e'.repeat(64)}`
+  assert.equal(pinnedImages(legacy + '\n' + executor).executor, executor)
+  assert.throws(
+    () => pinnedImages(legacy + '\n' + executor + '\n' + executor),
+    /coral-run-executor/,
+  )
 })

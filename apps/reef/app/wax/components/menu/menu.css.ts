@@ -63,6 +63,11 @@ export const popup = style({
   width: '180px',
 })
 
+export const fitContent = style({
+  width: 'max-content',
+  maxWidth: 'var(--available-width)',
+})
+
 export const item = style({
   alignItems: 'center',
   borderRadius: '8px',

@@ -62,12 +62,8 @@ import type {
   LiveLatest,
   PendingAction,
 } from '@/views/activity/types'
-import {
-  privateHeaders,
-  resourcePath,
-  workspaceName,
-  type ManagementApi,
-} from './management.server'
+import { resourcePath, workspaceName, type ManagementApi } from './management.server'
+import { isoTime } from './management-views.server'
 import { privateToolHref } from '@/views/tools/addresses'
 import { listAllTools, listAllProviders, providerPath } from './providers.server'
 import { privateToolPath, toolOwner } from './call-root'
@@ -90,6 +86,7 @@ import {
 } from './activity-live-types'
 import { ACTIVITY_PAGE_SIZE } from './activity-list'
 import { activityPageFetchKey } from './activity-page-fetch'
+import { ACTIVITY_FILTER_MAX_CHARS, activityFilter, activityFilterKey } from './activity-filter'
 
 /** Activity and its requests, and the current catalog that discovery links open. */
 export type ActivityApi = Pick<
@@ -140,7 +137,21 @@ function taskView(task: ActivityTask): TaskRow {
     endedAt: task.endedAtUnixNanos === undefined ? null : timestamp(task.endedAtUnixNanos),
     actor: task.actor,
     agent: task.agent,
+    ...(task.intentMatches !== undefined && { intentMatches: task.intentMatches }),
+    ...(task.matchingRunCount > 0 && {
+      matchingRun: {
+        intent: task.matchingRunIntent,
+        count: task.matchingRunCount,
+      },
+    }),
   }
+}
+function rootViews(roots: RootRead[]) {
+  return roots.flatMap(({ record }): ActivityRow[] => {
+    if (record.case === 'task') return [{ ...taskView(record.value), kind: 'task' }]
+    if (record.case === 'run') return [{ ...runView(record.value), kind: 'run' }]
+    return []
+  })
 }
 function interactionView(value: ActivityInteraction): InteractionRow {
   return {
@@ -580,10 +591,7 @@ function requestReferenceView({ request }: ActivityRequestReference): RequestRef
 function eventCursor(value: string | null) {
   if (!value) return 0n
   if (!/^\d{1,20}$/.test(value) || BigInt(value) > 2n ** 64n - 1n)
-    throw new Response('Invalid event page', {
-      status: 400,
-      headers: privateHeaders,
-    })
+    throw new Response('Invalid event page', { status: 400 })
   return BigInt(value)
 }
 
@@ -602,7 +610,7 @@ export function transient(error: unknown) {
   )
 }
 function invalid(message: string): never {
-  throw new Response(message, { status: 400, headers: privateHeaders })
+  throw new Response(message, { status: 400 })
 }
 function workspaceOf(name: string) {
   return name.split('/').slice(0, 2).join('/')
@@ -957,11 +965,7 @@ async function selectedDetail(
             name: request.name,
             provider: request.provider,
             state: connectionState(request.state),
-            expiresAt: request.expireTime
-              ? timestamp(
-                  request.expireTime.seconds * 1_000_000_000n + BigInt(request.expireTime.nanos),
-                )
-              : null,
+            expiresAt: request.expireTime ? isoTime(request.expireTime) : null,
           }
         } else detail.requestUnavailable = true
       } catch (error) {
@@ -1106,7 +1110,7 @@ function noteEnd(seen: LoadEvidence, task: string, value: TaskRead) {
 
 /**
  * What page live mode needs past the list and its loaded windows, while it follows the
- * newest activity with no Run that runs open. It reads every top-level record in the
+ * newest activity and no listed running Run holds it. It reads top-level records in the
  * list's scope, past the loaded list too, and only the Runs it may follow: a standalone
  * Run at any age, or one of a Task that started `TAKS_MAX_AGE` ago or less.
  * - `action`: the oldest action you can take in any of those Runs. Each is timed as
@@ -1128,6 +1132,8 @@ function noteEnd(seen: LoadEvidence, task: string, value: TaskRead) {
  *   of this load that holds the end, else with one read of one child.
  * - `complete`: it read every top-level record and every Task it looked in, so
  *   `running` names every Run that runs that it may follow.
+ * Under a filter it decides only among the records the filter lists; a running Run
+ * outside the list holds nothing (`heldOutside`).
  * It reads the Runs of a Task only while its row in the list says a child Run runs
  * (`contextImpactPartial`). In a top-level record of this list, Coral sets it from the
  * state of each child Run you may see, apart from its byte measurement (coral-task
@@ -1144,11 +1150,15 @@ async function liveLatestWork(
   scope: ActivityScope,
   signal: AbortSignal,
 ): Promise<LiveLatest | undefined> {
-  // A Run that runs holds live mode, whatever waits elsewhere. A page that newer
-  // records come before reads the newest first. A snapshot of only the records you
-  // watch says newer ones exist too, which this reads from the top.
-  if (liveScopeOf(query.get('live')) !== 'latest' || liveHold(page)) return undefined
-  if (newestPage && page.hasBefore) return undefined
+  if (liveScopeOf(query.get('live')) !== 'latest') return undefined
+  // A Run that runs holds live mode, whatever waits elsewhere, unless the filter leaves
+  // it out. A page that newer records come before reads the newest first. A snapshot of
+  // only the records you watch says newer ones exist too, which this reads from the top.
+  const held = Boolean(liveHold(page))
+  const heldOutside = held && !(await filterListsSelected(page, api, scope, signal))
+  if (held && !heldOutside) return undefined
+  const found: LiveLatest = heldOutside ? { heldOutside } : {}
+  if (newestPage && page.hasBefore) return heldOutside ? found : undefined
   const now = Date.now()
   const { roots, complete } = await everyRoot()
   const tasks = roots.filter(
@@ -1166,7 +1176,6 @@ async function liveLatestWork(
   for (const task of tasks)
     for (const row of page.branches[task.name]?.rows ?? [])
       if (unfinishedRun(page, row) && row.requiresAction) asking.set(row.name, task.name)
-  const found: LiveLatest = {}
   const actionable =
     (asking.size > 0 || tasks.length > 0) &&
     (!api.workspaces ||
@@ -1266,12 +1275,13 @@ async function liveLatestWork(
    */
   async function everyRoot(): Promise<{ roots: ActivityRow[]; complete: boolean }> {
     const rows = [...(newestPage ?? [])]
+    let after = newestPage?.at(-1)?.name ?? ''
     let more = newestPage ? page.hasAfter : true
     while (more) {
       let value
       try {
         value = await api.activity.browseActivityRoots(
-          { scope, after: rows.at(-1)?.name ?? '', pageSize: ROOT_SCAN_PAGE },
+          { scope, after, pageSize: ROOT_SCAN_PAGE, query: page.query },
           { signal },
         )
       } catch (error) {
@@ -1279,13 +1289,11 @@ async function liveLatestWork(
         if (!unavailable(error)) throw error
         return { roots: rows, complete: false }
       }
-      for (const root of value.roots) {
-        const { record } = root
-        if (record.case === 'task') rows.push({ ...taskView(record.value), kind: 'task' })
-        if (record.case === 'run') rows.push({ ...runView(record.value), kind: 'run' })
-        noteRoot(seen, root)
-      }
-      more = value.hasAfter && value.roots.length > 0
+      const answered = rootViews(value.roots)
+      rows.push(...answered)
+      for (const root of value.roots) noteRoot(seen, root)
+      after = answered.at(-1)?.name ?? ''
+      more = value.hasAfter && answered.length > 0
     }
     return { roots: rows, complete: true }
   }
@@ -1595,13 +1603,46 @@ async function connectionActions(
   return [...found.values()]
 }
 
+/**
+ * Whether the page's filter lists the top-level record of the selected Run. True too
+ * while Reef cannot read it, so a failed read keeps live mode where it is.
+ */
+async function filterListsSelected(
+  page: ActivityPage,
+  api: ActivityApi,
+  scope: ActivityScope,
+  signal: AbortSignal,
+) {
+  const row = page.selectedRow
+  if (!page.query || !row) return true
+  // No filter lists a standalone Run: it has no intent.
+  const task = row.kind === 'task' ? row.name : 'task' in row ? row.task : ''
+  if (!task) return false
+  try {
+    // Coral applies the filter to the records a retained read names, too.
+    const value = await api.activity.browseActivityRoots(
+      { scope, retained: { names: [task] }, pageSize: 1, query: page.query },
+      { signal },
+    )
+    return value.roots.length > 0
+  } catch (error) {
+    if (!unavailable(error)) throw error
+    return true
+  }
+}
+
 const missingBranch = (): ActivityBranch => ({ rows: [], next: '', unavailable: true })
 
 /**
  * Before continuous loading, a page link named the record next to it. The reader now
  * opens at an anchor, so the link redirects to the first record of the page it named.
  */
-async function redirectToAnchor(request: Request, api: ActivityApi, scope: ActivityScope) {
+async function redirectToAnchor(
+  request: Request,
+  api: ActivityApi,
+  scope: ActivityScope,
+  filter: string,
+) {
   const url = new URL(request.url)
   const before = url.searchParams.get('before') ?? ''
   const after = url.searchParams.get('after') ?? ''
@@ -1612,7 +1653,7 @@ async function redirectToAnchor(request: Request, api: ActivityApi, scope: Activ
   url.searchParams.delete('anchor')
   try {
     const value = await api.activity.browseActivityRoots(
-      { scope, before, after, anchor: '', pageSize: ACTIVITY_PAGE_SIZE },
+      { scope, before, after, anchor: '', pageSize: ACTIVITY_PAGE_SIZE, query: filter },
       { signal: request.signal },
     )
     const first = value.roots[0]?.record.value?.name
@@ -1621,7 +1662,46 @@ async function redirectToAnchor(request: Request, api: ActivityApi, scope: Activ
     // The destination reports an unavailable list itself.
     if (!unavailable(error)) throw error
   }
-  throw redirect(`${url.pathname}${url.search}`, { headers: privateHeaders })
+  throw redirect(`${url.pathname}${url.search}`)
+}
+
+const EXPANSION_CONCURRENCY = 16
+
+const loadedRows = (page: Pick<ActivityPage, 'rows' | 'branches'>): ActivityRow[] => [
+  ...page.rows,
+  ...Object.values(page.branches).flatMap((branch) => branch.rows),
+]
+
+/**
+ * Reads `items` with at most `EXPANSION_CONCURRENCY` calls in flight, returning each item with its
+ * result in `items` order, or `null` when Coral reports the record unavailable.
+ */
+async function readExpansionWave<T, R>(
+  items: readonly T[],
+  read: (item: T) => Promise<R>,
+): Promise<Array<readonly [T, R | null]>> {
+  if (items.length === 0) return []
+  const results = Array.from<readonly [T, R | null]>({ length: items.length })
+  let next = 0
+  let failed = false
+  await Promise.all(
+    Array.from({ length: Math.min(EXPANSION_CONCURRENCY, items.length) }, async () => {
+      while (!failed && next < items.length) {
+        const index = next++
+        const item = items[index]!
+        try {
+          results[index] = [item, await read(item)]
+        } catch (error) {
+          if (!unavailable(error)) {
+            failed = true
+            throw error
+          }
+          results[index] = [item, null]
+        }
+      }
+    }),
+  )
+  return results
 }
 
 export async function loadActivity(
@@ -1638,6 +1718,9 @@ export async function loadActivity(
   const query = new URL(request.url).searchParams
   const { signal } = request
   const seen: LoadEvidence = { roots: new Map(), ends: new Map() }
+  const filter = activityFilter(query.get(activityFilterKey))
+  if ([...filter].length > ACTIVITY_FILTER_MAX_CHARS)
+    invalid('Filter with at most 1,024 characters')
   // Observation names its reading window directly; navigation names only an anchor.
   const reading = options.reading
   if (
@@ -1645,7 +1728,7 @@ export async function loadActivity(
     (query.has('before') || query.has('after')) &&
     query.get(activityPageFetchKey) !== 'page'
   )
-    await redirectToAnchor(request, api, options.scope)
+    await redirectToAnchor(request, api, options.scope, filter)
   const expanded = [...new Set(query.getAll('expand'))]
   if (expanded.length > MAX_EXPANDED_RECORDS) invalid('Expand at most 20 records at a time')
   for (const name of expanded)
@@ -1674,6 +1757,7 @@ export async function loadActivity(
     unavailable: false,
     selected,
     selectedRow: null,
+    ...(filter && { query: filter }),
     listPath:
       options.listPath ?? (scope.agent ? `/${scope.agent}` : `/${scope.workspace}/activity`),
   }
@@ -1796,15 +1880,12 @@ export async function loadActivity(
         anchor: reading || query.has('before') || query.has('after') ? '' : (rootAnchor ?? ''),
         retained: reading && !reading.followRoot ? { names: reading.roots } : undefined,
         pageSize: ACTIVITY_PAGE_SIZE,
+        query: filter,
       },
       { signal },
     )
     for (const root of value.roots) noteRoot(seen, root)
-    page.rows = value.roots.flatMap(({ record }): ActivityRow[] => {
-      if (record.case === 'task') return [{ ...taskView(record.value), kind: 'task' }]
-      if (record.case === 'run') return [{ ...runView(record.value), kind: 'run' }]
-      return []
-    })
+    page.rows = rootViews(value.roots)
     if (reading && !reading.followRoot) page.rows = retainRows(page.rows, reading.roots)
     page.hasBefore = value.hasBefore
     page.hasAfter = value.hasAfter
@@ -1858,91 +1939,95 @@ export async function loadActivity(
       }),
     }
   }
-  for (const row of page.rows) {
-    if (row.kind !== 'task' || !page.expanded.includes(row.name)) continue
-    try {
-      const value = await taskPage(row.name)
-      noteEnd(seen, row.name, value)
-      page.branches[row.name] = {
-        total: value.total.toString(),
-        offset: Number(value.offset),
-        anchorUnavailable: value.anchorUnavailable,
-        rows: value.interactions.map((interaction, index): ActivityRow => ({
-          ...(interaction.run
-            ? {
-                ...runView(interaction.run),
-                kind: 'run' as const,
-                submission: interactionView(interaction),
-              }
-            : toolRow(interaction)),
-          position: Number(value.offset) + index,
-        })),
-        next: value.nextAfter,
-        unavailable: false,
-      }
-    } catch (error) {
-      if (!unavailable(error)) throw error
-      page.branches[row.name] = missingBranch()
+  const tasks = page.rows.flatMap((row) => (row.kind === 'task' ? [row.name] : []))
+  // An open Task retains its waterfall even when the filter leaves it out of the list.
+  const open = page.selectedRow
+  const openTask = open?.kind === 'task' ? open.name : open && 'task' in open ? open.task : ''
+  if (page.query && openTask && !tasks.includes(openTask)) tasks.push(openTask)
+  const expandedTasks = tasks.filter((name) => page.expanded.includes(name))
+  for (const [name, value] of await readExpansionWave(expandedTasks, taskPage)) {
+    if (!value) {
+      page.branches[name] = missingBranch()
+      continue
+    }
+    noteEnd(seen, name, value)
+    page.branches[name] = {
+      total: value.total.toString(),
+      offset: Number(value.offset),
+      anchorUnavailable: value.anchorUnavailable,
+      rows: value.interactions.map((interaction, index): ActivityRow => ({
+        ...(interaction.run
+          ? {
+              ...runView(interaction.run),
+              kind: 'run' as const,
+              submission: interactionView(interaction),
+            }
+          : toolRow(interaction)),
+        position: Number(value.offset) + index,
+      })),
+      next: value.nextAfter,
+      unavailable: false,
     }
   }
   // A snapshot of the records you watch holds only those, not the newest page.
   const newestPage = reading && !reading.followRoot ? undefined : page.rows
   const liveLatest = await liveLatestWork(page, newestPage, seen, query, api, scope, signal)
   if (liveLatest) page.liveLatest = liveLatest
+  const liveScope = liveScopeOf(query.get('live'))
+  if (page.query && liveScope && liveScope !== 'latest')
+    page.liveExcluded = !(await filterListsSelected(page, api, scope, signal))
   // Expanded executions stay represented even outside their Task's active child viewport.
   // Their owning read supplies the authorized association and ordinal; references never pin content.
-  for (const name of page.expanded.filter((value) => recordKind(value) === 'run')) {
-    let row = [...page.rows, ...Object.values(page.branches).flatMap((branch) => branch.rows)].find(
+  const knownRows = loadedRows(page)
+  const hasAvailableTaskBranch = tasks.some(
+    (task) => page.branches[task] && !page.branches[task].unavailable,
+  )
+  const expandedRuns = page.expanded.flatMap((name) => {
+    if (recordKind(name) !== 'run') return []
+    const row = knownRows.find(
       (item): item is Extract<ActivityRow, { kind: 'run' }> =>
         item.kind === 'run' && item.name === name,
     )
-    if (
-      !row &&
-      !page.rows.some(
-        (parent) =>
-          parent.kind === 'task' &&
-          page.branches[parent.name] &&
-          !page.branches[parent.name].unavailable,
-      )
-    )
-      continue
-    try {
-      const value = await runPage(name)
-      if (!row) {
-        const parent = value.run?.task && page.branches[value.run.task]
-        if (!parent || parent.unavailable || !value.run || value.submission?.position === undefined)
-          continue
-        row = {
-          ...runView(value.run),
-          kind: 'run',
-          submission: interactionView(value.submission),
-          position: Number(value.submission.position),
-        }
-        parent.rows.push(row)
-        parent.rows.sort((a, b) => (a.position ?? 0) - (b.position ?? 0))
-      }
-      page.branches[name] = executionBranch(value, { ...row, run: row.name })
-    } catch (error) {
-      if (!unavailable(error)) throw error
+    return row || hasAvailableTaskBranch ? [{ name, row }] : []
+  })
+  for (const [{ name, row: existingRow }, value] of await readExpansionWave(expandedRuns, (item) =>
+    runPage(item.name),
+  )) {
+    let row = existingRow
+    if (!value) {
       if (row) page.branches[name] = missingBranch()
+      continue
     }
+    if (!row) {
+      const parent = value.run?.task && page.branches[value.run.task]
+      if (!parent || parent.unavailable || !value.run || value.submission?.position === undefined)
+        continue
+      row = {
+        ...runView(value.run),
+        kind: 'run',
+        submission: interactionView(value.submission),
+        position: Number(value.submission.position),
+      }
+      parent.rows.push(row)
+      parent.rows.sort((a, b) => (a.position ?? 0) - (b.position ?? 0))
+    }
+    page.branches[name] = executionBranch(value, { ...row, run: row.name })
   }
   // An expanded tool call holds the calls its body made. It loads once the window that holds
   // it has, so an outer call loads before the calls inside it.
   const expandedCalls = page.expanded.filter((value) => recordKind(value) === 'invocation')
-  for (let loading = true; loading;) {
-    loading = false
-    const shown = [...page.rows, ...Object.values(page.branches).flatMap((branch) => branch.rows)]
-    for (const name of expandedCalls) {
+  for (;;) {
+    const shown = loadedRows(page)
+    const wave = expandedCalls.flatMap((name) => {
+      if (page.branches[name]) return []
       const row = shown.find((item) => item.name === name)
-      if (page.branches[name] || !row || row.kind !== 'invocation' || !expandable(row)) continue
-      loading = true
-      try {
-        page.branches[name] = executionBranch(await runPage(row.run, name), row)
-      } catch (error) {
-        if (!unavailable(error)) throw error
-        page.branches[name] = missingBranch()
-      }
+      return row?.kind === 'invocation' && expandable(row) ? [{ name, row }] : []
+    })
+    if (wave.length === 0) break
+    for (const [{ name, row }, value] of await readExpansionWave(wave, (call) =>
+      runPage(call.row.run, call.name),
+    )) {
+      page.branches[name] = value ? executionBranch(value, row) : missingBranch()
     }
   }
   // Emissions normalize the server request's tree state, not the browser URL. Preserve
@@ -1968,8 +2053,7 @@ export function loadRunActivity(
   params: { workspace: string; run: string },
 ) {
   const workspace = workspaceName(params.workspace)
-  if (!RUN_IDENTIFIER.test(params.run))
-    throw new Response('Not found', { status: 404, headers: privateHeaders })
+  if (!RUN_IDENTIFIER.test(params.run)) throw new Response('Not found', { status: 404 })
   return loadActivity(request, api, {
     scope: { workspace },
     run: `${workspace}/runs/${params.run}`,

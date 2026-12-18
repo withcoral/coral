@@ -1,16 +1,18 @@
 use std::sync::Arc;
 
+use super::TestBase;
 use crate::{
     AccessLifecycleModule, DirectoryHook, DirectoryToken, OrganizationPeopleWorkflow, PeopleError,
 };
 use coral_auth::{LoginProvisioning, UserDirectory, VerifiedLogin};
 use coral_db::{Database, UnixNanos, Version};
-use coral_outbound::{Configured, DestinationPolicy, EndpointUrl, NetworkAccess};
-use coral_test_support::{TestDatabase, provision_user};
+use coral_outbound::EndpointUrl;
+use coral_outbound::{Configured, DestinationPolicy, NetworkAccess};
+use coral_test_support::TestDatabase;
 use coral_workspace::{
     AuthenticatedUser, AuthorityRefusal, ChangeContext, EmailAdmission, Error as WorkspaceError,
-    IfMatch, OrganizationModule, OrganizationRole, RequestId, TraceId, UserId, VerifiedUserProfile,
-    WorkspaceDisplayName, WorkspaceModule, WorkspaceRole,
+    IfMatch, InviteMode, OrganizationModule, OrganizationRole, RequestId, TraceId, UserId,
+    VerifiedUserProfile, WorkspaceDisplayName, WorkspaceModule, WorkspaceRole,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
@@ -36,7 +38,7 @@ fn hook(url: &str) -> DirectoryHook {
     DirectoryHook::new(
         policy,
         endpoint,
-        DirectoryToken::new(Zeroizing::new(TOKEN.to_owned())),
+        DirectoryToken::new(Zeroizing::new(TOKEN.to_owned())).unwrap(),
     )
     .unwrap()
 }
@@ -53,17 +55,16 @@ struct PeopleFixture {
 
 impl PeopleFixture {
     async fn new() -> Self {
-        let test_db = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
-        let database = test_db.database();
-        let owner = provision_user(database.clone(), "user:owner", OrganizationRole::Owner).await;
-        let member =
-            provision_user(database.clone(), "user:member", OrganizationRole::Member).await;
+        let base = TestBase::new().await;
+        let owner = base.user("user:owner", OrganizationRole::Owner).await;
+        let member = base.user("user:member", OrganizationRole::Member).await;
+        let organization = base.organization();
         Self {
-            _test_db: test_db,
-            organization: OrganizationModule::new(database.clone()),
-            workspaces: WorkspaceModule::new(database.clone()),
-            user_directory: UserDirectory::new(database.clone()),
-            database,
+            _test_db: base.db,
+            organization,
+            workspaces: base.workspaces,
+            user_directory: UserDirectory::new(base.database.clone()),
+            database: base.database,
             owner,
             member,
         }
@@ -86,21 +87,24 @@ impl PeopleFixture {
     }
 
     async fn snapshot(&self) -> Vec<(UserId, OrganizationRole, bool, Version, Option<String>)> {
-        self.user_directory
-            .list_organization_memberships(&self.owner)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|m| {
-                (
-                    m.membership.user_id().clone(),
-                    m.membership.role(),
-                    m.membership.enabled(),
-                    m.membership.version(),
-                    m.profile.email,
-                )
-            })
-            .collect()
+        coral_test_support::read_pages(coral_workspace::MAX_LIST_PAGE_SIZE, async |request| {
+            self.user_directory
+                .list_organization_memberships(&self.owner, &request)
+                .await
+        })
+        .await
+        .into_iter()
+        .flatten()
+        .map(|m| {
+            (
+                m.membership.user_id().clone(),
+                m.membership.role(),
+                m.membership.enabled(),
+                m.membership.version(),
+                m.profile.email,
+            )
+        })
+        .collect()
     }
 
     async fn provision_oidc(&self, issuer: &str, subject: &str, email: &str) -> UserId {
@@ -140,10 +144,7 @@ impl PeopleFixture {
     }
 
     async fn disable(&self, target: &UserId) {
-        self.organization
-            .set_enabled(&context(&self.owner), target, &IfMatch::any(), false)
-            .await
-            .unwrap();
+        coral_test_support::set_upstream_disabled(&self.database, target, true).await;
     }
 
     async fn make_sole_workspace_owner(&self, target: &UserId) {
@@ -301,11 +302,28 @@ fn directory_hook_redacts_secrets_in_debug_and_people_error_exposes_wrapped_fact
         PeopleError::DirectoryConflict,
         PeopleError::DirectoryRateLimited,
         PeopleError::DirectoryUnavailable,
+        PeopleError::from(coral_auth::credential_links::CredentialLinkError::NotAllowedBySignIn),
     ] {
         assert!(own.database_error().is_none());
         assert!(own.workspace_refusal().is_none());
         let _ = own.into_database_error().unwrap_err();
     }
+    let cl_refusal = PeopleError::from(
+        coral_auth::credential_links::CredentialLinkError::Organization(
+            coral_workspace::Error::WorkspaceArchived,
+        ),
+    );
+    assert_eq!(
+        cl_refusal.workspace_refusal(),
+        Some(AuthorityRefusal::WorkspaceArchived)
+    );
+    let cl_db = PeopleError::from(coral_auth::credential_links::CredentialLinkError::Database(
+        coral_db::Error::WriterBusy,
+    ));
+    assert!(matches!(
+        cl_db.into_database_error(),
+        Ok(coral_db::Error::WriterBusy)
+    ));
 }
 
 // Catches: `OrganizationPeopleWorkflow::remove` holding a database write lock
@@ -327,10 +345,11 @@ async fn people_workflow_holds_no_write_lock_across_http_on_sqlite_and_postgres(
             &context(&f.owner),
             &RequestId::generate(),
             "ada@example.test",
-            EmailAdmission::On,
+            InviteMode::IdentityProvider,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .member;
     let invited_actor = AuthenticatedUser::organization_member(
         invited.membership.user_id().clone(),
         OrganizationRole::Member,
@@ -424,19 +443,34 @@ async fn invite_prechecks_before_http_and_rolls_back_on_directory_refusal() {
     let existing = f.invite_email("held@example.test").await;
     let before = f.snapshot().await;
 
-    for (label, actor, email, admission) in [
-        ("denied", &f.member, "ada@example.test", EmailAdmission::On),
+    for (label, actor, email, mode) in [
+        (
+            "denied",
+            &f.member,
+            "ada@example.test",
+            InviteMode::IdentityProvider,
+        ),
         (
             "admission_off",
             &f.owner,
             "ada@example.test",
-            EmailAdmission::Off,
+            InviteMode::None,
         ),
-        ("invalid", &f.owner, "not-an-email", EmailAdmission::On),
-        ("held", &f.owner, " HELD@example.test ", EmailAdmission::On),
+        (
+            "invalid",
+            &f.owner,
+            "not-an-email",
+            InviteMode::IdentityProvider,
+        ),
+        (
+            "held",
+            &f.owner,
+            " HELD@example.test ",
+            InviteMode::IdentityProvider,
+        ),
     ] {
         let err = workflow
-            .invite(&context(actor), &RequestId::generate(), email, admission)
+            .invite(&context(actor), &RequestId::generate(), email, mode)
             .await
             .unwrap_err();
         assert_invite_denial(&err, label, existing.user_id());
@@ -463,7 +497,7 @@ async fn invite_prechecks_before_http_and_rolls_back_on_directory_refusal() {
                 &context(&f.owner),
                 &req_id,
                 " Ada@Example.test ",
-                EmailAdmission::On,
+                InviteMode::IdentityProvider,
             )
             .await
             .unwrap_err();
@@ -486,10 +520,11 @@ async fn invite_prechecks_before_http_and_rolls_back_on_directory_refusal() {
             &context(&f.owner),
             &req_id,
             " Ada@Example.test ",
-            EmailAdmission::On,
+            InviteMode::IdentityProvider,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .member;
     assert_single_directory_request(
         &server,
         &req_id.to_string(),
@@ -797,5 +832,29 @@ async fn remove_sends_upstream_identifiers_for_each_identity_kind() {
             .await
             .unwrap();
         assert_single_directory_request(&server, &expected_key, &expected_payload).await;
+    }
+}
+
+#[test]
+fn directory_token_accepts_nonempty_visible_ascii_up_to_16_kib_and_redacts_debug() {
+    for valid in ["x", "short-dir-token", TOKEN, &"x".repeat(16 * 1024)] {
+        let token = DirectoryToken::new(Zeroizing::new(valid.to_owned())).expect("valid token");
+        assert_eq!(token.expose(), valid);
+        assert_eq!(format!("{token:?}"), "<redacted>");
+    }
+    for bad in [
+        "",
+        " ",
+        "two words",
+        "line\nbreak",
+        "\x00",
+        "caf\u{e9}",
+        &"x".repeat(16 * 1024 + 1),
+    ] {
+        assert_eq!(
+            DirectoryToken::new(Zeroizing::new(bad.to_owned())).unwrap_err(),
+            coral_credentials::BearerTokenError::InvalidFormat,
+            "{bad:.16}"
+        );
     }
 }

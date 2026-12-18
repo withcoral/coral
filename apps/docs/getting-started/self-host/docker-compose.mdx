@@ -96,9 +96,9 @@ This example runs Postgres in a container. The `pgvector/pgvector` image is Post
 ```yaml
 services:
   postgres:
-    image: pgvector/pgvector:0.8.2-pg17-trixie # Postgres 17 with pgvector
+    image: pgvector/pgvector:0.8.7-pg18-trixie # Postgres 18 with pgvector
     volumes:
-      - postgres-data:/var/lib/postgresql/data
+      - postgres-data:/var/lib/postgresql
       - postgres-socket:/var/run/postgresql
     environment:
       POSTGRES_USER: coral

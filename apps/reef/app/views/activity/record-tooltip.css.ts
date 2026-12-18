@@ -50,6 +50,13 @@ export const parent = style({
   alignItems: 'start',
   gap: 4,
 })
+export const match = style({
+  display: 'grid',
+  gap: 4,
+  paddingTop: 10,
+  borderTop: `1px solid ${theme.stroke.primary}`,
+  color: theme.content.primary,
+})
 export const grid = style({
   paddingTop: 10,
   borderTop: `1px solid ${theme.stroke.primary}`,

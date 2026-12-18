@@ -324,9 +324,12 @@ async fn a_save_outlives_its_failed_run_and_search_finds_it() {
 #[tokio::test]
 async fn a_run_that_ends_while_its_save_compiles_saves_nothing() {
     let (mut scope, _index) = authoring_scope("user:functions-ended").await;
-    scope.fixture.runs.invocation_observer = Arc::new(RunEndsAfterPreparation {
-        clock: scope.fixture.clock.clone(),
-    });
+    scope
+        .fixture
+        .runs
+        .set_invocation_observer(Arc::new(RunEndsAfterPreparation {
+            clock: scope.fixture.clock.clone(),
+        }));
     scope.fixture.serve().await;
     let run = scope.start(&scope.owner, add("people.greet", SOURCE)).await;
     assert_eq!(

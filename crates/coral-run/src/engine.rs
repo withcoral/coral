@@ -1,18 +1,9 @@
-//! Internal compiler adapters for Program Admission, and the host a Run's
-//! Program calls through its Run stream.
+//! Internal compiler adapters for Program Admission and Program completion
+//! projection.
 //!
 //! [`ProgramEngine`] analyzes and compiles a submission through the Coral
-//! Instance's compiler client; a Run Executor executes the package (ADR
-//! 0027). The private host bridge in `engine/host.rs` owns Tool task
-//! spawning, JSON and console projection, safe host-error translation, and
-//! synchronous output calls. The invoker and the output writer ask the Run
-//! stream's loop, which answers at Applied, or at Recorded while the
-//! unrecorded output exceeds the Applied cap; a known Invocation failure is
-//! recorded before its Promise settles. Host defects expose no private
-//! diagnostics; output errors retain their invalid-value, resource-limit, or
-//! uncatchable fatal classification.
-
-pub(crate) mod host;
+//! Instance's compiler client; a Run Executor executes the package over a Run
+//! stream (ADR 0027).
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -151,18 +142,6 @@ pub(crate) fn output_over_budget() -> ExecutionCompletion {
         RunFailureCode::ResourceLimitExceeded,
         "Program output exceeds its limit".to_string(),
     ))
-}
-
-pub(crate) trait Clock: Send + Sync {
-    fn now_unix_nanos(&self) -> Result<i64, String>;
-}
-
-pub(crate) struct SystemClock;
-
-impl Clock for SystemClock {
-    fn now_unix_nanos(&self) -> Result<i64, String> {
-        Ok(coral_db::Clock::now(&coral_db::SystemClock).get())
-    }
 }
 
 /// The engine that compiles through a V8 compiler client.

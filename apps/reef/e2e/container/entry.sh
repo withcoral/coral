@@ -30,6 +30,7 @@ if [[ -f /run/reel-install/ca.pem ]]; then
   export NODE_EXTRA_CA_CERTS=/run/reel-install/ca.pem
 fi
 export E2E_CORAL_BINARY=/opt/reel/coral
+export E2E_PREBUILT_REEF=1
 export E2E_FIXTURE_BIND_HOST=0.0.0.0
 # A cloud cluster reaches the fixtures through a tunnel, under its own name.
 export E2E_FIXTURE_PUBLIC_HOST=${E2E_FIXTURE_PUBLIC_HOST:-sidecar}
@@ -39,7 +40,7 @@ printf '\n8.8.8.8 public-consent.test\n' >> /etc/hosts
 # Database storage and credentials are container-owned. LocalPostgres in run.ts
 # consumes this explicit disposable URL; no daemon socket enters the container.
 if [[ ${REEL_DATABASE:-sqlite} == postgres ]]; then
-  pg_ctlcluster 17 main start
+  pg_ctlcluster 18 main start
   runuser -u postgres -- psql -v ON_ERROR_STOP=1 -c "ALTER USER postgres PASSWORD 'reel';" >/dev/null
   runuser -u postgres -- createdb reel
   export E2E_POSTGRES_URL=postgres://postgres:reel@127.0.0.1/reel

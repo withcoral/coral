@@ -49,10 +49,33 @@ Desktop itself stays running for that; the runtime is not an OS service.
   logout, a restart or a shutdown. On Windows and Linux, Quit stops Coral.
 - The Dock menu on macOS also offers Restart Coral, and the update item in a
   package that can update itself.
-- The tray item, the menu bar item on macOS, offers Open Coral, Start at login
-  and Quit Coral. On Windows a click on it opens the window. Stock GNOME shows
-  no tray item.
+- The tray item, the menu bar item on macOS, offers Open Coral, Show notifications,
+  Start at login where available and Quit Coral. On Windows a click on it opens
+  the window. Stock GNOME shows no tray item.
 - Launching Coral again while it runs opens the window.
+
+### Notifications
+
+Desktop shows requests for approval and account connection even with all
+windows closed. Click a notification to open the request in Coral. You can
+turn off **Show notifications** in the tray, the Coral menu on macOS or the
+File menu elsewhere. The switch starts on and affects only this Desktop
+profile. A separate browser keeps its own settings.
+
+On the macOS Dock and Linux launchers that support badges, the Coral icon
+shows how many requests still need your attention. Each request counts
+once its notification is due. The count replaces the update badge.
+Turning off **Show notifications** clears the count. If an update is ready,
+its badge returns.
+
+Desktop saves your **Show notifications** setting in `desktop.json`. It keeps
+the list of requests it has shown in memory. After a restart, you may see
+another notification for a request that still needs your attention.
+
+If notifications don't appear, allow notifications for Coral in your system
+settings. Check that Do Not Disturb is off. On desktops with a tray, Coral
+also offers **Notification help…** there when the system reports a display
+failure.
 
 ## Lifecycle
 
@@ -89,6 +112,12 @@ starts that runtime and Reef's Vite dev server, with sign-in disabled.
 Development runs on macOS and Linux. On Windows, package the app instead.
 Development keeps its data in `<appData>/com.withcoral.app.dev`, apart from an
 installed app.
+
+On macOS the dev script signs a copy of Electron on first launch. It reuses
+that copy in `node_modules/.cache/coral-dev` for the same Electron version
+and architecture. A later launch removes unfinished copies left by interrupted
+builds. Allow notifications for **Coral Dev** when macOS asks. The installed
+app and other Electron apps keep their own permissions.
 
 The runtime completes provider OAuth on the fixed port 8779. A development
 Desktop, an installed Desktop and a local `coral` runtime cannot run together:
@@ -129,7 +158,10 @@ entry is "Coral". Uninstalling keeps the user's data. Run the installer with
 Desktop's icons use Reef's `public/app-icon.svg` as their source. Run
 `npm run icons --prefix apps/desktop` to regenerate the PNG, ICO and ICNS files,
 and the macOS menu bar's template images (`trayTemplate.png`). It also writes
-Reef's `public/favicon.ico` from `public/favicon.svg`.
+Reef's `public/favicon.ico` from `public/favicon.svg`, and the web app icons
+`public/icon-512.png`, `public/icon-maskable-512.png` and `public/icon-192.png`.
+The converter writes no 192 pixel image, so the script scales `icon-512.png`
+down.
 Desktop enlarges the mark by 35% within the same tile. The macOS icons add
 transparent padding around the flat artwork.
 
@@ -142,6 +174,21 @@ with the coral symbol from withcoral.com. After you change it, run
 The Reel `desktop` suite drives the packaged Linux app. The Desktop on Windows
 workflow also drives the installed Windows app. See
 [Reel's run guide](../reef/e2e/README.md).
+
+Reel replaces the native display calls. To check real banners on macOS and
+Windows, use a signed build with system notifications allowed. Turn on
+**Show notifications**. Close all Coral windows before each check.
+
+1. Start a tool call that needs approval. Click the banner and check that
+   Coral opens the correct approval request. Decline the request and check
+   whether the system removes the notification.
+2. Start a tool call that requires you to connect an account. Leave the
+   request unanswered for at least 10 seconds. Click the banner and check
+   that Coral opens the account page for the correct provider and workspace.
+   Connect the account and check whether the system removes the notification.
+3. Turn off **Show notifications**. Trigger a new request of each kind.
+   Leave both unanswered past the 10-second delay and check that no banner
+   appears.
 
 ## Releases
 
@@ -169,9 +216,17 @@ Each platform job stages and builds with no credentials. Then
 A release build fails when a credential is missing. xtask also checks that each
 feed matches its packages and that the packed `app-update.yml` names the v1
 feed. The workflow uploads every asset to a draft release and publishes it last.
-The runtime and coral-web images ship in the same release. The workflow builds,
-tests and signs them by digest, and the last job tags them just before it
-publishes the draft, so no artifact is visible until every artifact passed.
+Coral, the Run Executor and coral-web ship in the same release. The workflow
+builds, tests and signs each image by digest. The last job tags them just
+before it publishes the draft.
+
+On the first push of `ghcr.io/withcoral/coral-run-executor`, set the package
+visibility to public so the install checks can pull it by digest. Keep
+`coral-run-executor-staging` internal. CI tests all three Staging images by
+digest and signs and tags them only after the required checks pass.
+Cloud still receives two digests while its pinned chart runs both roles
+from the Coral image. Grant Cloud read access to `coral-run-executor-staging`
+and pin a published chart with `runExecutors.image` before switching dispatch.
 
 The tag, `Cargo.toml` and `package.json` must name one version.
 release-please moves them together. To cut a beta, merge a commit with the
@@ -200,10 +255,12 @@ The release GitHub App needs contents write access to `withcoral/coral-releases`
 A release package checks the feed at launch and every four hours, and
 downloads a new version in the background. When the download is ready, a
 notification says so, and the update menu item becomes Restart to Update. The
-item is in the Coral menu on macOS and in the Help menu elsewhere. While the
-update waits, the Dock icon shows a badge on macOS while Coral is in the Dock,
-as do Linux launchers that support badges. The tray menu starts with Restart to Update, the tray tooltip
-names the version, and the macOS menu bar item shows a dot.
+item is in the Coral menu on macOS and in the Help menu elsewhere.
+
+When there is no [request count](#notifications), a ready update adds a dot
+to the Coral icon in the macOS Dock or a **1** on Linux launchers that
+support badges. The tray menu starts with Restart to Update, the tray
+tooltip names the version, and the macOS menu bar item shows a dot.
 
 - Choose Restart to Update, or select the notification, to install now.
   Desktop stops the runtime and Reef, hands the update to the platform
@@ -220,9 +277,9 @@ Desktop keeps everything under `<appData>/com.withcoral.app`, which is
 
 - `runtime/`: the runtime's state. Desktop rewrites `runtime/config.toml` on
   every launch.
-- `desktop.json`: the kept MCP and Reef ports, the background notice, and the
+- `desktop.json`: the kept MCP and Reef ports, the background notice, the notification switch and the
   database and search settings, if you set them. See [Ports](#ports),
-  [Background](#background), [Database](#database) and
+  [Background](#background), [Notifications](#notifications), [Database](#database) and
   [Semantic search](#semantic-search).
 - `logs/`: `coral.log`, `reef.log` and `desktop.log`, Desktop's own record of
   starts, failures and restarts. Help > Show logs opens this folder. A log

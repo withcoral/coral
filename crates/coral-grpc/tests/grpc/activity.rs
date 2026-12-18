@@ -30,15 +30,8 @@ async fn activity_watch_is_reef_only_and_stops_when_current_user_authority_is_lo
         .unwrap()
         .into_inner();
     assert!(stream.message().await.unwrap().unwrap().changed);
-    coral_workspace::OrganizationModule::new(f.database.database())
-        .set_enabled(
-            &super::change(&f.owner),
-            f.member.user_id(),
-            &IfMatch::any(),
-            false,
-        )
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&f.database.database(), f.member.user_id(), true)
+        .await;
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             match stream.message().await {
@@ -614,6 +607,70 @@ async fn retained_windows_are_bounded_current_authorized_selections_not_payload_
     }
 }
 
+/// coral-task owns what an intent query matches
+/// (`a_query_keeps_tasks_whose_intent_or_run_submission_intent_contains_it`).
+/// This checks the query's request rule and the projection of what matched.
+#[tokio::test]
+async fn a_root_query_is_bounded_and_each_task_says_what_matched_it() {
+    let f = Fixture::new().await;
+    let actor = AuthenticatedPrincipal::user(f.member.clone());
+    let goal = f.task(&actor).await;
+    let call = coral_task::AttributedCommand::new(
+        actor.clone(),
+        f.workspace.id().clone(),
+        goal.id().clone(),
+        coral_task::TaskIntent::parse("Reconcile the ledger").unwrap(),
+    );
+    let run = evidence::task_commands(&f)
+        .submit(&call, "return 1;", 60_000)
+        .await
+        .unwrap()
+        .run_id()
+        .clone();
+    f.settle(&actor, &run).await;
+    let mut client = f.activity();
+    let token = f.token(&f.member, "reef");
+    let mut read = async |query: &str| {
+        client
+            .browse_activity_roots(request(
+                wire::BrowseActivityRootsRequest {
+                    query: query.to_owned(),
+                    ..Default::default()
+                },
+                &token,
+                "reef",
+            ))
+            .await
+            .map(tonic::Response::into_inner)
+    };
+    for (query, matched) in [
+        ("", (None, 0, "")),
+        ("private", (Some(true), 0, "")),
+        ("LEDGER", (Some(false), 1, "Reconcile the ledger")),
+    ] {
+        let page = read(query).await.unwrap();
+        let [root] = page.roots.as_slice() else {
+            panic!("the one Task for {query:?}: {page:?}")
+        };
+        let Some(wire::activity_root::Record::Task(task)) = &root.record else {
+            panic!("Task root")
+        };
+        assert_eq!(
+            (
+                task.intent_matches,
+                task.matching_run_count,
+                task.matching_run_intent.as_str(),
+            ),
+            matched,
+            "query {query:?}"
+        );
+    }
+    assert_eq!(
+        read("ab").await.unwrap_err().code(),
+        tonic::Code::InvalidArgument
+    );
+}
+
 #[tokio::test]
 async fn activity_transport_keeps_personal_history_private_and_mcp_unreachable() {
     let f = Fixture::new().await;
@@ -699,4 +756,92 @@ async fn activity_transport_keeps_personal_history_private_and_mcp_unreachable()
             .code(),
         tonic::Code::PermissionDenied
     );
+}
+
+#[tokio::test]
+async fn web_push_is_reef_only_and_keeps_subscription_details_out_of_errors() {
+    let start = super::CLOCK_STARTS[0];
+    let clock = coral_test_support::ManualClock::starting_at(start);
+    let f = Fixture::at(clock.clone()).await;
+    let mut client = f.activity();
+    let token = f.token(&f.member, "reef");
+    let key = wire::GetWebPushKeyRequest {};
+    assert_eq!(
+        client
+            .get_web_push_key(request(key, &f.token(&f.member, "mcp"), "mcp"))
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::PermissionDenied
+    );
+    let public_key = client
+        .get_web_push_key(request(key, &token, "reef"))
+        .await
+        .unwrap()
+        .into_inner()
+        .public_key;
+    assert_eq!(public_key.len(), 87);
+    let endpoint = "https://fcm.googleapis.com/send/secret".to_owned();
+    let db = f.database.database();
+    let session = coral_auth::user_tokens::test_web_session_digest(&db, f.member.user_id(), start)
+        .await
+        .unwrap();
+    let register = |subscription| wire::RegisterWebPushRequest {
+        subscription: Some(subscription),
+        web_session_digest: session.clone(),
+    };
+    let mut browser = wire::WebPushSubscription {
+        endpoint: endpoint.clone(),
+        p256dh: "BLn9b-VR0ca83knDNZ32dCHGyjJp-1riX9ZTN40MqV8K_LpQmLqxC_DoHvqvFXO_nGdAB4W9dogZb_sM-uV4JbY".into(),
+        auth: "bad-secret".into(),
+    };
+    let refused = client
+        .register_web_push(request(register(browser.clone()), &token, "reef"))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::InvalidArgument);
+    assert_eq!(refused.message(), "INVALID_WEB_PUSH_KEYS");
+    browser.auth = "_ordMnz7uTCmrpBTeUV4Bw".into();
+    clock.advance(std::time::Duration::from_millis(1));
+    client
+        .register_web_push(request(register(browser.clone()), &token, "reef"))
+        .await
+        .unwrap();
+    let owner = f.token(&f.owner, "reef");
+    let mismatch = client
+        .register_web_push(request(register(browser.clone()), &owner, "reef"))
+        .await
+        .unwrap_err();
+    assert_eq!(mismatch.code(), tonic::Code::PermissionDenied);
+    let missing_session = client
+        .renew_web_push(request(
+            wire::RenewWebPushRequest {
+                subscription: Some(browser.clone()),
+                web_session_digest: String::new(),
+            },
+            &token,
+            "reef",
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(missing_session.code(), tonic::Code::PermissionDenied);
+    client
+        .renew_web_push(request(
+            wire::RenewWebPushRequest {
+                subscription: Some(browser),
+                web_session_digest: session,
+            },
+            &token,
+            "reef",
+        ))
+        .await
+        .unwrap();
+    client
+        .remove_web_push(request(
+            wire::RemoveWebPushRequest { endpoint },
+            &token,
+            "reef",
+        ))
+        .await
+        .unwrap();
 }

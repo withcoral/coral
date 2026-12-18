@@ -1,9 +1,21 @@
 import {
+  CloudExecutionsPausedReason,
   Edition,
   EnterpriseFeatureState,
   type GetEditionResponse,
 } from '@/generated/coral/management/v1/edition_pb'
-import type { EditionView, EnterpriseFeatureView } from './edition'
+import type { CloudPausedReason, EditionView, EnterpriseFeatureView } from './edition'
+
+export function cloudPausedReason(reason: CloudExecutionsPausedReason): CloudPausedReason | null {
+  switch (reason) {
+    case CloudExecutionsPausedReason.PAYMENT_REQUIRED:
+      return 'payment_required'
+    case CloudExecutionsPausedReason.SPEND_LIMIT_REACHED:
+      return 'spend_limit_reached'
+    default:
+      return null
+  }
+}
 
 /**
  * What Reef shows of Coral's answer. A state newer than this Reef reads as
@@ -18,5 +30,10 @@ export function editionView(response: GetEditionResponse): EditionView {
       displayName: feature.displayName,
       state: feature.state === EnterpriseFeatureState.ENABLED ? 'enabled' : 'needs_enterprise',
     })),
+    ...(response.cloudManaged && {
+      cloudManaged: true,
+      executionsPausedReason: cloudPausedReason(response.executionsPausedReason),
+      organizationName: response.organizationName,
+    }),
   }
 }

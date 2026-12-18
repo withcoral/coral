@@ -1,13 +1,18 @@
 //! Run-owned source-free projections. Only repositories compose the position facet.
 use std::collections::{BTreeMap, HashMap};
 
-use crate::{Error, InvocationStatus, InvocationSummary, RunSummary};
+use crate::{Error, InvocationStatus, InvocationSummary, RunSummaries, RunSummary};
 use coral_catalog::AuthoredToolKind;
 use coral_db::{Transaction, col};
 use coral_workspace::{HistoryAuthority, WorkspaceId};
 use sea_query::{
     Alias, Cond, Expr, ExprTrait as _, Func, IntoColumnRef as _, JoinType, Query, SelectStatement,
     SimpleExpr,
+};
+
+pub use crate::required_actions_repository::{
+    NOTIFICATION_QUEUE, notification_recipient_column, notification_recipient_waits,
+    notification_recipients,
 };
 
 /// Authorized source-free Run positions for upper-owner grouping in the same snapshot.
@@ -133,13 +138,11 @@ pub(super) async fn invoking_authority_current(
 pub(crate) fn running() -> SimpleExpr {
     col("r", "state").eq(crate::RunState::Running.as_storage_str())
 }
-/// A Run that still takes human actions, as recorded: running with no
-/// termination intent (its deadline ends it only once the loop records the
-/// timeout), under an invoking authority current at `now`.
+/// A Run that still takes human actions, as recorded: running (its deadline
+/// ends it only once the loop or sweeper records the timeout), under an
+/// invoking authority current at `now`.
 pub(super) fn active_run(now: i64) -> SimpleExpr {
-    running()
-        .and(col("r", "termination_kind").is_null())
-        .and(invoking_authority(now))
+    running().and(invoking_authority(now))
 }
 fn duration(table: &str, start: &str, end: &str, now: i64) -> SimpleExpr {
     Expr::expr(Func::coalesce([col(table, end), Expr::val(now)])).sub(col(table, start))
@@ -326,26 +329,6 @@ pub(crate) async fn run_summary(
     restrict(&mut select, authority);
     let row: RunRow = tx.fetch_optional(select).await?.ok_or(Error::RunNotFound)?;
     row.decode()
-}
-
-/// The summaries of one page's Runs, read in one statement.
-pub(crate) struct RunSummaries(HashMap<(WorkspaceId, crate::RunId), RunSummary>);
-
-impl RunSummaries {
-    /// The summary of the Run `id` in `workspace`.
-    /// # Errors
-    /// [`Error::RunNotFound`] for a Run the read did not name or that its
-    /// authority does not cover, as [`run_summary`] answers.
-    pub(crate) fn of(
-        &self,
-        workspace: &WorkspaceId,
-        id: &crate::RunId,
-    ) -> Result<RunSummary, Error> {
-        self.0
-            .get(&(workspace.clone(), id.clone()))
-            .cloned()
-            .ok_or(Error::RunNotFound)
-    }
 }
 
 /// Reads the summary of each of `runs` that `authority` covers, as

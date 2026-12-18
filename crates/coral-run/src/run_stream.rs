@@ -1,8 +1,8 @@
 //! Coral's side of a Run stream: the transient work of one open stream.
 //! `Open` is answered by the Run row; `Loaded` rechecks the Principal's
-//! authority and commits the start chunk; then the loop commits
-//! the Program's requests, in number order, with the stream in place of the
-//! in-process isolate ([`program`]).
+//! authority and commits the start chunk; then the loop commits the
+//! Program's requests, in number order, as the stream reader dispatches
+//! them ([`program`]).
 //!
 //! The `Open` of a started Run reopens its stream on this Coral Instance
 //! ([`reopen`]).
@@ -347,7 +347,7 @@ impl RunModule {
         // The package and the linked Tools are written once, at acceptance:
         // no snapshot is needed to read them beside the row.
         let Some((run, package)) =
-            run_repository::find_taken(&self.database, run_id, claim_id).await?
+            run_repository::find_taken(&self.shared.database, run_id, claim_id).await?
         else {
             return Ok(None);
         };
@@ -355,7 +355,7 @@ impl RunModule {
             return Ok(Some((run, None)));
         }
         let linked =
-            run_repository::linked_tools(&self.database, &run.workspace_id, &run.id).await?;
+            run_repository::linked_tools(&self.shared.database, &run.workspace_id, &run.id).await?;
         Ok(Some((run, Some((package, linked)))))
     }
 
@@ -392,7 +392,7 @@ impl RunModule {
         reread: bool,
         started_at: &std::sync::atomic::AtomicI64,
     ) -> Result<Start, Error> {
-        let mut transaction = self.database.begin().await?;
+        let mut transaction = self.shared.database.begin().await?;
         let run = if reread {
             let Some(run) = run_repository::find_exact_in_transaction(
                 &mut transaction,
@@ -440,12 +440,7 @@ impl RunModule {
         resumed: bool,
         started_at: &std::sync::atomic::AtomicI64,
     ) -> Result<Start, Error> {
-        let checked_at = self.now()?.max(run.accepted_at_unix_nanos);
-        if resumed && run.termination.is_some() {
-            // An older build recorded a termination: no Program starts on it.
-            transaction.commit().await?;
-            return Ok(Start::Unavailable("the Run is being terminated"));
-        }
+        let checked_at = self.now().max(run.accepted_at_unix_nanos);
         // A start mark that landed unanswered may have outlived its
         // deadline meanwhile: the Run times out, unstarted.
         if resumed && run.deadline_passed(checked_at) {
@@ -454,6 +449,7 @@ impl RunModule {
             return Ok(Start::Ended(WireEnd::TimedOut));
         }
         let checked = self
+            .shared
             .workspaces
             .check_run_start_in_transaction(
                 &mut transaction,
@@ -465,7 +461,7 @@ impl RunModule {
             .map_err(Error::from);
         // The start mark is dated after the recheck's holds, and authority
         // must still hold at that instant.
-        let now = self.now()?.max(checked_at);
+        let now = self.now().max(checked_at);
         let authority = checked.and_then(|(actor, evidence)| {
             evidence
                 .require_current_at(coral_db::UnixNanos::new(now))
@@ -584,7 +580,7 @@ impl RunModule {
                 RunTerminationKind::Interrupted.outcome()
             }
         };
-        let mut transaction = self.database.begin().await?;
+        let mut transaction = self.shared.database.begin().await?;
         let Some(run) = run_repository::find_exact_in_transaction(
             &mut transaction,
             &taken.workspace_id,
@@ -602,7 +598,7 @@ impl RunModule {
             transaction.commit().await?;
             return Ok(WireEnd::NotHeld);
         }
-        let now = self.now()?.max(run.accepted_at_unix_nanos);
+        let now = self.now().max(run.accepted_at_unix_nanos);
         run_repository::finish_taken_run(&mut transaction, &run, claim_id, &outcome, now).await?;
         transaction.commit().await?;
         crate::trace::record_run_end(&run, &RunEnd::Unstarted(&outcome), now);

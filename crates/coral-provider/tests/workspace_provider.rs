@@ -59,6 +59,24 @@ async fn setup(
     setup_from(providers, actor, workspace, SOURCE).await
 }
 
+async fn listed_providers(
+    providers: &ProviderModule,
+    actor: &AuthenticatedUser,
+    workspace: &WorkspaceId,
+) -> Vec<coral_provider::Provider> {
+    providers
+        .published_providers(
+            &coral_workspace::AuthenticatedPrincipal::user(actor.clone()),
+            workspace,
+            coral_db::UnixNanos::new(20),
+        )
+        .await
+        .expect("list Workspace Providers")
+        .into_iter()
+        .map(|published| published.provider)
+        .collect()
+}
+
 async fn setup_from(
     providers: &ProviderModule,
     actor: &AuthenticatedUser,
@@ -66,10 +84,13 @@ async fn setup_from(
     source: &str,
 ) -> coral_provider::ProviderSetup {
     let setup = providers
-        .create_openapi_setup(
+        .prepare_setup(
             &context(actor),
             workspace,
-            OpenApiDocument::parse(source).expect("valid OpenAPI fixture"),
+            coral_provider::ProviderSetupSource::OpenApiDocument(
+                OpenApiDocument::parse(source).expect("valid OpenAPI fixture"),
+            ),
+            None,
         )
         .await
         .expect("prepare Workspace Setup");
@@ -178,10 +199,7 @@ async fn one_provider_owns_namespace_lifecycle_and_retained_generation() {
     assert_eq!(provider.account_setting_version(), 1);
     assert_eq!(provider.access().id(), provider.id());
     assert_eq!(
-        providers
-            .inspect_providers(&actor, workspace.id())
-            .await
-            .unwrap(),
+        listed_providers(&providers, &actor, workspace.id()).await,
         std::slice::from_ref(provider)
     );
 
@@ -279,10 +297,7 @@ async fn one_provider_owns_namespace_lifecycle_and_retained_generation() {
         .skip_search();
     assert_eq!(conflict.outcome(), ProviderPublicationOutcome::Failed);
     assert_eq!(
-        providers
-            .inspect_providers(&actor, workspace.id())
-            .await
-            .unwrap(),
+        listed_providers(&providers, &actor, workspace.id()).await,
         std::slice::from_ref(&updated)
     );
     let events = providers
@@ -300,24 +315,16 @@ async fn one_provider_owns_namespace_lifecycle_and_retained_generation() {
         .unwrap();
     assert_eq!(disabled.state(), ProviderState::Disabled);
     assert_eq!(
-        providers
-            .inspect_providers(&actor, workspace.id())
-            .await
-            .unwrap(),
+        listed_providers(&providers, &actor, workspace.id()).await,
         std::slice::from_ref(&disabled),
         "disablement keeps the Provider identity"
     );
     assert_eq!(
         providers
-            .inspect_tool(
-                &actor,
-                workspace.id(),
-                provider.id(),
-                &coral_catalog::ToolKey::parse("forecast").unwrap(),
-            )
+            .inspect_tool_summary(&actor, workspace.id(), provider.id(), "forecast")
             .await
             .unwrap()
-            .key()
+            .key
             .as_str(),
         "forecast",
         "disablement does not hide administrative catalog inspection"
@@ -372,10 +379,7 @@ async fn one_provider_owns_namespace_lifecycle_and_retained_generation() {
         .unwrap();
     assert_eq!(restored.state(), ProviderState::Active);
     assert_eq!(
-        providers
-            .inspect_providers(&actor, workspace.id())
-            .await
-            .unwrap(),
+        listed_providers(&providers, &actor, workspace.id()).await,
         std::slice::from_ref(&restored),
         "restoration keeps the Provider identity"
     );
@@ -420,10 +424,7 @@ async fn one_provider_owns_namespace_lifecycle_and_retained_generation() {
         .unwrap()
         .skip_search();
     assert_eq!(
-        providers
-            .inspect_providers(&actor, workspace.id())
-            .await
-            .unwrap(),
+        listed_providers(&providers, &actor, workspace.id()).await,
         [] as [coral_provider::Provider; 0]
     );
     let retained_after_deletion = async || {
@@ -720,10 +721,13 @@ async fn existing_caller_binding_uses_the_workspace_provider_address() {
         .unwrap();
     let source = SOURCE.replace("\"security\":[]", "\"security\":[{\"bearer\":[]}],\"components\":{\"securitySchemes\":{\"bearer\":{\"type\":\"http\",\"scheme\":\"bearer\"}}}");
     let setup = providers
-        .create_openapi_setup(
+        .prepare_setup(
             &context(&actor),
             workspace.id(),
-            OpenApiDocument::parse(&source).unwrap(),
+            coral_provider::ProviderSetupSource::OpenApiDocument(
+                OpenApiDocument::parse(&source).unwrap(),
+            ),
+            None,
         )
         .await
         .unwrap();
@@ -791,13 +795,6 @@ async fn existing_caller_binding_uses_the_workspace_provider_address() {
     assert_eq!(Some(account.id), connected.account_id);
     assert_eq!(account.state, coral_provider::account::AccountState::Ready);
     let account_id = connected.account_id.unwrap();
-    assert!(
-        !accounts
-            .credential_status(&context(&actor), workspace.id(), provider.id(), account_id)
-            .await
-            .unwrap()
-            .requires_authorization
-    );
     let other = provision_user(
         database.clone(),
         "user:other-account-owner",
@@ -828,7 +825,14 @@ async fn existing_caller_binding_uses_the_workspace_provider_address() {
     );
     assert!(matches!(
         accounts
-            .credential_status(&context(&other), workspace.id(), provider.id(), account_id)
+            .start_reconnect(
+                &context(&other),
+                workspace.id(),
+                provider.id(),
+                account_id,
+                ManagementRequestId::parse(&coral_test_support::fixture_request_id()).unwrap(),
+                None,
+            )
             .await,
         Err(coral_provider::Error::AccountNotFound)
     ));
@@ -973,10 +977,13 @@ async fn foreign_workspace_mutations_are_denied_and_change_nothing() {
     // a pending Setup, all in the home Workspace.
     let source = SOURCE.replace("\"security\":[]", "\"security\":[{\"bearer\":[]}],\"components\":{\"securitySchemes\":{\"bearer\":{\"type\":\"http\",\"scheme\":\"bearer\"}}}");
     let published = providers
-        .create_openapi_setup(
+        .prepare_setup(
             &context(&actor),
             home.id(),
-            OpenApiDocument::parse(&source).unwrap(),
+            coral_provider::ProviderSetupSource::OpenApiDocument(
+                OpenApiDocument::parse(&source).unwrap(),
+            ),
+            None,
         )
         .await
         .unwrap();
@@ -1043,10 +1050,7 @@ async fn foreign_workspace_mutations_are_denied_and_change_nothing() {
         .revision;
 
     let observe = async |workspace: &WorkspaceId| WorkspaceState {
-        providers: providers
-            .inspect_providers(&actor, workspace)
-            .await
-            .unwrap(),
+        providers: listed_providers(&providers, &actor, workspace).await,
         events: providers
             .list_lifecycle_events(&actor, workspace)
             .await
@@ -1235,10 +1239,7 @@ async fn display_names_reject_control_and_format_characters() {
         "{rejected:?}"
     );
     assert_eq!(
-        providers
-            .inspect_providers(&actor, workspace.id())
-            .await
-            .unwrap(),
+        listed_providers(&providers, &actor, workspace.id()).await,
         [] as [coral_provider::Provider; 0]
     );
     assert_eq!(

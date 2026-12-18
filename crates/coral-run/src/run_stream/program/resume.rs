@@ -5,49 +5,50 @@
 //! ignores an answer it has.
 
 use std::collections::HashMap;
-use std::sync::PoisonError;
+use std::sync::Arc;
 
-use coral_run_executor::wire::v1::{Permitted, invocation_result};
-use coral_v8::ToolHostError;
+use coral_catalog::ExecutionBinding;
+use coral_run_executor::wire::v1::{
+    CoralFailure as WireCoralFailure, Fatal, Permitted, UpstreamOutcome, invocation_result,
+};
 
-use super::{Performed, Reader, failure, send_outcome, send_result};
-use crate::CoralFailure;
-use crate::engine::host::Resumed;
+use super::{Performed, Reader, send_outcome};
+use crate::invocation::ToolBody;
+use crate::invocation_lifecycle::InvocationState;
 use crate::invocation_repository::RecordedOutcome;
 use crate::run_stream::Resume;
-use crate::types::LinkedTool;
+use crate::{CoralFailure, InvocationId};
 
 impl Reader {
     /// Starts after `resume`'s watermark, with its open Invocations taken
     /// back and its answered requests answered again.
-    pub(super) fn resume(&mut self, resume: Resume, linked: &HashMap<String, LinkedTool>) {
+    pub(super) fn resume(&mut self, resume: Resume) {
         self.last = resume.watermark;
         self.covered = resume.watermark;
         self.completed.extend(resume.ended_performs);
         // Each request's recorded end, `None` while open, and whether it is
         // a Perform, whose permit is never a value.
         let mut ends: HashMap<u64, (Option<RecordedOutcome>, bool)> = HashMap::new();
-        let mut open = Vec::new();
+        // Open Invocations in admission order, so a body's call follows its body.
+        let mut bodies: HashMap<InvocationId, Arc<ToolBody>> = HashMap::new();
         for (mut row, target) in resume.invocations {
-            let performs = linked.contains_key(&row.call_path);
-            ends.insert(row.request_number, (row.outcome.take(), performs));
-            if target.is_some() {
-                open.push((row, target));
-            }
-        }
-        for resumed in self.host.resume(open) {
-            match resumed {
-                Resumed::Performed(number, completion) => {
-                    self.performed
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .insert(
-                            number,
-                            Performed {
-                                body: completion.body_calls(),
-                                completion,
-                            },
-                        );
+            let linked_perform = self.linked_snapshots.contains_key(&row.call_path);
+            ends.insert(row.request_number, (row.outcome.take(), linked_perform));
+            let Some(target) = target else {
+                continue;
+            };
+            let number = row.request_number;
+            let body = row
+                .parent
+                .as_ref()
+                .and_then(|parent| bodies.get(parent))
+                .cloned();
+            let performs = matches!(target.tool().execution_binding(), ExecutionBinding::Code(_));
+            match (row.state, performs) {
+                (InvocationState::Dispatching, true) => {
+                    let performed = self.invoker.resumed_perform(&row, target, body.as_ref());
+                    bodies.insert(row.id.clone(), performed.body());
+                    self.performed.insert(number, Performed::new(performed));
                     send_outcome(
                         &self.link,
                         number,
@@ -55,8 +56,20 @@ impl Reader {
                         invocation_result::Outcome::Permitted(Permitted {}),
                     );
                 }
-                Resumed::Answer(number, answer) => self.answer(number, answer),
-                Resumed::Permit(number, permit) => self.permit(number, permit),
+                (InvocationState::Pending, true) => {
+                    let invoker = self.invoker.clone();
+                    self.spawn_permit(number, async move {
+                        invoker.resume_perform(&row, target, body.as_ref()).await
+                    });
+                }
+                (InvocationState::Pending, false) => {
+                    let invoker = self.invoker.clone();
+                    self.spawn_answer(number, async move {
+                        invoker.resume_invoke(&row, target, body.as_ref()).await
+                    });
+                }
+                // The reopen settled every other dispatch.
+                (InvocationState::Dispatching | InvocationState::Ended, _) => {}
             }
         }
         for awaited in resume.awaited {
@@ -73,47 +86,53 @@ impl Reader {
                 // Refused before admission: nothing records the answer.
                 None => RecordedOutcome::failed(CoralFailure::InvocationNotAdmitted),
             };
-            let result = self.replayed(outcome);
-            if permits {
-                // A permitted Perform's own end answers its `Complete`.
-                let outcome = match result {
-                    Err(error @ ToolHostError::Rejected { .. }) => failure(error),
-                    Ok(_) | Err(ToolHostError::Upstream { .. } | ToolHostError::Fatal) => {
-                        failure(ToolHostError::Fatal)
-                    }
-                };
-                send_outcome(&self.link, awaited.number, 0, outcome);
-            } else {
-                send_result(&self.link, awaited.number, result);
-            }
+            let (bytes, replayed) = self.replayed(outcome, permits);
+            send_outcome(&self.link, awaited.number, bytes, replayed);
         }
     }
 
     /// What the call that ended as `outcome` answered the Program.
-    fn replayed(&self, outcome: RecordedOutcome) -> Result<String, ToolHostError> {
-        let rejected = |failure: CoralFailure, message: String| ToolHostError::Rejected {
-            code: failure.code().into(),
-            message: message.into(),
-            trace_id: coral_v8::ProgramHost::trace_id(&*self.host),
-            suggestions: Vec::new(),
+    fn replayed(
+        &self,
+        outcome: RecordedOutcome,
+        permits: bool,
+    ) -> (usize, invocation_result::Outcome) {
+        let rejected = |failure: CoralFailure, message: String| {
+            (
+                0,
+                invocation_result::Outcome::CoralFailure(WireCoralFailure {
+                    code: failure.code().to_owned(),
+                    message,
+                    trace_id: self.trace_id.clone().unwrap_or_default(),
+                    suggestions: Vec::new(),
+                }),
+            )
         };
         match outcome {
-            RecordedOutcome::Returned(json) => Ok(json),
+            RecordedOutcome::Returned(json) if !permits => {
+                (json.len(), invocation_result::Outcome::ResultJson(json))
+            }
             RecordedOutcome::Rejected {
                 rejection,
                 outcome_json,
-            } => Err(ToolHostError::Upstream {
-                code: rejection.code().into(),
-                message: rejection.message().into(),
-                outcome_json,
-            }),
-            RecordedOutcome::Failed { failure, message } => Err(rejected(failure, message)),
-            RecordedOutcome::Indeterminate => Err(rejected(
+            } if !permits => (
+                0,
+                invocation_result::Outcome::UpstreamOutcome(UpstreamOutcome {
+                    code: rejection.code().to_owned(),
+                    message: rejection.message().to_owned(),
+                    outcome_json,
+                }),
+            ),
+            RecordedOutcome::Failed { failure, message } => rejected(failure, message),
+            RecordedOutcome::Indeterminate => rejected(
                 CoralFailure::UpstreamIncomplete,
                 CoralFailure::UpstreamIncomplete.message().to_owned(),
-            )),
-            // A terminated Run stops the Program.
-            RecordedOutcome::RunTerminated => Err(ToolHostError::Fatal),
+            ),
+            // A permitted Perform's own end answers its `Complete`, and a
+            // terminated Run stops the Program.
+            RecordedOutcome::Returned(_)
+            | RecordedOutcome::Rejected { .. }
+            | RecordedOutcome::RunTerminated => (0, invocation_result::Outcome::Fatal(Fatal {})),
         }
     }
 }

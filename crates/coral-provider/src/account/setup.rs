@@ -32,17 +32,21 @@ const SETUP_CREDENTIAL_LIFETIME: std::time::Duration = std::time::Duration::from
 pub(crate) const SETUP_AUTHORIZATION_LIFETIME: std::time::Duration =
     std::time::Duration::from_mins(15);
 
-pub(crate) struct Provisional {
+/// Sealed material is discarded together. The Reported Grant stays readable
+/// after expiry, consumption or a discovery challenge.
+pub(super) struct SealedProvisionalMaterial {
+    pub(super) ciphertext: String,
+    pub(super) secret_references: Option<String>,
+    pub(super) token_expires_at: Option<UnixNanos>,
+}
+
+pub(super) struct Provisional {
     pub(super) automatic_refresh: Option<bool>,
     pub(super) actor_user_id: UserId,
     pub(super) grant_id: ProviderAccountId,
     pub(super) contract: ProviderCredentialContract,
     pub(super) credential_generation: String,
-    pub(super) encrypted_credentials: Option<String>,
-    /// The Secret References beside the sealed record, as stored, for a Setup with any.
-    pub(super) secret_references: Option<String>,
-    /// When the sealed access token expires, carried to the Account at promotion.
-    pub(super) token_expires_at: Option<UnixNanos>,
+    pub(super) sealed: Option<SealedProvisionalMaterial>,
     pub(super) granted_scope: String,
     pub(super) expires_at: UnixNanos,
     pub(super) oauth_client: Option<StoredClient>,
@@ -58,7 +62,24 @@ pub(crate) struct Provisional {
 
 impl Provisional {
     pub(super) fn is_live(&self, now: UnixNanos) -> bool {
-        self.encrypted_credentials.is_some() && self.expires_at > now
+        self.sealed.is_some() && self.expires_at > now
+    }
+
+    pub(super) fn take_live_material(
+        &mut self,
+        now: UnixNanos,
+    ) -> Option<SealedProvisionalMaterial> {
+        if self.is_live(now) {
+            self.sealed.take()
+        } else {
+            None
+        }
+    }
+
+    /// Older Publications could scrub the flow without closing consent.
+    /// Keep these rows inspectable, but never resume a scrubbed sign-in.
+    pub(super) fn has_pending_flow(&self) -> bool {
+        self.authorization_state == SetupAuthorizationState::Pending && self.private_flow.is_some()
     }
 
     pub(super) fn belongs_to(&self, actor: &AuthenticatedUser) -> bool {
@@ -456,17 +477,6 @@ impl SetupOAuthClient {
             .as_ref()
             .and_then(|configuration| configuration.authentication.secret())
     }
-}
-
-/// The Setup one completed callback resolved to, with its safe progress.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SetupAuthorizationCompletion {
-    /// Owner of the Setup the callback state named.
-    pub owner: WorkspaceId,
-    /// The Setup the callback state named.
-    pub setup_id: ProviderSetupId,
-    /// Safe progress after the exchange settled.
-    pub authentication: SetupAuthentication,
 }
 
 /// Authorization metadata inspected anonymously while acquiring a source.
@@ -1100,14 +1110,7 @@ impl AccountModule {
             self.seal_setup_material(context, contract, &material, &loaded.setup, publish.clone())?;
         insert(&mut tx, owner, id, &sealed).await?;
         if discovery {
-            providers::update_setup_state(
-                &mut tx,
-                owner,
-                id,
-                &[crate::ProviderSetupState::AwaitingAuthorization],
-                &crate::ProviderSetupState::AwaitingDiscovery,
-            )
-            .await?;
+            loaded.setup.begin_discovery(&mut tx).await?;
         }
         super::event(
             &mut tx,
@@ -1304,7 +1307,7 @@ impl ProviderModule {
                 let state = row.authorization_state;
                 let mut authorization_url = None;
                 let mut consent_rejected = false;
-                if state == SetupAuthorizationState::Pending
+                if row.has_pending_flow()
                     && let Some(address) = row
                         .authorization_url
                         .as_deref()
@@ -1349,7 +1352,8 @@ impl ProviderModule {
             provisional_grant_id: own.as_ref().map(|row| row.grant_id),
             holds_secret_references: own
                 .as_ref()
-                .is_some_and(|row| row.secret_references.is_some()),
+                .and_then(|row| row.sealed.as_ref())
+                .is_some_and(|sealed| sealed.secret_references.is_some()),
             granted_scope: own.as_ref().map_or_default(|row| row.granted_scope.clone()),
             expires_at: own.as_ref().map(|row| row.expires_at),
             authorization,
@@ -1501,29 +1505,37 @@ pub(crate) enum Promotion {
     /// Promote the explicitly reviewed sealed material into the shared Account. The
     /// client policy, when present, is stamped into the published contract.
     Promote {
-        row: Box<Provisional>,
+        row: Box<PromotableGrant>,
         client: Option<OAuthClientPolicy>,
     },
 }
 
-/// What the configuring User's provisional row holds at Publication time.
-enum Material {
-    /// Sealed material within its deadline.
-    Live,
-    /// Material was sealed once and has expired or been scrubbed since.
-    Expired,
-    /// Nothing was ever sealed: an open, failed, canceled, or expired flow.
-    Never,
+/// Proof of a live, reviewed grant. Only the Publication decision builds one.
+pub(crate) struct PromotableGrant {
+    id: ProviderAccountId,
+    contract: ProviderCredentialContract,
+    generation: String,
+    material: SealedProvisionalMaterial,
+    granted_scope: String,
+    automatic_refresh: Option<bool>,
 }
 
-impl Provisional {
-    fn material(&self, now: UnixNanos) -> Material {
-        if self.is_live(now) {
-            return Material::Live;
-        }
-        match self.authorization_state {
-            SetupAuthorizationState::Succeeded => Material::Expired,
-            _ => Material::Never,
+impl PromotableGrant {
+    fn account<'a>(
+        &'a self,
+        provider: &'a ProviderId,
+        id: ProviderAccountId,
+    ) -> AuthorizedAccount<'a> {
+        AuthorizedAccount {
+            automatic_refresh: self.automatic_refresh,
+            provider,
+            id,
+            generation: &self.generation,
+            contract: &self.contract,
+            ciphertext: &self.material.ciphertext,
+            secret_references: self.material.secret_references.as_deref(),
+            granted_scope: &self.granted_scope,
+            token_expires_at: self.material.token_expires_at,
         }
     }
 }
@@ -1586,22 +1598,22 @@ pub(crate) async fn decide(
         CredentialRoute::None => Ok(Promotion::NotRequired),
         CredentialRoute::Caller | CredentialRoute::Fixed => Err(account_required()),
     };
-    let Some(row) = row else {
+    let Some(mut row) = row else {
         return Ok(without_material());
     };
     if !row.belongs_to(context.actor()) {
         return Ok(Err(account_required()));
     }
-    match row.material(context.occurred_at()) {
-        Material::Live => {}
-        Material::Expired => {
-            return Ok(Err(PublicationDiagnostic::stable(
+    let Some(material) = row.take_live_material(context.occurred_at()) else {
+        return if row.authorization_state == SetupAuthorizationState::Succeeded {
+            Ok(Err(PublicationDiagnostic::stable(
                 "setup_expired",
                 "the setup-scoped credential expired before Publication",
-            )));
-        }
-        Material::Never => return Ok(without_material()),
-    }
+            )))
+        } else {
+            Ok(without_material())
+        };
+    };
     let stored = &row.contract;
     // The material was sealed against the exact contract, or against that
     // contract plus the client it was granted through; Publication stamps the
@@ -1620,7 +1632,14 @@ pub(crate) async fn decide(
         return Ok(Err(account_required()));
     }
     Ok(Ok(Promotion::Promote {
-        row: Box::new(row),
+        row: Box::new(PromotableGrant {
+            id: row.grant_id,
+            contract: row.contract,
+            generation: row.credential_generation,
+            material,
+            granted_scope: row.granted_scope,
+            automatic_refresh: row.automatic_refresh,
+        }),
         client,
     }))
 }
@@ -1631,7 +1650,7 @@ pub(crate) async fn replace_shared(
     tx: &mut Transaction<'_>,
     context: &ChangeContext,
     target: PromotionTarget<'_>,
-    row: &Provisional,
+    row: &PromotableGrant,
 ) -> Result<(), Error> {
     let Some(current) =
         super::repository::scoped_account(tx, target.owner, target.provider, None).await?
@@ -1639,20 +1658,7 @@ pub(crate) async fn replace_shared(
         promote(tx, context, target, row).await?;
         return Ok(());
     };
-    let authorized = AuthorizedAccount {
-        automatic_refresh: row.automatic_refresh,
-        provider: target.provider,
-        id: current.id,
-        generation: &row.credential_generation,
-        contract: &row.contract,
-        ciphertext: row
-            .encrypted_credentials
-            .as_deref()
-            .ok_or(Error::AccountRequired)?,
-        secret_references: row.secret_references.as_deref(),
-        granted_scope: &row.granted_scope,
-        token_expires_at: row.token_expires_at,
-    };
+    let authorized = row.account(target.provider, current.id);
     if super::repository::connect_account(
         tx,
         context,
@@ -1692,7 +1698,7 @@ pub(crate) async fn promote(
     tx: &mut Transaction<'_>,
     context: &ChangeContext,
     target: PromotionTarget<'_>,
-    row: &Provisional,
+    row: &PromotableGrant,
 ) -> Result<ProviderAccountId, Error> {
     let PromotionTarget {
         owner,
@@ -1703,7 +1709,7 @@ pub(crate) async fn promote(
     let caller = match route {
         CredentialRoute::Fixed => None,
         // A User's own Account never takes a reference, so this Setup's grant cannot become one.
-        CredentialRoute::Caller if row.secret_references.is_some() => {
+        CredentialRoute::Caller if row.material.secret_references.is_some() => {
             return Err(Error::SecretReferenceNotAllowed);
         }
         CredentialRoute::Caller => Some(super::intent::Caller::User(
@@ -1711,27 +1717,14 @@ pub(crate) async fn promote(
         )),
         CredentialRoute::None => return Err(Error::AccountInput),
     };
-    let id = row.grant_id;
+    let id = row.id;
     create_account(
         tx,
         context,
         owner,
         authority,
         caller.as_ref(),
-        AuthorizedAccount {
-            automatic_refresh: row.automatic_refresh,
-            provider,
-            id,
-            generation: &row.credential_generation,
-            contract: &row.contract,
-            ciphertext: row
-                .encrypted_credentials
-                .as_deref()
-                .ok_or(Error::AccountRequired)?,
-            secret_references: row.secret_references.as_deref(),
-            granted_scope: &row.granted_scope,
-            token_expires_at: row.token_expires_at,
-        },
+        row.account(provider, id),
     )
     .await?;
     Ok(id)

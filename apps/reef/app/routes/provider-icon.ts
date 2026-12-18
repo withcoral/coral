@@ -1,10 +1,5 @@
 import type { Route } from './+types/provider-icon'
-import {
-  management,
-  managementFailure,
-  privateHeaders,
-  workspaceName,
-} from '@/lib/management.server'
+import { management, managementFailure, workspaceName } from '@/lib/management.server'
 import { providerName } from '@/lib/providers.server'
 
 // An uploaded SVG is untrusted markup. An <img> never runs its script, and these
@@ -31,7 +26,6 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
       headers: {
         ...imageHeaders,
         'Content-Type': icon.mediaType,
-        ...privateHeaders,
       },
     })
   } catch (error) {

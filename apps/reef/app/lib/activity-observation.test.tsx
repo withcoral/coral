@@ -891,6 +891,65 @@ it('loads older records through the Activity loader, keeps them on a failure, an
   }
 })
 
+// Intent: every page of a filtered list is filtered (issue #2760). Catches: older records
+// read without the filter, text too short to filter opening the list again, or another
+// filter adding its records to the previous list.
+it('reads each page of a filtered list with its filter, and opens a list per filter', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(() => new Promise(() => {})),
+  )
+  const reads: URLSearchParams[] = []
+  const latest = createRef<ReturnType<typeof useActivityReader>>()
+  function ListReader() {
+    const value = useActivityReader(useLoaderData<ActivityPage>())
+    useLayoutEffect(() => {
+      latest.current = value
+    })
+    return <output>{shortNames(value.page).join(' ')}</output>
+  }
+  const router = createMemoryRouter(
+    [
+      {
+        path: '/activity',
+        element: <ListReader />,
+        loader: ({ request }) =>
+          loadActivityPage(request, async () => {
+            const query = new URL(request.url).searchParams
+            reads.push(query)
+            if (query.get('load') === 'page')
+              return { ...page, query: 'invoices', rows: [listed(3)], hasBefore: true }
+            const typed = query.get('q') ?? ''
+            return typed.length < 3
+              ? { ...page, rows: [listed(1), listed(2)], hasAfter: true }
+              : { ...page, query: typed, rows: [listed(2)], hasAfter: true }
+          }),
+      },
+    ],
+    { initialEntries: ['/activity'] },
+  )
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  try {
+    await act(async () => root.render(<RouterProvider router={router} />))
+    const unfiltered = latest.current!.windowKey
+    await act(async () => router.navigate('/activity?q=in'))
+    expect(latest.current!.windowKey).toBe(unfiltered)
+
+    await act(async () => router.navigate('/activity?q=invoices'))
+    expect(latest.current!.windowKey).not.toBe(unfiltered)
+    expect(container.textContent).toBe('r2:succeeded')
+    await act(async () => latest.current!.list.older!.load())
+    await vi.waitFor(() => expect(container.textContent).toBe('r2:succeeded r3:succeeded'))
+    expect(reads.at(-1)!.get('q')).toBe('invoices')
+    expect(reads.at(-1)!.get('after')).toBe(listed(2).name)
+  } finally {
+    await act(async () => root.unmount())
+    router.dispose()
+    container.remove()
+  }
+})
+
 // Catches: a page the previous list still loads blocking the next list's first load,
 // as when you open another workspace's Activity while a page loads.
 it('loads a page for a new list while the previous list still loads one', async () => {

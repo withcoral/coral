@@ -8,9 +8,9 @@ import type { PrivateToolDetailView } from '@/views/tools/types'
 import {
   actionFailure,
   agentName,
+  collectPages,
   field,
   management,
-  privateHeaders,
   resourcePath,
   workspaceName,
   type ManagementApi,
@@ -90,14 +90,11 @@ export function authoredToolRow(tool: ToolView): ToolView {
 
 /** Each agent's display name by its resource name. */
 async function agentLabels(api: Pick<ManagementApi, 'agents'>, parent: string) {
-  const labels = new Map<string, string>()
-  let pageToken = ''
-  do {
-    const page = await api.agents.listAgents({ parent, pageSize: 100, pageToken })
-    for (const agent of page.agents) labels.set(agent.name, agent.displayName)
-    pageToken = page.nextPageToken
-  } while (pageToken)
-  return labels
+  const agents = await collectPages(
+    (pageToken) => api.agents.listAgents({ parent, pageSize: 100, pageToken }),
+    (page) => page.agents,
+  )
+  return new Map(agents.map((agent) => [agent.name, agent.displayName]))
 }
 
 /**
@@ -116,7 +113,7 @@ export async function privateToolDetail(
   } catch (error) {
     // A path that Coral cannot parse names no private tool.
     if (error instanceof ConnectError && error.code === Code.InvalidArgument)
-      throw new Response('Not found', { status: 404, headers: privateHeaders })
+      throw new Response('Not found', { status: 404 })
     throw error
   }
 }
@@ -143,7 +140,5 @@ export async function deletePrivateTool(
       'It no longer exists. Close this panel.',
     )
   }
-  return redirect(`${privateToolsPath(resourcePath(parent))}?${PRIVATE_TOOL_DELETED}=1`, {
-    headers: privateHeaders,
-  })
+  return redirect(`${privateToolsPath(resourcePath(parent))}?${PRIVATE_TOOL_DELETED}=1`)
 }

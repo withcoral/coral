@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { currentSettingsItem, settingsNav } from './settings-nav'
+import { currentSettingsItem, personalSettings, settingsNav } from './settings-nav'
 
 const sections = (reader: Parameters<typeof settingsNav>[0]) =>
   settingsNav(reader).map((item) => [item.label, item.to])
@@ -40,17 +40,55 @@ test.each([
       ['Usage data', '/usage-data'],
     ],
   ],
+  [
+    'a managed Cloud organization owner',
+    { organizationOwner: true, people: true, secretStoresEnabled: true, cloudManaged: true },
+    [
+      ['General', '/organization/general'],
+      ['Members', '/organization/members'],
+      ['Workspaces', '/organization/workspaces'],
+      ['Secret stores', '/organization/secret-stores'],
+      ['Billing & Usage', '/organization/billing'],
+      ['Usage data', '/usage-data'],
+    ],
+  ],
+  [
+    'a managed Cloud organization member',
+    { organizationOwner: false, people: true, secretStoresEnabled: true, cloudManaged: true },
+    [],
+  ],
 ])('%s sees only the organization sections they can open', (_, who, expected) => {
   expect(sections(who)).toEqual(expected)
 })
 
+const ownerNav = [
+  ...personalSettings,
+  ...settingsNav({
+    organizationOwner: true,
+    people: true,
+    secretStoresEnabled: true,
+    cloudManaged: true,
+  }),
+]
+
+// Catches: two sections that share an id, such as Your workspaces and the
+// organization's Workspaces. The nav marks the current section by id, so it
+// would mark both as the current page.
+test('each section has its own id', () => {
+  const ids = ownerNav.map((item) => item.id)
+  expect(new Set(ids).size).toBe(ids.length)
+})
+
 // Catches: a section losing its mark, or a page of work marking one.
 test.each([
+  ['/settings/appearance', 'appearance'],
+  ['/settings/workspaces', 'your-workspaces'],
+  ['/organization/general', 'general'],
   ['/organization/members', 'members'],
   ['/organization/workspaces', 'workspaces'],
+  ['/organization/billing', 'billing'],
   ['/usage-data', 'usage-data'],
   ['/workspaces/ops/members', undefined],
 ])('at %s the current section is %s', (pathname, expected) => {
-  const nav = settingsNav({ organizationOwner: true, people: true, secretStoresEnabled: true })
-  expect(currentSettingsItem(nav, pathname)?.id).toBe(expected)
+  expect(currentSettingsItem(ownerNav, pathname)?.id).toBe(expected)
 })

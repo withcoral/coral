@@ -1,11 +1,8 @@
 //! Exact evidence through native private transport, with real owning-domain writes.
 use super::{AuthenticatedPrincipal, Fixture, request, wire};
-use coral_test_support::provider_setup_fixtures;
 use coral_workspace::RequestId;
 use serde_json::json;
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
-
-provider_setup_fixtures!(coral_provider);
 
 #[tokio::test]
 #[expect(
@@ -518,27 +515,18 @@ async fn discovery_wire_projects_typed_context_and_exact_deleted_private_tool_re
     let f = Fixture::new().await;
     let actor = AuthenticatedPrincipal::user(f.member.clone());
     let goal = f.task(&actor).await;
-    let commands = coral_task::TaskCommands::new(
-        f.tasks.clone(),
-        coral_search::UniversalSearchModule::new(f.database.database(), f.workspaces.clone()),
-        f.runs.clone(),
-    );
+    let commands = task_commands(&f);
+    let search =
+        coral_search::UniversalSearchModule::new(f.database.database(), f.workspaces.clone());
     let call = coral_task::AttributedCommand::new(
         actor.clone(),
         f.workspace.id().clone(),
         goal.id().clone(),
         coral_task::TaskIntent::parse("Retain exact description").unwrap(),
     );
-    let functions = coral_tools::PrivateToolModule::new(
-        f.database.database(),
-        f.workspaces.clone(),
-        coral_tools::IsolateLimits::default(),
-        coral_test_support::TEST_COMPILATION_TIMEOUT,
-    )
-    .unwrap();
     commands
         .record_retained(
-            &functions,
+            &f.private_tools,
             &call,
             coral_task::RetainedChange::Save {
                 path: "answer",
@@ -549,12 +537,17 @@ async fn discovery_wire_projects_typed_context_and_exact_deleted_private_tool_re
         .await
         .unwrap();
     let description = commands
-        .describe(&call, "coral.private.answer", &["Answer".to_string()])
+        .describe(
+            &search,
+            &call,
+            "coral.private.answer",
+            &["Answer".to_string()],
+        )
         .await
         .unwrap();
     commands
         .record_retained(
-            &functions,
+            &f.private_tools,
             &call,
             coral_task::RetainedChange::Delete { path: "answer" },
         )
@@ -564,6 +557,7 @@ async fn discovery_wire_projects_typed_context_and_exact_deleted_private_tool_re
     let provider = "evidence";
     let searched = commands
         .search(
+            &search,
             &call,
             coral_search::SearchInput {
                 query: Some("  private missing café  ".into()),
@@ -736,6 +730,22 @@ async fn action_queue_pages_by_cursor_and_a_run_rejects_a_malformed_action_curso
         second_action.action.as_ref().unwrap().request,
         first_action.action.as_ref().unwrap().request
     );
+    let mut notifications = client
+        .read_required_action_notifications(request(
+            wire::ReadRequiredActionNotificationsRequest {},
+            &token,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    for action in [first_action, second_action] {
+        assert_eq!(
+            notifications.message().await.unwrap().unwrap(),
+            action.notification.clone().unwrap()
+        );
+    }
+    assert!(notifications.message().await.unwrap().is_none());
     let group = first_action.run.clone().unwrap();
     assert_eq!(
         client
@@ -774,11 +784,7 @@ async fn action_groups_keep_exec_intent_and_labels_after_selected_run_leaves_que
     publish_http(&f, &server.uri()).await;
     let actor = AuthenticatedPrincipal::user(f.member.clone());
     let goal = f.task(&actor).await;
-    let commands = coral_task::TaskCommands::new(
-        f.tasks.clone(),
-        coral_search::UniversalSearchModule::new(f.database.database(), f.workspaces.clone()),
-        f.runs.clone(),
-    );
+    let commands = task_commands(&f);
     let call = coral_task::AttributedCommand::new(
         actor,
         f.workspace.id().clone(),
@@ -894,11 +900,9 @@ async fn submission_position_is_only_projected_for_activity_browsing_not_exact_e
     let f = Fixture::new().await;
     let actor = AuthenticatedPrincipal::user(f.member.clone());
     let goal = f.task(&actor).await;
-    let commands = coral_task::TaskCommands::new(
-        f.tasks.clone(),
-        coral_search::UniversalSearchModule::new(f.database.database(), f.workspaces.clone()),
-        f.runs.clone(),
-    );
+    let commands = task_commands(&f);
+    let search =
+        coral_search::UniversalSearchModule::new(f.database.database(), f.workspaces.clone());
     let call = coral_task::AttributedCommand::new(
         actor,
         f.workspace.id().clone(),
@@ -907,7 +911,7 @@ async fn submission_position_is_only_projected_for_activity_browsing_not_exact_e
     );
     for _ in 0..3 {
         commands
-            .search(&call, coral_search::SearchInput::default())
+            .search(&search, &call, coral_search::SearchInput::default())
             .await
             .unwrap();
     }
@@ -1009,6 +1013,47 @@ async fn submission_position_is_only_projected_for_activity_browsing_not_exact_e
     );
 }
 
+/// The two fields an older Reef understands survive a round trip in either direction.
+fn check_queue_compatibility(row: &wire::ActivityRequiredAction) {
+    use prost::Message as _;
+    #[derive(Clone, prost::Message)]
+    struct LegacyRow {
+        #[prost(message, optional, tag = "1")]
+        action: Option<wire::ActivityActionSummary>,
+        #[prost(message, optional, tag = "2")]
+        run: Option<wire::ActivityRun>,
+    }
+
+    let legacy = LegacyRow::decode(row.encode_to_vec().as_slice()).unwrap();
+    assert_eq!(legacy.action, row.action);
+    assert_eq!(legacy.run, row.run);
+    let current = wire::ActivityRequiredAction::decode(legacy.encode_to_vec().as_slice()).unwrap();
+    assert_eq!(current.action, row.action);
+    assert_eq!(current.run, row.run);
+    assert!(current.notification.is_none());
+}
+
+/// Compare the private response with the same authorized read.
+async fn check_notification_projection(f: &Fixture, rows: &[wire::ActivityRequiredAction]) {
+    let actor = AuthenticatedPrincipal::user(f.member.clone());
+    let page = f
+        .tasks
+        .required_actions(&f.runs, &actor, None, None, None, 100)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), page.actions.len());
+    for (row, queued) in rows.iter().zip(page.actions) {
+        let actual = row.notification.as_ref().unwrap();
+        let expected = queued.notification;
+        assert_eq!(actual.id, expected.id);
+        assert_eq!(actual.action_path, expected.action_path);
+        assert_eq!(actual.title, expected.title);
+        assert_eq!(actual.body, expected.body);
+        assert_eq!(actual.delay_seconds, expected.delay.as_secs());
+        assert_eq!(actual.deadline_at_unix_nanos, expected.deadline.get());
+    }
+}
+
 /// Over the wire, counts split by kind and add up to the total, a connection
 /// request two Runs share counts once, and the kind filter selects one list
 /// that pages, while a read with no filter still lists every kind.
@@ -1101,6 +1146,10 @@ async fn required_actions_count_and_filter_by_kind() {
         "the filtered list pages to the filtered count"
     );
     assert!(rest.actions.iter().all(is_approval));
+    for row in first.actions.iter().chain(&rest.actions) {
+        check_queue_compatibility(row);
+        assert!(row.notification.is_some());
+    }
 
     let connections = browse(&mut client, Kind::AccountConnection, String::new(), 100).await;
     assert_eq!(connections.action_count, after.connection_count);
@@ -1111,6 +1160,7 @@ async fn required_actions_count_and_filter_by_kind() {
     assert!(!connections.actions.iter().any(is_approval));
 
     let unfiltered = browse(&mut client, Kind::Unspecified, String::new(), 100).await;
+    check_notification_projection(&f, &unfiltered.actions).await;
     assert_eq!(unfiltered.action_count, after.action_count);
     assert_eq!(
         i64::try_from(unfiltered.actions.len()).unwrap(),
@@ -2203,12 +2253,8 @@ async fn pending_approval(f: &Fixture, token: &str, run: &coral_run::RunId) -> S
     .await
 }
 
-fn task_commands(f: &Fixture) -> coral_task::TaskCommands {
-    coral_task::TaskCommands::new(
-        f.tasks.clone(),
-        coral_search::UniversalSearchModule::new(f.database.database(), f.workspaces.clone()),
-        f.runs.clone(),
-    )
+pub(super) fn task_commands(f: &Fixture) -> coral_task::TaskCommands {
+    coral_task::TaskCommands::new(f.tasks.clone(), f.runs.clone())
 }
 
 fn parse_outbound_trace_id(header: &str) -> String {
@@ -2487,6 +2533,8 @@ async fn activity_service_projects_sub_agent_turn_provenance_on_runs_and_interac
     let goal = f.task(&actor).await;
     let task_name = format!("workspaces/{}/tasks/{}", f.workspace.id(), goal.id());
     let commands = task_commands(&f);
+    let search =
+        coral_search::UniversalSearchModule::new(f.database.database(), f.workspaces.clone());
 
     let first_sub_agent = "amber-fox-calm-reef";
     let second_sub_agent = "bright-oak-warm-tide";
@@ -2509,6 +2557,7 @@ async fn activity_service_projects_sub_agent_turn_provenance_on_runs_and_interac
     // Direct discovery and direct Run (no Sub-agent origin).
     commands
         .search(
+            &search,
             &command("Direct search", None),
             coral_search::SearchInput::default(),
         )
@@ -2564,6 +2613,7 @@ async fn activity_service_projects_sub_agent_turn_provenance_on_runs_and_interac
     // Second Sub-agent Turn 1: both a non-submit interaction and a succeeded Run on the same Task.
     commands
         .search(
+            &search,
             &command(
                 "Second sub-agent turn 1 search",
                 Some(origin(second_sub_agent, 1)),

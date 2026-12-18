@@ -1,15 +1,10 @@
 import { Code, ConnectError } from '@connectrpc/connect'
-import { data } from 'react-router'
+import { data, redirect } from 'react-router'
 import type { Route } from './+types/activity-resolve'
+import { safeInternalPath } from '@/auth/safe-path.server'
 import { ActivityRunState } from '@/generated/coral/management/v1/activity_pb'
 import { connectionState } from '@/lib/accounts.server'
-import {
-  actionFailure,
-  field,
-  management,
-  mutationForm,
-  privateHeaders,
-} from '@/lib/management.server'
+import { actionFailure, field, management, mutationForm } from '@/lib/management.server'
 
 /**
  * Sends a cancellation or a decision, and sends it once more if Coral has not recorded it yet.
@@ -30,10 +25,32 @@ async function sendWithOneRetry<Result>(send: () => Promise<Result>) {
     })
   return (await attempt()) ?? (await attempt())
 }
-const recording = () => data({ recording: true as const }, { status: 202, headers: privateHeaders })
+const recording = () => data({ recording: true as const }, { status: 202 })
+
+/**
+ * The page that posted the form, as a path in Reef. A person can press a button before the page
+ * hydrates. The browser then posts the form as a page navigation and shows whatever this route
+ * answers, so the answer sends it back to that page, which shows the outcome.
+ */
+function postingPage(request: Request) {
+  if (request.headers.get('sec-fetch-mode') !== 'navigate') return undefined
+  const referer = request.headers.get('referer')
+  if (!referer || !URL.canParse(referer)) return '/'
+  const { origin, pathname, search } = new URL(referer)
+  if (origin !== request.headers.get('origin')) return '/'
+  return safeInternalPath(pathname + search)
+}
 
 export async function action({ request, context }: Route.ActionArgs) {
   const form = await mutationForm(request, context)
+  const result = await applyIntent(form, context)
+  const page = postingPage(request)
+  // Thrown, so that a fetcher still reads this action's data alone.
+  if (page) throw redirect(page, 303)
+  return result
+}
+
+async function applyIntent(form: FormData, context: Route.ActionArgs['context']) {
   try {
     const api = management(context).activity
     const name = field(form, 'name')
@@ -49,10 +66,7 @@ export async function action({ request, context }: Route.ActionArgs) {
         [ActivityRunState.TIMED_OUT]: 'The run timed out.',
         [ActivityRunState.INTERRUPTED]: 'The run was interrupted.',
       }
-      return data(
-        { message: messages[result.state] ?? 'Check the current run state.' },
-        { headers: privateHeaders },
-      )
+      return data({ message: messages[result.state] ?? 'Check the current run state.' })
     }
     if (intent === 'decline_connection') {
       // Only the invoking User can decline; Coral conceals anyone else's request.
@@ -60,18 +74,18 @@ export async function action({ request, context }: Route.ActionArgs) {
         name,
         decision: { case: 'decline', value: {} },
       })
-      return data({ connection: connectionState(result.state) }, { headers: privateHeaders })
+      return data({ connection: connectionState(result.state) })
     }
     if (intent !== 'approve' && intent !== 'decline')
-      throw new Response('Invalid action', { status: 400, headers: privateHeaders })
-    // Queue rows decide without a comment field; review forms always send one.
+      throw new Response('Invalid action', { status: 400 })
+    // The comment is optional: a review form sends one, and a card sends the open review's draft.
     const comment = (form.has('comment') && field(form, 'comment')) || undefined
     const result = await sendWithOneRetry(() =>
       api.decideApproval({ name, decision: intent, comment }),
     )
     if (!result) return recording()
     // The view words the state. Another decision may have won, so this is not the request echoed.
-    return data({ state: result.state }, { headers: privateHeaders })
+    return data({ state: result.state })
   } catch (error) {
     return actionFailure(error)
   }

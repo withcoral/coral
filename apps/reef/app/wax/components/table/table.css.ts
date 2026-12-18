@@ -1,6 +1,8 @@
 import { createVar, fallbackVar, globalStyle, recipe, style } from '@/wax/css'
 
 import { theme } from '@/wax/theme/theme.css'
+import { SCROLLBAR_HIT_AREA_PX } from '@/wax/components/scroll-area/scroll-area.css'
+import { SIDEWAYS_ATTRIBUTE } from '@/wax/utils/scroll-padding'
 
 import {
   alignProperty,
@@ -79,10 +81,24 @@ export const scrollTable = style({
   overscrollBehavior: 'contain',
   paddingBlockEnd: `var(${SCROLL_END_ROOM_PROPERTY}, 0px)`,
   selectors: {
-    // The horizontal scrollbar's 20px hit area overlays the port's foot, so
-    // the last row ends above it and keeps its clicks.
-    '&[data-has-overflow-x]': {
-      paddingBlockEnd: `max(20px, var(${SCROLL_END_ROOM_PROPERTY}, 0px))`,
+    // The horizontal scrollbar takes the pointer across the port's foot. Rows
+    // scroll under an opaque lane there, as they do under the head, so no row
+    // shows where a click would reach the scrollbar. The scroll padding stops a
+    // reveal above the lane: the browser's own, and Wax's through `shownHeight`.
+    // The lane counts towards the end room.
+    [`&[${SIDEWAYS_ATTRIBUTE}]`]: {
+      paddingBlockEnd: `max(0px, var(${SCROLL_END_ROOM_PROPERTY}, 0px) - ${SCROLLBAR_HIT_AREA_PX}px)`,
+      scrollPaddingBlockEnd: SCROLLBAR_HIT_AREA_PX,
+    },
+    [`&[${SIDEWAYS_ATTRIBUTE}]::after`]: {
+      backgroundColor: theme.surface.mainContent,
+      blockSize: SCROLLBAR_HIT_AREA_PX,
+      bottom: 0,
+      content: '""',
+      gridColumn: '1 / -1',
+      position: 'sticky',
+      // Group headings stack at 2 and scroll under the lane as rows do.
+      zIndex: 3,
     },
   },
 })
@@ -444,6 +460,74 @@ export const groupHeading = recipe({
   },
 })
 
+// `Table.Container rowHighlight="fill"`: the open and the current row take one pale green
+// fill in place of the cursor's ring. The open row keeps its edge bar, beside a status
+// marker when the row has one, so an open row reads apart from a current one. The current
+// row shows by its fill alone, a chosen exception to pairing colour with a shape or text:
+// the rows stay quiet. Forced colors still give it an outline.
+const filledTint = `color-mix(in srgb, ${theme.content.selection} 45%, transparent)`
+export const filledRowHighlight = style({})
+// Three row classes outrank a found row's tint and a group heading's selection, under the
+// pointer too. The tint lies over the opaque heading colour, so a pinned heading stays opaque.
+const filled = (states: string, part = '') =>
+  [states, `${states}:hover`].map(
+    (state) => `${filledRowHighlight} ${row}${row}${row}${state}${part}`,
+  )
+globalStyle(filled(`:is(${selectedRow}, ${activeRow})`).join(', '), {
+  backgroundColor: theme.surface.mainContent,
+  backgroundImage: `linear-gradient(${filledTint}, ${filledTint})`,
+  boxShadow: 'none',
+})
+globalStyle(filled(selectedRow).join(', '), {
+  boxShadow: `inset 3px 0 ${theme.content.primary}`,
+  // Forced colors drop the edge bar's shadow but keep a border in a system colour. The
+  // padding gives back its width, so no column moves.
+  '@media': {
+    '(forced-colors: active)': {
+      borderInlineStart: '3px solid CanvasText',
+      paddingInlineStart: scrollRowPaddingInline - 3,
+    },
+  },
+})
+// The status marker covers the first 3px, so the edge bar shows past it.
+globalStyle(filled(`${selectedRow}${markedRow}`).join(', '), {
+  boxShadow: `inset 6px 0 ${theme.content.primary}`,
+})
+// In forced colors an open row that is also current marks its edge inside the outline, so
+// the two read apart, in place of the border the outline would cover.
+globalStyle(filled(`${selectedRow}${activeRow}`).join(', '), {
+  '@media': {
+    '(forced-colors: active)': {
+      borderInlineStart: 'none',
+      paddingInlineStart: scrollRowPaddingInline,
+    },
+  },
+})
+// The row holds the mark: a pinned heading by its sticky place, every other row by a
+// relative one.
+globalStyle(
+  [
+    ...filled(`${selectedRow}${activeRow}:not([data-pinned-heading])`),
+    ...filled(`${selectedRow}${activeRow}`).map((selector) =>
+      selector.replace(filledRowHighlight, `${filledRowHighlight}${unpinnedHeadings}`),
+    ),
+  ].join(', '),
+  { '@media': { '(forced-colors: active)': { position: 'relative' } } },
+)
+globalStyle(filled(`${selectedRow}${activeRow}`, '::before').join(', '), {
+  '@media': {
+    '(forced-colors: active)': {
+      content: '""',
+      position: 'absolute',
+      insetBlock: 5,
+      insetInlineStart: 5,
+      width: 3,
+      forcedColorAdjust: 'none',
+      backgroundColor: 'CanvasText',
+    },
+  },
+})
+
 export const groupHeadingFirstCell = style({
   ...groupHeadingFirstCellIndent,
 })
@@ -718,8 +802,9 @@ export const sortButton = style({
   gap: 4,
   padding: 0,
   selectors: {
-    '&:hover': { color: theme.content.primary },
+    '&:hover:not(:disabled)': { color: theme.content.primary },
     '&:focus-visible': { outline: `2px solid ${theme.stroke.focused}`, outlineOffset: 2 },
+    '&:disabled': { color: theme.content.disabled, cursor: 'default' },
   },
 })
 // A heading's text clips its overflow for the ellipsis. A short sortable label

@@ -9,7 +9,6 @@ import {
   management,
   managementFailure,
   mutationForm,
-  privateHeaders,
 } from '@/lib/management.server'
 import { isoTime } from '@/lib/management-views.server'
 import { organizationMember } from '@/lib/organization.server'
@@ -33,10 +32,7 @@ export async function loader({ context }: Route.LoaderArgs) {
     const api = management(context)
     const { model } = await api.subAgentModel.getSubAgentModel({})
     const changedBy = model ? await organizationMember(api, model.changedBy) : null
-    return data(
-      { model: model ? modelView(model, changedBy) : null, form: formContext(context) },
-      { headers: privateHeaders },
-    )
+    return data({ model: model ? modelView(model, changedBy) : null, form: formContext(context) })
   } catch (error) {
     managementFailure(error)
   }
@@ -49,7 +45,7 @@ export async function action({ request, context }: Route.ActionArgs) {
   if (intent === 'remove') {
     try {
       await api.deleteSubAgentModel({ etag: field(form, 'etag') })
-      return redirect(`${path}?removed=1`, { headers: privateHeaders })
+      return redirect(`${path}?removed=1`)
     } catch (error) {
       return actionFailure(
         error,
@@ -66,14 +62,14 @@ export async function action({ request, context }: Route.ActionArgs) {
     // The page does not get the key back, so a person who typed one must type it again.
     data(
       { ...refused, values, keyChange: keyChange === 'optional' && apiKey ? 'replace' : keyChange },
-      { status, headers: privateHeaders },
+      { status },
     )
   if (refusal) return refuse(400, refusal)
   try {
     if (etag === null)
       await api.createSubAgentModel({ settings, apiKey: apiKey === '' ? undefined : apiKey })
     else await api.updateSubAgentModel({ settings, etag, apiKey })
-    return redirect(`${path}?saved=1`, { headers: privateHeaders })
+    return redirect(`${path}?saved=1`)
   } catch (error) {
     // The page's banner says that the save failed, so the message is the reason alone.
     const [status, message] = failureReason(error, '')

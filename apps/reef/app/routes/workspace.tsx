@@ -1,17 +1,12 @@
-import { useEffect, useState } from 'react'
 import { ConnectError } from '@connectrpc/connect'
 import { data, redirect, useLocation, useNavigate, useNavigation } from 'react-router'
 import type { Route } from './+types/workspace'
 import { ProviderState } from '@/generated/coral/management/v1/provider_pb'
-import {
-  DEFAULT_SUMMARY_DAYS,
-  summaryDays,
-  summarySearch,
-  type ActivitySummaryData,
-} from '@/lib/activity-summary'
+import { DEFAULT_SUMMARY_DAYS, summaryDays, summarySearch } from '@/lib/activity-summary'
 import { glimpseActivitySummary } from '@/lib/activity-summary.server'
 import { secretStoreBlockers } from '@/lib/secret-store-state'
 import { useRevalidateWhileVisible } from '@/lib/use-revalidate-while-visible'
+import { useSettled } from '@/lib/use-settled'
 import {
   actionFailure,
   field,
@@ -20,7 +15,6 @@ import {
   management,
   managementFailure,
   mutationForm,
-  privateHeaders,
   workspaceName,
 } from '@/lib/management.server'
 import { agentView, membershipView, ownerView } from '@/lib/management-views.server'
@@ -45,16 +39,14 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
   try {
     const { api, workspace: w } = await authorizedWorkspace(context, params.workspace)
     // An archived Workspace has only its history to show.
-    if (w.state === 'archived') return redirect(`${w.path}/activity`, { headers: privateHeaders })
+    if (w.state === 'archived') return redirect(`${w.path}/activity`)
     const owner = w.effectiveRole === 'owner'
     const people = !isLocalDeployment(context)
     const url = new URL(request.url)
     const query = url.searchParams.get('days')
     // A period the page does not offer leaves the URL, so the URL names what you see.
     if (query !== null && summaryDays(query) === undefined)
-      return redirect(`${url.pathname}${summarySearch(url.search, DEFAULT_SUMMARY_DAYS)}`, {
-        headers: privateHeaders,
-      })
+      return redirect(`${url.pathname}${summarySearch(url.search, DEFAULT_SUMMARY_DAYS)}`)
     const days = summaryDays(query) ?? DEFAULT_SUMMARY_DAYS
     // Streamed, not awaited: the page, a saved change and a refresh never wait for a slow
     // summary. The page shows a failed read as unavailable.
@@ -88,37 +80,34 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
       ],
       icons: providerIcons(provider),
     }))
-    return data(
-      {
-        workspace: w,
-        agents: agents?.agents.map(agentView) ?? [],
-        secretStores:
-          secretStores?.secretStores.map((store) => ({
-            name: secretStoreId(store.name),
-            blockers: secretStoreBlockers(store.state),
-          })) ?? [],
-        // The card shows the providers you add. Coral's Built-in Provider stays on
-        // the providers page, so a new workspace still offers Add provider here.
-        providers: views.filter((provider) => !provider.builtin),
-        owners: owners?.owners.map(ownerView) ?? null,
-        ownMembership: own ? membershipView(own) : null,
-        form: formContext(context),
-        recipes: RECIPE_CHOICES,
-        // The summary names and opens calls to every provider, the Built-in Provider's too.
-        activity: {
-          days,
-          summary,
-          providers: views.map(({ callRoot, displayName, path, icons }) => ({
-            callRoot,
-            displayName,
-            path,
-            icons,
-          })),
-        },
-        clientsWithAvailablePlugins: context.get(runtimeConfigContext).clientsWithAvailablePlugins,
+    return data({
+      workspace: w,
+      agents: agents?.agents.map(agentView) ?? [],
+      secretStores:
+        secretStores?.secretStores.map((store) => ({
+          name: secretStoreId(store.name),
+          blockers: secretStoreBlockers(store.state),
+        })) ?? [],
+      // The card shows the providers you add. Coral's Built-in Provider stays on
+      // the providers page, so a new workspace still offers Add provider here.
+      providers: views.filter((provider) => !provider.builtin),
+      owners: owners?.owners.map(ownerView) ?? null,
+      ownMembership: own ? membershipView(own) : null,
+      form: formContext(context),
+      recipes: RECIPE_CHOICES,
+      // The summary names and opens calls to every provider, the Built-in Provider's too.
+      activity: {
+        days,
+        summary,
+        providers: views.map(({ callRoot, displayName, path, icons }) => ({
+          callRoot,
+          displayName,
+          path,
+          icons,
+        })),
       },
-      { headers: privateHeaders },
-    )
+      clientsWithAvailablePlugins: context.get(runtimeConfigContext).clientsWithAvailablePlugins,
+    })
   } catch (error) {
     managementFailure(error)
   }
@@ -151,10 +140,7 @@ export async function action({ request, context, params }: Route.ActionArgs) {
         updateMask: { paths: ['display_name'] },
       })
     else await api.restoreWorkspace({ name, etag })
-    return data(
-      { error: null, credential: null, message: saved[intent] },
-      { headers: privateHeaders },
-    )
+    return data({ error: null, message: saved[intent] })
   } catch (error) {
     return actionFailure(error, failed[intent])
   }
@@ -210,26 +196,4 @@ function LiveSummary({
       }
     />
   )
-}
-
-/** The latest read that settled, and its summary. A failed read is unavailable, never
- * zeros. Suspense would hold the page's own update until the summary settles, so the read
- * settles in an effect, and a read that a newer one replaced never shows.
- */
-function useSettled(read: Promise<ActivitySummaryData | null>) {
-  const [settled, setSettled] = useState<{
-    read: Promise<ActivitySummaryData | null>
-    value: ActivitySummaryData | null
-  }>()
-  useEffect(() => {
-    let current = true
-    const show = (value: ActivitySummaryData | null) => {
-      if (current) setSettled({ read, value })
-    }
-    read.then(show, () => show(null))
-    return () => {
-      current = false
-    }
-  }, [read])
-  return settled
 }

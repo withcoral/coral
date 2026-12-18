@@ -1,5 +1,4 @@
 use crate::*;
-use configured_provider_fixtures::ConfiguredProviderFixtures as _;
 use coral_db::UnixNanos;
 use coral_test_support::{TestDatabase, provision_user};
 use coral_workspace::{
@@ -7,6 +6,8 @@ use coral_workspace::{
     WorkspaceDisplayName, WorkspaceModule,
 };
 
+#[path = "activity_search_tests.rs"]
+mod activity_search_tests;
 #[path = "activity_tests.rs"]
 mod activity_tests;
 #[path = "execution_history_tests.rs"]
@@ -15,8 +16,6 @@ mod execution_history_tests;
 mod search_index_tests;
 #[path = "typed_surface_tests.rs"]
 mod typed_surface_tests;
-
-coral_test_support::provider_setup_fixtures!(coral_provider);
 
 /// The reconcile interval of the fixture's index: long enough that a
 /// `failed` state a test just wrote is newer than it.
@@ -31,6 +30,7 @@ struct Fixture {
     test_database: TestDatabase,
     tasks: TaskModule,
     commands: TaskCommands,
+    search: coral_search::UniversalSearchModule,
     /// The index the fixture's saves and deletes notify.
     index: coral_search::SearchIndex,
     runs: coral_run::RunModule,
@@ -79,12 +79,11 @@ impl Fixture {
             coral_tools::AuthoredToolDescription::parse(description)?,
             coral_tools::AuthoredToolSource::parse(source)?,
         );
-        let search = coral_search::UniversalSearchModule::new(
-            self.tasks.database.clone(),
-            self.tasks.workspaces.clone(),
+        let declarations = coral_search::CallerToolDeclarations::new(
+            &self.search,
+            &call.actor,
+            &call.workspace_id,
         );
-        let declarations =
-            coral_search::CallerToolDeclarations::new(&search, &call.actor, &call.workspace_id);
         let prepared = self
             .functions
             .prepare_save(
@@ -129,8 +128,8 @@ impl Fixture {
         Self::at(std::sync::Arc::new(coral_db::SystemClock)).await
     }
 
-    /// The fixture whose Task, search and Private Tool modules read `clock`,
-    /// for a test that moves time. Its Run Module reads the host's clock.
+    /// The fixture whose Task, Run, search and Private Tool modules all read
+    /// `clock`, for a test that moves time.
     async fn at(clock: std::sync::Arc<dyn coral_db::Clock>) -> Self {
         let migrator = coral_test_support::migration_plan_with([sqlx::migrate::Migration::new(
             9000,
@@ -160,18 +159,18 @@ impl Fixture {
         install_private_provider(&database, &workspaces, &user, workspace.id()).await;
         let actor = AuthenticatedPrincipal::user(user.clone());
         let tasks = TaskModule::new(database.clone(), workspaces.clone()).with_clock(clock.clone());
-        let functions = coral_tools::PrivateToolModule::new(
+        let compiler = coral_run_executor::testing::LazyTestCompiler::client();
+        let functions = coral_tools::PrivateToolModule::with_compiler_client(
             database.clone(),
             workspaces.clone(),
-            coral_tools::IsolateLimits::default(),
+            compiler.clone(),
             coral_test_support::TEST_COMPILATION_TIMEOUT,
         )
-        .unwrap()
         .with_clock(clock.clone());
         let loopback = coral_outbound::DestinationPolicy::default()
             .with_loopback(coral_outbound::NetworkAccess::HttpAndHttps);
-        let runs = coral_run::RunModule::new(
-            loopback,
+        let runs = coral_run::RunModule::with_compiler_client(
+            coral_run::RunOutbound::new(loopback),
             database.clone(),
             workspaces.clone(),
             coral_provider::ProviderModule::with_running_catalog(
@@ -181,19 +180,22 @@ impl Fixture {
             ),
             coral_run::RuntimeLimits::default()
                 .with_compilation_timeout(coral_test_support::TEST_COMPILATION_TIMEOUT),
+            compiler,
             coral_run::CoralInstanceId::generate(),
         )
-        .unwrap();
+        .unwrap()
+        .with_clock(clock.clone());
         let (runs, serving) = coral_run::testing::serve_on_run_executor(runs).await;
         let index = coral_search::SearchIndex::new(database.clone(), RECONCILE_INTERVAL)
             .with_clock(clock.clone());
         let search =
             coral_search::UniversalSearchModule::new(database, workspaces).with_clock(clock);
-        let commands = TaskCommands::new(tasks.clone(), search, runs.clone());
+        let commands = TaskCommands::new(tasks.clone(), runs.clone());
         Self {
             test_database: fixture,
             tasks,
             commands,
+            search,
             index,
             runs,
             _serving: serving,
@@ -368,7 +370,7 @@ async fn archived_workspace_description_rejection_remains_in_authorized_task_his
     assert!(matches!(
         fixture
             .commands
-            .describe(&call, "coral.private.answer", &[])
+            .describe(&fixture.search, &call, "coral.private.answer", &[])
             .await,
         Err(Error::Search(coral_search::Error::Workspace(
             coral_workspace::Error::WorkspaceArchived
@@ -409,14 +411,17 @@ async fn describe_bounds_call_paths_by_utf8_bytes() {
 
     // At the bound the path is parsed and looked up; an absent one stays concealed.
     assert!(matches!(
-        fixture.commands.describe(&call, &at_bound, &[]).await,
+        fixture
+            .commands
+            .describe(&fixture.search, &call, &at_bound, &[])
+            .await,
         Err(Error::Search(
             coral_search::Error::AuthoringDescriptionNotFound
         ))
     ));
     let error = fixture
         .commands
-        .describe(&call, &over_bound, &[])
+        .describe(&fixture.search, &call, &over_bound, &[])
         .await
         .expect_err("a Call Path over 1024 bytes");
     let Error::Search(error @ coral_search::Error::InvalidInput(_)) = error else {
@@ -502,7 +507,10 @@ async fn archived_workspace_absent_and_concealed_description_probes_create_no_at
 
     for path in ["coral.private.absent", "coral.private.privateAnswer"] {
         assert!(matches!(
-            fixture.commands.describe(&call, path, &[]).await,
+            fixture
+                .commands
+                .describe(&fixture.search, &call, path, &[])
+                .await,
             Err(Error::Search(
                 coral_search::Error::AuthoringDescriptionNotFound
             ))
@@ -529,7 +537,7 @@ async fn private_tool_descriptions_survive_replacement_and_deletion() {
         .unwrap();
     fixture
         .commands
-        .describe(&call, "coral.private.answer", &[])
+        .describe(&fixture.search, &call, "coral.private.answer", &[])
         .await
         .unwrap();
     fixture
@@ -1345,7 +1353,7 @@ async fn exact_history_preserves_user_privacy_agent_oversight_scope_and_current_
     );
     fixture
         .commands
-        .search(&call, coral_search::SearchInput::default())
+        .search(&fixture.search, &call, coral_search::SearchInput::default())
         .await
         .unwrap();
     fixture
@@ -1502,7 +1510,7 @@ async fn exact_history_preserves_user_privacy_agent_oversight_scope_and_current_
     );
     fixture
         .commands
-        .search(&call, coral_search::SearchInput::default())
+        .search(&fixture.search, &call, coral_search::SearchInput::default())
         .await
         .unwrap();
     assert_eq!(
@@ -1649,7 +1657,7 @@ async fn search_request_validation_happens_after_durable_begin() {
             .len();
         let error = fixture
             .commands
-            .search(&call, input)
+            .search(&fixture.search, &call, input)
             .await
             .expect_err("known validation failure");
         let history = fixture
@@ -1689,15 +1697,11 @@ async fn search_request_validation_happens_after_durable_begin() {
 /// Catches: the Module or its commands reading the host's clock, a quarter
 /// of a century later. The recheck after transaction work would refuse the
 /// Agent from the start, and the host would date the Attempt.
-#[tokio::test]
-async fn the_task_modules_clock_dates_its_rechecks_and_its_commands_attempts() {
-    // 2001-01-01.
-    let start = UnixNanos::new(978_307_200 * 1_000_000_000);
-    let expiry = start
-        .checked_add(std::time::Duration::from_hours(1))
-        .unwrap();
-    let clock = coral_test_support::ManualClock::starting_at(start);
-    let fixture = Fixture::at(std::sync::Arc::new(clock.clone())).await;
+async fn expiring_agent(
+    fixture: &Fixture,
+    start: UnixNanos,
+    expiry: UnixNanos,
+) -> AuthenticatedPrincipal {
     let issued = fixture
         .tasks
         .workspaces
@@ -1710,56 +1714,65 @@ async fn the_task_modules_clock_dates_its_rechecks_and_its_commands_attempts() {
         )
         .await
         .unwrap();
-    let agent = fixture
+    fixture
         .tasks
         .workspaces
         .authenticate_agent(&fixture.workspace, issued.credential.expose(), start)
         .await
-        .unwrap();
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_task_modules_clock_dates_its_rechecks_and_its_commands_attempts() {
+    // 2001-01-01.
+    let start = UnixNanos::new(978_307_200 * 1_000_000_000);
+    let expiry = start.saturating_add(std::time::Duration::from_hours(1));
+    let clock = coral_test_support::ManualClock::starting_at(start);
+    let fixture = Fixture::at(std::sync::Arc::new(clock.clone())).await;
+    let agent = expiring_agent(&fixture, start, expiry).await;
     let start_task = async |intent: &str, at: UnixNanos| {
+        let intent = TaskIntent::parse(intent).unwrap();
         fixture
             .tasks
-            .start(
-                &agent,
-                &fixture.workspace,
-                TaskIntent::parse(intent).unwrap(),
-                at,
-            )
+            .start(&agent, &fixture.workspace, intent, at)
             .await
     };
     let end_task = async |task: &Task, at: UnixNanos| {
+        let outcome = TaskOutcome::Success;
         fixture
             .tasks
-            .end(
-                &agent,
-                &fixture.workspace,
-                task.id(),
-                TaskOutcome::Success,
-                None,
-                at,
-            )
+            .end(&agent, &fixture.workspace, task.id(), outcome, None, at)
             .await
     };
+    let call = |task: &Task, intent: &str| {
+        AttributedCommand::new(
+            agent.clone(),
+            fixture.workspace.clone(),
+            task.id().clone(),
+            TaskIntent::parse(intent).unwrap(),
+        )
+    };
 
-    let goal = start_task("Finish before expiry", start)
-        .await
-        .expect("the Registration lasts on the Module's clock");
+    let goal = start_task("Finish before expiry", start).await.unwrap();
     let left_open = start_task("Still open at expiry", start).await.unwrap();
-    let a_minute_in = start
-        .checked_add(std::time::Duration::from_mins(1))
-        .unwrap();
+    let a_minute_in = start.saturating_add(std::time::Duration::from_mins(1));
     clock.set(a_minute_in);
-    let call = AttributedCommand::new(
-        agent.clone(),
-        fixture.workspace.clone(),
-        goal.id().clone(),
-        TaskIntent::parse("Search on the Module's clock").unwrap(),
-    );
+    let empty_search = coral_search::SearchInput::default();
     fixture
         .commands
-        .search(&call, coral_search::SearchInput::default())
+        .search(
+            &fixture.search,
+            &call(&goal, "Search on clock"),
+            empty_search,
+        )
         .await
         .expect("the commands recheck the Agent on the Module's clock");
+    let accepted = fixture
+        .commands
+        .submit(&call(&goal, "Run on clock"), "return 42;", 30_000)
+        .await
+        .expect("RunModule accepts and runs the Program on the shared clock");
+    fixture.wait_for_terminal(accepted.run_id()).await;
     // The Workspace Owner reads the Agent's history.
     let attempts = fixture
         .tasks
@@ -1771,7 +1784,10 @@ async fn the_task_modules_clock_dates_its_rechecks_and_its_commands_attempts() {
             .iter()
             .map(|attempt| (attempt.started_at, attempt.completed_at))
             .collect::<Vec<_>>(),
-        [(a_minute_in, Some(a_minute_in))]
+        [
+            (a_minute_in, Some(a_minute_in)),
+            (a_minute_in, Some(a_minute_in))
+        ]
     );
     let ended = end_task(&goal, a_minute_in)
         .await
@@ -1779,16 +1795,22 @@ async fn the_task_modules_clock_dates_its_rechecks_and_its_commands_attempts() {
     assert_eq!(ended.ended_at(), Some(a_minute_in));
 
     clock.set(expiry);
+    let refused_run = fixture
+        .commands
+        .submit(&call(&left_open, "Run past expiry"), "return 42;", 30_000)
+        .await;
     let refused = end_task(&left_open, a_minute_in).await;
-    assert!(
-        matches!(
-            refused,
-            Err(Error::Workspace(
-                coral_workspace::Error::AgentRegistrationExpired
-            ))
-        ),
-        "{refused:?}"
-    );
+    for outcome in [refused_run.map(|_| ()), refused.map(|_| ())] {
+        assert!(
+            matches!(
+                outcome,
+                Err(Error::Workspace(
+                    coral_workspace::Error::AgentRegistrationExpired
+                ))
+            ),
+            "{outcome:?}"
+        );
+    }
     let unchanged = fixture
         .tasks
         .get(&fixture.actor, &fixture.workspace, left_open.id())
@@ -1798,48 +1820,22 @@ async fn the_task_modules_clock_dates_its_rechecks_and_its_commands_attempts() {
 }
 
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "the same real lock-wait expiry scenario checks attempt admission and Run acceptance"
-)]
 async fn registration_expiry_during_lock_waits_prevents_attempt_and_run_acceptance() {
     for point in [Checkpoint::BeforeBeginLock, Checkpoint::AfterBegin] {
-        let fixture = Fixture::new().await;
-        let expiry = wall_time() + 1_000_000_000;
-        let change = ChangeContext::new(
-            fixture.actor.authenticated_user().unwrap().clone(),
-            UnixNanos::new(wall_time()),
-            coral_test_support::trace('1'),
-        );
-        let issued = fixture
-            .tasks
-            .workspaces
-            .create_agent(
-                &change,
-                &RequestId::generate(),
-                &fixture.workspace,
-                coral_workspace::AgentDisplayName::parse("Expiring worker").unwrap(),
-                Some(UnixNanos::new(expiry)),
-            )
-            .await
+        let start = UnixNanos::new(978_307_200 * 1_000_000_000);
+        let expiry = start
+            .checked_add(std::time::Duration::from_hours(1))
             .unwrap();
-        let agent = fixture
-            .tasks
-            .workspaces
-            .authenticate_agent(
-                &fixture.workspace,
-                issued.credential.expose(),
-                UnixNanos::new(wall_time()),
-            )
-            .await
-            .unwrap();
+        let clock = coral_test_support::ManualClock::starting_at(start);
+        let fixture = Fixture::at(std::sync::Arc::new(clock.clone())).await;
+        let agent = expiring_agent(&fixture, start, expiry).await;
         let goal = fixture
             .tasks
             .start(
                 &agent,
                 &fixture.workspace,
                 TaskIntent::parse("Finish before expiry").unwrap(),
-                UnixNanos::new(wall_time()),
+                start,
             )
             .await
             .unwrap();
@@ -1851,6 +1847,7 @@ async fn registration_expiry_during_lock_waits_prevents_attempt_and_run_acceptan
         );
         fixture.commands.control.arm(point);
         let commands = fixture.commands.clone();
+        let search = fixture.search.clone();
         let mut request = tokio::spawn(async move {
             if point == Checkpoint::AfterBegin {
                 commands
@@ -1859,7 +1856,7 @@ async fn registration_expiry_during_lock_waits_prevents_attempt_and_run_acceptan
                     .map(|_| ())
             } else {
                 commands
-                    .search(&call, coral_search::SearchInput::default())
+                    .search(&search, &call, coral_search::SearchInput::default())
                     .await
                     .map(|_| ())
             }
@@ -1873,13 +1870,12 @@ async fn registration_expiry_during_lock_waits_prevents_attempt_and_run_acceptan
                 &mut blocker,
                 &fixture.actor,
                 &fixture.workspace,
-                UnixNanos::new(wall_time()),
+                start,
             )
             .await
             .unwrap();
         fixture.commands.control.release.notify_one();
-        let remaining = u64::try_from((expiry - wall_time()).max(0)).unwrap();
-        tokio::time::sleep(std::time::Duration::from_nanos(remaining + 1_000_000)).await;
+        clock.set(expiry);
         blocker.commit().await.unwrap();
         let refused = request
             .await
@@ -2109,6 +2105,7 @@ async fn requested_search_pages_keep_order_context_evidence_and_continuation_aft
     let first = fixture
         .commands
         .search(
+            &fixture.search,
             &call,
             coral_search::SearchInput {
                 query: Some("answer".into()),
@@ -2121,6 +2118,7 @@ async fn requested_search_pages_keep_order_context_evidence_and_continuation_aft
     let second = fixture
         .commands
         .search(
+            &fixture.search,
             &call,
             coral_search::SearchInput {
                 query: Some("answer".into()),
@@ -2220,6 +2218,7 @@ async fn empty_filtered_search_retains_exact_accepted_query_provider_and_limit()
     let page = fixture
         .commands
         .search(
+            &fixture.search,
             &fixture.call(&goal, "Find a missing callable"),
             coral_search::SearchInput {
                 query: Some("  Missing café  ".into()),
@@ -2269,10 +2268,10 @@ async fn repeated_empty_searches_are_distinct_complete_attempts_and_closure_reje
     let (left, right) = tokio::join!(
         fixture
             .commands
-            .search(&call, coral_search::SearchInput::default()),
+            .search(&fixture.search, &call, coral_search::SearchInput::default()),
         fixture
             .commands
-            .search(&call, coral_search::SearchInput::default()),
+            .search(&fixture.search, &call, coral_search::SearchInput::default()),
     );
     assert_eq!(left.unwrap().hits(), []);
     assert_eq!(right.unwrap().hits(), []);
@@ -2330,7 +2329,7 @@ async fn repeated_empty_searches_are_distinct_complete_attempts_and_closure_reje
     assert!(matches!(
         fixture
             .commands
-            .search(&call, coral_search::SearchInput::default())
+            .search(&fixture.search, &call, coral_search::SearchInput::default())
             .await,
         Err(Error::TaskClosed)
     ));
@@ -2355,6 +2354,7 @@ async fn a_search_retained_with_a_cursor_loads_as_a_first_page() {
     fixture
         .commands
         .search(
+            &fixture.search,
             &fixture.call(&goal, "Find a callable"),
             coral_search::SearchInput::default(),
         )
@@ -2599,6 +2599,21 @@ async fn submit_persists_sub_agent_origin_and_leaves_direct_submissions_unset() 
     assert_activity_origins(&fixture, &goal, &expected).await;
     assert_run_submission_origin(&fixture, direct_run.run_id(), None).await;
     assert_run_submission_origin(&fixture, sub_agent_run.run_id(), Some(&origin)).await;
+    let other_workspace = fixture.owned_workspace("Other workspace").await;
+    for (workspace, run, expected) in [
+        (&fixture.workspace, direct_run.run_id(), false),
+        (&fixture.workspace, sub_agent_run.run_id(), true),
+        (&other_workspace, sub_agent_run.run_id(), false),
+    ] {
+        assert_eq!(
+            fixture
+                .tasks
+                .run_started_by_sub_agent(workspace, run)
+                .await
+                .unwrap(),
+            expected
+        );
+    }
     for run in [
         first_run.run_id(),
         direct_run.run_id(),

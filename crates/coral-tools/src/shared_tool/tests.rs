@@ -40,20 +40,19 @@ impl SharedToolFixture {
             .expect("create Shared Tool test database");
         let database = fixture.database();
         let workspaces = WorkspaceModule::new(database.clone());
-        let private_tools = PrivateToolModule::new(
+        let compiler = coral_run_executor::testing::LazyTestCompiler::client();
+        let private_tools = PrivateToolModule::with_compiler_client(
             database.clone(),
             workspaces.clone(),
-            crate::IsolateLimits::default(),
+            compiler.clone(),
             coral_test_support::TEST_COMPILATION_TIMEOUT,
-        )
-        .expect("start Private Tool compiler");
-        let shared_tools = SharedToolModule::new(
+        );
+        let shared_tools = SharedToolModule::with_compiler_client(
             database.clone(),
             workspaces.clone(),
-            crate::IsolateLimits::default(),
+            compiler,
             coral_test_support::TEST_COMPILATION_TIMEOUT,
-        )
-        .expect("start Shared Tool compiler");
+        );
         let owner = provision_user(database.clone(), "user:owner", OrganizationRole::Member).await;
         let workspace = workspaces
             .create(

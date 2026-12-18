@@ -4,10 +4,7 @@ use std::collections::BTreeMap;
 use crate::{
     Error, Provider, ProviderCallRoot, ProviderId, ProviderModule, ProviderNamespace, repository,
 };
-use coral_catalog::{
-    AuthenticationConfiguration, CredentialField, ProviderConfiguration, ServerSelection, ToolKey,
-    ToolSummary,
-};
+use coral_catalog::{ProviderConfiguration, ToolKey, ToolSummary};
 use coral_workspace::AuthenticatedUser;
 use coral_workspace::WorkspaceAction;
 use coral_workspace::WorkspaceEvidence;
@@ -33,28 +30,9 @@ pub struct ProviderWithConfiguration {
     pub provider: Provider,
     /// Where it was last published from.
     pub source: ProviderSource,
-    /// A server per server declaration.
-    pub servers: BTreeMap<String, ServerSelection>,
-    /// The authentication method, with the OAuth application in use.
-    pub authentication: AuthenticationConfiguration,
-    /// Non-secret headers sent with every request.
-    pub request_headers: BTreeMap<String, String>,
-    /// The values a person enters when they sign in.
-    pub credential_fields: BTreeMap<String, CredentialField>,
-}
-
-impl ProviderWithConfiguration {
-    /// The Provider Configuration, with the Provider's display name.
-    #[must_use]
-    pub fn configuration(&self) -> ProviderConfiguration {
-        ProviderConfiguration {
-            display_name: self.provider.display_name().to_owned(),
-            servers: self.servers.clone(),
-            authentication: Some(self.authentication.clone()),
-            request_headers: self.request_headers.clone(),
-            credential_fields: self.credential_fields.clone(),
-        }
-    }
+    /// Its confirmed Provider Configuration, under the Provider's current
+    /// display name and with the OAuth application in use.
+    pub configuration: ProviderConfiguration,
 }
 
 impl ProviderModule {
@@ -82,16 +60,11 @@ impl ProviderModule {
         )
         .await?
         .ok_or(Error::ProviderNotFound)?;
-        let configuration =
-            crate::configuration::current_configuration_in_transaction(&mut tx, &active).await?;
         // Publication requires a confirmed method, so every Generation retains one.
-        let Some(ProviderConfiguration {
-            authentication: Some(authentication),
-            servers,
-            request_headers,
-            credential_fields,
-            ..
-        }) = configuration
+        let Some(configuration) =
+            crate::configuration::current_configuration_in_transaction(&mut tx, &active)
+                .await?
+                .filter(|configuration| configuration.authentication.is_some())
         else {
             return Err(Error::CorruptData(
                 "a published Provider has no confirmed configuration".into(),
@@ -106,10 +79,7 @@ impl ProviderModule {
                 url: active.source_url,
                 kind,
             },
-            servers,
-            authentication,
-            request_headers,
-            credential_fields,
+            configuration,
         })
     }
 
@@ -149,28 +119,6 @@ impl ProviderModule {
             url: stored.source_url,
             kind,
         })
-    }
-
-    /// Lists exact Workspace Providers under current inspection authority.
-    /// A Provider whose Tools `actor` does not reach is left out.
-    ///
-    /// # Errors
-    /// Returns current Workspace authority or persistence failures.
-    pub async fn inspect_providers(
-        &self,
-        actor: &AuthenticatedUser,
-        workspace: &WorkspaceId,
-    ) -> Result<Vec<Provider>, Error> {
-        let mut tx = self.database.begin_read_snapshot().await?;
-        let evidence = self.management_authority(&mut tx, actor, workspace).await?;
-        let mut result = Vec::new();
-        for stored in crate::listed_providers(&mut tx, workspace, None).await? {
-            if crate::inspects(&mut tx, &evidence, &stored).await? {
-                result.push(stored.provider);
-            }
-        }
-        tx.rollback().await?;
-        Ok(result)
     }
 
     /// Names the Active Providers an Owner added to each of `workspaces` that
@@ -259,6 +207,41 @@ impl ProviderModule {
         Ok(published)
     }
 
+    /// Lists every Workspace Provider that `actor` reaches at `now` in a read
+    /// snapshot.
+    ///
+    /// # Errors
+    /// Returns current Workspace authority, persistence, or corrupt-evidence failures.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub async fn published_providers(
+        &self,
+        actor: &coral_workspace::AuthenticatedPrincipal,
+        workspace: &WorkspaceId,
+        now: coral_db::UnixNanos,
+    ) -> Result<Vec<crate::PublishedProvider>, Error> {
+        let mut tx = self.database.begin_read_snapshot().await?;
+        let published = self
+            .published_providers_in_snapshot(&mut tx, actor, workspace, now)
+            .await;
+        tx.rollback().await?;
+        published
+    }
+
+    /// Returns the Workspace's Built-in Provider id in a read snapshot.
+    ///
+    /// # Errors
+    /// Returns a persistence or corrupt-data failure.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub async fn builtin_provider(
+        &self,
+        workspace: &WorkspaceId,
+    ) -> Result<Option<ProviderId>, Error> {
+        let mut tx = self.database.begin_read_snapshot().await?;
+        let builtin = crate::builtin_provider_in_transaction(&mut tx, workspace).await;
+        tx.rollback().await?;
+        builtin
+    }
+
     /// Whether a Provider in this Workspace already uses `namespace`, so a
     /// Publication under it would fail with a namespace conflict.
     ///
@@ -345,25 +328,26 @@ impl ProviderModule {
     /// execution bindings. It leaves out each Tool `actor` does not reach.
     ///
     /// # Errors
-    /// Returns current Workspace authority, missing Provider or catalog persistence failures.
+    /// Returns current Workspace authority, missing Provider, an invalid page
+    /// size, or catalog persistence failures.
     pub async fn inspect_catalog_page(
         &self,
         actor: &AuthenticatedUser,
         workspace: &WorkspaceId,
         provider: &ProviderId,
-        after: Option<&ToolKey>,
-        page_size: u32,
-    ) -> Result<Vec<ToolSummary>, Error> {
+        request: &coral_db::PageRequest<ToolKey>,
+    ) -> Result<coral_db::Page<ToolSummary, ToolKey>, Error> {
         let mut tx = self.database.begin_read_snapshot().await?;
         let (stored, role) = self
             .inspected_provider(&mut tx, actor, workspace, provider)
             .await?;
         let call_root = stored.provider.call_root();
+        let page_size = request.size.get();
         // Read on past each Tool left out, so a full page still carries
         // its one lookahead row.
         let lookahead = usize::try_from(page_size).unwrap_or(usize::MAX);
         let mut tools = Vec::new();
-        let mut after = after.cloned();
+        let mut after = request.after.clone();
         loop {
             let page = coral_catalog::tool_summaries_in_transaction(
                 &mut tx,
@@ -384,7 +368,11 @@ impl ProviderModule {
         }
         tools.truncate(lookahead.saturating_add(1));
         tx.rollback().await?;
-        Ok(tools)
+        Ok(coral_db::Page::from_lookahead(
+            tools,
+            request.size,
+            |tool| tool.key.clone(),
+        ))
     }
     /// Reads one Tool of the current catalog by its Tool-relative Call Path,
     /// without exposing private execution bindings.

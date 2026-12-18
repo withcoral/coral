@@ -1,6 +1,6 @@
 import { data } from 'react-router'
 import type { Route } from './+types/shared-tool-publish'
-import { managementFailure, mutationForm, privateHeaders } from '@/lib/management.server'
+import { managementFailure, mutationForm } from '@/lib/management.server'
 import { publishReview, publishSharedTool } from '@/lib/shared-tools.server'
 import { authorizedWorkspace } from '@/lib/workspace-route.server'
 
@@ -22,7 +22,7 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
   try {
     const { api } = await authorizedWorkspace(context, params.workspace)
     const review = await publishReview(api, params.workspace, new URL(request.url).searchParams)
-    return data(review, { headers: privateHeaders })
+    return data(review)
   } catch (error) {
     managementFailure(error)
   }

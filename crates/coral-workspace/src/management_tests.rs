@@ -591,9 +591,14 @@ impl Requests {
         let workspaces = module.list(owner).await.unwrap();
         let memberships = module.list_memberships(owner, workspace).await.unwrap();
         let agents: Vec<_> = module
-            .inspect_agents(owner, workspace)
+            .inspect_agents(
+                owner,
+                workspace,
+                &coral_test_support::page_request(None, 100),
+            )
             .await
             .unwrap()
+            .items
             .into_iter()
             .map(|agent| {
                 (
@@ -822,6 +827,99 @@ async fn email_grants_require_one_current_verified_exact_address() {
     ));
 }
 
+// Catches: Workspace email resolution treating a Directory identifier as an
+// Identity Provider sign-in identifier when checking whether an unverified
+// email belongs to an unjoined Built-in / Directory member.
+#[tokio::test]
+async fn email_grants_treat_only_sign_in_identifiers_as_upstream_identities() {
+    use sea_query::{Alias, OnConflict, Query};
+
+    let (_database, module) = test_module().await;
+    let db = module.database.clone();
+    let owner =
+        organization_user(db.clone(), "user:dir-email-owner", OrganizationRole::Owner).await;
+    let workspace = module
+        .create(
+            &change(owner.clone(), 10, '1'),
+            WorkspaceDisplayName::parse("Directory grants").unwrap(),
+        )
+        .await
+        .unwrap();
+
+    for (id, kind, email, verified, expected_found) in [
+        (
+            "user:dir-uname",
+            "directory_user_name",
+            "dir.uname@example.test",
+            None,
+            true,
+        ),
+        (
+            "user:dir-ext",
+            "directory_external_id",
+            "dir.ext@example.test",
+            None,
+            true,
+        ),
+        (
+            "user:dir-verified",
+            "directory_user_name",
+            "dir.verified@example.test",
+            Some(true),
+            true,
+        ),
+        (
+            "user:unverified-sub",
+            "subject",
+            "unverified.sub@example.test",
+            Some(false),
+            false,
+        ),
+        (
+            "user:unverified-nid",
+            "name_id",
+            "unverified.nid@example.test",
+            Some(false),
+            false,
+        ),
+    ] {
+        let member = organization_user(db.clone(), id, OrganizationRole::Member).await;
+        let mut tx = db.begin().await.unwrap();
+        crate::OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
+            .await
+            .unwrap();
+        tx.execute(
+            Query::insert()
+                .into_table(Alias::new("user_identifiers"))
+                .columns(["kind", "value", "user_id", "linked_at_unix_nanos"].map(Alias::new))
+                .values_panic([kind.into(), id.into(), id.into(), 1_i64.into()])
+                .on_conflict(OnConflict::new().do_nothing().to_owned())
+                .to_owned(),
+        )
+        .await
+        .unwrap();
+        crate::OrganizationModule::refresh_profile_in_transaction(
+            &mut tx,
+            member.user_id(),
+            crate::VerifiedUserProfile::new(Some("Person"), Some(email), verified, None),
+            UnixNanos::new(1),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+
+        let granted = grant_by_email(&module, &owner, workspace.id(), email).await;
+        if expected_found {
+            assert_eq!(granted.unwrap().user_id(), member.user_id(), "{kind}");
+        } else {
+            assert!(
+                matches!(granted, Err(Error::MembershipNotFound)),
+                "{kind}: {granted:?}"
+            );
+        }
+    }
+}
+
 /// Profiles are visible only between Users who share a Workspace, and an
 /// Agent's creator stays attributed after the creator loses all authority.
 #[tokio::test]
@@ -876,10 +974,7 @@ async fn profiles_are_workspace_scoped_and_creator_attribution_survives_removal(
     super::remove_membership_authority(&module, &context, workspace.id(), alice.user_id())
         .await
         .unwrap();
-    crate::OrganizationModule::new(db)
-        .set_enabled(&context, alice.user_id(), &at_version(1), false)
-        .await
-        .unwrap();
+    super::set_upstream_disabled(&db, alice.user_id(), true).await;
     assert_eq!(
         &module
             .inspect_agent(&owner, workspace.id(), issued.agent.principal().id())

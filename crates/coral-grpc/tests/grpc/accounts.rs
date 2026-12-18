@@ -402,17 +402,17 @@ async fn secret_references_cross_the_wire_with_their_refusals() {
     let owner_token = f.token(&f.owner, "reef");
     let setup = f
         .setups()
-        .create_configured_setup(request(
-            management::CreateProviderSetupRequest {
-                discovery_credential: TOKEN.into(),
-                ..setup_request(
+        .create_authorized_setup(
+            request(
+                setup_request(
                     parent.clone(),
                     Input::OpenapiDocument(openapi_document(true).into()),
-                )
-            },
-            &owner_token,
-            "reef",
-        ))
+                ),
+                &owner_token,
+                "reef",
+            ),
+            TOKEN,
+        )
         .await
         .unwrap()
         .into_inner();

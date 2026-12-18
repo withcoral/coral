@@ -186,3 +186,50 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "uses port 14556, which another coral listener already binds"
+
+  - it: refuses a lifecycle bind on port 14557 while Run Executors are enabled
+    set:
+      config.listeners.lifecycle.bind: 0.0.0.0:14557
+      config.listeners.lifecycle.token_env: CORAL_LIFECYCLE_TOKEN
+    asserts:
+      - failedTemplate:
+          errorPattern: "uses port 14557, which another coral listener already binds"
+
+  - it: omits the run-executor port on the Deployment and Service when runExecutors.enabled is false
+    set:
+      runExecutors.enabled: false
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].ports
+          value:
+            - name: grpc
+              containerPort: 14555
+            - name: mcp
+              containerPort: 14556
+            - name: auth
+              containerPort: 8779
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.ports
+          value:
+            - name: grpc
+              port: 14555
+              targetPort: grpc
+              appProtocol: kubernetes.io/h2c
+        # Deployment/prod shares metadata.name and other Services share kind: Service.
+        documentIndex: 1
+
+  - it: allows lifecycle to bind port 14557 when runExecutors.enabled is false
+    set:
+      runExecutors.enabled: false
+      config.listeners.lifecycle.bind: 0.0.0.0:14557
+      config.listeners.lifecycle.token_env: CORAL_LIFECYCLE_TOKEN
+    asserts:
+      - equal:
+          path: spec.ports[0].port
+          value: 14557
+        documentSelector:
+          path: metadata.name
+          value: prod-lifecycle

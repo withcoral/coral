@@ -307,7 +307,7 @@ async fn an_organization_downgrade_keeps_current_explicit_workspace_authority() 
 }
 
 #[tokio::test]
-async fn user_disablement_cannot_be_undone_by_stale_login_or_administration() {
+async fn user_disablement_cannot_be_undone_by_repeated_login() {
     let upstream = Arc::new(ScriptedUpstream::json(200, serde_json::json!({})));
     let (gate, release) = EnforcementGate::blocking();
     let mut fixture = TestModules::with_invocation_adapters(
@@ -323,13 +323,9 @@ async fn user_disablement_cannot_be_undone_by_stale_login_or_administration() {
     let run = fixture.runs.start(&tool.principal, &tool.workspace_id, submission("try { await coral.providers.weather.getForecast(); } catch (e) { return e.code; } return 'unexpected dispatch';",
     )).await.unwrap();
     wait_until(|| gate.entered()).await;
-    // Another Module instance represents administration on another worker.
+    // Another Module instance represents a login on another worker.
     let authority = coral_workspace::OrganizationModule::new(fixture.database.clone());
-    let administrator = organization_admin(&fixture).await;
-    authority
-        .set_enabled(&administrator, tool.user.user_id(), &IfMatch::any(), false)
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&fixture.database, tool.user.user_id(), true).await;
     assert!(
         !authority
             .provision_login(&change(tool.user.clone(), 100, 'a'))
@@ -337,25 +333,9 @@ async fn user_disablement_cannot_be_undone_by_stale_login_or_administration() {
             .unwrap()
             .enabled()
     );
-    // The disablement left the Membership at its second version.
-    for stale in [
-        IfMatch::parse("1").unwrap(),
-        IfMatch::parse(&i64::MAX.to_string()).unwrap(),
-        IfMatch::token(uuid::Uuid::new_v4()),
-    ] {
-        assert!(matches!(
-            authority
-                .set_enabled(&administrator, tool.user.user_id(), &stale, true)
-                .await,
-            Err(coral_workspace::Error::OrganizationAuthorityConflict)
-        ));
-    }
     release.send(()).unwrap();
     wait_until(|| gate.failure_code.lock().unwrap().is_some()).await;
-    authority
-        .set_enabled(&administrator, tool.user.user_id(), &IfMatch::any(), true)
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&fixture.database, tool.user.user_id(), false).await;
     let terminal = wait_for_terminal(
         &fixture.runs,
         &tool.principal,
@@ -420,22 +400,15 @@ async fn organization_loss_commits_while_permitted_upstream_work_is_blocked() {
     let run = fixture.runs.start(&tool.principal, &tool.workspace_id, submission("await coral.providers.weather.getForecast(); try { await coral.providers.weather.getForecast(); } catch (e) { return e.code; } return 'unexpected dispatch';",
     )).await.unwrap();
     wait_until(|| upstream.entered.load(Ordering::SeqCst)).await;
-    let authority = coral_workspace::OrganizationModule::new(fixture.database.clone());
-    let administrator = organization_admin(&fixture).await;
     let changed = tokio::time::timeout(
         Duration::from_secs(2),
-        authority.set_enabled(&administrator, tool.user.user_id(), &IfMatch::any(), false),
+        coral_test_support::set_upstream_disabled(&fixture.database, tool.user.user_id(), true),
     )
     .await;
     upstream.release();
-    changed
-        .expect("authority update must not wait on upstream work")
-        .unwrap();
+    changed.expect("authority update must not wait on upstream work");
     wait_until(|| gate.failure_code.lock().unwrap().is_some()).await;
-    authority
-        .set_enabled(&administrator, tool.user.user_id(), &IfMatch::any(), true)
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&fixture.database, tool.user.user_id(), false).await;
     let terminal = wait_for_terminal(
         &fixture.runs,
         &tool.principal,
@@ -544,7 +517,7 @@ async fn run_expiry_during_final_checks_prevents_dispatch_and_earlier_time_does_
         )
         .await;
         let observer = AdvanceEnforcementTime::new(fixture.clock.clone(), now);
-        fixture.runs.invocation_observer = observer.clone();
+        fixture.runs.set_invocation_observer(observer.clone());
         fixture.serve().await;
         let tool = fixture
             .user_tool("user:late-time", "Late enforcement time")
@@ -952,11 +925,11 @@ async fn dispatches_the_resolved_generation_after_regeneration_at(point: GatePoi
     assert!(matches!(
         fixture
             .providers
-            .inspect_tool(
+            .inspect_tool_summary(
                 &tool.user,
                 &tool.workspace_id,
                 &tool.provider_id,
-                &ToolKey::parse("getForecast").expect("old Tool Key"),
+                "getForecast",
             )
             .await,
         Err(coral_provider::Error::ToolNotFound)
@@ -1378,7 +1351,7 @@ async fn the_precheck_and_the_enforcement_point_reach_the_same_decision_on_the_s
             admitted,
             credential_evidence: None,
         };
-        let now = fixture.clock.now_unix_nanos().unwrap();
+        let now = fixture.clock.now_unix_nanos();
         let mut snapshot = fixture.database.begin_read_snapshot().await.unwrap();
         let in_snapshot = SharedFacts::load(
             &mut snapshot,
@@ -1549,7 +1522,7 @@ async fn a_batch_verifies_each_retained_provider_access_not_one_per_tool() {
             admitted: admitted.as_ref(),
             credential_evidence: None,
         });
-        let now = fixture.clock.now_unix_nanos().unwrap();
+        let now = fixture.clock.now_unix_nanos();
         let mut held = fixture.database.begin().await.unwrap();
         let shared = SharedFacts::load(
             &mut held,

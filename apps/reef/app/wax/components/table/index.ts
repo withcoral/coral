@@ -17,6 +17,7 @@ export type {
   TableAlign,
   TableDensity,
   TableGroupHeadings,
+  TableRowHighlight,
   TableLayout,
   TableSort,
   TableVariant,

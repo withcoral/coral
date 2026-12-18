@@ -188,8 +188,6 @@ components:
 
 use crate::tests::*;
 
-coral_test_support::provider_setup_fixtures!(crate);
-
 mod creation;
 mod evidence;
 mod expiry;
@@ -254,7 +252,7 @@ async fn publishes_workspace_provider_catalog_and_access_atomically() {
     assert_eq!(published.owner(), &workspace.id().clone());
     assert_eq!(published.display_name(), "Weather");
     let tool = providers
-        .inspect_tool(
+        .materialized_tool(
             &owner,
             workspace.id(),
             published.id(),
@@ -360,7 +358,7 @@ async fn successful_regeneration_atomically_activates_current_material_and_retai
     )
     .await;
     let provider_inspections = providers
-        .inspect_providers(&fixture.owner, &fixture.workspace_id)
+        .listed_providers(&fixture.owner, &fixture.workspace_id)
         .await
         .expect("list initial Providers")
         .iter()
@@ -400,7 +398,7 @@ async fn successful_regeneration_atomically_activates_current_material_and_retai
     );
     assert!(matches!(
         providers
-            .inspect_tool(
+            .materialized_tool(
                 &fixture.owner,
                 &fixture.workspace_id,
                 &fixture.provider_id,
@@ -411,7 +409,7 @@ async fn successful_regeneration_atomically_activates_current_material_and_retai
     ));
     assert_eq!(
         providers
-            .inspect_tool(
+            .materialized_tool(
                 &fixture.owner,
                 &fixture.workspace_id,
                 &fixture.provider_id,
@@ -429,7 +427,7 @@ async fn successful_regeneration_atomically_activates_current_material_and_retai
     );
     assert_eq!(
         providers
-            .inspect_providers(&fixture.owner, &fixture.workspace_id)
+            .listed_providers(&fixture.owner, &fixture.workspace_id)
             .await
             .expect("list updated Providers")
             .iter()
@@ -655,7 +653,7 @@ async fn failed_regeneration_consumes_setup_and_leaves_active_material_and_provi
     )
     .await;
     let provider_inspections = providers
-        .inspect_providers(&fixture.owner, &fixture.workspace_id)
+        .listed_providers(&fixture.owner, &fixture.workspace_id)
         .await
         .expect("list initial Providers");
     let replacement_setup = fixture
@@ -695,7 +693,7 @@ async fn failed_regeneration_consumes_setup_and_leaves_active_material_and_provi
     );
     assert_eq!(
         providers
-            .inspect_tool(
+            .materialized_tool(
                 &fixture.owner,
                 &fixture.workspace_id,
                 &fixture.provider_id,
@@ -713,7 +711,7 @@ async fn failed_regeneration_consumes_setup_and_leaves_active_material_and_provi
     );
     assert_eq!(
         providers
-            .inspect_providers(&fixture.owner, &fixture.workspace_id)
+            .listed_providers(&fixture.owner, &fixture.workspace_id)
             .await
             .expect("list unchanged Providers"),
         provider_inspections
@@ -785,7 +783,7 @@ async fn regeneration_materialization_holds_no_transaction_and_preserves_indepen
 
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         providers
-            .inspect_tool(
+            .materialized_tool(
                 &fixture.owner,
                 &fixture.workspace_id,
                 &fixture.provider_id,
@@ -817,7 +815,7 @@ async fn regeneration_materialization_holds_no_transaction_and_preserves_indepen
     );
     assert_eq!(
         providers
-            .inspect_providers(&fixture.owner, &fixture.workspace_id)
+            .listed_providers(&fixture.owner, &fixture.workspace_id)
             .await
             .expect("list Providers after activation")
             .len(),
@@ -1173,7 +1171,7 @@ async fn archived_workspace_permits_exact_replay_and_safe_inspection() {
         ProviderSetupState::Consumed(_)
     ));
     providers
-        .inspect_tool(
+        .materialized_tool(
             &owner,
             workspace.id(),
             &provider_id,
@@ -1275,7 +1273,7 @@ async fn malformed_openapi_records_terminal_structural_failures() {
         .published_provider()
         .expect("catalog containing malformed Tool");
     let malformed = providers
-        .inspect_tool(
+        .materialized_tool(
             &owner,
             workspace.id(),
             malformed_provider.id(),
@@ -1320,7 +1318,7 @@ async fn malformed_openapi_records_terminal_structural_failures() {
         .expect("published catalog")
         .id();
     let tool = providers
-        .inspect_tool(
+        .materialized_tool(
             &owner,
             workspace.id(),
             provider_id,
@@ -1335,7 +1333,7 @@ async fn malformed_openapi_records_terminal_structural_failures() {
     );
     assert_eq!(
         providers
-            .inspect_tool(
+            .materialized_tool(
                 &owner,
                 workspace.id(),
                 provider_id,
@@ -1929,15 +1927,7 @@ async fn provider_authority_ignores_a_disabled_users_retained_workspace_role() {
         )
         .await
         .unwrap();
-    coral_workspace::OrganizationModule::new(fixture.database())
-        .set_enabled(
-            &change_context(administrator, 2, '2'),
-            owner.user_id(),
-            &IfMatch::any(),
-            false,
-        )
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&fixture.database(), owner.user_id(), true).await;
     assert!(
         matches!(
             providers
@@ -1967,10 +1957,6 @@ async fn provider_authority_ignores_a_disabled_users_retained_workspace_role() {
 }
 
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one Publication is followed through its publisher's disablement and restoration"
-)]
 async fn final_commit_refreshes_the_publishers_organization_membership() {
     let (fixture, database, workspaces) = test_foundation().await;
     let creator = organization_user(
@@ -1993,17 +1979,9 @@ async fn final_commit_refreshes_the_publishers_organization_membership() {
     )
     .await;
     crate::tests::join_as_owner(&workspaces, &organization_owner, workspace.id()).await;
-    let organization = coral_workspace::OrganizationModule::new(database.clone());
-    let administrator = organization_user(
-        database.clone(),
-        "user:organization-admin",
-        OrganizationRole::Owner,
-    )
-    .await;
-    let administrator = change_context(administrator, 495, 'd');
     let materializer = TestMaterializer::gated();
     let providers = ProviderModule::with_test_dependencies(
-        database,
+        database.clone(),
         workspaces,
         materializer.clone(),
         Arc::new(NoopPublicationObserver),
@@ -2034,15 +2012,7 @@ async fn final_commit_refreshes_the_publishers_organization_membership() {
         })
     };
     materializer.held().await;
-    organization
-        .set_enabled(
-            &administrator,
-            organization_owner.user_id(),
-            &IfMatch::any(),
-            false,
-        )
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&database, organization_owner.user_id(), true).await;
     materializer.release();
 
     let error = publishing
@@ -2053,15 +2023,7 @@ async fn final_commit_refreshes_the_publishers_organization_membership() {
         error,
         crate::Error::Workspace(coral_workspace::Error::WorkspaceNotFound)
     ));
-    organization
-        .set_enabled(
-            &administrator,
-            organization_owner.user_id(),
-            &IfMatch::any(),
-            true,
-        )
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&database, organization_owner.user_id(), false).await;
     assert_eq!(
         providers
             .get_setup(&organization_owner, workspace.id(), setup.id())
@@ -2544,7 +2506,7 @@ async fn mixed_mcp_publication_atomically_persists_valid_unsupported_and_resourc
         .id();
 
     let lookup = providers
-        .inspect_tool(
+        .materialized_tool(
             &owner,
             workspace.id(),
             provider_id,
@@ -2579,7 +2541,7 @@ async fn mixed_mcp_publication_atomically_persists_valid_unsupported_and_resourc
     );
 
     let unsupported = providers
-        .inspect_tool(
+        .materialized_tool(
             &owner,
             workspace.id(),
             provider_id,
@@ -2603,7 +2565,7 @@ async fn mixed_mcp_publication_atomically_persists_valid_unsupported_and_resourc
     );
 
     let resource_read = providers
-        .inspect_tool(
+        .materialized_tool(
             &owner,
             workspace.id(),
             provider_id,
@@ -2852,7 +2814,7 @@ async fn concurrent_workspace_publications_record_one_terminal_namespace_conflic
     );
     assert_eq!(
         providers
-            .inspect_providers(owner, workspace_id)
+            .listed_providers(owner, workspace_id)
             .await
             .expect("Providers")
             .len(),
@@ -2977,7 +2939,7 @@ async fn current_tool_paths(
     let mut paths = BTreeMap::new();
     for key in keys {
         let tool = providers
-            .inspect_tool(
+            .materialized_tool(
                 &fixture.owner,
                 &fixture.workspace_id,
                 &fixture.provider_id,

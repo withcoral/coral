@@ -4,21 +4,24 @@ use std::time::Duration;
 use coral_catalog::AuthoredToolKind;
 use coral_db::{Database, Transaction};
 use coral_run_executor::CompilerClient;
+#[cfg(any(test, feature = "test-fixtures"))]
+use coral_workspace::WorkspaceAction;
 use coral_workspace::{
-    AuthenticatedPrincipal, PrincipalWorkspaceEvidence, WorkspaceAction, WorkspaceId,
-    WorkspaceModule,
+    AuthenticatedPrincipal, PrincipalWorkspaceEvidence, WorkspaceId, WorkspaceModule,
 };
 
 use crate::authoring::{
-    Authoring, PreparedAuthoredTool, Typing, missing_linked_tool, tool_paths_overlap, v8_compiler,
+    Authoring, PreparedAuthoredTool, Typing, missing_linked_tool, tool_paths_overlap,
 };
 use crate::linking::LinkedToolReference;
 use crate::repository::{self, PrivateToolRecord};
 use crate::tool_typing::ToolDeclarationReader;
+#[cfg(any(test, feature = "test-fixtures"))]
+use crate::types::AdministrativeLifecycleEvent;
 use crate::types::AuthoredToolPath;
 use crate::types::{
-    AdministrativeLifecycleEvent, LifecycleAction, PrivateTool, PrivateToolChangeContext,
-    PrivateToolId, PrivateToolPath, PrivateToolSave,
+    LifecycleAction, PrivateTool, PrivateToolChangeContext, PrivateToolId, PrivateToolPath,
+    PrivateToolSave,
 };
 use crate::{Error, PrivateToolDeletion, PrivateToolInspection};
 
@@ -86,19 +89,10 @@ impl PrivateToolModule {
         compiler: Arc<dyn CompilerClient>,
         compilation_timeout: Duration,
     ) -> Self {
-        Self::over(
-            Authoring::new(database.clone(), v8_compiler(compiler), compilation_timeout),
-            database,
-            workspaces,
-        )
-    }
-
-    /// The Module over `authoring`, reading the host's clock.
-    fn over(authoring: Authoring, database: Arc<Database>, workspaces: WorkspaceModule) -> Self {
         Self {
             inspection: PrivateToolInspection::new(database.clone(), workspaces.clone()),
             deletion: PrivateToolDeletion::new(workspaces.clone()),
-            authoring,
+            authoring: Authoring::new(database.clone(), compiler, compilation_timeout),
             clock: Arc::new(coral_db::SystemClock),
             database,
             workspaces,
@@ -114,23 +108,6 @@ impl PrivateToolModule {
         self.deletion = self.deletion.with_clock(clock.clone());
         self.clock = clock;
         self
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_compiler(
-        database: Arc<Database>,
-        workspaces: WorkspaceModule,
-        compiler: Arc<dyn crate::authoring::AuthoredToolCompiler>,
-    ) -> Self {
-        Self::over(
-            Authoring::new(
-                database.clone(),
-                compiler,
-                coral_test_support::TEST_COMPILATION_TIMEOUT,
-            ),
-            database,
-            workspaces,
-        )
     }
 
     /// Atomically creates or replaces the current definition at one owned path.
@@ -372,6 +349,7 @@ impl PrivateToolModule {
     /// # Errors
     ///
     /// Returns current Workspace authority, Agent-history, or persistence failure.
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub async fn list_lifecycle_events(
         &self,
         actor: &AuthenticatedPrincipal,

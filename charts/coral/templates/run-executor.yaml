@@ -1,3 +1,4 @@
+{{- if .Values.runExecutors.enabled -}}
 {{- $fullname := include "coral.fullname" . -}}
 {{- include "coral.checkExtraEnv" (list "runExecutors.extraEnv" .Values.runExecutors.extraEnv (concat (list "CORAL_RUN_EXECUTOR_TOKEN") (include "coral.otelEnvNames" . | fromYamlArray))) -}}
 {{- /*
@@ -50,8 +51,8 @@ spec:
           type: RuntimeDefault
       containers:
         - name: run-executor
-          image: {{ include "coral.image" (list . .Values.coral.image) }}
-          imagePullPolicy: {{ .Values.coral.image.pullPolicy }}
+          image: {{ include "coral.image" (list . .Values.runExecutors.image) }}
+          imagePullPolicy: {{ .Values.runExecutors.image.pullPolicy }}
           args:
             - run-executor
             - --coral-address
@@ -89,3 +90,4 @@ spec:
             runAsGroup: 65532
             seccompProfile:
               type: RuntimeDefault
+{{- end -}}

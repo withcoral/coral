@@ -10,10 +10,13 @@ its minReplicas.
 {{- if .Values.runExecutors.autoscaling.enabled -}}
 {{- $runExecutorReplicas = .Values.runExecutors.autoscaling.minReplicas -}}
 {{- end -}}
-{{- range $component := list
+{{- $components := list
   (dict "name" $fullname "component" "coral" "replicas" $.Values.coral.replicas)
-  (dict "name" (printf "%s-web" $fullname) "component" "web" "replicas" $.Values.web.replicas)
-  (dict "name" (printf "%s-run-executor" $fullname) "component" "run-executor" "replicas" $runExecutorReplicas) }}
+  (dict "name" (printf "%s-web" $fullname) "component" "web" "replicas" $.Values.web.replicas) -}}
+{{- if .Values.runExecutors.enabled -}}
+{{- $components = append $components (dict "name" (printf "%s-run-executor" $fullname) "component" "run-executor" "replicas" $runExecutorReplicas) -}}
+{{- end -}}
+{{- range $component := $components }}
 {{- if ge (int $component.replicas) 2 }}
 ---
 apiVersion: policy/v1

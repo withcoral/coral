@@ -32,9 +32,13 @@ use tokio::task::JoinHandle;
 pub(in crate::auth) mod approval_page;
 mod authorize;
 mod callback;
+mod claim_page;
 mod client_authentication;
 mod client_metadata;
 mod cookies;
+pub(in crate::auth) mod credential_link_page;
+mod password_change_page;
+mod password_join_page;
 mod provider_callback;
 mod registration;
 mod response;
@@ -170,7 +174,7 @@ impl CoralAuthorizationServer {
                 "local auth-support bind must be loopback".to_owned(),
             ));
         }
-        start_listener(bind, health_routes(Router::new(), Some(readiness))).await
+        start_listener(bind, health_routes(Router::new(), Some(readiness)), None).await
     }
 
     /// Starts local auth support with the Provider domain's upstream callback,
@@ -197,6 +201,7 @@ impl CoralAuthorizationServer {
                 ),
                 Some(readiness),
             ),
+            None,
         )
         .await
     }
@@ -257,6 +262,9 @@ impl CoralAuthorizationServer {
             )
         })?;
         let bind_addr = self.settings.bind_addr();
+        let organization = coral_workspace::OrganizationModule::new(self.database.clone());
+        let first_owner_claim =
+            claim_page::FirstOwnerClaim::prepare(&self.settings, &organization).await?;
         let sign_in_mode = self.settings.sign_in_mode(
             self.outbound_policy,
             UserDirectory::new(self.database.clone()),
@@ -270,6 +278,7 @@ impl CoralAuthorizationServer {
             self.outbound_policy,
             sign_in_mode,
             workspace_workflow,
+            first_owner_claim.clone(),
             self.clock,
         )?;
         state.sign_in_mode.started(state.clock.now());
@@ -282,6 +291,7 @@ impl CoralAuthorizationServer {
                 ),
                 self.readiness,
             ),
+            first_owner_claim,
         )
         .await
     }
@@ -309,7 +319,36 @@ fn auth_router(state: AuthorizationServerHttpState) -> Router {
         .route(
             workspace_choice::WORKSPACE_CHOICE_PATH,
             post(workspace_choice::oauth_workspace_post),
+        )
+        .route(
+            password_join_page::PASSWORD_JOIN_PATH,
+            post(password_join_page::oauth_join_post),
+        )
+        .route(
+            coral_auth::credential_links::CREDENTIAL_LINK_PATH,
+            get(credential_link_page::get).post(credential_link_page::post),
         );
+    let router = if state.first_owner_claim.is_some() {
+        router.route(
+            claim_page::CLAIM_PATH,
+            get(claim_page::claim_get).post(claim_page::claim_post),
+        )
+    } else {
+        router
+    };
+    let router = if state.settings.is_built_in() {
+        router
+            .route(
+                "/oauth/session/password-ticket",
+                post(web_session::password_ticket),
+            )
+            .route(
+                password_change_page::PASSWORD_CHANGE_PATH,
+                get(password_change_page::get).post(password_change_page::post),
+            )
+    } else {
+        router
+    };
     // One path can take a GET and a POST.
     let router = state
         .sign_in_routes
@@ -379,6 +418,7 @@ fn health_routes(router: Router, readiness: Option<crate::ListenerReadiness>) ->
 async fn start_listener(
     bind_addr: SocketAddr,
     router: Router,
+    first_owner_claim: Option<claim_page::FirstOwnerClaim>,
 ) -> Result<RunningCoralAuthorizationServer, AuthServerError> {
     let listener = TcpListener::bind(bind_addr)
         .await
@@ -406,6 +446,7 @@ async fn start_listener(
     Ok(RunningCoralAuthorizationServer {
         local_addr,
         endpoint_uri,
+        first_owner_claim,
         shutdown_tx: Some(shutdown_tx),
         task: Some(task),
     })
@@ -420,6 +461,7 @@ async fn start_listener(
 pub struct RunningCoralAuthorizationServer {
     local_addr: SocketAddr,
     endpoint_uri: String,
+    first_owner_claim: Option<claim_page::FirstOwnerClaim>,
     shutdown_tx: Option<oneshot::Sender<()>>,
     task: Option<JoinHandle<std::io::Result<()>>>,
 }
@@ -435,6 +477,19 @@ impl RunningCoralAuthorizationServer {
     #[must_use]
     pub fn endpoint_uri(&self) -> &str {
         &self.endpoint_uri
+    }
+
+    /// The claim URL for the first Organization Owner, generated in memory
+    /// when Built-in Sign-in starts with no Owner yet. Returns `None` if
+    /// startup found an Owner, after this instance's claim retires (on
+    /// completion or when a claim request observes an existing Owner), or
+    /// under any other sign-in mode.
+    #[must_use]
+    pub fn first_owner_claim_url(&self) -> Option<String> {
+        self.first_owner_claim
+            .as_ref()
+            .and_then(claim_page::FirstOwnerClaim::claim_url)
+            .map(|url| url.as_str().to_owned())
     }
 
     /// Requests graceful shutdown and joins the HTTP server task.
@@ -501,6 +556,12 @@ struct AuthorizationServerHttpState {
     /// Provisions stable User identities and, when the bootstrap Owner signs in
     /// to an empty Organization, the initial `General` Workspace.
     login_workflow: coral_administration::LoginWorkflow,
+    /// User directory for Built-in Sign-in's first-owner claim and
+    /// password-join Sign-in Credential checks.
+    user_directory: UserDirectory,
+    /// This Coral Instance's in-memory first-owner claim state, present only
+    /// under Built-in Sign-in.
+    first_owner_claim: Option<claim_page::FirstOwnerClaim>,
     /// The Workspaces a User can pick when they sign in at the Organization
     /// MCP Endpoint.
     workspaces: coral_workspace::WorkspaceModule,
@@ -508,6 +569,8 @@ struct AuthorizationServerHttpState {
     organization: coral_workspace::OrganizationModule,
     /// Names each Workspace's Providers on that page; display only.
     providers: coral_provider::ProviderModule,
+    /// The deployment database, used for Credential Link inspection and consumption.
+    database: Arc<coral_db::Database>,
     /// The deployment's one clock. A handler reads it once and passes that
     /// instant to everything the request decides.
     clock: Arc<dyn coral_db::Clock>,
@@ -527,6 +590,7 @@ impl AuthorizationServerHttpState {
         outbound_policy: coral_outbound::DestinationPolicy,
         (sign_in_name, sign_in_mode): (ModeName, Arc<dyn coral_sign_in::SignInMode>),
         workspace_workflow: coral_administration::WorkspaceWorkflow,
+        first_owner_claim: Option<claim_page::FirstOwnerClaim>,
         clock: Arc<dyn coral_db::Clock>,
     ) -> Result<Self, AuthServerError> {
         let urls = sign_in_mode.urls();
@@ -594,7 +658,7 @@ impl AuthorizationServerHttpState {
         let providers = workspace_workflow.providers().clone();
         let login_workflow = coral_administration::LoginWorkflow::new(
             database.clone(),
-            user_directory,
+            user_directory.clone(),
             workspace_workflow,
         );
         let jwks_json = axum::body::Bytes::from(session_tokens.jwks_json().to_owned());
@@ -603,7 +667,7 @@ impl AuthorizationServerHttpState {
         Ok(Self {
             settings,
             jwks_json,
-            codes: AuthorizationCodes::new(database),
+            codes: AuthorizationCodes::new(database.clone()),
             tokens,
             sign_in_mode,
             sign_in_routes,
@@ -613,9 +677,12 @@ impl AuthorizationServerHttpState {
             client_metadata_resolver: Arc::new(clients.clone()),
             clients,
             login_workflow,
+            user_directory,
+            first_owner_claim,
             workspaces,
             organization,
             providers,
+            database,
             clock,
         })
     }
@@ -696,6 +763,18 @@ impl AuthorizationServerHttpState {
     /// sign-in mode's `SameSite`.
     pub(super) fn sign_in_cookie_attributes(&self) -> sign_in_cookie::Attributes {
         sign_in_cookie::Attributes::new(self.secure_cookies(), self.sign_in_mode.same_site())
+    }
+
+    /// Which current Organization Members may use the Credential Link page in
+    /// this server's sign-in mode (ADR 0045).
+    pub(super) fn credential_link_eligibility(
+        &self,
+    ) -> coral_auth::credential_links::CredentialLinkEligibility {
+        if self.settings.is_built_in() {
+            coral_auth::credential_links::CredentialLinkEligibility::AnyMember
+        } else {
+            coral_auth::credential_links::CredentialLinkEligibility::UnjoinedCredentialHolder
+        }
     }
 }
 
@@ -852,6 +931,19 @@ pub(in crate::auth) mod test_state {
         state_over(database, settings, session_tokens, resources, mode)
     }
 
+    /// Builds the production state over `database` for a test configuration
+    /// that selects `mode = "built-in"` driven by `clock`.
+    pub(super) fn built_in_http_state(
+        database: &TestDatabase,
+        clock: Arc<dyn coral_db::Clock>,
+        extra: &str,
+        resources: &[&str],
+    ) -> AuthorizationServerHttpState {
+        let mut state = resolved_state(database, resolved_built_in_settings(extra), resources);
+        state.clock = clock;
+        state
+    }
+
     /// Serves a test configuration that selects `mode = "built-in"` on a
     /// loopback port driven by `clock`, resolving the configured HTTPS web
     /// client in-memory so `.test` origins need no external DNS.
@@ -862,8 +954,12 @@ pub(in crate::auth) mod test_state {
         resources: &[&str],
         workspace_family: Option<super::WorkspaceMcpUrls>,
     ) -> super::RunningCoralAuthorizationServer {
-        let mut state = resolved_state(database, resolved_built_in_settings(extra), resources);
-        state.clock = clock;
+        let mut state = built_in_http_state(database, clock, extra, resources);
+        let first_owner_claim =
+            super::claim_page::FirstOwnerClaim::prepare(&state.settings, &state.organization)
+                .await
+                .expect("prepare first-owner claim");
+        state.first_owner_claim = first_owner_claim;
         if let Some(web_origin) = state.settings.authorization_server().web_public_url() {
             let clients = coral_auth::oauth_clients::OAuthClients::new(
                 database.database(),
@@ -900,13 +996,15 @@ pub(in crate::auth) mod test_state {
         }
     }
 
-    /// How many rows each table that a sign-in writes holds: Users, User
-    /// Identifiers and authorization codes.
-    pub(in crate::auth) async fn sign_in_rows(database: &TestDatabase) -> Vec<(&'static str, i64)> {
+    /// Row counts for each table in `tables`, read in one snapshot.
+    pub(super) async fn table_row_counts(
+        database: &TestDatabase,
+        tables: &[&'static str],
+    ) -> Vec<(&'static str, i64)> {
         let db = database.database();
         let mut transaction = db.begin_read_snapshot().await.expect("snapshot");
         let mut counts = Vec::new();
-        for table in ["users", "user_identifiers", "oauth_authorization_codes"] {
+        for &table in tables {
             let rows: Vec<(i64,)> = transaction
                 .fetch_all_sql(
                     &format!("SELECT COUNT(*) FROM {table}"),
@@ -920,6 +1018,32 @@ pub(in crate::auth) mod test_state {
         counts
     }
 
+    /// How many rows each table that a sign-in writes holds: Users, User
+    /// Identifiers and authorization codes.
+    pub(in crate::auth) async fn sign_in_rows(database: &TestDatabase) -> Vec<(&'static str, i64)> {
+        table_row_counts(
+            database,
+            &["users", "user_identifiers", "oauth_authorization_codes"],
+        )
+        .await
+    }
+
+    /// How many rows each table touched by a first-owner claim holds.
+    pub(super) async fn claim_rows(database: &TestDatabase) -> Vec<(&'static str, i64)> {
+        table_row_counts(
+            database,
+            &[
+                "users",
+                "user_profiles",
+                "organization_authority_records",
+                "sign_in_credentials",
+                "organization_lifecycle_events",
+                "oauth_authorization_codes",
+            ],
+        )
+        .await
+    }
+
     /// A browser that follows no redirect.
     pub(in crate::auth) fn browser() -> reqwest::Client {
         reqwest::Client::builder()
@@ -928,13 +1052,26 @@ pub(in crate::auth) mod test_state {
             .expect("client")
     }
 
+    /// Builds the traced HTTP router for `state` for in-process route tests.
+    pub(super) fn router(state: AuthorizationServerHttpState) -> super::Router {
+        coral_telemetry::trace_http_routes(
+            super::auth_router(state),
+            coral_telemetry::metric::Interface::Auth,
+        )
+    }
+
     /// Serves `state` on a loopback port, as the server does.
     pub(super) async fn serve(
         state: AuthorizationServerHttpState,
     ) -> super::RunningCoralAuthorizationServer {
-        super::start_listener(state.settings.bind_addr(), super::auth_router(state))
-            .await
-            .expect("the listener starts")
+        let first_owner_claim = state.first_owner_claim.clone();
+        super::start_listener(
+            state.settings.bind_addr(),
+            super::auth_router(state),
+            first_owner_claim,
+        )
+        .await
+        .expect("the listener starts")
     }
 
     fn state_over(
@@ -958,6 +1095,7 @@ pub(in crate::auth) mod test_state {
             loopback_policy(),
             mode,
             super::test_workspace_workflow(&database.database()),
+            None,
             Arc::new(coral_db::SystemClock),
         )
         .expect("authorization server state")
@@ -1006,6 +1144,21 @@ pub(in crate::auth) mod test_state {
                 "{case}: header {name}"
             );
         }
+    }
+
+    /// Asserts that `html` carries no `<script>`, no inline `style=`, no
+    /// unexpanded `@@` template slot, and embeds the exact shared approval
+    /// stylesheet so its CSP hash matches.
+    pub(in crate::auth) fn assert_script_free_styled_html(html: &str, case: &str) {
+        assert!(!html.to_ascii_lowercase().contains("<script"), "{case}");
+        assert!(!html.contains(" style="), "{case}");
+        assert!(!html.contains("@@"), "{case}: unexpanded slot");
+        let styles = html
+            .split_once("<style>")
+            .and_then(|(_, rest)| rest.split_once("</style>"))
+            .expect("one embedded stylesheet")
+            .0;
+        assert_eq!(styles, super::approval_page::APPROVAL_PAGE_STYLES, "{case}");
     }
 
     /// Extracts the sealed `ticket` hidden input from an approval or picker page.
@@ -1286,6 +1439,7 @@ mod tests {
             prepared
                 .workspace_workflow
                 .expect("test server attaches workflow"),
+            None,
             prepared.clock,
         )
         .expect("authorization server state");

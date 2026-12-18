@@ -25,10 +25,10 @@
   not hold state between a client's requests in the Adapter, and do not send a
   client anything outside the response to its own request.
 - The Workspace, Catalog, Provider, Tool policy, authored Tool, Universal
-  Search, Run and Task errors each state the database error behind them
-  (`database_error`, `into_database_error`). The Provider, Tool policy,
-  authored Tool, Universal Search and Run errors also state the Workspace
-  refusal they wrap (`workspace_refusal`; `refusal` on
+  Search, Run, Task and Agent model errors each state the database error
+  behind them (`database_error`, `into_database_error`). The Provider, Tool
+  policy, authored Tool, Universal Search, Run and Task errors also state the
+  Workspace refusal they wrap (`workspace_refusal`; `refusal` on
   `coral_workspace::Error`). Each names every variant. Ask the error for
   these facts; do not match its variants to find them, and give a new error
   that another module wraps the same methods. A caller still matches the
@@ -139,6 +139,14 @@ has the reasons; `ee/AGENTS.md` has the rules for work inside `ee/`.
   put-back, rings `run_repository::QUEUE` with `Transaction::ring_on_commit`.
   The take loop follows only that signal, so a Run whose write rings nothing
   can wait up to the loop's backstop.
+- A `coral-run` write that can add a request to `notification_recipients`
+  or remove one rings `history_repository::NOTIFICATION_QUEUE` the same way:
+  a new Approval Request or one that leaves `pending`, and a `pending`
+  Invocation that starts to wait for a connection, stops, or ends. The Web
+  Push delivery pass reads the queue on that signal, at a due time, when a
+  send ends and at its backstop, not on every commit. A write of another crate that changes the queue (a
+  connection request's end, a Membership, a rule) rings nothing and waits
+  for the backstop.
 - Open read-only work with `Database::begin_read_snapshot` and non-holding
   checks. `Database::begin` takes SQLite's write lock at `BEGIN`, so it waits
   behind every other writer.
@@ -234,10 +242,16 @@ has the reasons; `ee/AGENTS.md` has the rules for work inside `ee/`.
   converts at its call edge with `UnixNanos::new` or `.get()`.
 - Give each independently identified entity one stable ID as its sole primary
   key. Use a composite primary key only when the tuple is the domain identity.
-- Identity Provider sign-ins check `user_identifiers` first by `(kind, value)`,
+- `user_identifiers` holds both Identity Provider sign-in identifiers
+  (`subject`, `name_id`) and Directory identifiers (`directory_user_name`,
+  `directory_external_id`)
+  ([ADR 0047](docs/adr/0047-a-saml-response-is-accepted-only-in-the-browser-that-began-the-sign-in-and-one-store-holds-every-user-identifier.md),
+  [ADR 0049](docs/adr/0049-a-directory-manages-people-through-stable-coral-user-ids.md)).
+  Queries checking whether a User has an Identity Provider sign-in identity
+  must filter `user_identifiers.kind` to sign-in kinds (`subject`, `name_id`);
+  Identity Provider sign-ins check `user_identifiers` first by `(kind, value)`,
   falling back on a missing OIDC Subject to an unlinked `users.subject` row only
-  when that User holds no stored identifier yet and linking it
-  ([ADR 0047](docs/adr/0047-a-saml-response-is-accepted-only-in-the-browser-that-began-the-sign-in-and-one-store-holds-every-user-identifier.md));
+  when that User holds no stored sign-in identifier yet and linking it.
   Built-in Sign-in resolves Members by email and Sign-in Credential instead
   ([ADR 0045](docs/adr/0045-coral-can-sign-people-in-without-an-identity-provider.md)).
   New identity channels add identifier kinds to `user_identifiers` rather than
@@ -471,7 +485,7 @@ required gates below after the change stabilizes, then report what ran:
 
 | Change                   | Required gate                                                                                                                                                                                |
 | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Dev scripts              | `./dev test`                                                                                                                                                                                 |
+| Dev scripts              | `./dev test`, `make script-tests`                                                                                                                                                            |
 | Rust                     | `make rust-checks`                                                                                                                                                                           |
 | coral-v8 embedded JS     | `npm run check --prefix crates/coral-v8`                                                                                                                                                     |
 | Postgres-backed behavior | `make postgres-tests`                                                                                                                                                                        |

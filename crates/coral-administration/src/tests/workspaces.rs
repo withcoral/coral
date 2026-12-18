@@ -1,11 +1,12 @@
 //! The Workspace workflow creates each Workspace with its Built-in Provider.
+use super::TestBase;
 use super::change;
-use super::repository::{EventFault, fixture};
+use super::repository::EventFault;
 use crate::WorkspaceWorkflow;
 use coral_provider::{LifecycleAction, LifecycleActor, ProviderId, ProviderModule};
 use coral_search::SearchIndex;
 use coral_search::test_fixtures::indexed_tools;
-use coral_test_support::{TestDatabase, provision_user};
+use coral_test_support::TestDatabase;
 use coral_workspace::{
     AuthenticatedUser, AuthoritySource, OrganizationRole, RequestId, WorkspaceDisplayName,
     WorkspaceModule,
@@ -22,27 +23,24 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
-        let db = fixture().await;
-        let database = db.database();
-        let workspaces = WorkspaceModule::new(database.clone());
+        let base = TestBase::with_faults().await;
         let providers = ProviderModule::with_running_catalog(
             coral_outbound::DestinationPolicy::default(),
-            database.clone(),
-            workspaces.clone(),
+            base.database.clone(),
+            base.workspaces.clone(),
         );
-        let index = SearchIndex::new(database.clone(), std::time::Duration::from_mins(5));
-        let creator =
-            provision_user(database.clone(), "user:creator", OrganizationRole::Member).await;
+        let index = SearchIndex::new(base.database.clone(), std::time::Duration::from_mins(5));
+        let creator = base.user("user:creator", OrganizationRole::Member).await;
         Self {
             workflow: WorkspaceWorkflow::new(
-                database,
-                workspaces.clone(),
+                base.database,
+                base.workspaces.clone(),
                 providers.clone(),
                 index.clone(),
             ),
-            db,
+            db: base.db,
             creator,
-            workspaces,
+            workspaces: base.workspaces,
             providers,
             index,
         }
@@ -118,9 +116,15 @@ async fn creating_a_workspace_creates_its_coral_defined_providers_with_the_creat
     // The commit notified search of every Built-in Tool; no reconcile pass ran.
     let catalog = f
         .providers
-        .inspect_catalog_page(&f.creator, workspace.id(), provider.id(), None, 100)
+        .inspect_catalog_page(
+            &f.creator,
+            workspace.id(),
+            provider.id(),
+            &coral_test_support::page_request(None, 100),
+        )
         .await
-        .unwrap();
+        .unwrap()
+        .items;
     let mut indexed = indexed_tools(&f.db.database(), workspace.id())
         .await
         .unwrap()

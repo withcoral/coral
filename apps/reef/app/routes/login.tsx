@@ -11,7 +11,6 @@ import {
 } from '@/auth/session.server'
 import type { RequiredAuthConfig } from '@/auth/types'
 import { runtimeConfigContext } from '@/lib/runtime-config.server'
-import { routePath } from '@/routing/routemap'
 import { Brand } from '@/wax/components/brand'
 import * as Button from '@/wax/components/button'
 import * as Card from '@/wax/components/card'
@@ -94,7 +93,7 @@ export default function Login({ loaderData }: Route.ComponentProps) {
           ) : null}
           {/* GET, so submitting replaces the query wholesale — the interstitial flag drops
               away and the loader starts a real login on the next pass. */}
-          <Form action={routePath('login')} className={styles.actions} method="get">
+          <Form action="/login" className={styles.actions} method="get">
             {returnTo && returnTo !== '/' ? (
               <input type="hidden" name="returnTo" value={returnTo} />
             ) : null}

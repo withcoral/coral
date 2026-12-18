@@ -1,8 +1,11 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import type { RouteConfigEntry } from '@react-router/dev/routes'
 import { describe, expect, it } from 'vitest'
 import { parseSync, traverse } from '@babel/core'
+
+import routes from '../routes'
 
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const componentsDir = path.join(appDir, 'components')
@@ -658,6 +661,10 @@ const actionsWithoutMutationForm = new Map([
     'a read-only SSE stream: assertManagementOrigin, then the session deadline',
   ],
   [
+    'activity-notifications.ts',
+    'a read-only local stream guarded by isLocalDeployment and assertManagementOrigin',
+  ],
+  [
     'activity-observe.ts',
     'a read-only SSE stream: assertManagementOrigin, then the session deadline',
   ],
@@ -712,4 +719,54 @@ it('guards every route action with mutationForm or names why not', () => {
     [...actionsWithoutMutationForm.keys()].filter((name) => !withAction.has(name)),
     'Remove allowlist entries whose route no longer has an action.',
   ).toEqual([])
+})
+
+const protectedBoundaryFile = 'routes/_protected.tsx'
+const publicRouteFiles = new Set([
+  'routes/healthz.ts',
+  'routes/readyz.ts',
+  'routes/oauth-client-metadata.ts',
+  'routes/login.tsx',
+  'routes/auth.callback.tsx',
+  'routes/logout.tsx',
+])
+
+// Catches: a new route added outside `routes/_protected.tsx`, bypassing both
+// session authentication and `markAuthResponsePrivate` (`Cache-Control: private, no-store`
+// and `Vary: Cookie`).
+it('places every route outside the 6-route public/auth allowlist under routes/_protected.tsx', async () => {
+  const routeConfig = await routes
+  const publicRoutesOutsideBoundary: string[] = []
+  const publicRoutesInsideBoundary: string[] = []
+  const unprotectedRoutes: string[] = []
+  let protectedBoundaryCount = 0
+
+  function visit(entries: RouteConfigEntry[], hasProtectedAncestor: boolean): void {
+    for (const entry of entries) {
+      const isProtectedBoundary = entry.file === protectedBoundaryFile
+      if (isProtectedBoundary) protectedBoundaryCount += 1
+      const isProtected = hasProtectedAncestor || isProtectedBoundary
+
+      if (publicRouteFiles.has(entry.file)) {
+        const destination = isProtected ? publicRoutesInsideBoundary : publicRoutesOutsideBoundary
+        destination.push(entry.file)
+      } else if (!isProtected) {
+        unprotectedRoutes.push(entry.file)
+      }
+
+      if (entry.children) visit(entry.children, isProtected)
+    }
+  }
+
+  visit(routeConfig, false)
+
+  expect(protectedBoundaryCount).toBe(1)
+  expect(
+    unprotectedRoutes,
+    'Every route outside the 6-route public/auth allowlist must sit under routes/_protected.tsx, ' +
+      'which enforces session authentication and marks responses private.',
+  ).toEqual([])
+  expect(publicRoutesInsideBoundary).toEqual([])
+  expect(new Set(publicRoutesOutsideBoundary)).toEqual(publicRouteFiles)
+  expect(publicRoutesOutsideBoundary).toHaveLength(publicRouteFiles.size)
 })

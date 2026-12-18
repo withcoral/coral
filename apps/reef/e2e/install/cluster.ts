@@ -80,7 +80,7 @@ export interface InstallOptions {
    * kind's network with the docs' own loop, blocks the cluster's egress, and
    * installs with `values-airgapped.yaml`.
    */
-  images: { load: { coral: string; web: string } } | { mirror: string }
+  images: { load: { coral: string; web: string; executor: string } } | { mirror: string }
   /**
    * Rehearse an upgrade: install this chart first, then upgrade to `chart`,
    * and roll back, when the scenario asks. A published chart, an `oci://`
@@ -248,6 +248,7 @@ export async function startInstall(options: InstallOptions): Promise<Install> {
         name,
         options.images.load.coral,
         options.images.load.web,
+        options.images.load.executor,
       ])
     } else {
       console.log("Reel install: mirroring images.txt with the docs' loop")
@@ -391,10 +392,18 @@ export async function startInstall(options: InstallOptions): Promise<Install> {
       const published = from.chart.startsWith('oci://')
       const fromValues = join(work, 'values-from.json')
       const startingValues = chartValues(secrets, published ? undefined : images)
-      // A published chart may predate the sidecar's access log and the otel values.
+      // A published chart may predate the sidecar's access log, the otel
+      // values and the amd64 default. Without that default, its schema
+      // refuses the null that drops it.
       if (published) {
         delete (startingValues.web as { envoy?: unknown }).envoy
         delete (startingValues as { otel?: unknown }).otel
+        for (const component of [
+          startingValues.coral,
+          startingValues.web,
+          startingValues.runExecutors,
+        ])
+          delete (component as { nodeSelector?: unknown }).nodeSelector
       }
       await writeFile(fromValues, JSON.stringify(startingValues))
       await exec('helm', [
@@ -783,8 +792,11 @@ function memory(size: string) {
  */
 function chartValues(
   secrets: InstallSecrets,
-  images: { coral: string; web: string } | { registry: string } | undefined,
+  images: { coral: string; web: string; executor: string } | { registry: string } | undefined,
 ) {
+  // kind's node has the host's architecture, as images built here do. The
+  // chart's amd64 default would leave every pod Pending on an arm64 host.
+  const anyArch = { nodeSelector: { 'kubernetes.io/arch': null } }
   return {
     host: INSTALL_HOSTS.web,
     // The registry needs no credentials.
@@ -795,6 +807,7 @@ function chartValues(
       ...(images && 'coral' in images ? { image: localImage(images.coral) } : {}),
       replicas: 1,
       resources: memory('1Gi'),
+      ...anyArch,
     },
     web: {
       ...(images && 'coral' in images ? { image: localImage(images.web) } : {}),
@@ -802,8 +815,14 @@ function chartValues(
       envoy: { accessLog: true },
       replicas: 1,
       resources: memory('512Mi'),
+      ...anyArch,
     },
-    runExecutors: { replicas: 1, resources: memory('1Gi') },
+    runExecutors: {
+      ...(images && 'coral' in images ? { image: localImage(images.executor) } : {}),
+      replicas: 1,
+      resources: memory('1Gi'),
+      ...anyArch,
+    },
     httpRoute: { enabled: true, parentRefs: [{ name: 'eg' }] },
     // One CA signs the Gateway's, the identity provider's and Postgres's
     // certificates, so this run proves both CA values.
@@ -838,7 +857,7 @@ async function checkPrerequisites(options: InstallOptions) {
     }
   }
   if (!loaded) return
-  for (const image of [loaded.coral, loaded.web]) {
+  for (const image of [loaded.coral, loaded.web, loaded.executor]) {
     try {
       await run('docker', ['image', 'inspect', image])
     } catch {

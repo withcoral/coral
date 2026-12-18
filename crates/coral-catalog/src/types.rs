@@ -389,6 +389,16 @@ impl From<ToolKey> for String {
     }
 }
 
+impl coral_db::PageKey for ToolKey {
+    fn to_cursor(&self) -> String {
+        self.0.clone()
+    }
+
+    fn from_cursor(text: &str) -> Option<Self> {
+        Self::parse(text).ok()
+    }
+}
+
 /// Package-local identity for one authoritative JSON Schema root.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]

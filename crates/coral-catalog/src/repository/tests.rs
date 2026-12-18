@@ -4,6 +4,14 @@ use coral_test_support::TestDatabase;
 use super::*;
 use crate::{MaterializationOutcome, McpDiscoverySnapshot, OpenApiDocument};
 
+async fn load_catalog_tools(
+    transaction: &mut Transaction<'_>,
+    generation_id: &ProviderGenerationId,
+) -> Result<Vec<MaterializedTool>, Error> {
+    let contract = retained_credential_contract(transaction, generation_id).await?;
+    catalog_tools_under(transaction, generation_id, &contract).await
+}
+
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
@@ -71,9 +79,6 @@ async fn catalog_preserves_retained_generations_and_tools() {
                 .unwrap(),
             graph
         );
-        verify_generation(&mut transaction, &generation_id)
-            .await
-            .unwrap();
         assert_eq!(
             load_catalog_tools(&mut transaction, &generation_id)
                 .await
@@ -502,7 +507,7 @@ async fn upgrade_renames_what_a_generation_stored_about_its_tools() {
 
     let mut transaction = database.begin_read_snapshot().await.unwrap();
     for (generation, tools) in [&openapi, &builtin].into_iter().zip(before) {
-        verify_generation(&mut transaction, generation)
+        generation_fingerprint(&mut transaction, generation)
             .await
             .unwrap();
         assert_eq!(

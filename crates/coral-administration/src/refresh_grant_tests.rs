@@ -1,4 +1,4 @@
-//! Access removal ends the Refresh Grants the removed access supported.
+//! Access removal ends the Refresh Grants and subscriptions the removed access supported.
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,6 +13,8 @@ use coral_auth::{
     LoginProvisioning, SessionTokenIssuer, UserDirectory, UserIdentifier, UserIdentifierKind,
     VerifiedLogin,
 };
+use coral_db::UnixNanos;
+use coral_notifications::WebPush;
 use coral_test_support::TestDatabase;
 use coral_workspace::{
     AuthenticatedUser, ChangeContext, IfMatch, OrganizationModule, WorkspaceDisplayName,
@@ -113,6 +115,139 @@ impl Fixture {
         };
         fixture.join_workspace().await;
         fixture
+    }
+
+    fn web_push(&self) -> (tempfile::TempDir, WebPush) {
+        let dir = tempfile::tempdir().unwrap();
+        let push = WebPush::new(
+            self.database.database(),
+            coral_credentials::CredentialVault::open(&dir.path().join("vault")).unwrap(),
+            Some(coral_outbound::PushHosts::default()),
+            "https://reef.example.test",
+            coral_outbound::DestinationPolicy::default(),
+        )
+        .unwrap();
+        (dir, push)
+    }
+
+    async fn change_password(&self, push: &WebPush, url: &str, at: UnixNanos) {
+        use coral_auth::user_tokens::PasswordChangeOutcome;
+        let session = self
+            .tokens
+            .start_web_session(
+                &self.sign_in(AccessTarget::Reef).await,
+                &self.client,
+                Duration::from_hours(1),
+                at,
+            )
+            .await
+            .unwrap();
+        let prepared = self
+            .tokens
+            .prepare_web_session_password_change(session.handle.expose(), &self.client, at)
+            .await
+            .unwrap();
+        // Even this browser loses its subscription while its Web Session survives.
+        register_browser(
+            push,
+            &self.member,
+            prepared.ticket.session_digest(),
+            url,
+            at,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            crate::change_web_session_password(
+                &self.tokens,
+                &prepared.ticket,
+                "initial password",
+                "a new password",
+                at,
+            )
+            .await
+            .unwrap(),
+            PasswordChangeOutcome::Changed
+        );
+        self.tokens
+            .web_session_token(session.handle.expose(), &self.client, at)
+            .await
+            .unwrap();
+    }
+
+    async fn reset_password(&self, at: UnixNanos) {
+        use coral_auth::credential_links::{self, CredentialLinkEligibility, CredentialLinkError};
+        use coral_auth::sign_in_credentials::{self, NewPassword, PasswordCheck};
+        let db = self.database.database();
+        let link = credential_links::create(&db, &self.owner, self.member.user_id(), at)
+            .await
+            .unwrap();
+        let name = coral_workspace::ProfileName::parse("Ada").unwrap();
+        let password = NewPassword::parse("a new password").unwrap();
+        let reset = || {
+            crate::consume_credential_link(
+                &db,
+                link.value.expose(),
+                &name,
+                &password,
+                CredentialLinkEligibility::AnyMember,
+                at,
+            )
+        };
+
+        // A failed cleanup must leave both the old password and the single-use link valid.
+        self.database
+            .execute_fixture_sql(
+                "ALTER TABLE notification_subscriptions RENAME TO subscriptions_away",
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            reset().await,
+            Err(CredentialLinkError::Database(_))
+        ));
+        self.database
+            .execute_fixture_sql(
+                "ALTER TABLE subscriptions_away RENAME TO notification_subscriptions",
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            sign_in_credentials::check(&db, self.member.user_id(), "initial password")
+                .await
+                .unwrap(),
+            PasswordCheck::Matches
+        );
+        assert_eq!(reset().await.unwrap(), *self.member.user_id());
+    }
+
+    async fn disable_and_reactivate(&self, at: coral_db::UnixNanos) {
+        use crate::{LifecycleTarget, SyncMember, UpstreamLifecycleWorkflow};
+        use coral_auth::UpstreamIdentity;
+        use coral_workspace::TraceId;
+
+        let sync =
+            UpstreamLifecycleWorkflow::new(self.database.database(), self.workspaces.clone());
+        for upstream_disabled in [true, false] {
+            let input = SyncMember {
+                target: LifecycleTarget {
+                    identity: Some(UpstreamIdentity::Oidc {
+                        issuer: "https://idp.example.test",
+                        subject: "member-sub",
+                    }),
+                    email: None,
+                },
+                upstream_disabled,
+                removed: false,
+            };
+            let result = sync
+                .sync_member(input, at, TraceId::current_or_new())
+                .await
+                .unwrap();
+            assert!(
+                matches!(result, crate::MemberSyncOutcome::Updated { enabled, .. } if enabled != upstream_disabled)
+            );
+        }
     }
 
     async fn join_workspace(&self) {
@@ -223,29 +358,210 @@ impl Fixture {
             .await
             .unwrap();
     }
+}
 
-    async fn set_upstream(
-        &self,
-        user: &coral_workspace::UserId,
-        disabled: bool,
-        at: i64,
-    ) -> coral_workspace::UpstreamSyncState {
-        let db = self.database.database();
-        let mut tx = db.begin().await.unwrap();
-        OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
-            .await
-            .unwrap();
-        let state = OrganizationModule::set_upstream_disabled_in_transaction(
-            &mut tx,
-            user,
-            disabled,
-            coral_db::UnixNanos::new(at),
-            &coral_workspace::TraceId::parse(&"2".repeat(32)).unwrap(),
-        )
+async fn register_browser(
+    push: &WebPush,
+    user: &AuthenticatedUser,
+    session: &str,
+    url: &str,
+    now: UnixNanos,
+) -> Result<(), coral_notifications::Error> {
+    update_browser(
+        push,
+        user,
+        crate::SubscriptionChange::Register(session),
+        url,
+        now,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn only_a_live_session_can_restore_a_missing_browser() {
+    use crate::SubscriptionChange::Renew;
+    use coral_auth::user_tokens::test_web_session_digest;
+    let f = Fixture::new().await;
+    let db = f.database.database();
+    let (_dir, push) = f.web_push();
+    let now = UnixNanos::new(NOW);
+    let url = "https://fcm.googleapis.com/send/returning";
+    let owner = test_web_session_digest(&db, f.owner.user_id(), now)
         .await
         .unwrap();
-        tx.commit().await.unwrap();
-        state
+    let member = test_web_session_digest(&db, f.member.user_id(), now)
+        .await
+        .unwrap();
+    for (session, at) in [
+        ("", now),
+        (owner.as_str(), now),
+        (&member, now.saturating_add(Duration::from_hours(1))),
+    ] {
+        assert!(matches!(
+            update_browser(&push, &f.member, Renew(session), url, at).await,
+            Err(coral_notifications::Error::PermissionDenied)
+        ));
+        for user in [&f.member, &f.owner] {
+            assert!(!push.remove(user, url).await.unwrap());
+        }
+    }
+    update_browser(&push, &f.member, Renew(&member), url, now)
+        .await
+        .unwrap();
+    assert!(push.remove(&f.member, url).await.unwrap());
+    register_browser(&push, &f.owner, &owner, url, now)
+        .await
+        .unwrap();
+    update_browser(&push, &f.member, Renew(&member), url, now)
+        .await
+        .unwrap();
+    assert!(push.remove(&f.owner, url).await.unwrap());
+}
+
+async fn update_browser(
+    push: &WebPush,
+    user: &AuthenticatedUser,
+    change: crate::SubscriptionChange<'_>,
+    url: &str,
+    now: UnixNanos,
+) -> Result<(), coral_notifications::Error> {
+    const P256DH: &str =
+        "BLn9b-VR0ca83knDNZ32dCHGyjJp-1riX9ZTN40MqV8K_LpQmLqxC_DoHvqvFXO_nGdAB4W9dogZb_sM-uV4JbY";
+    crate::update_web_push(
+        push,
+        user,
+        change,
+        url,
+        P256DH,
+        "_ordMnz7uTCmrpBTeUV4Bw",
+        now,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn an_ended_or_expired_session_cannot_reclaim_a_transferred_browser() {
+    use coral_auth::user_tokens::{retire_user_grants_in_transaction, test_web_session_digest};
+    let f = Fixture::new().await;
+    let db = f.database.database();
+    let (_dir, push) = f.web_push();
+    let now = UnixNanos::new(NOW);
+    let url = "https://fcm.googleapis.com/send/shared";
+    let owner = test_web_session_digest(&db, f.owner.user_id(), now)
+        .await
+        .unwrap();
+    let member = test_web_session_digest(&db, f.member.user_id(), now)
+        .await
+        .unwrap();
+    register_browser(&push, &f.owner, &owner, url, now)
+        .await
+        .unwrap();
+    register_browser(&push, &f.member, &member, url, now)
+        .await
+        .unwrap();
+    let refused = async |at| {
+        assert!(matches!(
+            register_browser(&push, &f.owner, &owner, url, at).await,
+            Err(coral_notifications::Error::PermissionDenied)
+        ));
+        assert!(!push.remove(&f.owner, url).await.unwrap());
+    };
+    refused(now.saturating_add(Duration::from_hours(1))).await;
+    let mut tx = db.begin().await.unwrap();
+    retire_user_grants_in_transaction(&mut tx, f.owner.user_id())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    refused(now).await;
+    assert!(push.remove(&f.member, url).await.unwrap());
+}
+
+#[tokio::test]
+async fn organization_access_loss_or_a_new_credential_ends_every_browser_for_one_user() {
+    use coral_db::Clock as _;
+    use coral_workspace::TraceId;
+
+    enum Change {
+        Workspace,
+        Organization,
+        Disable,
+        Password,
+        CredentialLink,
+    }
+    for change in [
+        Change::Workspace,
+        Change::Organization,
+        Change::Disable,
+        Change::Password,
+        Change::CredentialLink,
+    ] {
+        let f = Fixture::new().await;
+        let db = f.database.database();
+        let clock = coral_test_support::ManualClock::starting_at(UnixNanos::new(NOW));
+        let now = clock.now();
+        let (_dir, push) = f.web_push();
+        if matches!(change, Change::Password | Change::CredentialLink) {
+            use coral_auth::sign_in_credentials::{NewPassword, set_in_transaction};
+            let hash = NewPassword::parse("initial password")
+                .unwrap()
+                .hash()
+                .await
+                .unwrap();
+            let mut tx = db.begin().await.unwrap();
+            set_in_transaction(&mut tx, f.member.user_id(), &hash, now)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+        let phone = "https://fcm.googleapis.com/a";
+        let browsers = [phone, "https://fcm.googleapis.com/b"];
+        let member = coral_auth::user_tokens::test_web_session_digest(&db, f.member.user_id(), now)
+            .await
+            .unwrap();
+        let owner = coral_auth::user_tokens::test_web_session_digest(&db, f.owner.user_id(), now)
+            .await
+            .unwrap();
+        for url in browsers {
+            register_browser(&push, &f.member, &member, url, now)
+                .await
+                .unwrap();
+        }
+        let other = "https://fcm.googleapis.com/owner";
+        register_browser(&push, &f.owner, &owner, other, now)
+            .await
+            .unwrap();
+        clock.advance(Duration::from_secs(1));
+        let at = clock.now();
+        match change {
+            Change::Workspace => f.remove_from_workspace().await,
+            Change::Organization => {
+                let context = ChangeContext::new(f.owner.clone(), at, TraceId::current_or_new());
+                f.administration
+                    .remove_organization_member(&context, f.member.user_id(), &IfMatch::any(), None)
+                    .await
+                    .unwrap();
+                f.organization
+                    .provision_login(&ChangeContext::new(
+                        f.member.clone(),
+                        at,
+                        TraceId::current_or_new(),
+                    ))
+                    .await
+                    .unwrap();
+            }
+            Change::Password => f.change_password(&push, phone, at).await,
+            Change::CredentialLink => f.reset_password(at).await,
+            Change::Disable => {
+                f.disable_and_reactivate(at).await;
+            }
+        }
+        for url in browsers {
+            assert_eq!(
+                push.remove(&f.member, url).await.unwrap(),
+                matches!(change, Change::Workspace)
+            );
+        }
+        assert!(push.remove(&f.owner, other).await.unwrap());
     }
 }
 
@@ -362,16 +678,18 @@ async fn a_removal_racing_a_refresh_leaves_nothing_refreshable() {
 
 #[expect(
     clippy::too_many_lines,
-    reason = "single table test verifies disablement, grant/session retirement, and upstream_disabled across oidc, saml, and built-in"
+    reason = "single table test verifies upstream suspension, grant/session retirement, and reactivation across oidc, saml, and built-in"
 )]
-// Catches: manual disablement leaving Refresh Grants or Web Sessions alive,
-// re-enablement bypassing `upstream_disabled` or reviving retired grants, or
-// disabling the last enabled Organization Owner mutating state or retiring grants.
+// Catches: upstream suspension leaving Refresh Grants or Web Sessions alive,
+// reactivation reviving retired grants, or refusing removal of the last enabled
+// Organization Owner mutating state or retiring grants.
 #[tokio::test]
-async fn disabling_an_organization_member_retires_grants_and_sessions_across_sign_in_modes() {
+async fn suspending_an_organization_member_retires_grants_and_sessions_across_sign_in_modes() {
+    use crate::{LifecycleTarget, MemberSyncOutcome, SyncMember, UpstreamLifecycleWorkflow};
     use coral_auth::sign_in_credentials::{self, NewPassword, PasswordCheck};
     use coral_auth::{
-        AuthenticationError, PrincipalAuthentication, PrivateAudience, WorkspaceFixedBy,
+        AuthenticationError, PrincipalAuthentication, PrivateAudience, UpstreamIdentity,
+        WorkspaceFixedBy,
     };
     use coral_test_support::ManualClock;
     use coral_workspace::{OrganizationRole, TraceId, VerifiedUserProfile};
@@ -386,12 +704,13 @@ async fn disabling_an_organization_member_retires_grants_and_sessions_across_sig
         clock,
     );
     let directory = UserDirectory::new(db.clone());
+    let upstream = UpstreamLifecycleWorkflow::new(db.clone(), fixture.workspaces.clone());
     let ws_resource = format!(
         "https://mcp.example.test/workspaces/{}/mcp",
         fixture.workspace
     );
 
-    // Refusing disablement of the last enabled Organization Owner leaves their
+    // Refusing removal of the last enabled Organization Owner leaves their
     // grants, Web Session, version, and enabled state untouched.
     let (_, owner_rt) = fixture
         .sign_in_user(fixture.owner.user_id(), AccessTarget::Reef)
@@ -412,11 +731,11 @@ async fn disabling_an_organization_member_retires_grants_and_sessions_across_sig
         .handle;
     let last_owner_refusal = fixture
         .administration
-        .set_organization_member_enabled(
+        .remove_organization_member(
             &change(&fixture.owner),
             fixture.owner.user_id(),
             &IfMatch::version(coral_db::Version::new(1).unwrap()),
-            false,
+            None,
         )
         .await;
     assert!(matches!(
@@ -435,7 +754,7 @@ async fn disabling_an_organization_member_retires_grants_and_sessions_across_sig
     fixture
         .refresh(&fixture.tokens, &owner_rt)
         .await
-        .expect("refused disablement keeps the Owner's Refresh Grant");
+        .expect("refused removal keeps the Owner's Refresh Grant");
     fixture
         .tokens
         .web_session_token(
@@ -444,13 +763,13 @@ async fn disabling_an_organization_member_retires_grants_and_sessions_across_sig
             coral_db::UnixNanos::new(NOW + 3),
         )
         .await
-        .expect("refused disablement keeps the Owner's Web Session");
+        .expect("refused removal keeps the Owner's Web Session");
 
     let password = "correct horse battery";
     let password_hash = NewPassword::parse(password).unwrap().hash().await.unwrap();
 
     for mode in ["oidc", "saml", "built-in"] {
-        let user_id = match mode {
+        let (user_id, target) = match mode {
             "oidc" => match directory
                 .provision_login(
                     VerifiedLogin::oidc(
@@ -469,7 +788,16 @@ async fn disabling_an_organization_member_retires_grants_and_sessions_across_sig
                 .await
                 .unwrap()
             {
-                LoginProvisioning::Provisioned(id) => id,
+                LoginProvisioning::Provisioned(id) => (
+                    id,
+                    LifecycleTarget {
+                        identity: Some(UpstreamIdentity::Oidc {
+                            issuer: "https://idp.example.test",
+                            subject: "oidc-target",
+                        }),
+                        email: None,
+                    },
+                ),
                 other => panic!("expected provisioned OIDC user, got {other:?}"),
             },
             "saml" => match directory
@@ -489,7 +817,13 @@ async fn disabling_an_organization_member_retires_grants_and_sessions_across_sig
                 .await
                 .unwrap()
             {
-                LoginProvisioning::Provisioned(id) => id,
+                LoginProvisioning::Provisioned(id) => (
+                    id,
+                    LifecycleTarget {
+                        identity: Some(UpstreamIdentity::NameId("saml-target@example.test")),
+                        email: None,
+                    },
+                ),
                 other => panic!("expected provisioned SAML user, got {other:?}"),
             },
             "built-in" => {
@@ -539,7 +873,13 @@ async fn disabling_an_organization_member_retires_grants_and_sessions_across_sig
                 .await
                 .unwrap();
                 tx.commit().await.unwrap();
-                id
+                (
+                    id,
+                    LifecycleTarget {
+                        identity: None,
+                        email: Some("builtin@example.test"),
+                    },
+                )
             }
             _ => unreachable!(),
         };
@@ -593,20 +933,26 @@ async fn disabling_an_organization_member_retires_grants_and_sessions_across_sig
             .await
             .expect(mode);
 
-        let (disabled, profile) = fixture
-            .administration
-            .set_organization_member_enabled(
-                &change(&fixture.owner),
-                &user_id,
-                &IfMatch::version(coral_db::Version::new(1).unwrap()),
-                false,
+        let suspended = upstream
+            .sync_member(
+                SyncMember {
+                    target,
+                    upstream_disabled: true,
+                    removed: false,
+                },
+                coral_db::UnixNanos::new(20),
+                TraceId::parse(&"2".repeat(32)).unwrap(),
             )
             .await
             .expect(mode);
-        assert!(!disabled.enabled(), "{mode}");
-        assert!(disabled.manually_disabled(), "{mode}");
-        assert!(!disabled.upstream_disabled(), "{mode}");
-        assert_eq!(&profile.user_id, &user_id, "{mode}");
+        assert_eq!(
+            suspended,
+            MemberSyncOutcome::Updated {
+                user_id: user_id.clone(),
+                enabled: false,
+            },
+            "{mode}"
+        );
 
         // Access tokens, Web Sessions, and Refresh Grants are blocked immediately.
         assert_eq!(
@@ -655,24 +1001,32 @@ async fn disabling_an_organization_member_retires_grants_and_sessions_across_sig
                     .await
                     .unwrap(),
                 PasswordCheck::Matches,
-                "manual disablement preserves Sign-in Credentials"
+                "upstream suspension preserves Sign-in Credentials"
             );
         }
 
-        // Direct manual re-enablement (`upstream_disabled = false`) immediately
+        // Upstream reactivation (`upstream_disabled = false`) immediately
         // restores access while keeping retired Refresh Grants and Web Sessions dead.
-        let (re_enabled, _) = fixture
-            .administration
-            .set_organization_member_enabled(
-                &change(&fixture.owner),
-                &user_id,
-                &IfMatch::version(disabled.version()),
-                true,
+        let reactivated = upstream
+            .sync_member(
+                SyncMember {
+                    target,
+                    upstream_disabled: false,
+                    removed: false,
+                },
+                coral_db::UnixNanos::new(21),
+                TraceId::parse(&"3".repeat(32)).unwrap(),
             )
             .await
             .expect(mode);
-        assert!(re_enabled.enabled(), "{mode}");
-        assert!(!re_enabled.manually_disabled(), "{mode}");
+        assert_eq!(
+            reactivated,
+            MemberSyncOutcome::Updated {
+                user_id: user_id.clone(),
+                enabled: true,
+            },
+            "{mode}"
+        );
         authentication
             .authenticate_user(Some(&reef_jwt), PrivateAudience::Reef.as_str())
             .await
@@ -688,7 +1042,7 @@ async fn disabling_an_organization_member_retires_grants_and_sessions_across_sig
         assert_eq!(
             fixture.refresh(&fixture.tokens, &reef_rt).await,
             Err(TokenRefusal::InvalidGrant),
-            "{mode}: direct re-enablement never revives a retired grant"
+            "{mode}: reactivation never revives a retired grant"
         );
         assert_eq!(
             fixture
@@ -701,56 +1055,7 @@ async fn disabling_an_organization_member_retires_grants_and_sessions_across_sig
                 .await
                 .err(),
             Some(TokenRefusal::InvalidGrant),
-            "{mode}: direct re-enablement never revives a retired Web Session"
+            "{mode}: reactivation never revives a retired Web Session"
         );
-
-        // Disable manually again, suspend upstream, then re-enable manually:
-        // `manually_disabled` clears without clearing `upstream_disabled`, so access stays blocked.
-        let (disabled_again, _) = fixture
-            .administration
-            .set_organization_member_enabled(
-                &change(&fixture.owner),
-                &user_id,
-                &IfMatch::version(re_enabled.version()),
-                false,
-            )
-            .await
-            .expect(mode);
-        let upstream = fixture.set_upstream(&user_id, true, 20).await;
-        assert_eq!(
-            upstream.version,
-            disabled_again.version().next().unwrap(),
-            "{mode}"
-        );
-
-        let (still_upstream_disabled, _) = fixture
-            .administration
-            .set_organization_member_enabled(
-                &change(&fixture.owner),
-                &user_id,
-                &IfMatch::version(upstream.version),
-                true,
-            )
-            .await
-            .expect(mode);
-        assert!(!still_upstream_disabled.manually_disabled(), "{mode}");
-        assert!(still_upstream_disabled.upstream_disabled(), "{mode}");
-        assert!(!still_upstream_disabled.enabled(), "{mode}");
-        assert_eq!(
-            authentication
-                .authenticate_user(Some(&reef_jwt), PrivateAudience::Reef.as_str())
-                .await
-                .unwrap_err(),
-            AuthenticationError::Unauthenticated,
-            "{mode}"
-        );
-
-        // Once upstream suspension is lifted, access returns.
-        fixture.set_upstream(&user_id, false, 21).await;
-
-        authentication
-            .authenticate_user(Some(&reef_jwt), PrivateAudience::Reef.as_str())
-            .await
-            .expect(mode);
     }
 }

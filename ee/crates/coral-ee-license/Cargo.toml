@@ -2,7 +2,7 @@
 
 [package]
 name = "coral-ee-license"
-description = "Sets the Edition from a License (ADR 0038)."
+description = "Sets the Edition from a License (ADR 0038) or an AWS Marketplace Agreement (ADR 0050)."
 version.workspace = true
 edition.workspace = true
 license = "LicenseRef-Coral-Enterprise"
@@ -13,14 +13,26 @@ publish = false
 workspace = true
 
 [dependencies]
+async-trait.workspace = true
 chrono = { workspace = true, features = ["serde"] }
-coral-credentials.workspace = true
+coral-aws.workspace = true
+coral-db.workspace = true
 coral-edition.workspace = true
-coral-outbound.workspace = true
+coral-outbound = { workspace = true, features = ["transport"] }
+http.workspace = true
 pasetors.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tokio = { workspace = true, features = ["time"] }
 url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+coral-credentials.workspace = true
+coral-test-support.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
+wiremock.workspace = true
 
 [build-dependencies]
 chrono.workspace = true

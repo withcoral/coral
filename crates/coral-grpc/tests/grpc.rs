@@ -9,6 +9,8 @@
 )]
 #[path = "grpc/activity.rs"]
 mod activity;
+#[path = "grpc/cloud.rs"]
+mod cloud;
 #[path = "grpc/completion_feedback.rs"]
 mod completion_feedback;
 #[path = "grpc/health.rs"]
@@ -71,6 +73,7 @@ struct Fixture {
     private_tools: coral_tools::PrivateToolModule,
     /// The settings module the server composes, to give it a tester.
     agent_models: coral_agent_model::AgentModels,
+    cloud: Option<coral_cloud::CloudModule>,
 }
 
 fn change(user: &AuthenticatedUser) -> ChangeContext {
@@ -127,26 +130,37 @@ const NOT_FOUND: (tonic::Code, &str) = (tonic::Code::NotFound, "NOT_FOUND");
 const INVALID: (tonic::Code, &str) = (tonic::Code::InvalidArgument, "INVALID_ARGUMENT");
 const DENIED: (tonic::Code, &str) = (tonic::Code::PermissionDenied, "PERMISSION_DENIED");
 
+struct CloudFixtureBoot {
+    url: coral_outbound::EndpointUrl<coral_outbound::Configured>,
+    token: coral_cloud::CloudToken,
+    edition_check: coral_edition::EditionCheck,
+    human_interface: url::Url,
+}
+
 struct FixtureOptions {
     enabled: bool,
+    issuer: &'static str,
     releases: Option<coral_release::ReleaseCheck>,
     secret_stores: coral_secret_store::SecretStores,
     clock: Arc<dyn coral_db::Clock>,
     edition: coral_edition::EditionInspection,
     invite_mode: coral_workspace::InviteMode,
     directory_hook: Option<coral_administration::DirectoryHook>,
+    cloud_boot: Option<CloudFixtureBoot>,
 }
 
 impl Default for FixtureOptions {
     fn default() -> Self {
         Self {
             enabled: true,
+            issuer: "https://auth.example.test",
             releases: None,
             secret_stores: coral_secret_store::SecretStores::default(),
             clock: Arc::new(coral_db::SystemClock),
             edition: coral_edition::EditionInspection::default(),
             invite_mode: coral_workspace::InviteMode::None,
             directory_hook: None,
+            cloud_boot: None,
         }
     }
 }
@@ -191,11 +205,45 @@ impl Fixture {
         .await
     }
 
+    /// A server with sign-in that reports `invite_mode` and reads `clock`.
+    async fn with_invite_mode_and_clock(
+        invite_mode: coral_workspace::InviteMode,
+        clock: coral_test_support::ManualClock,
+    ) -> Self {
+        Self::from_options(FixtureOptions {
+            clock: Arc::new(clock),
+            invite_mode,
+            ..FixtureOptions::default()
+        })
+        .await
+    }
+
     /// A server with sign-in and an outbound external directory hook.
     async fn with_directory_hook(hook: coral_administration::DirectoryHook) -> Self {
         Self::from_options(FixtureOptions {
             invite_mode: coral_workspace::InviteMode::IdentityProvider,
             directory_hook: Some(hook),
+            ..FixtureOptions::default()
+        })
+        .await
+    }
+
+    /// A server with `[cloud]` configured against `cloud_url`.
+    async fn with_cloud(
+        cloud_url: coral_outbound::EndpointUrl<coral_outbound::Configured>,
+        token: coral_cloud::CloudToken,
+        edition_check: coral_edition::EditionCheck,
+        edition_inspection: coral_edition::EditionInspection,
+        human_interface: url::Url,
+    ) -> Self {
+        Self::from_options(FixtureOptions {
+            edition: edition_inspection,
+            cloud_boot: Some(CloudFixtureBoot {
+                url: cloud_url,
+                token,
+                edition_check,
+                human_interface,
+            }),
             ..FixtureOptions::default()
         })
         .await
@@ -222,17 +270,36 @@ impl Fixture {
     async fn from_options(options: FixtureOptions) -> Self {
         let FixtureOptions {
             enabled,
+            issuer: issuer_url,
             releases,
             secret_stores,
             clock,
             edition,
             invite_mode,
             directory_hook,
+            cloud_boot,
         } = options;
         let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
         let database = fixture.database();
+        let cloud = match cloud_boot {
+            Some(boot) => Some(
+                coral_cloud::CloudModule::boot(coral_cloud::CloudBootConfig {
+                    database: database.clone(),
+                    clock: clock.clone(),
+                    policy: DestinationPolicy::default()
+                        .with_loopback(coral_outbound::NetworkAccess::HttpAndHttps),
+                    url: boot.url,
+                    token: boot.token,
+                    edition: boot.edition_check,
+                    human_interface: boot.human_interface,
+                })
+                .await
+                .unwrap(),
+            ),
+            None => None,
+        };
         let issuer = SessionTokenIssuer::new(
-            Some("https://auth.example.test"),
+            Some(issuer_url),
             coral_test_support::p256_pkcs8(),
             std::time::Duration::from_hours(1),
         )
@@ -310,42 +377,53 @@ impl Fixture {
             vault.clone(),
             DestinationPolicy::default(),
         );
+        let web_push = coral_notifications::WebPush::new(
+            database.clone(),
+            vault.clone(),
+            Some(coral_outbound::PushHosts::default()),
+            "https://reef.example.test",
+            coral_outbound::DestinationPolicy::default(),
+        )
+        .unwrap();
         let accounts = coral_provider::account::AccountModule::new(providers.clone(), vault)
             .with_secret_stores(secret_stores.clone())
             .with_client_id_metadata_document(
                 "https://reef.example/.well-known/oauth-client".into(),
             );
-        let runs = coral_run::RunModule::new(
-            DestinationPolicy::default().with_loopback(coral_outbound::NetworkAccess::HttpAndHttps),
+        let compiler = coral_run_executor::testing::LazyTestCompiler::client();
+        let runs = coral_run::RunModule::with_compiler_client(
+            coral_run::RunOutbound::new(
+                DestinationPolicy::default()
+                    .with_loopback(coral_outbound::NetworkAccess::HttpAndHttps),
+            ),
             database.clone(),
             workspaces.clone(),
             providers.clone(),
             coral_run::RuntimeLimits::default()
                 .with_compilation_timeout(coral_test_support::TEST_COMPILATION_TIMEOUT),
+            compiler.clone(),
             coral_run::CoralInstanceId::generate(),
         )
         .unwrap()
         .with_accounts(accounts.clone());
         let (runs, serving) = coral_run::testing::serve_on_run_executor(runs).await;
-        let private_tools = coral_tools::PrivateToolModule::new(
+        let private_tools = coral_tools::PrivateToolModule::with_compiler_client(
             database.clone(),
             workspaces.clone(),
-            coral_tools::IsolateLimits::default(),
+            compiler.clone(),
             coral_test_support::TEST_COMPILATION_TIMEOUT,
-        )
-        .unwrap();
+        );
         // Search notification tests drive the workflow at its owner.
         let search_index = coral_search::SearchIndex::inert(database.clone());
         let provider_workflow =
             coral_administration::ProviderWorkflow::new(providers.clone(), search_index.clone());
         let accounts = accounts.with_provider_publisher(Arc::new(provider_workflow.clone()));
-        let shared_tools = coral_tools::SharedToolModule::new(
+        let shared_tools = coral_tools::SharedToolModule::with_compiler_client(
             database.clone(),
             workspaces.clone(),
-            coral_tools::IsolateLimits::default(),
+            compiler,
             coral_test_support::TEST_COMPILATION_TIMEOUT,
-        )
-        .unwrap();
+        );
         let mcp_origin = Arc::new(OnceLock::new());
         let ready = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let readiness = ready.clone();
@@ -363,6 +441,7 @@ impl Fixture {
         );
         let server = TestServer::start(coral_grpc::routes(
             coral_grpc::Dependencies {
+                web_push,
                 organization: OrganizationModule::new(database.clone()),
                 user_directory,
                 organization_people,
@@ -425,6 +504,7 @@ impl Fixture {
                     workspaces.clone(),
                     secret_stores,
                 ),
+                cloud: cloud.clone(),
             },
             coral_grpc::TransportContext {
                 authentication,
@@ -460,6 +540,7 @@ impl Fixture {
             tasks,
             private_tools,
             agent_models,
+            cloud,
         }
     }
 
@@ -562,6 +643,10 @@ impl Fixture {
 
     fn providers(&self) -> management::provider_service_client::ProviderServiceClient<Channel> {
         management::provider_service_client::ProviderServiceClient::new(self.channel.clone())
+    }
+
+    fn cloud_service(&self) -> management::cloud_service_client::CloudServiceClient<Channel> {
+        management::cloud_service_client::CloudServiceClient::new(self.channel.clone())
     }
 
     fn accounts(
@@ -790,10 +875,6 @@ async fn workspace_management_requires_a_membership_even_for_an_organization_own
 /// coral-workspace owns who is listed. This checks the `enabled` projection of
 /// both listings and that a Member reads the Owner directory but not the Members.
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one fixture is read through both listings by an Owner and by a Member"
-)]
 async fn membership_listings_project_enabled_and_hide_members_from_members() {
     let f = Fixture::new().await;
     let mut client = f.memberships();
@@ -810,15 +891,8 @@ async fn membership_listings_project_enabled_and_hide_members_from_members() {
         )
         .await
         .unwrap();
-    OrganizationModule::new(f.database.database())
-        .set_enabled(
-            &change(&f.owner),
-            disabled.user_id(),
-            &IfMatch::any(),
-            false,
-        )
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&f.database.database(), disabled.user_id(), true)
+        .await;
     let listed = client
         .list_workspace_memberships(request(
             management::ListWorkspaceMembershipsRequest {
@@ -1063,6 +1137,7 @@ async fn an_agent_is_blocked_as_expired_once_the_servers_clock_reaches_its_regis
                         parent: parent.clone(),
                         page_size: 0,
                         page_token: String::new(),
+                        ..Default::default()
                     },
                     &token,
                     "reef",
@@ -1473,6 +1548,9 @@ async fn edition_inspection_projects_the_edition_and_its_features() {
         management::GetEditionResponse {
             edition: management::Edition::Community.into(),
             features: vec![],
+            cloud_managed: false,
+            executions_paused_reason: management::CloudExecutionsPausedReason::Unspecified.into(),
+            organization_name: String::new(),
         }
     );
 
@@ -1526,6 +1604,10 @@ async fn edition_inspection_projects_the_edition_and_its_features() {
                     feature("example-feature", "Example feature", first),
                     feature("other-feature", "Other feature", second),
                 ],
+                cloud_managed: false,
+                executions_paused_reason: management::CloudExecutionsPausedReason::Unspecified
+                    .into(),
+                organization_name: String::new(),
             }
         );
     }

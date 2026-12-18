@@ -6,6 +6,7 @@ use sqlx::FromRow;
 
 use crate::invocation::{AdmittedInvocation, InvocationCompletion};
 use crate::invocation_lifecycle::{InvocationState, UnfinishedInvocation};
+use crate::required_actions_repository::NOTIFICATION_QUEUE;
 use crate::{CoralFailure, Error, InvocationId, InvocationResultKind, RunId};
 
 #[derive(Iden)]
@@ -239,6 +240,7 @@ pub(super) async fn attach_connection(
     if changed != 1 {
         return Err(Error::ProgramHostTerminated);
     }
+    tx.ring_on_commit(NOTIFICATION_QUEUE);
     Ok(())
 }
 
@@ -247,6 +249,7 @@ pub(super) async fn retain_credentials(
     workspace: &WorkspaceId,
     invocation: &InvocationId,
     evidence: &coral_provider::account::CredentialEvidence,
+    waited: bool,
 ) -> Result<(), Error> {
     let changed = tx
         .execute_change(
@@ -277,6 +280,10 @@ pub(super) async fn retain_credentials(
         .await?;
     if changed != 1 {
         return Err(Error::ProgramHostTerminated);
+    }
+    // One that waited for no connection was not in the notification queue.
+    if waited {
+        tx.ring_on_commit(NOTIFICATION_QUEUE);
     }
     Ok(())
 }
@@ -431,7 +438,17 @@ pub(super) async fn finish(
         .and_where(Expr::col(ToolInvocations::State).eq(required_state.as_storage_str()))
         .and_where(Expr::col(ToolInvocations::RunId).eq(admitted.run_id.to_string()))
         .to_owned();
-    Ok(transaction.execute(statement).await? == 1)
+    let ended = transaction.execute(statement).await? == 1;
+    ring_if_left_pending(transaction, required_state, ended);
+    Ok(ended)
+}
+
+/// A `pending` Invocation that ended may have left the notification queue.
+/// One that was dispatching was not in it.
+fn ring_if_left_pending(transaction: &mut Transaction<'_>, was: InvocationState, ended: bool) {
+    if ended && matches!(was, InvocationState::Pending) {
+        transaction.ring_on_commit(NOTIFICATION_QUEUE);
+    }
 }
 
 pub(super) async fn end_pending_with_failure(
@@ -470,6 +487,9 @@ pub(super) async fn end_pending_with_failure(
                 .to_owned(),
         )
         .await?;
+    if changed == 1 {
+        tx.ring_on_commit(NOTIFICATION_QUEUE);
+    }
     Ok(changed == 1)
 }
 
@@ -794,7 +814,9 @@ pub(super) async fn end_for_termination(
         .and_where(Expr::col(ToolInvocations::Id).eq(invocation.id.to_string()))
         .and_where(Expr::col(ToolInvocations::State).eq(invocation.state.as_storage_str()))
         .to_owned();
-    Ok(transaction.execute(statement).await? == 1)
+    let ended = transaction.execute(statement).await? == 1;
+    ring_if_left_pending(transaction, invocation.state, ended);
+    Ok(ended)
 }
 
 #[derive(Debug, FromRow)]

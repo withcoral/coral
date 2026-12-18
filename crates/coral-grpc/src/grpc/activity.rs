@@ -1,7 +1,8 @@
 mod execution;
 mod tree;
 use super::status;
-use super::{GrpcServices, management as wire, resource};
+use super::{GrpcServices, ResourcePath, management as wire};
+use coral_administration::SubscriptionChange;
 use coral_auth::PrivateAudience;
 use coral_run::approval::ApprovalState as S;
 use coral_task::{
@@ -24,9 +25,9 @@ fn approval_state(state: S) -> &'static str {
 /// wraps another module's reports what that error reports alone.
 pub(super) fn error(error: coral_task::Error) -> Status {
     match error {
-        coral_task::Error::TaskNotFound
-        | coral_task::Error::InteractionNotFound
-        | coral_task::Error::WorkspaceNotFound => status::not_found(),
+        coral_task::Error::TaskNotFound | coral_task::Error::InteractionNotFound => {
+            status::not_found()
+        }
         coral_task::Error::PermissionDenied(_) => status::permission_denied(),
         coral_task::Error::InvalidInput(_) => status::invalid(),
         coral_task::Error::Workspace(error) => super::workspaces::error(error),
@@ -44,16 +45,18 @@ pub(super) fn error(error: coral_task::Error) -> Status {
     }
 }
 fn task_identity(name: &str) -> Result<TaskIdentity, Status> {
-    let (workspace, id) = resource(name, "tasks")?;
+    let (workspace, id) = ResourcePath::new(name).in_workspace("tasks")?;
     let task = coral_task::TaskId::parse(id).map_err(|_invalid| status::invalid())?;
     Ok(TaskIdentity { workspace, task })
 }
 fn interaction_identity(name: &str) -> Result<(TaskIdentity, InteractionId), Status> {
-    let (task, id) = name
-        .rsplit_once("/interactions/")
-        .ok_or_else(status::invalid)?;
+    let (workspace, task, id) =
+        ResourcePath::new(name).child_in_workspace("tasks", "interactions")?;
     Ok((
-        task_identity(task)?,
+        TaskIdentity {
+            workspace,
+            task: coral_task::TaskId::parse(task).map_err(|_invalid| status::invalid())?,
+        },
         InteractionId::parse(id).map_err(|_invalid| status::invalid())?,
     ))
 }
@@ -62,9 +65,7 @@ fn workspace_filter(name: &str) -> Result<Option<WorkspaceId>, Status> {
     if name.is_empty() {
         return Ok(None);
     }
-    WorkspaceId::parse(name.strip_prefix("workspaces/").unwrap_or_default())
-        .map(Some)
-        .map_err(|_invalid| status::invalid())
+    ResourcePath::new(name).workspace().map(Some)
 }
 
 fn required_action_kind(kind: i32) -> Result<Option<coral_run::RequiredActionKind>, Status> {
@@ -143,7 +144,7 @@ fn scope(scope: &wire::ActivityScope) -> Result<HistoryScope, Status> {
     if scope.agent.is_empty() {
         return Ok(HistoryScope::Personal(workspace));
     }
-    let (agent_workspace, agent) = resource(&scope.agent, "agents")?;
+    let (agent_workspace, agent) = ResourcePath::new(&scope.agent).in_workspace("agents")?;
     if workspace.as_ref() != Some(&agent_workspace) {
         return Err(status::invalid());
     }
@@ -159,8 +160,22 @@ fn limit(value: u32) -> Result<u16, Status> {
         _ => Err(status::invalid()),
     }
 }
+/// An empty query lists all activity.
+fn intent_query(value: &str) -> Result<Option<coral_task::IntentQuery>, Status> {
+    if value.is_empty() {
+        return Ok(None);
+    }
+    coral_task::IntentQuery::parse(value)
+        .map(Some)
+        .map_err(error)
+}
 fn task(task: &coral_task::Task) -> wire::ActivityTask {
+    let matching = task.matching_runs();
     wire::ActivityTask {
+        intent_matches: task.intent_matches(),
+        matching_run_count: matching.map_or(0, |matching| matching.count),
+        matching_run_intent: matching
+            .map_or_default(|matching| matching.intent.as_str().to_owned()),
         context_impact_bytes: task.context_impact_bytes(),
         context_impact_partial: task.context_impact_partial(),
         name: format!("workspaces/{}/tasks/{}", task.workspace_id(), task.id()),
@@ -203,12 +218,10 @@ fn interaction(parent: &str, value: &coral_task::InteractionSummary) -> wire::Ac
         started_at_unix_nanos: value.started_at.get(),
         completed_at_unix_nanos: value.completed_at.map(coral_db::UnixNanos::get),
         run: None,
-        accepted_run: value.run.as_ref().map_or_default(|id| {
-            format!(
-                "{}/runs/{id}",
-                parent.split("/tasks/").next().unwrap_or_default()
-            )
-        }),
+        accepted_run: value
+            .run
+            .as_ref()
+            .map_or_default(|id| format!("workspaces/{}/runs/{id}", value.workspace)),
         sub_agent_id,
         sub_agent_turn,
     }
@@ -258,7 +271,7 @@ fn interaction_window(
     if input.anchor.contains("/interactions/") {
         return Ok(W::At(child(&input.anchor)?));
     }
-    let (workspace, id) = resource(&input.anchor, "runs")?;
+    let (workspace, id) = ResourcePath::new(&input.anchor).in_workspace("runs")?;
     if workspace != identity.workspace {
         return Err(status::invalid());
     }
@@ -267,8 +280,129 @@ fn interaction_window(
     ))
 }
 
+fn notification(
+    item: coral_run::RequiredActionNotification,
+) -> wire::ActivityRequiredActionNotification {
+    wire::ActivityRequiredActionNotification {
+        id: item.id,
+        title: item.title,
+        body: item.body,
+        action_path: item.action_path,
+        deadline_at_unix_nanos: item.deadline.get(),
+        delay_seconds: item.delay.as_secs(),
+    }
+}
+
+impl GrpcServices {
+    async fn update_web_push(
+        &self,
+        user: &super::workspaces::ManagementUser,
+        subscription: Option<wire::WebPushSubscription>,
+        change: SubscriptionChange<'_>,
+    ) -> Result<(), Status> {
+        let wire::WebPushSubscription {
+            endpoint,
+            p256dh,
+            auth,
+        } = subscription.ok_or_else(status::invalid)?;
+        coral_administration::update_web_push(
+            &self.web_push,
+            user,
+            change,
+            &endpoint,
+            &p256dh,
+            &auth,
+            user.now(),
+        )
+        .await
+        .map_err(|error| web_push_error(&error))
+    }
+}
+
+fn web_push_error(error: &coral_notifications::Error) -> Status {
+    use coral_notifications::Error;
+    use tonic::Code;
+    match error {
+        Error::Disabled => status::safe_status(Code::FailedPrecondition, "WEB_PUSH_DISABLED"),
+        Error::PermissionDenied => status::permission_denied(),
+        Error::Endpoint => status::safe_status(Code::InvalidArgument, "INVALID_WEB_PUSH_ENDPOINT"),
+        Error::HostNotAllowed => {
+            status::safe_status(Code::InvalidArgument, "WEB_PUSH_HOST_NOT_ALLOWED")
+        }
+        Error::BrowserKeys => status::safe_status(Code::InvalidArgument, "INVALID_WEB_PUSH_KEYS"),
+        Error::Gone => status::safe_status(Code::FailedPrecondition, "WEB_PUSH_GONE"),
+        Error::NotRegistered => {
+            status::safe_status(Code::FailedPrecondition, "WEB_PUSH_NOT_REGISTERED")
+        }
+        Error::Refused => status::safe_status(Code::Unavailable, "WEB_PUSH_REFUSED"),
+        Error::Unconfirmed => status::safe_status(Code::Unavailable, "WEB_PUSH_UNCONFIRMED"),
+        Error::Unavailable | Error::Database(_) => status::unavailable(),
+    }
+}
+
 #[tonic::async_trait]
 impl wire::activity_service_server::ActivityService for GrpcServices {
+    async fn get_web_push_key(
+        &self,
+        request: Request<wire::GetWebPushKeyRequest>,
+    ) -> Result<Response<wire::GetWebPushKeyResponse>, Status> {
+        let user = self.management_user(&request).await?;
+        let public_key = self
+            .web_push
+            .public_key(&user)
+            .await
+            .map_err(|error| web_push_error(&error))?;
+        Ok(Response::new(wire::GetWebPushKeyResponse { public_key }))
+    }
+
+    async fn register_web_push(
+        &self,
+        request: Request<wire::RegisterWebPushRequest>,
+    ) -> Result<Response<wire::RegisterWebPushResponse>, Status> {
+        let user = self.management_user(&request).await?;
+        let request = request.into_inner();
+        let change = SubscriptionChange::Register(&request.web_session_digest);
+        self.update_web_push(&user, request.subscription, change)
+            .await?;
+        Ok(Response::new(wire::RegisterWebPushResponse {}))
+    }
+
+    async fn renew_web_push(
+        &self,
+        request: Request<wire::RenewWebPushRequest>,
+    ) -> Result<Response<wire::RenewWebPushResponse>, Status> {
+        let user = self.management_user(&request).await?;
+        let request = request.into_inner();
+        let change = SubscriptionChange::Renew(&request.web_session_digest);
+        self.update_web_push(&user, request.subscription, change)
+            .await?;
+        Ok(Response::new(wire::RenewWebPushResponse {}))
+    }
+
+    async fn remove_web_push(
+        &self,
+        request: Request<wire::RemoveWebPushRequest>,
+    ) -> Result<Response<wire::RemoveWebPushResponse>, Status> {
+        let user = self.management_user(&request).await?;
+        self.web_push
+            .remove(&user, &request.into_inner().endpoint)
+            .await
+            .map_err(|error| web_push_error(&error))?;
+        Ok(Response::new(wire::RemoveWebPushResponse {}))
+    }
+
+    async fn send_web_push_test(
+        &self,
+        request: Request<wire::SendWebPushTestRequest>,
+    ) -> Result<Response<wire::SendWebPushTestResponse>, Status> {
+        let user = self.management_user(&request).await?;
+        self.web_push
+            .send_test(&user, &request.into_inner().endpoint, user.now())
+            .await
+            .map_err(|error| web_push_error(&error))?;
+        Ok(Response::new(wire::SendWebPushTestResponse {}))
+    }
+
     type WatchActivityStream =
         tokio_stream::wrappers::ReceiverStream<Result<wire::WatchActivityResponse, Status>>;
 
@@ -285,7 +419,7 @@ impl wire::activity_service_server::ActivityService for GrpcServices {
             .await
             .map_err(execution::run_error)?;
         let services = self.clone();
-        let mut stopping = self.stopping.clone();
+        let mut stopping = self.context.stopping.clone();
         let (sender, receiver) = tokio::sync::mpsc::channel(1);
         // The subscription predates the caller's first read, so that read is current.
         sender
@@ -345,7 +479,7 @@ impl wire::activity_service_server::ActivityService for GrpcServices {
     ) -> Result<Response<wire::InspectAgentHistoryResponse>, Status> {
         let user = self.management_user(&request).await?;
         let input = request.into_inner();
-        let (workspace, id) = resource(&input.name, "agents")?;
+        let (workspace, id) = ResourcePath::new(&input.name).in_workspace("agents")?;
         let id = PrincipalId::parse(id).map_err(super::workspaces::error)?;
         let history = self
             .workspaces
@@ -429,18 +563,45 @@ impl wire::activity_service_server::ActivityService for GrpcServices {
             action_count: page.action_count,
             actions: page
                 .actions
-                .iter()
+                .into_iter()
                 .map(|queued| wire::ActivityRequiredAction {
                     action: Some(execution::action_summary(
                         &queued.run.run.workspace,
                         &queued.action,
                     )),
                     run: Some(action_run(&queued.run)),
+                    notification: Some(notification(queued.notification)),
                 })
                 .collect(),
             next_after: page.next.map_or_default(|cursor| cursor.to_string()),
         }))
     }
+
+    type ReadRequiredActionNotificationsStream = std::pin::Pin<
+        Box<
+            dyn tokio_stream::Stream<
+                    Item = Result<wire::ActivityRequiredActionNotification, Status>,
+                > + Send,
+        >,
+    >;
+
+    async fn read_required_action_notifications(
+        &self,
+        request: Request<wire::ReadRequiredActionNotificationsRequest>,
+    ) -> Result<Response<Self::ReadRequiredActionNotificationsStream>, Status> {
+        let actor = self
+            .principal(&request, None, PrivateAudience::Reef)
+            .await?;
+        let snapshot = self
+            .runs
+            .required_action_notifications(&actor)
+            .await
+            .map_err(execution::run_error)?;
+        // No database transaction survives a slow or disconnected reader.
+        let messages = snapshot.into_iter().map(|item| Ok(notification(item)));
+        Ok(Response::new(Box::pin(tokio_stream::iter(messages))))
+    }
+
     async fn browse_settled_approvals(
         &self,
         request: Request<wire::BrowseSettledApprovalsRequest>,
@@ -483,7 +644,7 @@ impl wire::activity_service_server::ActivityService for GrpcServices {
             .principal(&request, None, PrivateAudience::Reef)
             .await?;
         let input = request.into_inner();
-        let (workspace, id) = resource(&input.name, "approvals")?;
+        let (workspace, id) = ResourcePath::new(&input.name).in_workspace("approvals")?;
         let id = coral_run::approval::ApprovalId::parse(id).map_err(execution::run_error)?;
         let decision = match input.decision.as_str() {
             "approve" => coral_run::approval::ApprovalDecision::Approve,
@@ -517,7 +678,7 @@ impl wire::activity_service_server::ActivityService for GrpcServices {
             return Err(status::not_found());
         }
         let input = request.into_inner();
-        let (workspace, id) = resource(&input.name, "runs")?;
+        let (workspace, id) = ResourcePath::new(&input.name).in_workspace("runs")?;
         let id = coral_run::RunId::parse(id).map_err(execution::run_error)?;
         let result = self
             .runs
@@ -541,7 +702,7 @@ impl wire::activity_service_server::ActivityService for GrpcServices {
             .principal(&request, None, PrivateAudience::Reef)
             .await?;
         let input = request.into_inner();
-        let (workspace, id) = resource(&input.name, "approvals")?;
+        let (workspace, id) = ResourcePath::new(&input.name).in_workspace("approvals")?;
         let id = coral_run::approval::ApprovalId::parse(id).map_err(execution::run_error)?;
         let value = self
             .runs
@@ -786,7 +947,10 @@ mod tests {
         let cases = [
             (coral_task::Error::TaskNotFound, Code::NotFound),
             (coral_task::Error::InteractionNotFound, Code::NotFound),
-            (coral_task::Error::WorkspaceNotFound, Code::NotFound),
+            (
+                coral_task::Error::Workspace(coral_workspace::Error::WorkspaceNotFound),
+                Code::NotFound,
+            ),
             (
                 coral_task::Error::Workspace(coral_workspace::Error::AgentNotFound),
                 Code::NotFound,

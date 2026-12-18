@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use crate::{Error, LoginWorkflow, WorkspaceWorkflow};
 use coral_auth::{
-    LoginProvisioning, UserDirectory, UserIdentifier, UserIdentifierKind, VerifiedLogin,
+    LoginProvisioning, LoginResolution, SignInCredentialJoin, UserDirectory, UserIdentifier,
+    UserIdentifierKind, VerifiedLogin,
 };
 use coral_db::{Database, UnixNanos};
 use coral_provider::{LifecycleAction, LifecycleActor, ProviderModule};
@@ -217,9 +218,10 @@ async fn bootstrap_owner_sign_in_to_empty_organization_creates_general_once_for_
         );
         assert_eq!(
             f.workspaces
-                .list_organization_workspaces(&owner)
+                .list_organization_workspaces(&owner, &coral_test_support::page_request(None, 100))
                 .await
                 .unwrap()
+                .items
                 .len(),
             1,
             "{case}"
@@ -297,15 +299,8 @@ impl NoCreationCase {
                     panic!("seed bootstrap user");
                 };
                 if matches!(self, Self::DisabledBootstrapOwner) {
-                    f.organization
-                        .set_enabled(
-                            &coral_test_support::change(inspector.clone(), 2, '1'),
-                            &seeded_id,
-                            &IfMatch::any(),
-                            false,
-                        )
-                        .await
-                        .unwrap();
+                    coral_test_support::set_upstream_disabled(&f.db.database(), &seeded_id, true)
+                        .await;
                 } else if matches!(self, Self::DemotedBootstrapIdentifier) {
                     f.organization
                         .set_role(
@@ -348,9 +343,10 @@ async fn sign_ins_outside_the_empty_organization_bootstrap_owner_rule_create_no_
 
         let before = f
             .workspaces
-            .list_organization_workspaces(&inspector)
+            .list_organization_workspaces(&inspector, &coral_test_support::page_request(None, 100))
             .await
             .unwrap()
+            .items
             .len();
 
         let bootstrap =
@@ -377,9 +373,10 @@ async fn sign_ins_outside_the_empty_organization_bootstrap_owner_rule_create_no_
 
         let after = f
             .workspaces
-            .list_organization_workspaces(&inspector)
+            .list_organization_workspaces(&inspector, &coral_test_support::page_request(None, 100))
             .await
             .unwrap()
+            .items
             .len();
         assert_eq!(
             after - before,
@@ -467,9 +464,10 @@ async fn concurrent_bootstrap_owner_first_sign_ins_create_general_once() {
             .unwrap();
         let all = f
             .workspaces
-            .list_organization_workspaces(&owner)
+            .list_organization_workspaces(&owner, &coral_test_support::page_request(None, 100))
             .await
-            .unwrap();
+            .unwrap()
+            .items;
         let [general] = all.as_slice() else {
             panic!("{case}: concurrent sign-ins must create General once, got {all:?}");
         };
@@ -561,9 +559,10 @@ async fn in_flight_workspace_creation_serializes_with_bootstrap_owner_sign_in() 
         .unwrap();
     let all = f
         .workspaces
-        .list_organization_workspaces(&owner)
+        .list_organization_workspaces(&owner, &coral_test_support::page_request(None, 100))
         .await
-        .unwrap();
+        .unwrap()
+        .items;
     let [only] = all.as_slice() else {
         panic!("expected only Research after serialized creation, got {all:?}");
     };
@@ -655,4 +654,109 @@ async fn failed_initial_workspace_or_provider_write_rolls_back_user_and_membersh
     assert_eq!(general.display_name().as_str(), "General");
     f.index.stop();
     f.index.stopped().await;
+}
+
+// Catches: `LoginWorkflow::resolve_login` failing to pause when an unjoined
+// Sign-in Credential remains, creating `General` prematurely during that pause,
+// failing to join and delete the Sign-in Credential through
+// `join_with_sign_in_credential`, or skipping initial `General` creation when
+// `resolve_login` completes for the bootstrap Organization Owner.
+#[tokio::test]
+async fn resolve_login_pauses_for_unjoined_credentials_joins_and_provisions_general_for_bootstrap_owner()
+ {
+    let f = Fixture::new().await;
+    let owner_identifier = UserIdentifier::new(UserIdentifierKind::Subject, "owner-sub");
+    let workflow = f.login_workflow(Some(owner_identifier));
+
+    // Seed an unjoined Built-in Organization Owner with a Sign-in Credential and no Workspace.
+    let seeded_owner = UserDirectory::new(f.db.database())
+        .create_first_owner(
+            "owner.old@example.test",
+            "Built-in Owner",
+            "correct horse battery",
+            UnixNanos::new(10),
+            TraceId::current_or_new(),
+        )
+        .await
+        .unwrap();
+    let owner_id = seeded_owner.user_id().clone();
+
+    // First IdP sign-in pauses without creating a User or General Workspace.
+    assert_eq!(
+        workflow
+            .resolve_login(subject_login("owner-sub", 20))
+            .await
+            .unwrap(),
+        LoginResolution::UnjoinedSignInCredentialRemains
+    );
+    let owner_actor = f
+        .organization
+        .resolve_user_authority(&owner_id)
+        .await
+        .unwrap();
+    assert!(
+        f.workspaces.list(&owner_actor).await.unwrap().is_empty(),
+        "pausing for unjoined Sign-in Credential must create no Workspace"
+    );
+
+    // Joining with the Sign-in Credential binds the bootstrap Owner, deletes
+    // their password credential, and creates General.
+    assert_eq!(
+        workflow
+            .join_with_sign_in_credential(
+                subject_login("owner-sub", 30),
+                &owner_id,
+                "owner.old@example.test",
+            )
+            .await
+            .unwrap(),
+        SignInCredentialJoin::Joined(owner_id.clone())
+    );
+    assert_eq!(
+        coral_auth::sign_in_credentials::check(
+            &f.db.database(),
+            &owner_id,
+            "correct horse battery",
+        )
+        .await
+        .unwrap(),
+        coral_auth::sign_in_credentials::PasswordCheck::NoCredential,
+        "joining with a Sign-in Credential must delete the password credential"
+    );
+    assert_eq!(
+        workflow
+            .resolve_login(subject_login("owner-sub", 35))
+            .await
+            .unwrap(),
+        LoginResolution::Completed(LoginProvisioning::Provisioned(owner_id.clone())),
+        "post-join resolve_login must complete directly without pausing"
+    );
+    f.index.settled().await;
+    f.assert_general_workspace_ready(&owner_actor, &owner_id, "joined bootstrap owner")
+        .await;
+    f.index.stop();
+    f.index.stopped().await;
+
+    // On a fresh empty Organization with no unjoined credentials, `resolve_login`
+    // creates General directly for the bootstrap Owner.
+    let fresh = Fixture::new().await;
+    let fresh_workflow = fresh.login_workflow(Some(owner_identifier));
+    let LoginResolution::Completed(LoginProvisioning::Provisioned(fresh_owner_id)) = fresh_workflow
+        .resolve_login(subject_login("owner-sub", 40))
+        .await
+        .unwrap()
+    else {
+        panic!("expected bootstrap Owner provisioned directly");
+    };
+    fresh.index.settled().await;
+    let fresh_owner = fresh
+        .organization
+        .resolve_user_authority(&fresh_owner_id)
+        .await
+        .unwrap();
+    fresh
+        .assert_general_workspace_ready(&fresh_owner, &fresh_owner_id, "direct resolve_login")
+        .await;
+    fresh.index.stop();
+    fresh.index.stopped().await;
 }

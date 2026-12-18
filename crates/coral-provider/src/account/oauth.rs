@@ -58,31 +58,16 @@ pub(super) fn validate_client_id(client_id: &str) -> Result<(), Error> {
 
 /// HTTPS, or HTTP on an explicit loopback host, without credentials or fragment.
 pub(super) fn validate_redirect_uri(redirect_uri: &str) -> Result<(), Error> {
-    let url = url::Url::parse(redirect_uri).map_err(|_error| Error::AccountInput)?;
-    let secure = match (url.scheme(), url.host_str()) {
-        ("https", Some(_)) => true,
-        ("http", Some(host)) => is_loopback_host(host),
-        _ => false,
-    };
-    if redirect_uri.len() > 4096
-        || !secure
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.fragment().is_some()
-    {
+    if redirect_uri.len() > 4096 {
+        return Err(Error::AccountInput);
+    }
+    let target =
+        coral_outbound::EndpointUrl::<coral_outbound::BrowserRedirect>::parse(redirect_uri)
+            .map_err(|_error| Error::AccountInput)?;
+    if target.private_use_scheme().is_some() {
         return Err(Error::AccountInput);
     }
     Ok(())
-}
-
-/// The explicit loopback exception to the HTTPS requirement.
-pub(crate) fn is_loopback_host(host: &str) -> bool {
-    host.eq_ignore_ascii_case("localhost")
-        || host
-            .trim_start_matches('[')
-            .trim_end_matches(']')
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|address| address.is_loopback())
 }
 
 pub(super) struct Flow {
@@ -172,7 +157,8 @@ impl AccountModule {
         owner: &WorkspaceId,
         contract: &ProviderCredentialContract,
         client: Option<OAuthClient>,
-    ) -> Result<(Option<String>, Option<String>), Error> {
+    ) -> Result<super::state::PendingAuthorizationFlow, Error> {
+        use super::state::PendingAuthorizationFlow;
         match (contract.authentication(), client) {
             // Coral offers no Connect for a sign-in that names no application.
             (method, client)
@@ -193,7 +179,7 @@ impl AccountModule {
                 policy
                     .validate_device()
                     .map_err(|_error| Error::AccountInput)?;
-                Ok((None, None))
+                Ok(PendingAuthorizationFlow::DeviceAwaitingCode)
             }
             // Every method a person types values into, whatever its shape, needs no
             // OAuth flow; listing them would leave the next such method behind.
@@ -203,7 +189,7 @@ impl AccountModule {
                         .as_ref()
                         .is_none_or(|client| client.client_id.is_none()) =>
             {
-                Ok((None, None))
+                Ok(PendingAuthorizationFlow::CredentialSubmission)
             }
             (
                 AuthenticationConfiguration::OAuthAuthorizationCode {
@@ -242,7 +228,10 @@ impl AccountModule {
                     policy.as_ref(),
                 )?;
                 let json = repository::encode_flow(&flow)?;
-                Ok((Some(url), Some(self.vault.seal(&id.to_string(), &json)?)))
+                Ok(PendingAuthorizationFlow::OAuthCode {
+                    authorization_url: url,
+                    sealed_flow: self.vault.seal(&id.to_string(), &json)?,
+                })
             }
             _ => Err(Error::AccountInput),
         }
@@ -303,23 +292,6 @@ impl AccountModule {
         Ok((owner, authorization))
     }
 
-    /// Validates an exact callback, then exchanges the code outside persistence.
-    /// The exchange task survives caller disconnection; duplicate callbacks never
-    /// exchange a code twice. Canceled/expired work cannot connect an Account.
-    /// # Errors
-    /// Rejects mismatched state, actor, or callback input without exposing tokens.
-    pub async fn complete_oauth(
-        &self,
-        context: &ChangeContext,
-        owner: &WorkspaceId,
-        id: AuthorizationId,
-        state: &str,
-        code: Secret,
-    ) -> Result<Authorization, Error> {
-        self.complete_oauth_response(context, owner, id, state, CallbackResponse::Code(code))
-            .await
-    }
-
     async fn complete_oauth_response(
         &self,
         context: &ChangeContext,
@@ -366,14 +338,17 @@ impl AccountModule {
         self.check_authorization_actor(&mut tx, actor, owner, &row)
             .await?;
         expire(&mut tx, context, owner, authority, &mut row).await?;
-        if row.state != AuthorizationState::Pending {
+        if row.state() != AuthorizationState::Pending {
             tx.commit().await?;
             return Ok(row.view());
         }
-        let private = self.vault.open_sealed(
-            &id.to_string(),
-            row.private_flow.as_deref().ok_or(Error::AccountInput)?,
-        )?;
+        let super::state::AuthorizationPhase::Pending(
+            super::state::PendingAuthorizationFlow::OAuthCode { sealed_flow, .. },
+        ) = &row.phase
+        else {
+            return Err(Error::AccountInput);
+        };
+        let private = self.vault.open_sealed(&id.to_string(), sealed_flow)?;
         let flow = repository::decode_flow(&private)?;
         flow.verify_state(state)?;
         let code = match response {
@@ -385,7 +360,7 @@ impl AccountModule {
                     owner,
                     authority,
                     &mut row,
-                    AuthorizationState::Failed,
+                    super::TerminatedAuthorization::Failed,
                     Some(failure),
                 )
                 .await?;
@@ -458,7 +433,7 @@ impl AccountModule {
                     &context,
                     owner,
                     id,
-                    AuthorizationState::Failed,
+                    super::TerminatedAuthorization::Failed,
                     Some(authorization_failure_code(&error)),
                 )
                 .await
@@ -860,7 +835,46 @@ impl TokenResponse {
 
 #[cfg(test)]
 mod tests {
-    use super::{Error, TokenExchangeFailure, TokenResponse, UnixNanos};
+    use super::{Error, TokenExchangeFailure, TokenResponse, UnixNanos, validate_redirect_uri};
+
+    // Catches: redirect URI loopback checking drifting from `coral-outbound` on
+    // IPv4-mapped IPv6 loopback or trailing-dot `localhost.`, or admitting
+    // private-network plain HTTP.
+    #[test]
+    fn redirect_uri_allows_https_and_explicit_loopback_http_only() {
+        for allowed in [
+            "https://reef.example.test/callback",
+            "https://10.0.0.8/callback",
+            "http://localhost:14554/callback",
+            "http://localhost.:14554/callback",
+            "http://LOCALHOST.:14554/callback",
+            "http://127.0.0.1:14554/callback",
+            "http://127.42.0.1:14554/callback",
+            "http://[::1]:14554/callback",
+            "http://[::ffff:127.0.0.1]:14554/callback",
+        ] {
+            validate_redirect_uri(allowed).expect(allowed);
+        }
+
+        for rejected in [
+            "http://reef.example.test/callback",
+            "http://10.0.0.8:14554/callback",
+            "http://192.168.1.1:14554/callback",
+            "http://[::ffff:192.0.2.1]:14554/callback",
+            "http://[::ffff:10.0.0.1]:14554/callback",
+            "http://sub.localhost:14554/callback",
+            "http://.:14554/callback",
+            "https://user:secret@reef.example.test/callback",
+            "https://reef.example.test/callback#fragment",
+            "ftp://localhost/callback",
+            "com.example.app:/callback",
+        ] {
+            assert!(
+                matches!(validate_redirect_uri(rejected), Err(Error::AccountInput)),
+                "{rejected}"
+            );
+        }
+    }
 
     fn response(token_type: &str, scope: Option<&str>, expires_in: Option<u64>) -> TokenResponse {
         TokenResponse {

@@ -8,7 +8,7 @@ import { Activity } from './activity'
 import { activityPage } from './fixtures'
 import type { ActivityPage, ActivityRow, RecordSourceLocation, RunDetail, RunEvent } from './types'
 import { settledDrawer } from './drawer.story-support'
-import { resizeViewport } from '@/wax/storybook/browser'
+import { press, resizeViewport } from '@/wax/storybook/browser'
 
 const workspace = 'workspaces/finance'
 const runName = `${workspace}/runs/reminder-batch`
@@ -328,8 +328,9 @@ export const PrivateToolCall = selection(
 export const ConsoleLog = selection(`${runName}/events/7`, 'console.info #7', program, [129])
 export const Emission = selection(`${runName}/events/8`, 'coral.emit #8', program, [130])
 
-/** Moving to another record of the same Run swaps the selected record's own header and
- * keeps the split and the source pane, which reveals the new record's line. A Run event
+/** Moving to another record of the same Run, by a click or by ↑, swaps the selected
+ * record's own header and keeps the split, the divider and the source pane, which reveals
+ * the new record's line. A Run event
  * with no call of its own says nothing of a location. On a wide screen the details lie
  * left of the program, below the waterfall, and a divider parts them from the panel's top
  * edge to its bottom one (#3717). */
@@ -391,6 +392,25 @@ export const SameRunNavigation: Story = {
     // Line 66 starts out of view; the pane scrolls to it with no toggle to ask.
     await waitFor(() => {
       const line = dialog.querySelector('[data-line="66"]')!.getBoundingClientRect()
+      const bounds = viewport.getBoundingClientRect()
+      expect(line.top).toBeGreaterThanOrEqual(bounds.top)
+      expect(line.bottom).toBeLessThanOrEqual(bounds.bottom)
+    })
+
+    // ↑ steps to the Run's earlier tool, whose line 2 lies above the source's view: the
+    // source keeps its viewport and scrolls back to it, and the divider stays in place.
+    const divider = separator.getBoundingClientRect().left
+    dialog.focus()
+    // Only the test browser presses real keys.
+    if (!(await press('{ArrowUp}'))) return
+    await drawer.findByRole('heading', { name: 'billing.listInvoices' })
+    await waitFor(() => expect(highlighted(dialog)).toEqual([2]))
+    await expect(viewportOf(dialog)).toBe(viewport)
+    await expect(dialog.querySelector('[data-line]')!.closest('pre')).toBe(code)
+    await expect(separator.getBoundingClientRect().left).toBe(divider)
+    await expect(separator).toHaveAttribute('aria-valuenow', split)
+    await waitFor(() => {
+      const line = dialog.querySelector('[data-line="2"]')!.getBoundingClientRect()
       const bounds = viewport.getBoundingClientRect()
       expect(line.top).toBeGreaterThanOrEqual(bounds.top)
       expect(line.bottom).toBeLessThanOrEqual(bounds.bottom)

@@ -33,12 +33,13 @@ const CONFLICTING_KEY_SOURCES: &str = "configure only one of signing_key_env or 
 
 /// Validated authentication policy and its auth/web listener identities.
 ///
-/// [`AuthSettings::from_sections`] is the only constructor: the deserialize
-/// target is the private `RawAuthSettings`, so an unvalidated value of this
-/// type cannot be built outside this module — by the rest of the crate or by
-/// external callers. Holding one is proof that validation ran, which is why
-/// nothing downstream revalidates. This type performs no `config.toml`
-/// filesystem reads.
+/// [`AuthSettings::from_sections`] is the only constructor: `RawAuthSettings`
+/// is `pub(crate)` for bootstrap deserialization while its fields (and those
+/// of `AuthSettings`) stay module-private, so construction still goes through
+/// [`AuthSettings::from_sections`] and an unvalidated value cannot be built
+/// outside this module — by the rest of the crate or by external callers.
+/// Holding one is proof that static policy validation ran before runtime
+/// secrets are resolved. This type performs no `config.toml` filesystem reads.
 ///
 /// The settings are read through the crate-internal `ResolvedAuthSettings`,
 /// which `resolve_runtime_dependencies` produces once the secrets the config
@@ -48,20 +49,15 @@ const CONFLICTING_KEY_SOURCES: &str = "configure only one of signing_key_env or 
 pub struct AuthSettings {
     auth: RawAuthSettings,
     sign_in: SignIn<OidcProviderSettings>,
-    directory: Option<DirectorySettings>,
     bind_addr: SocketAddr,
     authorization_server: AuthorizationServerSettings,
 }
 
 /// The `[auth]` table as bootstrap decodes it from `config.toml`, before
 /// [`AuthSettings::from_sections`] validates it.
-#[derive(Deserialize)]
-#[serde(transparent)]
-pub(crate) struct AuthSection(RawAuthSettings);
-
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawAuthSettings {
+pub(crate) struct RawAuthSettings {
     /// Additional public-surface resource identifiers registered with the
     /// authorization server, independent of which clients may skip consent.
     #[serde(default)]
@@ -81,12 +77,6 @@ struct RawDirectorySettings {
     token_env: String,
 }
 
-#[derive(Clone)]
-struct DirectorySettings {
-    url: EndpointUrl<Configured>,
-    token_env: String,
-}
-
 /// Resolved `[auth.directory]` outbound synchronization hook settings.
 #[derive(Clone, Debug)]
 pub(crate) struct ResolvedDirectorySettings {
@@ -95,21 +85,21 @@ pub(crate) struct ResolvedDirectorySettings {
 }
 
 impl RawDirectorySettings {
-    fn validate(self) -> Result<DirectorySettings, AuthServerError> {
+    fn validate(&mut self) -> Result<(), AuthServerError> {
         let raw_url = required("auth.directory.url", &self.url)?;
         let url = validate_endpoint("auth.directory.url", &raw_url)?;
-        let token_env = crate::bootstrap::env_var_name("auth.directory.token_env", &self.token_env)
-            .map_err(config_error)?;
-        Ok(DirectorySettings { url, token_env })
+        url.as_url().as_str().clone_into(&mut self.url);
+        self.token_env =
+            crate::bootstrap::env_var_name("auth.directory.token_env", &self.token_env)
+                .map_err(config_error)?;
+        Ok(())
     }
-}
 
-impl DirectorySettings {
     fn resolve(
         self,
         get_var: &impl Fn(&str) -> Result<Option<String>, String>,
     ) -> Result<ResolvedDirectorySettings, AuthServerError> {
-        const MAX_DIRECTORY_TOKEN_BYTES: usize = 16 * 1024;
+        let url = validate_endpoint("auth.directory.url", &self.url)?;
         let env_name = &self.token_env;
         let raw = Zeroizing::new(
             get_var(env_name)
@@ -120,19 +110,13 @@ impl DirectorySettings {
                     ))
                 })?,
         );
-        let trimmed = raw.trim();
-        if trimmed.is_empty()
-            || trimmed.len() > MAX_DIRECTORY_TOKEN_BYTES
-            || !trimmed.bytes().all(|byte| byte.is_ascii_graphic())
-        {
-            return Err(config_error(format!(
-                "auth.directory.token_env names `{env_name}`, whose value must be visible ASCII bearer token material"
-            )));
-        }
-        Ok(ResolvedDirectorySettings {
-            url: self.url,
-            token: coral_administration::DirectoryToken::new(Zeroizing::new(trimmed.to_owned())),
-        })
+        let trimmed = Zeroizing::new(raw.trim().to_owned());
+        let token = coral_administration::DirectoryToken::new(trimmed).map_err(|invalid| {
+            config_error(format!(
+                "auth.directory.token_env names `{env_name}`, whose value {invalid}"
+            ))
+        })?;
+        Ok(ResolvedDirectorySettings { url, token })
     }
 }
 
@@ -144,16 +128,6 @@ impl ResolvedDirectorySettings {
     pub(crate) const fn token(&self) -> &coral_administration::DirectoryToken {
         &self.token
     }
-}
-
-/// Whether `mode = "built-in"` in `[auth.provider]` is available in this
-/// configuration. Until #3608 opens it in every build, only test
-/// configurations enable it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum BuiltInAvailability {
-    #[default]
-    Disabled,
-    Enabled,
 }
 
 impl AuthSettings {
@@ -168,29 +142,27 @@ impl AuthSettings {
     /// cross-section relationship is invalid, or when `[auth.provider]`
     /// names a sign-in mode that `modes` lacks.
     pub(crate) fn from_sections(
-        auth: Option<AuthSection>,
+        auth: Option<RawAuthSettings>,
         listener: &AuthListenerSettings,
         web: Option<&WebSettings>,
         modes: &SignInModes,
-        built_in: BuiltInAvailability,
     ) -> Result<Option<Self>, AuthServerError> {
         let issuer = listener.validate(auth.is_some())?;
         let web_client = web.and_then(WebClient::from_settings);
-        // Any web interface, `http` on loopback too, begins a sign-in.
+        // Any web interface, `http` on loopback too, begins a sign-in and
+        // serves as the home link after an authenticated password change.
+        let web_home_url = web.map(|web| web.public_url.as_str().to_owned());
         let fresh_sign_in_url = web.map(|web| web.public_url.page_url(FRESH_SIGN_IN_PATH));
-        let Some(AuthSection(mut auth)) = auth else {
+        let Some(mut auth) = auth else {
             return Ok(None);
         };
         auth.validate()?;
-        let directory = auth
-            .directory
-            .take()
-            .map(RawDirectorySettings::validate)
-            .transpose()?;
+        if let Some(directory) = &mut auth.directory {
+            directory.validate()?;
+        }
         let issuer =
             issuer.ok_or_else(|| config_error("[auth] requires listeners.auth.public_url"))?;
-        let sign_in =
-            provider_choice(std::mem::take(&mut auth.provider), &issuer, modes, built_in)?;
+        let sign_in = provider_choice(std::mem::take(&mut auth.provider), &issuer, modes)?;
         if let Some(web) = &web_client {
             // Do not count the derived registration as a duplicate of an
             // explicitly listed audience. Explicit duplicates still fail in
@@ -206,12 +178,12 @@ impl AuthSettings {
             issuer,
             trusted_clients: std::mem::take(&mut auth.trusted_clients),
             web_client,
+            web_home_url,
             fresh_sign_in_url,
         };
         Ok(Some(Self {
             auth,
             sign_in,
-            directory,
             bind_addr: listener.bind.unwrap_or(DEFAULT_BIND_ADDR),
             authorization_server,
         }))
@@ -225,6 +197,14 @@ impl AuthSettings {
     /// The authorization server's issuer, from `listeners.auth.public_url`.
     pub(crate) fn issuer(&self) -> &str {
         &self.authorization_server.issuer
+    }
+
+    /// The authorization server's validated public URL when `[auth.provider]`
+    /// selects Built-in Sign-in (`mode = "built-in"`).
+    pub(crate) fn built_in_issuer_url(&self) -> Option<Url> {
+        matches!(self.sign_in, SignIn::BuiltIn(_))
+            .then(|| Url::parse(&self.authorization_server.issuer).ok())
+            .flatten()
     }
 
     /// Returns additional public-surface audiences, including the derived web
@@ -268,6 +248,7 @@ impl AuthSettings {
             SignIn::Mode(name, mode) => SignIn::Mode(name, mode),
         };
         let directory = self
+            .auth
             .directory
             .map(|directory| directory.resolve(get_var))
             .transpose()?;
@@ -367,6 +348,11 @@ impl ResolvedAuthSettings {
         &self.handshake_keys
     }
 
+    /// Whether this deployment uses Built-in Sign-in (`mode = "built-in"`).
+    pub(super) const fn is_built_in(&self) -> bool {
+        matches!(self.sign_in, SignIn::BuiltIn(_))
+    }
+
     /// Who the configured sign-in mode admits on first sign-in.
     pub(crate) fn admission(&self) -> Admission {
         match &self.sign_in {
@@ -412,7 +398,9 @@ impl ResolvedAuthSettings {
 
     /// How an Organization Owner invites people in this deployment.
     pub(crate) fn invite_mode(&self) -> coral_workspace::InviteMode {
-        if self.admission() == Admission::Invited || self.directory.is_some() {
+        if self.is_built_in() {
+            coral_workspace::InviteMode::CredentialLink
+        } else if self.admission() == Admission::Invited || self.directory.is_some() {
             coral_workspace::InviteMode::IdentityProvider
         } else {
             coral_workspace::InviteMode::None
@@ -645,6 +633,8 @@ pub(crate) struct AuthorizationServerSettings {
     /// port the authorization code is about to be handed to.
     trusted_clients: Vec<String>,
     web_client: Option<WebClient>,
+    /// The web interface's home URL (`https://` or loopback `http://`), when configured.
+    web_home_url: Option<String>,
     /// The web interface's sign-in page, with the mark that asks it to begin
     /// a sign-in although the browser holds a session.
     fresh_sign_in_url: Option<String>,
@@ -653,6 +643,13 @@ pub(crate) struct AuthorizationServerSettings {
 impl AuthorizationServerSettings {
     pub(crate) fn issuer(&self) -> &str {
         &self.issuer
+    }
+
+    /// The web interface's home URL (`https://` or loopback `http://`), or
+    /// `None` in a deployment with no web interface. Unlike [`Self::web_public_url`],
+    /// this includes loopback `http://` interfaces that keep an active browser session.
+    pub(super) fn web_home_url(&self) -> Option<&str> {
+        self.web_home_url.as_deref()
     }
 
     /// The web interface's sign-in page, with the mark that asks it to begin
@@ -764,14 +761,13 @@ impl<P> SignIn<P> {
 }
 
 /// Reads `mode` from `[auth.provider]` and gives the rest of the table to
-/// that mode, with Coral's URL `coral_url`. No `mode` means `oidc`, which
-/// every build has and no registered mode replaces. A key that the mode does
-/// not read is refused with the mode's name.
+/// that mode, with Coral's URL `coral_url`. No `mode` means `oidc`; `oidc`
+/// and `built-in` are in every build and no registered mode replaces them. A
+/// key that the mode does not read is refused with the mode's name.
 fn provider_choice(
     mut table: toml::Table,
     coral_url: &str,
     modes: &SignInModes,
-    built_in: BuiltInAvailability,
 ) -> Result<SignIn<OidcProviderSettings>, AuthServerError> {
     let mode = match table.remove("mode") {
         None => None,
@@ -798,11 +794,8 @@ fn provider_choice(
         }
     };
     // `built-in` is core's own mode name: no registered factory can claim or
-    // list it, whether the configuration enables Built-in Sign-in or not.
+    // replace it.
     if name == built_in_mode::NAME.as_str() {
-        if built_in != BuiltInAvailability::Enabled {
-            return Err(missing_mode(Some(name), modes));
-        }
         let BuiltInProviderSettings {} = ModeSettings::new(table)
             .decode()
             .map_err(|error| provider_setting_error(name, &error))?;
@@ -853,13 +846,17 @@ fn at_provider(error: &SettingError) -> String {
 fn missing_mode(value: Option<&str>, modes: &SignInModes) -> AuthServerError {
     let oidc = oidc_mode::NAME.as_str();
     let built_in = built_in_mode::NAME.as_str();
-    let mut names: Vec<&str> = modes
-        .names()
-        .filter(|name| *name != oidc && *name != built_in)
+    let mut names: Vec<&str> = [built_in, oidc]
+        .into_iter()
+        .chain(
+            modes
+                .names()
+                .filter(|name| *name != oidc && *name != built_in),
+        )
         .collect();
     names.sort_unstable();
-    let names = std::iter::once(oidc)
-        .chain(names)
+    let names = names
+        .into_iter()
         .map(|name| format!("`{name}`"))
         .collect::<Vec<_>>()
         .join(", ");
@@ -949,7 +946,7 @@ mod tests {
     use super::*;
 
     use crate::auth::test_config::{PROVIDER, SESSION, test_modes};
-    use crate::bootstrap::{auth_settings, auth_settings_with, auth_settings_with_built_in};
+    use crate::bootstrap::{auth_settings, auth_settings_with};
 
     /// Local override of the shared fixture: the trailing slash proves
     /// `validate_issuer` normalizes it away, and the rejection table rewrites
@@ -1709,44 +1706,29 @@ mod tests {
         let prefix = "invalid auth configuration: auth.provider.mode: ";
         for (mode, modes, expected) in [
             (
-                "'built-in'",
-                SignInModes::default(),
-                "this build has no sign-in mode `built-in`. The modes of this build: `oidc`",
-            ),
-            (
-                "'built-in'",
-                test_modes(),
-                "this build has no sign-in mode `built-in`. The modes of this build: `oidc`, `test`",
-            ),
-            (
-                "'built-in'",
-                impostor_modes(),
-                "this build has no sign-in mode `built-in`. The modes of this build: `oidc`",
-            ),
-            (
                 "'nope'",
                 SignInModes::default(),
-                "this build has no sign-in mode `nope`. The modes of this build: `oidc`",
+                "this build has no sign-in mode `nope`. The modes of this build: `built-in`, `oidc`",
             ),
             (
                 "'nope'",
                 test_modes(),
-                "this build has no sign-in mode `nope`. The modes of this build: `oidc`, `test`",
+                "this build has no sign-in mode `nope`. The modes of this build: `built-in`, `oidc`, `test`",
             ),
             (
                 "'nope'",
                 impostor_modes(),
-                "this build has no sign-in mode `nope`. The modes of this build: `oidc`",
+                "this build has no sign-in mode `nope`. The modes of this build: `built-in`, `oidc`",
             ),
             (
                 &format!("'{SECRET}'"),
                 SignInModes::default(),
-                "this build has no such sign-in mode. The modes of this build: `oidc`",
+                "this build has no such sign-in mode. The modes of this build: `built-in`, `oidc`",
             ),
             (
                 "7",
                 SignInModes::default(),
-                "this build has no such sign-in mode. The modes of this build: `oidc`",
+                "this build has no such sign-in mode. The modes of this build: `built-in`, `oidc`",
             ),
         ] {
             let raw = with_mode(mode, "");
@@ -1793,14 +1775,20 @@ mod tests {
         }
     }
 
-    /// Only a test configuration has `built-in`: it accepts no other key in
-    /// `[auth.provider]`, resolves with no provider secret, and names no first
-    /// Owner.
+    /// Every build has `built-in`, and no registered impostor can replace it:
+    /// it accepts no other key in `[auth.provider]`, resolves with no provider
+    /// secret, and names no first Owner.
     #[tokio::test]
-    async fn built_in_mode_is_accepted_in_test_configuration_only_with_no_other_key() {
+    async fn built_in_mode_is_accepted_in_every_build_with_no_other_key() {
         const SECRET: &str = "Sk_Live_0123456789abcdef";
-        let settings = auth_settings_with_built_in(&with_mode("'built-in'", ""))
-            .expect("test configuration has `built-in`")
+        for modes in [SignInModes::default(), test_modes(), impostor_modes()] {
+            assert!(matches!(
+                auth_settings_with(&with_mode("'built-in'", ""), &modes),
+                Ok(Some(_))
+            ));
+        }
+        let settings = auth_settings(&with_mode("'built-in'", ""))
+            .expect("every build has `built-in`")
             .expect("auth settings");
         let dir = signing_key_dir();
         let (resolved, _tokens) = settings
@@ -1817,6 +1805,25 @@ mod tests {
             .expect("the built-in mode");
         assert_eq!(name.as_str(), "built-in");
         assert_eq!(mode.first_owner(), None);
+        assert_eq!(
+            resolved.invite_mode(),
+            coral_workspace::InviteMode::CredentialLink
+        );
+        let with_directory = auth_settings(&format!(
+            "{}\n[auth.directory]\nurl = 'https://directory.example.test/v1'\ntoken_env = 'DIRECTORY_TOKEN'\n",
+            with_mode("'built-in'", "")
+        ))
+        .expect("built-in with directory hook")
+        .expect("auth settings")
+        .resolve_runtime_dependencies(&dir.path().join("config.toml"), &|name| {
+            Ok((name == "DIRECTORY_TOKEN").then(|| "dir-token-0123456789".to_string()))
+        })
+        .expect("resolved built-in with directory")
+        .0;
+        assert_eq!(
+            with_directory.invite_mode(),
+            coral_workspace::InviteMode::CredentialLink
+        );
 
         for (extra, field) in [
             (
@@ -1831,7 +1838,7 @@ mod tests {
                 "access_token",
             ),
         ] {
-            let Err(error) = auth_settings_with_built_in(&with_mode("'built-in'", extra)) else {
+            let Err(error) = auth_settings(&with_mode("'built-in'", extra)) else {
                 panic!("{extra}: expected a refusal");
             };
             assert_eq!(
@@ -1889,12 +1896,9 @@ mod tests {
         );
 
         let table = toml::from_str(&format!("mode = 'test'\n{start}")).expect("TOML");
-        let Ok(SignIn::Mode(name, mode)) = provider_choice(
-            table,
-            "http://localhost:9080",
-            &test_modes(),
-            BuiltInAvailability::Disabled,
-        ) else {
+        let Ok(SignIn::Mode(name, mode)) =
+            provider_choice(table, "http://localhost:9080", &test_modes())
+        else {
             panic!("the test mode builds");
         };
         assert_eq!(name.as_str(), "test");
@@ -2156,7 +2160,7 @@ mod tests {
 
     #[test]
     fn directory_hook_validates_url_resolves_zeroized_token_and_enables_invitations() {
-        const TOKEN: &str = "dir-secret-token-canary-0123456789";
+        const TOKEN: &str = "short-dir-token";
         assert!(resolved(&valid("")).directory().is_none());
 
         for url in [
@@ -2242,13 +2246,19 @@ mod tests {
             "{unreadable}"
         );
         assert!(!unreadable.contains("host-env-secret"), "{unreadable}");
-        for bad_token in ["   ", "two words-secret", "line\nsecret"] {
+        for bad_token in [
+            "   ",
+            "two words-secret",
+            "line\nsecret",
+            "secret-\x07",
+            &format!("secret-{}", "x".repeat(16 * 1024)),
+        ] {
             let error = resolve_error(&raw, &|_| Ok(Some(bad_token.to_string())));
             assert!(
                 error.contains("auth.directory.token_env"),
-                "{bad_token:?}: {error}"
+                "{bad_token:.16}: {error}"
             );
-            assert!(!error.contains("secret"), "{bad_token:?}: {error}");
+            assert!(!error.contains("secret"), "{bad_token:.16}: {error}");
         }
     }
 }

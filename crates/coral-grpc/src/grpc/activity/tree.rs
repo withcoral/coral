@@ -1,6 +1,6 @@
 use super::{
-    GrpcServices, PrivateAudience, Request, Response, Status, error, execution, limit, resource,
-    scope, task, task_identity, wire,
+    GrpcServices, PrivateAudience, Request, ResourcePath, Response, Status, error, execution,
+    intent_query, limit, scope, task, task_identity, wire,
 };
 use crate::grpc::status;
 fn root_identity(name: &str) -> Result<coral_task::ActivityIdentity, Status> {
@@ -8,7 +8,7 @@ fn root_identity(name: &str) -> Result<coral_task::ActivityIdentity, Status> {
         let id = task_identity(name)?;
         Ok(coral_task::ActivityIdentity::Task(id.workspace, id.task))
     } else {
-        let (workspace, id) = resource(name, "runs")?;
+        let (workspace, id) = ResourcePath::new(name).in_workspace("runs")?;
         Ok(coral_task::ActivityIdentity::Run(
             workspace,
             coral_run::RunId::parse(id).map_err(execution::run_error)?,
@@ -52,6 +52,7 @@ pub(super) async fn roots(
             _ => return Err(status::invalid()),
         }
     };
+    let query = intent_query(&input.query)?;
     let page = services
         .tasks
         .activity_roots(
@@ -60,6 +61,7 @@ pub(super) async fn roots(
             &scope(&input.scope.unwrap_or_default())?,
             &window,
             limit(input.page_size)?,
+            query.as_ref(),
         )
         .await
         .map_err(error)?;
@@ -84,11 +86,18 @@ pub(super) async fn roots(
     }))
 }
 fn entry_anchor(
-    name: &str,
     workspace: &coral_workspace::WorkspaceId,
+    run: &coral_run::RunId,
     anchor: &str,
 ) -> Result<coral_run::RunEntryAnchor, Status> {
-    if let Some(sequence) = anchor.strip_prefix(&format!("{name}/events/")) {
+    if let Ok((anchor_workspace, anchor_run, sequence)) =
+        ResourcePath::new(anchor).child_in_workspace("runs", "events")
+    {
+        let anchor_run =
+            coral_run::RunId::parse(anchor_run).map_err(|_invalid| status::invalid())?;
+        if &anchor_workspace != workspace || &anchor_run != run {
+            return Err(status::invalid());
+        }
         return Ok(coral_run::RunEntryAnchor::Event(
             sequence.parse().map_err(|_invalid| status::invalid())?,
         ));
@@ -102,7 +111,7 @@ fn invocation_in(
     name: &str,
     workspace: &coral_workspace::WorkspaceId,
 ) -> Result<coral_run::InvocationId, Status> {
-    let (owner, id) = resource(name, "invocations")?;
+    let (owner, id) = ResourcePath::new(name).in_workspace("invocations")?;
     if &owner != workspace {
         return Err(status::invalid());
     }
@@ -116,7 +125,7 @@ pub(super) async fn entries(
         .principal(&request, None, PrivateAudience::Reef)
         .await?;
     let input = request.into_inner();
-    let (workspace, id) = resource(&input.name, "runs")?;
+    let (workspace, id) = ResourcePath::new(&input.name).in_workspace("runs")?;
     let id = coral_run::RunId::parse(id).map_err(execution::run_error)?;
     let selection = input.scope.as_ref().map(scope).transpose()?;
     let window = if let Some(viewport) = input.viewport {
@@ -128,7 +137,7 @@ pub(super) async fn entries(
             anchor: if viewport.anchor.is_empty() {
                 None
             } else {
-                Some(entry_anchor(&input.name, &workspace, &viewport.anchor)?)
+                Some(entry_anchor(&workspace, &id, &viewport.anchor)?)
             },
             preceding: u16::try_from(viewport.preceding).map_err(|_overflow| status::invalid())?,
         }
@@ -138,7 +147,7 @@ pub(super) async fn entries(
         if input.after != 0 {
             return Err(status::invalid());
         }
-        coral_run::RunEntryWindow::from(&entry_anchor(&input.name, &workspace, &input.anchor)?)
+        coral_run::RunEntryWindow::from(&entry_anchor(&workspace, &id, &input.anchor)?)
     };
     let level = match &input.level {
         None => coral_run::RunEntryLevel::Every,
@@ -212,7 +221,7 @@ pub(super) async fn event(
         .principal(&request, None, PrivateAudience::Reef)
         .await?;
     let input = request.into_inner();
-    let (workspace, id) = resource(&input.run, "runs")?;
+    let (workspace, id) = ResourcePath::new(&input.run).in_workspace("runs")?;
     let history = services
         .tasks
         .inspect_run_event(

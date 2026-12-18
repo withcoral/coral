@@ -86,19 +86,16 @@ export async function wheel(element: Element, deltaY: number) {
   return true
 }
 
+/** A single press of the left mouse button. */
+const LEFT_PRESS = { type: 'mousePressed', button: 'left', buttons: 1, clickCount: 1 } as const
+
 /** Drags with the real mouse, including the browser's native text-selection behavior. */
 export async function drag(from: { x: number; y: number }, to: { x: number; y: number }) {
   const context = await browser()
   if (!context) return false
   const cdp = context.cdp()
   await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...from })
-  await cdp.send('Input.dispatchMouseEvent', {
-    type: 'mousePressed',
-    button: 'left',
-    buttons: 1,
-    clickCount: 1,
-    ...from,
-  })
+  await cdp.send('Input.dispatchMouseEvent', { ...LEFT_PRESS, ...from })
   try {
     for (let step = 1; step <= 10; step++) {
       await cdp.send('Input.dispatchMouseEvent', {
@@ -112,6 +109,26 @@ export async function drag(from: { x: number; y: number }, to: { x: number; y: n
   } finally {
     await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', ...to })
   }
+  return true
+}
+
+/**
+ * Clicks a point with the test browser's own mouse. Unlike `click`, it neither scrolls
+ * nor waits for an element to take the pointer there, so the click goes to whatever
+ * takes it at that point, as a person's would.
+ */
+export async function clickAt(point: { x: number; y: number }) {
+  const context = await browser()
+  if (!context) return false
+  const cdp = context.cdp()
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point })
+  await cdp.send('Input.dispatchMouseEvent', { ...LEFT_PRESS, ...point })
+  await cdp.send('Input.dispatchMouseEvent', {
+    type: 'mouseReleased',
+    button: 'left',
+    clickCount: 1,
+    ...point,
+  })
   return true
 }
 
@@ -134,14 +151,32 @@ export async function unhover(element: Element) {
   return true
 }
 
+const SCREENSHOT_AREA_TEST_ID = 'painted-pixels-area'
+
 /**
- * What the test browser paints inside each of `parts`, as RGBA bytes, from one
- * screenshot of `area`, which holds them all.
+ * What the test browser paints inside each of `parts`, an element or a box on the
+ * page, as RGBA bytes, from one screenshot of `area`, which holds them all.
  */
-export async function paintedPixels(area: Element, parts: Element[]) {
+export async function paintedPixels(area: Element, parts: (Element | DOMRectReadOnly)[]) {
   const context = await browser()
   if (!context) return null
-  const base64 = await context.page.screenshot({ element: area, save: false })
+  // The test browser finds the area by a selector after this call. Vitest turns an element
+  // into a path from the page's root, which gives an element on it a position only when a
+  // same-tag sibling stands beside it at the call. A sibling that mounts meanwhile, such as
+  // a scroll area's scrollbar once its rows overflow, then matches too, and Playwright
+  // refuses the screenshot. A test id that only the area holds matches it alone.
+  const testId = area.getAttribute('data-testid')
+  area.setAttribute('data-testid', SCREENSHOT_AREA_TEST_ID)
+  let base64: string
+  try {
+    base64 = await context.page.screenshot({
+      element: context.page.getByTestId(SCREENSHOT_AREA_TEST_ID),
+      save: false,
+    })
+  } finally {
+    if (testId === null) area.removeAttribute('data-testid')
+    else area.setAttribute('data-testid', testId)
+  }
   const png = Uint8Array.from(atob(base64), (character) => character.charCodeAt(0))
   const image = await createImageBitmap(new Blob([png], { type: 'image/png' }))
   const canvas = new OffscreenCanvas(image.width, image.height)
@@ -151,7 +186,7 @@ export async function paintedPixels(area: Element, parts: Element[]) {
   const origin = area.getBoundingClientRect()
   const scale = width / origin.width
   return parts.map((part) => {
-    const box = part.getBoundingClientRect()
+    const box = part instanceof Element ? part.getBoundingClientRect() : part
     const left = Math.ceil((box.left - origin.left) * scale)
     const right = Math.floor((box.right - origin.left) * scale)
     const bytes: number[] = []

@@ -1,13 +1,14 @@
 import { useDeferredValue, useRef, useState } from 'react'
-import { CatalogFilterMenu, CatalogToolbar, type CatalogFilterOptions } from '@/components/catalog'
+import { CatalogToolbar } from '@/components/catalog'
+import { SettingsPage } from '@/components/settings/settings-page'
 import { EmptyPage } from '@/components/empty-page'
 import { filterQuery } from '@/wax/utils/filter-query'
 import { Button, Combobox, Table, Typography } from '@/wax/components'
+import { Picker, type PickerOption } from '@/wax/components/picker'
 import { Tooltip } from '@/wax/components/tooltip'
 import { Pill } from '@/wax/components/pill'
 import { Status } from '@/wax/components/status'
 import { ActionDialog } from './forms'
-import { ManagementLayout, trail } from './layout'
 import type { FormContext } from './types'
 import * as styles from './management.css'
 
@@ -56,7 +57,7 @@ const SORT_COLUMNS = {
 
 type StatusFilter = 'all' | 'available' | 'blocked'
 
-const STATUS_FILTERS: CatalogFilterOptions<StatusFilter> = [
+const STATUS_FILTERS: readonly PickerOption<StatusFilter>[] = [
   { value: 'all', label: 'All statuses', icon: 'ListFilter' },
   { value: 'available', label: 'Available', icon: 'CircleCheck' },
   // The same shape a blocked row's status shows.
@@ -96,13 +97,12 @@ export function OrganizationSecretStoresPage({
       ),
   )
   return (
-    <ManagementLayout breadcrumbs={trail([], 'Secret stores')} titled compact>
-      {/* The toolbar holds the page's title, so it stays when no rows do. */}
+    <SettingsPage
+      title="Secret stores"
+      description="Choose which workspaces can read from each secret store."
+      docsUrl={secretStoresDocsUrl}
+    >
       <CatalogToolbar
-        title="Secret stores"
-        titleInfo={
-          <Button.ExternalLink href={secretStoresDocsUrl}>Read the docs</Button.ExternalLink>
-        }
         filter={{
           id: FILTER_ID,
           label: 'Filter secret stores',
@@ -111,8 +111,9 @@ export function OrganizationSecretStoresPage({
           onChange: setInput,
         }}
       >
-        <CatalogFilterMenu
+        <Picker
           ariaLabel="Filter secret stores by status"
+          announceValue
           options={STATUS_FILTERS}
           value={status}
           onChange={setStatus}
@@ -170,7 +171,7 @@ export function OrganizationSecretStoresPage({
           ))}
         </Table.Body>
       </Table.Container>
-    </ManagementLayout>
+    </SettingsPage>
   )
 }
 

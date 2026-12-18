@@ -93,6 +93,7 @@ impl AccountModule {
     /// Lists the invoking User's pending connection workflows, including ones with no waiters.
     /// # Errors
     /// Requires current Workspace access; no Owner can list another User's requests.
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub async fn list_connection_requests(
         &self,
         context: &ChangeContext,
@@ -341,7 +342,7 @@ async fn pending_completion(
     .is_some_and(|account| {
         account.id == row.account_id
             && account.authorization_version == row.account_authorization_version
-            && (account.disconnected || account.requires_authorization_for(&row.contract))
+            && account.requires_authorization_for(&row.contract)
     }) {
         Some(ConnectionCompletion::AuthorizationChanged)
     } else if now >= row.expires_at {
@@ -404,7 +405,7 @@ pub(super) async fn satisfy_pending(
         Some(&super::intent::Caller::User(user.clone())),
     )
     .await?
-    .filter(|current| current.id == account && !current.disconnected) else {
+    .filter(|current| current.id == account && !current.is_disconnected()) else {
         return Ok(());
     };
     let now = context.occurred_at();

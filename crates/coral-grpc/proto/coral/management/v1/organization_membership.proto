@@ -4,7 +4,7 @@ package coral.management.v1;
 import "coral/management/v1/workspace.proto";
 import "google/protobuf/empty.proto";
 
-// Current Organization Owner inspection, invitation, role/state administration, and atomic offboarding.
+// Current Organization Owner inspection, invitation, role administration, and atomic offboarding.
 service OrganizationMembershipService {
   // Own current Membership and profile; does not read the administration directory.
   rpc GetCurrentOrganizationMembership(GetCurrentOrganizationMembershipRequest) returns (OrganizationMembership) {
@@ -18,10 +18,14 @@ service OrganizationMembershipService {
   rpc InviteOrganizationMember(InviteOrganizationMemberRequest) returns (InviteOrganizationMemberResponse);
   // Resends an invitation to an unjoined Organization Member through the configured directory.
   rpc ResendOrganizationMemberInvitation(ResendOrganizationMemberInvitationRequest) returns (google.protobuf.Empty);
+  // Issues a new one-time Credential Link for a current Organization Member.
+  rpc MakeCredentialLink(MakeCredentialLinkRequest) returns (MakeCredentialLinkResponse);
+  // Changes a current Organization Member's email with an exact etag.
+  rpc ChangeEmail(ChangeEmailRequest) returns (OrganizationMembership);
+  // Sets the authenticated User's own profile name in Built-in Sign-in.
+  rpc SetCurrentUserProfileName(SetCurrentUserProfileNameRequest) returns (OrganizationMembership);
   // Changes a Membership's role with an exact etag.
   rpc SetOrganizationMembershipRole(SetOrganizationMembershipRoleRequest) returns (OrganizationMembership);
-  // Manually disables or re-enables a Membership with an exact etag.
-  rpc SetOrganizationMembershipEnabled(SetOrganizationMembershipEnabledRequest) returns (OrganizationMembership);
   // Removes authority and current private work in one domain transaction.
   rpc DeleteOrganizationMembership(DeleteOrganizationMembershipRequest) returns (google.protobuf.Empty);
 }
@@ -36,18 +40,10 @@ enum OrganizationRole {
   ORGANIZATION_ROLE_MEMBER = 2;
 }
 
-// Manual Organization Membership state, separate from upstream directory suspension.
-enum OrganizationMembershipState {
-  // Not supplied; invalid in Membership state updates.
-  ORGANIZATION_MEMBERSHIP_STATE_UNSPECIFIED = 0;
-  // Clears manual disablement; upstream suspension still blocks access if set.
-  ORGANIZATION_MEMBERSHIP_STATE_ENABLED = 1;
-  // Manually disables the Membership and revokes active Refresh Grants and Web Sessions.
-  ORGANIZATION_MEMBERSHIP_STATE_DISABLED = 2;
-}
-
 // Current Membership, including disabled Users; never private work.
 message OrganizationMembership {
+  reserved 7;
+  reserved "manually_disabled";
   // organizationMemberships/{user}; the deployment has one implicit Organization.
   string name = 1;
   // Safe profile for the authorized administration directory.
@@ -55,22 +51,66 @@ message OrganizationMembership {
   // Current Organization role, independent of Workspace designation.
   OrganizationRole role = 3;
   // Whether the User can authenticate and exercise ordinary Workspace authority
-  // (`!manually_disabled && !upstream_disabled`).
+  // (`!upstream_disabled`).
   bool enabled = 4;
   // Opaque exact revision; removal/rejoin never reuses it.
   string etag = 5;
   // Whether the upstream identity directory suspended this Membership.
   optional bool upstream_disabled = 6;
-  // Whether an Organization Owner manually disabled this Membership.
-  optional bool manually_disabled = 7;
   // Whether the User holds a Sign-in Credential.
   optional bool has_sign_in_credential = 8;
   // Whether the User holds a User Identifier from an identity provider.
   optional bool has_user_identifier = 9;
+  // How an Organization Owner invites people in this deployment.
+  InviteMode invite_mode = 10;
+  // Whether the Member's email matches an active directory membership.
+  // Unset when directory status was not requested or was unavailable.
+  // Display only. This does not link a sign-in identity or grant access.
+  optional bool active_in_directory = 11;
 }
 
 // Inspects the authenticated User's own current Membership and profile.
 message GetCurrentOrganizationMembershipRequest {}
+
+// Sort order for Organization Memberships.
+enum OrganizationMembershipOrder {
+  // Unspecified; keeps legacy User ID byte order for rolling-upgrade callers.
+  ORGANIZATION_MEMBERSHIP_ORDER_UNSPECIFIED = 0;
+  // Named Members A–Z first, then unnamed Members A–Z by email.
+  ORGANIZATION_MEMBERSHIP_ORDER_NAME_ASC = 1;
+  // Named Members Z–A first, then unnamed Members Z–A by email.
+  ORGANIZATION_MEMBERSHIP_ORDER_NAME_DESC = 2;
+  // Email A–Z, empty emails last.
+  ORGANIZATION_MEMBERSHIP_ORDER_EMAIL_ASC = 3;
+  // Email Z–A, empty emails last.
+  ORGANIZATION_MEMBERSHIP_ORDER_EMAIL_DESC = 4;
+  // Owners first, then Members; ties break by name ascending.
+  ORGANIZATION_MEMBERSHIP_ORDER_ROLE_ASC = 5;
+  // Members first, then Owners; ties break by name ascending.
+  ORGANIZATION_MEMBERSHIP_ORDER_ROLE_DESC = 6;
+  // Enabled, Invited, Not joined, Disabled; ties break by name ascending.
+  ORGANIZATION_MEMBERSHIP_ORDER_STATE_ASC = 7;
+  // Reverse of STATE_ASC; ties break by name ascending.
+  ORGANIZATION_MEMBERSHIP_ORDER_STATE_DESC = 8;
+}
+
+// Effective display state filter for Organization Memberships.
+enum OrganizationMemberState {
+  // No state filter; include every current Member.
+  ORGANIZATION_MEMBER_STATE_UNSPECIFIED = 0;
+  // Enabled and joined. Includes accepted invitations before sign-in when
+  // include_directory_status is true and the directory confirms membership.
+  ORGANIZATION_MEMBER_STATE_ENABLED = 1;
+  // Enabled and awaiting an invitation to be accepted. Excludes confirmed
+  // acceptances when include_directory_status is true and directory status
+  // is available.
+  ORGANIZATION_MEMBER_STATE_INVITED = 2;
+  // Enabled with no external identifier when Coral does not send an
+  // invitation.
+  ORGANIZATION_MEMBER_STATE_NOT_JOINED = 3;
+  // Suspended by an upstream identity directory.
+  ORGANIZATION_MEMBER_STATE_DISABLED = 4;
+}
 
 // Owner-only page request.
 message ListOrganizationMembershipsRequest {
@@ -78,6 +118,17 @@ message ListOrganizationMembershipsRequest {
   int32 page_size = 1;
   // Non-authorizing opaque continuation.
   string page_token = 2;
+  // Sort order; unspecified keeps legacy User ID order.
+  OrganizationMembershipOrder order_by = 3;
+  // Optional Organization role filter; unspecified includes all roles.
+  OrganizationRole role = 4;
+  // Optional state filter; unspecified includes all states.
+  OrganizationMemberState state = 5;
+  // Optional case-insensitive substring filter on display name or email.
+  string query = 6;
+  // Include accepted invitations in the enabled state before first sign-in.
+  // Older servers and deployments without a Cloud directory use local state.
+  bool include_directory_status = 7;
 }
 
 // One page of current Organization Memberships.
@@ -92,6 +143,8 @@ message ListOrganizationMembershipsResponse {
   bool can_change_email = 4;
   // Whether an Organization Owner can resend an invitation to an unjoined Member.
   bool can_resend_invitation = 5;
+  // The order this server applied, or unspecified when legacy ID order ran.
+  OrganizationMembershipOrder applied_order = 6;
 }
 
 // Invites a person by email to become an enabled Organization Member.
@@ -118,6 +171,36 @@ message ResendOrganizationMemberInvitationRequest {
   string request_id = 2;
 }
 
+// Issues a new one-time Credential Link for a current Organization Member.
+message MakeCredentialLinkRequest {
+  // Canonical Organization Membership name: organizationMemberships/{user}.
+  string name = 1;
+  // Required first-party UUID so a retried request does not issue a second link.
+  string request_id = 2;
+}
+
+// Newly issued one-time Credential Link. Never cache, log, or persist in Reef.
+message MakeCredentialLinkResponse {
+  // One-time Credential Link value; replaces any older live link for this User.
+  string credential_link = 1;
+}
+
+// Changes a current Organization Member's email address in Built-in Sign-in.
+message ChangeEmailRequest {
+  // Canonical Organization Membership name: organizationMemberships/{user}.
+  string name = 1;
+  // Required current concurrency token.
+  string etag = 2;
+  // Replacement email address; trimmed and compared without regard to ASCII case.
+  string email = 3;
+}
+
+// Sets the authenticated User's own profile name in Built-in Sign-in.
+message SetCurrentUserProfileNameRequest {
+  // Trimmed non-empty human display name, at most 256 characters, with no control characters.
+  string display_name = 1;
+}
+
 // Removes Membership and current private work while preserving retained history.
 message DeleteOrganizationMembershipRequest {
   // Canonical Organization Membership name: organizationMemberships/{user}.
@@ -137,14 +220,4 @@ message SetOrganizationMembershipRoleRequest {
   string etag = 2;
   // Target role; unspecified and unknown values are rejected.
   OrganizationRole role = 3;
-}
-
-// Manually disables or re-enables a current Organization Membership.
-message SetOrganizationMembershipEnabledRequest {
-  // Canonical Organization Membership name: organizationMemberships/{user}.
-  string name = 1;
-  // Required current concurrency token.
-  string etag = 2;
-  // Target manual state; unspecified and unknown values are rejected.
-  OrganizationMembershipState state = 3;
 }

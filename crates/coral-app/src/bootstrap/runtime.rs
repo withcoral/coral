@@ -31,9 +31,10 @@ pub struct Extensions {
     /// The Secret Store kinds this binary adds to the `env` kind every build
     /// has. A store of any other kind shows as a kind the build lacks.
     pub secret_store_kinds: coral_secret_store::SecretStoreKinds,
-    /// The sign-in modes this binary adds to the `oidc` mode every build
-    /// has. A `mode` in `[auth.provider]` that names no mode refuses the start.
-    /// `oidc` is the build's own: a mode registered under that name never runs.
+    /// The sign-in modes this binary adds to the `oidc` and `built-in` modes
+    /// every build has. A `mode` in `[auth.provider]` that names no mode
+    /// refuses the start. `oidc` and `built-in` are the build's own: a mode
+    /// registered under either name never runs.
     pub sign_in_modes: coral_sign_in::SignInModes,
     /// The Enterprise Features this binary contains, which Reef shows with
     /// their state. Core registers none.
@@ -309,6 +310,8 @@ pub struct RunningRuntime {
     mcp_http: RunningMcpHttpServer,
     lifecycle: Option<RunningLifecycleServer>,
     sign_in_mode: Option<coral_sign_in::ModeName>,
+    #[cfg(test)]
+    invite_mode: coral_workspace::InviteMode,
 }
 
 impl RunningRuntime {
@@ -349,6 +352,16 @@ impl RunningRuntime {
         self.auth_support
             .as_ref()
             .map(RunningCoralAuthorizationServer::local_addr)
+    }
+
+    /// The claim URL for the first Organization Owner when Built-in Sign-in
+    /// started with no Owner yet. Returns `None` if startup found an Owner,
+    /// after this instance's claim retires, or under any other sign-in mode.
+    #[must_use]
+    pub fn first_owner_claim_url(&self) -> Option<String> {
+        self.auth_support
+            .as_ref()
+            .and_then(RunningCoralAuthorizationServer::first_owner_claim_url)
     }
 
     /// The lifecycle listener address, when `[listeners.lifecycle]` is configured.
@@ -438,7 +451,11 @@ impl RunningRuntime {
                 mcp_http,
                 lifecycle,
                 sign_in_mode: _,
+                #[cfg(test)]
+                invite_mode,
             } = self;
+            #[cfg(test)]
+            let _ = invite_mode;
             grpc.drain_runs().await;
             shutdown_components(grpc, auth_support, Some(mcp_http), lifecycle)
                 .await
@@ -493,6 +510,8 @@ async fn start_inner(builder: PreparedServerBuilder) -> Result<RunningRuntime, R
         .compose(session_auth)
         .await
         .map_err(RuntimeError::StartGrpc)?;
+    #[cfg(test)]
+    let invite_mode = private_listeners.invite_mode;
     let grpc = private_listeners
         .serve(engine)
         .await
@@ -523,7 +542,12 @@ async fn start_inner(builder: PreparedServerBuilder) -> Result<RunningRuntime, R
         };
     let lifecycle = match lifecycle_listener {
         Some(listener) => match listener
-            .start(grpc.database(), grpc.engine().readiness().clone(), clock)
+            .start(
+                grpc.database(),
+                grpc.engine().readiness().clone(),
+                clock,
+                grpc.engine().cloud(),
+            )
             .await
         {
             Ok(server) => Some(server),
@@ -545,6 +569,8 @@ async fn start_inner(builder: PreparedServerBuilder) -> Result<RunningRuntime, R
         mcp_http,
         lifecycle,
         sign_in_mode,
+        #[cfg(test)]
+        invite_mode,
     })
 }
 

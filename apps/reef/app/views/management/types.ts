@@ -29,10 +29,14 @@ export interface FormContext {
 }
 export interface ActionResult {
   error: string | null
-  credential: string | null
+  credential?: string | null
   message?: string
   /** The people a batch refused, so the dialog keeps only them for a retry. */
   refused?: string[]
+  /** The refused people whom Coral cannot find in the organization, so the dialog marks them. */
+  notFound?: string[]
+  /** Shows `error` as a warning: nothing failed, but the dialog needs you to act. */
+  warning?: boolean
   agentDisplayName?: string
   mcpEndpoint?: string
 }
@@ -70,6 +74,19 @@ export interface OwnerView {
 export interface OrganizationPersonView {
   name: string
   profile: PersonView
+}
+/** A workspace you are a member of, as your settings list it. */
+export interface MemberWorkspaceView {
+  name: string
+  displayName: string
+  /** Where the workspace opens. An archived one opens on its activity, the one page it keeps. */
+  path: string
+  state: 'active' | 'archived'
+  /** Only an owner archives or restores the workspace. */
+  role: 'owner' | 'member'
+  etag: string
+  /** Who to ask for a change you cannot make. Empty in a local deployment, which has no other people. */
+  owners: OwnerView[]
 }
 /** A workspace as an organization owner sees it. */
 export interface OrganizationWorkspaceView {

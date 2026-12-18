@@ -20,15 +20,15 @@ import {
   type AuthoredToolDiagnostic,
 } from '@/generated/coral/management/v1/authored_tool_pb'
 import type { PrivateTool } from '@/generated/coral/management/v1/private_tool_pb'
-import type { Timestamp } from '@bufbuild/protobuf/wkt'
-import type { InviteModeView } from '@/views/management/types'
+import { timestampDate, type Timestamp } from '@bufbuild/protobuf/wkt'
+import type { InviteModeView, MemberWorkspaceView } from '@/views/management/types'
 import type { PrivateToolDetailView, ToolDiagnosticView } from '@/views/tools/types'
 import { resourcePath } from './management.server'
 
 export function inviteModeView(mode: InviteMode): InviteModeView {
   if (mode === InviteMode.CREDENTIAL_LINK) return 'credential_link'
   if (mode === InviteMode.IDENTITY_PROVIDER) return 'identity_provider'
-  // An older Coral Instance during a rolling upgrade leaves `inviteMode` unset (ADR 0046).
+  // InviteMode.NONE and any unspecified or newer invite mode offer no invitation action.
   return 'none'
 }
 
@@ -36,10 +36,7 @@ export function workspaceView(w: Workspace) {
   return {
     name: w.name,
     displayName: w.displayName,
-    state: enumLabel(w.state, {
-      [WorkspaceState.ACTIVE]: 'active',
-      [WorkspaceState.ARCHIVED]: 'archived',
-    }),
+    state: stateLabel(w.state),
     etag: w.etag,
     effectiveRole: roleLabel(w.effectiveRole),
     currentUser: w.currentUser,
@@ -49,6 +46,20 @@ export function workspaceView(w: Workspace) {
     // mode has no sign-in there, so it keeps the workspace URL.
     connectEndpoint: w.organizationMcpEndpoint || w.mcpEndpoint,
     path: resourcePath(w.name),
+  }
+}
+/** A Workspace in the list of yours in the settings. */
+export function memberWorkspaceView(w: Workspace, owners: WorkspaceOwner[]): MemberWorkspaceView {
+  const state = stateLabel(w.state)
+  const path = resourcePath(w.name)
+  return {
+    name: w.name,
+    displayName: w.displayName,
+    path: state === 'archived' ? `${path}/activity` : path,
+    state,
+    role: roleLabel(w.effectiveRole),
+    etag: w.etag,
+    owners: owners.map(ownerView),
   }
 }
 /** The fields the sidebar's Workspace tree needs. */
@@ -119,9 +130,18 @@ export function profileView(profile: UserProfile | undefined, user: string) {
 function roleLabel(role: WorkspaceRole) {
   return enumLabel(role, { [WorkspaceRole.OWNER]: 'owner', [WorkspaceRole.MEMBER]: 'member' })
 }
+function stateLabel(state: WorkspaceState) {
+  return enumLabel(state, {
+    [WorkspaceState.ACTIVE]: 'active',
+    [WorkspaceState.ARCHIVED]: 'archived',
+  })
+}
 // Keep wire enums server-only. A newer or unspecified classification must not
 // fall through to an enabled state or an actionable role in browser view models.
-function enumLabel(value: number, labels: Partial<Record<number, string>>): string {
+function enumLabel<Label extends string>(
+  value: number,
+  labels: Partial<Record<number, Label>>,
+): Label {
   const label = labels[value]
   if (label === undefined)
     throw new Response('Unrecognized management classification', { status: 503 })
@@ -173,5 +193,5 @@ export function diagnosticView(d: AuthoredToolDiagnostic): ToolDiagnosticView {
   }
 }
 export function isoTime(time: Timestamp | undefined) {
-  return time ? new Date(Number(time.seconds) * 1000 + time.nanos / 1_000_000).toISOString() : ''
+  return time ? timestampDate(time).toISOString() : ''
 }

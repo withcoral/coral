@@ -11,6 +11,25 @@ name may not have, so the render fails on one.
 {{- .Release.Name -}}
 {{- end -}}
 
+{{/*
+The ServiceAccount the coral pods run as: coral.serviceAccount.name, or the
+release name. With coral.serviceAccount.create false, the install made it.
+The render fails on web's or the Run Executors' name, so that cloud access
+meant for coral reaches only coral.
+*/}}
+{{- define "coral.serviceAccountName" -}}
+{{- $fullname := include "coral.fullname" . -}}
+{{- $name := .Values.coral.serviceAccount.name | default $fullname -}}
+{{- $taken := list (printf "%s-web" $fullname) -}}
+{{- if .Values.runExecutors.enabled -}}
+{{- $taken = append $taken (printf "%s-run-executor" $fullname) -}}
+{{- end -}}
+{{- if has $name $taken -}}
+{{- fail (printf "coral.serviceAccount.name (%s) names another component's ServiceAccount" $name) -}}
+{{- end -}}
+{{- $name -}}
+{{- end -}}
+
 {{- define "coral.labels" -}}
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
 app.kubernetes.io/name: coral
@@ -129,8 +148,10 @@ collides with another listener on coral.
 {{- $reserved := list
   (int (include "coral.port.grpc" .))
   (int (include "coral.port.mcp" .))
-  (int (include "coral.port.auth" .))
-  (int (include "coral.port.runExecutor" .)) -}}
+  (int (include "coral.port.auth" .)) -}}
+{{- if .Values.runExecutors.enabled -}}
+{{- $reserved = append $reserved (int (include "coral.port.runExecutor" .)) -}}
+{{- end -}}
 {{- if has $port $reserved -}}
 {{- fail (printf "config.listeners.lifecycle.bind (%s) uses port %d, which another coral listener already binds" $bind $port) -}}
 {{- end -}}
@@ -173,6 +194,11 @@ an empty key fails the render.
       key: {{ $key | quote }}
 {{- end -}}
 
+{{/* The sign-in mode in config.auth.provider: oidc by default. */}}
+{{- define "coral.authMode" -}}
+{{- dig "auth" "provider" "mode" "oidc" .Values.config -}}
+{{- end -}}
+
 {{/*
 The config.toml keys the chart writes. Each is chart-owned: the render fails
 when `config` sets one.
@@ -189,6 +215,7 @@ listeners:
     public_url: https://{{ include "coral.host.auth" . }}
   web:
     public_url: https://{{ .Values.host }}
+  {{- if .Values.runExecutors.enabled }}
   run_executor:
     bind: 0.0.0.0:{{ include "coral.port.runExecutor" . }}
     token_env:
@@ -196,8 +223,9 @@ listeners:
       {{- if .Values.runExecutors.previousToken.key }}
       - CORAL_RUN_EXECUTOR_PREVIOUS_TOKEN
       {{- end }}
+  {{- end }}
 runtime:
-  local_run_executors: false
+  local_run_executors: {{ not .Values.runExecutors.enabled }}
 database:
   backend: postgres
   url_env: CORAL_DATABASE_URL
@@ -206,8 +234,10 @@ credentials:
 auth:
   session:
     signing_key_env: CORAL_SESSION_SIGNING_KEY
+  {{- if eq (include "coral.authMode" .) "oidc" }}
   provider:
     client_secret_env: CORAL_OIDC_CLIENT_SECRET
+  {{- end }}
 {{- if .Values.secrets.license.enabled }}
 license:
   key_env: CORAL_LICENSE
@@ -237,7 +267,8 @@ take the place of one the chart sets, such as `auth.provider.client_secret`.
 - auth.session.signing_key_file
 - auth.provider.client_secret_env
 - auth.provider.client_secret
-- license
+- license.key_env
+- license.key
 - otel.endpoint
 - otel.headers
 - otel.service_name
@@ -294,11 +325,76 @@ values as a float, and toToml would write 134217728 as 1.34217728e+08.
 {{- end -}}
 {{- end -}}
 
+{{/*
+The aliases of config.toml keys. AWS Marketplace override parameters refuse
+keys with underscores, so they set the alias. Each names the table that holds
+it. A table's alias comes before the aliases inside it.
+*/}}
+{{- define "coral.configAliases" -}}
+- table: [auth, provider]
+  alias: clientId
+  key: client_id
+- table: [license]
+  alias: awsMarketplace
+  key: aws_marketplace
+- table: [license, aws_marketplace]
+  alias: productId
+  key: product_id
+{{- end -}}
+
+{{/*
+Writes each alias in config under its key, in place. A table alias joins the
+table under its key. A value alias arrives as --set, which reads an ID of
+digits as a number: it takes one, and writes it as a string. The render fails
+when an alias and its key give one value two ways. Call with a copy of config,
+after coral.integers.
+*/}}
+{{- define "coral.unalias" -}}
+{{- $config := . -}}
+{{- range $alias := include "coral.configAliases" . | fromYamlArray -}}
+{{- $table := $config -}}
+{{- range $name := $alias.table -}}
+{{- if kindIs "map" $table -}}
+{{- $table = get $table $name -}}
+{{- end -}}
+{{- end -}}
+{{- if and (kindIs "map" $table) (hasKey $table $alias.alias) -}}
+{{- $from := printf "config.%s.%s" (join "." $alias.table) $alias.alias -}}
+{{- $to := printf "config.%s.%s" (join "." $alias.table) $alias.key -}}
+{{- $value := index $table $alias.alias -}}
+{{- if kindIs "map" $value -}}
+{{- $into := dict -}}
+{{- if hasKey $table $alias.key -}}
+{{- $into = index $table $alias.key -}}
+{{- if not (kindIs "map" $into) -}}
+{{- fail (printf "%s is a table, but %s is not: set one of them" $from $to) -}}
+{{- end -}}
+{{- end -}}
+{{- range $name, $item := $value -}}
+{{- if and (hasKey $into $name) (ne (toJson (index $into $name)) (toJson $item)) -}}
+{{- fail (printf "%s.%s (%v) and %s.%s (%v) differ: set one of them" $from $name $item $to $name (index $into $name)) -}}
+{{- end -}}
+{{- $_ := set $into $name $item -}}
+{{- end -}}
+{{- $_ := set $table $alias.key $into -}}
+{{- else -}}
+{{- $value = toString $value -}}
+{{- if and (hasKey $table $alias.key) (ne (toString (index $table $alias.key)) $value) -}}
+{{- fail (printf "%s (%s) and %s (%s) differ: set one of them" $from $value $to (toString (index $table $alias.key))) -}}
+{{- end -}}
+{{- $_ := set $table $alias.key $value -}}
+{{- end -}}
+{{- $_ := unset $table $alias.alias -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{/* The whole config.toml. */}}
 {{- define "coral.configToml" -}}
 {{- include "coral.checkConfig" . -}}
 {{- $user := deepCopy .Values.config -}}
 {{- include "coral.integers" $user -}}
+{{- include "coral.unalias" $user -}}
 {{- $config := mustMergeOverwrite $user (include "coral.ownedConfig" . | fromYaml) -}}
 {{- toToml $config -}}
 {{- end -}}

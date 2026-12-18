@@ -444,18 +444,18 @@ mod tests {
     use super::termination_reason;
     use crate::lifecycle::RunTerminationKind as K;
 
-    /// Catches: a termination counted under a reason other than the kind the
-    /// Run records.
+    /// Catches: a termination counted under a metric reason other than its
+    /// kind.
     #[test]
-    fn a_termination_is_counted_under_the_kind_it_records() {
-        for kind in [
-            K::Canceled,
-            K::TimedOut,
-            K::Interrupted,
-            K::MemoryLimitExceeded,
-            K::CpuLimitExceeded,
+    fn a_termination_is_counted_under_its_reason() {
+        for (kind, expected) in [
+            (K::Canceled, "canceled"),
+            (K::TimedOut, "timed_out"),
+            (K::Interrupted, "interrupted"),
+            (K::MemoryLimitExceeded, "memory_limit_exceeded"),
+            (K::CpuLimitExceeded, "cpu_limit_exceeded"),
         ] {
-            assert_eq!(termination_reason(kind).as_str(), kind.as_storage_str());
+            assert_eq!(termination_reason(kind).as_str(), expected);
         }
     }
 }

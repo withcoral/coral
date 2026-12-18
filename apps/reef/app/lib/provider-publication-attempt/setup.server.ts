@@ -42,7 +42,8 @@ import {
   credentialFieldsFrom,
   credentialValuesFrom,
 } from '../credential-fields.server'
-import { field, privateHeaders, type ManagementApi } from '../management.server'
+import { field, type ManagementApi } from '../management.server'
+import { isoTime } from '../management-views.server'
 import { safeInternalPath } from '@/auth/safe-path.server'
 import {
   toolGroup,
@@ -62,13 +63,9 @@ import {
   parseAttempt,
   reviseAttempt,
   savesDirectly,
-  type FrozenAttempt,
+  type FrozenUpdateAttempt,
   type PublicationAttempt,
 } from './model'
-
-function isoTime(time: { seconds: bigint; nanos: number } | undefined) {
-  return time ? new Date(Number(time.seconds) * 1000).toISOString() : ''
-}
 
 function enumLabel<T extends string>(value: number, labels: Partial<Record<number, T>>): T {
   const label = labels[value]
@@ -623,10 +620,9 @@ export function setupName(parent: string, id: string) {
 function setupScope(name: string) {
   const [scope, workspace, resource, id] = name.split('/')
   if (scope !== 'workspaces' || resource !== 'providerSetups' || !id)
-    throw new Response('Not found', { status: 404, headers: privateHeaders })
+    throw new Response('Not found', { status: 404 })
   const validatedWorkspace = uuidOr404(workspace ?? '')
   return {
-    parent: `workspaces/${validatedWorkspace}`,
     workspacePath: `/workspaces/${validatedWorkspace}`,
     setupId: uuidOr404(id),
   }
@@ -672,7 +668,6 @@ export async function prepareSetup(
         parent,
         provider,
         input: { case: 'openapiDocument', value: new Uint8Array(await file.arrayBuffer()) },
-        discoveryCredential: '',
       }),
     }
   }
@@ -686,7 +681,6 @@ export async function prepareSetup(
         parent,
         provider,
         input: { case: 'openapiDocument', value: new TextEncoder().encode(text) },
-        discoveryCredential: '',
       }),
     }
   }
@@ -722,10 +716,9 @@ export async function prepareSetup(
         parent,
         provider,
         input: { case: 'openapiUrl', value: url },
-        discoveryCredential: '',
       }),
     }
-  throw new Response('Invalid form', { status: 400, headers: privateHeaders })
+  throw new Response('Invalid form', { status: 400 })
 }
 
 /** Reef's own callback, from its validated origin; never from a browser field. */
@@ -741,17 +734,10 @@ export function callbackRedirectUri(request: Request, context: Readonly<RouterCo
       callback.search ||
       callback.hash
     )
-      throw new Response('Invalid local callback configuration', {
-        status: 503,
-        headers: privateHeaders,
-      })
+      throw new Response('Invalid local callback configuration', { status: 503 })
     return callback.toString()
   }
-  if (!isExplicitLoopbackUrl(origin))
-    throw new Response('Invalid request origin', {
-      status: 403,
-      headers: privateHeaders,
-    })
+  if (!isExplicitLoopbackUrl(origin)) throw new Response('Invalid request origin', { status: 403 })
   return new URL('/provider-setup/oauth/callback', origin.origin).toString()
 }
 
@@ -760,45 +746,19 @@ const CALLBACK_MAX_AGE_SECONDS = 15 * 60
 export interface CallbackReturn {
   setup: string
   returnTo: string
-  /**
-   * Signed fallback for an older Coral server during a rolling upgrade, used
-   * only when Coral leaves the Setup ready instead of publishing it.
-   */
-  publish?: {
-    requestId: string
-    namespace: string
-    account: 'fixed' | 'caller'
-  }
-}
-const CALLBACK_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-function validCallbackPublish(value: unknown): value is NonNullable<CallbackReturn['publish']> {
-  if (!value || typeof value !== 'object') return false
-  const candidate = value as Record<string, unknown>
-  return (
-    typeof candidate.requestId === 'string' &&
-    CALLBACK_UUID.test(candidate.requestId) &&
-    typeof candidate.namespace === 'string' &&
-    candidate.namespace.length <= 256 &&
-    (candidate.account === 'fixed' || candidate.account === 'caller')
-  )
 }
 export function publicationOutcomeResponse(
   publication: ProviderPublication,
   destination: string,
   updating = false,
 ) {
-  if (publication.outcome === ProviderPublicationOutcome.SUCCEEDED)
-    return redirect(destination, { headers: privateHeaders })
-  return data(
-    {
-      error: null,
-      credential: null,
-      failed:
-        publication.diagnostic?.message ||
-        `Start over to ${updating ? 'update' : 'add'} this provider again.`,
-    },
-    { headers: privateHeaders },
-  )
+  if (publication.outcome === ProviderPublicationOutcome.SUCCEEDED) return redirect(destination)
+  return data({
+    error: null,
+    failed:
+      publication.diagnostic?.message ||
+      `Start over to ${updating ? 'update' : 'add'} this provider again.`,
+  })
 }
 function callbackCookie(workflow: string, context: Readonly<RouterContextProvider>) {
   const auth: AuthConfig = context.get(runtimeConfigContext).auth
@@ -837,9 +797,7 @@ export async function readCallbackReturn(
     !/^workspaces\/[0-9a-f-]{36}\/(providerSetups|accountAuthorizations)\/[0-9a-f-]{36}$/.test(
       (value as CallbackReturn).setup,
     ) ||
-    !/^\/[^/\\][^\s]*$/.test((value as CallbackReturn).returnTo) ||
-    ((value as CallbackReturn).publish !== undefined &&
-      !validCallbackPublish((value as CallbackReturn).publish))
+    !/^\/[^/\\][^\s]*$/.test((value as CallbackReturn).returnTo)
   )
     return null
   return value as CallbackReturn
@@ -852,58 +810,20 @@ export async function clearCallbackReturn(
 }
 
 /**
- * Resolves where a completed ProviderSetup OAuth callback navigates, running
- * the rolling-upgrade PublishProvider fallback when an older Coral server
- * leaves a connect sign-in ready instead of publishing it.
+ * Resolves where a completed ProviderSetup OAuth callback navigates.
  */
 export async function resolveSetupCallback(
   api: ManagementApi,
   workflow: string,
   pending: CallbackReturn | null,
 ): Promise<string> {
-  const { parent, workspacePath, setupId } = setupScope(workflow)
+  const { workspacePath } = setupScope(workflow)
   const setup = await api.setups.getProviderSetup({ name: workflow })
   if (
     setup.publicationResult?.outcome === ProviderPublicationOutcome.SUCCEEDED &&
     setup.publicationResult.provider
   )
     return providerPath(workspacePath, setup.publicationResult.provider)
-  if (
-    !setup.publicationResult &&
-    setup.state === ProviderSetupState.READY &&
-    setup.authorized &&
-    setup.provisionalGrantId &&
-    pending?.publish
-  ) {
-    let publication: ProviderPublication | undefined
-    try {
-      publication = await api.providers.publishProvider({
-        parent,
-        setup: workflow,
-        requestId: pending.publish.requestId,
-        namespace: pending.publish.namespace,
-        credentialRoute: routeFromLabel(pending.publish.account),
-        accountGrant: setup.provisionalGrantId,
-        provider: '',
-        etag: '',
-      })
-    } catch (error) {
-      if (!(error instanceof ConnectError) || error.code === Code.Unavailable) throw error
-    }
-    if (publication?.outcome === ProviderPublicationOutcome.SUCCEEDED && publication.provider)
-      return providerPath(workspacePath, publication.provider)
-    if (publication?.outcome === ProviderPublicationOutcome.FAILED)
-      return attemptPath(`${workspacePath}/providers/new`, {
-        kind: 'workspace',
-        state: 'frozen',
-        setupId,
-        requestId: pending.publish.requestId,
-        configurationRevision: String(setup.configuration?.revision ?? 0n),
-        namespace: pending.publish.namespace,
-        account: pending.publish.account,
-        accountGrant: setup.provisionalGrantId,
-      })
-  }
   return pending && pending.setup === workflow ? pending.returnTo : stepperPathFor(workflow)
 }
 
@@ -942,13 +862,11 @@ function applicationFields(form: FormData): ApplicationFields {
   if (mode !== 'automatic' && mode !== 'explicit')
     throw new Response('Invalid form', {
       status: 400,
-      headers: privateHeaders,
     })
   const parameters = form.get('authorizationParameters') ?? ''
   if (typeof parameters !== 'string' || parameters.length > 8192)
     throw new Response('Invalid form', {
       status: 400,
-      headers: privateHeaders,
     })
   const authentication = optionalField(form, 'clientAuthentication')
   return {
@@ -994,9 +912,8 @@ function rejectConfiguration(
       error: null,
       configurationErrors: errors,
       configurationDraft: draft,
-      credential: null,
     },
-    { status, headers: privateHeaders },
+    { status },
   )
 }
 
@@ -1051,13 +968,12 @@ export async function setupAction<Published = never>(
     | {
         kind: 'workspace'
         workspacePath: string
-        publish: (attempt: FrozenAttempt) => Promise<Published>
       }
     | {
         kind: 'update'
         /** Edit configuration's Save: publish a confirmed configuration that needs nothing more. */
         account: AccountChoice
-        publish: (attempt: FrozenAttempt) => Promise<Published>
+        publish: (attempt: FrozenUpdateAttempt) => Promise<Published>
       },
 ) {
   const intent = field(form, 'intent')
@@ -1092,18 +1008,10 @@ export async function setupAction<Published = never>(
       submittedAccount === 'none'
     )
       return undefined
-    const requestId = field(form, 'requestId')
     return {
-      wire: {
-        requestId,
-        namespace: draft.namespace,
-        credentialRoute: routeFromLabel(submittedAccount),
-      },
-      callback: {
-        requestId,
-        namespace: draft.namespace,
-        account: submittedAccount,
-      },
+      requestId: field(form, 'requestId'),
+      namespace: draft.namespace,
+      credentialRoute: routeFromLabel(submittedAccount),
     }
   }
   try {
@@ -1166,13 +1074,12 @@ export async function setupAction<Published = never>(
           if (savesDirectly(view, publication.account))
             return publication.publish(freezeAttempt(draft, view, field(form, 'requestId')))
         }
-        return redirect(stepper(chosen), { headers: privateHeaders })
+        return redirect(stepper(chosen))
       }
       case 'account': {
         if (!chosen)
           throw new Response('Invalid form', {
             status: 400,
-            headers: privateHeaders,
           })
         const setup = await api.setups.getProviderSetup({ name })
         // Coral reports no routes before the configuration is confirmed, and
@@ -1187,10 +1094,9 @@ export async function setupAction<Published = never>(
         )
           throw new Response('Invalid form', {
             status: 400,
-            headers: privateHeaders,
           })
         if (draft.kind === 'workspace') draft.accountGrant = accountGrant || undefined
-        return redirect(stepper(chosen), { headers: privateHeaders })
+        return redirect(stepper(chosen))
       }
       case 'secret': {
         const publish = publishing()
@@ -1202,35 +1108,22 @@ export async function setupAction<Published = never>(
           ...(submittedAccount === 'fixed'
             ? credentialFieldsFrom(form)
             : { credentialValues: credentialValuesFrom(form) }),
-          ...(publish ? { publish: publish.wire } : {}),
+          ...(publish ? { publish } : {}),
         })
-        if (publish && publication?.kind === 'workspace' && draft.kind === 'workspace') {
-          if (
-            setup.publicationResult &&
-            (setup.publicationResult.outcome === ProviderPublicationOutcome.FAILED ||
-              setup.publicationResult.provider)
+        if (
+          publish &&
+          publication?.kind === 'workspace' &&
+          draft.kind === 'workspace' &&
+          setup.publicationResult &&
+          (setup.publicationResult.outcome === ProviderPublicationOutcome.FAILED ||
+            setup.publicationResult.provider)
+        )
+          return publicationOutcomeResponse(
+            setup.publicationResult,
+            providerPath(publication.workspacePath, setup.publicationResult.provider),
           )
-            return publicationOutcomeResponse(
-              setup.publicationResult,
-              providerPath(publication.workspacePath, setup.publicationResult.provider),
-            )
-          // An older Coral server during a rolling upgrade leaves the Setup ready;
-          // publish it within this same POST rather than bouncing through GET.
-          if (
-            setup.state !== ProviderSetupState.CONSUMED &&
-            setup.authorized &&
-            setup.provisionalGrantId
-          )
-            return publication.publish(
-              freezeAttempt(
-                { ...draft, account: submittedAccount!, accountGrant: setup.provisionalGrantId },
-                setupView(setup),
-                publish.wire.requestId,
-              ),
-            )
-        }
         if (draft.kind === 'workspace') draft.accountGrant = undefined
-        return redirect(stepper(chosen), { headers: privateHeaders })
+        return redirect(stepper(chosen))
       }
       case 'oauth-start': {
         if (draft.kind === 'workspace') draft.accountGrant = undefined
@@ -1245,23 +1138,21 @@ export async function setupAction<Published = never>(
             optionalField(form, 'clientSecret'),
           ),
           replacementGrant: optionalField(form, 'replacementGrant'),
-          ...(publish ? { publish: publish.wire } : {}),
+          ...(publish ? { publish } : {}),
         })
         if (started.credentialMethod === CredentialMethod.OAUTH_DEVICE_CODE)
-          return redirect(stepper(chosen), { headers: privateHeaders })
+          return redirect(stepper(chosen))
         return await redirectToConsent(
           api,
           {
             setup: name,
             returnTo: stepper(chosen),
-            ...(publish ? { publish: publish.callback } : {}),
           },
           context,
         )
       }
       case 'oauth-resume': {
         if (draft.kind === 'workspace') draft.accountGrant = undefined
-        const publish = publishing()
         const setup = await api.setups.getProviderSetup({ name })
         if (setup.authorization?.state === SetupAuthorizationState.PENDING)
           return await redirectToConsent(
@@ -1269,11 +1160,10 @@ export async function setupAction<Published = never>(
             {
               setup: name,
               returnTo: stepper(chosen),
-              ...(publish ? { publish: publish.callback } : {}),
             },
             context,
           )
-        return redirect(stepper(chosen), { headers: privateHeaders })
+        return redirect(stepper(chosen))
       }
       case 'borrow-account':
         await api.setups.retryProviderSetupDiscovery({
@@ -1281,10 +1171,10 @@ export async function setupAction<Published = never>(
           useExistingAccount: true,
           configurationRevision: BigInt(field(form, 'configurationRevision')),
         })
-        return redirect(stepper(chosen), { headers: privateHeaders })
+        return redirect(stepper(chosen))
       case 'oauth-retry':
         await api.setups.retryProviderSetupDiscovery({ name })
-        return redirect(stepper(chosen), { headers: privateHeaders })
+        return redirect(stepper(chosen))
       case 'cancel': {
         await api.setups.cancelProviderSetup({ name })
         // A discard through a link goes where the link pointed, if that stays on this origin.
@@ -1293,20 +1183,13 @@ export async function setupAction<Published = never>(
           typeof leaveTo === 'string' && leaveTo !== '/' && safeInternalPath(leaveTo) === leaveTo
             ? leaveTo
             : cancelPath
-        return redirect(target, { headers: privateHeaders })
+        return redirect(target)
       }
       default:
-        throw new Response('Invalid action', {
-          status: 400,
-          headers: privateHeaders,
-        })
+        throw new Response('Invalid action', { status: 400 })
     }
   } catch (error) {
-    if (error instanceof ConfigurationFormError)
-      throw new Response(error.message, {
-        status: 400,
-        headers: privateHeaders,
-      })
+    if (error instanceof ConfigurationFormError) throw new Response(error.message, { status: 400 })
     const failures: Record<string, string> = {
       configure: 'Coral could not confirm the configuration. ',
       account: 'Coral could not save this choice. ',

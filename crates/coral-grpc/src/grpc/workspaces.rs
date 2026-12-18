@@ -1,5 +1,5 @@
 use super::status::{self, invalid, safe_status, safe_status_with};
-use super::{GrpcServices, PrivateAudience, management as wire};
+use super::{GrpcServices, PrivateAudience, ResourcePath, management as wire};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use coral_db::{PageKey, PageRequest, PageSize, UnixNanos};
 use coral_workspace::{
@@ -85,16 +85,20 @@ impl GrpcServices {
         let mut view = workspace(evidence, meta);
         view.current_user = format!("users/{}", user.user_id());
         view.current_user_profile = Some(own);
-        view.mcp_endpoint = self.mcp_origin.get().map_or_else(String::new, |origin| {
-            format!("{origin}/workspaces/{id}/mcp")
-        });
+        view.mcp_endpoint = self
+            .context
+            .mcp_origin
+            .get()
+            .map_or_else(String::new, |origin| {
+                format!("{origin}/workspaces/{id}/mcp")
+            });
         // Only a deployment with sign-in can ask which Workspace `/mcp` serves.
-        if self.authentication.signs_in()
-            && let Some(origin) = self.mcp_origin.get()
+        if self.context.authentication.signs_in()
+            && let Some(origin) = self.context.mcp_origin.get()
         {
             view.organization_mcp_endpoint = format!("{origin}/mcp");
         }
-        view.invite_mode = invite_mode(self.invite_mode).into();
+        view.invite_mode = invite_mode(self.context.invite_mode).into();
         view.can_resend_invitation = Some(self.organization_people.can_resend_invitation());
         view
     }
@@ -105,10 +109,7 @@ pub(super) fn change(user: ManagementUser) -> ChangeContext {
     ChangeContext::new(user.user, user.now, TraceId::current_or_new())
 }
 pub(super) fn workspace_id(name: &str) -> Result<WorkspaceId, Status> {
-    let Some(id) = name.strip_prefix("workspaces/") else {
-        return Err(invalid());
-    };
-    WorkspaceId::parse(id).map_err(error)
+    ResourcePath::new(name).workspace()
 }
 /// An instant as the wire carries it. This is the adapter's one conversion
 /// from an instant to a protobuf `Timestamp`.
@@ -208,7 +209,7 @@ pub(super) fn error(error: coral_workspace::Error) -> Status {
                 )],
             );
         }
-        E::EmailAdmissionOff | E::EmailChangesOff => {
+        E::EmailAdmissionOff | E::EmailChangesOff | E::ProfileNameChangesOff => {
             (tonic::Code::FailedPrecondition, "NOT_ALLOWED_BY_SIGN_IN")
         }
         E::RequestAlreadyApplied => (tonic::Code::FailedPrecondition, "REQUEST_ALREADY_APPLIED"),
@@ -264,17 +265,24 @@ pub(super) fn administration_error(error: coral_administration::Error) -> Status
     }
 }
 /// The size of the page a list request asks for: zero selects the default of
-/// 30, and a size over `limit`, or a continuation too long to be one, is
-/// refused.
-fn page_size(limit: i32, size: i32, continuation: &str) -> Result<u32, Status> {
-    if !(0..=limit).contains(&size) || continuation.len() > 4096 {
+/// 30, and a negative size, a size over `limit`, or a continuation too long to
+/// be one, is refused.
+fn page_size(limit: u32, size: i32, continuation: &str) -> Result<u32, Status> {
+    let size = u32::try_from(size).map_err(|_error| invalid())?;
+    if size > limit || continuation.len() > 4096 {
         return Err(invalid());
     }
-    if size == 0 {
-        Ok(30)
-    } else {
-        u32::try_from(size).map_err(|_error| invalid())
-    }
+    Ok(if size == 0 { 30 } else { size })
+}
+
+/// The size of the page a list request asks for, bounded by [`coral_workspace::MAX_LIST_PAGE_SIZE`].
+fn list_page_size(size: i32, continuation: &str) -> Result<PageSize, Status> {
+    PageSize::new(page_size(
+        coral_workspace::MAX_LIST_PAGE_SIZE,
+        size,
+        continuation,
+    )?)
+    .ok_or_else(invalid)
 }
 
 /// The page a request asks for, of a list that its owner pages by the key `K`
@@ -282,7 +290,8 @@ fn page_size(limit: i32, size: i32, continuation: &str) -> Result<u32, Status> {
 /// from the start when it is empty. The cursor binds nothing, so the owner
 /// scopes and authorizes every page from the request alone.
 pub(super) fn page_request<K: PageKey>(size: i32, after: &str) -> Result<PageRequest<K>, Status> {
-    let size = PageSize::new(page_size(100, size, after)?).ok_or_else(invalid)?;
+    let size = PageSize::new(page_size(coral_workspace::MAX_LIST_PAGE_SIZE, size, after)?)
+        .ok_or_else(invalid)?;
     let after = if after.is_empty() {
         None
     } else {
@@ -297,21 +306,174 @@ pub(super) fn next_after<K: PageKey>(next_after: Option<&K>) -> String {
     next_after.map_or_default(PageKey::to_cursor)
 }
 
+/// The rolling-upgrade continuation contract for a list moving from a scoped
+/// `page_token` to a plain [`PageKey`] cursor (ADR 0037, ADR 0046).
+#[derive(Clone, Copy)]
+pub(super) struct RollingPageToken<'a> {
+    scope: &'a str,
+    legacy_prefix: &'a str,
+    limit: u32,
+}
+
+impl<'a> RollingPageToken<'a> {
+    pub(super) fn new(scope: &'a str, legacy_prefix: &'a str) -> Self {
+        debug_assert!(
+            is_legacy_token_scope(scope),
+            "unexpected rolling page token scope: {scope}"
+        );
+        Self {
+            scope,
+            legacy_prefix,
+            limit: coral_workspace::MAX_LIST_PAGE_SIZE,
+        }
+    }
+
+    pub(super) const fn with_limit(self, limit: u32) -> Self {
+        Self { limit, ..self }
+    }
+
+    /// Decodes a [`PageRequest`], accepting both a previous-release scoped
+    /// `(scope, "{legacy_prefix}{key}")` token and a plain `key` cursor.
+    pub(super) fn page_request<K: PageKey>(
+        self,
+        size: i32,
+        token: &str,
+    ) -> Result<PageRequest<K>, Status> {
+        let size = PageSize::new(page_size(self.limit, size, token)?).ok_or_else(invalid)?;
+        let after = if token.is_empty() {
+            None
+        } else if let Some((bound, wire_after)) = decode_scoped_token(token) {
+            if bound != self.scope || wire_after.is_empty() {
+                return Err(invalid());
+            }
+            let raw = wire_after
+                .strip_prefix(self.legacy_prefix)
+                .ok_or_else(invalid)?;
+            Some(K::from_cursor(raw).ok_or_else(invalid)?)
+        } else {
+            Some(K::from_cursor(token).ok_or_else(invalid)?)
+        };
+        Ok(PageRequest { after, size })
+    }
+
+    /// Encodes `next_after` as a scoped `page_token` so a previous-release peer
+    /// in a rolling upgrade can serve the next page (ADR 0046).
+    pub(super) fn next_page_token<K: PageKey>(
+        self,
+        next_after: Option<&K>,
+    ) -> Result<String, Status> {
+        match next_after {
+            Some(key) => page_token(
+                self.scope,
+                &format!("{}{}", self.legacy_prefix, key.to_cursor()),
+            ),
+            None => Ok(String::new()),
+        }
+    }
+
+    /// Decodes either a legacy scoped/plain ID cursor (`is_legacy == true`) or
+    /// a sorted composite cursor via `parse_sorted`.
+    pub(super) fn sorted_page_request<Legacy: PageKey, Cursor>(
+        self,
+        is_legacy: bool,
+        size: i32,
+        token: &str,
+        wrap_legacy: impl FnOnce(Legacy) -> Cursor,
+        parse_sorted: impl FnOnce(&str) -> Option<Cursor>,
+    ) -> Result<(PageSize, Option<Cursor>), Status> {
+        if is_legacy {
+            let asked = self.page_request::<Legacy>(size, token)?;
+            Ok((asked.size, asked.after.map(wrap_legacy)))
+        } else {
+            let size = list_page_size(size, token)?;
+            let after = if token.is_empty() {
+                None
+            } else {
+                Some(parse_sorted(token).ok_or_else(invalid)?)
+            };
+            Ok((size, after))
+        }
+    }
+
+    /// Encodes `next_after` as either a legacy scoped token (`is_legacy == true`)
+    /// or a plain-text composite cursor via `to_cursor`.
+    pub(super) fn sorted_next_page_token<Legacy: PageKey, Cursor>(
+        self,
+        is_legacy: bool,
+        next_after: Option<&Cursor>,
+        extract_legacy: impl FnOnce(&Cursor) -> Option<&Legacy>,
+        to_cursor: impl FnOnce(&Cursor) -> String,
+    ) -> Result<String, Status> {
+        match next_after {
+            Some(cursor) if is_legacy => self.next_page_token(extract_legacy(cursor)),
+            Some(cursor) => Ok(to_cursor(cursor)),
+            None => Ok(String::new()),
+        }
+    }
+}
+
+fn decode_scoped_token(token: &str) -> Option<(String, String)> {
+    let bytes = URL_SAFE_NO_PAD.decode(token).ok()?;
+    let (bound, wire_after): (String, String) = serde_json::from_slice(&bytes).ok()?;
+    let canonical = serde_json::to_vec(&(&bound, &wire_after)).ok()?;
+    if URL_SAFE_NO_PAD.encode(canonical) != token || !is_legacy_token_scope(&bound) {
+        return None;
+    }
+    Some((bound, wire_after))
+}
+
+/// Whether `scope` has one of the collection-bound shapes that [`page_token`]
+/// mints, so [`RollingPageToken`] distinguishes a previous-release scoped token
+/// (including a cross-user or cross-collection one, which must fail closed)
+/// from a plain [`PageKey`] whose text happens to decode as a base64 JSON pair.
+fn is_legacy_token_scope(scope: &str) -> bool {
+    let valid_user = |user: &str| coral_workspace::UserId::parse(user).is_ok();
+    if let Some(user) = scope
+        .strip_suffix(":workspaces")
+        .or_else(|| scope.strip_suffix(":organizationMemberships"))
+        .or_else(|| scope.strip_suffix(":organizationWorkspaces"))
+    {
+        return valid_user(user);
+    }
+    if let Some(prefix) = scope
+        .strip_suffix(":agents")
+        .or_else(|| scope.strip_suffix(":memberships"))
+        .or_else(|| scope.strip_suffix(":owners"))
+    {
+        return prefix
+            .rsplit_once(':')
+            .is_some_and(|(user, ws)| valid_user(user) && WorkspaceId::parse(ws).is_ok());
+    }
+    if let Some(prefix) = scope.strip_suffix(":providers") {
+        return prefix
+            .rsplit_once(":workspaces/")
+            .is_some_and(|(user, ws)| valid_user(user) && WorkspaceId::parse(ws).is_ok());
+    }
+    if let Some(prefix) = scope
+        .strip_suffix(":tools")
+        .or_else(|| scope.strip_suffix(":tool-access"))
+    {
+        return prefix
+            .rsplit_once("/providers/")
+            .is_some_and(|(rest, provider)| {
+                coral_provider::ProviderId::parse(provider).is_ok()
+                    && rest.rsplit_once(":workspaces/").is_some_and(|(user, ws)| {
+                        valid_user(user) && WorkspaceId::parse(ws).is_ok()
+                    })
+            });
+    }
+    false
+}
+
 /// Tokens are opaque continuation positions, never authority. Every page reloads
 /// current visibility; binding to User, parent and collection prevents reuse elsewhere.
 /// Decodes a non-authorizing continuation before a bounded repository read.
-pub(super) fn page_start(size: i32, token: &str, scope: &str) -> Result<(u32, String), Status> {
-    page_start_within(100, size, token, scope)
-}
-
-/// [`page_start`] for a collection whose pages may hold up to `limit` items.
-pub(super) fn page_start_within(
-    limit: i32,
-    size: i32,
-    token: &str,
-    scope: &str,
-) -> Result<(u32, String), Status> {
-    let size = page_size(limit, size, token)?;
+fn page_start(size: i32, token: &str, scope: &str) -> Result<(u32, String), Status> {
+    debug_assert!(
+        is_legacy_token_scope(scope),
+        "unexpected page token scope: {scope}"
+    );
+    let size = page_size(coral_workspace::MAX_LIST_PAGE_SIZE, size, token)?;
     let after = if token.is_empty() {
         String::new()
     } else {
@@ -337,8 +499,8 @@ pub(super) fn page<T>(
     page_of(values, size, &after, scope, key)
 }
 
-/// Cuts `values` to the page after `after`, whose size [`page_start_within`] decoded.
-pub(super) fn page_of<T>(
+/// Cuts `values` to the page after `after`, whose size [`page_start`] decoded.
+fn page_of<T>(
     mut values: Vec<T>,
     size: u32,
     after: &str,
@@ -358,14 +520,13 @@ pub(super) fn page_of<T>(
 }
 
 /// Encodes the continuation after `after`, bound to `scope`, for [`page_start`].
-pub(super) fn page_token(scope: &str, after: &str) -> Result<String, Status> {
+fn page_token(scope: &str, after: &str) -> Result<String, Status> {
     Ok(URL_SAFE_NO_PAD
         .encode(serde_json::to_vec(&(scope, after)).map_err(|_error| status::internal())?))
 }
 
 #[tonic::async_trait]
 impl wire::workspace_service_server::WorkspaceService for GrpcServices {
-    #[tracing::instrument(skip_all, name = "coral.private.create_workspace")]
     async fn create_workspace(
         &self,
         request: Request<wire::CreateWorkspaceRequest>,
@@ -385,7 +546,6 @@ impl wire::workspace_service_server::WorkspaceService for GrpcServices {
             self.workspace_view(&user, created.id()).await?,
         ))
     }
-    #[tracing::instrument(skip_all, name = "coral.private.list_workspaces")]
     async fn list_workspaces(
         &self,
         request: Request<wire::ListWorkspacesRequest>,
@@ -414,7 +574,6 @@ impl wire::workspace_service_server::WorkspaceService for GrpcServices {
             next_page_token,
         }))
     }
-    #[tracing::instrument(skip_all, name = "coral.private.get_workspace")]
     async fn get_workspace(
         &self,
         request: Request<wire::GetWorkspaceRequest>,
@@ -425,7 +584,6 @@ impl wire::workspace_service_server::WorkspaceService for GrpcServices {
                 .await?,
         ))
     }
-    #[tracing::instrument(skip_all, name = "coral.private.update_workspace")]
     async fn update_workspace(
         &self,
         request: Request<wire::UpdateWorkspaceRequest>,
@@ -446,7 +604,6 @@ impl wire::workspace_service_server::WorkspaceService for GrpcServices {
             .map_err(error)?;
         Ok(Response::new(self.workspace_view(&user, &id).await?))
     }
-    #[tracing::instrument(skip_all, name = "coral.private.archive_workspace")]
     async fn archive_workspace(
         &self,
         request: Request<wire::ArchiveWorkspaceRequest>,
@@ -464,7 +621,6 @@ impl wire::workspace_service_server::WorkspaceService for GrpcServices {
             .map_err(error)?;
         Ok(Response::new(self.workspace_view(&user, &id).await?))
     }
-    #[tracing::instrument(skip_all, name = "coral.private.restore_workspace")]
     async fn restore_workspace(
         &self,
         request: Request<wire::RestoreWorkspaceRequest>,
@@ -486,6 +642,7 @@ impl wire::workspace_service_server::WorkspaceService for GrpcServices {
 
 #[cfg(test)]
 mod tests {
+    use base64::Engine as _;
     use coral_db::PageKey;
     use coral_tools::{PrivateToolPath, SharedToolLifecycleEventKey};
     use coral_workspace::Error as E;
@@ -528,6 +685,158 @@ mod tests {
             super::page_request::<SharedToolLifecycleEventKey>(2, "reports.total").unwrap_err();
         assert_eq!(no_position.code(), Code::InvalidArgument);
         assert_eq!(super::next_after::<PrivateToolPath>(None), "");
+    }
+
+    // Catches: rolling-upgrade tokens that a previous-release peer cannot
+    // decode, plain PageKey cursors refused on input, or cross-scope scoped
+    // tokens mistakenly accepted as plain keys.
+    #[test]
+    fn rolling_page_requests_accept_both_scoped_tokens_and_plain_keys() {
+        use coral_workspace::PrincipalId;
+
+        let ws = "a0000000-0000-4000-8000-00000000000b";
+        let agent_key = PrincipalId::parse("agent:00000000-0000-4000-8000-000000000001").unwrap();
+        let agent_scope = format!("owner:{ws}:agents");
+        let agent_prefix = format!("workspaces/{ws}/agents/");
+        let rolling = super::RollingPageToken::new(&agent_scope, &agent_prefix);
+        let emitted = rolling.next_page_token(Some(&agent_key)).unwrap();
+        assert_eq!(
+            emitted,
+            super::page_token(&agent_scope, &format!("{agent_prefix}{agent_key}")).unwrap(),
+            "emitted token stays readable by a previous-release peer"
+        );
+        assert_eq!(rolling.next_page_token::<PrincipalId>(None).unwrap(), "");
+        for cursor in [emitted.as_str(), agent_key.as_str()] {
+            let parsed = rolling.page_request::<PrincipalId>(5, cursor).unwrap();
+            assert_eq!(
+                (parsed.size.get(), parsed.after),
+                (5, Some(agent_key.clone()))
+            );
+        }
+
+        // Cross-scope and wrong-prefix legacy tokens fail closed rather than
+        // falling through to plain PrincipalId/UserId/ToolKey parsing.
+        let wrong_user = super::page_token(
+            &format!("other:{ws}:agents"),
+            &format!("{agent_prefix}{agent_key}"),
+        )
+        .unwrap();
+        let wrong_collection = super::page_token("owner:workspaces", "Alpha").unwrap();
+        let wrong_prefix = super::page_token(&agent_scope, &format!("users/{agent_key}")).unwrap();
+        let empty_wire = super::page_token(&agent_scope, "").unwrap();
+        for bad in [
+            wrong_user.as_str(),
+            wrong_collection.as_str(),
+            wrong_prefix.as_str(),
+            empty_wire.as_str(),
+            "not an agent id",
+        ] {
+            let status = rolling.page_request::<PrincipalId>(5, bad).unwrap_err();
+            assert_eq!(
+                (status.code(), status.message()),
+                (Code::InvalidArgument, "INVALID_ARGUMENT"),
+                "{bad}"
+            );
+        }
+
+        // A plain PrincipalId whose text happens to be valid base64 for a
+        // non-scope JSON pair is read as a plain cursor, not misclassified as a
+        // cross-scope token.
+        for plain in [
+            super::URL_SAFE_NO_PAD.encode(r#"["a","b"]"#),
+            super::URL_SAFE_NO_PAD.encode(r#"["foo:bar","baz"]"#),
+            super::URL_SAFE_NO_PAD.encode(r#"[ "owner:workspaces" , "Alpha" ]"#),
+        ] {
+            let key = PrincipalId::parse(&plain).unwrap();
+            let parsed = rolling.page_request::<PrincipalId>(5, &plain).unwrap();
+            assert_eq!(parsed.after, Some(key), "{plain}");
+        }
+    }
+
+    #[test]
+    fn rolling_page_requests_enforce_key_formats_and_page_limits() {
+        use coral_catalog::{MAX_TOOL_LISTING_PAGE, ToolKey};
+        use coral_workspace::{UserId, WorkspaceId};
+
+        let ws = "a0000000-0000-4000-8000-00000000000b";
+        let provider = "b0000000-0000-4000-8000-000000000013";
+        let user = UserId::parse("user:ada").unwrap();
+        let org_rolling = super::RollingPageToken::new(
+            "owner:organizationMemberships",
+            "organizationMemberships/",
+        );
+        let user_token = org_rolling.next_page_token(Some(&user)).unwrap();
+        for cursor in [user_token.as_str(), "user:ada"] {
+            let parsed = org_rolling.page_request::<UserId>(0, cursor).unwrap();
+            assert_eq!((parsed.size.get(), parsed.after), (30, Some(user.clone())));
+        }
+        let tuple_user_text = super::URL_SAFE_NO_PAD.encode(r#"["a","b"]"#);
+        let tuple_user = UserId::parse(&tuple_user_text).unwrap();
+        assert_eq!(
+            org_rolling
+                .page_request::<UserId>(10, &tuple_user_text)
+                .unwrap()
+                .after,
+            Some(tuple_user)
+        );
+        assert_eq!(
+            org_rolling
+                .page_request::<UserId>(101, "")
+                .unwrap_err()
+                .code(),
+            Code::InvalidArgument
+        );
+
+        let workspace = WorkspaceId::parse(ws).unwrap();
+        let ws_rolling =
+            super::RollingPageToken::new("owner:organizationWorkspaces", "workspaces/");
+        let ws_token = ws_rolling.next_page_token(Some(&workspace)).unwrap();
+        for cursor in [ws_token.as_str(), ws] {
+            let parsed = ws_rolling.page_request::<WorkspaceId>(10, cursor).unwrap();
+            assert_eq!(parsed.after, Some(workspace.clone()));
+        }
+        assert_eq!(
+            ws_rolling
+                .page_request::<WorkspaceId>(10, "not-a-uuid")
+                .unwrap_err()
+                .code(),
+            Code::InvalidArgument
+        );
+
+        let tool = ToolKey::parse("getForecast").unwrap();
+        let tool_scope = format!("owner:workspaces/{ws}/providers/{provider}:tools");
+        let default_tools = super::RollingPageToken::new(&tool_scope, "");
+        let wide_tools = default_tools.with_limit(MAX_TOOL_LISTING_PAGE);
+        let tool_token = wide_tools.next_page_token(Some(&tool)).unwrap();
+        for cursor in [tool_token.as_str(), "getForecast"] {
+            let parsed = wide_tools.page_request::<ToolKey>(1000, cursor).unwrap();
+            assert_eq!(
+                (parsed.size.get(), parsed.after),
+                (1000, Some(tool.clone()))
+            );
+        }
+        let tuple_tool = ToolKey::parse(&tuple_user_text).unwrap();
+        assert_eq!(
+            wide_tools
+                .page_request::<ToolKey>(10, &tuple_user_text)
+                .unwrap()
+                .after,
+            Some(tuple_tool)
+        );
+        assert_eq!(
+            default_tools
+                .page_request::<ToolKey>(101, "")
+                .unwrap_err()
+                .code(),
+            Code::InvalidArgument
+        );
+        assert_eq!(
+            wide_tools
+                .page_request::<ToolKey>(10, "bad\0tool")
+                .unwrap_err()
+                .code(),
+            Code::InvalidArgument
+        );
     }
 
     /// Catches: a refusal that reads as retryable because an administration
@@ -597,6 +906,21 @@ mod tests {
                 E::AmbiguousEmail,
                 Code::FailedPrecondition,
                 "AMBIGUOUS_EMAIL",
+            ),
+            (
+                E::EmailAdmissionOff,
+                Code::FailedPrecondition,
+                "NOT_ALLOWED_BY_SIGN_IN",
+            ),
+            (
+                E::EmailChangesOff,
+                Code::FailedPrecondition,
+                "NOT_ALLOWED_BY_SIGN_IN",
+            ),
+            (
+                E::ProfileNameChangesOff,
+                Code::FailedPrecondition,
+                "NOT_ALLOWED_BY_SIGN_IN",
             ),
             (
                 E::WorkspaceArchived,

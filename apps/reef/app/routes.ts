@@ -1,19 +1,19 @@
 import { type RouteConfig, index, layout, route } from '@react-router/dev/routes'
 
-import { routePattern } from './routing/routemap'
-
 export default [
   // Public resources: health probes must not cross the session boundary; Coral
   // needs CIMD before authorization; and the browser needs auth routes outside it.
   route('healthz', 'routes/healthz.ts'),
   route('readyz', 'routes/readyz.ts'),
   route('.well-known/oauth-client', 'routes/oauth-client-metadata.ts'),
-  route(routePattern('login'), 'routes/login.tsx'),
+  route('login', 'routes/login.tsx'),
   route('auth/callback', 'routes/auth.callback.tsx'),
   route('logout', 'routes/logout.tsx'),
   layout('routes/_protected.tsx', [
     route('activity/observe', 'routes/activity-observe.ts'),
     route('activity/count', 'routes/activity-count.ts'),
+    route('notifications/web-push', 'routes/web-push.ts'),
+    route('activity/notifications', 'routes/activity-notifications.ts'),
     route('activity/resolve', 'routes/activity-resolve.ts'),
     route('workspaces/:workspace/approvals/history', 'routes/approvals-history.ts'),
     route('workspaces/:workspace/shared-tools/publish', 'routes/shared-tool-publish.ts'),
@@ -27,18 +27,24 @@ export default [
     ),
     layout('routes/app-shell.tsx', [
       index('routes/index.tsx'),
+      route('profile', 'routes/profile.tsx'),
       route('workspaces', 'routes/workspaces.tsx'),
       route('workspaces/:workspace/activity', 'routes/activity.tsx'),
       route('workspaces/:workspace/approvals', 'routes/approvals.tsx'),
       route('workspaces/:workspace/approvals/:approval', 'routes/approval.tsx'),
       route('workspaces/:workspace/runs/:run', 'routes/run.tsx'),
-      // The organization's settings. Their layout is what tells the shell to show
+      // The settings. Their layout is what tells the shell to show
       // the settings nav, whatever the page's path.
       layout('routes/settings.tsx', [
+        route('settings/appearance', 'routes/settings-appearance.tsx'),
+        route('settings/notifications', 'routes/settings-notifications.tsx'),
+        route('settings/workspaces', 'routes/settings-workspaces.tsx'),
+        route('organization/general', 'routes/organization-general.tsx'),
         route('organization/members', 'routes/organization-members.tsx'),
         route('organization/workspaces', 'routes/organization-workspaces.tsx'),
         route('organization/secret-stores', 'routes/organization-secret-stores.tsx'),
         route('organization/sub-agent', 'routes/organization-sub-agent.tsx'),
+        route('organization/billing', 'routes/organization-billing.tsx'),
         route('usage-data', 'routes/usage-data.tsx'),
       ]),
       route('workspaces/:workspace', 'routes/workspace.tsx'),

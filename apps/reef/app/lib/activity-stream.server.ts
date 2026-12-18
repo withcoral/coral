@@ -1,18 +1,16 @@
 import { createHash } from 'node:crypto'
 import { Code, ConnectError } from '@connectrpc/connect'
-import type {
-  ActivityCountValue,
-  ActivityPageValue,
-  ActivityStreamEvent,
-} from './activity-live-types'
+import type { ActivityStreamEvent } from './activity-events'
+import type { ActivityStreamValue } from './activity-live-types'
+import { markAuthResponsePrivate } from '@/auth/response.server'
 import type { RequestAuth } from '@/auth/types'
 
-import { privateHeaders, type ManagementApi } from './management.server'
+import type { ManagementApi } from './management.server'
 
 /** Compare authorized evidence, not clock samples. Otherwise unrelated private
  * mutations could leak through changing duration fields in an unchanged view.
  */
-function evidence(value: ActivityPageValue | ActivityCountValue) {
+function evidence(value: ActivityStreamValue) {
   return createHash('sha256')
     .update(
       JSON.stringify(value, (key, field: unknown) =>
@@ -25,8 +23,8 @@ function evidence(value: ActivityPageValue | ActivityCountValue) {
 /** A proxy that terminates the browser's HTTP/2 connection (an AWS ALB, for one) can keep
  * its own request to Reef open after the browser dropped the stream, and the heartbeats
  * defeat its idle timeout. Reef cannot tell such a stranded stream from a live one, so every
- * stream ends after this long and the browser replaces it with a fresh snapshot. The bound
- * caps how long a stranded stream keeps reading on every change.
+ * stream reconnects after this long. An in-flight local notification read may finish
+ * first, so a large queue cannot restart at page one forever.
  */
 export const STREAM_LIFETIME_MS = 2 * 60_000
 
@@ -52,10 +50,10 @@ export function streamDeadlines(auth: RequestAuth): StreamDeadlines {
  * activity read. No idle reload timer, raw invalidation hints or hidden payloads reach the
  * browser.
  */
-export function activityStream<Value extends ActivityPageValue | ActivityCountValue>(
+export function activityStream<Value extends ActivityStreamValue>(
   request: Request,
   api: Pick<ManagementApi, 'activity'>,
-  read: (signal: AbortSignal) => Promise<Value>,
+  read: (signal: AbortSignal) => Promise<Value> | AsyncGenerator<{ kind: 'heartbeat' }, Value>,
   deadlines: StreamDeadlines = UNBOUNDED,
 ): Response {
   const closed = new AbortController()
@@ -74,8 +72,15 @@ export function activityStream<Value extends ActivityPageValue | ActivityCountVa
     // reconnect resolves the session into a fresh one. A token that ends with
     // the session cannot be renewed, so only the session's expiry ends it.
     const renewIn = deadlines.renewAt < deadlines.endsAt ? deadlines.renewAt * 1000 - now : Infinity
+    let readingSnapshot = false
+    let reconnectAfterRead = false
     const lifetime = setTimeout(
-      () => ended.abort(),
+      () => {
+        // Only the routine reconnect can wait. Credentials and cancellation
+        // always interrupt a read, including during a snapshot.
+        if (readingSnapshot && renewIn === Infinity) reconnectAfterRead = true
+        else ended.abort()
+      },
       Math.min(STREAM_LIFETIME_MS, Math.max(0, renewIn)),
     )
     let previous: string | undefined
@@ -84,12 +89,20 @@ export function activityStream<Value extends ActivityPageValue | ActivityCountVa
       if (remaining <= 0) throw new Error('Session expired')
       // The ordinary unary deadline must not reconnect a healthy stream.
       for await (const { changed } of api.activity.watchActivity({}, { signal, timeoutMs: 0 })) {
+        signal.throwIfAborted()
         if (!changed) {
           yield { kind: 'heartbeat' }
           continue
         }
-        const value = await read(signal)
+        // A snapshot read can keep the connection alive without exposing a partial list.
+        const reading = read(signal)
+        const streaming = 'next' in reading
+        readingSnapshot = streaming
+        const value = streaming ? yield* reading : await reading
+        readingSnapshot = false
         signal.throwIfAborted()
+        // End the watch even if the completed list is unchanged.
+        if (reconnectAfterRead) ended.abort()
         const key = evidence(value)
         if (key === previous) continue
         previous = key
@@ -132,11 +145,12 @@ export function activityStream<Value extends ActivityPageValue | ActivityCountVa
     },
     { highWaterMark: 0 },
   )
-  return new Response(body, {
-    headers: {
-      ...privateHeaders,
-      'Content-Type': 'text/event-stream',
-      'X-Accel-Buffering': 'no',
-    },
-  })
+  return markAuthResponsePrivate(
+    new Response(body, {
+      headers: {
+        'Content-Type': 'text/event-stream',
+        'X-Accel-Buffering': 'no',
+      },
+    }),
+  )
 }

@@ -231,8 +231,10 @@ that the host mounts read-only, and its Install runs in the cluster, not in the
 container. cloud-provider-kind, which the host also starts, mounts the Docker
 socket to run the Gateway's load balancer.
 
-Cargo registry/git/target and npm build caches survive image rebuilds. Reef builds
-inside each run. The cost is a Linux build even on macOS; native builds cannot be reused. Linux
+Cargo registry/git/target and npm build caches survive image rebuilds. The container
+image prebuilds Reef and E2E proto bindings (`E2E_PREBUILT_REEF=1` in
+`container/entry.sh`), while native runs build them inside `scripts/run.ts`. The cost is
+a Linux build even on macOS; native builds cannot be reused. Linux
 container evidence proves the Linux Electron app, not native macOS, Windows or
 installer behavior.
 For focused native checks, install native build/browser dependencies and use
@@ -283,11 +285,11 @@ rather than relabeling host artifact directories; no host CA or interface change
 
 Supported host options are `REEL_CONTAINER_ENGINE` (`docker` or `podman`),
 `REEL_SELF_CHECK=1`, and `E2E_FILM=1`, and for the helm-install suite
-`REEL_INSTALL_CORAL_IMAGE`, `REEL_INSTALL_WEB_IMAGE`, `REEL_INSTALL_KUBERNETES`,
+`REEL_INSTALL_CORAL_IMAGE`, `REEL_INSTALL_WEB_IMAGE`, `REEL_INSTALL_EXECUTOR_IMAGE`, `REEL_INSTALL_KUBERNETES`,
 `REEL_INSTALL_CHART`, `REEL_INSTALL_IMAGES_TXT`, `REEL_INSTALL_UPGRADE_FROM`,
 `REEL_INSTALL_UPGRADE_FROM_VERSION` and `REEL_KEEP_INSTALL=1` (see
 [The Helm chart on kind](#the-helm-chart-on-kind)), and on EKS
-`REEL_INSTALL_PLATFORM=eks`, `REEL_INSTALL_EKS_RUN` and
+`REEL_INSTALL_PLATFORM=eks`, `REEL_INSTALL_EKS_RUN`, `REEL_INSTALL_LEGACY_IMAGES=1` and
 `REEL_INSTALL_UPGRADE_FROM_IMAGES_TXT` (see
 [The Helm chart on EKS](#the-helm-chart-on-eks)). Other developer credentials, database URLs,
 fixture settings and TLS-disable variables do not cross into the container.
@@ -409,8 +411,8 @@ It runs in the container only, with Docker. Before the container starts,
   that address.
 - A test-only Postgres with pgvector, which Coral reaches with
   `sslmode=verify-full`.
-- The chart, with the images it is given: `coral:local` and `coral-web:local`
-  by default, or `REEL_INSTALL_CORAL_IMAGE` and `REEL_INSTALL_WEB_IMAGE`. Build
+- The chart, with the images it is given: `coral:local`, `coral-web:local` and `coral-run-executor:local`
+  by default, or `REEL_INSTALL_CORAL_IMAGE`, `REEL_INSTALL_WEB_IMAGE` and `REEL_INSTALL_EXECUTOR_IMAGE`. Build
   them with `make docker-build reef-docker-build`. `REEL_INSTALL_CHART` names
   another chart to install, such as a release's packaged `.tgz`.
 
@@ -440,6 +442,11 @@ charts match, so this checkout's own chart is enough for a rehearsal:
 REEL_INSTALL_UPGRADE_FROM="$PWD/charts/coral" npm run test:e2e --prefix apps/reef -- --suite helm-install
 ```
 
+The rehearsal drives the earlier chart's Reef with this checkout's helpers. A
+helper that finds a control by something new in Reef fails there, so CI also
+runs the rehearsal from the last release when a pull request changes Reel's
+helpers. `ci.yml`'s `helm-upgrade` filter lists the paths.
+
 The container then joins kind's network as `idp.reel.test` and `sidecar`, and
 trusts the CA. The identity provider and the provider fixtures run in it; pods
 resolve those names through Docker's DNS, and the browser reaches the Install's
@@ -468,6 +475,11 @@ your branch, and give it a published version whose chart and images to test.
 The run waits until a reviewer of the environment `chart-test-manual` approves
 it: it runs your branch's code with the account's role.
 
+If you run the suite directly against a chart that uses the Coral image for
+Run Executors, set `REEL_INSTALL_LEGACY_IMAGES=1`. This lets `images.txt` omit
+the separate Run Executor image. The EKS workflow detects these releases
+from the signed chart and sets the option for you.
+
 `install/eks.ts` sets up the run on the host. `REEL_INSTALL_EKS_RUN` names it:
 
 - It finds the zone `k8s-install.ci.withcoral.com` and its issued ACM
@@ -484,7 +496,7 @@ it: it runs your branch's code with the account's role.
 - An upgrade rehearsal first installs the chart in `REEL_INSTALL_UPGRADE_FROM`,
   a `.tgz` on disk, never an `oci://` reference, with the images that
   `REEL_INSTALL_UPGRADE_FROM_IMAGES_TXT` pins by digest. The job pulls that
-  chart and checks it and both images with cosign against the earlier
+  chart and checks it and every Coral image with cosign against the earlier
   release's identity first.
 - Once the ALB exists, an A and an AAAA alias in the zone point each of
   `chart-test-<run>`, `chart-test-<run>-auth` and `chart-test-<run>-mcp` at
@@ -556,7 +568,11 @@ test('A management journey', async (context) => {
 - `newUser(context, label)` plus `loginActor(context, user)` creates additional
   Users. `signIn(page, user)` drives a fresh browser's actual login flow when
   login itself is the recorded behavior. Setup logins are also recorded, with
-  actor labels, then normal scenarios reuse their genuine storage state.
+  actor labels, then normal scenarios reuse their genuine storage state; when
+  the token TTL is at least 3600 s and both the token and session cookies have
+  more than 20 minutes of validity remaining, the bootstrap Organization Owner's
+  setup login is recorded once and cached across scenarios on the same stack,
+  refreshing before expiry or after sign-out.
 - `subject` is the upstream OIDC subject; `userId` is Coral's separate, stable
   User identity. Repeated login retains `userId`; another User gets a different
   one. Do not use the upstream subject as a Workspace Membership's User ID.
@@ -729,7 +745,8 @@ browser request mocks are necessary. Use locators/response conditions, not globa
 `networkidle` or scenario sleeps. API prerequisites must not perform the behavior
 that the recording claims to exercise through the UI.
 
-`withOwnerSession` records a genuine Owner login, then opens the interaction with
+`withOwnerSession` ensures a genuine Owner login (reusing the cached bootstrap Owner
+on the same stack when eligible), then opens the interaction with
 that Actor's storage state. It never silently falls back to the implicit local User.
 For multi-actor and identity scenarios, pass an Actor's genuine Playwright
 `storageState` and safe label to `withBrowserSession`, as above. The label
@@ -875,8 +892,9 @@ one exception.
 Local evidence is not automatically pruned; delete old run directories when no
 longer needed.
 
-The opt-in **Reel** GitHub Actions workflow builds the real stack, runs the
-harness self-check and records the selected suite. Its default is `main` on
+The **Reel** GitHub Actions workflow (`reel.yml`) builds the real stack, runs the
+harness self-check when `self-check: true` (enabled once per CI run on
+`reel-local-mode`), and records the selected suite. Its default is `main` on
 SQLite; select Postgres to run the same journeys with that database. A job
 that fails or is cancelled, a timeout included, uploads the run directory Reel
 has written, Coral and Reef logs included, with seven-day retention. A job that

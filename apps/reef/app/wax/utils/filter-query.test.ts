@@ -23,6 +23,14 @@ test.each([
   expect(names.filter((name) => query.matches(name))).toEqual(expected)
 })
 
+// Intent: an already-normalized Activity query preserves U+FEFF, which Coral does not trim.
+test('matches an already-normalized query without changing its boundary', () => {
+  const query = filterQuery('\ufeffinvoice', { unicode: true, trim: false })
+  expect(query.text).toBe('\ufeffinvoice')
+  expect(query.matches('Find \ufeffinvoice records')).toBe(true)
+  expect(query.matches('Find invoice records')).toBe(false)
+})
+
 // Catches: a query that tests only its first text, or fails on a missing one.
 test('a query matches when any of its texts matches', () => {
   const query = filterQuery('ada@')

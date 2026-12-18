@@ -204,7 +204,7 @@ async fn run_emit_load() {
     });
     let probes = probes.finish().await;
 
-    let (accepted_at, terminal_at, run_state, termination_kind, head) = probe.run_row(&run).await;
+    let (accepted_at, terminal_at, run_state, head) = probe.run_row(&run).await;
     let mut visible_ms = Vec::new();
     let mut recorded_ms = Vec::new();
     let mut held_ms = Vec::new();
@@ -239,7 +239,6 @@ async fn run_emit_load() {
             "recorded_poll_ms": millis(RECORDED_POLL),
             "run": {
                 "state": run_state,
-                "termination_kind": termination_kind,
                 "observed_state": format!("{:?}", observed.state),
                 "lifetime_ms": lifetime_ms,
                 "head": head,

@@ -349,15 +349,8 @@ async fn management_profiles_follow_people_and_retained_creator_visibility() {
         )
         .await
         .unwrap();
-    organization
-        .set_enabled(
-            &change(&f.owner),
-            f.member.user_id(),
-            &IfMatch::any(),
-            false,
-        )
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&f.database.database(), f.member.user_id(), true)
+        .await;
     let name = format!("{parent}/agents/{}", issued.agent.principal().id());
     let mut agents = f.agents();
     let retained = agents
@@ -402,6 +395,7 @@ async fn paged_memberships_carry_each_members_role_and_enabled_state() {
                     parent: parent.clone(),
                     page_size: 1,
                     page_token: next,
+                    ..Default::default()
                 },
                 &token,
                 "reef",
@@ -478,15 +472,8 @@ async fn management_email_grant_conceals_disabled_and_absent_users() {
     let profile = added.profile.unwrap();
     assert_eq!(profile.display_name, "Member");
     assert_eq!(profile.email, "Member@Example.test");
-    OrganizationModule::new(f.database.database())
-        .set_enabled(
-            &change(&f.owner),
-            f.member.user_id(),
-            &IfMatch::any(),
-            false,
-        )
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&f.database.database(), f.member.user_id(), true)
+        .await;
     let disabled = client
         .create_workspace_membership(request(
             management::CreateWorkspaceMembershipRequest {
@@ -1135,6 +1122,7 @@ async fn agent_and_organization_membership_pages_round_trip_and_bind_their_token
                     parent: parent.clone(),
                     page_size: 1,
                     page_token,
+                    ..Default::default()
                 },
                 &f.token(user, "reef"),
                 "reef",
@@ -1152,6 +1140,7 @@ async fn agent_and_organization_membership_pages_round_trip_and_bind_their_token
                 management::ListOrganizationMembershipsRequest {
                     page_size: 1,
                     page_token,
+                    ..Default::default()
                 },
                 &f.token(user, "reef"),
                 "reef",
@@ -1203,6 +1192,177 @@ async fn agent_and_organization_membership_pages_round_trip_and_bind_their_token
         (foreign.code(), error_reason(&foreign).as_str()),
         (tonic::Code::InvalidArgument, "INVALID_ARGUMENT")
     );
+}
+
+async fn check_rolling_cursor_contract(
+    label: &str,
+    owner: &AuthenticatedUser,
+    other_owner: &AuthenticatedUser,
+    prefix: &str,
+    bad_cursor: &str,
+    call: impl AsyncFn(&AuthenticatedUser, String) -> Result<(Vec<String>, String), tonic::Status>,
+) -> (String, String, String) {
+    let (first, scoped_token) = call(owner, String::new()).await.unwrap();
+    assert_eq!(first.len(), 1, "{label}: first page");
+    assert!(!scoped_token.is_empty(), "{label}: continuation token");
+    let (second, second_next) = call(owner, scoped_token.clone()).await.unwrap();
+    assert_eq!(second.len(), 1, "{label}: second page");
+    let first_item = first.into_iter().next().unwrap();
+    let second_item = second.into_iter().next().unwrap();
+    assert!(first_item < second_item, "{label}: byte order");
+    let plain_cursor = first_item
+        .strip_prefix(prefix)
+        .unwrap_or_else(|| panic!("{label}: {first_item} starts with {prefix}"))
+        .to_owned();
+    let (from_plain, plain_next) = call(owner, plain_cursor).await.unwrap();
+    assert_eq!(
+        (from_plain.as_slice(), plain_next.as_str()),
+        (std::slice::from_ref(&second_item), second_next.as_str()),
+        "{label}: plain cursor matches scoped token"
+    );
+    assert_eq!(
+        call(other_owner, scoped_token).await.unwrap_err().code(),
+        tonic::Code::InvalidArgument,
+        "{label}: cross-user scoped token rejected"
+    );
+    assert_eq!(
+        call(owner, bad_cursor.to_owned()).await.unwrap_err().code(),
+        tonic::Code::InvalidArgument,
+        "{label}: malformed cursor rejected"
+    );
+    (first_item, second_item, second_next)
+}
+
+macro_rules! check_rolling_list {
+    (
+        $f:ident,
+        $other:ident,
+        $client:ident . $method:ident ( $req:ident $( { parent: $parent:ident } )? ),
+        $prefix:expr,
+        $bad:expr => $items:ident . $field:ident
+    ) => {
+        check_rolling_cursor_contract(
+            stringify!($method),
+            &$f.owner,
+            &$other,
+            $prefix,
+            $bad,
+            async |user: &AuthenticatedUser, page_token: String| {
+                $f.$client()
+                    .$method(request(
+                        management::$req {
+                            $( parent: $parent.clone(), )?
+                            page_size: 1,
+                            page_token,
+                            ..Default::default()
+                        },
+                        &$f.token(user, "reef"),
+                        "reef",
+                    ))
+                    .await
+                    .map(|res| {
+                        let inner = res.into_inner();
+                        (
+                            inner.$items.into_iter().map(|item| item.$field).collect(),
+                            inner.next_page_token,
+                        )
+                    })
+            },
+        )
+        .await
+    };
+}
+
+#[tokio::test]
+async fn workspace_and_organization_lists_accept_plain_cursors_and_bind_scoped_tokens() {
+    let f = Fixture::new().await;
+    let other = second_owner(&f).await;
+    let parent = format!("workspaces/{}", f.workspace.id());
+    for name in ["first", "second"] {
+        f.workspaces
+            .create_agent(
+                &change(&f.owner),
+                &RequestId::generate(),
+                f.workspace.id(),
+                AgentDisplayName::parse(name).unwrap(),
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    f.workspaces
+        .set_membership(
+            &change(&f.owner),
+            f.workspace.id(),
+            &other,
+            coral_workspace::WorkspaceRole::Owner,
+        )
+        .await
+        .unwrap();
+    f.workspaces
+        .create(
+            &change(&f.owner),
+            WorkspaceDisplayName::parse("second").unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let (_, _, agents_next) = check_rolling_list!(
+        f,
+        other,
+        agents.list_agents(ListAgentsRequest { parent: parent }),
+        &format!("{parent}/agents/"),
+        "not an agent" => agents.name
+    );
+    assert_eq!(agents_next, "");
+
+    let (org_m1, org_m2, _) = check_rolling_list!(
+        f,
+        other,
+        organization_memberships.list_organization_memberships(ListOrganizationMembershipsRequest),
+        "organizationMemberships/",
+        "not a user" => memberships.name
+    );
+    assert_eq!(
+        (org_m1.as_str(), org_m2.as_str()),
+        (
+            "organizationMemberships/member",
+            "organizationMemberships/owner"
+        )
+    );
+
+    let (ws_m1, ws_m2, _) = check_rolling_list!(
+        f,
+        other,
+        memberships.list_workspace_memberships(ListWorkspaceMembershipsRequest { parent: parent }),
+        "users/",
+        "not a user" => memberships.user
+    );
+    assert_eq!(
+        (ws_m1.as_str(), ws_m2.as_str()),
+        ("users/member", "users/owner")
+    );
+
+    let (owner_1, owner_2, owners_next) = check_rolling_list!(
+        f,
+        other,
+        memberships.list_workspace_owners(ListWorkspaceOwnersRequest { parent: parent }),
+        "users/",
+        "not a user" => owners.user
+    );
+    assert_eq!(
+        (owner_1.as_str(), owner_2.as_str(), owners_next.as_str()),
+        ("users/owner", "users/second-owner", "")
+    );
+
+    let (_, _, org_ws_next) = check_rolling_list!(
+        f,
+        other,
+        organization_workspaces.list_organization_workspaces(ListOrganizationWorkspacesRequest),
+        "workspaces/",
+        "not-a-uuid" => workspaces.name
+    );
+    assert_eq!(org_ws_next, "");
 }
 
 /// Reef sends a unary call again after Coral drops the shared HTTP/2
@@ -1381,6 +1541,15 @@ async fn a_change_without_its_etag_or_its_request_identity_is_an_invalid_argumen
             ),
             answer!(
                 f.organization_memberships(),
+                change_email,
+                management::ChangeEmailRequest {
+                    name: "organizationMemberships/member".into(),
+                    etag: etag(),
+                    email: "ada@example.test".into(),
+                },
+            ),
+            answer!(
+                f.organization_memberships(),
                 delete_organization_membership,
                 management::DeleteOrganizationMembershipRequest {
                     name: "organizationMemberships/member".into(),
@@ -1544,6 +1713,14 @@ async fn a_change_without_its_etag_or_its_request_identity_is_an_invalid_argumen
                 },
             ),
             answer!(
+                f.organization_memberships(),
+                make_credential_link,
+                management::MakeCredentialLinkRequest {
+                    name: "organizationMemberships/member".into(),
+                    request_id: id(),
+                },
+            ),
+            answer!(
                 f.organization_workspaces(),
                 assign_workspace_owner,
                 management::AssignWorkspaceOwnerRequest {
@@ -1587,4 +1764,372 @@ async fn a_change_without_its_etag_or_its_request_identity_is_an_invalid_argumen
     for (method, answer) in with_request_id(&fresh).await {
         assert_ne!(answer, invalid, "{method} with a well-formed request id");
     }
+}
+
+async fn seed_sorted_profiles(f: &Fixture) {
+    let db = f.database.database();
+    for (user, name, email) in [
+        (
+            f.owner.user_id(),
+            Some("Saúl Hernandez"),
+            Some("saul@example.test"),
+        ),
+        (
+            f.member.user_id(),
+            Some("Alberto Morabito"),
+            Some("alberto@example.test"),
+        ),
+    ] {
+        let mut tx = db.begin().await.unwrap();
+        coral_workspace::OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
+            .await
+            .unwrap();
+        coral_workspace::OrganizationModule::refresh_profile_in_transaction(
+            &mut tx,
+            user,
+            coral_workspace::VerifiedUserProfile::new(name, email, Some(true), None),
+            coral_db::UnixNanos::new(100),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+}
+
+// Catches: ListOrganizationMemberships ignoring order_by, omitting applied_order,
+// dropping tie-broken rows with equal primary sort keys, or accepting invalid orders/cursors.
+#[tokio::test]
+async fn organization_members_list_sorts_pages_and_rejects_invalid_orders() {
+    let f = Fixture::new().await;
+    seed_sorted_profiles(&f).await;
+    let org = OrganizationModule::new(f.database.database());
+    let twin = AuthenticatedUser::organization_member(
+        UserId::parse("alberto-twin").unwrap(),
+        OrganizationRole::Member,
+    );
+    org.provision_login(&change(&twin)).await.unwrap();
+    f.sign_in_profiles(&[(
+        &twin,
+        "Alberto Morabito",
+        "alberto-twin@example.test",
+        false,
+    )])
+    .await;
+    let token = f.token(&f.owner, "reef");
+
+    let mut org_members = f.organization_memberships();
+    let mut page_token = String::new();
+    let mut got: Vec<(String, String)> = Vec::new();
+    loop {
+        let page = org_members
+            .list_organization_memberships(request(
+                management::ListOrganizationMembershipsRequest {
+                    page_size: 1,
+                    page_token,
+                    order_by: management::OrganizationMembershipOrder::NameAsc as i32,
+                    ..Default::default()
+                },
+                &token,
+                "reef",
+            ))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(
+            page.applied_order,
+            management::OrganizationMembershipOrder::NameAsc as i32
+        );
+        for item in page.memberships {
+            let profile = item.profile.as_ref().unwrap();
+            got.push((profile.user.clone(), profile.display_name.clone()));
+        }
+        if page.next_page_token.is_empty() {
+            break;
+        }
+        page_token = page.next_page_token;
+    }
+    let mut alberto_ids = [
+        format!("users/{}", f.member.user_id()),
+        format!("users/{}", twin.user_id()),
+    ];
+    alberto_ids.sort();
+    let [first_alberto, second_alberto] = alberto_ids;
+    assert_eq!(
+        got,
+        vec![
+            (first_alberto, "Alberto Morabito".to_string()),
+            (second_alberto, "Alberto Morabito".to_string()),
+            (
+                format!("users/{}", f.owner.user_id()),
+                "Saúl Hernandez".to_string()
+            ),
+        ]
+    );
+
+    for bad_req in [
+        management::ListOrganizationMembershipsRequest {
+            order_by: 999,
+            ..Default::default()
+        },
+        management::ListOrganizationMembershipsRequest {
+            order_by: management::OrganizationMembershipOrder::EmailAsc as i32,
+            page_token: "bad-cursor".into(),
+            ..Default::default()
+        },
+    ] {
+        assert_eq!(
+            org_members
+                .list_organization_memberships(request(bad_req, &token, "reef"))
+                .await
+                .unwrap_err()
+                .code(),
+            tonic::Code::InvalidArgument
+        );
+    }
+}
+
+async fn add_workspace_member(f: &Fixture, id: &str, name: &str, email: &str, role: WorkspaceRole) {
+    let org = OrganizationModule::new(f.database.database());
+    let user = AuthenticatedUser::organization_member(
+        UserId::parse(id).unwrap(),
+        OrganizationRole::Member,
+    );
+    org.provision_login(&change(&user)).await.unwrap();
+    f.workspaces
+        .set_membership(&change(&f.owner), f.workspace.id(), &user, role)
+        .await
+        .unwrap();
+    f.sign_in_profiles(&[(&user, name, email, false)]).await;
+}
+
+fn membership_names(rows: &[management::WorkspaceMembership]) -> Vec<&str> {
+    rows.iter()
+        .map(|m| m.profile.as_ref().unwrap().display_name.as_str())
+        .collect()
+}
+
+// Catches: ListWorkspaceMemberships and ListWorkspaceOwners ignoring order_by,
+// omitting applied_order, or failing to exclude non-matching rows under role/query filters.
+#[tokio::test]
+async fn workspace_members_and_owners_lists_sort_and_filter() {
+    let f = Fixture::new().await;
+    seed_sorted_profiles(&f).await;
+    add_workspace_member(
+        &f,
+        "aaron-member",
+        "Aaron Vance",
+        "aaron@example.test",
+        WorkspaceRole::Member,
+    )
+    .await;
+    add_workspace_member(
+        &f,
+        "zoe-owner",
+        "Zoe Owner",
+        "zoe@example.test",
+        WorkspaceRole::Owner,
+    )
+    .await;
+    let parent = format!("workspaces/{}", f.workspace.id());
+    let token = f.token(&f.owner, "reef");
+    let mut ws_members = f.memberships();
+
+    // Role=Member + query="alberto" excludes Aaron (sorts before Alberto), Saúl, and Zoe.
+    let ws_p1 = ws_members
+        .list_workspace_memberships(request(
+            management::ListWorkspaceMembershipsRequest {
+                parent: parent.clone(),
+                order_by: management::WorkspaceMembershipOrder::NameAsc as i32,
+                role: management::WorkspaceRole::Member as i32,
+                query: "alberto".into(),
+                ..Default::default()
+            },
+            &token,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        ws_p1.applied_order,
+        management::WorkspaceMembershipOrder::NameAsc as i32
+    );
+    assert_eq!(
+        membership_names(&ws_p1.memberships),
+        vec!["Alberto Morabito"]
+    );
+
+    let ws_owners_only = ws_members
+        .list_workspace_memberships(request(
+            management::ListWorkspaceMembershipsRequest {
+                parent: parent.clone(),
+                order_by: management::WorkspaceMembershipOrder::NameDesc as i32,
+                role: management::WorkspaceRole::Owner as i32,
+                ..Default::default()
+            },
+            &token,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        membership_names(&ws_owners_only.memberships),
+        vec!["Zoe Owner", "Saúl Hernandez"]
+    );
+
+    // Query="saúl" on ListWorkspaceOwners excludes Zoe Owner.
+    let owners = ws_members
+        .list_workspace_owners(request(
+            management::ListWorkspaceOwnersRequest {
+                parent,
+                order_by: management::WorkspaceMembershipOrder::NameDesc as i32,
+                query: "saúl".into(),
+                ..Default::default()
+            },
+            &f.token(&f.member, "reef"),
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        owners.applied_order,
+        management::WorkspaceMembershipOrder::NameDesc as i32
+    );
+    assert_eq!(
+        owners
+            .owners
+            .iter()
+            .map(|o| o.profile.as_ref().unwrap().display_name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Saúl Hernandez"]
+    );
+}
+
+// Catches: ListOrganizationWorkspaces ignoring order_by, omitting applied_order,
+// or failing to exclude archived workspaces under the Active state filter.
+#[tokio::test]
+async fn organization_workspaces_list_sorts_filters_and_echoes_applied_order() {
+    let f = Fixture::new().await;
+    let token = f.token(&f.owner, "reef");
+    let ws_a = f
+        .workspaces
+        .create(
+            &change(&f.owner),
+            coral_workspace::WorkspaceDisplayName::parse("Aardvark").unwrap(),
+        )
+        .await
+        .unwrap();
+    let ws_archived = f
+        .workspaces
+        .create(
+            &change(&f.owner),
+            coral_workspace::WorkspaceDisplayName::parse("Aaa Archived").unwrap(),
+        )
+        .await
+        .unwrap();
+    f.workspaces
+        .archive(&change(&f.owner), ws_archived.id(), &IfMatch::any())
+        .await
+        .unwrap();
+
+    let ws_page = f
+        .organization_workspaces()
+        .list_organization_workspaces(request(
+            management::ListOrganizationWorkspacesRequest {
+                order_by: management::OrganizationWorkspaceOrder::NameAsc as i32,
+                state: management::WorkspaceState::Active as i32,
+                ..Default::default()
+            },
+            &token,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        ws_page.applied_order,
+        management::OrganizationWorkspaceOrder::NameAsc as i32
+    );
+    assert_eq!(
+        ws_page
+            .workspaces
+            .iter()
+            .map(|w| w.name.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            format!("workspaces/{}", ws_a.id()),
+            format!("workspaces/{}", f.workspace.id()),
+        ]
+    );
+}
+
+// Catches: ListAgents ignoring order_by, omitting applied_order, or failing to
+// exclude blocked agents under the Ready status filter.
+#[tokio::test]
+async fn agents_list_sorts_filters_and_echoes_applied_order() {
+    let f = Fixture::new().await;
+    let parent = format!("workspaces/{}", f.workspace.id());
+    let token = f.token(&f.owner, "reef");
+    let blocked_agent = f
+        .workspaces
+        .create_agent(
+            &change(&f.owner),
+            &RequestId::generate(),
+            f.workspace.id(),
+            coral_workspace::AgentDisplayName::parse("Aaa Blocked").unwrap(),
+            None,
+        )
+        .await
+        .unwrap();
+    f.workspaces
+        .set_agent_state(
+            &change(&f.owner),
+            f.workspace.id(),
+            blocked_agent.agent.principal().id(),
+            &IfMatch::any(),
+            coral_workspace::AgentState::Disabled,
+        )
+        .await
+        .unwrap();
+    for label in ["Zebra Agent", "Alpha Agent"] {
+        f.workspaces
+            .create_agent(
+                &change(&f.owner),
+                &RequestId::generate(),
+                f.workspace.id(),
+                coral_workspace::AgentDisplayName::parse(label).unwrap(),
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    let agent_page = f
+        .agents()
+        .list_agents(request(
+            management::ListAgentsRequest {
+                parent,
+                order_by: management::AgentOrder::NameAsc as i32,
+                status: management::AgentStatusFilter::Ready as i32,
+                ..Default::default()
+            },
+            &token,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        agent_page.applied_order,
+        management::AgentOrder::NameAsc as i32
+    );
+    assert_eq!(
+        agent_page
+            .agents
+            .iter()
+            .map(|a| a.display_name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Alpha Agent", "Zebra Agent"]
+    );
 }

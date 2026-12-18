@@ -64,8 +64,8 @@ pub(super) async fn action_run_submissions(
         .collect()
 }
 
-#[derive(Iden)]
-enum TaskInteractions {
+#[derive(Clone, Copy, Iden)]
+pub(crate) enum TaskInteractions {
     Table,
     Id,
     WorkspaceId,
@@ -451,24 +451,24 @@ pub(super) async fn detail(
     task: &TaskId,
     id: &InteractionId,
 ) -> Result<InteractionDetail, Error> {
-    let summary = summary(transaction, workspace, task, id)
-        .await?
-        .ok_or(Error::InteractionNotFound)?;
-    let row: Option<(Option<String>,)> = transaction
+    #[derive(FromRow)]
+    struct DetailRow {
+        #[sqlx(flatten)]
+        summary: SummaryRow,
+        evidence_json: Option<String>,
+    }
+    let row: DetailRow = transaction
         .fetch_optional(
-            Query::select()
+            summary_select()
                 .column(TaskInteractions::EvidenceJson)
-                .from(TaskInteractions::Table)
                 .cond_where(scope(workspace, task))
                 .and_where(Expr::col(TaskInteractions::Id).eq(id.to_string()))
                 .to_owned(),
         )
-        .await?;
-    let evidence = row
-        .ok_or(Error::InteractionNotFound)?
-        .0
-        .map(|json| decode(&json))
-        .transpose()?;
+        .await?
+        .ok_or(Error::InteractionNotFound)?;
+    let summary = row.summary.decode()?;
+    let evidence = row.evidence_json.as_deref().map(decode).transpose()?;
     Ok(InteractionDetail { summary, evidence })
 }
 
@@ -511,6 +511,25 @@ pub(super) async fn run_interaction(
     row.map(|(task, interaction)| Ok((TaskId::parse(&task)?, InteractionId::parse(&interaction)?)))
         .transpose()
 }
+pub(super) async fn run_started_by_sub_agent(
+    transaction: &mut Transaction<'_>,
+    workspace: &WorkspaceId,
+    run: &coral_run::RunId,
+) -> Result<bool, Error> {
+    let row: Option<(String,)> = transaction
+        .fetch_optional(
+            Query::select()
+                .column(TaskInteractions::Id)
+                .from(TaskInteractions::Table)
+                .and_where(Expr::col(TaskInteractions::WorkspaceId).eq(workspace.to_string()))
+                .and_where(Expr::col(TaskInteractions::RunId).eq(run.to_string()))
+                .and_where(Expr::col(TaskInteractions::SubAgentId).is_not_null())
+                .to_owned(),
+        )
+        .await?;
+    Ok(row.is_some())
+}
+
 pub(super) async fn run_task(
     transaction: &mut Transaction<'_>,
     workspace: &WorkspaceId,

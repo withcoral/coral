@@ -1,11 +1,10 @@
 import { RequestHeaders } from './request-headers'
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Form } from 'react-router'
 import { Banner, Button, Card, Inputs, Table, Typography } from '@/wax/components'
-import { Icon } from '@/wax/components/icon'
 import { CodeBlock } from '@/wax/components/code-block'
 import { Picker } from '@/wax/components/picker'
-import { Tooltip } from '@/wax/components/tooltip'
+import { InfoTip, Tooltip } from '@/wax/components/tooltip'
 import { Fields } from '@/views/management/forms'
 import {
   defaultAnswers,
@@ -16,12 +15,14 @@ import {
   withRecipe,
   type RecipeAnswers,
 } from '@/lib/provider-recipes/fill-inputs'
+import { inputReference } from '@/lib/provider-recipes/input-reference'
 import type {
   CredentialBindingValue,
   CredentialSourceValue,
   ConfigurationValues,
   FormContext,
   RecipeConfigurationView,
+  RecipeOAuthClientView,
   SetupView,
   StepperResult,
 } from './types'
@@ -59,6 +60,7 @@ import * as styles from './providers.css'
 /** Names that differ only in case or surrounding space read as the same provider. */
 // The host's locale would let the server and the browser disagree, so case folds the same everywhere.
 const nameKey = (name: string) => name.trim().toLowerCase()
+const hasInputReference = new RegExp(inputReference.source)
 
 /** A value the source fixed: shaped like the fields beside it, never editable. */
 function ReadField({ label, value }: { label: string; value: string }) {
@@ -145,6 +147,7 @@ export function ConfigurationStep({
   takenDisplayNames = [],
   suggestedName,
   recipe = null,
+  recipeOAuthClient = null,
   title = 'Setup',
   actions,
   confirmLabel = 'Next',
@@ -171,6 +174,8 @@ export function ConfigurationStep({
   suggestedName?: string
   /** What the chosen recipe fills in; it applies only before the first confirmation. */
   recipe?: RecipeConfigurationView | null
+  /** What the chosen recipe says about its OAuth application, even after confirmation. */
+  recipeOAuthClient?: RecipeOAuthClientView | null
   title?: string
   /** Actions before the confirm button, such as Cancel. */
   actions?: ReactNode
@@ -187,20 +192,6 @@ export function ConfigurationStep({
 }) {
   const formId = useId()
   const formRef = useRef<HTMLFormElement>(null)
-  const baseline = useRef<string | null>(null)
-  // Every field, controlled or not, posts through the form, so the posted
-  // values are the one thing to compare.
-  const checkDirty = () => {
-    if (!onDirtyChange || !formRef.current) return
-    const current = JSON.stringify(
-      [...new FormData(formRef.current)].filter(
-        ([name]) => !['csrf', 'requestId', 'intent'].includes(name),
-      ),
-    )
-    baseline.current ??= current
-    onDirtyChange(current !== baseline.current)
-  }
-  useEffect(checkDirty)
   const clientSecretId = useId()
   const fieldId = useId()
   const ids = {
@@ -253,6 +244,33 @@ export function ConfigurationStep({
       : review.values.authorizationUrl
     : value.authorizationUrl
   const submission = { ...value, authorizationUrl }
+  const configurationJson = JSON.stringify(submission)
+  const recipeInputsJson =
+    applied && applied.inputs.length > 0 ? JSON.stringify(answers) : undefined
+  const [baseline] = useState(() => ({
+    configurationJson,
+    recipeInputsJson,
+    namespace,
+  }))
+  const [applicationDirty, setApplicationDirty] = useState(false)
+  const [hasClientSecret, setHasClientSecret] = useState(false)
+  const clientSecretInputRef = useRef<HTMLInputElement | null>(null)
+  const syncClientSecret = useCallback(() => {
+    setHasClientSecret((clientSecretInputRef.current?.value.length ?? 0) > 0)
+  }, [])
+  const clientSecretRef = useCallback((input: HTMLInputElement | null) => {
+    clientSecretInputRef.current = input
+    setHasClientSecret((input?.value.length ?? 0) > 0)
+  }, [])
+  const dirty =
+    configurationJson !== baseline.configurationJson ||
+    recipeInputsJson !== baseline.recipeInputsJson ||
+    namespace !== baseline.namespace ||
+    applicationDirty ||
+    hasClientSecret
+  useEffect(() => {
+    onDirtyChange?.(dirty)
+  }, [dirty, onDirtyChange])
   const update = (patch: Partial<ConfigurationValues>) =>
     setValue((current) => ({ ...current, ...patch }))
   const setServer = (declaration: string, selection: ConfigurationValues['servers'][number]) => {
@@ -427,7 +445,11 @@ export function ConfigurationStep({
       form={formId}
       disabled={pending || unchanged || blocked !== undefined}
       focusableWhenDisabled
+      onFocus={syncClientSecret}
+      onPointerEnter={syncClientSecret}
+      onPointerDown={syncClientSecret}
       onClick={() => {
+        syncClientSecret()
         if (pending || !blocked) return
         document.getElementById(blocked.field)?.focus()
       }}
@@ -463,13 +485,15 @@ export function ConfigurationStep({
         reloadDocument
         className={styles.stack}
         aria-busy={pending}
-        onInput={checkDirty}
+        onFocusCapture={syncClientSecret}
+        onBlurCapture={syncClientSecret}
+        onSubmitCapture={syncClientSecret}
       >
         {compare && <ConfigurationChanges setup={setup} />}
         <Fields form={form} intent="configure" />
         <input type="hidden" name="setup" value={setup.id} />
         <input type="hidden" name="configurationRevision" value={review.revision} />
-        <input type="hidden" name="configuration" value={JSON.stringify(submission)} />
+        <input type="hidden" name="configuration" value={configurationJson} />
         <div className={styles.configureSplit}>
           <div className={styles.stack}>
             <TextField
@@ -508,7 +532,7 @@ export function ConfigurationStep({
               <>
                 {/* The recipe's own questions are fields like any other: each
                     carries its label and its guidance. */}
-                <input type="hidden" name="recipeInputs" value={JSON.stringify(answers)} />
+                <input type="hidden" name="recipeInputs" value={recipeInputsJson} />
                 {applied.inputs.map((input) =>
                   input.choices.length > 0 ? (
                     <div key={input.name} className={styles.field}>
@@ -560,15 +584,13 @@ export function ConfigurationStep({
                   Sign-in
                   <RequiredMark />
                 </Typography.BodySmallStrong>
-                <Tooltip content="How accounts sign in to this provider.">
-                  <span className={styles.helpIcon} tabIndex={0} aria-label="Sign-in help">
-                    <Icon name="Info" size="14" />
-                  </span>
-                </Tooltip>
+                <InfoTip ariaLabel="Sign-in help">How accounts sign in to this provider.</InfoTip>
               </div>
               <div className={styles.inlineControl}>
                 <Picker
                   id={ids.signIn}
+                  ariaLabel="Sign-in method"
+                  announceValue
                   invalid={Boolean(signInError)}
                   ariaDescribedBy={signInError ? `${ids.signIn}-error` : undefined}
                   placeholder="Choose a method"
@@ -687,19 +709,36 @@ export function ConfigurationStep({
                   review.application
                 }
                 callbackUrl={callbackUrl}
-                clientConfigHintMarkdown={applied?.clientConfigHintMarkdown}
+                defaultClientId={
+                  recipeOAuthClient?.defaultClientId ??
+                  (applied?.application?.mode === 'manual' &&
+                  applied.application.clientId &&
+                  !hasInputReference.test(applied.application.clientId)
+                    ? applied.application.clientId
+                    : undefined)
+                }
+                clientConfigHintMarkdown={
+                  applied?.clientConfigHintMarkdown ?? recipeOAuthClient?.hintMarkdown
+                }
                 applicationError={errors.application}
                 clientIdRefused={Boolean(errors['application.client_id'])}
                 configuring
+                onDirtyChange={setApplicationDirty}
                 clientSecretInput={
                   <>
                     <Typography.BodySmallStrong as="label" htmlFor={clientSecretId}>
                       Client secret
                     </Typography.BodySmallStrong>
                     <Inputs.CredentialInput
+                      ref={clientSecretRef}
                       id={clientSecretId}
                       name="clientSecret"
                       required={!setup.clientSecretConfigured}
+                      onChange={syncClientSecret}
+                      onInput={syncClientSecret}
+                      onFocus={syncClientSecret}
+                      onBlur={syncClientSecret}
+                      onAnimationStart={syncClientSecret}
                     />
                   </>
                 }

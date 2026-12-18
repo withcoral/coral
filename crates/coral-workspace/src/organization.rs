@@ -13,18 +13,21 @@ mod member_email;
 #[path = "organization_repository.rs"]
 mod repository;
 
-pub use member_email::{EmailAdmission, EmailChanges, FirstOwnerProfile, InviteMode};
+pub use member_email::{
+    EmailAdmission, EmailChanges, FirstOwnerProfile, InviteMode, ProfileNameChanges,
+};
 
-pub use repository::restrict_current_members;
+pub use repository::{current_memberships_query, restrict_current_members};
 
-pub(crate) use repository::{current_member_ids, enabled_member_total, removed_member_ids};
+pub(crate) use repository::{
+    current_member_ids, enabled_member_total, removed_member_ids, user_enabled_expr,
+};
 
 use std::collections::HashSet;
 use std::sync::Arc;
 
 use coral_db::{Database, Transaction, UnixNanos, Version};
 
-use crate::list_repository::Users;
 use crate::{AuthenticatedUser, ChangeContext, Error, IfMatch, OrganizationRole, TraceId, UserId};
 
 pub(super) async fn hold_administration(tx: &mut Transaction<'_>) -> Result<(), Error> {
@@ -39,12 +42,12 @@ pub(super) async fn is_enabled(tx: &mut Transaction<'_>, user: &UserId) -> Resul
         .is_some_and(|membership| membership.enabled()))
 }
 
-/// The Users of one list for whom [`is_enabled`] holds, read in one statement.
-pub(super) async fn enabled_among(
+/// The Users among `users` for whom [`is_enabled`] holds, read in one statement.
+pub(super) async fn enabled_among_users(
     tx: &mut Transaction<'_>,
-    users: Users<'_>,
+    users: &[&UserId],
 ) -> Result<HashSet<UserId>, Error> {
-    Ok(repository::find_listed_memberships(tx, users)
+    Ok(repository::find_memberships_for_users(tx, users)
         .await?
         .into_iter()
         .filter(OrganizationMembership::enabled)
@@ -57,7 +60,6 @@ pub(super) async fn enabled_among(
 pub struct OrganizationMembership {
     user_id: UserId,
     role: OrganizationRole,
-    owner_enabled: bool,
     upstream_disabled: bool,
     version: Version,
 }
@@ -73,15 +75,10 @@ impl OrganizationMembership {
         self.role
     }
     /// Whether this User may authenticate and exercise authority
-    /// (`!manually_disabled() && !upstream_disabled()`).
+    /// (`!upstream_disabled()`).
     #[must_use]
     pub const fn enabled(&self) -> bool {
-        self.owner_enabled && !self.upstream_disabled
-    }
-    /// Whether an Organization Owner manually disabled this Membership.
-    #[must_use]
-    pub const fn manually_disabled(&self) -> bool {
-        !self.owner_enabled
+        !self.upstream_disabled
     }
     /// Whether the upstream identity directory suspended this Membership.
     #[must_use]
@@ -110,7 +107,7 @@ pub enum OrganizationLifecycleAction {
     Created,
     /// An Owner changes the Organization role.
     RoleUpdated,
-    /// An Owner disables or restores a User.
+    /// A change to whether a User is enabled.
     StateUpdated,
     /// Membership and its current private work were removed.
     Removed,
@@ -157,8 +154,7 @@ pub enum OwnerDesignationChange {
 pub struct UpstreamSyncState {
     /// Resulting authority revision on the row.
     pub version: Version,
-    /// Effective enabled state (`false` when removed, manually disabled, or
-    /// suspended upstream).
+    /// Effective enabled state (`false` when removed or suspended upstream).
     pub enabled: bool,
     /// Whether `upstream_disabled` changed on the row.
     pub changed: bool,
@@ -186,7 +182,7 @@ pub struct OrganizationLifecycleEvent {
 /// Organization authority owner, independent of authentication protocols.
 #[derive(Clone)]
 pub struct OrganizationModule {
-    database: Arc<Database>,
+    pub(crate) database: Arc<Database>,
 }
 impl OrganizationModule {
     /// Composes authority over the domain database.
@@ -200,9 +196,12 @@ impl OrganizationModule {
     /// This host-only seam is not a self-service role setter. The Adapter must
     /// select Member unless this exact verified identity is the configured
     /// bootstrap Owner. A repeated login cannot promote or re-enable a User,
-    /// and a rejoin keeps the disablement recorded before the removal.
+    /// and a removed User who is also suspended (`removed = 1` and
+    /// `upstream_disabled = 1`) cannot return by signing in (ADR 0049).
     /// # Errors
-    /// Returns invalid input or persistence failure.
+    /// Returns [`Error::PermissionDenied`] (`OrganizationMembershipRequired`)
+    /// when a removed User is suspended or the actor carries no initial role,
+    /// or an invalid input or persistence failure.
     pub async fn provision_login(
         &self,
         context: &ChangeContext,
@@ -215,8 +214,11 @@ impl OrganizationModule {
 
     /// Joins login-directory provisioning so identity and Membership commit atomically.
     /// The caller supplies verified identity and the host-selected initial role.
+    /// Refuses return with [`Error::PermissionDenied`]
+    /// (`OrganizationMembershipRequired`) when the User's Membership is both
+    /// removed and suspended, keeping `removed = 1` (ADR 0049).
     /// # Errors
-    /// Returns invalid input or persistence failure; never commits independently.
+    /// Returns refusal, invalid input, or persistence failure; never commits independently.
     pub async fn provision_login_in_transaction(
         tx: &mut Transaction<'_>,
         context: &ChangeContext,
@@ -230,8 +232,14 @@ impl OrganizationModule {
             ))?;
         let user_id = context.actor().user_id();
         let mut created = repository::insert_membership_if_absent(tx, user_id, role).await?;
-        if !created && let Some(removed) = repository::removed_version(tx, user_id).await? {
-            repository::rejoin_membership(tx, user_id, role, next_version(removed)?.get()).await?;
+        if !created && let Some(removed) = repository::removed_authority(tx, user_id).await? {
+            if removed.upstream_disabled {
+                return Err(Error::PermissionDenied(
+                    crate::Denial::OrganizationMembershipRequired,
+                ));
+            }
+            repository::rejoin_membership(tx, user_id, role, next_version(removed.revision)?.get())
+                .await?;
             created = true;
         }
         if created {
@@ -356,6 +364,46 @@ impl OrganizationModule {
         Ok(())
     }
 
+    /// Holds the Organization administration guard and the current Organization
+    /// Membership of the sole current member whose normalized profile email
+    /// matches `email`, when that member is an Organization Owner, returning
+    /// that held Membership (enabled or disabled).
+    ///
+    /// Used by host-side Owner recovery (`coral recover-owner`) so the caller
+    /// issues a Credential Link in the same transaction while the Owner's
+    /// Membership is held. Refuses when an Owner shares `email` with any other
+    /// current member, matching Built-in Sign-in's unique-email check.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::OrganizationMembershipNotFound`] when no current
+    /// Organization Owner holds `email`, [`Error::AmbiguousEmail`] when an
+    /// Organization Owner shares `email` with another current member, or a
+    /// persistence or corrupt-data failure; never commits independently.
+    pub async fn hold_owner_by_email_in_transaction(
+        tx: &mut Transaction<'_>,
+        email: &str,
+    ) -> Result<OrganizationMembership, Error> {
+        repository::hold_administration(tx).await?;
+        let candidates = Self::current_members_by_email_in_transaction(tx, email).await?;
+        let mut memberships = Vec::new();
+        for (user_id, _email_verified) in candidates {
+            if let Some(membership) = repository::hold_membership(tx, &user_id).await? {
+                memberships.push(membership);
+            }
+        }
+        let has_owner = memberships
+            .iter()
+            .any(|membership| membership.role() == OrganizationRole::Owner);
+        if !has_owner {
+            return Err(Error::OrganizationMembershipNotFound);
+        }
+        match memberships.len() {
+            1 => Ok(memberships.remove(0)),
+            _ => Err(Error::AmbiguousEmail),
+        }
+    }
+
     /// Holds current Owner authority through the caller's administrative commit.
     /// # Errors
     /// Denies missing, disabled, and non-Owner Membership; never commits independently.
@@ -384,71 +432,29 @@ impl OrganizationModule {
     ) -> Result<(OrganizationMembership, crate::UserProfile), Error> {
         let mut tx = self.database.begin().await?;
         let updated =
-            Self::update_in_transaction(&mut tx, context, user_id, if_match, Some(role), None)
-                .await?;
+            Self::set_role_in_transaction(&mut tx, context, user_id, if_match, role).await?;
         tx.commit().await?;
         Ok(updated)
     }
 
-    /// Disables or explicitly restores the User whose Organization Membership
-    /// the caller read at `if_match`, without changing retained work.
-    /// # Errors
-    /// Denies a Membership that changed since with
-    /// [`Error::OrganizationAuthorityConflict`], absent authority, and loss of
-    /// the last enabled Owner.
-    pub async fn set_enabled(
-        &self,
-        context: &ChangeContext,
-        user_id: &UserId,
-        if_match: &IfMatch,
-        enabled: bool,
-    ) -> Result<OrganizationMembership, Error> {
-        let mut tx = self.database.begin().await?;
-        let (membership, _profile) =
-            Self::set_enabled_in_transaction(&mut tx, context, user_id, if_match, enabled).await?;
-        tx.commit().await?;
-        Ok(membership)
-    }
-
-    /// Joins an administrative disablement or restoration transaction,
-    /// returning the updated Membership and safe profile without committing.
-    ///
-    /// # Errors
-    /// Denies a Membership that changed since with
-    /// [`Error::OrganizationAuthorityConflict`], absent authority, and loss of
-    /// the last enabled Owner; never commits independently.
-    pub async fn set_enabled_in_transaction(
+    async fn set_role_in_transaction(
         tx: &mut Transaction<'_>,
         context: &ChangeContext,
         user_id: &UserId,
         if_match: &IfMatch,
-        enabled: bool,
-    ) -> Result<(OrganizationMembership, crate::UserProfile), Error> {
-        Self::update_in_transaction(tx, context, user_id, if_match, None, Some(enabled)).await
-    }
-
-    async fn update_in_transaction(
-        tx: &mut Transaction<'_>,
-        context: &ChangeContext,
-        user_id: &UserId,
-        if_match: &IfMatch,
-        role: Option<OrganizationRole>,
-        enabled: Option<bool>,
+        role: OrganizationRole,
     ) -> Result<(OrganizationMembership, crate::UserProfile), Error> {
         let mut membership = hold_owner_target(tx, context.actor(), user_id).await?;
         if !if_match.admits(membership.version) {
             return Err(Error::OrganizationAuthorityConflict);
         }
-        let next_role = role.unwrap_or(membership.role);
-        let next_owner_enabled = enabled.unwrap_or(membership.owner_enabled);
-        if membership.role == next_role && membership.owner_enabled == next_owner_enabled {
+        if membership.role == role {
             let profile = crate::profile::read_profile(tx, user_id).await?;
             return Ok((membership, profile));
         }
-        let next_enabled = next_owner_enabled && !membership.upstream_disabled;
         if membership.enabled()
             && membership.role == OrganizationRole::Owner
-            && (!next_enabled || next_role != OrganizationRole::Owner)
+            && role != OrganizationRole::Owner
         {
             let count = repository::enabled_owner_count(tx).await?;
             if count <= 1 {
@@ -457,28 +463,16 @@ impl OrganizationModule {
         }
         // The User is held, so the row is at the version just read.
         let next_version = next_version(membership.version)?;
-        repository::update_membership(
-            tx,
-            user_id,
-            next_role,
-            next_owner_enabled,
-            next_version.get(),
-        )
-        .await?;
+        repository::update_membership(tx, user_id, role, next_version.get()).await?;
         repository::record_event(
             tx,
             context,
             user_id,
-            if role.is_some() {
-                OrganizationLifecycleAction::RoleUpdated
-            } else {
-                OrganizationLifecycleAction::StateUpdated
-            },
+            OrganizationLifecycleAction::RoleUpdated,
         )
         .await?;
         let profile = crate::profile::read_profile(tx, user_id).await?;
-        membership.role = next_role;
-        membership.owner_enabled = next_owner_enabled;
+        membership.role = role;
         membership.version = next_version;
         Ok((membership, profile))
     }
@@ -492,8 +486,7 @@ impl OrganizationModule {
     }
 
     /// Records whether the upstream identity directory has suspended `user_id`,
-    /// without altering an Organization Owner's manual disablement or Reef
-    /// removal state.
+    /// without altering Reef removal state.
     ///
     /// Updating a removed (`removed = 1`) row keeps `upstream_disabled` current
     /// so a later [`Self::provision_login`] rejoin neither inherits a stale
@@ -501,7 +494,7 @@ impl OrganizationModule {
     /// Reef removal.
     ///
     /// The caller must hold [`Self::hold_profile_updates_in_transaction`] before
-    /// reading or holding User rows. Unlike [`Self::set_enabled`], upstream
+    /// reading or holding User rows. Unlike [`Self::set_role`], upstream
     /// suspension may suspend the last enabled Organization Owner.
     ///
     /// # Errors
@@ -515,20 +508,18 @@ impl OrganizationModule {
         occurred_at: UnixNanos,
         trace_id: &TraceId,
     ) -> Result<UpstreamSyncState, Error> {
-        let (revision, current_upstream_disabled, owner_enabled_and_current) =
+        let (revision, current_upstream_disabled, is_current) =
             match repository::hold_authority(tx, user_id).await? {
-                Some(repository::HeldAuthority::Current(membership)) => (
-                    membership.version,
-                    membership.upstream_disabled,
-                    membership.owner_enabled,
-                ),
+                Some(repository::HeldAuthority::Current(membership)) => {
+                    (membership.version, membership.upstream_disabled, true)
+                }
                 Some(repository::HeldAuthority::Removed {
                     revision,
                     upstream_disabled: current,
                 }) => (revision, current, false),
                 None => return Err(Error::OrganizationMembershipNotFound),
             };
-        let enabled = owner_enabled_and_current && !upstream_disabled;
+        let enabled = is_current && !upstream_disabled;
         if current_upstream_disabled == upstream_disabled {
             return Ok(UpstreamSyncState {
                 version: revision,
@@ -554,13 +545,11 @@ impl OrganizationModule {
     }
 
     /// Ensures `user_id` holds an Organization Membership with `role = Owner`
-    /// and `upstream_disabled = false`, leaving any manual Owner disablement
-    /// untouched on an existing or rejoined Membership.
+    /// and `upstream_disabled = false`.
     ///
-    /// A new Membership starts enabled (`manually_disabled = false`,
-    /// `upstream_disabled = false`). The caller must hold
-    /// [`Self::hold_profile_updates_in_transaction`] before reading or holding
-    /// User rows.
+    /// A new Membership starts enabled (`upstream_disabled = false`). The
+    /// caller must hold [`Self::hold_profile_updates_in_transaction`] before
+    /// reading or holding User rows.
     ///
     /// # Errors
     ///
@@ -649,32 +638,57 @@ impl OrganizationModule {
         Ok((membership, profile))
     }
 
-    /// Lists current Membership and safe profile evidence for removal review.
+    /// Reads one forward page of current Membership and safe profile evidence
+    /// inside the caller's read snapshot, ordered by User in byte order.
     /// Disabled Memberships remain visible; removed Memberships do not.
     /// # Errors
-    /// Denies absent, disabled, or non-Owner authority before reading the directory.
-    pub async fn list_memberships(
-        &self,
-        actor: &AuthenticatedUser,
-    ) -> Result<Vec<(OrganizationMembership, crate::UserProfile)>, Error> {
-        let mut tx = self.database.begin_read_snapshot().await?;
-        let listed = Self::list_memberships_in_transaction(&mut tx, actor).await?;
-        tx.commit().await?;
-        Ok(listed)
-    }
-
-    /// Lists current Membership and safe profile evidence inside the caller's
-    /// read snapshot.
-    /// # Errors
-    /// Denies absent, disabled, or non-Owner authority before reading the directory;
-    /// never writes or commits.
-    pub async fn list_memberships_in_transaction(
+    /// Rejects oversized page requests, or denies absent, disabled, or
+    /// non-Owner authority before reading the directory; never writes or commits.
+    pub async fn list_memberships_page_in_transaction(
         tx: &mut Transaction<'_>,
         actor: &AuthenticatedUser,
-    ) -> Result<Vec<(OrganizationMembership, crate::UserProfile)>, Error> {
+        request: &coral_db::PageRequest<UserId>,
+    ) -> Result<coral_db::Page<(OrganizationMembership, crate::UserProfile), UserId>, Error> {
+        crate::management::require_page_size(request.size)?;
         require_owner(tx, actor).await?;
-        let memberships = repository::current_memberships(tx).await?;
-        let profiles = crate::profile::read_listed_profiles(tx, Users::OrganizationMembers).await?;
+        let page = repository::current_memberships_page(tx, request).await?;
+        let items = Self::hydrate_memberships_in_transaction(tx, page.items).await?;
+        Ok(coral_db::Page {
+            items,
+            next_after: page.next_after,
+        })
+    }
+
+    /// Authorizes an Organization Owner directory read inside the caller's read
+    /// snapshot and validates the requested page size before any directory query runs.
+    ///
+    /// # Errors
+    ///
+    /// Rejects oversized page requests, or denies absent, disabled, or non-Owner authority.
+    pub async fn require_owner_directory_page_in_transaction(
+        tx: &mut Transaction<'_>,
+        actor: &AuthenticatedUser,
+        size: coral_db::PageSize,
+    ) -> Result<(), Error> {
+        crate::management::require_page_size(size)?;
+        require_owner(tx, actor).await
+    }
+
+    /// Reads the safe profile evidence for a page of current Organization
+    /// Memberships inside an already Owner-authorized read snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Returns persistence or corrupt-data failures.
+    pub async fn hydrate_memberships_in_transaction(
+        tx: &mut Transaction<'_>,
+        memberships: Vec<OrganizationMembership>,
+    ) -> Result<Vec<(OrganizationMembership, crate::UserProfile)>, Error> {
+        let users: Vec<&UserId> = memberships
+            .iter()
+            .map(OrganizationMembership::user_id)
+            .collect();
+        let profiles = crate::profile::read_profiles_for_users(tx, &users).await?;
         Ok(memberships
             .into_iter()
             .map(|membership| {
@@ -788,6 +802,24 @@ pub(crate) async fn hold_user(
             crate::Denial::NoOrganizationMembership,
         ))
         .map(|membership| membership.authenticated())
+}
+
+pub(crate) async fn hold_enabled_membership(
+    tx: &mut Transaction<'_>,
+    user_id: &UserId,
+) -> Result<OrganizationMembership, Error> {
+    let membership =
+        repository::hold_membership(tx, user_id)
+            .await?
+            .ok_or(Error::PermissionDenied(
+                crate::Denial::NoOrganizationMembership,
+            ))?;
+    if !membership.enabled() {
+        return Err(Error::PermissionDenied(
+            crate::Denial::OrganizationMembershipRequired,
+        ));
+    }
+    Ok(membership)
 }
 
 /// Serializes on the Organization administration guard, requires `actor` to be

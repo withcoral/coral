@@ -1,5 +1,5 @@
 {{- with .Values.runExecutors.networkPolicy }}
-{{- if .enabled }}
+{{- if and $.Values.runExecutors.enabled .enabled }}
 {{- $fullname := include "coral.fullname" $ -}}
 {{- /*
 Egress only. A Run Executor needs only coral's Run Executor port and DNS, so

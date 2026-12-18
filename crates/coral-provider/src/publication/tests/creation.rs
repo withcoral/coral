@@ -152,7 +152,7 @@ async fn workspace_account_promotion_is_atomic_and_replays_after_restart() {
                 before_commit,
                 "the grant is scrubbed only when publication commits",
             );
-            let committed = providers.inspect_providers(&actor, &owner).await.unwrap();
+            let committed = providers.listed_providers(&actor, &owner).await.unwrap();
             assert_eq!(committed.len(), usize::from(!before_commit));
             if let Some(provider) = committed.first() {
                 let account = accounts
@@ -181,7 +181,7 @@ async fn workspace_account_promotion_is_atomic_and_replays_after_restart() {
 
             if before_commit {
                 assert_eq!(
-                    providers.inspect_providers(&actor, &owner).await.unwrap(),
+                    providers.listed_providers(&actor, &owner).await.unwrap(),
                     [] as [crate::Provider; 0]
                 );
                 assert_eq!(
@@ -422,7 +422,7 @@ async fn creation_configuration_change_during_materialization_leaves_setup_reusa
     );
     assert_eq!(
         providers
-            .inspect_providers(&actor, workspace.id())
+            .listed_providers(&actor, workspace.id())
             .await
             .unwrap(),
         [] as [crate::Provider; 0]
@@ -508,7 +508,7 @@ async fn unreadable_setup_credential_records_no_outcome_and_leaves_setup_reusabl
         ProviderSetupState::Ready
     );
     assert_eq!(
-        providers.inspect_providers(&actor, owner).await.unwrap(),
+        providers.listed_providers(&actor, owner).await.unwrap(),
         [] as [crate::Provider; 0]
     );
     assert_eq!(
@@ -644,7 +644,7 @@ async fn creation_rechecks_owner_demotion_after_materialization() {
     );
     assert_eq!(
         providers
-            .inspect_providers(&administrator, workspace.id())
+            .listed_providers(&administrator, workspace.id())
             .await
             .unwrap(),
         [] as [crate::Provider; 0]

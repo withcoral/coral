@@ -11,6 +11,9 @@ use crate::{
     WorkspaceModule, WorkspaceRole,
 };
 
+/// Display name projected for the implicit local User (`coral:local`).
+pub(crate) const LOCAL_USER_DISPLAY_NAME: &str = "Local user";
+
 /// The longest name accepted by [`ProfileName::parse`], in Unicode scalar values.
 pub const MAX_PROFILE_NAME_CHARS: usize = 256;
 
@@ -143,6 +146,50 @@ impl OrganizationModule {
         repository::write_name(tx, user, name.as_str()).await
     }
 
+    /// Sets the requesting User's own profile name when `changes` allows it,
+    /// returning their current Membership and updated profile.
+    ///
+    /// # Errors
+    /// Denies absent or disabled Organization Membership with
+    /// [`Error::PermissionDenied`], refuses with [`Error::ProfileNameChangesOff`]
+    /// when `changes` is [`crate::ProfileNameChanges::Off`], and rejects invalid
+    /// names with [`Error::InvalidInput`].
+    pub async fn set_own_profile_name(
+        &self,
+        actor: &AuthenticatedUser,
+        display_name: &str,
+        changes: crate::ProfileNameChanges,
+    ) -> Result<(crate::OrganizationMembership, UserProfile), Error> {
+        if changes == crate::ProfileNameChanges::Off {
+            self.inspect_current_membership(actor).await?;
+            return Err(Error::ProfileNameChangesOff);
+        }
+        let mut tx = self.database.begin().await?;
+        let membership =
+            crate::organization::hold_enabled_membership(&mut tx, actor.user_id()).await?;
+        let name = ProfileName::parse(display_name)?;
+        Self::set_profile_name_in_transaction(&mut tx, actor.user_id(), &name).await?;
+        let profile = read_profile(&mut tx, actor.user_id()).await?;
+        tx.commit().await?;
+        Ok((membership, profile))
+    }
+
+    /// Reads the profile of a current Organization Member (enabled or disabled,
+    /// never removed) inside the caller's transaction.
+    ///
+    /// # Errors
+    ///
+    /// Denies a removed or unknown User with
+    /// [`Error::PermissionDenied`] (`NoOrganizationMembership`), or returns
+    /// persistence failures; never commits independently.
+    pub async fn read_current_member_profile_in_transaction(
+        tx: &mut Transaction<'_>,
+        user: &UserId,
+    ) -> Result<UserProfile, Error> {
+        let _member = crate::organization::current_user(tx, user).await?;
+        read_profile(tx, user).await
+    }
+
     /// Current Organization Members (enabled or disabled, never removed) whose
     /// normalized profile email equals `email`, paired with the stored
     /// `email_verified` state.
@@ -177,7 +224,7 @@ pub(crate) const MAX_EMAIL_BYTES: usize = 320;
 async fn members_by_email_in_set(
     tx: &mut Transaction<'_>,
     email: &str,
-    users: Users<'_>,
+    users: Users,
 ) -> Result<Vec<(UserId, Option<bool>)>, Error> {
     let key = email_key(email);
     if key.is_empty() || key.len() > MAX_EMAIL_BYTES {
@@ -256,7 +303,7 @@ fn profile(user: &UserId, stored: Option<&repository::ProfileRow>) -> UserProfil
     UserProfile {
         user_id: user.clone(),
         name: if local {
-            Some("Local user".into())
+            Some(LOCAL_USER_DISPLAY_NAME.into())
         } else {
             name
         },
@@ -275,12 +322,14 @@ impl ListedProfiles {
     }
 }
 
-/// Reads the profile of every User of one list in one statement.
-pub(super) async fn read_listed_profiles(
+/// Reads the profile of each of `users` in one statement.
+pub(super) async fn read_profiles_for_users(
     tx: &mut Transaction<'_>,
-    users: Users<'_>,
+    users: &[&UserId],
 ) -> Result<ListedProfiles, Error> {
-    repository::find_listed(tx, users).await.map(ListedProfiles)
+    repository::find_for_users(tx, users)
+        .await
+        .map(ListedProfiles)
 }
 
 async fn eligible_matches(tx: &mut Transaction<'_>, email: &str) -> Result<UserId, Error> {

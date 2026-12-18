@@ -21,7 +21,7 @@ async fn user_authentication_reloads_authority_without_provisioning_or_local_fal
         principal.authenticated_user().unwrap().organization_role(),
         Some(OrganizationRole::Owner)
     );
-    let (changed, _) = fixture
+    fixture
         .organization
         .set_role(
             &fixture.other,
@@ -36,16 +36,12 @@ async fn user_authentication_reloads_authority_without_provisioning_or_local_fal
         principal.authenticated_user().unwrap().organization_role(),
         Some(OrganizationRole::Member)
     );
-    fixture
-        .organization
-        .set_enabled(
-            &fixture.other,
-            fixture.owner.actor().user_id(),
-            &IfMatch::version(changed.version()),
-            false,
-        )
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(
+        &fixture.database.database(),
+        fixture.owner.actor().user_id(),
+        true,
+    )
+    .await;
     assert_eq!(
         fixture.authenticate(Some(&token)).await,
         Err(AuthenticationError::Unauthenticated)
@@ -337,16 +333,12 @@ async fn agent_authentication_uses_workspace_registration_not_user_authority() {
             .await,
         Err(AuthenticationError::Unauthenticated)
     );
-    fixture
-        .organization
-        .set_enabled(
-            &fixture.other,
-            fixture.owner.actor().user_id(),
-            &IfMatch::any(),
-            false,
-        )
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(
+        &fixture.database.database(),
+        fixture.owner.actor().user_id(),
+        true,
+    )
+    .await;
     assert_eq!(fixture.authenticate(Some(token)).await.unwrap(), principal);
     let rotated = fixture
         .workspaces
@@ -714,4 +706,15 @@ fn change(id: &str) -> ChangeContext {
         UnixNanos::new(1),
         TraceId::current_or_new(),
     )
+}
+
+#[tokio::test]
+async fn issuer_is_present_when_signed_in_and_absent_in_local_mode() {
+    let fixture = Fixture::new().await;
+    assert_eq!(
+        fixture.authentication.issuer(),
+        Some("https://auth.example")
+    );
+    let local = PrincipalAuthentication::local(fixture.workspaces, Arc::new(fixture.clock));
+    assert_eq!(local.issuer(), None);
 }

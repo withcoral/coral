@@ -848,65 +848,6 @@ async fn a_perform_waiting_for_its_approval_is_permitted_after_a_reopen() {
         .await;
 }
 
-/// Catches: a reopen that leaves a termination intent an older build
-/// recorded unended, or ends it in more than one chunk or with another
-/// outcome. The intent is written as that build wrote it, after its loop is
-/// gone.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_reopen_ends_an_older_builds_termination_intent_in_one_chunk() {
-    let upstream = Arc::new(BlockingUpstream::new(HttpOutcome::new(
-        200,
-        serde_json::json!({}),
-    )));
-    let fixture = TestModules::with_execution_adapters(
-        Arc::new(ImmediateEngine),
-        upstream.clone(),
-        Arc::new(NoopInvocationObserver),
-        Arc::new(NoopExecutionObserver),
-    )
-    .await;
-    let runs = fixture.runs.clone();
-    let tool = fixture
-        .user_tool("user:older-intent", "An older intent")
-        .await;
-    let (run_id, stream) = super::run_streams::started(&runs, &tool).await;
-    stream.request(1, super::run_streams::invoke_forecast());
-    wait_until(|| upstream.entered.load(Ordering::SeqCst)).await;
-    drop(stream);
-    wait_until(|| runs.loops.get(&run_id).is_none()).await;
-    let before = fixture.run_record(&tool.workspace_id, &run_id).await;
-    let claim = before.execution_claim_id.clone().expect("a claimed Run");
-    let at = before
-        .execution_started_at_unix_nanos
-        .expect("the start mark");
-    let kind = crate::lifecycle::RunTerminationKind::CpuLimitExceeded.as_storage_str();
-    assert_eq!(
-        fixture
-            .inject_fault(&format!(
-                "UPDATE program_run_records SET termination_kind = '{kind}', \
-                 termination_started_at_unix_nanos = {at}, \
-                 termination_deadline_at_unix_nanos = {} WHERE id = '{run_id}'",
-                at + 5_000_000_000
-            ))
-            .await,
-        1
-    );
-
-    let mut stream = Scripted::open(&runs, &run_id.to_string(), &claim);
-    assert_eq!(stream.next().await, ended(WireEnd::Failed));
-    let run = fixture.run_record(&tool.workspace_id, &run_id).await;
-    let Some(crate::RunTerminalOutcome::Failed(failure)) = &run.terminal_outcome else {
-        panic!("the recorded limit fails the Run: {run:?}");
-    };
-    assert_eq!(failure.code(), RunFailureCode::CpuLimitExceeded);
-    assert_eq!(run.chunk_sequence, before.chunk_sequence + 1, "one chunk");
-    assert_eq!(
-        result_kinds(&fixture, &tool, &run_id).await,
-        [Some(InvocationResultKind::Indeterminate)]
-    );
-    upstream.release();
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_reopen_of_a_canceled_run_answers_how_it_ended() {
     let fixture = TestModules::new(Arc::new(ImmediateEngine)).await;
@@ -951,4 +892,67 @@ async fn a_reopen_of_a_canceled_run_answers_how_it_ended() {
         .await
         .expect("the cancellation's task")
         .expect("the Run is canceled");
+}
+
+/// Catches: `reopen_taken` or `settle_lost_dispatches` reading wall-clock time
+/// instead of the module's injected `Clock` when stamping the reopen chunk and
+/// the lost dispatches it settles.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reopen_stamps_its_commit_and_settled_dispatches_from_the_injected_clock() {
+    let start_at = coral_db::UnixNanos::new(978_307_200_000_000_000);
+    let reopen_at = start_at
+        .checked_add(std::time::Duration::from_secs(15))
+        .expect("reopen instant");
+    let clock = Arc::new(coral_test_support::ManualClock::starting_at(start_at));
+    let upstream = SequencedUpstream::new(HttpOutcome::new(
+        200,
+        serde_json::json!({"temperature": 18}),
+    ));
+    let fixture = TestModules::with_upstream(Arc::new(ImmediateEngine), upstream.clone()).await;
+    let tool = fixture.user_tool("user:reopen-clock", "Reopen clock").await;
+    let instances = modules(&fixture, |runs| runs.with_clock(clock.clone()));
+    let (moving, mut stream) = start_moving(fixture, instances, tool, "return 1;").await;
+    let (fixture, tool, run_id) = (&moving.fixture, &moving.tool, &moving.run_id);
+
+    stream.request(1, forecast(None));
+    upstream.until_sent(1).await;
+    stream.until(|read| read.contains(&committed(1))).await;
+    drop(stream);
+
+    clock.set(reopen_at);
+    let mut reopened = reopen(&moving, &[(1, 0)]);
+    let read = reopened.until(|read| !answers(read, 1).is_empty()).await;
+    assert!(
+        failed_with(only_answer(&read, 1), "upstream_incomplete"),
+        "{read:?}"
+    );
+
+    let run = fixture.run_record(&tool.workspace_id, run_id).await;
+    assert_eq!(run.last_commit_at_unix_nanos, Some(reopen_at.get()));
+
+    let invocations = fixture.invocation_rows(&tool.workspace_id, run_id).await;
+    let [invocation] = invocations.as_slice() else {
+        panic!("one Invocation: {invocations:?}");
+    };
+    assert_eq!(
+        invocation.result_kind,
+        Some(InvocationResultKind::Indeterminate)
+    );
+    assert_eq!(invocation.ended_at_unix_nanos, Some(reopen_at.get()));
+
+    let events = retained_events(&moving.second, &tool.principal, &tool.workspace_id, run_id).await;
+    let settled_at = events
+        .iter()
+        .find_map(|event| match event.kind() {
+            RunEventKind::InvocationEnded { .. } => Some(event.occurred_at_unix_nanos()),
+            _ => None,
+        })
+        .expect("settled invocation.ended event");
+    assert_eq!(settled_at, reopen_at.get());
+
+    upstream.release_all();
+    reopened.request(2, finish_with("1"));
+    reopened
+        .until(|read| read.contains(&ended(WireEnd::Succeeded)))
+        .await;
 }

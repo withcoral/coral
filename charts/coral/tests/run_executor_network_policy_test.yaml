@@ -139,3 +139,11 @@ tests:
                 values: [coredns]
     asserts:
       - failedTemplate: {}
+
+  - it: renders no NetworkPolicy when runExecutors.enabled is false
+    set:
+      runExecutors.enabled: false
+      runExecutors.networkPolicy.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 0

@@ -5,7 +5,6 @@ import {
   formContext,
   managementFailure,
   mutationForm,
-  privateHeaders,
   type ManagementApi,
 } from '@/lib/management.server'
 import { providerName, providerSettingsView } from '@/lib/providers.server'
@@ -48,15 +47,12 @@ export async function loader({ context, params }: Route.LoaderArgs) {
         ? {}
         : readConnection(api, workspace.name, name, provider.account, owner),
     ])
-    return data(
-      {
-        workspace,
-        provider: { ...provider, ...connection },
-        source,
-        form: formContext(context),
-      },
-      { headers: privateHeaders },
-    )
+    return data({
+      workspace,
+      provider: { ...provider, ...connection },
+      source,
+      form: formContext(context),
+    })
   } catch (error) {
     managementFailure(error)
   }

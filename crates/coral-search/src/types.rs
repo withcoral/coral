@@ -824,9 +824,6 @@ pub enum RetrieverState {
     ResultsFound,
     /// The retriever searched every unit and nothing matched.
     Empty,
-    /// An earlier Coral's Provider filter left this kind out. No search
-    /// reports it now; a search retained before then holds it.
-    Skipped,
     /// Some units could not be searched: not yet indexed, or failed.
     Partial,
     /// The retriever could not rank at all.

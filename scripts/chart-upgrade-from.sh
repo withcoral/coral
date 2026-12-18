@@ -15,6 +15,9 @@
 #
 # Usage: scripts/chart-upgrade-from.sh TAG
 #
+# TAG may name any commit: ci.yml passes HEAD, and gets the newest stable
+# release that commit holds.
+#
 # Needs helm, gh signed in to the repository (GH_TOKEN, GH_REPO) and TAG's
 # history with its tags.
 set -euo pipefail

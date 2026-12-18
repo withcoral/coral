@@ -1,0 +1,52 @@
+---
+title: "Notifications"
+description: "Get a notification when an approval or an account connection needs you, in your browser, on your phone or in Coral Desktop."
+---
+
+## Overview
+
+Coral notifies you when a request needs you:
+
+- A call that you started through MCP needs your [approval](/guides/permissions#approvals).
+- A provider needs you to connect your account.
+- An agent's call needs approval, if you are an owner of its workspace. Each owner who turned notifications on gets one.
+
+A notification names the request and nothing more. Select it to open the request in Coral, where you decide. You cannot approve or decline from the notification.
+
+For your own requests, Coral waits about ten seconds first. If you answer through your assistant's link in that time, Coral sends nothing.
+
+## Browser notifications
+
+Browser notifications use Web Push, so they arrive when Coral is not open. They need a Coral server that you sign in to over HTTPS. A server operator can turn them off, see [`[notifications]`](/reference/configuration#notifications).
+
+You turn notifications on for each browser separately.
+
+1. Sign in to Coral.
+2. Open the account menu, then select **Settings**.
+3. Select **Notifications**, then turn on **Notifications in this browser**.
+4. Allow notifications when your browser asks.
+5. Select **Send a test**. Coral sends a test notification to this browser, and tells you when the push service accepts it.
+
+To stop notifications in a browser, turn the switch off. Signing out also stops them in that browser.
+
+<Note>
+  If your browser blocks notifications for Coral, the switch is unavailable. Allow notifications
+  for the site in your browser settings, then reload the page.
+</Note>
+
+## iPhone and iPad
+
+On iOS and iPadOS, a website can send notifications only after you add it to the Home Screen. You need iOS or iPadOS 16.4 or later.
+
+1. Open Coral in your browser and tap **Share**.
+2. Tap **Add to Home Screen**.
+3. Open Coral from the Home Screen, and sign in.
+4. Turn on notifications there.
+
+The Home Screen app is a browser of its own. It has its own sign-in and its own notification switch.
+
+On Android, turn notifications on in your browser. You do not need to install anything.
+
+## Coral Desktop
+
+Coral Desktop shows notifications with no setup, also when its window is closed. To turn them off, open Coral's menu in the menu bar or system tray, then clear **Show notifications**.

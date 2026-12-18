@@ -362,7 +362,7 @@ export const MixedHistory: Story = {
     await expectAlignedHeaders(await openDetails(canvasElement))
   },
 }
-/** The live toggle sits right after the list heading, and Tab moves from it into the list. */
+/** The live toggle sits right after the list heading. Tab moves from it to the filter, then into the list. */
 export const LiveToggleOrder: Story = {
   args: { page: { ...page, selected: null, selectedRow: null, detail: null } },
   parameters: { initialEntry: '/workspaces/finance/activity' },
@@ -371,6 +371,8 @@ export const LiveToggleOrder: Story = {
     const live = canvas.getByRole('button', { name: 'Live' })
     await expect(heading.nextElementSibling).toContainElement(live)
     live.focus()
+    await userEvent.tab()
+    await expect(canvas.getByRole('searchbox', { name: 'Filter tasks' })).toHaveFocus()
     await userEvent.tab()
     // The list of top-level records comes next, at its first record.
     const roots = canvas.getByRole('table', { name: 'Tasks and runs' })
@@ -1657,7 +1659,19 @@ export const HistoricalDescribePrivateTool: Story = {
       within(opened.getByRole('region', { name: 'Result' })).getByText('1 error'),
     ).toBeVisible()
     await userEvent.click(opened.getByText('Details', { selector: 'summary' }))
-    await expect(opened.getByRole('heading', { name: 'Source' })).toBeVisible()
+    const heading = opened.getByRole('heading', { name: 'Source' })
+    await expect(heading).toBeVisible()
+    // The formatting button shares the heading's row and sits at the right edge of the code.
+    const button = await opened.findByRole('button', { name: /source/i })
+    const middle = (element: Element) => {
+      const box = element.getBoundingClientRect()
+      return box.top + box.height / 2
+    }
+    await expect(Math.abs(middle(button) - middle(heading))).toBeLessThan(2)
+    const code = heading.parentElement!.parentElement!.querySelector('pre')!
+    await expect(
+      Math.abs(button.getBoundingClientRect().right - code.getBoundingClientRect().right),
+    ).toBeLessThan(2)
     await expect(opened.getByText('error TS2304')).toBeVisible()
     await expect(opened.getByText("Cannot find name 'coral'.")).toBeVisible()
   },

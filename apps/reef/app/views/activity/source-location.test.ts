@@ -104,7 +104,8 @@ it('has no location for a failed Run with no retained error frame', () => {
 it('maps the topmost Program frame to the accepted program document', () => {
   expect(sourceLocationFor(failed({ source: 'Program', line: 2, column: 3 }))).toEqual({
     documentId: ACCEPTED_PROGRAM_DOCUMENT_ID,
-    highlight: { startLine: 2, endLine: 2 },
+    line: 2,
+    column: 3,
   })
 })
 
@@ -127,7 +128,8 @@ it('maps a Shared Tool frame to the linked revision, and lists it as its own doc
     ),
   ).toEqual({
     documentId: 'shared-tool:sharedTools/abc',
-    highlight: { startLine: 1, endLine: 1 },
+    line: 1,
+    column: 8,
   })
   expect(sourceDocumentsFor(context(linked)).at(-1)).toMatchObject({
     id: 'shared-tool:sharedTools/abc',
@@ -161,7 +163,8 @@ it.each(['coral.private', 'coral.functions'])(
     )
     expect(location).toEqual({
       documentId: 'private-tool:private-tools/abc',
-      highlight: { startLine: 1, endLine: 1 },
+      line: 1,
+      column: 8,
     })
   },
 )
@@ -198,7 +201,8 @@ it.each<[string, { source: string; line: number; column: number }]>([
 it('accepts a frame on the document’s exact last line', () => {
   expect(sourceLocationFor(failed({ source: 'Program', line: 3, column: 1 }))).toEqual({
     documentId: ACCEPTED_PROGRAM_DOCUMENT_ID,
-    highlight: { startLine: 3, endLine: 3 },
+    line: 3,
+    column: 1,
   })
 })
 
@@ -271,18 +275,30 @@ it.each<[string, ActivityRow, ReturnType<typeof recordedLocationFor>]>([
   [
     'a tool located in the program',
     { ...invocationRow, sourceLocation: at({ kind: 'program' }, 2, 31) },
-    { documentId: ACCEPTED_PROGRAM_DOCUMENT_ID, highlight: { startLine: 2, endLine: 2 } },
+    {
+      documentId: ACCEPTED_PROGRAM_DOCUMENT_ID,
+      line: 2,
+      column: 31,
+    },
   ],
   [
     'a log located in the Private Tool snapshot it names',
     { ...logRow, sourceLocation: at({ kind: 'private_tool', privateTool }, 2, 11) },
-    { documentId: `private-tool:${privateTool}`, highlight: { startLine: 2, endLine: 2 } },
+    {
+      documentId: `private-tool:${privateTool}`,
+      line: 2,
+      column: 11,
+    },
   ],
   // Catches: a call a Shared Tool's body made shown with no location, or in the caller's program.
   [
     'a log located in the Shared Tool snapshot it names',
     { ...logRow, sourceLocation: at({ kind: 'shared_tool', sharedTool }, 2, 11) },
-    { documentId: `shared-tool:${sharedTool}`, highlight: { startLine: 2, endLine: 2 } },
+    {
+      documentId: `shared-tool:${sharedTool}`,
+      line: 2,
+      column: 11,
+    },
   ],
   [
     'a Shared Tool snapshot this Run did not link',
@@ -299,7 +315,11 @@ it.each<[string, ActivityRow, ReturnType<typeof recordedLocationFor>]>([
   [
     'a column one past the end of its line, counted in UTF-16 units',
     { ...invocationRow, sourceLocation: at({ kind: 'program' }, 2, line2Length + 1) },
-    { documentId: ACCEPTED_PROGRAM_DOCUMENT_ID, highlight: { startLine: 2, endLine: 2 } },
+    {
+      documentId: ACCEPTED_PROGRAM_DOCUMENT_ID,
+      line: 2,
+      column: line2Length + 1,
+    },
   ],
   // Catches: a record without stored metadata falling back to a text match of its call.
   ['a record Coral stored no location for', invocationRow, null],
@@ -355,7 +375,11 @@ it.each<[string, ActivityRow, ReturnType<typeof recordedLocationFor>]>([
       },
       sourceLocation: at({ kind: 'private_tool', privateTool }, 2, 11),
     },
-    { documentId: `private-tool:${privateTool}`, highlight: { startLine: 2, endLine: 2 } },
+    {
+      documentId: `private-tool:${privateTool}`,
+      line: 2,
+      column: 11,
+    },
   ],
   ['a zero line', { ...invocationRow, sourceLocation: at({ kind: 'program' }, 0, 1) }, null],
   [
@@ -394,10 +418,10 @@ it.each<[string, string, number, number, number | null]>([
     ...invocationRow,
     sourceLocation: at({ kind: 'program' }, line, column),
   })
-  expect(located?.highlight.startLine ?? null).toBe(expected)
+  expect(located?.line ?? null).toBe(expected)
   // A failed Run's frame keeps the same rule.
   const frame = sourceLocationFor(failed({ source: 'Program', line, column }, { source }))
-  expect(frame?.highlight.startLine ?? null).toBe(expected)
+  expect(frame?.line ?? null).toBe(expected)
 })
 
 // Catches: an ordinal or sibling order picking the line instead of the record's own location.
@@ -409,6 +433,6 @@ it('locates each repeated call at its own stored line, whatever order the record
     name: 'second',
     sourceLocation: at({ kind: 'program' }, 1, 29),
   }
-  expect(recordedLocationFor(context({ source }), second)?.highlight.startLine).toBe(1)
-  expect(recordedLocationFor(context({ source }), first)?.highlight.startLine).toBe(2)
+  expect(recordedLocationFor(context({ source }), second)?.line).toBe(1)
+  expect(recordedLocationFor(context({ source }), first)?.line).toBe(2)
 })

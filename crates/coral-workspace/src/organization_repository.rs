@@ -1,20 +1,21 @@
 //! Organization persistence mechanics. All operations join the caller's transaction;
 //! authority policy, sequencing, and commit/rollback belong to `OrganizationModule`.
 
-use coral_db::{Transaction, UnixNanos, Version};
-use sea_query::{Expr, ExprTrait as _, Iden, OnConflict, Query};
+use coral_db::{DatabaseSystem, Transaction, UnixNanos, Version};
+use sea_query::{CaseStatement, Expr, ExprTrait as _, Iden, IntoColumnRef, OnConflict, Query};
 
-use super::{OrganizationLifecycleAction, OrganizationLifecycleEvent, OrganizationMembership};
-use crate::list_repository::Users;
+use super::{
+    InviteMode, OrganizationLifecycleAction, OrganizationLifecycleEvent, OrganizationMembership,
+};
+use crate::list_query::{MemberOrder, OrganizationMemberState, OrganizationMembershipQuery};
 use crate::{ChangeContext, Error, OrganizationRole, UserId};
 
-#[derive(Iden)]
+#[derive(Clone, Copy, Iden)]
 enum OrganizationAuthorityRecords {
     Table,
     UserId,
     Revision,
     Role,
-    Enabled,
     UpstreamDisabled,
     Removed,
 }
@@ -47,14 +48,8 @@ pub(super) async fn insert_membership_if_absent(
                     OrganizationAuthorityRecords::UserId,
                     OrganizationAuthorityRecords::Revision,
                     OrganizationAuthorityRecords::Role,
-                    OrganizationAuthorityRecords::Enabled,
                 ])
-                .values_panic([
-                    user_id.as_str().into(),
-                    1_i64.into(),
-                    role_str(role).into(),
-                    1_i64.into(),
-                ])
+                .values_panic([user_id.as_str().into(), 1_i64.into(), role_str(role).into()])
                 .on_conflict(
                     OnConflict::column(OrganizationAuthorityRecords::UserId)
                         .do_nothing()
@@ -66,25 +61,40 @@ pub(super) async fn insert_membership_if_absent(
     Ok(inserted == 1)
 }
 
-pub(super) async fn removed_version(
+pub(super) struct RemovedAuthority {
+    pub(super) revision: Version,
+    pub(super) upstream_disabled: bool,
+}
+
+pub(super) async fn removed_authority(
     tx: &mut Transaction<'_>,
     user_id: &UserId,
-) -> Result<Option<Version>, Error> {
-    let row: Option<(i64,)> = tx
+) -> Result<Option<RemovedAuthority>, Error> {
+    let row: Option<(i64, i64)> = tx
         .fetch_optional(
             Query::select()
-                .column(OrganizationAuthorityRecords::Revision)
+                .columns([
+                    OrganizationAuthorityRecords::Revision,
+                    OrganizationAuthorityRecords::UpstreamDisabled,
+                ])
                 .from(OrganizationAuthorityRecords::Table)
                 .and_where(Expr::col(OrganizationAuthorityRecords::UserId).eq(user_id.as_str()))
                 .and_where(Expr::col(OrganizationAuthorityRecords::Removed).eq(1_i64))
                 .to_owned(),
         )
         .await?;
-    row.map(|(revision,)| decode_version(revision)).transpose()
+    row.map(|(revision, upstream_disabled)| {
+        Ok(RemovedAuthority {
+            revision: decode_version(revision)?,
+            upstream_disabled: upstream_disabled == 1,
+        })
+    })
+    .transpose()
 }
 
-/// Restores a removed Membership with the sign-in's role. The recorded
-/// disablement stays as removal left it, so removal never lifts it.
+/// Restores a removed, non-suspended Membership with the sign-in's role.
+/// A suspended User (`upstream_disabled = 1`) cannot return by signing in
+/// (ADR 0049).
 pub(super) async fn rejoin_membership(
     tx: &mut Transaction<'_>,
     user_id: &UserId,
@@ -100,6 +110,7 @@ pub(super) async fn rejoin_membership(
                 .value(OrganizationAuthorityRecords::Revision, revision)
                 .and_where(Expr::col(OrganizationAuthorityRecords::UserId).eq(user_id.as_str()))
                 .and_where(Expr::col(OrganizationAuthorityRecords::Removed).eq(1_i64))
+                .and_where(Expr::col(OrganizationAuthorityRecords::UpstreamDisabled).eq(0_i64))
                 .and_where(Expr::col(OrganizationAuthorityRecords::Revision).eq(revision - 1))
                 .to_owned(),
         )
@@ -156,17 +167,18 @@ pub(super) async fn hold_authority(
     user_id: &UserId,
 ) -> Result<Option<HeldAuthority>, Error> {
     match held_authority_row(tx, user_id).await? {
-        Some((revision, role, enabled, upstream_disabled, 0)) => {
-            decode_membership(user_id, revision, &role, enabled, upstream_disabled)
+        Some((revision, role, upstream_disabled, 0)) => {
+            decode_membership(user_id, revision, &role, upstream_disabled)
                 .map(|membership| Some(HeldAuthority::Current(membership)))
         }
-        Some((revision, _role, _enabled, upstream_disabled, _removed)) => decode_version(revision)
-            .map(|revision| {
+        Some((revision, _role, upstream_disabled, _removed)) => {
+            decode_version(revision).map(|revision| {
                 Some(HeldAuthority::Removed {
                     revision,
                     upstream_disabled: upstream_disabled == 1,
                 })
-            }),
+            })
+        }
         None => Ok(None),
     }
 }
@@ -181,20 +193,19 @@ pub(super) async fn hold_membership(
     }
 }
 
-/// The exclusive hold that role and disablement administration, and every
-/// decision that must exclude them, take on a User's row: its revision, role,
-/// enabled, `upstream_disabled` and removed columns.
+/// The exclusive hold that role and upstream-suspension administration, and
+/// every decision that must exclude them, take on a User's row: its revision,
+/// role, `upstream_disabled` and removed columns.
 async fn held_authority_row(
     tx: &mut Transaction<'_>,
     user_id: &UserId,
-) -> Result<Option<(i64, String, i64, i64, i64)>, Error> {
+) -> Result<Option<(i64, String, i64, i64)>, Error> {
     Ok(tx
         .fetch_optional_locked(
             Query::select()
                 .columns([
                     OrganizationAuthorityRecords::Revision,
                     OrganizationAuthorityRecords::Role,
-                    OrganizationAuthorityRecords::Enabled,
                     OrganizationAuthorityRecords::UpstreamDisabled,
                     OrganizationAuthorityRecords::Removed,
                 ])
@@ -214,20 +225,19 @@ pub(super) async fn find_membership(
 }
 
 /// Reads the User's Organization authority row holding it as `lock` says: a
-/// shared hold lets decisions read it side by side while role or disablement
+/// shared hold lets decisions read it side by side while role or suspension
 /// administration, which writes it, waits for them.
 pub(super) async fn find_membership_locked(
     tx: &mut Transaction<'_>,
     user_id: &UserId,
     lock: coral_db::RowLock,
 ) -> Result<Option<OrganizationMembership>, Error> {
-    let row: Option<(i64, String, i64, i64)> = tx
+    let row: Option<(i64, String, i64)> = tx
         .fetch_optional_locked(
             Query::select()
                 .columns([
                     OrganizationAuthorityRecords::Revision,
                     OrganizationAuthorityRecords::Role,
-                    OrganizationAuthorityRecords::Enabled,
                     OrganizationAuthorityRecords::UpstreamDisabled,
                 ])
                 .from(OrganizationAuthorityRecords::Table)
@@ -237,8 +247,8 @@ pub(super) async fn find_membership_locked(
             lock,
         )
         .await?;
-    row.map(|(revision, role, enabled, upstream_disabled)| {
-        decode_membership(user_id, revision, &role, enabled, upstream_disabled)
+    row.map(|(revision, role, upstream_disabled)| {
+        decode_membership(user_id, revision, &role, upstream_disabled)
     })
     .transpose()
 }
@@ -247,7 +257,6 @@ fn decode_membership(
     user_id: &UserId,
     revision: i64,
     role: &str,
-    enabled: i64,
     upstream_disabled: i64,
 ) -> Result<OrganizationMembership, Error> {
     let role = match role {
@@ -258,7 +267,6 @@ fn decode_membership(
     Ok(OrganizationMembership {
         user_id: user_id.clone(),
         role,
-        owner_enabled: enabled == 1,
         upstream_disabled: upstream_disabled == 1,
         version: decode_version(revision)?,
     })
@@ -270,24 +278,214 @@ fn decode_version(revision: i64) -> Result<Version, Error> {
         .ok_or_else(|| Error::CorruptData("invalid Organization authority revision".into()))
 }
 
-/// Every current Organization Membership, ordered by User.
-pub(super) async fn current_memberships(
+/// One page of current Organization Memberships, ordered by User in byte order.
+pub(super) async fn current_memberships_page(
     tx: &mut Transaction<'_>,
+    request: &coral_db::PageRequest<UserId>,
+) -> Result<coral_db::Page<OrganizationMembership, UserId>, Error> {
+    let key = coral_db::text_key_order(tx.system(), OrganizationAuthorityRecords::UserId);
+    let mut statement = current_memberships_statement();
+    if let Some(after) = &request.after {
+        statement.and_where(key.clone().gt(after.as_str()));
+    }
+    statement
+        .order_by_expr(key, sea_query::Order::Asc)
+        .limit(request.size.lookahead_limit());
+    let memberships = fetch_memberships(tx, statement).await?;
+    Ok(coral_db::Page::from_lookahead(
+        memberships,
+        request.size,
+        |membership| membership.user_id().clone(),
+    ))
+}
+
+/// One sorted, filtered page of current Organization Memberships, returning
+/// up to `query.size + 1` rows so the owning repository can enrich profiles and
+/// credential/identifier flags in the same owner-authorized snapshot.
+///
+/// Only owning repositories compose SQL with this facet; domain callers must
+/// authorize the read first via [`crate::OrganizationModule::require_owner_in_transaction`].
+///
+/// # Errors
+///
+/// Rejects mismatched cursors or database failures.
+pub async fn current_memberships_query(
+    tx: &mut Transaction<'_>,
+    query: &OrganizationMembershipQuery,
+    invite_mode: InviteMode,
+    joined_predicate: impl FnOnce(Expr) -> Expr,
 ) -> Result<Vec<OrganizationMembership>, Error> {
-    let statement = current_memberships_statement()
-        .order_by(OrganizationAuthorityRecords::UserId, sea_query::Order::Asc)
-        .to_owned();
+    let system = tx.system();
+    let user_col = (
+        OrganizationAuthorityRecords::Table,
+        OrganizationAuthorityRecords::UserId,
+    );
+    let mut statement = Query::select();
+    statement
+        .columns([
+            user_col,
+            (
+                OrganizationAuthorityRecords::Table,
+                OrganizationAuthorityRecords::Revision,
+            ),
+            (
+                OrganizationAuthorityRecords::Table,
+                OrganizationAuthorityRecords::Role,
+            ),
+            (
+                OrganizationAuthorityRecords::Table,
+                OrganizationAuthorityRecords::UpstreamDisabled,
+            ),
+        ])
+        .from(OrganizationAuthorityRecords::Table)
+        .and_where(
+            Expr::col((
+                OrganizationAuthorityRecords::Table,
+                OrganizationAuthorityRecords::Removed,
+            ))
+            .eq(0_i64),
+        );
+    let check_directory =
+        invite_mode == InviteMode::IdentityProvider && !query.active_directory_emails.is_empty();
+    let needs_profile = query.order != MemberOrder::UserId
+        || query.query.is_some()
+        || (check_directory && query.state.is_some());
+    if needs_profile {
+        crate::profile_repository::left_join(&mut statement, user_col);
+    }
+    if let Some(role) = query.role {
+        statement.and_where(
+            Expr::col((
+                OrganizationAuthorityRecords::Table,
+                OrganizationAuthorityRecords::Role,
+            ))
+            .eq(role_str(role)),
+        );
+    }
+    let state_rank_expr = if query.state.is_some()
+        || matches!(query.order, MemberOrder::StateAsc | MemberOrder::StateDesc)
+    {
+        let mut joined = joined_predicate(Expr::col(user_col));
+        // Rank accepted invitations before filtering and applying the cursor.
+        // Their sign-in identity remains unlinked until the first sign-in.
+        if check_directory {
+            joined = joined.or(directory_match(
+                system,
+                crate::profile_repository::email_sort_expr(system, user_col),
+                serde_json::to_string(&query.active_directory_emails)?,
+            ));
+        }
+        let unjoined = OrganizationMemberState::unjoined(invite_mode, query.can_resend_invitation);
+        Some(member_state_rank(unjoined, joined))
+    } else {
+        None
+    };
+    if let Some(state) = query.state
+        && let Some(rank_expr) = &state_rank_expr
+    {
+        statement.and_where(rank_expr.clone().eq(i64::from(state.rank())));
+    }
+    if let Some(needle) = query.query.as_deref() {
+        statement.and_where(crate::profile_repository::matches_query_expr(
+            system, user_col, needle,
+        ));
+    }
+    let role_rank_expr: Expr = CaseStatement::new()
+        .case(
+            Expr::col((
+                OrganizationAuthorityRecords::Table,
+                OrganizationAuthorityRecords::Role,
+            ))
+            .eq("owner"),
+            0_i64,
+        )
+        .finally(1_i64)
+        .into();
+    let state_rank_for_order = state_rank_expr.unwrap_or_else(|| Expr::val(0_i64));
+    crate::profile_repository::apply_member_order_and_cursor(
+        &mut statement,
+        system,
+        user_col,
+        role_rank_expr,
+        state_rank_for_order,
+        query.order,
+        query.after.as_ref(),
+    )?;
+    statement.limit(query.size.lookahead_limit());
     fetch_memberships(tx, statement).await
 }
 
-/// The current Organization Membership of every User of one list that has
-/// one, in one statement and in no order.
-pub(super) async fn find_listed_memberships(
+// The state expression can appear in the filter, cursor and sort. Bind one
+// JSON array each time so the number of parameters is independent of size.
+fn directory_match(system: DatabaseSystem, email: Expr, emails_json: String) -> Expr {
+    let sql = match system {
+        DatabaseSystem::Sqlite => "? IN (SELECT value FROM json_each(?))",
+        DatabaseSystem::Postgres => "$1 IN (SELECT jsonb_array_elements_text($2::jsonb))",
+    };
+    Expr::cust_with_exprs(sql, [email, Expr::val(emails_json)])
+}
+
+fn member_state_rank(unjoined: OrganizationMemberState, joined: Expr) -> Expr {
+    CaseStatement::new()
+        .case(
+            Expr::col((
+                OrganizationAuthorityRecords::Table,
+                OrganizationAuthorityRecords::UpstreamDisabled,
+            ))
+            .ne(0_i64),
+            i64::from(OrganizationMemberState::Disabled.rank()),
+        )
+        .case(joined.not(), i64::from(unjoined.rank()))
+        .finally(i64::from(OrganizationMemberState::Enabled.rank()))
+        .into()
+}
+
+/// SQL predicate: whether `user_id_col` holds an enabled current Organization
+/// Membership (`removed = 0 AND upstream_disabled = 0`).
+pub(crate) fn user_enabled_expr(user_id_col: impl IntoColumnRef) -> Expr {
+    Expr::exists(
+        Query::select()
+            .expr(Expr::val(1_i64))
+            .from(OrganizationAuthorityRecords::Table)
+            .and_where(
+                Expr::col((
+                    OrganizationAuthorityRecords::Table,
+                    OrganizationAuthorityRecords::UserId,
+                ))
+                .equals(user_id_col),
+            )
+            .and_where(
+                Expr::col((
+                    OrganizationAuthorityRecords::Table,
+                    OrganizationAuthorityRecords::Removed,
+                ))
+                .eq(0_i64),
+            )
+            .and_where(
+                Expr::col((
+                    OrganizationAuthorityRecords::Table,
+                    OrganizationAuthorityRecords::UpstreamDisabled,
+                ))
+                .eq(0_i64),
+            )
+            .to_owned(),
+    )
+}
+
+/// The current Organization Membership of each of `users` that has one, in one
+/// statement and in no order.
+pub(super) async fn find_memberships_for_users(
     tx: &mut Transaction<'_>,
-    users: Users<'_>,
+    users: &[&UserId],
 ) -> Result<Vec<OrganizationMembership>, Error> {
+    if users.is_empty() {
+        return Ok(Vec::new());
+    }
     let statement = current_memberships_statement()
-        .and_where(Expr::col(OrganizationAuthorityRecords::UserId).in_subquery(users.ids()))
+        .and_where(
+            Expr::col(OrganizationAuthorityRecords::UserId)
+                .is_in(users.iter().map(|user| user.as_str())),
+        )
         .to_owned();
     fetch_memberships(tx, statement).await
 }
@@ -326,7 +524,6 @@ fn current_memberships_statement() -> sea_query::SelectStatement {
             OrganizationAuthorityRecords::UserId,
             OrganizationAuthorityRecords::Revision,
             OrganizationAuthorityRecords::Role,
-            OrganizationAuthorityRecords::Enabled,
             OrganizationAuthorityRecords::UpstreamDisabled,
         ])
         .from(OrganizationAuthorityRecords::Table)
@@ -338,16 +535,10 @@ async fn fetch_memberships(
     tx: &mut Transaction<'_>,
     statement: sea_query::SelectStatement,
 ) -> Result<Vec<OrganizationMembership>, Error> {
-    let rows: Vec<(String, i64, String, i64, i64)> = tx.fetch_all(statement).await?;
+    let rows: Vec<(String, i64, String, i64)> = tx.fetch_all(statement).await?;
     rows.into_iter()
-        .map(|(user, revision, role, enabled, upstream_disabled)| {
-            decode_membership(
-                &UserId::parse(&user)?,
-                revision,
-                &role,
-                enabled,
-                upstream_disabled,
-            )
+        .map(|(user, revision, role, upstream_disabled)| {
+            decode_membership(&UserId::parse(&user)?, revision, &role, upstream_disabled)
         })
         .collect()
 }
@@ -374,7 +565,6 @@ pub(super) async fn enabled_owner_count(tx: &mut Transaction<'_>) -> Result<i64,
                 .expr(Expr::col(OrganizationAuthorityRecords::UserId).count())
                 .from(OrganizationAuthorityRecords::Table)
                 .and_where(Expr::col(OrganizationAuthorityRecords::Role).eq("owner"))
-                .and_where(Expr::col(OrganizationAuthorityRecords::Enabled).eq(1_i64))
                 .and_where(Expr::col(OrganizationAuthorityRecords::UpstreamDisabled).eq(0_i64))
                 .and_where(Expr::col(OrganizationAuthorityRecords::Removed).eq(0_i64))
                 .to_owned(),
@@ -388,20 +578,23 @@ pub(super) async fn update_membership(
     tx: &mut Transaction<'_>,
     user_id: &UserId,
     role: OrganizationRole,
-    enabled: bool,
     revision: i64,
 ) -> Result<(), Error> {
-    tx.execute(
-        Query::update()
-            .table(OrganizationAuthorityRecords::Table)
-            .value(OrganizationAuthorityRecords::Role, role_str(role))
-            .value(OrganizationAuthorityRecords::Enabled, i64::from(enabled))
-            .value(OrganizationAuthorityRecords::Revision, revision)
-            .and_where(Expr::col(OrganizationAuthorityRecords::UserId).eq(user_id.as_str()))
-            .and_where(Expr::col(OrganizationAuthorityRecords::Removed).eq(0_i64))
-            .to_owned(),
-    )
-    .await?;
+    let updated = tx
+        .execute(
+            Query::update()
+                .table(OrganizationAuthorityRecords::Table)
+                .value(OrganizationAuthorityRecords::Role, role_str(role))
+                .value(OrganizationAuthorityRecords::Revision, revision)
+                .and_where(Expr::col(OrganizationAuthorityRecords::UserId).eq(user_id.as_str()))
+                .and_where(Expr::col(OrganizationAuthorityRecords::Removed).eq(0_i64))
+                .and_where(Expr::col(OrganizationAuthorityRecords::Revision).eq(revision - 1))
+                .to_owned(),
+        )
+        .await?;
+    if updated != 1 {
+        return Err(Error::OrganizationAuthorityConflict);
+    }
     Ok(())
 }
 
@@ -612,7 +805,6 @@ pub(crate) async fn enabled_member_total(tx: &mut Transaction<'_>) -> Result<u64
             Query::select()
                 .expr(Expr::col(OrganizationAuthorityRecords::UserId).count())
                 .from(OrganizationAuthorityRecords::Table)
-                .and_where(Expr::col(OrganizationAuthorityRecords::Enabled).eq(1_i64))
                 .and_where(Expr::col(OrganizationAuthorityRecords::UpstreamDisabled).eq(0_i64))
                 .and_where(Expr::col(OrganizationAuthorityRecords::Removed).eq(0_i64))
                 .to_owned(),

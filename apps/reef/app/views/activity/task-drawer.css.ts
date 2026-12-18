@@ -21,9 +21,13 @@ export const drawer = style({
       padding: 0,
       gap: 0,
     },
-    '&&[data-full-screen]': { width: '100vw' },
+    '&&[data-full-screen]': { width: '100vw', paddingTop: 'env(titlebar-area-height, 0px)' },
   },
-  '@media': { [narrow]: { selectors: { '&&': { width: '100vw' } } } },
+  '@media': {
+    [narrow]: {
+      selectors: { '&&': { width: '100vw', paddingTop: 'env(titlebar-area-height, 0px)' } },
+    },
+  },
 })
 /** The height of a Task's icon: the heading's first line and the controls centre on it. */
 const headingLine = 32

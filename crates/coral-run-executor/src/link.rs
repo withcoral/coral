@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use coral_credentials::Secret;
+use coral_credentials::{BearerToken, Secret};
 use coral_telemetry::metric::{self, RunExecutorRoom};
 use coral_telemetry::safe;
 use tokio::net::TcpListener;
@@ -141,8 +141,17 @@ pub async fn run(
         .await
         .map_err(|_panicked| RunError::Compiler(coral_v8::Error::CompilerUnavailable))?
         .map_err(RunError::Compiler)?;
+    run_with_compiler(config, Arc::new(compiler), health, retire).await
+}
+
+pub(crate) async fn run_with_compiler(
+    config: RunExecutorConfig,
+    compiler: Arc<dyn CompilerClient>,
+    health: Option<TcpListener>,
+    retire: impl Future<Output = ()>,
+) -> Result<(), RunError> {
     let (linked, linked_rx) = watch::channel(false);
-    let link = Link::new(config, Arc::new(compiler), linked);
+    let link = Link::new(config, compiler, linked);
     let health = async {
         match health {
             Some(listener) => {
@@ -200,6 +209,12 @@ pub struct Token(Arc<Secret>);
 #[error("the Run Executor token must be non-empty visible ASCII, at most 16 KiB")]
 pub struct TokenError;
 
+impl From<BearerToken> for Token {
+    fn from(token: BearerToken) -> Self {
+        Self(token.into_secret())
+    }
+}
+
 impl Token {
     /// The credential for `token`.
     ///
@@ -208,11 +223,9 @@ impl Token {
     /// Returns [`TokenError`] for an empty token, one outside visible ASCII,
     /// or one longer than 16 KiB.
     pub fn new(token: String) -> Result<Self, TokenError> {
-        if !token.bytes().all(|byte| byte.is_ascii_graphic()) {
-            return Err(TokenError);
-        }
-        let secret = Secret::new(token).map_err(|_invalid| TokenError)?;
-        Ok(Self(Arc::new(secret)))
+        Secret::new_graphic_ascii(token)
+            .map(|secret| Self(Arc::new(secret)))
+            .map_err(|_invalid| TokenError)
     }
 
     /// The token itself, for the stdin of the local child that carries it.
@@ -757,21 +770,11 @@ impl Link {
                         None => return End::Failed,
                     };
                     compiling = compiling.saturating_sub(1);
-                    // While it retires, the room stays none. A Coral Instance
-                    // of the release before spends a unit of room on each
-                    // compile, and this report gives it back: it replaces that
-                    // count with the Runs this Run Executor can take. Such a
-                    // Coral can then queue another compile while one still
-                    // runs, which waits its turn within its own time left.
-                    let free = self.free();
                     let compiled = PullRequest {
                         message: Some(pull_request::Message::Compiled(compiled)),
                     };
                     if outbound.send(compiled).await.is_err() {
                         return End::Failed;
-                    }
-                    if let Err(end) = self.report(&outbound, free).await {
-                        return end;
                     }
                 }
             }

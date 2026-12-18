@@ -23,10 +23,105 @@ use coral_tools::{
     PrivateToolPath, PrivateToolSave,
 };
 use coral_workspace::{
-    AuthenticatedPrincipal, AuthenticatedUser, IfMatch, OrganizationRole, RequestId, TraceId,
-    WorkspaceDisplayName,
+    AuthenticatedPrincipal, AuthenticatedUser, IfMatch, OrganizationModule, OrganizationRole,
+    RequestId, TraceId, WorkspaceDisplayName,
 };
 use repository::{EventFault, fixture};
+
+/// Minimal administration test base over an isolated [`TestDatabase`] and
+/// [`WorkspaceModule`]. Heavy dependencies (V8 compiler, Provider catalog,
+/// credential vault, search index) stay opt-in.
+pub(crate) struct TestBase {
+    pub(crate) db: coral_test_support::TestDatabase,
+    pub(crate) database: Arc<Database>,
+    pub(crate) workspaces: WorkspaceModule,
+    compiler: Arc<dyn coral_run_executor::CompilerClient>,
+}
+
+impl TestBase {
+    /// Base over the production migration plan.
+    pub(crate) async fn new() -> Self {
+        Self::from_db(
+            coral_test_support::TestDatabase::new(coral_db::migration_plan())
+                .await
+                .expect("create administration test database"),
+            coral_run_executor::testing::LazyTestCompiler::client(),
+        )
+    }
+
+    /// Base over the fault-trigger migration plan ([`repository::fixture`]).
+    pub(crate) async fn with_faults() -> Self {
+        Self::with_faults_and_compiler(coral_run_executor::testing::LazyTestCompiler::client())
+            .await
+    }
+
+    pub(crate) async fn with_faults_and_compiler(
+        compiler: Arc<dyn coral_run_executor::CompilerClient>,
+    ) -> Self {
+        Self::from_db(fixture().await, compiler)
+    }
+
+    fn from_db(
+        db: coral_test_support::TestDatabase,
+        compiler: Arc<dyn coral_run_executor::CompilerClient>,
+    ) -> Self {
+        let database = db.database();
+        let workspaces = WorkspaceModule::new(database.clone());
+        Self {
+            db,
+            database,
+            workspaces,
+            compiler,
+        }
+    }
+
+    /// Provisions `id` in the Organization with `role`.
+    pub(crate) async fn user(&self, id: &str, role: OrganizationRole) -> AuthenticatedUser {
+        provision_user(self.database.clone(), id, role).await
+    }
+
+    /// Creates an active Workspace owned by `owner`.
+    pub(crate) async fn create_workspace(
+        &self,
+        owner: &AuthenticatedUser,
+        name: &str,
+    ) -> coral_workspace::Workspace {
+        self.workspaces
+            .create(&change(owner), WorkspaceDisplayName::parse(name).unwrap())
+            .await
+            .unwrap()
+    }
+
+    /// Builds [`OrganizationModule`] over this base's database.
+    pub(crate) fn organization(&self) -> OrganizationModule {
+        OrganizationModule::new(self.database.clone())
+    }
+
+    /// Builds [`AccessLifecycleModule`] over this base's database and Workspaces.
+    pub(crate) fn lifecycle(&self) -> AccessLifecycleModule {
+        AccessLifecycleModule::new(self.database.clone(), self.workspaces.clone())
+    }
+
+    /// Opt-in [`PrivateToolModule`] sharing this base's lazy compiler.
+    pub(crate) fn private_tools(&self) -> PrivateToolModule {
+        PrivateToolModule::with_compiler_client(
+            self.database.clone(),
+            self.workspaces.clone(),
+            self.compiler.clone(),
+            coral_test_support::TEST_COMPILATION_TIMEOUT,
+        )
+    }
+
+    /// Opt-in [`coral_tools::SharedToolModule`] sharing this base's lazy compiler.
+    pub(crate) fn shared_tools(&self) -> coral_tools::SharedToolModule {
+        coral_tools::SharedToolModule::with_compiler_client(
+            self.database.clone(),
+            self.workspaces.clone(),
+            self.compiler.clone(),
+            coral_test_support::TEST_COMPILATION_TIMEOUT,
+        )
+    }
+}
 
 /// The precondition of a change to an Organization Membership that no change
 /// has touched since the User's first sign-in.
@@ -171,13 +266,13 @@ async fn indexed_rows(database: &Database, workspace: &WorkspaceId, kind: &str) 
     rows.len()
 }
 
-fn change(user: &AuthenticatedUser) -> ChangeContext {
+pub(crate) fn change(user: &AuthenticatedUser) -> ChangeContext {
     coral_test_support::change(user.clone(), 100, '1')
 }
 
 /// Gives an Organization Owner a designated Owner Membership through the
 /// governance surface. Without one they have no authority inside the Workspace.
-async fn join_as_owner(
+pub(crate) async fn join_as_owner(
     workspaces: &WorkspaceModule,
     user: &AuthenticatedUser,
     workspace: &WorkspaceId,
@@ -198,21 +293,13 @@ async fn join_as_owner(
 #[tokio::test]
 async fn removing_a_user_who_is_no_member_answers_the_same_with_or_without_an_organization_membership()
  {
-    let db = fixture().await;
-    let database = db.database();
-    let workspaces = WorkspaceModule::new(database.clone());
-    let owner = provision_user(database.clone(), "user:owner", OrganizationRole::Member).await;
-    let workspace = workspaces
-        .create(
-            &change(&owner),
-            WorkspaceDisplayName::parse("Workspace").unwrap(),
-        )
-        .await
-        .unwrap();
-    let outsider =
-        provision_user(database.clone(), "user:outsider", OrganizationRole::Member).await;
+    let base = TestBase::with_faults().await;
+    let workspaces = &base.workspaces;
+    let owner = base.user("user:owner", OrganizationRole::Member).await;
+    let workspace = base.create_workspace(&owner, "Workspace").await;
+    let outsider = base.user("user:outsider", OrganizationRole::Member).await;
     let stranger = coral_workspace::UserId::parse("user:no-organization-membership").unwrap();
-    let lifecycle = AccessLifecycleModule::new(database, workspaces.clone());
+    let lifecycle = base.lifecycle();
     // The Memberships, and the events that record a change to them.
     let state = || async {
         (
@@ -252,37 +339,17 @@ const BEARER_OPENAPI: &str = r#"{"openapi":"3.0.3","info":{"title":"Private","ve
 /// An Organization Owner keeps nothing when their Workspace Membership ends, and
 /// the sole designated Owner cannot leave until another Owner exists.
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one Owner is followed through a refused leave, a second Owner, and the leave"
-)]
 async fn organization_owner_leaving_loses_current_private_tools_once_another_owner_exists() {
-    let db = fixture().await;
-    let database = db.database();
-    let workspaces = WorkspaceModule::new(database.clone());
-    let owner = provision_user(database.clone(), "user:owner", OrganizationRole::Member).await;
-    let workspace = workspaces
-        .create(
-            &change(&owner),
-            WorkspaceDisplayName::parse("Workspace").unwrap(),
-        )
-        .await
-        .unwrap();
-    let private_tools = PrivateToolModule::new(
-        database.clone(),
-        workspaces.clone(),
-        coral_tools::IsolateLimits::default(),
-        coral_test_support::TEST_COMPILATION_TIMEOUT,
-    )
-    .unwrap();
+    let base = TestBase::with_faults().await;
+    let workspaces = &base.workspaces;
+    let owner = base.user("user:owner", OrganizationRole::Member).await;
+    let workspace = base.create_workspace(&owner, "Workspace").await;
+    let private_tools = base.private_tools();
     let path = PrivateToolPath::parse("answer").unwrap();
-    let administrator = provision_user(
-        database.clone(),
-        "user:administrator",
-        OrganizationRole::Owner,
-    )
-    .await;
-    coral_workspace::OrganizationModule::new(database.clone())
+    let administrator = base
+        .user("user:administrator", OrganizationRole::Owner)
+        .await;
+    coral_workspace::OrganizationModule::new(base.database.clone())
         .set_role(
             &change(&administrator),
             owner.user_id(),
@@ -316,7 +383,7 @@ async fn organization_owner_leaving_loses_current_private_tools_once_another_own
         )
     };
     let before = state().await;
-    let lifecycle = AccessLifecycleModule::new(database, workspaces.clone());
+    let lifecycle = base.lifecycle();
 
     let denied = lifecycle
         .remove_workspace_member(
@@ -335,7 +402,7 @@ async fn organization_owner_leaving_loses_current_private_tools_once_another_own
     );
     assert_eq!(state().await, before, "a denial changes nothing");
 
-    join_as_owner(&workspaces, &administrator, workspace.id()).await;
+    join_as_owner(workspaces, &administrator, workspace.id()).await;
     lifecycle
         .remove_workspace_member(
             &change(&owner),
@@ -359,14 +426,12 @@ async fn organization_owner_leaving_loses_current_private_tools_once_another_own
             .all(|membership| membership.user_id() != owner.user_id())
     );
     // A new Membership cannot restore the deleted definition.
-    join_as_owner(&workspaces, &owner, workspace.id()).await;
+    join_as_owner(workspaces, &owner, workspace.id()).await;
     assert!(matches!(
         private_tools.get(&author, workspace.id(), &path).await,
         Err(coral_tools::Error::NotFound(AuthoredToolKind::Private))
     ));
 }
-
-coral_test_support::provider_setup_fixtures!(coral_provider);
 
 /// A Workspace Member with a connected personal Account, a pending reconnect, and one
 /// current Private Tool, in a Workspace an Organization Owner created. The Member's
@@ -389,19 +454,11 @@ impl MemberRemoval {
     }
 
     async fn with_member_role(role: OrganizationRole) -> Self {
-        let db = fixture().await;
-        let database = db.database();
-        let workspaces = WorkspaceModule::new(database.clone());
-        let owner = provision_user(database.clone(), "user:owner", OrganizationRole::Owner).await;
-        let member = provision_user(database.clone(), "user:member", role).await;
-        let workspace = workspaces
-            .create(
-                &change(&owner),
-                WorkspaceDisplayName::parse("Workspace").unwrap(),
-            )
-            .await
-            .unwrap();
-        workspaces
+        let base = TestBase::with_faults().await;
+        let owner = base.user("user:owner", OrganizationRole::Owner).await;
+        let member = base.user("user:member", role).await;
+        let workspace = base.create_workspace(&owner, "Workspace").await;
+        base.workspaces
             .set_membership(
                 &change(&owner),
                 workspace.id(),
@@ -411,26 +468,21 @@ impl MemberRemoval {
             .await
             .unwrap();
         let connected = accounts::ConnectedScope::new(
-            database.clone(),
-            workspaces.clone(),
+            base.database.clone(),
+            base.workspaces.clone(),
             &owner,
             &member,
             workspace.id(),
         )
         .await;
-        let private_tools = PrivateToolModule::new(
-            database.clone(),
-            workspaces.clone(),
-            coral_tools::IsolateLimits::default(),
-            coral_test_support::TEST_COMPILATION_TIMEOUT,
-        )
-        .unwrap();
+        let private_tools = base.private_tools();
         let author = AuthenticatedPrincipal::user(member.clone());
         save_answer(&private_tools, &author, workspace.id()).await;
+        let lifecycle = base.lifecycle();
         Self {
-            db,
-            lifecycle: AccessLifecycleModule::new(database, workspaces.clone()),
-            workspaces,
+            db: base.db,
+            lifecycle,
+            workspaces: base.workspaces,
             private_tools,
             owner,
             member,
@@ -750,37 +802,25 @@ enum AccessLoss {
 )]
 async fn losing_a_workspace_removes_only_that_principals_private_tools() {
     let path = PrivateToolPath::parse("answer").unwrap();
+    let compiler = coral_run_executor::testing::LazyTestCompiler::client();
     for loss in [
         AccessLoss::WorkspaceMembership(OrganizationRole::Member),
         AccessLoss::WorkspaceMembership(OrganizationRole::Owner),
         AccessLoss::OrganizationMembership,
         AccessLoss::AgentDeletion,
     ] {
-        let db = fixture().await;
-        let database = db.database();
-        let workspaces = WorkspaceModule::new(database.clone());
-        let private_tools = PrivateToolModule::new(
-            database.clone(),
-            workspaces.clone(),
-            coral_tools::IsolateLimits::default(),
-            coral_test_support::TEST_COMPILATION_TIMEOUT,
-        )
-        .unwrap();
-        let owner = provision_user(database.clone(), "user:owner", OrganizationRole::Owner).await;
+        let base = TestBase::with_faults_and_compiler(compiler.clone()).await;
+        let workspaces = &base.workspaces;
+        let private_tools = base.private_tools();
+        let owner = base.user("user:owner", OrganizationRole::Owner).await;
         let member_role = match loss {
             AccessLoss::WorkspaceMembership(role) => role,
             AccessLoss::OrganizationMembership | AccessLoss::AgentDeletion => {
                 OrganizationRole::Member
             }
         };
-        let member = provision_user(database.clone(), "user:member", member_role).await;
-        let workspace = workspaces
-            .create(
-                &change(&owner),
-                WorkspaceDisplayName::parse("Workspace").unwrap(),
-            )
-            .await
-            .unwrap();
+        let member = base.user("user:member", member_role).await;
+        let workspace = base.create_workspace(&owner, "Workspace").await;
         workspaces
             .set_membership(
                 &change(&owner),
@@ -824,7 +864,7 @@ async fn losing_a_workspace_removes_only_that_principals_private_tools() {
             tool(&member_principal).await,
             tool(&agent).await,
         );
-        let lifecycle = AccessLifecycleModule::new(database.clone(), workspaces.clone());
+        let lifecycle = base.lifecycle();
 
         match loss {
             AccessLoss::WorkspaceMembership(_) => lifecycle
@@ -858,8 +898,7 @@ async fn losing_a_workspace_removes_only_that_principals_private_tools() {
                 // A fresh Membership finds nothing at the departed path.
                 let returned = match loss {
                     AccessLoss::OrganizationMembership => {
-                        provision_user(database.clone(), "user:member", OrganizationRole::Member)
-                            .await
+                        base.user("user:member", OrganizationRole::Member).await
                     }
                     _ => member.clone(),
                 };
@@ -922,39 +961,20 @@ enum AuthorLoss {
     reason = "one table covers every way a Shared Tool's author is lost"
 )]
 async fn a_shared_tool_survives_the_loss_of_its_author() {
+    let compiler = coral_run_executor::testing::LazyTestCompiler::client();
     for loss in [
         AuthorLoss::WorkspaceMembership,
         AuthorLoss::OrganizationMembership,
         AuthorLoss::UserDisablement,
         AuthorLoss::AgentDeletion,
     ] {
-        let db = fixture().await;
-        let database = db.database();
-        let workspaces = WorkspaceModule::new(database.clone());
-        let private_tools = PrivateToolModule::new(
-            database.clone(),
-            workspaces.clone(),
-            coral_tools::IsolateLimits::default(),
-            coral_test_support::TEST_COMPILATION_TIMEOUT,
-        )
-        .unwrap();
-        let shared_tools = coral_tools::SharedToolModule::new(
-            database.clone(),
-            workspaces.clone(),
-            coral_tools::IsolateLimits::default(),
-            coral_test_support::TEST_COMPILATION_TIMEOUT,
-        )
-        .unwrap();
-        let owner = provision_user(database.clone(), "user:owner", OrganizationRole::Owner).await;
-        let author =
-            provision_user(database.clone(), "user:author", OrganizationRole::Member).await;
-        let workspace = workspaces
-            .create(
-                &change(&owner),
-                WorkspaceDisplayName::parse("Workspace").unwrap(),
-            )
-            .await
-            .unwrap();
+        let base = TestBase::with_faults_and_compiler(compiler.clone()).await;
+        let workspaces = &base.workspaces;
+        let private_tools = base.private_tools();
+        let shared_tools = base.shared_tools();
+        let owner = base.user("user:owner", OrganizationRole::Owner).await;
+        let author = base.user("user:author", OrganizationRole::Member).await;
+        let workspace = base.create_workspace(&owner, "Workspace").await;
         // The author is a second Owner, so they publish their own tool.
         workspaces
             .set_membership(
@@ -1033,7 +1053,7 @@ async fn a_shared_tool_survives_the_loss_of_its_author() {
             (tool, revisions, events)
         };
         let before = read().await;
-        let lifecycle = AccessLifecycleModule::new(database.clone(), workspaces.clone());
+        let lifecycle = base.lifecycle();
 
         match loss {
             AuthorLoss::WorkspaceMembership => lifecycle
@@ -1050,10 +1070,8 @@ async fn a_shared_tool_survives_the_loss_of_its_author() {
                 .await
                 .unwrap(),
             AuthorLoss::UserDisablement => {
-                coral_workspace::OrganizationModule::new(database.clone())
-                    .set_enabled(&change(&owner), author.user_id(), &at_version(1), false)
-                    .await
-                    .unwrap();
+                coral_test_support::set_upstream_disabled(&base.database, author.user_id(), true)
+                    .await;
             }
             AuthorLoss::AgentDeletion => lifecycle
                 .delete_agent(
@@ -1105,29 +1123,20 @@ async fn save_answer(
     reason = "one offboarding journey compares all domain state across rollback and rejoining"
 )]
 async fn organization_removal_cleans_all_workspaces_atomically_and_protects_last_owner() {
-    let db = fixture().await;
-    let database = db.database();
-    let workspaces = WorkspaceModule::new(database.clone());
+    let base = TestBase::with_faults().await;
+    let database = &base.database;
+    let workspaces = &base.workspaces;
     let organization = coral_workspace::OrganizationModule::new(database.clone());
-    let owner = provision_user(database.clone(), "user:owner", OrganizationRole::Owner).await;
-    let member = provision_user(database.clone(), "user:member", OrganizationRole::Member).await;
+    let owner = base.user("user:owner", OrganizationRole::Owner).await;
+    let member = base.user("user:member", OrganizationRole::Member).await;
     let author = AuthenticatedPrincipal::user(member.clone());
-    let private_tools = PrivateToolModule::new(
-        database.clone(),
-        workspaces.clone(),
-        coral_tools::IsolateLimits::default(),
-        coral_test_support::TEST_COMPILATION_TIMEOUT,
-    )
-    .unwrap();
+    let private_tools = base.private_tools();
     let mut scopes = Vec::new();
     let mut account_scopes = Vec::new();
     for name in ["First", "Second"] {
-        let workspace = workspaces
-            .create(&change(&member), WorkspaceDisplayName::parse(name).unwrap())
-            .await
-            .unwrap();
+        let workspace = base.create_workspace(&member, name).await;
         // A second designated Owner: removal needs no transfer target.
-        join_as_owner(&workspaces, &owner, workspace.id()).await;
+        join_as_owner(workspaces, &owner, workspace.id()).await;
         save_answer(&private_tools, &author, workspace.id()).await;
         account_scopes.push(
             accounts::ConnectedScope::new(
@@ -1146,7 +1155,7 @@ async fn organization_removal_cleans_all_workspaces_atomically_and_protects_last
         .await
         .unwrap()
         .len();
-    let lifecycle = AccessLifecycleModule::new(database.clone(), workspaces.clone());
+    let lifecycle = base.lifecycle();
     assert!(matches!(
         lifecycle
             .remove_organization_member(&change(&owner), owner.user_id(), &at_version(1), None)
@@ -1201,7 +1210,7 @@ async fn organization_removal_cleans_all_workspaces_atomically_and_protects_last
         attempt
             .assert_rolled_back(
                 &lifecycle,
-                &database,
+                database,
                 &owner,
                 AccessRemovalTarget::OrganizationMember {
                     user: member.user_id(),
@@ -1317,7 +1326,7 @@ async fn organization_removal_cleans_all_workspaces_atomically_and_protects_last
         .await
         .unwrap_err();
     // A fresh eligible login and grant cannot restore the previous definitions.
-    let returned = provision_user(database, "user:member", OrganizationRole::Member).await;
+    let returned = base.user("user:member", OrganizationRole::Member).await;
     for (workspace, before) in scopes.iter().zip(&workspace_before) {
         // Only the departed Membership is gone, and nobody gained one.
         assert_eq!(
@@ -1382,17 +1391,11 @@ async fn organization_removal_cleans_all_workspaces_atomically_and_protects_last
     reason = "one offboarding fixture proves credentials, authorizations, functions, authority and events roll back together"
 )]
 async fn agent_removal_rolls_back_registration_private_tools_and_events_together() {
-    let db = fixture().await;
-    let database = db.database();
-    let workspaces = WorkspaceModule::new(database.clone());
-    let owner = provision_user(database.clone(), "user:owner", OrganizationRole::Owner).await;
-    let workspace = workspaces
-        .create(
-            &change(&owner),
-            WorkspaceDisplayName::parse("Agents").unwrap(),
-        )
-        .await
-        .unwrap();
+    let base = TestBase::with_faults().await;
+    let database = &base.database;
+    let workspaces = &base.workspaces;
+    let owner = base.user("user:owner", OrganizationRole::Owner).await;
+    let workspace = base.create_workspace(&owner, "Agents").await;
     let issued = workspaces
         .create_agent(
             &change(&owner),
@@ -1485,13 +1488,7 @@ async fn agent_removal_rolls_back_registration_private_tools_and_events_together
         .list_lifecycle_events(&owner, workspace.id())
         .await
         .unwrap();
-    let private_tools = PrivateToolModule::new(
-        database.clone(),
-        workspaces.clone(),
-        coral_tools::IsolateLimits::default(),
-        coral_test_support::TEST_COMPILATION_TIMEOUT,
-    )
-    .unwrap();
+    let private_tools = base.private_tools();
     save_answer(&private_tools, &agent, workspace.id()).await;
     let before = workspaces
         .list_lifecycle_events(&owner, workspace.id())
@@ -1511,7 +1508,7 @@ async fn agent_removal_rolls_back_registration_private_tools_and_events_together
         .list_lifecycle_events(&inspector, workspace.id())
         .await
         .unwrap();
-    let lifecycle = AccessLifecycleModule::new(database.clone(), workspaces.clone());
+    let lifecycle = base.lifecycle();
     let attempts = RemovalAttempt::cases(&[
         EventFault::AuthorizationCompleted,
         EventFault::AccountDeleted,
@@ -1522,7 +1519,7 @@ async fn agent_removal_rolls_back_registration_private_tools_and_events_together
         attempt
             .assert_rolled_back(
                 &lifecycle,
-                &database,
+                database,
                 &owner,
                 AccessRemovalTarget::Agent(workspace.id(), agent.principal().id(), &IfMatch::any()),
             )
@@ -1647,19 +1644,13 @@ async fn agent_removal_rolls_back_registration_private_tools_and_events_together
 
 #[tokio::test]
 async fn prepared_removal_cannot_be_reattributed_or_reused_after_rollback() {
-    let db = fixture().await;
-    let database = db.database();
-    let workspaces = WorkspaceModule::new(database.clone());
-    let owner = provision_user(database.clone(), "user:owner", OrganizationRole::Owner).await;
-    let member = provision_user(database.clone(), "user:member", OrganizationRole::Member).await;
-    let workspace = workspaces
-        .create(
-            &change(&member),
-            WorkspaceDisplayName::parse("Workspace").unwrap(),
-        )
-        .await
-        .unwrap();
-    join_as_owner(&workspaces, &owner, workspace.id()).await;
+    let base = TestBase::with_faults().await;
+    let database = &base.database;
+    let workspaces = &base.workspaces;
+    let owner = base.user("user:owner", OrganizationRole::Owner).await;
+    let member = base.user("user:member", OrganizationRole::Member).await;
+    let workspace = base.create_workspace(&member, "Workspace").await;
+    join_as_owner(workspaces, &owner, workspace.id()).await;
     let memberships = workspaces
         .list_memberships(&owner, workspace.id())
         .await
@@ -1723,19 +1714,11 @@ async fn prepared_removal_cannot_be_reattributed_or_reused_after_rollback() {
 
 #[tokio::test]
 async fn unauthorized_removal_conceals_whether_the_target_user_exists() {
-    let db = fixture().await;
-    let database = db.database();
-    let workspaces = WorkspaceModule::new(database.clone());
-    let owner = provision_user(database.clone(), "user:owner", OrganizationRole::Owner).await;
-    let member = provision_user(database.clone(), "user:member", OrganizationRole::Member).await;
-    let workspace = workspaces
-        .create(
-            &change(&owner),
-            WorkspaceDisplayName::parse("Private").unwrap(),
-        )
-        .await
-        .unwrap();
-    let lifecycle = AccessLifecycleModule::new(database, workspaces);
+    let base = TestBase::with_faults().await;
+    let owner = base.user("user:owner", OrganizationRole::Owner).await;
+    let member = base.user("user:member", OrganizationRole::Member).await;
+    let workspace = base.create_workspace(&owner, "Private").await;
+    let lifecycle = base.lifecycle();
     let absent = UserId::parse("user:absent").unwrap();
     let known = lifecycle
         .remove_workspace_member(

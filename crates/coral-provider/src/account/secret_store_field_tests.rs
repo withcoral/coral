@@ -18,7 +18,6 @@ use super::{
 use crate::account_tests::{CREDENTIAL_REQUIRED_OPENAPI, authorization_request};
 use crate::tests::{accounts_for, change_context, organization_user, test_modules};
 use crate::{Error, ProviderId, ProviderModule};
-coral_test_support::provider_setup_fixtures!(crate);
 
 const PATH: &str = "team/forecast";
 const TYPED: &str = "typed-canary";
@@ -908,7 +907,7 @@ async fn a_reference_set_in_setup_seals_nothing_read_and_reaches_the_published_a
         .vault
         .open_sealed(
             &row.credential_generation,
-            row.encrypted_credentials.as_deref().unwrap(),
+            &row.sealed.as_ref().unwrap().ciphertext,
         )
         .unwrap();
     assert_eq!(
@@ -1208,7 +1207,7 @@ async fn publication_refuses_references_for_a_callers_account() {
         .unwrap();
     let providers = f
         .providers
-        .inspect_providers(f.owner.actor(), &f.workspace)
+        .listed_providers(f.owner.actor(), &f.workspace)
         .await
         .unwrap()
         .len();
@@ -1223,7 +1222,7 @@ async fn publication_refuses_references_for_a_callers_account() {
     );
     assert_eq!(
         f.providers
-            .inspect_providers(f.owner.actor(), &f.workspace)
+            .listed_providers(f.owner.actor(), &f.workspace)
             .await
             .unwrap()
             .len(),
@@ -1591,7 +1590,7 @@ async fn authorize_setup_fields_with_publication_publishes_replays_and_refuses_i
         .unwrap();
     let initial_providers = f
         .providers
-        .inspect_providers(f.owner.actor(), &f.workspace)
+        .listed_providers(f.owner.actor(), &f.workspace)
         .await
         .unwrap()
         .len();
@@ -1629,7 +1628,7 @@ async fn authorize_setup_fields_with_publication_publishes_replays_and_refuses_i
     assert!(!after_discovery_refusal.authentication.authorized);
     assert_eq!(
         f.providers
-            .inspect_providers(f.owner.actor(), &f.workspace)
+            .listed_providers(f.owner.actor(), &f.workspace)
             .await
             .unwrap()
             .len(),
@@ -1686,7 +1685,7 @@ async fn authorize_setup_fields_with_publication_publishes_replays_and_refuses_i
     assert!(!after_update_refusal.authentication.authorized);
     assert_eq!(
         f.providers
-            .inspect_providers(f.owner.actor(), &f.workspace)
+            .listed_providers(f.owner.actor(), &f.workspace)
             .await
             .unwrap()
             .len(),
@@ -1744,7 +1743,7 @@ async fn authorize_setup_fields_with_publication_publishes_replays_and_refuses_i
     assert!(!before_valid_publish.authentication.authorized);
     assert_eq!(
         f.providers
-            .inspect_providers(f.owner.actor(), &f.workspace)
+            .listed_providers(f.owner.actor(), &f.workspace)
             .await
             .unwrap()
             .len(),
@@ -1824,7 +1823,7 @@ async fn authorize_setup_fields_with_publication_publishes_replays_and_refuses_i
     ));
     assert_eq!(
         f.providers
-            .inspect_providers(f.owner.actor(), &f.workspace)
+            .listed_providers(f.owner.actor(), &f.workspace)
             .await
             .unwrap()
             .len(),

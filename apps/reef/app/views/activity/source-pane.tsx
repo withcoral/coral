@@ -1,9 +1,11 @@
+import { atom, useAtomValue } from 'jotai'
+import { unwrap } from 'jotai/utils'
 import { useMemo, useState } from 'react'
 import { downloadText } from '@/wax/utils/download'
 import { payloadQuery } from '@/wax/utils/filter-query'
 import * as Button from '@/wax/components/button'
 import { CopyButton } from '@/wax/components/button/copy-button'
-import { AnnotatedCodeBlock } from '@/wax/components/code-block/annotated-code-block'
+import { AnnotatedCodeBlock } from '@/wax/components/code-block'
 import * as Dialog from '@/wax/components/dialog'
 import { FindControls } from '@/wax/components/find-controls'
 import type { Highlight } from '@/wax/components/highlighted-matches'
@@ -11,8 +13,58 @@ import { Icon } from '@/wax/components/icon'
 import { findMatches, lineUnits } from '@/wax/components/payload-viewer/payload-search'
 import { Typography } from '@/wax/components/typography'
 import { useActivityInspect } from './live'
-import type { SourceDocument, SourceHighlight } from './source-location'
+import type { SourceDocument, SourceLocation } from './source-location'
 import * as styles from './source-pane.css'
+
+function LocationLabel({ line }: { line?: number }) {
+  if (!line) return null
+  return (
+    <span className={styles.location} role="status">
+      <Icon name="MapPin" size="14" color="inherit" />
+      Line {line}
+    </span>
+  )
+}
+
+// Both viewers share the result for this selection. Only a formatted view reads it.
+function formattedSource(code: string, line?: number, column?: number) {
+  return unwrap(
+    atom(async () => {
+      if (typeof window === 'undefined') return null
+      const formatter = await import('@/wax/components/code-block/format-typescript').catch(
+        () => null,
+      )
+      return formatter?.formatTypeScript(code, line, column) ?? null
+    }),
+  )
+}
+
+const original = atom(undefined)
+
+interface Source {
+  document: SourceDocument
+  title: string
+  location: SourceLocation | null
+  revealKey: string
+  formatted: ReturnType<typeof formattedSource>
+}
+
+function useSourceView(source: Source, initialPretty: boolean) {
+  const [pretty, setPretty] = useState(initialPretty)
+  const formatted = useAtomValue(pretty ? source.formatted : original)
+  const line = formatted?.line ?? source.location?.line
+  return {
+    pretty,
+    line,
+    block: {
+      code: formatted?.code ?? source.document.code,
+      highlight: line ? { startLine: line, endLine: line } : null,
+      revealKey: `${source.revealKey}:${formatted ? 'formatted' : 'raw'}`,
+    },
+    toggle: formatted === null ? undefined : () => setPretty(!pretty),
+    pending: pretty && formatted === undefined,
+  }
+}
 
 /**
  * The persistent, read-only accepted-source pane: one document over Wax's
@@ -22,26 +74,82 @@ import * as styles from './source-pane.css'
  * An explicit "no recorded location" message replaces a guessed one when the
  * selected record has a call but no mapped range.
  *
- * Copy, Download and Expand sit at the header's right, as on a payload. Copy and
- * Download take the document exactly as Coral retained it. Expand opens it in a
- * tall dialog at the same range, with Find over every line, and live mode holds the
- * record meanwhile.
+ * Show every source formatted by default. The dialog starts in the current view and
+ * keeps its own setting. Copy and Download always use the original source.
  */
 export function SourcePane({
   document,
-  highlight,
+  location,
   missingLocationMessage,
   revealKey,
 }: {
   document: SourceDocument
-  highlight: SourceHighlight | null
+  location: SourceLocation | null
   missingLocationMessage?: string
   revealKey: string
 }) {
-  const title = document.label ?? 'Accepted source'
   const inspect = useActivityInspect()
-  const actions = (expand?: React.ReactNode) => (
+  const title = document.label ?? 'Accepted source'
+  const formatted = useMemo(
+    () => formattedSource(document.code, location?.line, location?.column),
+    [document.code, location?.line, location?.column],
+  )
+  const source = { document, title, formatted, location, revealKey }
+  const view = useSourceView(source, true)
+  const missing = missingLocationMessage && (
+    <div className={styles.missing} role="status">
+      <Icon name="MapPinOff" size="14" color="inherit" />
+      <Typography.BodySmall>{missingLocationMessage}</Typography.BodySmall>
+    </div>
+  )
+  return (
+    <div className={styles.root}>
+      <div className={styles.header}>
+        {document.label && (
+          <Typography.BodySmallStrong>{document.label}</Typography.BodySmallStrong>
+        )}
+        <LocationLabel line={view.line} />
+        <SourceActions source={source} view={view}>
+          <Dialog.Expand label={title} onExpandedChange={inspect}>
+            <ExpandedSource source={source} initialPretty={view.pretty} missing={missing} />
+          </Dialog.Expand>
+        </SourceActions>
+      </div>
+      {missing}
+      <AnnotatedCodeBlock {...view.block} language="typescript" followHighlight />
+    </div>
+  )
+}
+
+function SourceActions({
+  source: { document, title },
+  view,
+  children,
+}: {
+  source: Source
+  view: ReturnType<typeof useSourceView>
+  children?: React.ReactNode
+}) {
+  return (
     <div className={styles.actions} role="group" aria-label="Source actions">
+      {view.toggle && (
+        <Button.IconButton
+          name="Braces"
+          size="22"
+          variant="bare"
+          ariaLabel="Pretty-print source"
+          aria-pressed={view.pretty && !view.pending}
+          disabled={view.pending}
+          tooltipText={
+            view.pending
+              ? 'Formatting…'
+              : view.pretty
+                ? 'Show original source'
+                : 'Pretty-print source'
+          }
+          onClick={view.toggle}
+        />
+      )}
       <CopyButton
         size="22"
         variant="bare"
@@ -57,80 +165,22 @@ export function SourcePane({
         tooltipText="Download"
         onClick={() => downloadText(document.code, document.fileName, 'text/plain')}
       />
-      {expand}
-    </div>
-  )
-  // The highlighted line in words, so it is not told by color alone.
-  const location = highlight && (
-    <span className={styles.location} role="status">
-      <Icon name="MapPin" size="14" color="inherit" />
-      {highlight.startLine === highlight.endLine
-        ? `Line ${highlight.startLine}`
-        : `Lines ${highlight.startLine}–${highlight.endLine}`}
-    </span>
-  )
-  const missing = missingLocationMessage && (
-    <div className={styles.missing} role="status">
-      <Icon name="MapPinOff" size="14" color="inherit" />
-      <Typography.BodySmall>{missingLocationMessage}</Typography.BodySmall>
-    </div>
-  )
-  return (
-    <div className={styles.root}>
-      <div className={styles.header}>
-        {document.label && (
-          <Typography.BodySmallStrong>{document.label}</Typography.BodySmallStrong>
-        )}
-        {location}
-        {actions(
-          <Dialog.Expand label={title} onExpandedChange={inspect}>
-            <ExpandedSource
-              label={title}
-              code={document.code}
-              highlight={highlight}
-              revealKey={revealKey}
-              context={
-                <>
-                  <Typography.BodySmall variant="tertiary">TypeScript</Typography.BodySmall>
-                  {location}
-                </>
-              }
-              actions={actions()}
-              missing={missing}
-            />
-          </Dialog.Expand>,
-        )}
-      </div>
-      {missing}
-      <AnnotatedCodeBlock
-        code={document.code}
-        language="typescript"
-        highlight={highlight}
-        followHighlight
-        revealKey={revealKey}
-      />
+      {children}
     </div>
   )
 }
 
-/** The source expanded: its language and location, Find, its actions, then the code. */
 function ExpandedSource({
-  label,
-  code,
-  highlight,
-  revealKey,
-  context,
-  actions,
+  source,
+  initialPretty,
   missing,
 }: {
-  label: string
-  code: string
-  highlight: SourceHighlight | null
-  revealKey: string
-  context: React.ReactNode
-  actions: React.ReactNode
+  source: Source
+  initialPretty: boolean
   missing: React.ReactNode
 }) {
+  const view = useSourceView(source, initialPretty)
+  const { code } = view.block
   const [query, setQuery] = useState('')
   const [current, setCurrent] = useState(0)
   const lines = useMemo(() => lineUnits(code), [code])
@@ -157,9 +207,10 @@ function ExpandedSource({
   return (
     <>
       <div className={styles.header}>
-        {context}
+        <Typography.BodySmall variant="tertiary">TypeScript</Typography.BodySmall>
+        <LocationLabel line={view.line} />
         <FindControls
-          label={label}
+          label={source.title}
           query={query}
           onQueryChange={(next) => {
             setQuery(next)
@@ -171,18 +222,11 @@ function ExpandedSource({
             setCurrent(matches.length ? (at + by + matches.length) % matches.length : 0)
           }
         />
-        {actions}
+        <SourceActions source={source} view={view} />
       </div>
       {missing}
       <div className={styles.expandedCode}>
-        <AnnotatedCodeBlock
-          code={code}
-          language="typescript"
-          highlight={highlight}
-          followHighlight
-          revealKey={revealKey}
-          marks={marks}
-        />
+        <AnnotatedCodeBlock {...view.block} language="typescript" followHighlight marks={marks} />
       </div>
     </>
   )

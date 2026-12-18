@@ -1,6 +1,8 @@
 //! Listing Organization Memberships with their Sign-in Credential and User
 //! Identifier presence.
 
+use std::collections::HashSet;
+
 use coral_db::UnixNanos;
 use coral_test_support::{TestDatabase, change};
 use coral_workspace::{
@@ -35,6 +37,15 @@ async fn bootstrap_owner(fixture: &TestDatabase) -> (UserDirectory, Authenticate
     (directory, owner, owner_id)
 }
 
+async fn set_password(fixture: &TestDatabase, user: &UserId, hash: &PasswordHash, at: i64) {
+    let db = fixture.database();
+    let mut tx = db.begin().await.unwrap();
+    sign_in_credentials::set_in_transaction(&mut tx, user, hash, UnixNanos::new(at))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+}
+
 async fn create_credentialed_member(
     fixture: &TestDatabase,
     directory: &UserDirectory,
@@ -53,17 +64,7 @@ async fn create_credentialed_member(
         .await
         .unwrap()
         .membership;
-    let db = fixture.database();
-    let mut tx = db.begin().await.unwrap();
-    sign_in_credentials::set_in_transaction(
-        &mut tx,
-        created.user_id(),
-        hash,
-        UnixNanos::new(at + 1),
-    )
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
+    set_password(fixture, created.user_id(), hash, at + 1).await;
     created.user_id().clone()
 }
 
@@ -158,35 +159,40 @@ async fn listing_organization_memberships_requires_an_owner_and_reports_director
     )
     .await;
     let both = provision_oidc(fixture.database(), "https://issuer.test", "both-sub", 12).await;
-    let db = fixture.database();
-    let mut tx = db.begin().await.unwrap();
-    sign_in_credentials::set_in_transaction(&mut tx, &both, &hash, UnixNanos::new(12))
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
+    set_password(&fixture, &both, &hash, 12).await;
     let legacy_subject_only = create_legacy_subject_member(&fixture, "legacy-sub-only", 13).await;
     remove_email_member(&fixture, &directory, &owner, "departing@example.test", 14).await;
 
     let non_owner =
         AuthenticatedUser::organization_member(oidc_member.clone(), OrganizationRole::Member);
-    let denied = directory
-        .list_organization_memberships(&non_owner)
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(
-            denied,
-            Error::Organization(Workspace::PermissionDenied(
-                Denial::OrganizationOwnerRequired
-            ))
-        ),
-        "{denied:?}"
-    );
+    assert!(matches!(
+        directory
+            .list_organization_memberships(&non_owner, &coral_test_support::page_request(None, 20))
+            .await,
+        Err(Error::Organization(Workspace::PermissionDenied(
+            Denial::OrganizationOwnerRequired
+        )))
+    ));
+    let too_wide = coral_test_support::page_request(None, coral_workspace::MAX_LIST_PAGE_SIZE + 1);
+    assert!(matches!(
+        directory
+            .list_organization_memberships(&owner, &too_wide)
+            .await,
+        Err(Error::Organization(Workspace::InvalidInput(_)))
+    ));
 
-    let listed: Vec<ListedOrganizationMember> = directory
-        .list_organization_memberships(&owner)
-        .await
-        .unwrap();
+    let listed: Vec<ListedOrganizationMember> = coral_test_support::read_pages(2, |request| {
+        let (directory, owner) = (directory.clone(), owner.clone());
+        async move {
+            directory
+                .list_organization_memberships(&owner, &request)
+                .await
+        }
+    })
+    .await
+    .into_iter()
+    .flatten()
+    .collect();
     let flags: Vec<_> = listed
         .iter()
         .map(|entry| {
@@ -261,9 +267,10 @@ async fn sent_for_member_count(member_count: usize) -> (usize, u64) {
 
     let before = fixture.statements_sent();
     let listed = directory
-        .list_organization_memberships(&owner)
+        .list_organization_memberships(&owner, &coral_test_support::page_request(None, 20))
         .await
-        .unwrap();
+        .unwrap()
+        .items;
     (listed.len(), fixture.statements_sent() - before)
 }
 
@@ -276,4 +283,726 @@ async fn listing_organization_memberships_sends_as_many_statements_for_twelve_me
     assert_eq!(few_rows, 2);
     assert_eq!(many_rows, 12);
     assert_eq!(few_sent, many_sent);
+}
+
+async fn refresh_profile(
+    db: &coral_db::Database,
+    user: &UserId,
+    name: Option<&str>,
+    email: Option<&str>,
+    at: i64,
+) {
+    let mut tx = db.begin().await.unwrap();
+    OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
+        .await
+        .unwrap();
+    OrganizationModule::refresh_profile_in_transaction(
+        &mut tx,
+        user,
+        coral_workspace::VerifiedUserProfile::new(name, email, Some(true), None),
+        UnixNanos::new(at),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
+async fn walk_org_members_query(
+    directory: &UserDirectory,
+    owner: &AuthenticatedUser,
+    invite_mode: coral_workspace::InviteMode,
+    mut query: coral_workspace::OrganizationMembershipQuery,
+) -> Vec<UserId> {
+    let mut out = Vec::new();
+    loop {
+        let page = directory
+            .list_organization_memberships_query(owner, invite_mode, &query)
+            .await
+            .unwrap();
+        out.extend(
+            page.items
+                .into_iter()
+                .map(|m| m.membership.user_id().clone()),
+        );
+        match page.next_after {
+            Some(cursor) => {
+                let parsed = coral_workspace::MemberCursor::from_organization_cursor(
+                    query.order,
+                    &cursor.to_cursor(),
+                )
+                .expect("cursor parses");
+                assert_eq!(parsed, cursor);
+                query.after = Some(parsed);
+            }
+            None => break,
+        }
+    }
+    out
+}
+
+async fn walk_org_members(
+    directory: &UserDirectory,
+    owner: &AuthenticatedUser,
+    invite_mode: coral_workspace::InviteMode,
+    order: coral_workspace::MemberOrder,
+    role: Option<OrganizationRole>,
+    state: Option<coral_workspace::OrganizationMemberState>,
+    query: Option<&str>,
+) -> Vec<UserId> {
+    walk_org_members_query(
+        directory,
+        owner,
+        invite_mode,
+        coral_workspace::OrganizationMembershipQuery {
+            active_directory_emails: HashSet::new(),
+            can_resend_invitation: false,
+            order,
+            after: None,
+            size: coral_db::PageSize::new(2).unwrap(),
+            role,
+            state,
+            query: query.map(str::to_owned),
+        },
+    )
+    .await
+}
+
+struct OrgMemberQueryFixture {
+    _db: TestDatabase,
+    directory: UserDirectory,
+    owner: AuthenticatedUser,
+    owner_id: UserId,
+    alberto_id: UserId,
+    ludo_id: UserId,
+    anna_id: UserId,
+    brad_id: UserId,
+}
+
+async fn org_member_query_fixture() -> OrgMemberQueryFixture {
+    let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let db = fixture.database();
+    let (directory, owner, owner_id) = bootstrap_owner(&fixture).await;
+    let hash = NewPassword::parse("correct horse battery")
+        .unwrap()
+        .hash()
+        .await
+        .unwrap();
+    set_password(&fixture, &owner_id, &hash, 10).await;
+    refresh_profile(
+        &db,
+        &owner_id,
+        Some("Saúl Hernandez"),
+        Some("saul@withcoral.com"),
+        15,
+    )
+    .await;
+
+    let alberto_id = create_credentialed_member(
+        &fixture,
+        &directory,
+        &owner,
+        "alberto@withcoral.com",
+        &hash,
+        20,
+    )
+    .await;
+    refresh_profile(
+        &db,
+        &alberto_id,
+        Some("Alberto Morabito"),
+        Some("alberto@withcoral.com"),
+        25,
+    )
+    .await;
+
+    let brad_id = directory
+        .create_from_email(
+            &change(owner.clone(), 30, 'b'),
+            &RequestId::generate(),
+            "brad@withcoral.com",
+            EmailAdmission::On,
+        )
+        .await
+        .unwrap()
+        .membership
+        .user_id()
+        .clone();
+    let anna_id = directory
+        .create_from_email(
+            &change(owner.clone(), 31, 'c'),
+            &RequestId::generate(),
+            "anna%100_@withcoral.com",
+            EmailAdmission::On,
+        )
+        .await
+        .unwrap()
+        .membership
+        .user_id()
+        .clone();
+    let ludo_id = provision_oidc(fixture.database(), "https://issuer.test", "ludo-sub", 32).await;
+    refresh_profile(
+        &db,
+        &ludo_id,
+        Some("Ludovic Fardel"),
+        Some("ludo@withcoral.com"),
+        33,
+    )
+    .await;
+    coral_test_support::set_upstream_disabled(&db, &ludo_id, true).await;
+
+    OrgMemberQueryFixture {
+        _db: fixture,
+        directory,
+        owner,
+        owner_id,
+        alberto_id,
+        ludo_id,
+        anna_id,
+        brad_id,
+    }
+}
+
+// Catches: organization membership sorting or composite keyset pagination
+// disagreeing across Name, Email, Role, and State orders on SQLite or Postgres.
+#[tokio::test]
+async fn organization_memberships_query_sorts_and_pages_across_orders() {
+    use coral_workspace::{InviteMode, MemberOrder};
+
+    let f = org_member_query_fixture().await;
+    let check = |order, expected: Vec<UserId>| {
+        let directory = f.directory.clone();
+        let owner = f.owner.clone();
+        async move {
+            assert_eq!(
+                walk_org_members(
+                    &directory,
+                    &owner,
+                    InviteMode::CredentialLink,
+                    order,
+                    None,
+                    None,
+                    None,
+                )
+                .await,
+                expected,
+                "{order:?}"
+            );
+        }
+    };
+
+    check(
+        MemberOrder::NameAsc,
+        vec![
+            f.alberto_id.clone(),
+            f.ludo_id.clone(),
+            f.owner_id.clone(),
+            f.anna_id.clone(),
+            f.brad_id.clone(),
+        ],
+    )
+    .await;
+    check(
+        MemberOrder::NameDesc,
+        vec![
+            f.owner_id.clone(),
+            f.ludo_id.clone(),
+            f.alberto_id.clone(),
+            f.brad_id.clone(),
+            f.anna_id.clone(),
+        ],
+    )
+    .await;
+    check(
+        MemberOrder::EmailAsc,
+        vec![
+            f.alberto_id.clone(),
+            f.anna_id.clone(),
+            f.brad_id.clone(),
+            f.ludo_id.clone(),
+            f.owner_id.clone(),
+        ],
+    )
+    .await;
+    check(
+        MemberOrder::RoleAsc,
+        vec![
+            f.owner_id.clone(),
+            f.alberto_id.clone(),
+            f.ludo_id.clone(),
+            f.anna_id.clone(),
+            f.brad_id.clone(),
+        ],
+    )
+    .await;
+    check(
+        MemberOrder::StateAsc,
+        vec![
+            f.alberto_id.clone(),
+            f.owner_id.clone(),
+            f.anna_id.clone(),
+            f.brad_id.clone(),
+            f.ludo_id.clone(),
+        ],
+    )
+    .await;
+    check(
+        MemberOrder::StateDesc,
+        vec![f.ludo_id, f.anna_id, f.brad_id, f.alberto_id, f.owner_id],
+    )
+    .await;
+}
+
+// Catches: an accepted invitation still being filtered as Invited before
+// first sign-in, or a cursor ranking it differently from the database.
+#[tokio::test]
+async fn accepted_invitation_is_active_before_first_sign_in() {
+    use coral_workspace::{
+        InviteMode, MemberOrder, OrganizationMemberState, OrganizationMembershipQuery,
+    };
+    let f = org_member_query_fixture().await;
+    let mut query = OrganizationMembershipQuery {
+        active_directory_emails: [
+            "brad@withcoral.com".to_owned(),
+            "ludo@withcoral.com".to_owned(),
+        ]
+        .into(),
+        can_resend_invitation: true,
+        order: MemberOrder::StateAsc,
+        after: None,
+        size: coral_db::PageSize::new(1).unwrap(),
+        role: None,
+        state: None,
+        query: None,
+    };
+    let mut rows = Vec::new();
+    loop {
+        let page = f
+            .directory
+            .list_organization_memberships_query(&f.owner, InviteMode::IdentityProvider, &query)
+            .await
+            .unwrap();
+        for item in page.items {
+            if item.membership.user_id() == &f.brad_id {
+                assert!(!item.has_user_identifier);
+                assert!(query.active_in_directory(&item.profile));
+            }
+            rows.push(item.membership.user_id().clone());
+        }
+        query.after = page.next_after;
+        if query.after.is_none() {
+            break;
+        }
+        assert!(rows.len() <= 5, "cursor repeated a member");
+    }
+    assert_eq!(rows.len(), 5);
+    assert_eq!(rows.iter().collect::<HashSet<_>>().len(), 5);
+    let position = |id: &UserId| rows.iter().position(|row| row == id).unwrap();
+    assert!(position(&f.brad_id) < position(&f.anna_id));
+    assert_eq!(rows.last(), Some(&f.ludo_id));
+    // Both the filter and the ordering repeat the directory predicate. One
+    // bind per email would exceed the backend parameter limit on this page.
+    query
+        .active_directory_emails
+        .extend((0..33_000).map(|id| format!("member{id}@example.test")));
+    query.size = coral_db::PageSize::new(10).unwrap();
+    for (state, expect_brad) in [
+        (OrganizationMemberState::Enabled, true),
+        (OrganizationMemberState::Invited, false),
+    ] {
+        query.state = Some(state);
+        let page = f
+            .directory
+            .list_organization_memberships_query(&f.owner, InviteMode::IdentityProvider, &query)
+            .await
+            .unwrap();
+        let contains = |id: &UserId| {
+            page.items
+                .iter()
+                .any(|item| item.membership.user_id() == id)
+        };
+        assert_eq!(contains(&f.brad_id), expect_brad);
+        assert_eq!(contains(&f.anna_id), !expect_brad);
+        assert!(!contains(&f.ludo_id));
+    }
+}
+
+async fn walk_state_filter(
+    directory: &UserDirectory,
+    owner: &AuthenticatedUser,
+    invite_mode: coral_workspace::InviteMode,
+    can_resend_invitation: bool,
+    order: coral_workspace::MemberOrder,
+    state: coral_workspace::OrganizationMemberState,
+) -> Vec<UserId> {
+    walk_org_members_query(
+        directory,
+        owner,
+        invite_mode,
+        coral_workspace::OrganizationMembershipQuery {
+            active_directory_emails: HashSet::new(),
+            can_resend_invitation,
+            order,
+            after: None,
+            size: coral_db::PageSize::new(2).unwrap(),
+            role: None,
+            state: Some(state),
+            query: None,
+        },
+    )
+    .await
+}
+
+// Catches: organization membership role/state/query filters misbehaving across
+// invite modes or SQLite/Postgres, or accepting a mismatched cursor shape.
+#[tokio::test]
+async fn organization_memberships_query_filters_and_rejects_mismatched_cursors() {
+    use coral_workspace::{
+        InviteMode as Mode, MemberCursor, MemberOrder, OrganizationMemberState as State,
+        OrganizationMembershipQuery,
+    };
+
+    let f = org_member_query_fixture().await;
+    let unjoined = vec![f.alberto_id.clone(), f.anna_id.clone(), f.brad_id.clone()];
+    for (mode, resend, state, expected) in [
+        (
+            Mode::CredentialLink,
+            false,
+            State::Invited,
+            vec![f.anna_id.clone(), f.brad_id.clone()],
+        ),
+        (Mode::None, false, State::NotJoined, unjoined.clone()),
+        (
+            Mode::IdentityProvider,
+            false,
+            State::NotJoined,
+            unjoined.clone(),
+        ),
+        (Mode::IdentityProvider, false, State::Invited, Vec::new()),
+        (Mode::IdentityProvider, true, State::Invited, unjoined),
+        (Mode::IdentityProvider, true, State::NotJoined, Vec::new()),
+    ] {
+        let got = walk_state_filter(
+            &f.directory,
+            &f.owner,
+            mode,
+            resend,
+            MemberOrder::NameAsc,
+            state,
+        )
+        .await;
+        assert_eq!(got, expected, "{mode:?} resend={resend} {state:?}");
+    }
+    assert_eq!(
+        walk_org_members(
+            &f.directory,
+            &f.owner,
+            Mode::CredentialLink,
+            MemberOrder::NameAsc,
+            Some(OrganizationRole::Member),
+            None,
+            Some("%100_"),
+        )
+        .await,
+        vec![f.anna_id]
+    );
+    assert_eq!(
+        walk_org_members(
+            &f.directory,
+            &f.owner,
+            Mode::CredentialLink,
+            MemberOrder::NameAsc,
+            None,
+            None,
+            Some("hernandez"),
+        )
+        .await,
+        vec![f.owner_id.clone()]
+    );
+    assert!(matches!(
+        f.directory
+            .list_organization_memberships_query(
+                &f.owner,
+                Mode::CredentialLink,
+                &OrganizationMembershipQuery {
+                    active_directory_emails: HashSet::new(),
+                    can_resend_invitation: false,
+                    order: MemberOrder::NameAsc,
+                    after: Some(MemberCursor::UserId(f.owner_id)),
+                    size: coral_db::PageSize::new(2).unwrap(),
+                    role: None,
+                    state: None,
+                    query: None,
+                },
+            )
+            .await,
+        Err(Error::Organization(Workspace::InvalidInput(_)))
+    ));
+}
+
+// Catches: `coral:local` (whose profile is projected as "Local user" with no
+// stored `user_profiles` row) sorting differently in SQL than its cursor key,
+// which would repeat or skip rows across pages.
+#[tokio::test]
+async fn organization_memberships_query_sorts_and_paginates_local_user_consistently() {
+    use coral_workspace::{InviteMode, MemberOrder, OrganizationRole};
+
+    let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let db = fixture.database();
+    let org = OrganizationModule::new(db.clone());
+    let directory = UserDirectory::new(db.clone());
+    let local = coral_workspace::local_organization_owner();
+    let local_id = local.user_id().clone();
+    org.provision_login(&change(local.clone(), 10, '1'))
+        .await
+        .unwrap();
+
+    let alberto_id = UserId::parse("10000000-0000-0000-0000-000000000001").unwrap();
+    let saul_id = UserId::parse("10000000-0000-0000-0000-000000000002").unwrap();
+    let unnamed_id = UserId::parse("10000000-0000-0000-0000-000000000003").unwrap();
+    for (digit, id, name, email) in [
+        (
+            '2',
+            &alberto_id,
+            Some("Alberto Morabito"),
+            Some("alberto@example.test"),
+        ),
+        (
+            '3',
+            &saul_id,
+            Some("Saúl Hernandez"),
+            Some("saul@example.test"),
+        ),
+        ('4', &unnamed_id, None, Some("anna@example.test")),
+    ] {
+        let user = AuthenticatedUser::organization_member(id.clone(), OrganizationRole::Member);
+        org.provision_login(&change(user, 20, digit)).await.unwrap();
+        let mut tx = db.begin().await.unwrap();
+        OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
+            .await
+            .unwrap();
+        OrganizationModule::refresh_profile_in_transaction(
+            &mut tx,
+            id,
+            coral_workspace::VerifiedUserProfile::new(name, email, Some(true), None),
+            UnixNanos::new(100),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    for (order, query, expected) in [
+        (
+            MemberOrder::NameAsc,
+            None,
+            vec![
+                alberto_id.clone(),
+                local_id.clone(),
+                saul_id.clone(),
+                unnamed_id.clone(),
+            ],
+        ),
+        (
+            MemberOrder::NameDesc,
+            None,
+            vec![
+                saul_id.clone(),
+                local_id.clone(),
+                alberto_id.clone(),
+                unnamed_id.clone(),
+            ],
+        ),
+        (
+            MemberOrder::EmailAsc,
+            None,
+            vec![
+                alberto_id.clone(),
+                unnamed_id.clone(),
+                saul_id.clone(),
+                local_id.clone(),
+            ],
+        ),
+        (
+            MemberOrder::EmailDesc,
+            None,
+            vec![saul_id, unnamed_id, alberto_id, local_id.clone()],
+        ),
+        (MemberOrder::NameAsc, Some("local user"), vec![local_id]),
+    ] {
+        assert_eq!(
+            walk_org_members(
+                &directory,
+                &local,
+                InviteMode::None,
+                order,
+                None,
+                None,
+                query
+            )
+            .await,
+            expected,
+            "order={order:?} query={query:?}"
+        );
+    }
+}
+
+async fn seed_directory_only_members(
+    db: &coral_db::Database,
+    directory: &UserDirectory,
+    owner: &AuthenticatedUser,
+) -> Vec<UserId> {
+    use crate::DirectoryIdentifierKind as DirKind;
+
+    let mut ids = Vec::new();
+    for (i, (email, kind, val)) in [
+        (
+            "dir-a@example.test",
+            DirKind::UserName,
+            "dir-a@example.test",
+        ),
+        ("dir-b@example.test", DirKind::ExternalId, "ext-dir-b"),
+        (
+            "dir-c@example.test",
+            DirKind::UserName,
+            "dir-c@example.test",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let idx = i64::try_from(i).unwrap();
+        let member = directory
+            .create_from_email(
+                &change(owner.clone(), 10 + idx, '1'),
+                &RequestId::generate(),
+                email,
+                EmailAdmission::On,
+            )
+            .await
+            .unwrap()
+            .membership
+            .user_id()
+            .clone();
+        let mut tx = db.begin().await.unwrap();
+        UserDirectory::set_directory_identifier_in_transaction(
+            &mut tx,
+            &member,
+            kind,
+            val,
+            UnixNanos::new(30 + idx),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        ids.push(member);
+    }
+    ids
+}
+
+// Catches: `list_organization_memberships` or `list_organization_memberships_query`
+// counting Directory identifiers as Identity Provider sign-in identifiers
+// (`has_user_identifier`), or letting SQL state filtering disagree with cursor
+// classification.
+#[tokio::test]
+async fn directory_identifier_only_members_report_has_user_identifier_false_across_list_and_query()
+{
+    use crate::DirectoryIdentifierKind as DirKind;
+    use coral_workspace::{InviteMode, MemberOrder, OrganizationMemberState};
+
+    let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let db = fixture.database();
+    let (directory, owner, owner_id) = bootstrap_owner(&fixture).await;
+    let hash = NewPassword::parse("correct horse battery")
+        .unwrap()
+        .hash()
+        .await
+        .unwrap();
+    set_password(&fixture, &owner_id, &hash, 5).await;
+
+    let dir_only_ids = seed_directory_only_members(&db, &directory, &owner).await;
+    let dir_with_pw = create_credentialed_member(
+        &fixture,
+        &directory,
+        &owner,
+        "dir-pw@example.test",
+        &hash,
+        20,
+    )
+    .await;
+    let mut tx = db.begin().await.unwrap();
+    UserDirectory::set_directory_identifier_in_transaction(
+        &mut tx,
+        &dir_with_pw,
+        DirKind::ExternalId,
+        "ext-dir-pw",
+        UnixNanos::new(35),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    let listed = directory
+        .list_organization_memberships(&owner, &coral_test_support::page_request(None, 20))
+        .await
+        .unwrap()
+        .items;
+    for (target, expected_cred) in dir_only_ids
+        .iter()
+        .map(|id| (id, false))
+        .chain(std::iter::once((&dir_with_pw, true)))
+    {
+        let entry = listed
+            .iter()
+            .find(|item| item.membership.user_id() == target)
+            .unwrap();
+        assert_eq!(
+            (entry.has_sign_in_credential, entry.has_user_identifier),
+            (expected_cred, false)
+        );
+    }
+
+    let mut all_four = dir_only_ids.clone();
+    all_four.push(dir_with_pw.clone());
+    // `walk_state_filter` uses page size 2; 3+ matching members force `next_after`
+    // cursor continuation across multiple pages in both `EmailAsc` and `StateAsc`.
+    for order in [MemberOrder::EmailAsc, MemberOrder::StateAsc] {
+        for (mode, can_resend, state, expected) in [
+            (
+                InviteMode::IdentityProvider,
+                false,
+                OrganizationMemberState::NotJoined,
+                all_four.as_slice(),
+            ),
+            (
+                InviteMode::IdentityProvider,
+                true,
+                OrganizationMemberState::Invited,
+                all_four.as_slice(),
+            ),
+            (
+                InviteMode::None,
+                false,
+                OrganizationMemberState::NotJoined,
+                all_four.as_slice(),
+            ),
+            (
+                InviteMode::CredentialLink,
+                false,
+                OrganizationMemberState::Invited,
+                dir_only_ids.as_slice(),
+            ),
+        ] {
+            let mut actual =
+                walk_state_filter(&directory, &owner, mode, can_resend, order, state).await;
+            let mut want = expected.to_vec();
+            if order == MemberOrder::StateAsc {
+                actual.sort();
+                want.sort();
+            }
+            assert_eq!(
+                actual, want,
+                "{order:?} {mode:?} resend={can_resend} {state:?}"
+            );
+        }
+    }
 }

@@ -58,13 +58,15 @@ secrets:
   sessionSigningKey:
     secretName: ""
     key: CORAL_SESSION_SIGNING_KEY
+  # Used only when config.auth.provider uses OIDC (the default).
   oidcClientSecret:
     secretName: ""
     key: CORAL_OIDC_CLIENT_SECRET
   webSessionSecret:
     secretName: ""
     key: CORAL_WEB_SESSION_SECRET
-  # Without a License, Coral runs as the Community Edition.
+  # Without a License, and with config.license.aws_marketplace unset, Coral
+  # runs as the Community Edition.
   license:
     enabled: false
     secretName: ""
@@ -120,7 +122,13 @@ otel:
 
 # Coral's config.toml, merged on top of the settings the chart writes. The
 # render fails if this sets a key the chart owns. Set at least
-# auth.provider.issuer and auth.provider.client_id.
+# auth.provider (issuer and client_id for OIDC, or mode: saml with
+# idp_entity_id, sign_in_url and certificates for SAML). Set
+# license.aws_marketplace to check a Marketplace Agreement for the Enterprise
+# Edition. For AWS Marketplace override parameters, whose keys refuse
+# underscores, auth.provider.clientId is client_id,
+# license.awsMarketplace is license.aws_marketplace, and its productId is
+# product_id. The render fails if an alias and its key differ.
 config: {}
 
 # A PodDisruptionBudget for each component with 2 or more replicas, so a node
@@ -169,10 +177,18 @@ coral:
 
   # Annotations on the pods.
   podAnnotations: {}
-  # The pods run as their own ServiceAccount, named <release>. Its annotations
-  # can give the pods cloud access, such as eks.amazonaws.com/role-arn for
-  # IRSA. EKS Pod Identity binds to the ServiceAccount's name.
+  # The pods run as their own ServiceAccount, named <release> unless name
+  # says otherwise. Its annotations can give the pods cloud access, such as
+  # eks.amazonaws.com/role-arn for IRSA. EKS Pod Identity binds to the
+  # ServiceAccount's name.
   serviceAccount:
+    # Set create: false to run the pods as a ServiceAccount that you made,
+    # such as with `eksctl create iamserviceaccount`, and name it in name.
+    # The chart then makes none for coral, and takes no annotations.
+    create: true
+    # The ServiceAccount's name. Empty means <release>. It cannot be web's or
+    # the Run Executors' ServiceAccount.
+    name: ""
     annotations: {}
   # More env vars, envFrom sources, volumes and volume mounts for the
   # coral container, as Kubernetes writes them.
@@ -203,8 +219,11 @@ coral:
           app.kubernetes.io/instance: "{{ .Release.Name }}"
           app.kubernetes.io/component: coral
       matchLabelKeys: [pod-template-hash]
-  # Where the pods run, as Kubernetes writes these. Empty by default.
-  nodeSelector: {}
+  # Where the pods run, as Kubernetes writes these. Coral's images are amd64
+  # only until arm64 images ship (#3948), so the pods run on amd64 nodes by
+  # default. Set `kubernetes.io/arch: null` to drop that.
+  nodeSelector:
+    kubernetes.io/arch: amd64
   tolerations: []
   affinity: {}
   priorityClassName: ""
@@ -304,16 +323,29 @@ web:
           app.kubernetes.io/instance: "{{ .Release.Name }}"
           app.kubernetes.io/component: web
       matchLabelKeys: [pod-template-hash]
-  # Where the pods run, as Kubernetes writes these. Empty by default.
-  nodeSelector: {}
+  # Where the pods run, as Kubernetes writes these. Coral's images are amd64
+  # only until arm64 images ship (#3948), so the pods run on amd64 nodes by
+  # default. Set `kubernetes.io/arch: null` to drop that.
+  nodeSelector:
+    kubernetes.io/arch: amd64
   tolerations: []
   affinity: {}
   priorityClassName: ""
   runtimeClassName: ""
 
-# Run Executors run programs in their own pods, from the coral image. Their
-# pods are always locked down, and no value loosens them.
+# Run Executors run programs in their own pods by default, from the coral
+# image. When enabled is true, their pods are always locked down, and no value
+# loosens them. Set enabled to false to run programs as local child processes
+# in the coral pods instead (sharing coral's secrets and network access).
 runExecutors:
+  image:
+    registry: ghcr.io
+    repository: withcoral/coral-run-executor
+    # Defaults to the chart's appVersion. A digest takes precedence.
+    tag: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+  enabled: true
   # Ignored while autoscaling is on.
   replicas: 2
   # Scales the pods on their CPU use. Off by default.
@@ -348,7 +380,7 @@ runExecutors:
     # Executors' telemetry to a Collector, allow it here: the policy blocks it
     # otherwise, and the telemetry is lost with no error.
     extraEgress: []
-  # Required. At least 32 characters. Coral and every Run Executor read it.
+  # Required when enabled is true. At least 32 characters. Coral and every Run Executor read it.
   token:
     secretName: ""
     key: CORAL_RUN_EXECUTOR_TOKEN
@@ -398,8 +430,11 @@ runExecutors:
           app.kubernetes.io/instance: "{{ .Release.Name }}"
           app.kubernetes.io/component: run-executor
       matchLabelKeys: [pod-template-hash]
-  # Where the pods run, as Kubernetes writes these. Empty by default.
-  nodeSelector: {}
+  # Where the pods run, as Kubernetes writes these. Coral's images are amd64
+  # only until arm64 images ship (#3948), so the pods run on amd64 nodes by
+  # default. Set `kubernetes.io/arch: null` to drop that.
+  nodeSelector:
+    kubernetes.io/arch: amd64
   tolerations: []
   affinity: {}
   priorityClassName: ""

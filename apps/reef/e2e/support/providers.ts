@@ -592,9 +592,15 @@ export type SignInMethod =
   | 'OAuth authorization code'
   | 'OAuth device code'
 
-/** The button that opens the Sign-in menu. It reads the chosen method, or "Choose a method". */
+/**
+ * The button that opens the Sign-in menu. It reads the chosen method, or "Choose a method".
+ * It is the group's one button besides the help tip. Reef 1.17.0 gives it no name, and an
+ * upgrade scenario drives that Reef with this helper, so do not match the button by name.
+ */
 export function signInPicker(page: Page) {
-  return page.getByRole('group', { name: 'Sign-in', exact: true }).getByRole('button')
+  return page
+    .getByRole('group', { name: 'Sign-in', exact: true })
+    .getByRole('button', { name: /^(?!Sign-in help$)/ })
 }
 
 /** Chooses a sign-in method from the Sign-in menu. */
@@ -890,9 +896,9 @@ export function programRunner(
   }
   const goal = options.taskIntent ?? 'Recorded Provider scenario'
   /** The first exec states the goal and starts the Task; later ones name it. */
-  const execArguments = (program: string) => ({
+  const execArguments = (program: string, intent = 'Call one Tool') => ({
     ...(taskId ? { task_id: taskId } : { goal }),
-    intent: 'Call one Tool',
+    intent,
     program,
     wait_ms: waitMs,
   })
@@ -993,9 +999,12 @@ export function programRunner(
     )
     return saved ?? { isError: true, structuredContent: failure?.structuredContent ?? {} }
   }
-  const exec = async (program: string): Promise<ToolResult<RunUpdate>> => {
+  /** Runs `program` in the Task; `intent` is the Run's own, as an agent states it. */
+  const exec = async (program: string, intent?: string): Promise<ToolResult<RunUpdate>> => {
     await initialize()
-    return started(await rpc('tools/call', { name: 'exec', arguments: execArguments(program) }))
+    return started(
+      await rpc('tools/call', { name: 'exec', arguments: execArguments(program, intent) }),
+    )
   }
   return Object.assign(async (program: string) => JSON.stringify(await exec(program)), {
     exec,
@@ -1185,7 +1194,6 @@ export async function publishWorkspaceProvider(
   const setup = await api.setups.createProviderSetup({
     parent: workspace,
     input: { case: 'openapiDocument', value: document },
-    discoveryCredential: '',
   })
   await confirmFixtureConfiguration(api, setup)
   const publication = await api.providers.publishProvider({

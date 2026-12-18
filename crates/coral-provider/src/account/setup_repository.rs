@@ -3,8 +3,8 @@ use coral_workspace::WorkspaceId;
 
 use super::ProviderAccountId;
 use super::setup::{
-    Provisional, SealedSetupCredential, SetupAuthorizationState, SetupPublication, StoredClient,
-    StoredRequirement, callback_state_digest,
+    Provisional, SealedProvisionalMaterial, SealedSetupCredential, SetupAuthorizationState,
+    SetupPublication, StoredClient, StoredRequirement, callback_state_digest,
 };
 use crate::access::{CredentialRoute, ProviderNamespace};
 use crate::{Error, ManagementRequestId, ProviderSetupId};
@@ -72,7 +72,7 @@ fn scope(owner: &WorkspaceId, id: &ProviderSetupId) -> sea_query::SimpleExpr {
     owner.and(Expr::col(ProviderSetupCredentials::SetupId).eq(id.to_string()))
 }
 
-pub(crate) async fn load(
+pub(super) async fn load(
     tx: &mut Transaction<'_>,
     owner: &WorkspaceId,
     id: &ProviderSetupId,
@@ -268,9 +268,13 @@ impl ProvisionalRow {
             })?,
             contract: ProviderCredentialContract::from_storage(&self.contract)?,
             credential_generation: self.credential_generation,
-            encrypted_credentials: self.encrypted_credentials,
-            secret_references: self.secret_references,
-            token_expires_at: self.token_expires_at_unix_nanos,
+            sealed: self
+                .encrypted_credentials
+                .map(|ciphertext| SealedProvisionalMaterial {
+                    ciphertext,
+                    secret_references: self.secret_references,
+                    token_expires_at: self.token_expires_at_unix_nanos,
+                }),
             granted_scope: self.granted_scope,
             expires_at: self.expires_at_unix_nanos,
             oauth_client: self

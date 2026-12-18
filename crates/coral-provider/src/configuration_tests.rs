@@ -4,7 +4,6 @@
     reason = "acceptance journeys retain each race and its public before/after evidence in one place"
 )]
 
-coral_test_support::provider_setup_fixtures!(crate);
 use coral_catalog::AuthenticationConfiguration;
 use coral_db::UnixNanos;
 use coral_outbound::DestinationPolicy;
@@ -20,7 +19,7 @@ use crate::{
 };
 
 use coral_catalog::{OpenApiDocument, ProviderConfiguration, ServerSelection};
-use coral_workspace::{IfMatch, OrganizationModule, OrganizationRole, WorkspaceAction};
+use coral_workspace::{IfMatch, OrganizationRole, WorkspaceAction};
 use serde_json::json;
 
 use crate::setup_tests::{harness, workspace_owner};
@@ -51,7 +50,12 @@ async fn configuration_preview_retains_each_tools_blocking_reasons() {
     };
     let setup = h
         .providers
-        .create_openapi_setup(&context, workspace.id(), document)
+        .prepare_setup(
+            &context,
+            workspace.id(),
+            crate::ProviderSetupSource::OpenApiDocument(document),
+            None,
+        )
         .await
         .unwrap();
     let review = h
@@ -128,10 +132,11 @@ async fn publication_configuration_race(aba: bool) {
     let owner = workspace.id().clone();
     let setup = h
         .providers
-        .create_openapi_setup(
+        .prepare_setup(
             &context,
             workspace.id(),
-            document("https://api.example.test"),
+            crate::ProviderSetupSource::OpenApiDocument(document("https://api.example.test")),
+            None,
         )
         .await
         .unwrap();
@@ -225,7 +230,7 @@ async fn publication_configuration_race(aba: bool) {
     ));
     assert_eq!(
         providers
-            .inspect_providers(&actor, workspace.id())
+            .listed_providers(&actor, workspace.id())
             .await
             .unwrap(),
         [] as [crate::Provider; 0]
@@ -258,7 +263,7 @@ async fn publication_configuration_race(aba: bool) {
     assert_eq!(replay, result);
     assert_eq!(
         providers
-            .inspect_providers(&actor, workspace.id())
+            .listed_providers(&actor, workspace.id())
             .await
             .unwrap()
             .len(),
@@ -389,10 +394,11 @@ async fn reviewed_public_application_changes_cancel_consent_and_persist_for_call
     let owner = workspace.id().clone();
     let setup = h
         .providers
-        .create_openapi_setup(
+        .prepare_setup(
             &context,
             workspace.id(),
-            document("https://api.example.test/v1"),
+            crate::ProviderSetupSource::OpenApiDocument(document("https://api.example.test/v1")),
+            None,
         )
         .await
         .unwrap();
@@ -476,12 +482,7 @@ async fn reviewed_public_application_changes_cancel_consent_and_persist_for_call
     );
     assert!(matches!(
         h.accounts
-            .complete_setup_authorization(
-                &context,
-                None,
-                &old_state,
-                coral_credentials::Secret::new("old-code".into()).unwrap()
-            )
+            .complete_setup_code(&context, &old_state, "old-code")
             .await,
         Err(Error::AccountInput)
     ));
@@ -503,7 +504,7 @@ async fn reviewed_public_application_changes_cancel_consent_and_persist_for_call
     let provider = published.published_provider().unwrap();
     let tool = h
         .providers
-        .inspect_tool(
+        .materialized_tool(
             &actor,
             workspace.id(),
             provider.id(),
@@ -527,10 +528,11 @@ async fn reviewed_public_application_changes_cancel_consent_and_persist_for_call
     );
     let replacement = h
         .providers
-        .create_openapi_setup(
+        .prepare_setup(
             &context,
             workspace.id(),
-            document("https://api.example.test/v2"),
+            crate::ProviderSetupSource::OpenApiDocument(document("https://api.example.test/v2")),
+            None,
         )
         .await
         .unwrap();
@@ -567,7 +569,7 @@ async fn reviewed_public_application_changes_cancel_consent_and_persist_for_call
     );
     let tool = h
         .providers
-        .inspect_tool(
+        .materialized_tool(
             &actor,
             workspace.id(),
             provider.id(),
@@ -658,7 +660,6 @@ enum OAuthStage {
 
 async fn oauth_configuration_edit(phase: OAuthStage) {
     use crate::account::SetupAuthorizationState;
-    use coral_credentials::Secret;
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
         matchers::{method, path},
@@ -720,16 +721,8 @@ async fn oauth_configuration_edit(phase: OAuthStage) {
         let accounts = h.accounts.clone();
         let context = context.clone();
         let state = state.clone();
-        let task = tokio::spawn(async move {
-            accounts
-                .complete_setup_authorization(
-                    &context,
-                    None,
-                    &state,
-                    Secret::new(CODE.into()).unwrap(),
-                )
-                .await
-        });
+        let task =
+            tokio::spawn(async move { accounts.complete_setup_code(&context, &state, CODE).await });
         tokio::time::timeout(Duration::from_secs(5), gate.entered.notified())
             .await
             .unwrap();
@@ -740,7 +733,7 @@ async fn oauth_configuration_edit(phase: OAuthStage) {
     if matches!(phase, OAuthStage::Sealed) {
         let completed = h
             .accounts
-            .complete_setup_authorization(&context, None, &state, Secret::new(CODE.into()).unwrap())
+            .complete_setup_code(&context, &state, CODE)
             .await
             .unwrap();
         assert!(completed.authentication.authorized);
@@ -812,7 +805,7 @@ async fn oauth_configuration_edit(phase: OAuthStage) {
     );
     assert!(
         h.accounts
-            .complete_setup_authorization(&context, None, &state, Secret::new(CODE.into()).unwrap())
+            .complete_setup_code(&context, &state, CODE)
             .await
             .is_err(),
         "old callback cannot revive the canceled authorization"
@@ -820,11 +813,13 @@ async fn oauth_configuration_edit(phase: OAuthStage) {
     if let Some(grant_id) = provisional_grant_id {
         assert!(matches!(
             h.accounts
-                .credential_status(
+                .start_reconnect(
                     &context,
                     &owner,
                     &crate::ProviderId::parse(&uuid::Uuid::new_v4().to_string()).unwrap(),
-                    grant_id
+                    grant_id,
+                    ManagementRequestId::parse(&coral_test_support::fixture_request_id()).unwrap(),
+                    None,
                 )
                 .await,
             Err(Error::AccountNotFound | Error::ProviderNotFound)
@@ -899,18 +894,20 @@ async fn oauth_configuration_edit(phase: OAuthStage) {
         assert!(publication.published_provider().is_none());
         assert_eq!(
             h.providers
-                .inspect_providers(&actor, workspace.id())
+                .listed_providers(&actor, workspace.id())
                 .await
                 .unwrap(),
             [] as [crate::Provider; 0]
         );
         assert!(matches!(
             h.accounts
-                .credential_status(
+                .start_reconnect(
                     &context,
                     &owner,
                     &crate::ProviderId::parse(&uuid::Uuid::new_v4().to_string()).unwrap(),
-                    grant_id
+                    grant_id,
+                    ManagementRequestId::parse(&coral_test_support::fixture_request_id()).unwrap(),
+                    None,
                 )
                 .await,
             Err(Error::AccountNotFound | Error::ProviderNotFound)
@@ -969,7 +966,12 @@ async fn incompatible_update_preserves_route_and_reconnect_repairs_only_the_exac
     let owner = left.id().clone();
     let setup = h
         .providers
-        .create_openapi_setup(&context, &owner, document("https://api.example.test/v1"))
+        .prepare_setup(
+            &context,
+            &owner,
+            crate::ProviderSetupSource::OpenApiDocument(document("https://api.example.test/v1")),
+            None,
+        )
         .await
         .unwrap();
     let confirmed = h
@@ -1344,7 +1346,12 @@ async fn update_retains_saved_variables_and_exposes_changed_defaults_and_removed
     };
     let setup = h
         .providers
-        .create_openapi_setup(&context, workspace.id(), source("us", true))
+        .prepare_setup(
+            &context,
+            workspace.id(),
+            crate::ProviderSetupSource::OpenApiDocument(source("us", true)),
+            None,
+        )
         .await
         .unwrap();
     let review = h
@@ -1655,7 +1662,12 @@ async fn anonymous_and_normalized_destination_updates_do_not_warn_but_new_creden
         let owner = workspace.id().clone();
         let setup = h
             .providers
-            .create_openapi_setup(&context, workspace.id(), document(initial_url))
+            .prepare_setup(
+                &context,
+                workspace.id(),
+                crate::ProviderSetupSource::OpenApiDocument(document(initial_url)),
+                None,
+            )
             .await
             .unwrap();
         let first = h
@@ -2126,10 +2138,11 @@ async fn openapi_accepts_exactly_the_offered_authentication_methods() {
     let context = change_context(actor.clone(), 10, '1');
     let setup = h
         .providers
-        .create_openapi_setup(
+        .prepare_setup(
             &context,
             workspace.id(),
-            document("https://api.example.test"),
+            crate::ProviderSetupSource::OpenApiDocument(document("https://api.example.test")),
+            None,
         )
         .await
         .unwrap();
@@ -2177,10 +2190,11 @@ async fn normalized_confirmation_replay_is_event_free_and_stale_edits_are_reject
     let owner = workspace.id().clone();
     let setup = h
         .providers
-        .create_openapi_setup(
+        .prepare_setup(
             &context,
             workspace.id(),
-            document("https://api.example.test"),
+            crate::ProviderSetupSource::OpenApiDocument(document("https://api.example.test")),
+            None,
         )
         .await
         .unwrap();
@@ -2281,10 +2295,11 @@ async fn concurrent_distinct_confirmations_have_exactly_one_winner() {
     let owner = workspace.id().clone();
     let setup = h
         .providers
-        .create_openapi_setup(
+        .prepare_setup(
             &context,
             workspace.id(),
-            document("https://api.example.test"),
+            crate::ProviderSetupSource::OpenApiDocument(document("https://api.example.test")),
+            None,
         )
         .await
         .unwrap();
@@ -2351,10 +2366,11 @@ async fn confirmation_conceals_other_workspaces_and_rechecks_expiry_and_authorit
     let other_owner = other.id().clone();
     let setup = h
         .providers
-        .create_openapi_setup(
+        .prepare_setup(
             &context,
             workspace.id(),
-            document("https://api.example.test"),
+            crate::ProviderSetupSource::OpenApiDocument(document("https://api.example.test")),
+            None,
         )
         .await
         .unwrap();
@@ -2394,12 +2410,7 @@ async fn confirmation_conceals_other_workspaces_and_rechecks_expiry_and_authorit
     )
     .await;
     crate::tests::join_as_owner(&h.workspaces, &administrator, workspace.id()).await;
-    let admin_context = change_context(administrator.clone(), 20, '3');
-    let organization = OrganizationModule::new(h.database.clone());
-    organization
-        .set_enabled(&admin_context, actor.user_id(), &IfMatch::any(), false)
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&h.database, actor.user_id(), true).await;
     assert!(matches!(
         h.providers
             .confirm_setup_configuration(&context, &owner, setup.id(), 0, values)
@@ -2457,7 +2468,12 @@ async fn modules_retain_independent_outbound_permissions_for_preview_and_publica
         .collect();
     for (enabled, providers) in &modules {
         let setup = providers
-            .create_openapi_setup(&context, workspace.id(), document.clone())
+            .prepare_setup(
+                &context,
+                workspace.id(),
+                crate::ProviderSetupSource::OpenApiDocument(document.clone()),
+                None,
+            )
             .await
             .unwrap();
         let review = providers
@@ -2573,7 +2589,12 @@ async fn upgrade_renames_the_tools_a_setup_cached() {
     }).to_string()).unwrap();
     let values = document.configuration_review().unwrap().suggested;
     let setup = providers
-        .create_openapi_setup(&context, workspace.id(), document)
+        .prepare_setup(
+            &context,
+            workspace.id(),
+            crate::ProviderSetupSource::OpenApiDocument(document),
+            None,
+        )
         .await
         .unwrap();
     providers
@@ -2624,10 +2645,11 @@ async fn a_setup_cached_before_required_servers_is_not_applicable() {
     let context = change_context(actor.clone(), 10, '1');
     let setup = h
         .providers
-        .create_openapi_setup(
+        .prepare_setup(
             &context,
             workspace.id(),
-            document("https://api.example.test"),
+            crate::ProviderSetupSource::OpenApiDocument(document("https://api.example.test")),
+            None,
         )
         .await
         .unwrap();

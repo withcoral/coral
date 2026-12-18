@@ -78,10 +78,6 @@ import { ScalingIcon } from '@/wax/components/icon/custom-icons/scaling'
 import { SearchIcon } from '@/wax/components/icon/custom-icons/search'
 import { SettingsIcon } from '@/wax/components/icon/custom-icons/settings'
 import { Settings2Icon } from '@/wax/components/icon/custom-icons/settings-2'
-import { SeverityCriticalIcon } from '@/wax/components/icon/custom-icons/severity-critical'
-import { SeverityLowIcon } from '@/wax/components/icon/custom-icons/severity-low'
-import { SeverityModerateIcon } from '@/wax/components/icon/custom-icons/severity-moderate'
-import { SeveritySevereIcon } from '@/wax/components/icon/custom-icons/severity-severe'
 import { ShieldBanIcon } from '@/wax/components/icon/custom-icons/shield-ban'
 import { SlackIcon } from '@/wax/components/icon/custom-icons/slack'
 import { SparklesIcon } from '@/wax/components/icon/custom-icons/sparkles'
@@ -193,10 +189,6 @@ export const customIcons = {
   Search: SearchIcon,
   Settings: SettingsIcon,
   Settings2: Settings2Icon,
-  SeverityCritical: SeverityCriticalIcon,
-  SeverityLow: SeverityLowIcon,
-  SeverityModerate: SeverityModerateIcon,
-  SeveritySevere: SeveritySevereIcon,
   ShieldBan: ShieldBanIcon,
   Slack: SlackIcon,
   Sparkles: SparklesIcon,

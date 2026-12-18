@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
 import { Banner, Button, Menu, Typography } from '@/wax/components'
 import { Pill } from '@/wax/components/pill'
+import { Picker } from '@/wax/components/picker'
 import { InfoTip } from '@/wax/components/tooltip'
 import type {
   ActionResult,
@@ -13,8 +14,9 @@ import type {
 } from './types'
 import { toolbarActionLabel } from '@/components/catalog'
 import { AddMembersDialog } from './add-members-dialog'
-import { ActionDialog, ActionNotice, RoleField } from './forms'
+import { ActionDialog, ActionNotice, ROLE_OPTIONS } from './forms'
 import { ArchivedBanner, ManagementLayout, trail, PageIntro } from './layout'
+import { useListSearchParams, type MemberListQuery } from './list-controls'
 import { personLabel } from './person'
 import { MembersTable } from './members-table'
 import * as styles from './management.css'
@@ -30,6 +32,11 @@ export interface WorkspaceMembersPageProps {
   nextOwners: string
   /** Organization members you can add, or null when you cannot list them. */
   candidates: PersonView[] | null
+  /** Every organization member's email, in any state, or null when you cannot list them. */
+  organizationEmails?: string[] | null
+  /** The email of every disabled organization member, or null when you cannot list them. */
+  disabledEmails?: string[] | null
+  list?: MemberListQuery
   form: FormContext
   pending?: boolean
   result?: ActionResult
@@ -45,12 +52,17 @@ export function WorkspaceMembersPage({
   nextMembers,
   nextOwners,
   candidates,
+  organizationEmails = null,
+  disabledEmails = null,
+  list,
   form,
   result,
 }: WorkspaceMembersPageProps) {
   const owner = w.effectiveRole === 'owner'
   const active = w.state === 'active'
   const path = `${w.path}/members`
+  const { pageHref } = useListSearchParams(['members', 'owners'])
+  const ownerServerApplied = owner && list?.serverApplied === true
   // An owner lists every membership. A member sees their own, then the owners.
   const members = new Map<
     string,
@@ -63,13 +75,18 @@ export function WorkspaceMembersPage({
       owner: m.role === 'owner',
       enabled: m.enabled,
     })
-  for (const o of owners)
-    members.set(o.user, {
-      member: members.get(o.user)?.member,
-      profile: o.profile,
-      owner: true,
-      enabled: o.enabled,
-    })
+  if (!ownerServerApplied) {
+    for (const o of owners)
+      members.set(o.user, {
+        member: members.get(o.user)?.member,
+        profile: o.profile,
+        owner: true,
+        enabled: o.enabled,
+      })
+  }
+  const tableList: MemberListQuery | undefined = list
+    ? { ...list, serverApplied: ownerServerApplied }
+    : undefined
   const rows = Array.from(members, ([user, person]) => ({
     key: user,
     profile: person.profile,
@@ -95,8 +112,11 @@ export function WorkspaceMembersPage({
       <ActionNotice result={result} />
       <MembersTable
         ariaLabel="Members"
+        title="Members"
         currentUser={w.currentUser}
         rows={rows}
+        list={tableList}
+        pageParams={['members', 'owners']}
         titleInfo={
           !owner && (
             <InfoTip ariaLabel="About members">
@@ -108,6 +128,8 @@ export function WorkspaceMembersPage({
           owner && (
             <AddMembersDialog
               candidates={candidates}
+              organizationEmails={organizationEmails}
+              disabledEmails={disabledEmails}
               currentUser={w.currentUser}
               disabled={!active}
               form={form}
@@ -118,15 +140,15 @@ export function WorkspaceMembersPage({
           )
         }
       />
-      {(nextMembers || nextOwners) && (
+      {(nextMembers || (!ownerServerApplied && nextOwners)) && (
         <div className={styles.row}>
           {nextMembers && (
-            <Button.InternalLink to={`${path}?members=${encodeURIComponent(nextMembers)}`}>
+            <Button.InternalLink to={pageHref('members', nextMembers, path)}>
               Next members
             </Button.InternalLink>
           )}
-          {nextOwners && (
-            <Button.InternalLink to={`${path}?owners=${encodeURIComponent(nextOwners)}`}>
+          {!ownerServerApplied && nextOwners && (
+            <Button.InternalLink to={pageHref('owners', nextOwners, path)}>
               Next owners
             </Button.InternalLink>
           )}
@@ -214,10 +236,13 @@ function MembershipActions({
           <>
             <div className={styles.roleField}>
               <Typography.BodySmallStrong as="span">Role</Typography.BodySmallStrong>
-              <RoleField
-                label={`Role for ${personLabel(m.profile)}`}
-                defaultValue={m.role}
-                fullWidth
+              <Picker
+                ariaLabel={`Role for ${personLabel(m.profile)}`}
+                announceValue
+                fill
+                name="role"
+                options={ROLE_OPTIONS}
+                value={role}
                 onChange={setRole}
               />
             </div>

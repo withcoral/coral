@@ -90,16 +90,23 @@ trait ConfiguredSetupFixture {
     async fn create_configured_setup(
         &mut self,
         input: tonic::Request<management::CreateProviderSetupRequest>,
+    ) -> Result<tonic::Response<management::ProviderSetup>, tonic::Status> {
+        self.create_authorized_setup(input, "").await
+    }
+
+    async fn create_authorized_setup(
+        &mut self,
+        input: tonic::Request<management::CreateProviderSetupRequest>,
+        credential: &str,
     ) -> Result<tonic::Response<management::ProviderSetup>, tonic::Status>;
 }
 
 impl ConfiguredSetupFixture for SetupClient {
-    async fn create_configured_setup(
+    async fn create_authorized_setup(
         &mut self,
         input: tonic::Request<management::CreateProviderSetupRequest>,
+        credential: &str,
     ) -> Result<tonic::Response<management::ProviderSetup>, tonic::Status> {
-        let mut input = input;
-        let credential = std::mem::take(&mut input.get_mut().discovery_credential);
         let metadata = input.metadata().clone();
         let response = self.create_provider_setup(input).await?;
         let setup = response.get_ref();
@@ -146,7 +153,7 @@ impl ConfiguredSetupFixture for SetupClient {
                         .unwrap()
                         .revision,
                     name: confirmed.get_ref().name.clone(),
-                    credential_values: token_values(&credential),
+                    credential_values: token_values(credential),
                     publish: None,
                 });
             *authorization.metadata_mut() = metadata;
@@ -898,8 +905,7 @@ async fn members_cannot_prepare_setups_and_malformed_names_are_safe() {
 /// coral-provider owns when configuration must be confirmed
 /// (`anonymous_mcp_catalog_still_requires_explicit_configuration_confirmation`,
 /// `mcp_without_a_challenge_offers_explicit_bearer_without_fabricating_oauth`).
-/// This checks the review projection, the adapter's discovery-credential rule,
-/// and the refused authorization.
+/// This checks the review projection and the refused authorization.
 #[tokio::test]
 async fn configuration_review_precedes_credentials_and_refuses_early_authorization() {
     let f = Fixture::new().await;
@@ -908,19 +914,6 @@ async fn configuration_review_precedes_credentials_and_refuses_early_authorizati
     let parent = format!("workspaces/{}", f.workspace.id());
     let mut setups = f.setups();
     let input = || Input::McpUrl(format!("{}/mcp", server.uri()));
-    let rejected = setups
-        .create_provider_setup(request(
-            management::CreateProviderSetupRequest {
-                discovery_credential: TOKEN.into(),
-                ..setup_request(parent.clone(), input())
-            },
-            &token,
-            "reef",
-        ))
-        .await
-        .unwrap_err();
-    assert_eq!(rejected.code(), tonic::Code::InvalidArgument);
-    assert!(!format!("{rejected:?}").contains(TOKEN));
     let setup = setups
         .create_provider_setup(request(setup_request(parent, input()), &token, "reef"))
         .await
@@ -1144,17 +1137,17 @@ async fn published_mcp(f: &Fixture, token: &str, server: &MockServer) -> String 
     let parent = format!("workspaces/{}", f.workspace.id());
     let setup = f
         .setups()
-        .create_configured_setup(request(
-            management::CreateProviderSetupRequest {
-                discovery_credential: TOKEN.into(),
-                ..setup_request(
+        .create_authorized_setup(
+            request(
+                setup_request(
                     parent.clone(),
                     Input::McpUrl(format!("{}/mcp", server.uri())),
-                )
-            },
-            token,
-            "reef",
-        ))
+                ),
+                token,
+                "reef",
+            ),
+            TOKEN,
+        )
         .await
         .unwrap()
         .into_inner();
@@ -1226,17 +1219,17 @@ async fn mcp_url_with_a_discovery_credential_publishes_a_fixed_route_without_ech
     let parent = format!("workspaces/{}", f.workspace.id());
     let mut setups = f.setups();
     let setup = setups
-        .create_configured_setup(request(
-            management::CreateProviderSetupRequest {
-                discovery_credential: TOKEN.into(),
-                ..setup_request(
+        .create_authorized_setup(
+            request(
+                setup_request(
                     parent.clone(),
                     Input::McpUrl(format!("{}/mcp", server.uri())),
-                )
-            },
-            &token,
-            "reef",
-        ))
+                ),
+                &token,
+                "reef",
+            ),
+            TOKEN,
+        )
         .await
         .unwrap()
         .into_inner();
@@ -1278,17 +1271,17 @@ async fn mcp_url_with_a_discovery_credential_publishes_a_fixed_route_without_ech
     assert!(!format!("{publication:?}").contains(TOKEN));
     // A refused credential returns safe review progress, never credential material.
     let refused = setups
-        .create_configured_setup(request(
-            management::CreateProviderSetupRequest {
-                discovery_credential: "wrong-canary".into(),
-                ..setup_request(
+        .create_authorized_setup(
+            request(
+                setup_request(
                     format!("workspaces/{}", f.workspace.id()),
                     Input::McpUrl(format!("{}/mcp", server.uri())),
-                )
-            },
-            &token,
-            "reef",
-        ))
+                ),
+                &token,
+                "reef",
+            ),
+            "wrong-canary",
+        )
         .await
         .unwrap()
         .into_inner();
@@ -1699,6 +1692,149 @@ async fn tool_reads_project_the_catalog_and_bound_their_pages() {
         (oversized.code(), error_reason(&oversized).as_str()),
         (tonic::Code::InvalidArgument, "INVALID_ARGUMENT")
     );
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one two-tool catalog checks plain cursors and cross-scope tokens across both tool list RPCs"
+)]
+async fn tool_and_tool_access_pages_accept_plain_keys_and_refuse_cross_scope_tokens() {
+    let f = Fixture::new().await;
+    let token = f.token(&f.owner, "reef");
+    let mut two_tools: Value = serde_json::from_str(&openapi_document(false)).unwrap();
+    two_tools["paths"]["/alerts"] = json!({
+        "get": {
+            "operationId": "getAlerts",
+            "responses": {"200": {"description": "Alerts"}}
+        }
+    });
+    let two = publish_workspace_document(
+        &f,
+        &token,
+        two_tools.to_string(),
+        &format!("workspaces/{}", f.workspace.id()),
+        "b0000000-0000-4000-8000-000000000013",
+    )
+    .await
+    .provider;
+    let list_tools = |caller: &str, page_size: i32, page_token: String| {
+        request(
+            management::ListToolsRequest {
+                parent: two.clone(),
+                page_size,
+                page_token,
+            },
+            caller,
+            "reef",
+        )
+    };
+    let list_access = |caller: &str, page_size: i32, page_token: String| {
+        request(
+            management::ListToolAccessRequest {
+                parent: two.clone(),
+                page_size,
+                page_token,
+            },
+            caller,
+            "reef",
+        )
+    };
+
+    let t1 = f
+        .providers()
+        .list_tools(list_tools(&token, 1, String::new()))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(t1.tools[0].relative_path, "getAlerts");
+    let t2 = f
+        .providers()
+        .list_tools(list_tools(&token, 1, t1.next_page_token.clone()))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        (
+            t2.tools[0].relative_path.as_str(),
+            t2.next_page_token.as_str()
+        ),
+        ("getForecast", "")
+    );
+    assert_eq!(
+        f.providers()
+            .list_tools(list_tools(&token, 1, "getAlerts".into()))
+            .await
+            .unwrap()
+            .into_inner(),
+        t2
+    );
+
+    let a1 = f
+        .policies()
+        .list_tool_access(list_access(&token, 1, String::new()))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(a1.tools[0].relative_path, "getAlerts");
+    let a2 = f
+        .policies()
+        .list_tool_access(list_access(&token, 1, a1.next_page_token.clone()))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        (
+            a2.tools[0].relative_path.as_str(),
+            a2.next_page_token.as_str()
+        ),
+        ("getForecast", "")
+    );
+    assert_eq!(
+        f.policies()
+            .list_tool_access(list_access(&token, 1, "getAlerts".into()))
+            .await
+            .unwrap()
+            .into_inner(),
+        a2
+    );
+
+    let member = f.token(&f.member, "reef");
+    for rejected in [
+        f.providers()
+            .list_tools(list_tools(&token, 101, String::new()))
+            .await
+            .unwrap_err(),
+        f.providers()
+            .list_tools(list_tools(&token, 1, a1.next_page_token.clone()))
+            .await
+            .unwrap_err(),
+        f.providers()
+            .list_tools(list_tools(&member, 1, t1.next_page_token.clone()))
+            .await
+            .unwrap_err(),
+        f.providers()
+            .list_tools(list_tools(&token, 1, "bad\0key".into()))
+            .await
+            .unwrap_err(),
+        f.policies()
+            .list_tool_access(list_access(&token, 1, t1.next_page_token))
+            .await
+            .unwrap_err(),
+        f.policies()
+            .list_tool_access(list_access(&member, 1, a1.next_page_token))
+            .await
+            .unwrap_err(),
+        f.policies()
+            .list_tool_access(list_access(&token, 1, "bad\0key".into()))
+            .await
+            .unwrap_err(),
+    ] {
+        assert_eq!(
+            (rejected.code(), error_reason(&rejected).as_str()),
+            (tonic::Code::InvalidArgument, "INVALID_ARGUMENT")
+        );
+    }
 }
 
 /// Catches: a widening warning listed beside the reason a Tool cannot run,

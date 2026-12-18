@@ -20,16 +20,12 @@
 //! - [`ToolPolicyModule::set_access_states_by_call_path`] atomically
 //!   changes 1–100 exact decisions, each named by its complete Call Path,
 //!   for a Program: never a Built-in Tool's.
-//! - [`discovery_decision_in_transaction`] reads one exact current decision
-//!   without a lock or a policy write, as when Run inspects an approval.
 //! - [`exact_tool_rules_in_transaction`] reads every exact rule of one
 //!   Workspace, so discovery decides all its Tools from one read.
 //! - [`invocation_decision_in_transaction`] decides an exact retained Tool
 //!   for the read snapshot that resolves a Tool call, and rechecks it inside
 //!   Run-owned held recheck and Policy Enforcement Point transactions,
 //!   holding the explicit rule shared when asked to.
-//! - [`ToolPolicyModule::list_lifecycle_events`] exposes safe policy-domain
-//!   Administrative Lifecycle Events.
 //! - [`remove_authored_tool_rules_in_transaction`] removes the exact rules
 //!   of removed Private and Shared Tools inside the transaction that removes
 //!   them.
@@ -72,10 +68,13 @@ pub use sub_agent::{
     start_sub_agent_off_in_transaction, sub_agent_is_on_in_transaction,
     turn_sub_agent_off_in_transaction,
 };
+#[cfg(any(test, feature = "test-fixtures"))]
+pub use types::{AdministrativeLifecycleEvent, LifecycleAction, LifecycleOutcome};
 pub use types::{
-    AdministrativeLifecycleEvent, ExactToolRules, LifecycleAction, LifecycleOutcome, ListedTool,
-    PrivateToolOwner, ToolPolicyDecision, ToolPolicyTarget,
+    ExactToolRules, ListedTool, PrivateToolOwner, ToolPolicyDecision, ToolPolicyTarget,
 };
+#[cfg(not(any(test, feature = "test-fixtures")))]
+pub(crate) use types::{LifecycleAction, LifecycleOutcome};
 
 /// Exact Workspace Tool-policy Module.
 #[derive(Clone)]
@@ -190,11 +189,10 @@ impl ToolPolicyModule {
     /// Reads one catalog page of a Provider with each listed Tool's current
     /// decision, in Tool Key order. It leaves out each Tool `actor` does not
     /// reach. Authority, the catalog and explicit rules share one read
-    /// snapshot, and a full page carries one lookahead row. In the Private
-    /// Provider the page holds the Private Tools whose rules `actor` may
-    /// read: its own and, for an Owner, every Agent's, each naming its Agent.
-    /// In the Shared Provider it holds the Workspace's live Shared Tools,
-    /// the same for every reader.
+    /// snapshot. In the Private Provider the page holds the Private Tools
+    /// whose rules `actor` may read: its own and, for an Owner, every Agent's,
+    /// each naming its Agent. In the Shared Provider it holds the Workspace's
+    /// live Shared Tools, the same for every reader.
     ///
     /// # Errors
     /// Rejects lost authority, a Provider `actor` may not inspect, an invalid
@@ -204,9 +202,8 @@ impl ToolPolicyModule {
         actor: &AuthenticatedUser,
         workspace: &WorkspaceId,
         provider: &coral_provider::ProviderId,
-        after: Option<&ToolKey>,
-        page_size: u32,
-    ) -> Result<Vec<ListedTool>, Error> {
+        request: &coral_db::PageRequest<ToolKey>,
+    ) -> Result<coral_db::Page<ListedTool, ToolKey>, Error> {
         let mut transaction = self.database.begin_read_snapshot().await?;
         let evidence = self
             .workspaces
@@ -220,11 +217,15 @@ impl ToolPolicyModule {
             actor,
             &evidence,
             provider,
-            after,
-            page_size,
+            request.after.as_ref(),
+            request.size.get(),
         )
         .await?;
-        let keys: Vec<_> = listings
+        let page = coral_db::Page::from_lookahead(listings, request.size, |(tool, _agent)| {
+            tool.key.clone()
+        });
+        let keys: Vec<_> = page
+            .items
             .iter()
             .map(|(tool, _agent)| tool.key.clone())
             .collect();
@@ -235,7 +236,8 @@ impl ToolPolicyModule {
                 .await?
         };
         transaction.rollback().await?;
-        Ok(listings
+        let items = page
+            .items
             .into_iter()
             .map(|(listing, agent)| {
                 let target =
@@ -248,7 +250,11 @@ impl ToolPolicyModule {
                     agent,
                 }
             })
-            .collect())
+            .collect();
+        Ok(coral_db::Page {
+            items,
+            next_after: page.next_after,
+        })
     }
 
     /// Returns every exact rule a Workspace Owner set that applies to one
@@ -309,17 +315,33 @@ impl ToolPolicyModule {
                     })
                 }
                 ProviderCallRoot::Shared => {
-                    shared_tool_paths_in_transaction(&mut transaction, workspace_id).await?
+                    let keys: Vec<_> = by_key.keys().cloned().collect();
+                    coral_tools::shared_tool_paths_in_transaction(
+                        &mut transaction,
+                        workspace_id,
+                        &keys,
+                    )
+                    .await
+                    .map_err(tools_error)?
+                    .into_iter()
+                    .map(|(key, path)| (key, path.as_str().to_owned()))
+                    .collect()
                 }
                 ProviderCallRoot::Private
                     if owner.takes_rule_on(coral_catalog::AuthoredToolKind::Private) =>
                 {
-                    own_private_tool_paths_in_transaction(
+                    let keys: Vec<_> = by_key.keys().cloned().collect();
+                    coral_tools::own_private_tool_paths_in_transaction(
                         &mut transaction,
                         workspace_id,
                         actor.principal(),
+                        &keys,
                     )
-                    .await?
+                    .await
+                    .map_err(tools_error)?
+                    .into_iter()
+                    .map(|(key, path)| (key, path.as_str().to_owned()))
+                    .collect()
                 }
                 ProviderCallRoot::Private => BTreeMap::new(),
             };
@@ -602,6 +624,7 @@ impl ToolPolicyModule {
     /// # Errors
     ///
     /// Requires current Workspace Owner authority.
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub async fn list_lifecycle_events(
         &self,
         actor: &AuthenticatedUser,
@@ -780,68 +803,6 @@ fn within(call_path: &str, under: &str) -> bool {
 /// under `root`, or `root` under `under`.
 fn overlaps(root: &str, under: &str) -> bool {
     within(root, under) || within(under, root)
-}
-
-/// How many authored Tools one page of a path read holds.
-const AUTHORED_TOOL_PATH_PAGE: u32 = 100;
-
-/// The path relative to `coral.shared` of each live Shared Tool of the
-/// Workspace, by Tool Key.
-async fn shared_tool_paths_in_transaction(
-    transaction: &mut coral_db::Transaction<'_>,
-    workspace_id: &WorkspaceId,
-) -> Result<BTreeMap<ToolKey, String>, Error> {
-    let mut paths = BTreeMap::new();
-    let mut after = None;
-    loop {
-        let page = coral_tools::shared_tool_default_page_in_transaction(
-            transaction,
-            workspace_id,
-            after.as_ref(),
-            AUTHORED_TOOL_PATH_PAGE,
-        )
-        .await
-        .map_err(tools_error)?;
-        let more = page.len() > AUTHORED_TOOL_PATH_PAGE as usize;
-        for tool in page.into_iter().take(AUTHORED_TOOL_PATH_PAGE as usize) {
-            after = Some(tool.key().clone());
-            paths.insert(tool.key().clone(), tool.path().as_str().to_owned());
-        }
-        if !more {
-            return Ok(paths);
-        }
-    }
-}
-
-/// The path relative to `coral.private` of each of `principal`'s own
-/// current Private Tools, by Tool Key.
-async fn own_private_tool_paths_in_transaction(
-    transaction: &mut coral_db::Transaction<'_>,
-    workspace_id: &WorkspaceId,
-    principal: &coral_workspace::Principal,
-) -> Result<BTreeMap<ToolKey, String>, Error> {
-    let mut paths = BTreeMap::new();
-    let mut after = None;
-    loop {
-        let page = coral_tools::readable_page_in_transaction(
-            transaction,
-            workspace_id,
-            principal,
-            coral_tools::PrivateToolScope::Own,
-            after.as_ref(),
-            AUTHORED_TOOL_PATH_PAGE,
-        )
-        .await
-        .map_err(tools_error)?;
-        let more = page.len() > AUTHORED_TOOL_PATH_PAGE as usize;
-        for tool in page.into_iter().take(AUTHORED_TOOL_PATH_PAGE as usize) {
-            after = Some(tool.key().clone());
-            paths.insert(tool.key().clone(), tool.path().as_str().to_owned());
-        }
-        if !more {
-            return Ok(paths);
-        }
-    }
 }
 
 /// The policy target of the authored Tool of `kind` at `relative`, as a
@@ -1059,27 +1020,6 @@ impl PrivateToolReach {
             }
         }
     }
-}
-
-/// Reads one exact current Tool decision without holding it.
-///
-/// The caller owns a coherent read transaction and supplies the policy facts
-/// from current structurally available Provider authoring material. This
-/// facet does not lock or write policy and does not independently resolve
-/// Provider persistence.
-///
-/// # Errors
-///
-/// Returns a corrupt-data or persistence failure.
-pub async fn discovery_decision_in_transaction(
-    transaction: &mut coral_db::Transaction<'_>,
-    target: &ToolPolicyTarget,
-    current: ToolPolicyFacts,
-) -> Result<ToolPolicyDecision, Error> {
-    let explicit =
-        repository::access_state_in_transaction(transaction, target, coral_db::RowLock::None)
-            .await?;
-    Ok(resolved_decision(target, current, explicit))
 }
 
 /// Reads every exact Tool rule of one Workspace for Universal Search.

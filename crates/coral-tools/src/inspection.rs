@@ -113,34 +113,6 @@ impl PrivateToolInspection {
         Ok(page)
     }
 
-    /// Lists one Workspace-owned Agent's current Private Tools for a Workspace Owner.
-    ///
-    /// The Agent's stable identity is an inspection target, never an authoring
-    /// identity for the calling User.
-    ///
-    /// # Errors
-    ///
-    /// Requires Workspace Owner authority and returns authority or
-    /// persistence failures.
-    pub async fn list_agent(
-        &self,
-        actor: &AuthenticatedPrincipal,
-        workspace_id: &WorkspaceId,
-        agent_id: &PrincipalId,
-    ) -> Result<Vec<PrivateTool>, Error> {
-        let user = actor.authenticated_user().ok_or(Error::PermissionDenied(
-            "only a Workspace Owner can inspect Agent Private Tools",
-        ))?;
-        let mut transaction = self.database.begin_read_snapshot().await?;
-        self.authorize_agent_inspection_in_transaction(&mut transaction, user, workspace_id)
-            .await?;
-        let agent = Principal::from_parts(agent_id.clone(), PrincipalKind::Agent);
-        let tools =
-            repository::list_current_in_transaction(&mut transaction, workspace_id, &agent).await?;
-        transaction.commit().await?;
-        Ok(tools)
-    }
-
     /// Returns one Workspace-owned Agent Private Tool to a Workspace Owner.
     ///
     /// # Errors

@@ -192,7 +192,7 @@ async fn an_invocation_sends_the_stores_current_value_and_a_rotated_one_next() {
 async fn an_invocation_enforcement_denies_never_reads_the_store() {
     let mut backed = store_backed(Arc::new(ImmediateEngine)).await;
     let (gate, release) = EnforcementGate::blocking();
-    backed.runs.invocation_observer = gate.clone();
+    backed.runs.set_invocation_observer(gate.clone());
     backed.runs = backed.fixture.served(backed.runs.clone()).await;
     let reads = backed.store.reads();
     let started = backed
@@ -283,7 +283,7 @@ async fn changing_a_reference_stops_a_pending_invocation() {
     let mut backed = store_backed(Arc::new(ImmediateEngine)).await;
     backed.store.set("team/other", "token", "other-canary");
     let (gate, release) = EnforcementGate::blocking();
-    backed.runs.invocation_observer = gate.clone();
+    backed.runs.set_invocation_observer(gate.clone());
     backed.runs = backed.fixture.served(backed.runs.clone()).await;
     let started = backed
         .runs

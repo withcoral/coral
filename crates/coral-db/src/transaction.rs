@@ -115,6 +115,43 @@ enum TransactionBackend {
     Postgres(sqlx::Transaction<'static, Postgres>),
 }
 
+/// Dispatches an operation uniformly across the SQLite and Postgres transaction
+/// variants.
+macro_rules! with_transaction {
+    ($backend:expr, |$tx:ident| $body:expr) => {
+        match $backend {
+            TransactionBackend::Sqlite($tx) => $body,
+            TransactionBackend::Postgres($tx) => $body,
+        }
+    };
+    ($backend:expr, |$tx:ident, $db:ident| $body:expr) => {
+        match $backend {
+            TransactionBackend::Sqlite($tx) => {
+                type $db = Sqlite;
+                $body
+            }
+            TransactionBackend::Postgres($tx) => {
+                type $db = Postgres;
+                $body
+            }
+        }
+    };
+    ($backend:expr, |$tx:ident, $db:ident, $builder:ident| $body:expr) => {
+        match $backend {
+            TransactionBackend::Sqlite($tx) => {
+                type $db = Sqlite;
+                let $builder = sea_query::SqliteQueryBuilder;
+                $body
+            }
+            TransactionBackend::Postgres($tx) => {
+                type $db = Postgres;
+                let $builder = sea_query::PostgresQueryBuilder;
+                $body
+            }
+        }
+    };
+}
+
 impl Database {
     /// Begins a short read-write transaction.
     ///
@@ -329,10 +366,7 @@ impl Transaction<'_> {
     /// Returns a backend rollback error.
     pub async fn rollback(mut self) -> Result<(), Error> {
         self.measure.outcome = Some(TransactionOutcome::RolledBack);
-        match self.backend {
-            TransactionBackend::Sqlite(transaction) => transaction.rollback().await?,
-            TransactionBackend::Postgres(transaction) => transaction.rollback().await?,
-        }
+        with_transaction!(self.backend, |transaction| transaction.rollback().await?);
         Ok(())
     }
 
@@ -370,22 +404,13 @@ impl Transaction<'_> {
         S: SqlxBinder,
     {
         self.statements.sent();
-        match &mut self.backend {
-            TransactionBackend::Sqlite(transaction) => {
-                let (sql, values) = statement.build_sqlx(sea_query::SqliteQueryBuilder);
-                let result = sqlx::query_with::<Sqlite, _>(sqlx::AssertSqlSafe(sql), values)
-                    .execute(&mut **transaction)
-                    .await?;
-                Ok(result.rows_affected())
-            }
-            TransactionBackend::Postgres(transaction) => {
-                let (sql, values) = statement.build_sqlx(sea_query::PostgresQueryBuilder);
-                let result = sqlx::query_with::<Postgres, _>(sqlx::AssertSqlSafe(sql), values)
-                    .execute(&mut **transaction)
-                    .await?;
-                Ok(result.rows_affected())
-            }
-        }
+        with_transaction!(&mut self.backend, |transaction, Db, builder| {
+            let (sql, values) = statement.build_sqlx(builder);
+            let result = sqlx::query_with::<Db, _>(sqlx::AssertSqlSafe(sql), values)
+                .execute(&mut **transaction)
+                .await?;
+            Ok(result.rows_affected())
+        })
     }
 
     /// Executes one statement written for this transaction's backend, with
@@ -405,20 +430,12 @@ impl Transaction<'_> {
     ) -> Result<u64, Error> {
         let values = sea_query_sqlx::SqlxValues(values);
         self.statements.sent();
-        let rows = match &mut self.backend {
-            TransactionBackend::Sqlite(transaction) => {
-                sqlx::query_with::<Sqlite, _>(sqlx::AssertSqlSafe(sql), values)
-                    .execute(&mut **transaction)
-                    .await?
-                    .rows_affected()
-            }
-            TransactionBackend::Postgres(transaction) => {
-                sqlx::query_with::<Postgres, _>(sqlx::AssertSqlSafe(sql), values)
-                    .execute(&mut **transaction)
-                    .await?
-                    .rows_affected()
-            }
-        };
+        let rows = with_transaction!(&mut self.backend, |transaction, Db| {
+            sqlx::query_with::<Db, _>(sqlx::AssertSqlSafe(sql), values)
+                .execute(&mut **transaction)
+                .await?
+                .rows_affected()
+        });
         Ok(rows)
     }
 
@@ -441,20 +458,12 @@ impl Transaction<'_> {
     {
         let values = sea_query_sqlx::SqlxValues(values);
         self.statements.sent();
-        match &mut self.backend {
-            TransactionBackend::Sqlite(transaction) => {
-                sqlx::query_as_with::<Sqlite, T, _>(sqlx::AssertSqlSafe(sql), values)
-                    .fetch_all(&mut **transaction)
-                    .await
-                    .map_err(Into::into)
-            }
-            TransactionBackend::Postgres(transaction) => {
-                sqlx::query_as_with::<Postgres, T, _>(sqlx::AssertSqlSafe(sql), values)
-                    .fetch_all(&mut **transaction)
-                    .await
-                    .map_err(Into::into)
-            }
-        }
+        with_transaction!(&mut self.backend, |transaction, Db| {
+            sqlx::query_as_with::<Db, T, _>(sqlx::AssertSqlSafe(sql), values)
+                .fetch_all(&mut **transaction)
+                .await
+                .map_err(Into::into)
+        })
     }
 
     /// Executes a script of one or more statements written for this
@@ -469,18 +478,11 @@ impl Transaction<'_> {
     /// Returns the first backend statement error.
     pub async fn execute_script(&mut self, script: &str) -> Result<(), Error> {
         self.statements.sent();
-        match &mut self.backend {
-            TransactionBackend::Sqlite(transaction) => {
-                sqlx::raw_sql(sqlx::AssertSqlSafe(script))
-                    .execute(&mut **transaction)
-                    .await?;
-            }
-            TransactionBackend::Postgres(transaction) => {
-                sqlx::raw_sql(sqlx::AssertSqlSafe(script))
-                    .execute(&mut **transaction)
-                    .await?;
-            }
-        }
+        with_transaction!(&mut self.backend, |transaction| {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(script))
+                .execute(&mut **transaction)
+                .await?;
+        });
         Ok(())
     }
 
@@ -605,22 +607,13 @@ impl Transaction<'_> {
         for<'row> T: FromRow<'row, PgRow>,
     {
         self.statements.sent();
-        match &mut self.backend {
-            TransactionBackend::Sqlite(transaction) => {
-                let (sql, values) = statement.build_sqlx(sea_query::SqliteQueryBuilder);
-                sqlx::query_as_with::<Sqlite, T, _>(sqlx::AssertSqlSafe(sql), values)
-                    .fetch_optional(&mut **transaction)
-                    .await
-                    .map_err(Into::into)
-            }
-            TransactionBackend::Postgres(transaction) => {
-                let (sql, values) = statement.build_sqlx(sea_query::PostgresQueryBuilder);
-                sqlx::query_as_with::<Postgres, T, _>(sqlx::AssertSqlSafe(sql), values)
-                    .fetch_optional(&mut **transaction)
-                    .await
-                    .map_err(Into::into)
-            }
-        }
+        with_transaction!(&mut self.backend, |transaction, Db, builder| {
+            let (sql, values) = statement.build_sqlx(builder);
+            sqlx::query_as_with::<Db, T, _>(sqlx::AssertSqlSafe(sql), values)
+                .fetch_optional(&mut **transaction)
+                .await
+                .map_err(Into::into)
+        })
     }
 
     /// Fetches and fully materializes all matching rows in this transaction.
@@ -635,22 +628,13 @@ impl Transaction<'_> {
         for<'row> T: FromRow<'row, PgRow>,
     {
         self.statements.sent();
-        match &mut self.backend {
-            TransactionBackend::Sqlite(transaction) => {
-                let (sql, values) = statement.build_sqlx(sea_query::SqliteQueryBuilder);
-                sqlx::query_as_with::<Sqlite, T, _>(sqlx::AssertSqlSafe(sql), values)
-                    .fetch_all(&mut **transaction)
-                    .await
-                    .map_err(Into::into)
-            }
-            TransactionBackend::Postgres(transaction) => {
-                let (sql, values) = statement.build_sqlx(sea_query::PostgresQueryBuilder);
-                sqlx::query_as_with::<Postgres, T, _>(sqlx::AssertSqlSafe(sql), values)
-                    .fetch_all(&mut **transaction)
-                    .await
-                    .map_err(Into::into)
-            }
-        }
+        with_transaction!(&mut self.backend, |transaction, Db, builder| {
+            let (sql, values) = statement.build_sqlx(builder);
+            sqlx::query_as_with::<Db, T, _>(sqlx::AssertSqlSafe(sql), values)
+                .fetch_all(&mut **transaction)
+                .await
+                .map_err(Into::into)
+        })
     }
 }
 

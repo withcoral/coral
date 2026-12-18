@@ -8,11 +8,13 @@ use sea_query::{Cond, Expr, ExprTrait as _, Iden, Order, Query};
 use sqlx::FromRow;
 
 use crate::Error;
+#[cfg(any(test, feature = "test-fixtures"))]
+use crate::types::AdministrativeLifecycleEvent;
 use crate::types::{
     AUTHORED_TOOL_DIAGNOSTIC_MAX_COUNT, AUTHORED_TOOL_DIAGNOSTIC_MESSAGE_MAX_BYTES,
-    AdministrativeLifecycleEvent, AuthoredToolDeclaration, AuthoredToolDeclarationFieldProjection,
-    AuthoredToolDescription, AuthoredToolDiagnostic, AuthoredToolSource, LifecycleAction,
-    LifecycleOutcome, PrivateTool, PrivateToolId, PrivateToolPath, PrivateToolSummary,
+    AuthoredToolDeclaration, AuthoredToolDeclarationFieldProjection, AuthoredToolDescription,
+    AuthoredToolDiagnostic, AuthoredToolSource, LifecycleAction, LifecycleOutcome, PrivateTool,
+    PrivateToolId, PrivateToolPath, PrivateToolSummary,
 };
 
 #[derive(Iden)]
@@ -147,6 +149,7 @@ impl PrivateToolSummaryRow {
     }
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 #[derive(Debug, FromRow)]
 struct LifecycleEventRow {
     workspace_id: String,
@@ -161,6 +164,7 @@ struct LifecycleEventRow {
     trace_id: String,
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 impl LifecycleEventRow {
     fn decode(self) -> Result<AdministrativeLifecycleEvent, Error> {
         let workspace_id = WorkspaceId::parse(&self.workspace_id).map_err(|_error| {
@@ -311,6 +315,46 @@ pub(crate) async fn list_current_records_in_transaction(
     rows.into_iter()
         .map(|row| row.decode(workspace_id, principal))
         .collect()
+}
+
+/// How many Tool Keys one path read binds, well under SQLite's parameter
+/// limit alongside the Workspace and Principal predicates.
+const TOOLS_PER_STATEMENT: usize = 500;
+
+/// The path relative to `coral.private` of each of `tools` that names one of
+/// `principal`'s own current Private Tools in the Workspace, by Tool Key.
+pub(crate) async fn own_tool_paths_in_transaction(
+    transaction: &mut Transaction<'_>,
+    workspace_id: &WorkspaceId,
+    principal: &Principal,
+    tools: &[coral_catalog::ToolKey],
+) -> Result<BTreeMap<coral_catalog::ToolKey, PrivateToolPath>, Error> {
+    if tools.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let mut paths = BTreeMap::new();
+    for chunk in tools.chunks(TOOLS_PER_STATEMENT) {
+        let mut statement = owned_statement(
+            workspace_id,
+            principal,
+            [PrivateToolRecords::Id, PrivateToolRecords::Path],
+        );
+        statement.and_where(
+            Expr::col(PrivateToolRecords::Id)
+                .is_in(chunk.iter().map(coral_catalog::ToolKey::as_str)),
+        );
+        let rows: Vec<(String, String)> = transaction.fetch_all(statement).await?;
+        for (id, path) in rows {
+            let id = PrivateToolId::parse(&id).map_err(|_error| {
+                Error::CorruptData("Private Tool has invalid identity".to_string())
+            })?;
+            let path = PrivateToolPath::parse(&path).map_err(|_error| {
+                Error::CorruptData("Private Tool has invalid path".to_string())
+            })?;
+            paths.insert(id.tool_key(), path);
+        }
+    }
+    Ok(paths)
 }
 
 /// The current declaration of each Private Tool of `principal` at `paths`.
@@ -487,6 +531,7 @@ pub(crate) async fn readable_defaults_in_transaction(
         .collect()
 }
 
+#[cfg(test)]
 pub(crate) async fn list_current_in_transaction(
     transaction: &mut Transaction<'_>,
     workspace_id: &WorkspaceId,
@@ -751,6 +796,7 @@ pub(crate) async fn insert_lifecycle_event(
     Ok(())
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 pub(crate) async fn list_lifecycle_events_in_transaction(
     transaction: &mut Transaction<'_>,
     workspace_id: &WorkspaceId,

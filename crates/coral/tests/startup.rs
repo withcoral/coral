@@ -48,18 +48,45 @@ impl Runtime {
         stop_on_stdin_close: bool,
         configure: impl FnOnce(&mut std::process::Command),
     ) -> Self {
+        Self::try_start_with(state_root, stop_on_stdin_close, false, configure)
+            .unwrap_or_else(|stderr| panic!("runtime did not report its MCP listener: {stderr}"))
+    }
+
+    /// Starts a runtime like [`Self::start_with`], optionally capturing stderr
+    /// so callers can inspect startup failures (such as an ephemeral port
+    /// collision) instead of panicking.
+    fn try_start_with(
+        state_root: &Path,
+        stop_on_stdin_close: bool,
+        capture_stderr: bool,
+        configure: impl FnOnce(&mut std::process::Command),
+    ) -> Result<Self, String> {
         let mut command = runtime_command(state_root);
         if stop_on_stdin_close {
             command.env("CORAL_STOP_ON_STDIN_CLOSE", "1");
         }
-        command.stderr(Stdio::null());
+        command.stderr(if capture_stderr {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
         configure(&mut command);
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
-            .expect("spawn runtime");
-        let stdout = child.stdout.take().expect("runtime stdout");
+            .map_err(|error| format!("spawn runtime: {error}"))?;
+        let Some(stdout) = child.stdout.take() else {
+            return Err("runtime stdout pipe missing".to_owned());
+        };
+        let stderr_reader = child.stderr.take().map(|mut stderr| {
+            std::thread::spawn(move || {
+                use std::io::Read as _;
+                let mut output = String::new();
+                drop(stderr.read_to_string(&mut output));
+                output
+            })
+        });
         let (lines_tx, lines_rx) = mpsc::channel();
         // Keep draining stdout so the runtime never blocks on a full pipe.
         std::thread::spawn(move || {
@@ -78,9 +105,19 @@ impl Runtime {
         let deadline = Instant::now() + STARTUP_TIMEOUT;
         runtime.mcp_origin = loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
-            let line = lines_rx
-                .recv_timeout(remaining)
-                .expect("runtime reports its MCP listener");
+            let line = match lines_rx.recv_timeout(remaining) {
+                Ok(line) => line,
+                Err(error) => {
+                    if matches!(error, mpsc::RecvTimeoutError::Timeout) {
+                        drop(runtime.child.kill());
+                    }
+                    drop(runtime.child.wait());
+                    let stderr = stderr_reader
+                        .and_then(|handle| handle.join().ok())
+                        .unwrap_or_default();
+                    return Err(stderr);
+                }
+            };
             runtime.startup_lines.push(line.clone());
             if let Some(endpoint) = line.strip_prefix("Coral gRPC server listening on ") {
                 endpoint.clone_into(&mut runtime.grpc_endpoint);
@@ -97,18 +134,34 @@ impl Runtime {
         };
         // The listener serves before the readiness probe first passes.
         while !runtime.ready() {
-            assert!(
-                Instant::now() < deadline,
-                "runtime MCP listener is not ready"
-            );
+            if Instant::now() >= deadline {
+                return Err("runtime MCP listener is not ready".to_owned());
+            }
             std::thread::sleep(Duration::from_millis(50));
         }
-        runtime
+        Ok(runtime)
     }
 
     fn ready(&self) -> bool {
         reqwest::blocking::get(format!("{}/readyz", self.mcp_origin))
             .is_ok_and(|response| response.status() == reqwest::StatusCode::OK)
+    }
+
+    fn sign_in_mode_lines(&self) -> Vec<&str> {
+        self.startup_lines
+            .iter()
+            .map(String::as_str)
+            .filter(|line| line.starts_with("Coral sign-in mode:"))
+            .collect()
+    }
+
+    fn first_owner_claim_urls(&self) -> Vec<&str> {
+        self.startup_lines
+            .iter()
+            .filter_map(|line| {
+                line.strip_prefix("No organization owner yet. To claim this Coral, open: ")
+            })
+            .collect()
     }
 
     fn close_stdin(&mut self) {
@@ -189,6 +242,194 @@ fn process_reports_its_version_without_starting_the_runtime() {
         ));
 }
 
+/// Writes an authenticated state root with an ephemeral gRPC/MCP bind, the
+/// given auth listener settings, a generated session signing key (if absent),
+/// and `[auth.provider]` set to `provider_toml`.
+fn write_auth_state_root(
+    state_root: &Path,
+    auth_bind: &str,
+    auth_public_url: &str,
+    provider_toml: &str,
+) {
+    std::fs::create_dir_all(state_root).expect("create state root");
+    let key_path = state_root.join("session.key");
+    if !key_path.exists() {
+        std::fs::write(&key_path, coral_test_support::p256_pkcs8()).expect("write session key");
+    }
+    coral_test_support::write_server_config(
+        state_root,
+        &format!(
+            "[listeners.grpc]\nbind = '127.0.0.1:0'\n\
+             [listeners.mcp]\nbind = '127.0.0.1:0'\n\
+             public_url = 'https://mcp.example.test'\n\
+             [listeners.auth]\nbind = '{auth_bind}'\n\
+             public_url = '{auth_public_url}'\n\
+             [listeners.web]\npublic_url = 'https://reef.example.test'\n\
+             [auth]\n[auth.session]\nsigning_key_file = 'session.key'\n\
+             [auth.provider]\n{provider_toml}"
+        ),
+    );
+}
+
+/// [`write_auth_state_root`] with an ephemeral auth listener bind and the
+/// default test `public_url`, for tests that do not dial the auth HTTP server.
+fn write_default_auth_state_root(state_root: &Path, provider_toml: &str) {
+    write_auth_state_root(
+        state_root,
+        "127.0.0.1:0",
+        "https://auth.example.test",
+        provider_toml,
+    );
+}
+
+/// Reserves a free loopback `host:port` so the auth listener can advertise a
+/// concrete loopback `public_url` that tests can reach directly over HTTP.
+fn reserve_loopback_addr() -> std::net::SocketAddr {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral loopback");
+    listener.local_addr().expect("ephemeral loopback addr")
+}
+
+/// Starts an authenticated `coral` binary on `state_root` with stdin-close
+/// shutdown enabled and `CORAL_LOCAL_WEB_URL` cleared.
+fn start_authenticated_runtime(state_root: &Path) -> Runtime {
+    Runtime::start_with(state_root, true, |command| {
+        command.env_remove("CORAL_LOCAL_WEB_URL");
+    })
+}
+
+/// Blocking HTTP client that does not follow redirects, for exercising
+/// authorization-server HTML forms directly.
+fn no_redirect_http_client() -> reqwest::blocking::Client {
+    reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("HTTP client")
+}
+
+/// Whether `stderr` indicates a transient local port collision when binding
+/// the reserved loopback auth address.
+fn is_addr_in_use(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("address already in use")
+        || lower.contains("only one usage of each socket address")
+        || lower.contains("addrinuse")
+}
+
+/// Starts a Built-in Sign-in `coral` binary on `state_root` bound to a
+/// reachable loopback auth origin, retrying with a fresh ephemeral port if
+/// another process claims the reserved port before startup binds it.
+fn start_built_in_runtime(state_root: &Path) -> (Runtime, String) {
+    const MAX_ATTEMPTS: usize = 5;
+    let mut last_stderr = String::new();
+    for attempt in 1..=MAX_ATTEMPTS {
+        let auth_addr = reserve_loopback_addr();
+        let auth_origin = format!("http://{auth_addr}");
+        write_auth_state_root(
+            state_root,
+            &auth_addr.to_string(),
+            &auth_origin,
+            "mode = 'built-in'\n",
+        );
+        match Runtime::try_start_with(state_root, true, true, |command| {
+            command.env_remove("CORAL_LOCAL_WEB_URL");
+        }) {
+            Ok(runtime) => return (runtime, auth_origin),
+            Err(stderr) if is_addr_in_use(&stderr) && attempt < MAX_ATTEMPTS => {
+                last_stderr = stderr;
+            }
+            Err(stderr) => panic!("built-in runtime failed to start: {stderr}"),
+        }
+    }
+    panic!(
+        "built-in runtime could not bind a loopback auth port after {MAX_ATTEMPTS} attempts: {last_stderr}"
+    );
+}
+
+/// Extracts the hidden `ticket` value from an authorization-server HTML form.
+fn extract_hidden_ticket(html: &str) -> String {
+    let marker = r#"name="ticket" value=""#;
+    let (_, after) = html
+        .split_once(marker)
+        .unwrap_or_else(|| panic!("missing hidden ticket input in HTML: {html}"));
+    let (ticket, _) = after
+        .split_once('"')
+        .unwrap_or_else(|| panic!("unterminated ticket attribute in HTML: {html}"));
+    assert!(!ticket.is_empty(), "empty hidden ticket in HTML: {html}");
+    ticket.to_owned()
+}
+
+/// Extracts the `name=value` pair from the response's `Set-Cookie` header.
+fn first_cookie_pair(headers: &reqwest::header::HeaderMap) -> String {
+    let raw = headers
+        .get(reqwest::header::SET_COOKIE)
+        .expect("Set-Cookie header")
+        .to_str()
+        .expect("ASCII Set-Cookie");
+    raw.split(';')
+        .next()
+        .expect("cookie pair")
+        .trim()
+        .to_owned()
+}
+
+/// Loads an authorization-server GET form (`page_url`), checks it with
+/// `check_form`, then submits `fields` plus the sealed `ticket`, `Origin`, and
+/// browser-binding cookie to `post_path`, asserting `"Your password is set"`.
+fn submit_password_form(
+    client: &reqwest::blocking::Client,
+    page_url: &str,
+    post_path: &str,
+    check_form: impl FnOnce(&str),
+    fields: &[(&str, &str)],
+) {
+    let parsed = url::Url::parse(page_url).expect("parse form URL");
+    let origin = parsed.origin().ascii_serialization();
+    let get = client
+        .get(page_url)
+        .send()
+        .unwrap_or_else(|error| panic!("GET {page_url}: {error}"));
+    assert_eq!(get.status(), reqwest::StatusCode::OK);
+    let cookie = first_cookie_pair(get.headers());
+    let body = get.text().expect("form HTML");
+    check_form(&body);
+    let ticket = extract_hidden_ticket(&body);
+
+    let mut form = Vec::with_capacity(fields.len() + 1);
+    form.push(("ticket", ticket.as_str()));
+    form.extend_from_slice(fields);
+    let post = client
+        .post(format!("{origin}{post_path}"))
+        .header(reqwest::header::ORIGIN, &origin)
+        .header(reqwest::header::COOKIE, &cookie)
+        .form(&form)
+        .send()
+        .unwrap_or_else(|error| panic!("POST {origin}{post_path}: {error}"));
+    assert_eq!(post.status(), reqwest::StatusCode::OK);
+    let completed = post.text().expect("completion HTML");
+    assert!(
+        completed.contains("Your password is set"),
+        "unexpected form completion response: {completed}"
+    );
+}
+
+/// Claims the first Organization Owner through the running authorization
+/// server's `/claim` form.
+fn claim_first_owner(
+    client: &reqwest::blocking::Client,
+    claim_url: &str,
+    email: &str,
+    name: &str,
+    password: &str,
+) {
+    submit_password_form(
+        client,
+        claim_url,
+        "/claim",
+        |_| {},
+        &[("email", email), ("name", name), ("password", password)],
+    );
+}
+
 #[test]
 fn runtime_prints_one_stdout_line_naming_the_sign_in_mode_at_start() {
     for (case, provider_toml, expected_line) in [
@@ -209,30 +450,17 @@ fn runtime_prints_one_stdout_line_naming_the_sign_in_mode_at_start() {
             ),
             Some("Coral sign-in mode: oidc"),
         ),
+        (
+            "Built-in Sign-in",
+            Some("mode = 'built-in'\n"),
+            Some("Coral sign-in mode: built-in"),
+        ),
     ] {
         let temp = tempfile::tempdir().expect("temp dir");
         let (state_root, is_authenticated) = match provider_toml {
             Some(provider) => {
                 let state_root = temp.path().join("coral-state");
-                std::fs::create_dir(&state_root).expect("create state root");
-                std::fs::write(
-                    state_root.join("session.key"),
-                    coral_test_support::p256_pkcs8(),
-                )
-                .expect("write session key");
-                coral_test_support::write_server_config(
-                    &state_root,
-                    &format!(
-                        "[listeners.grpc]\nbind = '127.0.0.1:0'\n\
-                         [listeners.mcp]\nbind = '127.0.0.1:0'\n\
-                         public_url = 'https://mcp.example.test'\n\
-                         [listeners.auth]\nbind = '127.0.0.1:0'\n\
-                         public_url = 'https://auth.example.test'\n\
-                         [listeners.web]\npublic_url = 'https://reef.example.test'\n\
-                         [auth]\n[auth.session]\nsigning_key_file = 'session.key'\n\
-                         [auth.provider]\n{provider}"
-                    ),
-                );
+                write_default_auth_state_root(&state_root, provider);
                 (state_root, true)
             }
             None => (local_state_root(&temp), false),
@@ -242,12 +470,7 @@ fn runtime_prints_one_stdout_line_naming_the_sign_in_mode_at_start() {
                 command.env_remove("CORAL_LOCAL_WEB_URL");
             }
         });
-        let mode_lines: Vec<&str> = runtime
-            .startup_lines
-            .iter()
-            .map(String::as_str)
-            .filter(|line| line.starts_with("Coral sign-in mode:"))
-            .collect();
+        let mode_lines = runtime.sign_in_mode_lines();
         match expected_line {
             Some(expected) => assert_eq!(
                 mode_lines,
@@ -266,6 +489,233 @@ fn runtime_prints_one_stdout_line_naming_the_sign_in_mode_at_start() {
             .expect("runtime stops after stdin closes");
         assert_eq!(status.code(), Some(0), "{case}: {status}");
     }
+}
+
+/// Starting the `coral` binary with `mode = "built-in"` prints the sign-in
+/// mode line and the first-Owner claim link while unclaimed; once the first
+/// Owner claims the deployment, restarting prints the mode line with no claim
+/// link (#3608, ADR 0045).
+#[test]
+fn built_in_sign_in_prints_mode_and_claim_link_until_first_owner_claims() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let state_root = temp.path().join("coral-state");
+    let client = no_redirect_http_client();
+
+    let (mut unclaimed, auth_origin) = start_built_in_runtime(&state_root);
+    assert_eq!(
+        unclaimed.sign_in_mode_lines(),
+        ["Coral sign-in mode: built-in"]
+    );
+    let claim_urls = unclaimed.first_owner_claim_urls();
+    let &[claim_url] = claim_urls.as_slice() else {
+        panic!(
+            "expected one first-Owner claim link, got {:?} in {:?}",
+            claim_urls, unclaimed.startup_lines
+        );
+    };
+    assert!(
+        claim_url.starts_with(&format!("{auth_origin}/claim?value=")),
+        "unexpected claim URL: {claim_url}"
+    );
+
+    claim_first_owner(
+        &client,
+        claim_url,
+        "owner@example.test",
+        "Ada",
+        "correct horse battery",
+    );
+    unclaimed.close_stdin();
+    let status = unclaimed
+        .exit_within(EXIT_TIMEOUT)
+        .expect("unclaimed runtime stops after stdin closes");
+    assert_eq!(status.code(), Some(0), "{status}");
+
+    // The claimed restart only inspects stdout, so bind the auth listener
+    // ephemerally instead of racing against the prior runtime's closing port.
+    write_default_auth_state_root(&state_root, "mode = 'built-in'\n");
+    let mut claimed = start_authenticated_runtime(&state_root);
+    assert_eq!(
+        claimed.sign_in_mode_lines(),
+        ["Coral sign-in mode: built-in"]
+    );
+    let claim_lines = claimed.first_owner_claim_urls();
+    assert!(
+        claim_lines.is_empty(),
+        "claimed deployment must not print a claim link: {claim_lines:?}"
+    );
+    claimed.close_stdin();
+    let status = claimed
+        .exit_within(EXIT_TIMEOUT)
+        .expect("claimed runtime stops after stdin closes");
+    assert_eq!(status.code(), Some(0), "{status}");
+}
+
+/// Starting the `coral` binary with `mode = "built-in"` refuses to start before
+/// serving when a User holds an Identity Provider User Identifier, leaves the
+/// recorded User Identifiers unchanged, and releases the state lock (#3608,
+/// ADR 0045). The per-identifier-kind matrix (`Subject` and `NameID`) is owned
+/// by `coral-app`.
+#[test]
+fn built_in_sign_in_refuses_to_start_when_user_holds_idp_identifier() {
+    use coral_auth::{LoginProvisioning, UserDirectory, VerifiedLogin};
+    use coral_db::{Database, DatabaseOptions, UnixNanos};
+
+    const OIDC_PROVIDER: &str = "mode = 'oidc'\nissuer = 'https://accounts.example.test'\n\
+                                 client_id = 'upstream-client'\nclient_secret = 'test-secret'\n";
+    let now = UnixNanos::new(1_800_000_000_000_000_000);
+    let temp = tempfile::tempdir().expect("temp dir");
+    let state_root = temp.path().join("coral-state");
+    write_default_auth_state_root(&state_root, OIDC_PROVIDER);
+    let mut initial = start_authenticated_runtime(&state_root);
+    initial.close_stdin();
+    let status = initial
+        .exit_within(EXIT_TIMEOUT)
+        .expect("initial OIDC runtime stops");
+    assert_eq!(status.code(), Some(0), "{status}");
+
+    block_on(async {
+        let db = std::sync::Arc::new(
+            Database::connect(DatabaseOptions::Sqlite {
+                path: state_root.join("coral.db"),
+            })
+            .await
+            .expect("open state database"),
+        );
+        let LoginProvisioning::Provisioned(_) = UserDirectory::new(std::sync::Arc::clone(&db))
+            .provision_login(VerifiedLogin::oidc(
+                "https://accounts.example.test",
+                "ana-sub",
+                None,
+                now,
+            ))
+            .await
+            .expect("provision IdP user")
+        else {
+            panic!("expected login provisioning");
+        };
+        db.close().await;
+    });
+    let identifiers_before = block_on(composed::recorded_user_identifiers(&state_root));
+    assert_eq!(identifiers_before.len(), 1);
+
+    write_default_auth_state_root(&state_root, "mode = 'built-in'\n");
+    let mut command = runtime_command(&state_root);
+    command.env_remove("CORAL_LOCAL_WEB_URL");
+    let output = Command::from_std(command)
+        .timeout(EXIT_TIMEOUT)
+        .output()
+        .expect("run built-in startup after IdP user");
+    assert_eq!(output.status.code(), Some(1), "{:?}", output.status);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !stdout.contains("Coral gRPC server listening")
+            && !stdout.contains("Coral MCP HTTP server"),
+        "refused startup must not serve listeners: {stdout}"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Identity Provider")
+            && stderr.contains("Built-in Sign-in")
+            && stderr.contains("[auth.provider]"),
+        "refusal stderr must explain why and how to recover: {stderr}"
+    );
+    assert_eq!(
+        block_on(composed::recorded_user_identifiers(&state_root)),
+        identifiers_before
+    );
+
+    // Restoring the Identity Provider mode starts cleanly, proving the refused
+    // start released its state lock and left the database intact.
+    write_default_auth_state_root(&state_root, OIDC_PROVIDER);
+    let mut recovered = start_authenticated_runtime(&state_root);
+    assert_eq!(recovered.sign_in_mode_lines(), ["Coral sign-in mode: oidc"]);
+    recovered.close_stdin();
+    let status = recovered
+        .exit_within(EXIT_TIMEOUT)
+        .expect("recovered OIDC runtime stops");
+    assert_eq!(status.code(), Some(0), "{status}");
+}
+
+/// Running `coral recover-owner <email>` beside a live running `coral` server
+/// succeeds without lock contention and prints a Credential Link that the
+/// running server accepts and consumes (#3608, ADR 0045).
+#[test]
+fn recover_owner_issues_working_credential_link_beside_running_server() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let state_root = temp.path().join("coral-state");
+    let client = no_redirect_http_client();
+
+    let (mut runtime, auth_origin) = start_built_in_runtime(&state_root);
+    let claim_url = runtime
+        .first_owner_claim_urls()
+        .into_iter()
+        .next()
+        .expect("claim URL on fresh start")
+        .to_owned();
+    claim_first_owner(
+        &client,
+        &claim_url,
+        "owner@example.test",
+        "Ada",
+        "correct horse battery",
+    );
+    assert!(runtime.ready(), "server stays ready after claim");
+
+    let mut recover = runtime_command(&state_root);
+    recover
+        .env_remove("CORAL_LOCAL_WEB_URL")
+        .args(["recover-owner", "owner@example.test"]);
+    let output = Command::from_std(recover)
+        .timeout(EXIT_TIMEOUT)
+        .output()
+        .expect("run coral recover-owner beside running server");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "recover-owner failed: status={:?}, stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    let &[link_url, notice] = lines.as_slice() else {
+        panic!("unexpected recover-owner stdout: {stdout:?}");
+    };
+    assert_eq!(notice, "This link works once, for 7 days.");
+    assert!(
+        link_url.starts_with(&format!("{auth_origin}/credential-link?value=coral_cl_")),
+        "unexpected Credential Link URL: {link_url}"
+    );
+    assert!(runtime.ready(), "server stays ready after recover-owner");
+
+    // The live running server accepts the Credential Link and consumes it once.
+    submit_password_form(
+        &client,
+        link_url,
+        "/credential-link",
+        |body| {
+            assert!(body.contains("Set a new password"), "{body}");
+            assert!(body.contains("owner@example.test"), "{body}");
+            assert!(body.contains(r#"action="/credential-link""#), "{body}");
+        },
+        &[
+            ("name", "Ada Recovered"),
+            ("password", "staple mountain river"),
+        ],
+    );
+
+    let replay = client
+        .get(link_url)
+        .send()
+        .expect("GET consumed /credential-link");
+    assert_eq!(replay.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    runtime.close_stdin();
+    let status = runtime
+        .exit_within(EXIT_TIMEOUT)
+        .expect("runtime stops after stdin closes");
+    assert_eq!(status.code(), Some(0), "{status}");
 }
 
 #[test]
@@ -1018,14 +1468,38 @@ fn the_listeners_protocol_level_refusal_reaches_the_collector() {
 #[test]
 fn apache_coral_binary_stays_community_with_no_features_when_cloud_is_configured() {
     use coral_grpc::coral::management::v1::edition_service_client::EditionServiceClient;
-    use coral_grpc::coral::management::v1::{Edition, GetEditionRequest, GetEditionResponse};
+    use coral_grpc::coral::management::v1::{
+        CloudExecutionsPausedReason, Edition, GetEditionRequest, GetEditionResponse,
+    };
 
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let mock_cp = block_on(async {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/internal/v1/cell/usage"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"{"plan":"enterprise","features":["external-secret-stores"],"executionsPausedReason":null}"#,
+            ))
+            .mount(&server)
+            .await;
+        server
+    });
     let temp = tempfile::tempdir().expect("temp dir");
     let state_root = local_state_root_with(
         &temp,
-        "[cloud]\nurl = 'https://api.withcoral.com/internal/v1/cell'\n",
+        &format!(
+            "[cloud]\nurl = '{}/internal/v1/cell'\ntoken_env = 'CORAL_CONTROL_PLANE_TOKEN'\n",
+            mock_cp.uri()
+        ),
     );
-    let mut runtime = Runtime::start(&state_root, true);
+    let mut runtime = Runtime::start_with(&state_root, true, |command| {
+        command.env(
+            "CORAL_CONTROL_PLANE_TOKEN",
+            "cell_tok_0123456789abcdef0123456789abcdef",
+        );
+    });
 
     let response = block_on(async {
         let mut client = EditionServiceClient::connect(runtime.grpc_endpoint.clone())
@@ -1046,6 +1520,9 @@ fn apache_coral_binary_stays_community_with_no_features_when_cloud_is_configured
         GetEditionResponse {
             edition: Edition::Community.into(),
             features: vec![],
+            cloud_managed: true,
+            executions_paused_reason: CloudExecutionsPausedReason::Unspecified.into(),
+            organization_name: "127".into(),
         }
     );
 

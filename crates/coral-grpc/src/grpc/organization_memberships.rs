@@ -1,25 +1,45 @@
 use super::status::{self, invalid, safe_status};
-use super::workspaces::{auth_error, change, error, invite_mode, page, profile};
-use super::{GrpcServices, management as wire};
-use coral_workspace::{EmailAdmission, IfMatch, InviteMode, OrganizationRole, RequestId, UserId};
+use super::workspaces::{RollingPageToken, auth_error, change, error, invite_mode, profile};
+use super::{GrpcServices, ResourcePath, management as wire};
+use coral_auth::credential_links::{
+    CredentialLinkIssuance, IssuedCredentialLink, credential_link_url,
+};
+use coral_telemetry::safe;
+use coral_workspace::{
+    IfMatch, InviteMode, MemberCursor, MemberOrder, OrganizationMemberState,
+    OrganizationMembershipQuery, OrganizationRole, RequestId, UserId, parse_list_query,
+};
 use tonic::{Request, Response, Status};
+use url::Url;
 
 pub(super) fn member_name(user: &UserId) -> String {
     format!("organizationMemberships/{user}")
 }
 
 pub(super) fn member_id(name: &str) -> Result<UserId, Status> {
-    let user = name
-        .strip_prefix("organizationMemberships/")
-        .filter(|id| !id.contains('/'))
-        .ok_or_else(invalid)?;
+    let user = ResourcePath::new(name).root("organizationMemberships")?;
     UserId::parse(user).map_err(error)
+}
+
+fn credential_link_error(err: coral_auth::credential_links::CredentialLinkError) -> Status {
+    use coral_auth::credential_links::CredentialLinkError as E;
+    match err {
+        E::Organization(inner) => error(inner),
+        E::NotAllowedBySignIn => {
+            safe_status(tonic::Code::FailedPrecondition, "NOT_ALLOWED_BY_SIGN_IN")
+        }
+        E::InvalidLink => safe_status(tonic::Code::FailedPrecondition, "FAILED_PRECONDITION"),
+        E::Database(_) | E::Hashing | E::ClockOutOfRange | E::Generation | E::CorruptData => {
+            status::unavailable()
+        }
+    }
 }
 
 fn people_error(error: coral_administration::PeopleError) -> Status {
     use coral_administration::PeopleError as E;
     match error {
         E::Administration(error) => super::workspaces::administration_error(error),
+        E::CredentialLink(error) => credential_link_error(error),
         E::ResendInvitationOff => {
             safe_status(tonic::Code::FailedPrecondition, "NOT_ALLOWED_BY_SIGN_IN")
         }
@@ -34,34 +54,67 @@ fn people_error(error: coral_administration::PeopleError) -> Status {
     }
 }
 
-fn membership(
-    (membership, user): (
-        coral_workspace::OrganizationMembership,
-        coral_workspace::UserProfile,
-    ),
-) -> wire::OrganizationMembership {
-    wire::OrganizationMembership {
-        name: member_name(membership.user_id()),
-        profile: Some(profile(user)),
-        role: match membership.role() {
-            OrganizationRole::Owner => wire::OrganizationRole::Owner,
-            OrganizationRole::Member => wire::OrganizationRole::Member,
+impl GrpcServices {
+    fn membership(
+        &self,
+        (membership, user): (
+            coral_workspace::OrganizationMembership,
+            coral_workspace::UserProfile,
+        ),
+    ) -> wire::OrganizationMembership {
+        wire::OrganizationMembership {
+            name: member_name(membership.user_id()),
+            profile: Some(profile(user)),
+            role: match membership.role() {
+                OrganizationRole::Owner => wire::OrganizationRole::Owner,
+                OrganizationRole::Member => wire::OrganizationRole::Member,
+            }
+            .into(),
+            enabled: membership.enabled(),
+            etag: membership.version().to_string(),
+            upstream_disabled: Some(membership.upstream_disabled()),
+            has_sign_in_credential: None,
+            has_user_identifier: None,
+            active_in_directory: None,
+            invite_mode: invite_mode(self.context.invite_mode).into(),
         }
-        .into(),
-        enabled: membership.enabled(),
-        etag: membership.version().to_string(),
-        upstream_disabled: Some(membership.upstream_disabled()),
-        manually_disabled: Some(membership.manually_disabled()),
-        has_sign_in_credential: None,
-        has_user_identifier: None,
+    }
+
+    fn listed_membership(
+        &self,
+        listed: coral_auth::ListedOrganizationMember,
+    ) -> wire::OrganizationMembership {
+        let mut view = self.membership((listed.membership, listed.profile));
+        view.has_sign_in_credential = Some(listed.has_sign_in_credential);
+        view.has_user_identifier = Some(listed.has_user_identifier);
+        view
+    }
+
+    fn credential_link_base_url(&self, needed: bool) -> Result<Option<Url>, Status> {
+        if !needed {
+            return Ok(None);
+        }
+        let issuer = self
+            .context
+            .authentication
+            .issuer()
+            .ok_or_else(status::internal)?;
+        let url = Url::parse(issuer).map_err(|_error| status::internal())?;
+        if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
+            return Err(status::internal());
+        }
+        Ok(Some(url))
     }
 }
 
-fn listed_membership(listed: coral_auth::ListedOrganizationMember) -> wire::OrganizationMembership {
-    let mut view = membership((listed.membership, listed.profile));
-    view.has_sign_in_credential = Some(listed.has_sign_in_credential);
-    view.has_user_identifier = Some(listed.has_user_identifier);
-    view
+fn format_credential_link(
+    auth_public_url: Option<&Url>,
+    issued: &IssuedCredentialLink,
+) -> Result<String, Status> {
+    let auth_public_url = auth_public_url.ok_or_else(status::internal)?;
+    Ok(credential_link_url(auth_public_url, issued.value.expose())
+        .expose()
+        .to_owned())
 }
 
 fn parse_role(value: i32) -> Result<OrganizationRole, Status> {
@@ -72,62 +125,175 @@ fn parse_role(value: i32) -> Result<OrganizationRole, Status> {
     }
 }
 
-fn parse_enabled(value: i32) -> Result<bool, Status> {
-    match wire::OrganizationMembershipState::try_from(value) {
-        Ok(wire::OrganizationMembershipState::Enabled) => Ok(true),
-        Ok(wire::OrganizationMembershipState::Disabled) => Ok(false),
-        _ => Err(invalid()),
+fn parse_order(value: i32) -> Result<(MemberOrder, wire::OrganizationMembershipOrder), Status> {
+    match wire::OrganizationMembershipOrder::try_from(value) {
+        Ok(wire::OrganizationMembershipOrder::Unspecified) => Ok((
+            MemberOrder::UserId,
+            wire::OrganizationMembershipOrder::Unspecified,
+        )),
+        Ok(wire::OrganizationMembershipOrder::NameAsc) => Ok((
+            MemberOrder::NameAsc,
+            wire::OrganizationMembershipOrder::NameAsc,
+        )),
+        Ok(wire::OrganizationMembershipOrder::NameDesc) => Ok((
+            MemberOrder::NameDesc,
+            wire::OrganizationMembershipOrder::NameDesc,
+        )),
+        Ok(wire::OrganizationMembershipOrder::EmailAsc) => Ok((
+            MemberOrder::EmailAsc,
+            wire::OrganizationMembershipOrder::EmailAsc,
+        )),
+        Ok(wire::OrganizationMembershipOrder::EmailDesc) => Ok((
+            MemberOrder::EmailDesc,
+            wire::OrganizationMembershipOrder::EmailDesc,
+        )),
+        Ok(wire::OrganizationMembershipOrder::RoleAsc) => Ok((
+            MemberOrder::RoleAsc,
+            wire::OrganizationMembershipOrder::RoleAsc,
+        )),
+        Ok(wire::OrganizationMembershipOrder::RoleDesc) => Ok((
+            MemberOrder::RoleDesc,
+            wire::OrganizationMembershipOrder::RoleDesc,
+        )),
+        Ok(wire::OrganizationMembershipOrder::StateAsc) => Ok((
+            MemberOrder::StateAsc,
+            wire::OrganizationMembershipOrder::StateAsc,
+        )),
+        Ok(wire::OrganizationMembershipOrder::StateDesc) => Ok((
+            MemberOrder::StateDesc,
+            wire::OrganizationMembershipOrder::StateDesc,
+        )),
+        Err(_) => Err(invalid()),
+    }
+}
+
+fn parse_role_filter(value: i32) -> Result<Option<OrganizationRole>, Status> {
+    match wire::OrganizationRole::try_from(value) {
+        Ok(wire::OrganizationRole::Unspecified) => Ok(None),
+        Ok(wire::OrganizationRole::Owner) => Ok(Some(OrganizationRole::Owner)),
+        Ok(wire::OrganizationRole::Member) => Ok(Some(OrganizationRole::Member)),
+        Err(_) => Err(invalid()),
+    }
+}
+
+fn parse_state_filter(value: i32) -> Result<Option<OrganizationMemberState>, Status> {
+    match wire::OrganizationMemberState::try_from(value) {
+        Ok(wire::OrganizationMemberState::Unspecified) => Ok(None),
+        Ok(wire::OrganizationMemberState::Enabled) => Ok(Some(OrganizationMemberState::Enabled)),
+        Ok(wire::OrganizationMemberState::Invited) => Ok(Some(OrganizationMemberState::Invited)),
+        Ok(wire::OrganizationMemberState::NotJoined) => {
+            Ok(Some(OrganizationMemberState::NotJoined))
+        }
+        Ok(wire::OrganizationMemberState::Disabled) => Ok(Some(OrganizationMemberState::Disabled)),
+        Err(_) => Err(invalid()),
     }
 }
 
 #[tonic::async_trait]
 impl wire::organization_membership_service_server::OrganizationMembershipService for GrpcServices {
-    #[tracing::instrument(skip_all, name = "coral.private.get_current_organization_membership")]
     async fn get_current_organization_membership(
         &self,
         request: Request<wire::GetCurrentOrganizationMembershipRequest>,
     ) -> Result<Response<wire::OrganizationMembership>, Status> {
         let actor = self.management_user(&request).await?;
-        Ok(Response::new(membership(
-            self.organization
-                .inspect_current_membership(&actor)
-                .await
-                .map_err(error)?,
-        )))
+        Ok(Response::new(
+            self.membership(
+                self.organization
+                    .inspect_current_membership(&actor)
+                    .await
+                    .map_err(error)?,
+            ),
+        ))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.list_organization_memberships")]
     async fn list_organization_memberships(
         &self,
         request: Request<wire::ListOrganizationMembershipsRequest>,
     ) -> Result<Response<wire::ListOrganizationMembershipsResponse>, Status> {
         let actor = self.management_user(&request).await?;
         let input = request.into_inner();
-        let values = self
-            .user_directory
-            .list_organization_memberships(&actor)
-            .await
-            .map_err(auth_error)?
-            .into_iter()
-            .map(listed_membership)
-            .collect();
-        let (memberships, next_page_token) = page(
-            values,
+        let (order, wire_order) = parse_order(input.order_by)?;
+        let role_filter = parse_role_filter(input.role)?;
+        let state_filter = parse_state_filter(input.state)?;
+        let text_query = parse_list_query(&input.query).map_err(error)?;
+        let scope = format!("{}:organizationMemberships", actor.user_id());
+        let token = RollingPageToken::new(&scope, "organizationMemberships/");
+        let is_legacy = order == MemberOrder::UserId;
+        let (size, after) = token.sorted_page_request::<UserId, MemberCursor>(
+            is_legacy,
             input.page_size,
             &input.page_token,
-            &format!("{}:organizationMemberships", actor.user_id()),
-            |m| m.name.clone(),
+            MemberCursor::UserId,
+            |t| MemberCursor::from_organization_cursor(order, t),
+        )?;
+        // Only the Members page asks for directory state. Other lists (for
+        // example, the workspace owner picker) need no Control Plane call.
+        // An older or unavailable Control Plane leaves the local state intact.
+        let active_directory_emails = match &self.cloud {
+            Some(cloud)
+                if input.include_directory_status
+                    && self.context.invite_mode == InviteMode::IdentityProvider =>
+            {
+                cloud
+                    .active_member_emails(&actor)
+                    .await
+                    .inspect_err(|error| {
+                        tracing::warn!(
+                            error.type = safe::kind(error.code()),
+                            "Could not read directory memberships. Using local sign-in state."
+                        );
+                    })
+                    .ok()
+            }
+            _ => None,
+        };
+        let directory_available = active_directory_emails.is_some();
+        let can_resend_invitation = self.organization_people.can_resend_invitation();
+        let query = OrganizationMembershipQuery {
+            active_directory_emails: active_directory_emails.unwrap_or_default(),
+            can_resend_invitation,
+            order,
+            after,
+            size,
+            role: role_filter,
+            state: state_filter,
+            query: text_query,
+        };
+        let page = self
+            .user_directory
+            .list_organization_memberships_query(&actor, self.context.invite_mode, &query)
+            .await
+            .map_err(auth_error)?;
+        let memberships = page
+            .items
+            .into_iter()
+            .map(|listed| {
+                let active =
+                    directory_available.then(|| query.active_in_directory(&listed.profile));
+                let mut member = self.listed_membership(listed);
+                member.active_in_directory = active;
+                member
+            })
+            .collect();
+        let next_page_token = token.sorted_next_page_token(
+            is_legacy,
+            page.next_after.as_ref(),
+            |cursor| match cursor {
+                MemberCursor::UserId(uid) => Some(uid),
+                _ => None,
+            },
+            MemberCursor::to_cursor,
         )?;
         Ok(Response::new(wire::ListOrganizationMembershipsResponse {
             memberships,
             next_page_token,
-            invite_mode: invite_mode(self.invite_mode).into(),
-            can_change_email: self.invite_mode.can_change_email(),
-            can_resend_invitation: self.organization_people.can_resend_invitation(),
+            invite_mode: invite_mode(self.context.invite_mode).into(),
+            can_change_email: self.context.invite_mode.can_change_email(),
+            can_resend_invitation,
+            applied_order: wire_order.into(),
         }))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.invite_organization_member")]
     async fn invite_organization_member(
         &self,
         request: Request<wire::InviteOrganizationMemberRequest>,
@@ -135,23 +301,29 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
         let actor = self.management_user(&request).await?;
         let input = request.into_inner();
         let request_id = RequestId::parse(&input.request_id).map_err(error)?;
-        // `InviteMode::CredentialLink` stays off here until Credential Link issuance is wired.
-        let admission = match self.invite_mode {
-            InviteMode::IdentityProvider => EmailAdmission::On,
-            InviteMode::None | InviteMode::CredentialLink => EmailAdmission::Off,
-        };
-        let created = self
+        let auth_public_url =
+            self.credential_link_base_url(self.context.invite_mode == InviteMode::CredentialLink)?;
+        let invited = self
             .organization_people
-            .invite(&change(actor), &request_id, &input.email, admission)
+            .invite(
+                &change(actor),
+                &request_id,
+                &input.email,
+                self.context.invite_mode,
+            )
             .await
             .map_err(people_error)?;
+        let credential_link = invited
+            .credential_link
+            .as_ref()
+            .map(|issued| format_credential_link(auth_public_url.as_ref(), issued))
+            .transpose()?;
         Ok(Response::new(wire::InviteOrganizationMemberResponse {
-            membership: Some(listed_membership(created)),
-            credential_link: None,
+            membership: Some(self.listed_membership(invited.member)),
+            credential_link,
         }))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.resend_organization_member_invitation")]
     async fn resend_organization_member_invitation(
         &self,
         request: Request<wire::ResendOrganizationMemberInvitationRequest>,
@@ -167,7 +339,70 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
         Ok(Response::new(()))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.set_organization_membership_role")]
+    async fn make_credential_link(
+        &self,
+        request: Request<wire::MakeCredentialLinkRequest>,
+    ) -> Result<Response<wire::MakeCredentialLinkResponse>, Status> {
+        let actor = self.management_user(&request).await?;
+        let input = request.into_inner();
+        let user = member_id(&input.name)?;
+        let request_id = RequestId::parse(&input.request_id).map_err(error)?;
+        let issuance = CredentialLinkIssuance::for_sign_in(
+            self.context.authentication.signs_in(),
+            self.context.invite_mode,
+        );
+        let auth_public_url =
+            self.credential_link_base_url(issuance != CredentialLinkIssuance::Off)?;
+        let issued = self
+            .organization_people
+            .make_credential_link(&actor, &user, &request_id, issuance, actor.now())
+            .await
+            .map_err(people_error)?;
+        Ok(Response::new(wire::MakeCredentialLinkResponse {
+            credential_link: format_credential_link(auth_public_url.as_ref(), &issued)?,
+        }))
+    }
+
+    async fn change_email(
+        &self,
+        request: Request<wire::ChangeEmailRequest>,
+    ) -> Result<Response<wire::OrganizationMembership>, Status> {
+        let actor = self.management_user(&request).await?;
+        let input = request.into_inner();
+        let user = member_id(&input.name)?;
+        let if_match = IfMatch::parse(&input.etag).map_err(error)?;
+        let updated = self
+            .organization
+            .change_email(
+                &change(actor),
+                &user,
+                &if_match,
+                &input.email,
+                self.context.invite_mode.email_changes(),
+            )
+            .await
+            .map_err(error)?;
+        Ok(Response::new(self.membership(updated)))
+    }
+
+    async fn set_current_user_profile_name(
+        &self,
+        request: Request<wire::SetCurrentUserProfileNameRequest>,
+    ) -> Result<Response<wire::OrganizationMembership>, Status> {
+        let actor = self.management_user(&request).await?;
+        let input = request.into_inner();
+        let updated = self
+            .organization
+            .set_own_profile_name(
+                &actor,
+                &input.display_name,
+                self.context.invite_mode.profile_name_changes(),
+            )
+            .await
+            .map_err(error)?;
+        Ok(Response::new(self.membership(updated)))
+    }
+
     async fn set_organization_membership_role(
         &self,
         request: Request<wire::SetOrganizationMembershipRoleRequest>,
@@ -182,28 +417,9 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
             .set_role(&change(actor), &user, &if_match, role)
             .await
             .map_err(error)?;
-        Ok(Response::new(membership(updated)))
+        Ok(Response::new(self.membership(updated)))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.set_organization_membership_enabled")]
-    async fn set_organization_membership_enabled(
-        &self,
-        request: Request<wire::SetOrganizationMembershipEnabledRequest>,
-    ) -> Result<Response<wire::OrganizationMembership>, Status> {
-        let actor = self.management_user(&request).await?;
-        let input = request.into_inner();
-        let user = member_id(&input.name)?;
-        let if_match = IfMatch::parse(&input.etag).map_err(error)?;
-        let enabled = parse_enabled(input.state)?;
-        let updated = self
-            .access_lifecycle
-            .set_organization_member_enabled(&change(actor), &user, &if_match, enabled)
-            .await
-            .map_err(super::workspaces::administration_error)?;
-        Ok(Response::new(membership(updated)))
-    }
-
-    #[tracing::instrument(skip_all, name = "coral.private.delete_organization_membership")]
     async fn delete_organization_membership(
         &self,
         request: Request<wire::DeleteOrganizationMembershipRequest>,

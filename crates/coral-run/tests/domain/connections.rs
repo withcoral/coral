@@ -224,6 +224,25 @@ impl WaitingConnection {
     }
 }
 
+/// Catches: an Invocation that stops waiting for a connection with no ring
+/// of the notification queue signal, so that its delivery waits for a
+/// backstop. The ring is the Run's own write, not the connection's.
+#[tokio::test]
+async fn an_invocation_whose_connection_completes_rings_the_notification_queue() {
+    let waiting = WaitingConnection::new().await;
+    let mut queue = waiting
+        .fixture
+        .database
+        .subscribe_signal(crate::history_repository::NOTIFICATION_QUEUE)
+        .expect("subscribe to the notification queue signal");
+    let authorization = waiting.start_connecting().await;
+    waiting.submit(&authorization, "caller-canary").await;
+    tokio::time::timeout(EVENTUALLY, queue.changed())
+        .await
+        .expect("the Invocation that got its credentials rings the signal")
+        .expect("the signal is available");
+}
+
 /// What ends a connection request while an Invocation waits on it.
 #[derive(Debug, Clone, Copy)]
 enum GateLoss {
@@ -718,7 +737,7 @@ async fn caller_connection_outlives_run_deadlines_and_empty_waiter_sets() {
         .await;
     let (directory, accounts) = configure_user_caller(&fixture, &tool, &server.uri()).await;
     let mut runs = fixture.live_runs(Some(accounts.clone()));
-    runs.clock = fixture.clock.clone();
+    runs.set_clock(fixture.clock.clone());
     runs.execution_policy = crate::execution::ExecutionPolicy::testing();
     let runs = fixture.served(runs).await;
     let source = "return await coral.providers.weather.getForecast({});";
@@ -1095,7 +1114,7 @@ async fn caller_connection_reconnect_preserves_account_and_blocks_prepared_dispa
         RunState::Succeeded
     );
     let (gate, release) = EnforcementGate::blocking();
-    runs.invocation_observer = gate.clone();
+    runs.set_invocation_observer(gate.clone());
     let runs = fixture.served(runs).await;
     let later = runs.start(&tool.principal, &tool.workspace_id, submission("try { await coral.providers.weather.getForecast({}); } catch (error) { return error.code; }")).await.unwrap();
     wait_until(|| gate.entered()).await;
@@ -1167,7 +1186,7 @@ async fn a_completed_connection_wakes_exactly_its_parked_run_within_the_gap_afte
     let probe = WaitProbe::new();
     let wake_gap = Duration::from_secs(1);
     let mut runs = fixture.live_runs(Some(accounts.clone()));
-    runs.invocation_observer = probe.clone();
+    runs.set_invocation_observer(probe.clone());
     runs.execution_observer = probe.clone();
     // The production cadence: the periodic precheck is 15 s away.
     runs.execution_policy = runs
@@ -1273,7 +1292,7 @@ async fn with_the_change_listener_down_the_periodic_precheck_still_finds_a_compl
     let (_directory, accounts) = configure_user_caller(&fixture, &tool, &server.uri()).await;
     let probe = WaitProbe::new();
     let mut runs = fixture.live_runs(Some(accounts.clone()));
-    runs.invocation_observer = probe.clone();
+    runs.set_invocation_observer(probe.clone());
     runs.execution_observer = probe.clone();
     runs.execution_policy = runs
         .execution_policy

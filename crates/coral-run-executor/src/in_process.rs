@@ -229,7 +229,7 @@ fn deadline(time_left: Duration) -> Instant {
     Instant::now() + time_left
 }
 
-fn compile_error(error: coral_v8::Error) -> CompileError {
+pub(crate) fn compile_error(error: coral_v8::Error) -> CompileError {
     match error {
         coral_v8::Error::MemoryLimitExceeded => CompileError::MemoryLimit,
         coral_v8::Error::InvalidLinkedToolReference {

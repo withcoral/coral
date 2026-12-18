@@ -8,7 +8,6 @@ import {
   field,
   managementFailure,
   mutationForm,
-  privateHeaders,
 } from '@/lib/management.server'
 import { accessStateOf } from '@/lib/providers.server'
 import { authorizedWorkspace } from '@/lib/workspace-route.server'
@@ -28,7 +27,7 @@ export async function loader({ context, params }: Route.LoaderArgs) {
     const { api, workspace } = await authorizedWorkspace(context, params.workspace, {
       ownerOnly: true,
     })
-    return data(await consentRead(api, workspace.name), { headers: privateHeaders })
+    return data(await consentRead(api, workspace.name))
   } catch (error) {
     managementFailure(error)
   }
@@ -66,7 +65,7 @@ export async function action({ request, context, params }: Route.ActionArgs) {
   const form = await mutationForm(request, context)
   const accessState = accessStateOf(field(form, 'access'))
   if (accessState === undefined || accessState === ToolAccessState.DISABLED)
-    throw new Response('Invalid form', { status: 400, headers: privateHeaders })
+    throw new Response('Invalid form', { status: 400 })
   try {
     const { api, workspace } = await authorizedWorkspace(context, params.workspace, {
       ownerOnly: true,
@@ -76,16 +75,15 @@ export async function action({ request, context, params }: Route.ActionArgs) {
       modelId: field(form, 'modelId'),
       accessState,
     })
-    return data({ error: null, credential: null }, { headers: privateHeaders })
+    return data({ error: null })
   } catch (error) {
     if (error instanceof ConnectError && error.rawMessage === 'SUB_AGENT_MODEL_CHANGED')
       return data(
         {
           error:
             'The model changed after you opened this dialog. Read the new values before you turn on the sub-agent.',
-          credential: null,
         },
-        { status: 409, headers: privateHeaders },
+        { status: 409 },
       )
     return actionFailure(
       error,

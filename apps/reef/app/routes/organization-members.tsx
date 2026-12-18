@@ -9,16 +9,17 @@ import {
   management,
   managementFailure,
   mutationForm,
-  privateHeaders,
   requestIdFor,
 } from '@/lib/management.server'
 import {
   type OrganizationMembership,
+  OrganizationMembershipOrder,
   OrganizationRole,
 } from '@/generated/coral/management/v1/organization_membership_pb'
 import { OrganizationMembersPage } from '@/views/management/organization-members-page'
 import type { InviteModeView, MemberState } from '@/views/management/types'
 import { refusalMetadata } from '@/lib/error-info.server'
+import { parseOrganizationMembersListParams } from '@/lib/management-list.server'
 import { inviteModeView, profileView } from '@/lib/management-views.server'
 import {
   enabledOrganizationPeople,
@@ -34,9 +35,15 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   try {
     const all = management(context)
     const api = all.organizationMemberships
+    const listParams = parseOrganizationMembersListParams(new URL(request.url))
     const [result, current, workspaces, candidates] = await Promise.all([
       api.listOrganizationMemberships({
-        pageToken: new URL(request.url).searchParams.get('page') ?? '',
+        includeDirectoryStatus: true,
+        pageToken: listParams.pageToken,
+        orderBy: listParams.orderBy,
+        role: listParams.role,
+        state: listParams.state,
+        query: listParams.query,
       }),
       api.getCurrentOrganizationMembership({}),
       organizationWorkspaces(all),
@@ -44,29 +51,34 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     ])
     const soleOwner = soleOwnerWorkspaces(workspaces)
     const inviteMode = inviteModeView(result.inviteMode)
-    return data(
-      {
-        inviteMode,
-        canResendInvitation: result.canResendInvitation,
-        memberships: result.memberships.map((m) => {
-          const profile = memberProfile(m)
-          return {
-            name: m.name,
-            etag: m.etag,
-            profile,
-            role: organizationRoleLabel(m.role),
-            state: organizationMemberState(m, inviteMode, result.canResendInvitation),
-            upstreamDisabled: m.upstreamDisabled ?? false,
-            soleOwnerOf: soleOwner.get(profile.user) ?? [],
-          }
-        }),
-        candidates,
-        currentUser: memberProfile(current).user,
-        nextPage: result.nextPageToken,
-        form: formContext(context),
+    return data({
+      inviteMode,
+      canChangeEmail: result.canChangeEmail,
+      canResendInvitation: result.canResendInvitation,
+      memberships: result.memberships.map((m) => {
+        const profile = memberProfile(m)
+        return {
+          name: m.name,
+          etag: m.etag,
+          profile,
+          role: organizationRoleLabel(m.role),
+          state: organizationMemberState(m, inviteMode, result.canResendInvitation),
+          upstreamDisabled: m.upstreamDisabled ?? false,
+          canMakeCredentialLink: canMakeCredentialLink(m, inviteMode),
+          hasSignInCredential: m.hasSignInCredential,
+          soleOwnerOf: soleOwner.get(profile.user) ?? [],
+        }
+      }),
+      candidates,
+      currentUser: memberProfile(current).user,
+      nextPage: result.nextPageToken,
+      list: {
+        ...listParams.view,
+        // Unset when talking to a previous-release Coral Instance during a rolling upgrade (ADR 0046).
+        serverApplied: result.appliedOrder !== OrganizationMembershipOrder.UNSPECIFIED,
       },
-      { headers: privateHeaders },
-    )
+      form: formContext(context),
+    })
   } catch (error) {
     managementFailure(error)
   }
@@ -85,10 +97,22 @@ function organizationMemberState(
 ): MemberState {
   if (!membership.enabled) return 'Disabled'
   if (inviteMode === 'credential_link' && membership.hasSignInCredential === false) return 'Invited'
-  if (inviteMode === 'identity_provider' && membership.hasUserIdentifier === false)
+  if (
+    inviteMode === 'identity_provider' &&
+    membership.hasUserIdentifier === false &&
+    !membership.activeInDirectory
+  )
     return canResendInvitation ? 'Invited' : 'Not joined'
   if (inviteMode === 'none' && membership.hasUserIdentifier === false) return 'Not joined'
   return 'Enabled'
+}
+
+function canMakeCredentialLink(
+  membership: OrganizationMembership,
+  inviteMode: InviteModeView,
+): boolean {
+  if (inviteMode === 'credential_link') return membership.hasUserIdentifier !== true
+  return membership.hasSignInCredential === true && membership.hasUserIdentifier === false
 }
 
 function memberProfile(membership: OrganizationMembership) {
@@ -102,6 +126,8 @@ const MEMBERSHIP_NAME = /^organizationMemberships\/[^/]+$/
 const failurePrefix: Record<string, string> = {
   inviteOrganizationMember: 'Coral could not invite this person. ',
   resendOrganizationMemberInvitation: 'Coral could not resend this invitation. ',
+  makeCredentialLink: 'Coral could not make a new link. ',
+  changeOrganizationMemberEmail: "Coral could not change this person's email. ",
   setOrganizationMemberRole: "Coral could not change this person's role. ",
   removeOrganizationMember: 'Coral cannot remove this organization membership. ',
 }
@@ -113,10 +139,7 @@ function organizationMembershipRole(value: string): OrganizationRole {
     case 'member':
       return OrganizationRole.MEMBER
     default:
-      throw new Response('Invalid Organization Membership role', {
-        status: 400,
-        headers: privateHeaders,
-      })
+      throw new Response('Invalid Organization Membership role', { status: 400 })
   }
 }
 
@@ -124,73 +147,71 @@ export async function action({ request, context }: Route.ActionArgs) {
   assertPeopleManagement(context)
   const form = await mutationForm(request, context)
   const intent = field(form, 'intent')
-  if (!Object.hasOwn(failurePrefix, intent))
-    throw new Response('Invalid action', { status: 400, headers: privateHeaders })
+  if (!Object.hasOwn(failurePrefix, intent)) throw new Response('Invalid action', { status: 400 })
   const addMember = intent === 'inviteOrganizationMember' && form.get('mode') === 'add'
   const all = management(context)
   const api = all.organizationMemberships
   try {
     if (intent === 'inviteOrganizationMember') {
       const email = field(form, 'email', 320).trim()
-      if (!email) throw new Response('Invalid form', { status: 400, headers: privateHeaders })
+      if (!email) throw new Response('Invalid form', { status: 400 })
       const requestId = requestIdFor(field(form, 'requestId'), email.toLowerCase())
       const created = await api.inviteOrganizationMember({ email, requestId })
-      return data(
-        {
-          error: null,
-          credential: created.credentialLink ?? null,
-          message: addMember ? 'Member added.' : 'Member invited.',
-        },
-        { headers: privateHeaders },
-      )
+      return data({
+        error: null,
+        credential: created.credentialLink ?? null,
+        message: addMember ? 'Member added.' : 'Member invited.',
+      })
     }
     const name = field(form, 'name')
-    if (!MEMBERSHIP_NAME.test(name))
-      throw new Response('Invalid target', { status: 400, headers: privateHeaders })
+    if (!MEMBERSHIP_NAME.test(name)) throw new Response('Invalid target', { status: 400 })
     if (intent === 'resendOrganizationMemberInvitation') {
       const requestId = field(form, 'requestId')
-      if (!requestId) throw new Response('Invalid form', { status: 400, headers: privateHeaders })
+      if (!requestId) throw new Response('Invalid form', { status: 400 })
       await api.resendOrganizationMemberInvitation({ name, requestId })
-      return data(
-        { error: null, credential: null, message: 'Invitation resent.' },
-        { headers: privateHeaders },
-      )
+      return data({ error: null, message: 'Invitation resent.' })
+    }
+    if (intent === 'makeCredentialLink') {
+      const requestId = field(form, 'requestId')
+      if (!requestId) throw new Response('Invalid form', { status: 400 })
+      const issued = await api.makeCredentialLink({ name, requestId })
+      return data({ error: null, credential: issued.credentialLink || null })
     }
     const etag = field(form, 'etag')
+    if (intent === 'changeOrganizationMemberEmail') {
+      const email = field(form, 'email', 320).trim()
+      if (!etag || !email) throw new Response('Invalid form', { status: 400 })
+      await api.changeEmail({ name, etag, email })
+      return data({ error: null, message: 'Email changed.' })
+    }
     if (intent === 'setOrganizationMemberRole') {
       const role = organizationMembershipRole(field(form, 'role'))
       const current =
         role === OrganizationRole.MEMBER ? await api.getCurrentOrganizationMembership({}) : null
       await api.setOrganizationMembershipRole({ name, etag, role })
-      if (current?.name === name) return redirect('/', { headers: privateHeaders })
-      return data(
-        { error: null, credential: null, message: 'Organization role changed.' },
-        { headers: privateHeaders },
-      )
+      if (current?.name === name) return redirect('/')
+      return data({ error: null, message: 'Organization role changed.' })
     }
     // The person who takes over the workspaces this member alone owns, if any.
     const transferTo = form.has('transferTo') ? field(form, 'transferTo') : ''
     if (transferTo && !MEMBERSHIP_NAME.test(transferTo))
-      throw new Response('Invalid target', { status: 400, headers: privateHeaders })
+      throw new Response('Invalid target', { status: 400 })
     await api.deleteOrganizationMembership({ name, etag, transferTo })
-    return data(
-      {
-        error: null,
-        credential: null,
-        message: 'This person no longer has access to your organization.',
-      },
-      { headers: privateHeaders },
-    )
+    return data({
+      error: null,
+      message: 'This person no longer has access to your organization.',
+    })
   } catch (error) {
-    // During a rolling upgrade, an older Coral Instance does not serve the new
-    // role or invite methods yet (ADR 0046).
-    if (error instanceof ConnectError && error.code === Code.Unimplemented)
+    // During a rolling upgrade from v1.17, an older Coral Instance does not
+    // serve MakeCredentialLink or ChangeEmail yet (#3803, ADR 0046).
+    if (
+      error instanceof ConnectError &&
+      error.code === Code.Unimplemented &&
+      (intent === 'makeCredentialLink' || intent === 'changeOrganizationMemberEmail')
+    )
       return data(
-        {
-          error: 'Wait for the Coral upgrade to finish. Then try again.',
-          credential: null,
-        },
-        { status: 501, headers: privateHeaders },
+        { error: 'Wait for the Coral upgrade to finish. Then try again.' },
+        { status: 501 },
       )
     if (error instanceof ConnectError && error.rawMessage === 'EMAIL_HELD') {
       const { membership } = refusalMetadata(error)
@@ -203,9 +224,8 @@ export async function action({ request, context }: Route.ActionArgs) {
           error: holder?.name
             ? `${holder.name} already uses this email address. Enter a different email address.`
             : 'Another member already uses this email address. Enter a different email address.',
-          credential: null,
         },
-        { status: 409, headers: privateHeaders },
+        { status: 409 },
       )
     }
     return actionFailure(

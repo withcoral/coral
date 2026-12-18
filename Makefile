@@ -1,11 +1,12 @@
-.PHONY: install docker-build reef-docker-build docker-test rust-lint rust-checks
+.PHONY: install docker-build reef-docker-build docker-test image-scan rust-lint rust-checks script-tests
 .PHONY: postgres-start postgres-url postgres-stop postgres-clean postgres-tests load-test
-.PHONY: dependency-check advisory-check lint-migrations lint-proto protocol-level proto-compat reef-image-checks ee-boundary staging-publish-checks
+.PHONY: dependency-check advisory-check lint-migrations lint-proto protocol-level proto-compat reef-image-checks ee-boundary
 .PHONY: chart-checks
 
 # Images build and test with Docker or Podman.
 CONTAINER_ENGINE ?= $(shell command -v docker >/dev/null 2>&1 && echo docker || echo podman)
 DOCKER_IMAGE ?= coral:local
+CORAL_EXECUTOR_DOCKER_IMAGE ?= coral-run-executor:local
 CORAL_WEB_DOCKER_IMAGE ?= coral-web:local
 DOCKER_NO_CACHE ?= 0
 
@@ -51,23 +52,25 @@ install:
 # Images
 # ----------------------------------------------------------------------------
 # docker-build compiles this checkout into the runtime image. docker-test
-# builds both images and starts them together on fresh state.
+# builds all three images and starts them together on fresh state. image-scan
+# builds nothing: it fails on a fixable critical vulnerability in the images
+# that docker-test built.
 #
 #   make docker-test
+#   make image-scan
 #   DOCKER_IMAGE=coral:test make docker-build
 #   DOCKER_NO_CACHE=1 make docker-build
 #   CONTAINER_ENGINE=podman make docker-test
 
 docker-build:
 	@git_sha=$$(git rev-parse --short HEAD); \
+	$(image_build) --build-arg "CORAL_GIT_SHA=$$git_sha" --file docker/Dockerfile --target run-executor --tag "$(CORAL_EXECUTOR_DOCKER_IMAGE)" .
+	@git_sha=$$(git rev-parse --short HEAD); \
 	$(image_build) --build-arg "CORAL_GIT_SHA=$$git_sha" --file docker/Dockerfile --tag "$(DOCKER_IMAGE)" .
 
 # Source-only image contracts run without a container engine and before a build.
 reef-image-checks:
 	node --test docker/reef-image.test.mjs
-
-staging-publish-checks:
-	scripts/publish-staging.test.sh
 
 reef-docker-build: reef-image-checks
 	@$(image_build) --file docker/Dockerfile.reef --tag "$(CORAL_WEB_DOCKER_IMAGE)" .
@@ -76,9 +79,14 @@ reef-docker-build: reef-image-checks
 # prerequisites concurrently and would start it against a half-built image.
 docker-test: docker-build reef-docker-build
 	CONTAINER_ENGINE="$(CONTAINER_ENGINE)" CORAL_IMAGE="$(DOCKER_IMAGE)" \
-	  CORAL_WEB_IMAGE="$(CORAL_WEB_DOCKER_IMAGE)" docker/image-test.sh
+	  CORAL_EXECUTOR_IMAGE="$(CORAL_EXECUTOR_DOCKER_IMAGE)" CORAL_WEB_IMAGE="$(CORAL_WEB_DOCKER_IMAGE)" docker/image-test.sh
 
-rust-lint: lint-migrations lint-proto protocol-level proto-compat dependency-check ee-boundary staging-publish-checks
+# Scans the images that docker-build and reef-docker-build tag. It builds
+# nothing: run it after them, as CI does after docker-test.
+image-scan:
+	CONTAINER_ENGINE="$(CONTAINER_ENGINE)" scripts/scan-images.sh "$(DOCKER_IMAGE)" "$(CORAL_EXECUTOR_DOCKER_IMAGE)" "$(CORAL_WEB_DOCKER_IMAGE)"
+
+rust-lint: lint-migrations lint-proto protocol-level proto-compat dependency-check ee-boundary
 	scripts/check-migrations.sh
 	# A plain build at the root builds only the Apache-2.0 crates; prove they
 	# stand alone without ee/ (ADR 0033).
@@ -90,18 +98,26 @@ rust-checks: rust-lint
 	$(RUST_WORKSPACE_TESTS)
 	# RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 
+# Self-tests of the repository's shell checkers and staging publisher, run in
+# throwaway git trees so `rust-lint` only runs the checkers themselves.
+script-tests:
+	buf --version >/dev/null 2>&1 || npm install --global @bufbuild/buf@$(BUF_VERSION)
+	scripts/check-ee-boundary.test.sh
+	scripts/check-protocol-level.test.sh
+	scripts/check-proto-compat.test.sh
+	scripts/publish-staging.test.sh
+	node --test scripts/marketplace-next.test.mjs
+
 # ----------------------------------------------------------------------------
 # ee/ boundary
 # ----------------------------------------------------------------------------
-# Checks that code outside ee/ does not reach into it (ADR 0033), then tries
-# each breach the check must catch. CI runs it on every change; rust-checks
-# runs it too.
+# Checks that code outside ee/ does not reach into it (ADR 0033). CI runs it on
+# every change; rust-checks runs it too.
 #
 #   make ee-boundary
 
 ee-boundary:
 	scripts/check-ee-boundary.sh
-	scripts/check-ee-boundary.test.sh
 
 # ----------------------------------------------------------------------------
 # Local Postgres-backed tests
@@ -204,7 +220,7 @@ lint-migrations:
 #   cargo run -p xtask -- generate-proto   # write the bindings again
 
 # CI has no Buf on PATH and installs this one.
-BUF_VERSION ?= 1.75.0
+BUF_VERSION ?= 1.76.0
 
 lint-proto:
 	buf --version >/dev/null 2>&1 || npm install --global @bufbuild/buf@$(BUF_VERSION)
@@ -214,25 +230,21 @@ lint-proto:
 	cargo run -p xtask --locked -- generate-proto --check
 
 # Checks the Run Executor link's protocol level against the newest release
-# (ADR 0027, Versions), then tries each case the check must judge. Needs the
-# release tags. rust-checks runs it too.
+# (ADR 0027, Versions). Needs the release tags. rust-checks runs it too.
 #
 #   make protocol-level
 
 protocol-level: lint-proto
 	scripts/check-protocol-level.sh
-	scripts/check-protocol-level.test.sh
 
 # Checks that every protobuf module keeps the wire of the newest release, so
 # a peer one release back still works during a rolling upgrade (ADR 0046).
-# Then tries each case the check must judge. Needs the release tags.
-# rust-checks runs it too.
+# Needs the release tags. rust-checks runs it too.
 #
 #   make proto-compat
 
 proto-compat: lint-proto
 	scripts/check-proto-compat.sh
-	scripts/check-proto-compat.test.sh
 
 # Lints, renders and validates the Helm chart, and runs its helm-unittest
 # suites. Then tries each case the release's images.txt check must judge, and

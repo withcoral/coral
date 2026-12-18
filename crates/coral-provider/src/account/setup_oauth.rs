@@ -9,7 +9,6 @@ use coral_workspace::WorkspaceId;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use coral_catalog::AuthenticationConfiguration;
 use coral_catalog::{OAuthClientBootstrap, ProviderSetupInputDigest};
-use coral_credentials::Secret;
 use coral_db::{Transaction, UnixNanos};
 use coral_workspace::{AuthoritySource, ChangeContext};
 use sha2::{Digest as _, Sha256};
@@ -17,9 +16,8 @@ use uuid::Uuid;
 
 use super::callback::CallbackResponse;
 use super::setup::{
-    SETUP_AUTHORIZATION_LIFETIME, SetupAuthentication, SetupAuthorizationCompletion,
-    SetupAuthorizationState, SetupOAuthClient, StoredClient, StoredRequirement,
-    callback_state_digest,
+    SETUP_AUTHORIZATION_LIFETIME, SetupAuthentication, SetupAuthorizationState, SetupOAuthClient,
+    StoredClient, StoredRequirement, callback_state_digest,
 };
 use super::setup_repository::{load, locate_by_callback_state, scrub};
 use super::{AccountModule, ProviderAccountId, oauth, repository, setup_repository};
@@ -53,7 +51,50 @@ struct Flow {
     requirement: StoredRequirement,
 }
 
+/// What a successful sign-in leaves for its caller to do after commit.
+pub(super) enum AfterAuthorization {
+    Done,
+    Discover,
+    Publish(ProviderAccountId, super::SetupPublication),
+}
+
 impl AccountModule {
+    /// Browser and device sign-in have different completion fences. Once
+    /// checked, both seal the same grant and advance the same held Setup.
+    pub(super) async fn accept_setup_token(
+        &self,
+        tx: &mut Transaction<'_>,
+        setup: &ProviderSetup,
+        row: super::setup::Provisional,
+        token: &oauth::TokenResponse,
+    ) -> Result<AfterAuthorization, Error> {
+        let ciphertext = self.vault.seal(
+            &row.credential_generation,
+            &repository::encode_token(token)?,
+        )?;
+        setup_repository::seal_authorization(
+            tx,
+            setup.owner(),
+            setup.id(),
+            &ciphertext,
+            &token.granted_scope(),
+            token
+                .refresh_token
+                .as_ref()
+                .is_some_and(|value| !value.is_empty()),
+            token.expires_at,
+        )
+        .await?;
+        if setup.state() == ProviderSetupState::AwaitingAuthorization {
+            setup.begin_discovery(tx).await?;
+            Ok(AfterAuthorization::Discover)
+        } else if let Some(publish) = row.publish {
+            Ok(AfterAuthorization::Publish(row.grant_id, publish))
+        } else {
+            Ok(AfterAuthorization::Done)
+        }
+    }
+
     /// Starts or restarts the setup-scoped OAuth Authorization.
     ///
     /// Accepts a Setup awaiting authorization, or a ready Setup whose contract is
@@ -261,29 +302,12 @@ impl AccountModule {
     /// Completes one exact callback: resolves the Setup from the state, exchanges
     /// the code once, seals the credential, then runs authenticated discovery for
     /// a Setup awaiting it. The accepted exchange survives caller loss.
-    ///
-    /// # Errors
-    /// Rejects an unknown, superseded, or forged state, another actor, a Setup
-    /// that no longer serves the flow, and an `expected` Setup that disagrees
-    /// with the one the state names. A replayed callback returns the committed result.
-    pub async fn complete_setup_authorization(
-        &self,
-        context: &ChangeContext,
-        expected: Option<(&WorkspaceId, &ProviderSetupId)>,
-        state: &str,
-        code: Secret,
-    ) -> Result<SetupAuthorizationCompletion, Error> {
-        self.complete_setup_callback(context, expected, state, CallbackResponse::Code(code))
-            .await
-    }
-
     pub(super) async fn complete_setup_callback(
         &self,
         context: &ChangeContext,
-        expected: Option<(&WorkspaceId, &ProviderSetupId)>,
         state: &str,
         response: CallbackResponse,
-    ) -> Result<SetupAuthorizationCompletion, Error> {
+    ) -> Result<(WorkspaceId, ProviderSetupId), Error> {
         if state.is_empty() || state.len() > 1024 {
             return Err(Error::AccountInput);
         }
@@ -291,28 +315,19 @@ impl AccountModule {
         let located = locate_by_callback_state(&mut tx, state).await?;
         tx.rollback().await?;
         let (owner, id) = located.ok_or(Error::AccountInput)?;
-        if expected.is_some_and(|(expected_owner, expected_id)| {
-            expected_owner != &owner || expected_id != &id
-        }) {
-            return Err(Error::AccountInput);
-        }
         let module = self.clone();
         let context = context.clone();
         let state = state.to_owned();
         let task_owner = owner.clone();
         let task_id = id.clone();
-        let authentication = tokio::spawn(async move {
+        let _authentication = tokio::spawn(async move {
             module
                 .exchange_and_settle(&context, &task_owner, &task_id, &state, response)
                 .await
         })
         .await
         .map_err(|_error| Error::Internal(crate::InternalFault::TaskStopped))??;
-        Ok(SetupAuthorizationCompletion {
-            owner,
-            setup_id: id,
-            authentication,
-        })
+        Ok((owner, id))
     }
 
     /// Retries authenticated discovery with the sealed credential, without new consent.
@@ -517,7 +532,7 @@ impl AccountModule {
         ));
         let authorization_state = row.authorization_state;
         let flow = flow_of(self.providers.outbound_policy, &loaded);
-        if authorization_state != SetupAuthorizationState::Pending || flow.is_err() {
+        if !row.has_pending_flow() || flow.is_err() {
             // Only an exact repeat of the accepted callback returns the committed
             // state; a callback for a superseded, expired, canceled, or exchanged
             // flow fails verification and changes nothing.
@@ -643,31 +658,9 @@ impl AccountModule {
         }
         match result {
             Ok(token) => {
-                let json = repository::encode_token(&token)?;
-                let ciphertext = self.vault.seal(&row.credential_generation, &json)?;
-                setup_repository::seal_authorization(
-                    &mut tx,
-                    owner,
-                    id,
-                    &ciphertext,
-                    &token.granted_scope(),
-                    token
-                        .refresh_token
-                        .as_ref()
-                        .is_some_and(|value| !value.is_empty()),
-                    token.expires_at,
-                )
-                .await?;
-                if flow.kind == FlowKind::BeforeDiscovery {
-                    providers::update_setup_state(
-                        &mut tx,
-                        owner,
-                        id,
-                        &[ProviderSetupState::AwaitingAuthorization],
-                        &ProviderSetupState::AwaitingDiscovery,
-                    )
+                let next = self
+                    .accept_setup_token(&mut tx, &loaded.setup, row, &token)
                     .await?;
-                }
                 super::event(
                     &mut tx,
                     &context,
@@ -679,14 +672,16 @@ impl AccountModule {
                     LifecycleOutcome::Succeeded,
                 )
                 .await?;
-                let grant_id = row.grant_id;
-                let publish = row.publish.clone();
                 tx.commit().await?;
-                if flow.kind == FlowKind::BeforeDiscovery {
-                    Box::pin(self.discover(&context, owner, id, None)).await?;
-                } else if let Some(publish) = publish {
-                    self.settle_setup_publication(&context, owner, id, grant_id, publish)
-                        .await?;
+                match next {
+                    AfterAuthorization::Discover => {
+                        Box::pin(self.discover(&context, owner, id, None)).await?;
+                    }
+                    AfterAuthorization::Publish(grant_id, publish) => {
+                        self.settle_setup_publication(&context, owner, id, grant_id, publish)
+                            .await?;
+                    }
+                    AfterAuthorization::Done => {}
                 }
             }
             Err(error) => {
@@ -734,9 +729,9 @@ impl AccountModule {
         let borrow = borrowed_revision.is_some();
         let mut tx = self.providers.database.begin().await?;
         let (_authority, loaded) = self.lock_pre_ready(&mut tx, context, owner, id).await?;
-        if loaded.setup.state() != ProviderSetupState::AwaitingDiscovery
-            && !(borrow && loaded.setup.state() == ProviderSetupState::AwaitingAuthorization)
-        {
+        if borrow {
+            loaded.setup.begin_discovery(&mut tx).await?;
+        } else if loaded.setup.state() != ProviderSetupState::AwaitingDiscovery {
             return Err(Error::ProviderSetupNotApplicable);
         }
         if borrowed_revision.is_some_and(|revision| revision != loaded.configuration_revision) {
@@ -750,16 +745,6 @@ impl AccountModule {
             borrow,
         )
         .await?;
-        if borrow {
-            providers::update_setup_state(
-                &mut tx,
-                owner,
-                id,
-                &[ProviderSetupState::AwaitingAuthorization],
-                &ProviderSetupState::AwaitingDiscovery,
-            )
-            .await?;
-        }
         let contract = credential.contract.clone();
         let requirement = loaded
             .authorization_requirement
@@ -886,14 +871,24 @@ impl AccountModule {
                     }
                 }
                 let failure = "insufficient_scope";
-                if let Some(escalated) = &escalated {
-                    providers::set_setup_authorization_requirement(
-                        &mut tx,
-                        owner,
-                        id,
-                        &escalated.to_storage()?,
-                    )
-                    .await?;
+                let revision = if loaded.configuration.is_some() {
+                    configuration_revision
+                        .checked_add(1)
+                        .ok_or(Error::EtagMismatch)?
+                } else {
+                    configuration_revision
+                };
+                if !providers::reopen_setup_review(
+                    &mut tx,
+                    &loaded,
+                    revision,
+                    escalated.as_ref(),
+                    failure,
+                )
+                .await?
+                {
+                    tx.rollback().await?;
+                    return Ok(());
                 }
                 scrub(&mut tx, owner, id).await?;
                 end_authorization(
@@ -905,29 +900,6 @@ impl AccountModule {
                     false,
                 )
                 .await?;
-                providers::update_setup_state(
-                    &mut tx,
-                    owner,
-                    id,
-                    &[ProviderSetupState::AwaitingDiscovery],
-                    &ProviderSetupState::AwaitingConfiguration,
-                )
-                .await?;
-                if let Some(values) = &loaded.configuration {
-                    let value = providers::encode_configuration(values)?;
-                    providers::confirm_setup_configuration(
-                        &mut tx,
-                        owner,
-                        id,
-                        &value,
-                        configuration_revision
-                            .checked_add(1)
-                            .ok_or(Error::EtagMismatch)?,
-                        &ProviderSetupState::AwaitingConfiguration,
-                    )
-                    .await?;
-                }
-                providers::set_setup_discovery_failure(&mut tx, owner, id, Some(failure)).await?;
                 LifecycleOutcome::Failed
             }
             Err(error) => {
@@ -1107,42 +1079,41 @@ pub(super) async fn settle_deadlines(
         )
         .await?;
     }
-    if loaded.setup.state().is_open() && loaded.setup.is_past_deadline(now) {
-        let from = [
-            ProviderSetupState::AwaitingConfiguration,
-            ProviderSetupState::AwaitingAuthorization,
-            ProviderSetupState::AwaitingDiscovery,
-            ProviderSetupState::Ready,
-        ];
-        if providers::update_setup_state(tx, owner, &id, &from, &ProviderSetupState::Expired)
+    if loaded.setup.expire_if_due(tx, now).await? {
+        scrub(tx, owner, &id).await?;
+        end_open_authorization(tx, owner, &id, SetupAuthorizationState::Expired, None).await?;
+        actor
+            .record(
+                tx,
+                owner,
+                LifecycleAction::SetupExpired,
+                &id.to_string(),
+                LifecycleOutcome::Accepted,
+            )
+            .await?;
+        *loaded = providers::setup(&mut *tx, owner, &id)
             .await?
-        {
-            scrub(tx, owner, &id).await?;
-            end_open_authorization(tx, owner, &id, SetupAuthorizationState::Expired, None).await?;
-            actor
-                .record(
-                    tx,
-                    owner,
-                    LifecycleAction::SetupExpired,
-                    &id.to_string(),
-                    LifecycleOutcome::Accepted,
-                )
-                .await?;
-            *loaded = providers::setup(&mut *tx, owner, &id)
-                .await?
-                .ok_or(Error::ProviderSetupNotFound)?;
-        }
+            .ok_or(Error::ProviderSetupNotFound)?;
         return Ok(());
     }
-    let Some(row) = load(tx, owner, &id).await? else {
+    settle_authorization_deadline(tx, actor, owner, &id).await
+}
+
+async fn settle_authorization_deadline(
+    tx: &mut Transaction<'_>,
+    actor: SetupActor<'_>,
+    owner: &WorkspaceId,
+    id: &ProviderSetupId,
+) -> Result<(), Error> {
+    let Some(row) = load(tx, owner, id).await? else {
         return Ok(());
     };
     if row.authorization_state.is_open()
         && row
             .authorization_expires_at
-            .is_some_and(|deadline| now >= deadline)
+            .is_some_and(|deadline| actor.now() >= deadline)
     {
-        end_open_authorization(tx, owner, &id, SetupAuthorizationState::Expired, None).await?;
+        end_open_authorization(tx, owner, id, SetupAuthorizationState::Expired, None).await?;
         actor
             .record(
                 tx,
@@ -1154,6 +1125,33 @@ pub(super) async fn settle_deadlines(
             .await?;
     }
     Ok(())
+}
+
+/// Publication holds the Setup and has already promoted any requested grant.
+/// Settle the shorter consent deadline before canceling any remaining live flow.
+pub(crate) async fn finish_publication(
+    tx: &mut Transaction<'_>,
+    actor: SetupActor<'_>,
+    owner: &WorkspaceId,
+    id: &ProviderSetupId,
+) -> Result<(), Error> {
+    settle_authorization_deadline(tx, actor, owner, id).await?;
+    discard_setup_credentials(tx, owner, id).await
+}
+
+async fn discard_setup_credentials(
+    tx: &mut Transaction<'_>,
+    owner: &WorkspaceId,
+    id: &ProviderSetupId,
+) -> Result<(), Error> {
+    scrub(tx, owner, id).await?;
+    super::oauth_client_secret_repository::delete(
+        tx,
+        owner,
+        &super::oauth_client_secret_repository::Target::Setup(id),
+    )
+    .await?;
+    end_open_authorization(tx, owner, id, SetupAuthorizationState::Canceled, None).await
 }
 
 pub(super) async fn retire_for_access_removal(
@@ -1198,22 +1196,8 @@ pub(crate) async fn end_in_transaction(
     let before = loaded.setup.state();
     settle_deadlines(tx, actor, owner, &mut loaded).await?;
     let expired = loaded.setup.state() != before;
-    let from = [
-        ProviderSetupState::AwaitingConfiguration,
-        ProviderSetupState::AwaitingAuthorization,
-        ProviderSetupState::AwaitingDiscovery,
-        ProviderSetupState::Ready,
-    ];
-    let changed =
-        providers::update_setup_state(tx, owner, id, &from, &ProviderSetupState::Canceled).await?;
-    scrub(tx, owner, id).await?;
-    super::oauth_client_secret_repository::delete(
-        tx,
-        owner,
-        &super::oauth_client_secret_repository::Target::Setup(id),
-    )
-    .await?;
-    end_open_authorization(tx, owner, id, SetupAuthorizationState::Canceled, None).await?;
+    let changed = loaded.setup.cancel_if_open(tx).await?;
+    discard_setup_credentials(tx, owner, id).await?;
     if changed {
         actor
             .record(

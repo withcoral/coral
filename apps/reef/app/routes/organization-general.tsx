@@ -1,0 +1,81 @@
+import { data, redirect } from 'react-router'
+import type { Route } from './+types/organization-general'
+import { markAuthResponsePrivate } from '@/auth/response.server'
+import { appendSignOutCookies } from '@/auth/sign-out.server'
+import { OrganizationRole } from '@/generated/coral/management/v1/organization_membership_pb'
+import { cloudActionFailure } from '@/lib/cloud.server'
+import {
+  field,
+  formContext,
+  management,
+  managementFailure,
+  mutationForm,
+} from '@/lib/management.server'
+import { runtimeConfigContext } from '@/lib/runtime-config.server'
+import { OrganizationGeneralPage } from '@/views/cloud/organization-general-page'
+
+export { ManagementErrorBoundary as ErrorBoundary } from '@/views/management/management-error'
+
+export async function loader({ context }: Route.LoaderArgs) {
+  try {
+    const api = management(context)
+    const [edition, membership] = await Promise.all([
+      api.editions.getEdition({}),
+      api.organizationMemberships.getCurrentOrganizationMembership({}),
+    ])
+    if (!edition.cloudManaged) {
+      throw new Response('Not found', { status: 404 })
+    }
+    if (membership.role !== OrganizationRole.OWNER) {
+      throw new Response('You do not have permission for this action.', { status: 403 })
+    }
+    return data({
+      organizationName: edition.organizationName,
+      form: formContext(context),
+    })
+  } catch (error) {
+    managementFailure(error)
+  }
+}
+
+export async function action({ request, context }: Route.ActionArgs) {
+  const form = await mutationForm(request, context)
+  if (field(form, 'intent', 64) !== 'deleteOrganization') {
+    throw new Response('Invalid action', { status: 400 })
+  }
+  const confirmName = field(form, 'confirmName', 256).trim()
+  if (!confirmName) {
+    return data(
+      { error: 'Enter the exact organization name to confirm deletion.' },
+      { status: 400 },
+    )
+  }
+
+  try {
+    await management(context).cloud.deleteCloudOrganization({ confirmName })
+  } catch (error) {
+    return cloudActionFailure(error, 'Coral cannot delete this organization. ')
+  }
+
+  const runtimeConfig = context.get(runtimeConfigContext)
+  const headers = new Headers({ 'Referrer-Policy': 'no-referrer' })
+
+  if (runtimeConfig.auth.mode === 'required') {
+    await appendSignOutCookies(headers, request, runtimeConfig.auth)
+  }
+
+  const destination = runtimeConfig.consoleUrl
+    ? `${runtimeConfig.consoleUrl}/organizations`
+    : '/login?signedOut=1'
+  return markAuthResponsePrivate(redirect(destination, { headers }))
+}
+
+export default function OrganizationGeneralRoute({ loaderData, actionData }: Route.ComponentProps) {
+  return (
+    <OrganizationGeneralPage
+      organizationName={loaderData.organizationName}
+      form={loaderData.form}
+      error={actionData?.error ?? undefined}
+    />
+  )
+}

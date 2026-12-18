@@ -10,9 +10,6 @@ use wiremock::{Request, Respond};
 
 use super::*;
 
-coral_test_support::provider_setup_fixtures!(coral_provider);
-use configured_provider_fixtures::ConfiguredProviderFixtures as _;
-
 /// The lead's reply to a Sub-agent.
 const REPLY: &str = "Count only the paid invoices.";
 

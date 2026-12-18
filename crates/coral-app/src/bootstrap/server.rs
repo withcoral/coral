@@ -267,15 +267,6 @@ impl ServerBuilder {
         self
     }
 
-    /// Enables `mode = "built-in"` in test launches before #3608 opens it in
-    /// every build.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn with_built_in_sign_in(mut self) -> Self {
-        self.launcher.built_in_sign_in = crate::auth::BuiltInAvailability::Enabled;
-        self
-    }
-
     /// Passes the complete persistent state through its one initialization
     /// Module before any caller can read companion configuration or start a
     /// listener.
@@ -401,6 +392,10 @@ impl PreparedServerBuilder {
     ///
     /// Returns [`AppError`] if credential initialization, a secret read or
     /// the `Engine`'s boot fails.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "composes each bootstrap dependency and listener surface once in order"
+    )]
     pub(crate) async fn compose(
         self,
         session_auth: Option<SessionAuthSettings>,
@@ -412,7 +407,7 @@ impl PreparedServerBuilder {
         } = self;
         let launcher = builder.launcher;
         let clock = launcher.clock();
-        let license_notices = configure_edition(&deployment_config, &launcher, clock.as_ref())?;
+        let cloud_settings = deployment_config.cloud(&AppEnvironment::required_env_var)?;
         let policy = deployment_config.outbound_policy(builder.outbound_defaults);
         let vault = open_credential_vault(
             deployment_config.credential_key_env(),
@@ -420,6 +415,20 @@ impl PreparedServerBuilder {
         )?;
         let search = search_parts(&deployment_config, state.state_dir(), policy)?;
         let (database, state_lock) = state.into_parts();
+        let license_notices = if cloud_settings.is_none() {
+            configure_license(&deployment_config, &launcher, &database, policy, &clock).await?
+        } else {
+            Vec::new()
+        };
+        let cloud = boot_cloud_module(
+            cloud_settings,
+            &database,
+            &clock,
+            policy,
+            &launcher,
+            deployment_config.human_interface(),
+        )
+        .await?;
         let run_executor_listener =
             deployment_config.run_executor_listener(&AppEnvironment::required_env_var)?;
         let local_children = local_children(&deployment_config, &launcher)?;
@@ -469,6 +478,7 @@ impl PreparedServerBuilder {
             readiness,
             clock: Arc::clone(&clock),
             policy,
+            push_hosts: deployment_config.push_hosts.clone(),
             outbound_attribution_headers: deployment_config.outbound_attribution_headers(),
             runtime_limits: deployment_config.runtime_limits(),
             sub_agent: deployment_config.has_sub_agent(),
@@ -488,6 +498,7 @@ impl PreparedServerBuilder {
             edition: launcher.extensions.inspection(),
             usage,
             directory_hook,
+            cloud,
         })
         .await?;
         let authorization_server = authorization_server
@@ -532,7 +543,7 @@ pub(crate) struct PrivateListeners {
     authentication: coral_auth::PrincipalAuthentication,
     /// The instance's one clock, the one `authentication` reads.
     clock: Arc<dyn coral_db::Clock>,
-    invite_mode: coral_workspace::InviteMode,
+    pub(super) invite_mode: coral_workspace::InviteMode,
     run_executors: RunExecutorLink,
     held_authorization_server: Option<Box<CoralAuthorizationServer>>,
     /// What startup made of the configured License, for the launcher to show.
@@ -725,30 +736,78 @@ fn build_authorization_server(
     ))
 }
 
-/// Configures the launching binary's Edition source from `[cloud]` or
-/// `[license]`, once, and returns what to log about a License once telemetry
-/// starts. A source Coral must not start with refuses the start.
+async fn boot_cloud_module(
+    cloud_settings: Option<super::server_config::ResolvedCloud>,
+    database: &Arc<Database>,
+    clock: &Arc<dyn coral_db::Clock>,
+    policy: coral_outbound::DestinationPolicy,
+    launcher: &Launcher,
+    human_interface: &coral_mcp::HumanInterfaceUrl,
+) -> Result<Option<coral_cloud::CloudModule>, AppError> {
+    let Some(resolved) = cloud_settings else {
+        return Ok(None);
+    };
+    let human_url = url::Url::parse(human_interface.as_str())
+        .map_err(|_error| AppError::config("listeners.web.public_url", "is invalid"))?;
+    let cloud = coral_cloud::CloudModule::boot(coral_cloud::CloudBootConfig {
+        database: Arc::clone(database),
+        clock: Arc::clone(clock),
+        policy,
+        url: resolved.url,
+        token: resolved.token,
+        edition: launcher.extensions.edition.clone(),
+        human_interface: human_url,
+    })
+    .await
+    .map_err(|failure| match failure {
+        coral_cloud::CloudBootError::Edition(refusal) => {
+            AppError::config("cloud.url", refusal.to_string())
+        }
+        coral_cloud::CloudBootError::HttpClient(source) => AppError::HttpClient {
+            purpose: "cloud control plane",
+            source,
+        },
+        coral_cloud::CloudBootError::Cloud(error) => AppError::engine_boot(error.to_string()),
+    })?;
+    Ok(Some(cloud))
+}
+
+/// Configures the launching binary's Edition source from `[license]`, once,
+/// and returns what to log about it once telemetry starts. A License or an
+/// AWS Marketplace Agreement Coral must not start with refuses the start.
+/// Without `[license.aws_marketplace]`, nothing calls AWS.
 ///
-/// The clock is read once. Only an Evaluation License is decided with it
-/// (ADR 0038).
-fn configure_edition(
+/// The clock is read once for the date. Only an Evaluation License, and the
+/// warnings that an end is near, are decided with it (ADR 0038).
+async fn configure_license(
     deployment_config: &DeploymentConfig,
     launcher: &Launcher,
-    clock: &dyn coral_db::Clock,
+    database: &Arc<Database>,
+    policy: coral_outbound::DestinationPolicy,
+    clock: &Arc<dyn coral_db::Clock>,
 ) -> Result<Vec<coral_edition::LicenseNotice>, AppError> {
-    if let Some(url) = deployment_config.cloud_url() {
-        launcher
-            .extensions
-            .edition
-            .configure_cloud(url.as_url(), None)
-            .map_err(|refusal| AppError::config("cloud.url", refusal.to_string()))?;
-        return Ok(Vec::new());
-    }
     let license = deployment_config.license(&AppEnvironment::required_env_var)?;
+    let environment = super::env::aws_environment();
+    let marketplace = deployment_config
+        .aws_marketplace(&environment)?
+        .map(|settings| coral_edition::MarketplaceCheck {
+            marketplace: coral_edition::Marketplace::Aws {
+                settings,
+                environment,
+            },
+            ends: coral_edition::ContractEnds::new(Arc::clone(database)),
+            policy,
+            clock: Arc::clone(clock),
+        });
+    let sources = coral_edition::LicenseSources {
+        license: license.as_ref(),
+        marketplace,
+    };
     launcher
         .extensions
         .edition
-        .apply_license(license.as_ref(), utc_date(clock))
+        .apply_license_sources(sources, utc_date(clock.as_ref()))
+        .await
         .map_err(|refusal| AppError::config("license", refusal.to_string()))
 }
 
@@ -759,7 +818,7 @@ pub(crate) fn utc_date(clock: &dyn coral_db::Clock) -> chrono::NaiveDate {
 
 /// Records each License notice on the host. Its text names the customer, so
 /// it stays in a `coral.local.*` field that never leaves the host.
-fn trace_license_notices(notices: &[coral_edition::LicenseNotice]) {
+pub(crate) fn trace_license_notices(notices: &[coral_edition::LicenseNotice]) {
     for notice in notices {
         match notice.level {
             coral_edition::NoticeLevel::Info => {
@@ -838,10 +897,18 @@ fn resolve_database_config(
     layout: &AppStateLayout,
     raw: &str,
 ) -> Result<DatabaseOptions, AppError> {
+    resolve_database_config_with(layout, raw, &AppEnvironment::required_env_var)
+}
+
+pub(super) fn resolve_database_config_with(
+    layout: &AppStateLayout,
+    raw: &str,
+    read_env: &dyn Fn(&str, &str) -> Result<String, AppError>,
+) -> Result<DatabaseOptions, AppError> {
     match DatabaseConfig::from_toml(raw, layout)? {
         DatabaseConfig::Sqlite { path } => Ok(DatabaseOptions::Sqlite { path }),
         DatabaseConfig::Postgres { url_env } => Ok(DatabaseOptions::Postgres {
-            url: AppEnvironment::required_env_var("database backend 'postgres'", &url_env)?,
+            url: read_env("database backend 'postgres'", &url_env)?,
         }),
     }
 }

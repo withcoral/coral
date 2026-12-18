@@ -790,7 +790,7 @@ async fn run_summary_carries_trace_id_for_every_state_while_run_update_stays_dia
         )
         .await
         .unwrap();
-    let now = fixture.clock.now_unix_nanos().unwrap();
+    let now = fixture.clock.now_unix_nanos();
     let batch = crate::history_repository::run_summaries(
         &mut tx,
         &authority,
@@ -1090,11 +1090,9 @@ fn unstarted_run() -> crate::lifecycle::RunRecord {
         state: RunState::Running,
         accepted_at_unix_nanos: 0,
         deadline_at_unix_nanos: None,
-        worker_claim_id: None,
         holder_instance_id: None,
         execution_claim_id: None,
         execution_started_at_unix_nanos: None,
-        termination: None,
         chunk_sequence: 0,
         last_event_sequence: None,
         accumulated_output_bytes: 0,

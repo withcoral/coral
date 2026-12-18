@@ -467,12 +467,13 @@ async fn device_reconnect_showing_its_code(
     pending
 }
 
-/// Waits until the reconnection succeeds. It must never report a failure.
-async fn reconnected(
+/// Subscribe before reading so a terminal commit during inspection is not lost.
+async fn finished_reconnect(
     device: &DeviceSetup,
     id: crate::account::AuthorizationId,
 ) -> crate::account::Authorization {
     tokio::time::timeout(coral_test_support::EVENTUALLY, async {
+        let mut changes = device.harness.database.subscribe_changes().unwrap();
         loop {
             let progress = device
                 .harness
@@ -480,15 +481,75 @@ async fn reconnected(
                 .get_authorization(&device.context, &device.workspace, id)
                 .await
                 .unwrap();
-            if progress.state == crate::account::AuthorizationState::Succeeded {
+            if !matches!(
+                progress.state,
+                crate::account::AuthorizationState::Pending
+                    | crate::account::AuthorizationState::Exchanging
+            ) {
                 break progress;
             }
-            assert_eq!(progress.failure_code(), None, "{:?}", progress.state);
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            changes.changed().await.unwrap();
         }
     })
     .await
-    .expect("reconnection polls without a callback")
+    .expect("device reconnection reaches a terminal state")
+}
+
+async fn reconnected(
+    device: &DeviceSetup,
+    id: crate::account::AuthorizationId,
+) -> crate::account::Authorization {
+    let end = finished_reconnect(device, id).await;
+    assert_eq!(end.state, crate::account::AuthorizationState::Succeeded);
+    assert_eq!(end.failure_code(), None);
+    end
+}
+
+#[tokio::test]
+async fn expired_account_device_poll_preserves_oauth_device_expired_failure_code() {
+    let api = OAuthApi::start().await;
+    mount_device_endpoint(&api, &DeviceGrant::EAGER, 2).await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({ "access_token": ACCESS, "token_type": "Bearer", "scope": "read" }),
+        ))
+        .with_priority(1)
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&api.server)
+        .await;
+    let (device, provider, completed) =
+        publish_device_provider(&api, "user:device-expired-token").await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({ "error": "expired_token" })))
+        .with_priority(1)
+        .expect(1)
+        .mount(&api.server)
+        .await;
+    let DeviceSetup {
+        harness,
+        context,
+        workspace,
+        ..
+    } = &device;
+    let pending = harness
+        .accounts
+        .start_reconnect(
+            context,
+            workspace,
+            provider.id(),
+            completed.provisional_grant_id.unwrap(),
+            crate::account_tests::authorization_request(),
+            None,
+        )
+        .await
+        .unwrap();
+    let end = finished_reconnect(&device, pending.id).await;
+    assert_eq!(end.state, crate::account::AuthorizationState::Expired);
+    assert_eq!(end.failure_code(), Some("oauth_device_expired"));
+    api.server.verify().await;
 }
 
 #[tokio::test]
@@ -1429,22 +1490,7 @@ async fn recovery_never_completes_for_an_initiator_who_lost_organization_access(
         pending_device_setup(&api, crate::OAuthClientAuthentication::None).await;
     showing_user_code(&h, &context, &owner, &setup, "GONE-USER").await;
     h.accounts.stop_device_authorizations().await.unwrap();
-    let administrator = organization_user(
-        h.database.clone(),
-        "user:device-administrator",
-        OrganizationRole::Owner,
-    )
-    .await;
-    let organization = coral_workspace::OrganizationModule::new(h.database.clone());
-    let disabled = organization
-        .set_enabled(
-            &change_context(administrator.clone(), 20, '2'),
-            context.actor().user_id(),
-            &IfMatch::any(),
-            false,
-        )
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&h.database, context.actor().user_id(), true).await;
 
     // Past the device interval, a recovered worker would poll at once. It
     // runs as a User without Organization membership and must not.
@@ -1460,15 +1506,7 @@ async fn recovery_never_completes_for_an_initiator_who_lost_organization_access(
         0,
         "no token request leaves Coral"
     );
-    organization
-        .set_enabled(
-            &change_context(administrator, 30, '3'),
-            context.actor().user_id(),
-            &IfMatch::version(disabled.version()),
-            true,
-        )
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&h.database, context.actor().user_id(), false).await;
     let progress = h
         .providers
         .setup_authentication(

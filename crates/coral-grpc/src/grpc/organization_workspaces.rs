@@ -1,7 +1,12 @@
 use super::organization_memberships::member_id;
-use super::workspaces::{change, error, owner, page, state, workspace_id};
+use super::status::invalid;
+use super::workspaces::{RollingPageToken, change, error, owner, state, workspace_id};
 use super::{GrpcServices, management as wire};
-use coral_workspace::{AuthenticatedUser, IfMatch, OrganizationWorkspace, RequestId, WorkspaceId};
+use coral_workspace::{
+    AuthenticatedUser, IfMatch, OrganizationWorkspace, OrganizationWorkspaceCursor,
+    OrganizationWorkspaceOrder, OrganizationWorkspaceQuery, RequestId, WorkspaceId, WorkspaceState,
+    parse_list_query,
+};
 use tonic::{Request, Response, Status};
 
 fn view(workspace: OrganizationWorkspace) -> wire::OrganizationWorkspace {
@@ -29,37 +34,93 @@ impl GrpcServices {
     }
 }
 
+fn parse_order(
+    value: i32,
+) -> Result<(OrganizationWorkspaceOrder, wire::OrganizationWorkspaceOrder), Status> {
+    match wire::OrganizationWorkspaceOrder::try_from(value) {
+        Ok(wire::OrganizationWorkspaceOrder::Unspecified) => Ok((
+            OrganizationWorkspaceOrder::WorkspaceId,
+            wire::OrganizationWorkspaceOrder::Unspecified,
+        )),
+        Ok(wire::OrganizationWorkspaceOrder::NameAsc) => Ok((
+            OrganizationWorkspaceOrder::NameAsc,
+            wire::OrganizationWorkspaceOrder::NameAsc,
+        )),
+        Ok(wire::OrganizationWorkspaceOrder::NameDesc) => Ok((
+            OrganizationWorkspaceOrder::NameDesc,
+            wire::OrganizationWorkspaceOrder::NameDesc,
+        )),
+        Ok(wire::OrganizationWorkspaceOrder::StateAsc) => Ok((
+            OrganizationWorkspaceOrder::StateAsc,
+            wire::OrganizationWorkspaceOrder::StateAsc,
+        )),
+        Ok(wire::OrganizationWorkspaceOrder::StateDesc) => Ok((
+            OrganizationWorkspaceOrder::StateDesc,
+            wire::OrganizationWorkspaceOrder::StateDesc,
+        )),
+        Err(_) => Err(invalid()),
+    }
+}
+
+fn parse_state_filter(value: i32) -> Result<Option<WorkspaceState>, Status> {
+    match wire::WorkspaceState::try_from(value) {
+        Ok(wire::WorkspaceState::Unspecified) => Ok(None),
+        Ok(wire::WorkspaceState::Active) => Ok(Some(WorkspaceState::Active)),
+        Ok(wire::WorkspaceState::Archived) => Ok(Some(WorkspaceState::Archived)),
+        Err(_) => Err(invalid()),
+    }
+}
+
 #[tonic::async_trait]
 impl wire::organization_workspace_service_server::OrganizationWorkspaceService for GrpcServices {
-    #[tracing::instrument(skip_all, name = "coral.private.list_organization_workspaces")]
     async fn list_organization_workspaces(
         &self,
         request: Request<wire::ListOrganizationWorkspacesRequest>,
     ) -> Result<Response<wire::ListOrganizationWorkspacesResponse>, Status> {
         let actor = self.management_user(&request).await?;
         let input = request.into_inner();
-        let values = self
-            .workspaces
-            .list_organization_workspaces(&actor)
-            .await
-            .map_err(error)?
-            .into_iter()
-            .map(view)
-            .collect();
-        let (workspaces, next_page_token) = page(
-            values,
+        let (order, wire_order) = parse_order(input.order_by)?;
+        let state_filter = parse_state_filter(input.state)?;
+        let text_query = parse_list_query(&input.query).map_err(error)?;
+        let scope = format!("{}:organizationWorkspaces", actor.user_id());
+        let token = RollingPageToken::new(&scope, "workspaces/");
+        let is_legacy = order == OrganizationWorkspaceOrder::WorkspaceId;
+        let (size, after) = token.sorted_page_request::<WorkspaceId, OrganizationWorkspaceCursor>(
+            is_legacy,
             input.page_size,
             &input.page_token,
-            &format!("{}:organizationWorkspaces", actor.user_id()),
-            |w| w.name.clone(),
+            OrganizationWorkspaceCursor::WorkspaceId,
+            |t| OrganizationWorkspaceCursor::from_cursor(order, t),
+        )?;
+        let query = OrganizationWorkspaceQuery {
+            order,
+            after,
+            size,
+            state: state_filter,
+            query: text_query,
+        };
+        let page = self
+            .workspaces
+            .list_organization_workspaces_query(&actor, &query)
+            .await
+            .map_err(error)?;
+        let workspaces = page.items.into_iter().map(view).collect();
+        let next_page_token = token.sorted_next_page_token(
+            is_legacy,
+            page.next_after.as_ref(),
+            |cursor| match cursor {
+                OrganizationWorkspaceCursor::WorkspaceId(id) => Some(id),
+                _ => None,
+            },
+            OrganizationWorkspaceCursor::to_cursor,
         )?;
         Ok(Response::new(wire::ListOrganizationWorkspacesResponse {
             workspaces,
             next_page_token,
+            applied_order: wire_order.into(),
         }))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.assign_workspace_owner")]
     async fn assign_workspace_owner(
         &self,
         request: Request<wire::AssignWorkspaceOwnerRequest>,
@@ -80,7 +141,6 @@ impl wire::organization_workspace_service_server::OrganizationWorkspaceService f
         self.organization_workspace_view(&actor, &id).await
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.archive_organization_workspace")]
     async fn archive_organization_workspace(
         &self,
         request: Request<wire::ArchiveOrganizationWorkspaceRequest>,
@@ -96,7 +156,6 @@ impl wire::organization_workspace_service_server::OrganizationWorkspaceService f
         self.organization_workspace_view(&actor, &id).await
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.restore_organization_workspace")]
     async fn restore_organization_workspace(
         &self,
         request: Request<wire::RestoreOrganizationWorkspaceRequest>,

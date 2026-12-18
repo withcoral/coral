@@ -1,13 +1,7 @@
 import { useAuthorizationProgress } from '@/lib/use-authorization-progress'
 import { data, redirect, useNavigation } from 'react-router'
 import type { Route } from './+types/provider-update'
-import {
-  formContext,
-  field,
-  managementFailure,
-  mutationForm,
-  privateHeaders,
-} from '@/lib/management.server'
+import { formContext, field, managementFailure, mutationForm } from '@/lib/management.server'
 import { accountChoice, listAllTools, providerName, providerPath } from '@/lib/providers.server'
 import { callbackRedirectUri } from '@/lib/provider-publication-attempt/setup.server'
 import { attemptPath, inProgress } from '@/lib/provider-publication-attempt/model'
@@ -75,40 +69,37 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
     const savedReferences = takesReferences
       ? await savedSecretReferences(api, parent, provider.name)
       : {}
-    return data(
-      {
-        workspace,
-        secretStores,
-        savedReferences,
-        displayName: provider.displayName,
-        etag: provider.etag,
-        replacingSource: new URL(request.url).searchParams.get('replaceSource') === '1',
-        source: {
-          url: source.url,
-          kind: source.kind === ProviderSetupInputKind.MCP ? ('mcp' as const) : ('url' as const),
-        },
-        currentAccount: accountChoice(provider.credentialRoute),
-        currentTools,
-        basePath,
-        cancelPath,
-        settingsPath,
-        toolsPath: `${workspace.path}/tools`,
-        setup,
-        callbackUrl: callbackRedirectUri(request, context),
-        attempt,
-        form: formContext(context),
-        applicationProblem: Boolean(application.failureCode),
-        application:
-          application.application?.mode.case === 'clientId'
-            ? {
-                clientId: application.application.mode.value,
-                secretConfigured: application.secretConfigured,
-                problem: Boolean(application.failureCode),
-              }
-            : undefined,
+    return data({
+      workspace,
+      secretStores,
+      savedReferences,
+      displayName: provider.displayName,
+      etag: provider.etag,
+      replacingSource: new URL(request.url).searchParams.get('replaceSource') === '1',
+      source: {
+        url: source.url,
+        kind: source.kind === ProviderSetupInputKind.MCP ? ('mcp' as const) : ('url' as const),
       },
-      { headers: privateHeaders },
-    )
+      currentAccount: accountChoice(provider.credentialRoute),
+      currentTools,
+      basePath,
+      cancelPath,
+      settingsPath,
+      toolsPath: `${workspace.path}/tools`,
+      setup,
+      callbackUrl: callbackRedirectUri(request, context),
+      attempt,
+      form: formContext(context),
+      applicationProblem: Boolean(application.failureCode),
+      application:
+        application.application?.mode.case === 'clientId'
+          ? {
+              clientId: application.application.mode.value,
+              secretConfigured: application.secretConfigured,
+              problem: Boolean(application.failureCode),
+            }
+          : undefined,
+    })
   } catch (error) {
     managementFailure(error)
   }
@@ -130,7 +121,7 @@ export async function action({ request, context, params }: Route.ActionArgs) {
         clientId: field(form, 'clientId'),
         clientSecret: field(form, 'clientSecret'),
       })
-      return redirect(`${basePath}?secretRotated=1`, { headers: privateHeaders })
+      return redirect(`${basePath}?secretRotated=1`)
     } catch (error) {
       managementFailure(error)
     }

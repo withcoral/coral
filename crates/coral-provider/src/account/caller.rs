@@ -6,9 +6,11 @@ use super::{
     AccountModule, Authorization, AuthorizationTarget, CredentialEvidence, CredentialSelection,
     LoadedAuthorization, OAuthClient, repository,
 };
+use crate::Error;
 use crate::ProviderId;
 use crate::access::ProviderAccess;
-use crate::{Error, repository as provider_repository};
+#[cfg(any(test, feature = "test-fixtures"))]
+use crate::repository as provider_repository;
 use coral_catalog::ProviderCredentialContract;
 use coral_db::Transaction;
 use coral_workspace::{
@@ -43,6 +45,7 @@ impl AccountModule {
     /// Lists safe Account lifecycle evidence belonging only to this User.
     /// # Errors
     /// Requires current Workspace inspection access; a Workspace Owner sees no other User's evidence.
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub async fn list_user_lifecycle_events(
         &self,
         context: &ChangeContext,

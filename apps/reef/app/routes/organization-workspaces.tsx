@@ -9,9 +9,10 @@ import {
   management,
   managementFailure,
   mutationForm,
-  privateHeaders,
   requestIdFor,
 } from '@/lib/management.server'
+import { OrganizationWorkspaceOrder } from '@/generated/coral/management/v1/organization_workspace_pb'
+import { parseOrganizationWorkspacesListParams } from '@/lib/management-list.server'
 import { enabledOrganizationPeople, organizationWorkspaceView } from '@/lib/organization.server'
 import { OrganizationWorkspacesPage } from '@/views/management/organization-workspaces-page'
 
@@ -21,23 +22,28 @@ export { ManagementErrorBoundary as ErrorBoundary } from '@/views/management/man
 export async function loader({ request, context }: Route.LoaderArgs) {
   try {
     const api = management(context)
+    const listParams = parseOrganizationWorkspacesListParams(new URL(request.url))
     const [result, current, candidates] = await Promise.all([
       api.organizationWorkspaces.listOrganizationWorkspaces({
-        pageToken: new URL(request.url).searchParams.get('page') ?? '',
+        pageToken: listParams.pageToken,
+        orderBy: listParams.orderBy,
+        state: listParams.state,
+        query: listParams.query,
       }),
       api.organizationMemberships.getCurrentOrganizationMembership({}),
       enabledOrganizationPeople(api),
     ])
-    return data(
-      {
-        workspaces: result.workspaces.map(organizationWorkspaceView),
-        candidates,
-        currentUser: current.profile?.user ?? '',
-        nextPage: result.nextPageToken,
-        form: formContext(context),
+    return data({
+      workspaces: result.workspaces.map(organizationWorkspaceView),
+      candidates,
+      currentUser: current.profile?.user ?? '',
+      nextPage: result.nextPageToken,
+      list: {
+        ...listParams.view,
+        serverApplied: result.appliedOrder !== OrganizationWorkspaceOrder.UNSPECIFIED,
       },
-      { headers: privateHeaders },
-    )
+      form: formContext(context),
+    })
   } catch (error) {
     managementFailure(error)
   }
@@ -102,28 +108,20 @@ export async function action({ request, context }: Route.ActionArgs) {
                     `Coral could not assign ${refused.length} of ${owners.length} owners.`,
                     ...new Set(refused.map((r) => r.message)),
                   ].join(' '),
-            credential: null,
             refused: refused.map((r) => r.owner),
           },
-          { status: refused[0].status, headers: privateHeaders },
+          { status: refused[0].status },
         )
-      return data(
-        {
-          error: null,
-          credential: null,
-          message: owners.length === 1 ? 'Owner assigned.' : `${owners.length} owners assigned.`,
-        },
-        { headers: privateHeaders },
-      )
+      return data({
+        error: null,
+        message: owners.length === 1 ? 'Owner assigned.' : `${owners.length} owners assigned.`,
+      })
     } else if (intent === 'archiveWorkspace') {
       await api.archiveOrganizationWorkspace({ name, etag: field(form, 'etag') })
     } else {
       await api.restoreOrganizationWorkspace({ name, etag: field(form, 'etag') })
     }
-    return data(
-      { error: null, credential: null, message: done[intent] },
-      { headers: privateHeaders },
-    )
+    return data({ error: null, message: done[intent] })
   } catch (error) {
     return actionFailure(error, failed[intent])
   }

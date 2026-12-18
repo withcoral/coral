@@ -4,29 +4,39 @@
 
 - `TaskModule` owns goal lifecycle, visibility, bounded Task-scoped summaries,
   exact history, associations, and retention-unit decisions.
-- `TaskCommands` composes concrete Tools, Search, and Run modules.
-  MCP passes authenticated scope, Task identity, per-call intent, and operation
+- `TaskCommands` composes `TaskModule` and `RunModule` to orchestrate attributed
+  Run submissions (`submit` and `submit_new_task`). MCP passes authenticated
+  scope, Task identity (or initial Task goal), per-call intent, and submission
   inputs. The commands own durable begin and final transaction choreography.
-- Lower modules remain independently usable. Their preparation and transactional
-  facets share the implementation used by ordinary standalone methods. They have
-  no Task identifiers, dependency, context field, or recording callback.
+- `RunModule` remains independently usable. Its preparation, transactional
+  acceptance, and post-commit launch facets share the implementation used by
+  standalone Runs. It carries no Task identifiers, dependency, context field, or
+  recording callback.
 - Run acceptance returns scope-bound **staged** evidence. Task commits acceptance,
   its association, and completion before calling Run's post-commit launch facet.
   Run owns claims, deadlines, execution, the Policy Enforcement Point, and
   recovery. An interrupted handoff leaves accepted evidence, not permission to
   replay a request.
-- Search owns the complete current safe response projection. Task persistence
-  retains that response plus accepted request context without reinterpreting it.
-  Summary reads never select the response or diagnostics columns.
+- Historical discovery (`search` and `describe`) and Private Tool authoring
+  (`save` and `delete`) records remain readable from Task history without
+  reinterpreting stored projections, and summary reads never select the response
+  or diagnostics columns. Agents now discover with `coral.search` and author
+  Private Tools inside a Run, so no production surface records new discovery or
+  authoring Attempts; only `test-fixtures` helpers construct them to exercise
+  retained history.
 
 ## State and failure windows
 
-An attempt has a generated identity before preparation. Begin and ending serialize
-on the goal: closing rejects later attempts, not an already-begun command.
-Completion takes the same lock but does not require an open goal. Mutation,
-association, and completion commit together. Database uncertainty remains unknown;
-only an owning domain's safe definite rejection can complete a failed attempt.
-Post-commit delivery errors cannot replace successful completion.
+On an existing Task, a submission attempt gets a generated identity before
+preparation. Begin and ending serialize on the goal: closing rejects later
+attempts, not an already-begun submission. (`submit_new_task` prepares Run
+admission first so a refused Program starts no Task, then starts the Task and
+commits its first accepted Run together.) Completion takes the same lock and
+does not require an open goal. Run acceptance, Task association, and attempt
+completion commit in one transaction. Database uncertainty remains unknown;
+only `RunModule`'s safe definite rejection completes a failed submission
+attempt. Post-commit launch errors never undo acceptance or replace successful
+completion.
 
 Task completion atomically stores outcome, optional feedback, and terminal time.
 Feedback accepts either outcome, is nonblank, contains no null character, and has

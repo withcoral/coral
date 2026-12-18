@@ -60,6 +60,22 @@ function Timestamp({
   )
 }
 
+/** What the task filter matched in a Task's Runs: the earliest intent, and how many more. */
+function MatchingRun({ intent, count }: { intent: string; count: number }) {
+  return (
+    <div className={styles.match}>
+      <span className={styles.secondary}>Matching run</span>
+      <div className={styles.name}>
+        <span className={styles.nameIcon}>
+          <Icon name="Play" size="14" />
+        </span>
+        <span className={styles.nameText}>{intent}</span>
+      </div>
+      {count > 1 && <span className={styles.secondary}>and {count - 1} more</span>}
+    </div>
+  )
+}
+
 /** A row's identity and recorded facts. Parent records are nearest first, as in the waterfall. */
 export function RecordTooltip({
   row,
@@ -116,6 +132,7 @@ export function RecordTooltip({
           <Name row={parent} />
         </div>
       )}
+      {row.kind === 'task' && row.matchingRun && <MatchingRun {...row.matchingRun} />}
       <div className={styles.grid}>
         <DescriptionList.List density="dense">
           <DescriptionList.Row label="Context impact">

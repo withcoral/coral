@@ -6,6 +6,8 @@ use crate::lifecycle::RunRecord;
 use coral_db::Transaction;
 use coral_workspace::{Principal, PrincipalKind, WorkspaceId};
 use sha2::{Digest as _, Sha256};
+use std::time::Duration;
+use unicode_general_category::{GeneralCategory, get_general_category};
 
 use crate::{Error, approval};
 
@@ -32,14 +34,17 @@ impl RequiredActionRequest {
     pub(crate) const CONNECTION: &str = "connection";
 
     /// Stable kind label shared by cursors and repository rows.
-    pub(crate) const fn kind(&self) -> &'static str {
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
         match self {
             Self::InvocationApproval(_) => Self::APPROVAL,
             Self::AccountConnection(_) => Self::CONNECTION,
         }
     }
 
-    pub(crate) fn id(&self) -> String {
+    /// The request's id alone, without its kind.
+    #[must_use]
+    pub fn id(&self) -> String {
         match self {
             Self::InvocationApproval(id) => id.to_string(),
             Self::AccountConnection(id) => id.to_string(),
@@ -47,7 +52,8 @@ impl RequiredActionRequest {
     }
 
     /// Inverse of [`Self::kind`] and [`Self::id`]. `None` for an unknown kind or identity.
-    pub(crate) fn from_parts(kind: &str, id: &str) -> Option<Self> {
+    #[must_use]
+    pub fn from_parts(kind: &str, id: &str) -> Option<Self> {
         match kind {
             Self::APPROVAL => approval::ApprovalId::parse(id)
                 .ok()
@@ -67,6 +73,18 @@ impl RequiredActionRequest {
             .split_once('/')
             .and_then(|(kind, id)| Self::from_parts(kind, id))
             .ok_or_else(|| Error::InvalidInput("invalid required action request".into()))
+    }
+
+    /// How long a notification of this request waits from first observation.
+    /// The invoking User has that long to answer through the assistant's
+    /// link before a notification interrupts them. An Agent's Approval
+    /// Request waits for no one.
+    #[must_use]
+    pub const fn notification_delay(&self, principal: PrincipalKind) -> Duration {
+        match (self, principal) {
+            (Self::InvocationApproval(_), PrincipalKind::Agent) => Duration::ZERO,
+            _ => Duration::from_secs(10),
+        }
     }
 }
 
@@ -214,8 +232,148 @@ pub struct ActionPage {
 pub struct QueuedAction<R = crate::RunSummary> {
     /// The request and its current summary.
     pub action: ActionSummary,
+    /// Safe to show outside Reef, independently of the Run context.
+    pub notification: RequiredActionNotification,
     /// Context for the request. Callers that attach their own evidence keep this shape.
     pub run: R,
+}
+
+/// Lock-screen content for one current request. Each consumer tracks when
+/// it first saw the request and whether it has already notified the User.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequiredActionNotification {
+    /// Stable across changes to the waiting Run, labels and deadline.
+    pub id: String,
+    /// Notification heading.
+    pub title: String,
+    /// Notification detail.
+    pub body: String,
+    /// Root-relative Reef path shared with the assistant's link.
+    pub action_path: String,
+    /// Current effective deadline, for delivery only.
+    pub deadline: coral_db::UnixNanos,
+    /// Wait from first observation while the request stays visible.
+    pub delay: Duration,
+}
+
+fn approval_path(workspace: &WorkspaceId, id: &approval::ApprovalId) -> String {
+    format!("/workspaces/{workspace}/approvals/{id}")
+}
+
+fn account_path(workspace: &WorkspaceId, provider: &coral_provider::ProviderId) -> String {
+    format!("/workspaces/{workspace}/accounts/{provider}")
+}
+
+/// Four labels at most. Even if every byte needs JSON quoting, leave
+/// 512 bytes of a 2 KiB message for the fixed text, ID, path and envelope.
+fn notification_label(label: &str, fallback: &str) -> String {
+    const LIMIT: usize = 192;
+    // Keep labels on one line and remove invisible formatting before measuring the text.
+    let mut text: String = label
+        .chars()
+        .filter_map(|c| match get_general_category(c) {
+            GeneralCategory::Format => None,
+            GeneralCategory::LineSeparator | GeneralCategory::ParagraphSeparator => Some(' '),
+            _ => Some(c),
+        })
+        .skip_while(|c| c.is_whitespace())
+        .take(LIMIT + 1)
+        .collect();
+    if text.is_empty() {
+        return fallback.to_owned();
+    }
+    if text.len() > LIMIT {
+        text.truncate(text.floor_char_boundary(LIMIT - '…'.len_utf8()));
+        text.push('…');
+    }
+    text
+}
+
+#[derive(Clone, Copy)]
+struct NotificationSource<'a> {
+    workspace_id: &'a WorkspaceId,
+    workspace_label: &'a str,
+    principal: PrincipalKind,
+    agent_label: Option<&'a str>,
+    provider: &'a coral_provider::ProviderId,
+}
+
+fn notification(
+    action: &ActionSummary,
+    source: NotificationSource<'_>,
+) -> RequiredActionNotification {
+    let provider_label = notification_label(
+        action.provider_label.as_deref().unwrap_or_default(),
+        "Unavailable provider",
+    );
+    let workspace = notification_label(source.workspace_label, "Unavailable workspace");
+    let (title, body, action_path) = match &action.request {
+        RequiredActionRequest::InvocationApproval(id) => {
+            let title = match source.principal {
+                PrincipalKind::User => "Approve a tool call".to_owned(),
+                PrincipalKind::Agent => {
+                    let agent = notification_label(
+                        source.agent_label.unwrap_or_default(),
+                        "Unavailable agent",
+                    );
+                    format!("{agent} needs approval")
+                }
+            };
+            (
+                title,
+                format!(
+                    "{provider_label}: {} · {workspace}",
+                    notification_label(&action.call_path, "Unavailable tool")
+                ),
+                approval_path(source.workspace_id, id),
+            )
+        }
+        RequiredActionRequest::AccountConnection(_) => (
+            format!("Connect your {provider_label} account"),
+            workspace,
+            account_path(source.workspace_id, source.provider),
+        ),
+    };
+    RequiredActionNotification {
+        id: format!("{}/{}", source.workspace_id, action.request),
+        title,
+        body,
+        action_path,
+        deadline: coral_db::UnixNanos::new(action.deadline_at_unix_nanos),
+        delay: action.request.notification_delay(source.principal),
+    }
+}
+
+impl RequiredActionNotification {
+    /// Recheck one request for one recipient in the caller's send snapshot:
+    /// the User's own request, or an Agent's Approval Request in a Workspace
+    /// the User owns. Only the queue's safe labels and path leave this module.
+    /// # Errors
+    /// A failed read is not evidence that the request left the queue.
+    pub async fn current_in_transaction(
+        tx: &mut Transaction<'_>,
+        user: &coral_workspace::UserId,
+        workspace: &WorkspaceId,
+        request: &RequiredActionRequest,
+        now: coral_db::UnixNanos,
+    ) -> Result<Option<Self>, Error> {
+        let Some(row) =
+            crate::required_actions_repository::notified_request(tx, user, workspace, request, now)
+                .await?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(notification(
+            &summary(row.action),
+            NotificationSource {
+                workspace_id: workspace,
+                workspace_label: &row.workspace_label,
+                principal: row.principal,
+                agent_label: row.agent_label.as_deref(),
+                provider: &row.provider,
+            },
+        )))
+    }
 }
 
 /// Non-authorizing position in the deadline-ordered queue.
@@ -270,17 +428,51 @@ impl crate::RunModule {
         actor: &coral_workspace::AuthenticatedPrincipal,
         workspace: Option<&coral_workspace::WorkspaceId>,
     ) -> Result<RequiredActionCounts, Error> {
-        let mut tx = self.database.begin_read_snapshot().await?;
+        let mut tx = self.shared.database.begin_read_snapshot().await?;
         let authority = self
+            .shared
             .workspaces
             .action_history_authority_in_transaction(&mut tx, actor, workspace)
             .await?;
         let requests =
-            crate::required_actions_repository::current_requests(&mut tx, &authority, self.now()?)
+            crate::required_actions_repository::current_requests(&mut tx, &authority, self.now())
                 .await?;
         let counts = RequiredActionCounts::of(&requests);
         tx.commit().await?;
         Ok(counts)
+    }
+
+    /// Collects the caller's current notifications across all Workspaces.
+    /// One snapshot and one instant keep both the queue and time-dependent
+    /// visibility fixed across pages. Release the snapshot before delivery.
+    /// # Errors
+    /// Rejects Agent callers and returns no partial list on a failed read.
+    pub async fn required_action_notifications(
+        &self,
+        actor: &coral_workspace::AuthenticatedPrincipal,
+    ) -> Result<Vec<RequiredActionNotification>, Error> {
+        let mut tx = self.shared.database.begin_read_snapshot().await?;
+        let authority = self
+            .shared
+            .workspaces
+            .action_history_authority_in_transaction(&mut tx, actor, None)
+            .await?;
+        let now = self.now();
+        let mut notifications = Vec::new();
+        let mut after = None;
+        loop {
+            let (actions, next) =
+                queue_page(&mut tx, &authority, None, after.as_ref(), 100, now).await?;
+            notifications.extend(actions.into_iter().map(|entry| entry.notification));
+            let Some(cursor) = next else { break };
+            after = Some(cursor);
+            #[cfg(test)]
+            self.execution_observer
+                .before_next_notification_page()
+                .await;
+        }
+        tx.commit().await?;
+        Ok(notifications)
     }
 
     /// Lists own actions and Agent approvals across currently authorized Workspaces,
@@ -302,44 +494,70 @@ impl crate::RunModule {
         if !(1..=100).contains(&limit) {
             return Err(Error::InvalidInput("invalid action page size".into()));
         }
-        let now = self.now()?;
+        let now = self.now();
         let action_count =
             crate::required_actions_repository::count(tx, authority, kind, now).await?;
-        let (rows, has_more) = crate::required_actions_repository::queue(
-            tx,
-            authority,
-            kind,
-            after.map(|cursor| (cursor.deadline_at_unix_nanos, &cursor.request)),
-            now,
-            limit,
-        )
-        .await?;
-        let runs = crate::history_repository::run_summaries(
-            tx,
-            authority,
-            rows.iter().map(|row| (&row.workspace, &row.run)),
-            now,
-        )
-        .await?;
-        let actions = rows
-            .into_iter()
-            .map(|row| {
-                Ok(QueuedAction {
-                    run: runs.of(&row.workspace, &row.run)?,
-                    action: summary(row.action),
-                })
-            })
-            .collect::<Result<Vec<_>, Error>>()?;
-        let next = actions.last().filter(|_| has_more).map(|last| QueueCursor {
-            deadline_at_unix_nanos: last.action.deadline_at_unix_nanos,
-            request: last.action.request.clone(),
-        });
+        let (actions, next) = queue_page(tx, authority, kind, after, limit, now).await?;
         Ok(RequiredActions {
             action_count,
             actions,
             next,
         })
     }
+}
+
+/// The queue and notification snapshot share selection, ordering and summaries.
+/// Only the paged queue needs a total.
+async fn queue_page(
+    tx: &mut Transaction<'_>,
+    authority: &coral_workspace::HistoryAuthority,
+    kind: Option<RequiredActionKind>,
+    after: Option<&QueueCursor>,
+    limit: u16,
+    now: i64,
+) -> Result<(Vec<QueuedAction>, Option<QueueCursor>), Error> {
+    let (rows, has_more) = crate::required_actions_repository::queue(
+        tx,
+        authority,
+        kind,
+        after.map(|cursor| (cursor.deadline_at_unix_nanos, &cursor.request)),
+        now,
+        limit,
+    )
+    .await?;
+    let runs = crate::history_repository::run_summaries(
+        tx,
+        authority,
+        rows.iter().map(|row| (&row.workspace, &row.run)),
+        now,
+    )
+    .await?;
+    let actions = rows
+        .into_iter()
+        .map(|row| {
+            let run = runs.of(&row.workspace, &row.run)?;
+            let action = summary(row.action);
+            Ok(QueuedAction {
+                notification: notification(
+                    &action,
+                    NotificationSource {
+                        workspace_id: &run.workspace,
+                        workspace_label: &run.workspace_label,
+                        principal: run.principal.kind(),
+                        agent_label: run.agent_label.as_deref(),
+                        provider: &row.provider,
+                    },
+                ),
+                run,
+                action,
+            })
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    let next = actions.last().filter(|_| has_more).map(|last| QueueCursor {
+        deadline_at_unix_nanos: last.action.deadline_at_unix_nanos,
+        request: last.action.request.clone(),
+    });
+    Ok((actions, next))
 }
 
 fn summary(row: crate::required_actions_repository::ActionEvidence) -> ActionSummary {
@@ -375,11 +593,11 @@ pub(crate) async fn populate_summaries(
     Ok(())
 }
 
-/// Whether the Run still takes human actions, as recorded: running, with no
-/// termination intent. A Run past its deadline keeps its actions until its
-/// loop records the timeout; readers never derive it from the clock.
+/// Whether the Run still takes human actions, as recorded: running. A Run
+/// past its deadline keeps its actions until its loop or the sweeper records
+/// the timeout; readers never derive it from the clock.
 pub(crate) fn run_accepts_actions(run: &RunRecord) -> bool {
-    !run.state.is_terminal() && run.termination.is_none()
+    !run.state.is_terminal()
 }
 
 /// The Run's current actions as recorded, each with its deadline. `now`
@@ -402,7 +620,7 @@ pub(crate) async fn snapshot(
     };
     let mut actions = Vec::new();
     for (id, deadline) in approval::pending_for_run(tx, run).await? {
-        let action_path = format!("/workspaces/{}/approvals/{id}", run.workspace_id);
+        let action_path = approval_path(&run.workspace_id, &id);
         actions.push(RequiredAction {
             request: RequiredActionRequest::InvocationApproval(id),
             required_actor,
@@ -423,10 +641,7 @@ pub(crate) async fn snapshot(
             .await?
             {
                 // The User connects on their own account page for the Provider.
-                let action_path = format!(
-                    "/workspaces/{}/accounts/{}",
-                    run.workspace_id, pending.provider_id
-                );
+                let action_path = account_path(&run.workspace_id, &pending.provider_id);
                 actions.push(RequiredAction {
                     request: RequiredActionRequest::AccountConnection(id),
                     required_actor: RequiredActor::InvokingUser,

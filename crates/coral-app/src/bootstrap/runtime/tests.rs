@@ -905,7 +905,7 @@ async fn lifecycle_http_bearer_authentication_rotation_and_status_mapping() {
     ])
     .unwrap();
     let listener = LifecycleListener::new(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), credentials)
-        .start(database, readiness, clock)
+        .start(database, readiness, clock, None)
         .await
         .unwrap();
     let base = format!("http://{}", listener.local_addr());
@@ -1183,6 +1183,122 @@ async fn lifecycle_http_bearer_authentication_rotation_and_status_mapping() {
         .unwrap();
     assert_eq!(conflict.status(), 409);
 
+    // Without `[cloud]`, `/lifecycle/v1/cloud/state` is unregistered and returns 404.
+    let cloud_unregistered = client
+        .post(format!("{base}/lifecycle/v1/cloud/state"))
+        .bearer_auth(token_primary)
+        .json(&serde_json::json!({
+            "edition": "enterprise",
+            "features": [],
+            "executionsPausedReason": null
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cloud_unregistered.status(), 404);
+
+    listener.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn lifecycle_cloud_state_push_authenticates_validates_and_updates_live_edition_and_pause() {
+    use crate::bootstrap::health::EngineReadiness;
+    use crate::bootstrap::lifecycle::{LifecycleCredentials, LifecycleListener};
+    use coral_cloud::{CloudModule, CloudToken, ExecutionsPausedReason};
+    use coral_edition::{
+        Edition, EditionCheck, EnterpriseFeatureId, test_fixtures::SwitchedEdition,
+    };
+    use coral_outbound::{Configured, DestinationPolicy, EndpointUrl};
+    use std::net::{Ipv4Addr, SocketAddr};
+    use std::sync::Arc;
+    use url::Url;
+    use zeroize::Zeroizing;
+
+    let db = coral_test_support::TestDatabase::new(coral_db::migration_plan())
+        .await
+        .unwrap();
+    let database = db.database();
+    let readiness = EngineReadiness::from_database(Arc::clone(&database));
+    let clock: Arc<dyn coral_db::Clock> = Arc::new(coral_test_support::ManualClock::starting_at(
+        coral_db::UnixNanos::new(1_800_000_000_000_000_000),
+    ));
+    let edition = EditionCheck::new(Arc::new(SwitchedEdition::default()));
+    let cloud = CloudModule::boot(coral_cloud::CloudBootConfig {
+        database: Arc::clone(&database),
+        clock: Arc::clone(&clock),
+        policy: DestinationPolicy::default(),
+        url: EndpointUrl::<Configured>::parse("https://api.withcoral.com/internal/v1/cell")
+            .unwrap(),
+        token: CloudToken::new(Zeroizing::new(
+            "cell_tok_0123456789abcdef0123456789abcdef".to_owned(),
+        ))
+        .unwrap(),
+        edition: edition.clone(),
+        human_interface: Url::parse("https://acme.withcoral.cloud").unwrap(),
+    })
+    .await
+    .unwrap();
+
+    let token = "primary-lifecycle-bearer-token-0123456789";
+    let credentials =
+        LifecycleCredentials::from_tokens([Zeroizing::new(token.to_owned())]).unwrap();
+    let listener = LifecycleListener::new(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), credentials)
+        .start(database, readiness, clock, Some(cloud.clone()))
+        .await
+        .unwrap();
+    let endpoint = format!("http://{}/lifecycle/v1/cloud/state", listener.local_addr());
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // Missing or wrong bearer token -> 401.
+    let unauth = client
+        .post(&endpoint)
+        .json(&serde_json::json!({
+            "edition": "enterprise",
+            "features": ["external-secret-stores"],
+            "executionsPausedReason": null
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), 401);
+
+    // Invalid schema / unknown fields -> 400.
+    let bad = client
+        .post(&endpoint)
+        .bearer_auth(token)
+        .json(&serde_json::json!({
+            "edition": "enterprise",
+            "features": [],
+            "unexpected": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), 400);
+
+    // Valid push updates EditionCheck, enabled features, and cached pause reason immediately.
+    let updated = client
+        .post(&endpoint)
+        .bearer_auth(token)
+        .json(&serde_json::json!({
+            "edition": "enterprise",
+            "features": ["external-secret-stores"],
+            "executionsPausedReason": "payment_required"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(updated.status(), 200);
+    let body: serde_json::Value = updated.json().await.unwrap();
+    assert_eq!(body, serde_json::json!({ "outcome": "updated" }));
+    assert_eq!(edition.current(), Edition::Enterprise);
+    assert!(edition.is_enabled(EnterpriseFeatureId::new("external-secret-stores")));
+    assert!(!edition.is_enabled(EnterpriseFeatureId::new("saml-sign-in")));
+    assert_eq!(
+        cloud.paused_reason(),
+        Some(ExecutionsPausedReason::PaymentRequired)
+    );
+
     listener.shutdown().await.unwrap();
 }
 
@@ -1194,11 +1310,20 @@ async fn user_identifier_rows(dir: &std::path::Path) -> Vec<(String, String, Str
 }
 
 /// Every sign-in mode (`oidc`, `built-in`, and a registered mode) reports its
-/// own mode name on the running runtime, and local mode reports none.
+/// own mode name and [`coral_workspace::InviteMode`] on the runtime, and local
+/// mode reports none.
 #[tokio::test]
 async fn runtime_reports_the_configured_sign_in_mode_in_every_mode() {
+    use coral_workspace::InviteMode;
+
     let cases = [
-        ("local mode without [auth]", None, false, false, None),
+        (
+            "local mode without [auth]",
+            None,
+            false,
+            None,
+            InviteMode::None,
+        ),
         (
             "OIDC with omitted mode",
             Some(
@@ -1206,8 +1331,8 @@ async fn runtime_reports_the_configured_sign_in_mode_in_every_mode() {
                  client_id = 'upstream-client'\nclient_secret = 'test-secret'\n",
             ),
             false,
-            false,
             Some("oidc"),
+            InviteMode::None,
         ),
         (
             "OIDC with explicit mode",
@@ -1216,26 +1341,37 @@ async fn runtime_reports_the_configured_sign_in_mode_in_every_mode() {
                  client_id = 'upstream-client'\nclient_secret = 'test-secret'\n",
             ),
             false,
+            Some("oidc"),
+            InviteMode::None,
+        ),
+        (
+            "OIDC with invited admission",
+            Some(
+                "mode = 'oidc'\nadmission = 'invited'\n\
+                 issuer = 'https://accounts.example.test'\n\
+                 client_id = 'upstream-client'\nclient_secret = 'test-secret'\n",
+            ),
             false,
             Some("oidc"),
+            InviteMode::IdentityProvider,
         ),
         (
             "registered sign-in mode",
             Some("mode = 'test'\nsign_in_url = 'https://idp.example.test/start'\n"),
             true,
-            false,
             Some("test"),
+            InviteMode::None,
         ),
         (
             "Built-in Sign-in",
             Some("mode = 'built-in'\n"),
             false,
-            true,
             Some("built-in"),
+            InviteMode::CredentialLink,
         ),
     ];
 
-    for (case, provider, register_test_mode, enable_built_in, expected_mode) in cases {
+    for (case, provider, register_test_mode, expected_mode, expected_invite) in cases {
         let temp = TempDir::new().unwrap();
         match provider {
             Some(provider_toml) => write_auth_config_with_provider(temp.path(), provider_toml),
@@ -1248,13 +1384,11 @@ async fn runtime_reports_the_configured_sign_in_mode_in_every_mode() {
                 ..super::Extensions::default()
             });
         }
-        if enable_built_in {
-            builder = builder.with_built_in_sign_in();
-        }
         let server = start(builder)
             .await
             .unwrap_or_else(|error| panic!("{case}: {error}"));
         assert_eq!(server.sign_in_mode(), expected_mode, "{case}");
+        assert_eq!(server.invite_mode, expected_invite, "{case}");
         server.shutdown().await.unwrap();
     }
 }
@@ -1270,13 +1404,9 @@ async fn built_in_sign_in_starts_when_no_user_holds_a_user_identifier() {
     let now = UnixNanos::new(1_800_000_000_000_000_000);
     let temp = TempDir::new().unwrap();
     write_auth_config_with_provider(temp.path(), "mode = 'built-in'\n");
-    let server = start(
-        ServerBuilder::new()
-            .with_built_in_sign_in()
-            .with_config_dir(temp.path()),
-    )
-    .await
-    .expect("fresh database starts with built-in");
+    let server = start(ServerBuilder::new().with_config_dir(temp.path()))
+        .await
+        .expect("fresh database starts with built-in");
     assert_eq!(server.sign_in_mode(), Some("built-in"));
     let directory = UserDirectory::new(server.grpc.database());
     let owner = directory
@@ -1305,13 +1435,9 @@ async fn built_in_sign_in_starts_when_no_user_holds_a_user_identifier() {
         .unwrap();
     server.shutdown().await.unwrap();
 
-    let restarted = start(
-        ServerBuilder::new()
-            .with_built_in_sign_in()
-            .with_config_dir(temp.path()),
-    )
-    .await
-    .expect("Built-in Users without User Identifiers still start with built-in");
+    let restarted = start(ServerBuilder::new().with_config_dir(temp.path()))
+        .await
+        .expect("Built-in Users without User Identifiers still start with built-in");
     assert_eq!(restarted.sign_in_mode(), Some("built-in"));
     restarted.shutdown().await.unwrap();
 }
@@ -1354,13 +1480,7 @@ async fn built_in_sign_in_refuses_to_start_while_a_user_holds_a_user_identifier(
         assert_eq!(recorded_user_id, user_id.as_str(), "{case}");
 
         write_auth_config_with_provider(temp.path(), "mode = 'built-in'\n");
-        let Err(error) = start(
-            ServerBuilder::new()
-                .with_built_in_sign_in()
-                .with_config_dir(temp.path()),
-        )
-        .await
-        else {
+        let Err(error) = start(ServerBuilder::new().with_config_dir(temp.path())).await else {
             panic!("{case}: built-in must refuse to start while a User holds a User Identifier");
         };
         assert!(
@@ -1393,4 +1513,77 @@ async fn built_in_sign_in_refuses_to_start_while_a_user_holds_a_user_identifier(
         assert_eq!(recovered.sign_in_mode(), Some("oidc"), "{case}");
         recovered.shutdown().await.unwrap();
     }
+}
+
+/// Catches: `RunningRuntime` omitting the claim URL for an unclaimed Built-in
+/// Sign-in start, printing one after an Owner exists, or printing one under
+/// OIDC or local auth-disabled modes.
+#[tokio::test]
+async fn runtime_exposes_claim_url_only_for_unclaimed_built_in_sign_in() {
+    let local_dir = TempDir::new().unwrap();
+    coral_test_support::write_server_config(local_dir.path(), WEB);
+    let local = start(ServerBuilder::new().with_config_dir(local_dir.path()))
+        .await
+        .unwrap();
+    assert_eq!(local.first_owner_claim_url(), None);
+    local.shutdown().await.unwrap();
+
+    let oidc_dir = TempDir::new().unwrap();
+    write_authenticated_config(oidc_dir.path());
+    let oidc = start(ServerBuilder::new().with_config_dir(oidc_dir.path()))
+        .await
+        .unwrap();
+    assert_eq!(oidc.first_owner_claim_url(), None);
+    oidc.shutdown().await.unwrap();
+
+    let built_in_dir = TempDir::new().unwrap();
+    std::fs::write(
+        built_in_dir.path().join("session.key"),
+        coral_test_support::p256_pkcs8(),
+    )
+    .unwrap();
+    coral_test_support::write_server_config(
+        built_in_dir.path(),
+        &format!(
+            "[listeners.mcp]\npublic_url = 'https://mcp.example.test'\n{WEB}\
+             [auth]\n[listeners.auth]\npublic_url = 'https://auth.example.test'\n\
+             [auth.session]\nsigning_key_file = 'session.key'\n\
+             [auth.provider]\nmode = 'built-in'\n"
+        ),
+    );
+    let unclaimed = start(ServerBuilder::new().with_config_dir(built_in_dir.path()))
+        .await
+        .unwrap();
+    let claim_url = unclaimed
+        .first_owner_claim_url()
+        .expect("unclaimed built-in runtime exposes claim URL");
+    assert!(
+        claim_url.starts_with("https://auth.example.test/claim?value="),
+        "{claim_url}"
+    );
+    let query = claim_url.split_once('?').expect("claim query").1;
+    let auth_addr = unclaimed.auth_http_addr().expect("auth listener");
+    let get = reqwest::Client::new()
+        .get(format!("http://{auth_addr}/claim?{query}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(get.status(), 200);
+    coral_auth::UserDirectory::new(unclaimed.grpc.database())
+        .create_first_owner(
+            "ada@example.test",
+            "Ada",
+            "correct horse battery",
+            coral_db::UnixNanos::new(1_800_000_000_000_000_000),
+            TraceId::current_or_new(),
+        )
+        .await
+        .unwrap();
+    unclaimed.shutdown().await.unwrap();
+
+    let claimed = start(ServerBuilder::new().with_config_dir(built_in_dir.path()))
+        .await
+        .unwrap();
+    assert_eq!(claimed.first_owner_claim_url(), None);
+    claimed.shutdown().await.unwrap();
 }

@@ -54,9 +54,9 @@ test('A request reaches the sidebar on any page, and a decision on the Approvals
       taskIntent: 'Approvals goal',
     })
     const rows = page
-      .getByRole('table', { name: 'Pending approvals', exact: true })
-      .getByRole('row')
-      // Each request's row, which shows the tool after its provider's logo, not its Call Path.
+      .getByRole('list', { name: 'Pending approvals', exact: true })
+      .getByRole('listitem')
+      // Each request's card, which shows the tool after its provider's logo, not its Call Path.
       .filter({ has: page.getByRole('link', { name: /^Review: / }) })
     const history = page
       .getByRole('table', { name: 'Approval history', exact: true })
@@ -160,5 +160,95 @@ test('A request reaches the sidebar on any page, and a decision on the Approvals
       await expect.poll(() => history.count()).toBe(settled + 2)
       await history.first().getByText('Declined', { exact: true }).waitFor()
     })
+
+    // The card and the drawer make one decision: the card's press sends the drawer's draft once,
+    // Coral records it, and the drawer moves to the next request.
+    await step(
+      'An exposed card decides with the drawer comment, and the drawer advances',
+      async () => {
+        const before = calls
+        const settled = await history.count()
+        await agent.exec(CALL)
+        await runner.exec(CALL)
+        await expect.poll(() => rows.count()).toBe(2)
+        await rows
+          .first()
+          .getByRole('link', { name: /^Review: / })
+          .click()
+        const panel = page.getByRole('region', { name: `Review ${CALL_PATH}`, exact: true })
+        await panel.getByText('This call has no arguments.').waitFor()
+        const requestInUrl = () => new URL(page.url()).searchParams.get('request')
+        // The panel text can be the previous review still leaving: wait for the address.
+        await expect.poll(requestInUrl).not.toBeNull()
+        const opened = requestInUrl()
+        // The remaining card's own request is where the drawer must go, not just away from this one.
+        const next = new URL(
+          (await rows
+            .nth(1)
+            .getByRole('link', { name: /^Review: / })
+            .getAttribute('href')) ?? '',
+          page.url(),
+        ).searchParams.get('request')
+        expect(next).not.toBeNull()
+        expect(next).not.toBe(opened)
+        // With the review open, Tab skips both cards' buttons and lands on the next card's Review,
+        // which shows that card's review; Shift+Tab comes back.
+        await rows
+          .first()
+          .getByRole('link', { name: /^Review: / })
+          .focus()
+        await page.keyboard.press('Tab')
+        await expect.poll(requestInUrl).toBe(next)
+        await page.keyboard.press('Shift+Tab')
+        await expect.poll(requestInUrl).toBe(opened)
+        // The arrows run on into history, where a row shows its review too.
+        const settledHref = await history.first().getByRole('link').first().getAttribute('href')
+        const settledRequest = new URL(settledHref ?? '', page.url()).searchParams.get('request')
+        expect(settledRequest).not.toBeNull()
+        await page.keyboard.press('ArrowDown')
+        await expect.poll(requestInUrl).toBe(next)
+        await page.keyboard.press('ArrowDown')
+        await expect.poll(requestInUrl).toBe(settledRequest)
+        await page.keyboard.press('ArrowUp')
+        await page.keyboard.press('ArrowUp')
+        await expect.poll(requestInUrl).toBe(opened)
+        await panel.getByText('This call has no arguments.').waitFor()
+        // Enter on the Review link that shows this review goes into the review.
+        await page.keyboard.press('Enter')
+        await expect
+          .poll(() => page.evaluate(() => document.activeElement?.getAttribute('aria-label')))
+          .toBe('Close review')
+        await panel.locator('summary').filter({ hasText: 'Add a comment' }).click()
+        await panel.getByRole('textbox', { name: 'Comment (optional)' }).fill('From the card')
+        await rows
+          .first()
+          .getByRole('button', { name: /^Approve: / })
+          .click()
+        await expect.poll(() => rows.count()).toBe(1)
+        await expect.poll(() => calls).toBe(before + 1)
+        await expect.poll(() => new URL(page.url()).searchParams.get('request')).toBe(next)
+        await expect
+          .poll(() =>
+            rows
+              .first()
+              .getByRole('link', { name: /^Review: / })
+              .getAttribute('aria-current'),
+          )
+          .toBe('true')
+        await panel.getByText('This call has no arguments.').waitFor()
+        await expect.poll(() => history.count()).toBe(settled + 1)
+        await page.keyboard.press('Escape')
+        await history.first().getByRole('link').first().click()
+        await page.getByText('From the card', { exact: true }).waitFor()
+        expect(calls).toBe(before + 1)
+        // Settle the card left waiting: a pending request in this workspace puts a count on the
+        // workspace switcher of every other test the same Owner runs, and renames its button.
+        await rows
+          .first()
+          .getByRole('button', { name: /^Decline: / })
+          .click()
+        await expect.poll(() => rows.count()).toBe(0)
+      },
+    )
   })
 })

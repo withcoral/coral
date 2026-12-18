@@ -36,32 +36,17 @@ struct Departure {
 
 impl Departure {
     async fn new() -> Self {
-        let db = fixture().await;
-        let database = db.database();
-        let workspaces = WorkspaceModule::new(database.clone());
-        let organization = OrganizationModule::new(database.clone());
-        let user = |id: &'static str, role| provision_user(database.clone(), id, role);
-        let administrator = user("user:administrator", OrganizationRole::Owner).await;
-        let departing = user("user:departing", OrganizationRole::Member).await;
-        let target = user("user:target", OrganizationRole::Member).await;
-        let co_owner = user("user:co-owner", OrganizationRole::Member).await;
-        let disabled = user("user:disabled", OrganizationRole::Member).await;
-        organization
-            .set_enabled(
-                &change(&administrator),
-                disabled.user_id(),
-                &at_version(1),
-                false,
-            )
-            .await
-            .unwrap();
-        let private_tools = PrivateToolModule::new(
-            database.clone(),
-            workspaces.clone(),
-            coral_tools::IsolateLimits::default(),
-            coral_test_support::TEST_COMPILATION_TIMEOUT,
-        )
-        .unwrap();
+        let base = TestBase::with_faults().await;
+        let organization = OrganizationModule::new(base.database.clone());
+        let administrator = base
+            .user("user:administrator", OrganizationRole::Owner)
+            .await;
+        let departing = base.user("user:departing", OrganizationRole::Member).await;
+        let target = base.user("user:target", OrganizationRole::Member).await;
+        let co_owner = base.user("user:co-owner", OrganizationRole::Member).await;
+        let disabled = base.user("user:disabled", OrganizationRole::Member).await;
+        coral_test_support::set_upstream_disabled(&base.database, disabled.user_id(), true).await;
+        let private_tools = base.private_tools();
         let author = AuthenticatedPrincipal::user(departing.clone());
         let mut owned = Vec::new();
         for (name, other) in [
@@ -69,23 +54,17 @@ impl Departure {
             ("Joined", Some((&target, WorkspaceRole::Member))),
             ("Shared", Some((&co_owner, WorkspaceRole::Owner))),
         ] {
-            let workspace = workspaces
-                .create(
-                    &change(&departing),
-                    WorkspaceDisplayName::parse(name).unwrap(),
-                )
-                .await
-                .unwrap();
+            let workspace = base.create_workspace(&departing, name).await;
             if let Some((member, role)) = other {
-                workspaces
+                base.workspaces
                     .set_membership(&change(&departing), workspace.id(), member, role)
                     .await
                     .unwrap();
             }
             save_answer(&private_tools, &author, workspace.id()).await;
             let connected = accounts::ConnectedScope::new(
-                database.clone(),
-                workspaces.clone(),
+                base.database.clone(),
+                base.workspaces.clone(),
                 &departing,
                 &departing,
                 workspace.id(),
@@ -98,7 +77,7 @@ impl Departure {
         }
         let [unjoined, joined, shared] = <[Owned; 3]>::try_from(owned).ok().unwrap();
         // Removal ignores archive state, so an archived Workspace is transferred too.
-        workspaces
+        base.workspaces
             .archive_as_organization_owner(
                 &change(&administrator),
                 unjoined.workspace.id(),
@@ -106,10 +85,11 @@ impl Departure {
             )
             .await
             .unwrap();
+        let lifecycle = base.lifecycle();
         Self {
-            db,
-            lifecycle: AccessLifecycleModule::new(database, workspaces.clone()),
-            workspaces,
+            db: base.db,
+            lifecycle,
+            workspaces: base.workspaces,
             organization,
             private_tools,
             administrator,

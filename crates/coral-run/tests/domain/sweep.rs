@@ -151,28 +151,6 @@ impl Sweep {
         (run_id, approval)
     }
 
-    /// A Run an older release's Run Owner holds by its worker claim, past
-    /// its deadline.
-    async fn owned_past_deadline(&self) -> RunId {
-        let owned = self
-            .fixture
-            .staged_run(&self.tool.principal, &self.tool.workspace_id, "return 1;")
-            .await;
-        self.set(
-            &owned,
-            &format!(
-                "worker_claim_id = 'owner-claim', \
-                 worker_claim_expires_at_unix_nanos = {}, \
-                 execution_claim_id = 'owner-claim', \
-                 execution_started_at_unix_nanos = accepted_at_unix_nanos, \
-                 deadline_at_unix_nanos = accepted_at_unix_nanos",
-                START + 60 * SECOND
-            ),
-        )
-        .await;
-        owned
-    }
-
     /// Each Run's row and Events, to compare after a pass.
     async fn rows(&self, run_ids: &[&RunId]) -> Vec<(crate::lifecycle::RunRecord, Vec<RunEvent>)> {
         let mut rows = Vec::new();
@@ -235,7 +213,7 @@ async fn a_pass_expires_an_approval_request_past_its_deadline_in_one_chunk() {
 
 /// Catches: a pass that misses a Run past its deadline, a stale take or a
 /// lapsed Run Executor, or writes a Run it must leave: one before its
-/// deadline, a recent take, a live Run Executor's, or one an older release's Run Owner holds.
+/// deadline, a recent take, or a live Run Executor's.
 #[tokio::test]
 async fn one_pass_ends_puts_back_and_releases_only_what_no_stream_decided() {
     let sweep = Sweep::new().await;
@@ -256,8 +234,7 @@ async fn one_pass_ends_puts_back_and_releases_only_what_no_stream_decided() {
     let (recent_take, _) = sweep.taken(LIVE, Kind::Dialed, START - 9 * SECOND).await;
     let lapsed_started = sweep.started(LAPSED, Kind::Dialed).await;
     let (lapsed_unstarted, _) = sweep.taken(LAPSED, Kind::Dialed, sweep.now()).await;
-    let owned = sweep.owned_past_deadline().await;
-    let untouched = [&before_deadline, &recent_take, &owned];
+    let untouched = [&before_deadline, &recent_take];
     let kept = sweep.rows(&untouched).await;
 
     let swept = sweep

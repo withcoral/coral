@@ -148,7 +148,9 @@ mod error;
 mod execution;
 mod history;
 mod human_interface;
-pub use history::{InvocationParent, InvocationStatus, InvocationSummary, RunSummary, ToolKind};
+pub use history::{
+    InvocationParent, InvocationStatus, InvocationSummary, RunSummaries, RunSummary, ToolKind,
+};
 pub use human_interface::{HumanInterfaceUrl, HumanInterfaceUrlError};
 mod instance;
 pub use instance::CoralInstanceId;
@@ -178,7 +180,7 @@ mod source_location_repository;
 mod summary;
 mod summary_repository;
 mod sweep;
-pub mod usage_repository;
+pub mod usage;
 pub use sweep::{RUN_SWEEP_INTERVAL, Swept};
 mod take;
 mod termination;
@@ -199,7 +201,7 @@ use coral_workspace::{
 
 pub use coral_v8::{IsolateLimits, ProgramError, ProgramToolError};
 pub use coral_value::ValueLimits;
-use engine::{Clock, ProgramEngine, SystemClock, V8ProgramEngine};
+use engine::{ProgramEngine, V8ProgramEngine};
 pub use error::{CoralFailure, Error, Rejection};
 use execution::ExecutionPolicy;
 #[cfg(test)]
@@ -209,8 +211,8 @@ use invocation::{InvocationObserver, NoopInvocationObserver};
 use invocation::{ProductionUpstream, UpstreamSender};
 pub use required_actions::{
     ActionCursor, ActionPage, ActionSummary, QueueCursor, QueuedAction, RequiredAction,
-    RequiredActionCounts, RequiredActionKind, RequiredActionRequest, RequiredActionSetRevision,
-    RequiredActions, RequiredActor,
+    RequiredActionCounts, RequiredActionKind, RequiredActionNotification, RequiredActionRequest,
+    RequiredActionSetRevision, RequiredActions, RequiredActor,
 };
 use run_stream::run_loop::Loops;
 pub use summary::{
@@ -244,24 +246,34 @@ impl TestObservers {
     }
 }
 
+/// Shared domain dependencies retained across a [`RunModule`] and its Run-bound
+/// [`ToolInvoker`](invocation::ToolInvoker) instances.
+#[derive(Clone)]
+pub(crate) struct RunShared {
+    pub(crate) accounts: Option<coral_provider::account::AccountModule>,
+    pub(crate) providers: coral_provider::ProviderModule,
+    pub(crate) policies: coral_policy::ToolPolicyModule,
+    pub(crate) provider_renamer: Option<Arc<dyn coral_provider::ProviderRenamer>>,
+    pub(crate) private_tools: Option<PrivateTools>,
+    /// Shared by every clone, so one call wires them all.
+    pub(crate) sub_agents: builtin::SubAgentSlot,
+    pub(crate) human_interface: Option<HumanInterfaceUrl>,
+    /// What `coral.search` discovers through.
+    pub(crate) search: coral_search::UniversalSearchModule,
+    pub(crate) database: Arc<Database>,
+    pub(crate) workspaces: WorkspaceModule,
+    pub(crate) upstream: Arc<dyn UpstreamSender>,
+    pub(crate) clock: Arc<dyn coral_db::Clock>,
+    #[cfg(test)]
+    pub(crate) invocation_observer: Arc<dyn InvocationObserver>,
+}
+
 /// Durable Program Run lifecycle Module.
 #[derive(Clone)]
 pub struct RunModule {
-    accounts: Option<coral_provider::account::AccountModule>,
-    providers: coral_provider::ProviderModule,
-    policies: coral_policy::ToolPolicyModule,
-    provider_renamer: Option<Arc<dyn coral_provider::ProviderRenamer>>,
-    private_tools: Option<PrivateTools>,
-    /// Shared by every clone, so one call wires them all.
-    sub_agents: builtin::SubAgentSlot,
-    human_interface: Option<HumanInterfaceUrl>,
-    /// What `coral.search` discovers through.
-    search: coral_search::UniversalSearchModule,
-    database: Arc<Database>,
-    workspaces: WorkspaceModule,
+    pub(crate) shared: Arc<RunShared>,
+    cloud: Option<coral_cloud::CloudModule>,
     engine: Arc<dyn ProgramEngine>,
-    upstream: Arc<dyn UpstreamSender>,
-    clock: Arc<dyn Clock>,
     execution_policy: ExecutionPolicy,
     value_limits: coral_value::ValueLimits,
     applied_output_cap: AppliedOutputCap,
@@ -279,21 +291,16 @@ pub struct RunModule {
     loops: Loops,
     admission: shutdown::Admission,
     #[cfg(test)]
-    invocation_observer: Arc<dyn InvocationObserver>,
-    #[cfg(test)]
     execution_observer: Arc<dyn ExecutionObserver>,
 }
 
 impl RunModule {
-    /// Builds the runtime with the deployment's outbound policy and runtime limits.
-    /// Built-in Tools prepare Setups through `providers`, the bootstrap's
-    /// Provider Module. `instance` is the Coral Instance the process runs as,
-    /// which every Run stream it serves records. Each accepted Run waits,
-    /// `running`, until a take claims it for a Run Executor (ADR 0027). The
-    /// runtime starts a warm compiler of its own; a composed process shares
-    /// its one compiler through [`Self::with_compiler_client`] instead.
+    /// Builds the runtime as [`Self::with_compiler_client`] does, starting an
+    /// in-process compiler of its own for tests.
+    ///
     /// # Errors
     /// Returns an initialization error when the runtime or HTTP client cannot start.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn new(
         policy: coral_outbound::DestinationPolicy,
         database: Arc<Database>,
@@ -315,9 +322,13 @@ impl RunModule {
         )
     }
 
-    /// Builds the runtime as [`Self::new`] does, except that Program
-    /// Admission compiles through `compiler`, the process's one warm compiler,
-    /// and outbound dispatches follow `outbound`.
+    /// Builds the runtime with the deployment's outbound policy, runtime
+    /// limits, and `compiler`, the Coral Instance's compiler client. Built-in
+    /// Tools prepare Setups through `providers`, the bootstrap's Provider
+    /// Module. `instance` is the Coral Instance the process runs as, which
+    /// every Run stream it serves records. Each accepted Run waits,
+    /// `running`, until a take claims it for a Run Executor (ADR 0027).
+    ///
     /// # Errors
     /// Returns an initialization error when the HTTP client cannot start.
     pub fn with_compiler_client(
@@ -330,7 +341,8 @@ impl RunModule {
         instance: CoralInstanceId,
     ) -> Result<Self, Error> {
         let wakes = run_wake::RunWakes::new(database.clone());
-        Ok(Self {
+        let shared = Arc::new(RunShared {
+            accounts: None,
             providers,
             policies: coral_policy::ToolPolicyModule::new(database.clone(), workspaces.clone()),
             provider_renamer: None,
@@ -340,13 +352,18 @@ impl RunModule {
             search: coral_search::UniversalSearchModule::new(database.clone(), workspaces.clone()),
             database,
             workspaces,
-            accounts: None,
-            engine: Arc::new(V8ProgramEngine::with_compiler(compiler)),
             upstream: Arc::new(
                 ProductionUpstream::new(outbound.policy())?
                     .with_attribution_headers(outbound.attribution_headers()),
             ),
-            clock: Arc::new(SystemClock),
+            clock: Arc::new(coral_db::SystemClock),
+            #[cfg(test)]
+            invocation_observer: Arc::new(NoopInvocationObserver),
+        });
+        Ok(Self {
+            shared,
+            cloud: None,
+            engine: Arc::new(V8ProgramEngine::with_compiler(compiler)),
             execution_policy: ExecutionPolicy::production(),
             value_limits: coral_value::ValueLimits::default(),
             applied_output_cap: limits.applied_output_cap(),
@@ -360,10 +377,15 @@ impl RunModule {
             loops: Loops::default(),
             admission: shutdown::Admission::default(),
             #[cfg(test)]
-            invocation_observer: Arc::new(NoopInvocationObserver),
-            #[cfg(test)]
             execution_observer: Arc::new(NoopExecutionObserver),
         })
+    }
+
+    /// Stamps Run acceptance, deadlines, and sweeps with `clock`.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn coral_db::Clock>) -> Self {
+        Arc::make_mut(&mut self.shared).clock = clock;
+        self
     }
 
     #[cfg(test)]
@@ -373,11 +395,12 @@ impl RunModule {
         providers: coral_provider::ProviderModule,
         engine: Arc<dyn ProgramEngine>,
         upstream: Arc<dyn UpstreamSender>,
-        clock: Arc<dyn Clock>,
+        clock: Arc<dyn coral_db::Clock>,
         observers: TestObservers,
     ) -> Self {
         let wakes = run_wake::RunWakes::new(database.clone());
-        Self {
+        let shared = Arc::new(RunShared {
+            accounts: None,
             providers,
             policies: coral_policy::ToolPolicyModule::new(database.clone(), workspaces.clone()),
             provider_renamer: None,
@@ -387,10 +410,14 @@ impl RunModule {
             search: coral_search::UniversalSearchModule::new(database.clone(), workspaces.clone()),
             database,
             workspaces,
-            accounts: None,
-            engine,
             upstream,
             clock,
+            invocation_observer: observers.invocation,
+        });
+        Self {
+            shared,
+            cloud: None,
+            engine,
             execution_policy: ExecutionPolicy::testing(),
             value_limits: coral_value::ValueLimits::default(),
             applied_output_cap: AppliedOutputCap::default(),
@@ -403,7 +430,6 @@ impl RunModule {
             pull_streams: None,
             loops: Loops::default(),
             admission: shutdown::Admission::default(),
-            invocation_observer: observers.invocation,
             execution_observer: observers.execution,
         }
     }
@@ -420,7 +446,7 @@ impl RunModule {
     /// Without this dependency, credential-bearing Invocations fail closed.
     #[must_use]
     pub fn with_accounts(mut self, accounts: coral_provider::account::AccountModule) -> Self {
-        self.accounts = Some(accounts);
+        Arc::make_mut(&mut self.shared).accounts = Some(accounts);
         self
     }
 
@@ -432,7 +458,7 @@ impl RunModule {
         mut self,
         renamer: Arc<dyn coral_provider::ProviderRenamer>,
     ) -> Self {
-        self.provider_renamer = Some(renamer);
+        Arc::make_mut(&mut self.shared).provider_renamer = Some(renamer);
         self
     }
 
@@ -447,7 +473,7 @@ impl RunModule {
     /// with `tool_unavailable`.
     #[must_use]
     pub fn with_private_tools(mut self, private_tools: PrivateTools) -> Self {
-        self.private_tools = Some(private_tools);
+        Arc::make_mut(&mut self.shared).private_tools = Some(private_tools);
         self
     }
 
@@ -455,7 +481,7 @@ impl RunModule {
     /// every clone of this module. Only the first call sets it; without it,
     /// such a call fails with `tool_unavailable`.
     pub fn set_sub_agent_tools(&self, tools: Arc<dyn SubAgentTools>) {
-        let _already_set = self.sub_agents.set(tools);
+        let _already_set = self.shared.sub_agents.set(tools);
     }
 
     /// Makes `coral.search` discover through `search`, the process's one
@@ -464,7 +490,7 @@ impl RunModule {
     /// alone.
     #[must_use]
     pub fn with_search(mut self, search: coral_search::UniversalSearchModule) -> Self {
-        self.search = search;
+        Arc::make_mut(&mut self.shared).search = search;
         self
     }
 
@@ -473,7 +499,15 @@ impl RunModule {
     /// Tool fails as `tool_unavailable`.
     #[must_use]
     pub fn with_human_interface(mut self, human_interface: HumanInterfaceUrl) -> Self {
-        self.human_interface = Some(human_interface);
+        Arc::make_mut(&mut self.shared).human_interface = Some(human_interface);
+        self
+    }
+
+    /// Wires managed-service (`[cloud]`) upfront pause checks and durable
+    /// 5-minute UTC Execution bucket counting into Program Run acceptance.
+    #[must_use]
+    pub fn with_cloud(mut self, cloud: coral_cloud::CloudModule) -> Self {
+        self.cloud = Some(cloud);
         self
     }
 
@@ -531,6 +565,7 @@ impl RunModule {
     ) -> Result<bool, Error> {
         if let Some(user) = actor.authenticated_user() {
             return match self
+                .shared
                 .workspaces
                 .check_in_transaction(transaction, user, workspace_id, WorkspaceAction::Inspect)
                 .await
@@ -547,8 +582,8 @@ impl RunModule {
         }
     }
 
-    fn now(&self) -> Result<i64, Error> {
-        self.clock.now_unix_nanos().map_err(Error::Clock)
+    fn now(&self) -> i64 {
+        self.shared.clock.now().get()
     }
 
     /// Whether this process still hosts the Run's loop.
@@ -558,8 +593,18 @@ impl RunModule {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_invocation_observer(&mut self, observer: Arc<dyn InvocationObserver>) {
+        Arc::make_mut(&mut self.shared).invocation_observer = observer;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_clock(&mut self, clock: Arc<dyn coral_db::Clock>) {
+        Arc::make_mut(&mut self.shared).clock = clock;
+    }
+
+    #[cfg(test)]
     async fn count_runs(&self) -> Result<u64, Error> {
-        run_repository::count_runs(&self.database).await
+        run_repository::count_runs(&self.shared.database).await
     }
 }
 

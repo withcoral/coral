@@ -15,13 +15,15 @@ import {
   drag,
   inTestBrowser,
   press,
-  recordAnimations,
   resizeViewport,
+  hover,
+  unhover,
 } from '@/wax/storybook/browser'
 import { workspace } from './fixtures'
 import { instant, traceCall, traceEvent, traceRun, traceTask } from './trace-fixtures'
 import { programAt } from './side-panel-fixtures'
 import { settledDrawer } from './drawer.story-support'
+import { rowPaint } from './row-paint.story-support'
 import {
   approvalStats,
   freezeApprovalStatsClock,
@@ -29,6 +31,8 @@ import {
 } from './approval-stats.story-support'
 import type { ActivityPage, ActivityRow, RunDetail } from './types'
 import type { ProviderMark } from './call-tool'
+import { activityFilter, activityFilterKey } from '@/lib/activity-filter'
+import { filterQuery } from '@/wax/utils/filter-query'
 
 // Fictional data. Add a Task and its Runs here; each parent key owns its child window.
 const providers: readonly ProviderMark[] = [
@@ -236,10 +240,35 @@ const runContext = (run: Extract<ActivityRow, { kind: 'run' }>): RunDetail => ({
       ? { kind: 'unavailable' }
       : { kind: 'succeeded', finalValue: '{"count":20}' },
 })
+/** The list as Coral filters it: each Task whose own intent or whose Run's intent matches. */
+function filtered(page: ActivityPage, query: string): ActivityPage {
+  if (!query) return page
+  const filter = filterQuery(query)
+  const rows = page.rows.flatMap((row): ActivityRow[] => {
+    if (row.kind !== 'task') return []
+    const matching = (children[row.name] ?? []).flatMap((run) =>
+      run.kind === 'run' && run.intent && filter.matches(run.intent)
+        ? [{ intent: run.intent }]
+        : [],
+    )
+    const first = matching[0]
+    if (!filter.matches(row.intent) && !first) return []
+    return [
+      {
+        ...row,
+        intentMatches: filter.matches(row.intent),
+        ...(first && {
+          matchingRun: { intent: first.intent, count: matching.length },
+        }),
+      },
+    ]
+  })
+  return { ...page, query, rows }
+}
 /** The same loader serves route navigation and the trace reader's fetcher. */
 function load(request: Request): ActivityPage {
   const query = new URL(request.url).searchParams
-  const page = fake.load(query)
+  const page = filtered(fake.load(query), activityFilter(query.get(activityFilterKey)))
   const row = allRows.find((item) => item.name === query.get('record'))
   if (!row) return page
   const parent =
@@ -406,6 +435,26 @@ export const Representative: Story = {}
 export const DonutStats: Story = {
   args: {
     initialEntry: `/workspaces/finance/activity?tree=1&record=${encodeURIComponent(completed.name)}&expand=${encodeURIComponent(completed.name)}`,
+  },
+}
+/**
+ * The task list filtered by what its Runs were asked to do, beside the waterfall of a Task
+ * that does not match. A Task's tooltip shows its earliest matching Run.
+ */
+export const FilteredList: Story = {
+  args: {
+    initialEntry: `/workspaces/finance/activity?tree=1&record=${encodeURIComponent(audit.name)}&expand=${encodeURIComponent(audit.name)}`,
+  },
+  play: async ({ canvasElement, userEvent }) => {
+    if (!(await inTestBrowser())) return
+    const canvas = within(canvasElement)
+    const tasks = within(await canvas.findByRole('table', { name: 'Tasks and runs' }))
+    await userEvent.type(canvas.getByRole('searchbox', { name: 'Filter tasks' }), 'batch')
+    await userEvent.hover(await tasks.findByRole('link', { name: ongoing.intent }))
+    const body = within(canvasElement.ownerDocument.body)
+    await waitFor(() =>
+      expect(body.getByRole('tooltip')).toHaveTextContent('Inspect support batch 1'),
+    )
   },
 }
 /** Current full-page review, with a fixed clock and the exact recorded approval selected. */
@@ -823,29 +872,14 @@ export const InteractiveChecks: Story = {
     })[0]!
     await userEvent.click(collect)
     // Step from the call once its pick lands. A step before then starts from the log
-    // after it, and the details slide the other way.
+    // after it.
     await waitFor(() =>
       expect(collect.closest('[role="row"]')).toHaveAttribute('aria-selected', 'true'),
     )
-    const motion = recordAnimations((target) =>
-      Boolean(target.closest('[aria-label="Selected record"]')),
-    )
-    try {
-      // The nested call is loaded by the trace reader, outside the Run's own window.
-      timeline.focus({ preventScroll: true })
-      await press('{ArrowDown}')
-      await waitFor(() => expect(childRow).toHaveAttribute('aria-selected', 'true'))
-      await waitFor(() =>
-        expect(
-          motion.started.some(
-            ({ note, transforms }) =>
-              note && transforms.join(',') === 'translateY(100%),translateY(0)',
-          ),
-        ).toBe(true),
-      )
-    } finally {
-      motion.stop()
-    }
+    // The nested call is loaded by the trace reader, outside the Run's own window.
+    timeline.focus({ preventScroll: true })
+    await press('{ArrowDown}')
+    await waitFor(() => expect(childRow).toHaveAttribute('aria-selected', 'true'))
     for (const name of ['emission #1', 'log #2']) {
       await press('{ArrowDown}')
       await waitFor(() =>
@@ -913,6 +947,29 @@ export const FindInTaskChecks: Story = {
     await current('support-audit-1-listComments')
     const first = row('invocations/support-audit-1-listComments')!
     await expect(first.querySelector('mark')).toHaveTextContent('Comments')
+    // The request: the current match takes a green fill in place of a ring, under the
+    // pointer too. Other matches keep their amber tint.
+    const other = row('invocations/support-audit-2-listComments')!
+    if (await inTestBrowser()) {
+      await expect(await rowPaint(table, first)).toEqual({
+        fill: 'green',
+        edge: false,
+        ring: false,
+      })
+      await expect(await rowPaint(table, other)).toEqual({
+        fill: 'amber',
+        edge: false,
+        ring: false,
+      })
+      await expect(getComputedStyle(first).boxShadow).toBe('none')
+      await hover(first)
+      await expect(await rowPaint(table, first)).toEqual({
+        fill: 'green',
+        edge: false,
+        ring: false,
+      })
+      await unhover(first)
+    }
     // Marking hides no row, and typing opens nothing.
     await expect(row('invocations/support-audit-1-listIssues')).not.toHaveAttribute('data-found')
     await expect(details()).not.toBeInTheDocument()

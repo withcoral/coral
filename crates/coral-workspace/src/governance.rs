@@ -1,11 +1,10 @@
 //! Organization Owner governance over Workspaces the Owner is not a Member of.
 //! It lists Workspaces and assigns designated Owners; it grants no authority
 //! inside a Workspace.
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
-use coral_db::Transaction;
+use coral_db::{Page, PageRequest, Transaction};
 
-use crate::list_repository::Users;
 use crate::{
     AuthenticatedUser, AuthoritySource, ChangeContext, Error, EventDetail, IfMatch,
     LifecycleAction, LifecycleTargetKind, OrganizationRole, RequestId, ResourceMetadata, UserId,
@@ -33,38 +32,46 @@ pub struct OrganizationWorkspace {
     pub owners: Vec<WorkspaceOwner>,
 }
 
-pub(super) async fn owners(
+/// Projects designated Owner Memberships into [`WorkspaceOwner`] entries in
+/// one profile statement and one Organization authority statement.
+pub(super) async fn workspace_owners(
     tx: &mut Transaction<'_>,
-    workspace: &WorkspaceId,
+    memberships: &[crate::WorkspaceMembership],
 ) -> Result<Vec<WorkspaceOwner>, Error> {
-    Ok(listed_owners(tx, Some(workspace))
-        .await?
+    let users: Vec<&UserId> = memberships
+        .iter()
+        .map(crate::WorkspaceMembership::user_id)
+        .collect::<BTreeSet<_>>()
         .into_iter()
-        .map(|(_workspace, owner)| owner)
+        .collect();
+    let profiles = crate::profile::read_profiles_for_users(tx, &users).await?;
+    let enabled = crate::organization::enabled_among_users(tx, &users).await?;
+    Ok(memberships
+        .iter()
+        .map(|membership| WorkspaceOwner {
+            profile: profiles.of(membership.user_id()),
+            enabled: enabled.contains(membership.user_id()),
+        })
         .collect())
 }
 
-/// The designated Owners of one Workspace, or of every Workspace, each with
-/// its Workspace. The Owners of one Workspace are ordered by User. The
-/// statements this sends do not grow with the Owners or the Workspaces.
-async fn listed_owners(
+/// The designated Owners of each of `workspaces`, keyed by Workspace, ordered
+/// by User in byte order within each Workspace. The statements this sends do
+/// not grow with the Owners or the Workspaces.
+async fn owners_for_workspaces(
     tx: &mut Transaction<'_>,
-    workspace: Option<&WorkspaceId>,
-) -> Result<Vec<(WorkspaceId, WorkspaceOwner)>, Error> {
-    let users = workspace.map_or(Users::EveryOwner, Users::Owners);
-    let memberships = crate::repository::list_owner_memberships(&mut *tx, workspace).await?;
-    let profiles = crate::profile::read_listed_profiles(tx, users).await?;
-    let enabled = crate::organization::enabled_among(tx, users).await?;
-    Ok(memberships
-        .into_iter()
-        .map(|membership| {
-            let owner = WorkspaceOwner {
-                profile: profiles.of(membership.user_id()),
-                enabled: enabled.contains(membership.user_id()),
-            };
-            (membership.workspace_id().clone(), owner)
-        })
-        .collect())
+    workspaces: &[&WorkspaceId],
+) -> Result<HashMap<WorkspaceId, Vec<WorkspaceOwner>>, Error> {
+    let memberships = crate::repository::owner_memberships_for_workspaces(tx, workspaces).await?;
+    let projected = workspace_owners(tx, &memberships).await?;
+    let mut owners: HashMap<WorkspaceId, Vec<WorkspaceOwner>> = HashMap::new();
+    for (membership, owner) in memberships.into_iter().zip(projected) {
+        owners
+            .entry(membership.workspace_id().clone())
+            .or_default()
+            .push(owner);
+    }
+    Ok(owners)
 }
 
 /// Makes one User a designated Owner under Organization Owner authority. The
@@ -109,34 +116,51 @@ pub(super) async fn make_owner(
 }
 
 impl WorkspaceModule {
-    /// Lists every Workspace in the Organization with its designated Owners.
+    /// Reads one forward page of Workspaces in the Organization with their
+    /// designated Owners, ordered by Workspace id in byte order.
     /// This grants no access to anything inside a Workspace.
     ///
     /// # Errors
     ///
-    /// Requires current Organization Owner authority.
+    /// Rejects oversized page requests, or requires current Organization Owner
+    /// authority.
     pub async fn list_organization_workspaces(
         &self,
         actor: &AuthenticatedUser,
-    ) -> Result<Vec<OrganizationWorkspace>, Error> {
+        request: &PageRequest<WorkspaceId>,
+    ) -> Result<Page<OrganizationWorkspace, WorkspaceId>, Error> {
+        crate::management::require_page_size(request.size)?;
         let mut tx = self.database.begin_read_snapshot().await?;
         require_organization_owner(
             &crate::organization::current_user(&mut tx, actor.user_id()).await?,
         )?;
-        let workspaces = crate::repository::all_workspaces(&mut tx).await?;
-        let mut owners: HashMap<WorkspaceId, Vec<WorkspaceOwner>> = HashMap::new();
-        for (workspace, owner) in listed_owners(&mut tx, None).await? {
-            owners.entry(workspace).or_default().push(owner);
-        }
+        let page = crate::repository::workspaces_page(&mut tx, request).await?;
+        let projected = project_organization_workspace_page(&mut tx, page).await?;
         tx.commit().await?;
-        Ok(workspaces
-            .into_iter()
-            .map(|workspace| OrganizationWorkspace {
-                metadata: workspace.metadata(),
-                owners: owners.remove(workspace.id()).unwrap_or_default(),
-                workspace,
-            })
-            .collect())
+        Ok(projected)
+    }
+
+    /// Lists one sorted, filtered forward page of every Workspace in the
+    /// Organization, with its state and designated Owners.
+    ///
+    /// # Errors
+    ///
+    /// Rejects oversized page requests or mismatched cursors, or requires
+    /// current Organization Owner authority.
+    pub async fn list_organization_workspaces_query(
+        &self,
+        actor: &AuthenticatedUser,
+        query: &crate::OrganizationWorkspaceQuery,
+    ) -> Result<Page<OrganizationWorkspace, crate::OrganizationWorkspaceCursor>, Error> {
+        crate::management::require_page_size(query.size)?;
+        let mut tx = self.database.begin_read_snapshot().await?;
+        require_organization_owner(
+            &crate::organization::current_user(&mut tx, actor.user_id()).await?,
+        )?;
+        let page = crate::repository::workspaces_query(&mut tx, query).await?;
+        let projected = project_organization_workspace_page(&mut tx, page).await?;
+        tx.commit().await?;
+        Ok(projected)
     }
 
     /// Inspects one Workspace as an Organization Owner sees it.
@@ -277,15 +301,36 @@ impl WorkspaceModule {
     }
 }
 
+async fn project_organization_workspace_page<C>(
+    tx: &mut Transaction<'_>,
+    page: Page<Workspace, C>,
+) -> Result<Page<OrganizationWorkspace, C>, Error> {
+    let workspace_ids: Vec<&WorkspaceId> = page.items.iter().map(Workspace::id).collect();
+    let mut owners = owners_for_workspaces(tx, &workspace_ids).await?;
+    let items = page
+        .items
+        .into_iter()
+        .map(|workspace| OrganizationWorkspace {
+            metadata: workspace.metadata(),
+            owners: owners.remove(workspace.id()).unwrap_or_default(),
+            workspace,
+        })
+        .collect();
+    Ok(Page {
+        items,
+        next_after: page.next_after,
+    })
+}
+
 async fn organization_workspace(
     tx: &mut Transaction<'_>,
     workspace: Workspace,
 ) -> Result<OrganizationWorkspace, Error> {
-    let owners = owners(tx, workspace.id()).await?;
+    let mut owners = owners_for_workspaces(tx, &[workspace.id()]).await?;
     Ok(OrganizationWorkspace {
         metadata: workspace.metadata(),
+        owners: owners.remove(workspace.id()).unwrap_or_default(),
         workspace,
-        owners,
     })
 }
 

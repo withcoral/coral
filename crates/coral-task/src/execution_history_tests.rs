@@ -1,6 +1,58 @@
 use super::*;
 
 #[tokio::test]
+async fn required_actions_fetch_task_context_without_a_query_per_run() {
+    let f = Fixture::new().await;
+    // A POST waits for approval by default. Queue distinct Task submissions.
+    f.publish_openapi(
+        "notes",
+        &serde_json::json!({
+            "openapi": "3.1.0", "info": {"title": "Notes", "version": "1"},
+            "servers": [{"url": "https://notes.example"}],
+            "paths": {"/notes": {"post": {"operationId": "createNote",
+                "responses": {"200": {"description": "OK"}}}}}
+        }),
+    )
+    .await;
+    let wait = coral_run::RunObservation::initial(std::time::Duration::from_secs(30)).unwrap();
+    for intent in ["First note", "Second note"] {
+        let goal = f.goal().await;
+        let run = f
+            .commands
+            .submit(
+                &f.call(&goal, intent),
+                "await coral.providers.notes.createNote({});",
+                60_000,
+            )
+            .await
+            .unwrap();
+        let update = f
+            .runs
+            .observe(&f.actor, &f.workspace, run.run_id(), &wait)
+            .await
+            .unwrap();
+        assert!(!update.required_actions().is_empty(), "{update:?}");
+    }
+
+    // The waiting Runs recheck their requests on a different database handle.
+    let reads = std::sync::Arc::new(f.test_database.connect_peer().await.unwrap());
+    let tasks = TaskModule::new(reads.clone(), f.tasks.workspaces.clone());
+    let read = async |limit| {
+        let before = reads.statements_sent();
+        let page = tasks
+            .required_actions(&f.runs, &f.actor, None, None, None, limit)
+            .await
+            .unwrap();
+        (page.actions, reads.statements_sent() - before)
+    };
+    let (short, short_sent) = read(1).await;
+    let (long, long_sent) = read(100).await;
+    assert!(short.len() < long.len());
+    assert!(long.iter().all(|row| row.run.task.is_some()));
+    assert_eq!(short_sent, long_sent);
+}
+
+#[tokio::test]
 #[expect(
     clippy::too_many_lines,
     reason = "one mixed-root journey checks ordering, both page directions, missing anchors and private-work isolation"
@@ -34,6 +86,7 @@ async fn activity_roots_page_tasks_and_standalone_runs_without_duplicating_accep
             &scope,
             &crate::ActivityWindow::Edge,
             1,
+            None,
         )
         .await
         .unwrap();
@@ -47,6 +100,7 @@ async fn activity_roots_page_tasks_and_standalone_runs_without_duplicating_accep
             &scope,
             &crate::ActivityWindow::At(page.rows.first().unwrap().identity()),
             2,
+            None,
         )
         .await
         .unwrap();
@@ -70,6 +124,7 @@ async fn activity_roots_page_tasks_and_standalone_runs_without_duplicating_accep
             &scope,
             &crate::ActivityWindow::After(page.rows.first().unwrap().identity()),
             1,
+            None,
         )
         .await
         .unwrap();
@@ -86,6 +141,7 @@ async fn activity_roots_page_tasks_and_standalone_runs_without_duplicating_accep
             &scope,
             &crate::ActivityWindow::Before(next.rows.first().unwrap().identity()),
             1,
+            None,
         )
         .await
         .unwrap();
@@ -103,6 +159,7 @@ async fn activity_roots_page_tasks_and_standalone_runs_without_duplicating_accep
                 coral_run::RunId::parse("00000000-0000-4000-8000-000000000099").unwrap(),
             )),
             1,
+            None,
         )
         .await
         .unwrap();
@@ -120,6 +177,7 @@ async fn activity_roots_page_tasks_and_standalone_runs_without_duplicating_accep
             &scope,
             &crate::ActivityWindow::Edge,
             10,
+            None,
         )
         .await
         .unwrap();
@@ -182,6 +240,7 @@ async fn child_anchors_seek_later_history_without_loading_preceding_pages() {
         fixture
             .commands
             .search(
+                &fixture.search,
                 &fixture.call(&goal, "record discovery"),
                 coral_search::SearchInput::default(),
             )
@@ -355,6 +414,7 @@ async fn scoped_task_children_and_exact_execution_reads_keep_associations_privat
             &scope,
             &ActivityWindow::Edge,
             25,
+            None,
         )
         .await
         .unwrap();

@@ -33,9 +33,11 @@ Coral has no mail server, and Built-in Sign-in does not add one. Three rules fol
   Organization Owner. Coral stores nothing for the claim: the link lives in the memory of the Coral Instance that
   printed it. So a restart replaces the link. Each Coral Instance prints its own link and accepts only its own, so the
   operator runs one Coral Instance for the claim. The claim never opens again once an Owner exists.
-- **An Organization Owner admits every other person.** The Owner writes the person's email, and Coral creates the User
-  at once, as a Member with no Sign-in Credential. Coral gives the Owner a **Credential Link**, which lets that one User
-  set a password, once. The Owner hands it to the person.
+- **Admission and setting a password are separate.** An Organization Owner can invite a person by email, creating a
+  Member with no Sign-in Credential. With [SCIM Provisioning](0049-a-directory-manages-people-through-stable-coral-user-ids.md),
+  the Directory can create the Member instead, and new invitations by an Organization Owner require explicit
+  permission. In either case the Owner can give the person a **Credential Link** to set a password once. The
+  Directory cannot set a password.
 - **A person does not recover by themselves.** A person who lost their password asks an Organization Owner, who makes a
   new Credential Link. When no Organization Owner can sign in, the operator runs a command on the host that prints a
   Credential Link for one Owner. Access to the host and the database is already authority over the deployment.
@@ -46,9 +48,10 @@ The person types their email and their password, and Coral compares emails witho
 Sign-in, an email belongs to at most one current member: a User whose Organization Membership is not removed, whether it
 is enabled or disabled. Coral refuses an invite or a change of email that would give two current members the same one.
 
-The first Organization Owner writes their own email at the claim. An Organization Owner writes the email of every other
-person, and only an Organization Owner changes one. Coral does not check that the person holds it. With an identity
-provider, the provider's identifier names the User, so an email there need not be unique.
+The first Organization Owner writes their own email at the claim, before provisioning begins. An Organization Owner
+sets and changes the email of a person they invite. Coral does not check that the person holds it. While provisioning
+is configured, the Directory alone sets the name and email of each User it manages. A change of email then changes
+what the person types to sign in. With an identity provider, the provider's identifier names the User.
 
 ## A password, and nothing else
 
@@ -69,22 +72,19 @@ password and sign nobody in: the person signs in next.
 ## The move to an identity provider keeps each User, and has no way back
 
 A deployment that starts with Built-in Sign-in can set an identity provider later. Each person then signs in through it.
-When that sign-in finds no User, Coral can join it to a User who has not joined yet. What joins them depends on what
-that User holds.
+When the incoming Subject or NameID finds no User, Coral considers these proofs in order. A refusal stops the attempt.
 
-- **A User who holds a Sign-in Credential** joins with the password. While some User still holds a Sign-in Credential
-  and has not joined, the authorization server shows one page to each person whose sign-in finds no User. The person
-  types the email and the password of their User, once, and a correct pair joins the sign-in to that User. A person who
-  has no User to join picks "Continue as a new user". The email of the sign-in proves nothing here, so Coral does not
-  ask whether the identity provider verified it.
-- **A User who holds none** has never signed in, and joins on the email alone, with no page. Such a User holds only what
-  an Owner gave to that email: the Organization Membership and Workspace Memberships. Under OIDC, the identity provider
-  must state that the email is verified, unless the operator told Coral to trust the emails of a provider that sends no
-  such statement. A SAML sign-in carries no such statement, and its email counts.
+- **A Directory match** joins a provisioned User under the configured mapping when SCIM Provisioning is enabled.
+  The person can join without typing a password, even if they have one.
+- **A verified email** can join a current invitation with neither a User Identifier nor a Sign-in Credential. A
+  retained Directory identifier rules this out even before first sign-in. Under OIDC the identity provider must
+  state that the email is verified, unless the operator trusts its emails. A SAML email counts as verified.
+- **A password** can join a current User with a Sign-in Credential and no Subject or NameID. Directory identifiers
+  alone still allow this proof. While such Users remain, the authorization server offers a page where the person
+  types their Coral email and password. A person with no User to join can continue to the usual admission check.
 
-Coral deletes the Sign-in Credential with the join. The User ID does not change, so the person keeps their Workspace
-Memberships, their Provider Accounts and their records. The join happens once for a User, and from then on only the
-identity provider's own identifier finds that User.
+Joining retires the Sign-in Credential and any unused Credential Link together. The User ID does not change, so the
+person keeps their Workspace Memberships, Provider Accounts and records.
 
 The page asks for the email because a person's address at the identity provider can differ from their email in Coral.
 The first Organization Owner often claims with another address. Nothing merges two Users, so a person who continues as a
@@ -92,13 +92,12 @@ new user does not get their old User back. A person who forgot the password asks
 Link, sets a new password, and joins. So after the move a Sign-in Credential only joins a User and never signs one in,
 and an Organization Owner can still make a Credential Link for a User who holds one and has not joined.
 
-Once every such User has joined or was removed, the page no longer appears, and a first sign-in makes a new User as in
-any deployment.
+Once every such User has joined or was removed, the page no longer appears.
 
 The move ends no session. A client that is signed in stays signed in until its Refresh Grant ends.
 
-A deployment does not go back. Coral does not start with Built-in Sign-in while a User holds an identifier from an
-identity provider.
+Coral does not start with Built-in Sign-in while any User holds a Subject or NameID. A Directory identifier alone
+cannot establish that anyone has signed in through an identity provider, so it leaves Built-in Sign-in available.
 
 ## Considered options
 
@@ -108,16 +107,15 @@ identity provider.
   change of host name loses every passkey. Nothing rules one out later.
 - **Recovery by the person**, with recovery codes or with email. Rejected: Coral cannot reach the person, and a code is
   a second credential to keep.
-- **At the move, an equal email alone joins every User**, with no step for the person. Rejected for a User who holds a
-  Sign-in Credential: Coral does not check that a person holds the email that an Organization Owner wrote, and that User
-  has Provider Accounts and records. The person types the password once, which is also the most common approach among
-  the products surveyed in [#3459](https://github.com/withcoral/coral/issues/3459).
+- **At the move, an equal email alone joins every User.** Coral does not check that a person holds the email that
+  an Organization Owner wrote. A User with a password can already have Provider Accounts and records. Joining that
+  User requires a Directory match or proof of the password ([#3459](https://github.com/withcoral/coral/issues/3459)).
 - **A page that asks for the password only, with no way past it**, shown when the two emails are equal. Rejected: a
   person whose address at the identity provider differs could never join, and a deployment does not go back.
 - **An invite with the email of a removed User brings that User back.** Rejected: Coral does not check who holds an
   address, so it cannot know that the person is the same one.
 - **A way back to Built-in Sign-in.** Rejected: it would need a new password for every User and a second rule for
-  joining them. When an identity provider is gone for good, the operator sets up another, and each person is a new User.
+  joining them. Moving to a different identity provider needs a migration of its own.
 - **Reef renders the pages that take a password.** Rejected: a password would be typed at two origins, and an MCP
   client's sign-in would pass through Reef.
 - **Sign-in through GitHub** with an app that Coral registers. Out of this design: Built-in Sign-in already removes the
@@ -125,7 +123,7 @@ identity provider.
 
 ## Consequences
 
-- An Organization Membership can begin with an invite, not only with a first sign-in.
+- An Organization Membership can begin with an invitation or provisioning before the first sign-in.
 - With Built-in Sign-in, the first Organization Owner is the person who claimed the deployment. An Organization Owner
   gives the role to another Member before they leave, so this design needs the change of a role. When no Organization
   Owner can sign in, the operator issues a Credential Link for an existing Organization Owner from the host. The claim
@@ -135,7 +133,5 @@ identity provider.
 - A new password ends the User's Refresh Grants, so each client that the person connected signs in again. The Web
   Session in which the person changed it stays.
 - A person who uses Reef and an MCP client types the password once for each, and again when each Refresh Grant ends.
-- At a move to an identity provider, each person who set a password types it once more, at their first sign-in through
-  the identity provider. A person who forgot it asks an Organization Owner for a Credential Link.
-- An invite always creates a new User. The email of a removed User finds nobody, so a person who returns starts again,
-  and past actions keep the name of the person who did them.
+- After a move, join existing Users before provisioning them. The Directory cannot adopt them by email.
+- An invite always creates a new User. A matching email alone cannot bring back a removed User.

@@ -394,12 +394,11 @@ fn request_deadlines(rows: Vec<(String, i64)>) -> Result<Vec<(ApprovalId, i64)>,
 }
 
 /// The undecided Approval Requests whose deadline passed by `by_unix_nanos`,
-/// on running Runs that a Run Executor holds and that record no termination
-/// yet, earliest deadline first, up to `limit`: what the Run sweeper expires.
-/// The read starts from the running Runs that no worker claim fences and
-/// joins their requests by Run through `idx_invocation_approvals_run`. Each
-/// row decodes on its own.
-pub(super) async fn undecided_on_run_executors(
+/// on running Runs, earliest deadline first, up to `limit`: what the Run
+/// sweeper expires. The read starts from the running Runs and joins their
+/// requests by Run through `idx_invocation_approvals_run`. Each row decodes
+/// on its own.
+pub(super) async fn undecided_for_sweep(
     tx: impl coral_db::QueryExecutor,
     by_unix_nanos: coral_db::UnixNanos,
     limit: u64,
@@ -427,17 +426,14 @@ pub(super) async fn undecided_on_run_executors(
                                 .equals((run.clone(), Alias::new("id"))),
                         ),
                 )
-                .cond_where(
-                    crate::run_repository::running_without_worker_claim_as("run")
-                        .add(Expr::col((run, Alias::new("termination_kind"))).is_null())
-                        .add(
-                            Expr::col((approval.clone(), Approvals::State))
-                                .eq(ApprovalState::Pending.storage()),
-                        )
-                        .add(
-                            Expr::col((approval.clone(), Approvals::DeadlineAtUnixNanos))
-                                .lte(by_unix_nanos),
-                        ),
+                .and_where(Expr::col((run, Alias::new("state"))).eq(Expr::cust("'running'")))
+                .and_where(
+                    Expr::col((approval.clone(), Approvals::State))
+                        .eq(ApprovalState::Pending.storage()),
+                )
+                .and_where(
+                    Expr::col((approval.clone(), Approvals::DeadlineAtUnixNanos))
+                        .lte(by_unix_nanos),
                 )
                 .order_by(
                     (approval.clone(), Approvals::DeadlineAtUnixNanos),
@@ -498,6 +494,7 @@ pub(super) async fn insert_pending(
             .to_owned(),
     )
     .await?;
+    tx.ring_on_commit(crate::required_actions_repository::NOTIFICATION_QUEUE);
     Ok(())
 }
 
@@ -533,6 +530,9 @@ pub(super) async fn update_pending(
                 .to_owned(),
         )
         .await?;
+    if changed == 1 {
+        tx.ring_on_commit(crate::required_actions_repository::NOTIFICATION_QUEUE);
+    }
     Ok(changed == 1)
 }
 

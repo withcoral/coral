@@ -43,6 +43,7 @@ export type CreationAttempt = (Draft | Frozen) & WorkspaceChoices
 export type UpdateAttempt = (Draft | Frozen) & UpdateChoices
 export type PublicationAttempt = CreationAttempt | UpdateAttempt
 export type FrozenAttempt = PublicationAttempt & Frozen
+export type FrozenUpdateAttempt = UpdateAttempt & Frozen
 export type AttemptKind = PublicationAttempt['kind']
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -269,6 +270,21 @@ export function reconcileAttempt(
   return attempt
 }
 
+export function freezeAttempt(
+  attempt: CreationAttempt,
+  setup: SetupView,
+  requestId: string,
+): CreationAttempt & Frozen
+export function freezeAttempt(
+  attempt: UpdateAttempt,
+  setup: SetupView,
+  requestId: string,
+): FrozenUpdateAttempt
+export function freezeAttempt(
+  attempt: PublicationAttempt,
+  setup: SetupView,
+  requestId: string,
+): FrozenAttempt
 export function freezeAttempt(
   attempt: PublicationAttempt,
   setup: SetupView,

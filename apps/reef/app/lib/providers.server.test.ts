@@ -85,7 +85,7 @@ it.each([
     'Coral could not read the document or server. ',
   )
   expect(result.init?.status).toBe(409)
-  expect(result.data).toEqual({ error: message, credential: null })
+  expect(result.data).toEqual({ error: message })
 })
 
 // Catches: a lapsed sign-in during a provider change reading as an outage
@@ -95,7 +95,16 @@ it('fails a provider change for a lapsed sign-in with 401', () => {
   expect(result.init?.status).toBe(401)
   expect(result.data).toEqual({
     error: 'Coral could not apply this change. Sign in again to continue.',
-    credential: null,
+  })
+})
+
+// Catches: a rate-limited provider change reading as a 503 outage ("Reload the page")
+// or a 400 form-field error instead of 429 retry guidance.
+it('maps a rate-limited provider change to 429 retry guidance', () => {
+  const result = providerFailure(new ConnectError('rate limited', Code.ResourceExhausted))
+  expect(result.init?.status).toBe(429)
+  expect(result.data).toEqual({
+    error: 'Coral could not apply this change. Wait a moment. Then try again.',
   })
 })
 

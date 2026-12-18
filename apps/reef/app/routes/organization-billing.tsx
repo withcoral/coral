@@ -1,0 +1,112 @@
+import { Code, ConnectError } from '@connectrpc/connect'
+import { data, redirect, useNavigation } from 'react-router'
+import type { Route } from './+types/organization-billing'
+import { settingsPath } from '@/components/settings/settings-nav'
+import {
+  field,
+  formContext,
+  management,
+  managementFailure,
+  mutationForm,
+} from '@/lib/management.server'
+import { cloudActionFailure, cloudBillingView } from '@/lib/cloud.server'
+import { runtimeConfigContext } from '@/lib/runtime-config.server'
+import { BillingPage } from '@/views/cloud/billing-page'
+import { parseSpendLimitCents } from '@/views/cloud/types'
+
+export { ManagementErrorBoundary as ErrorBoundary } from '@/views/management/management-error'
+
+export function shouldRevalidate() {
+  return true
+}
+
+export async function loader({ context }: Route.LoaderArgs) {
+  const api = management(context)
+  try {
+    const billing = await api.cloud.getCloudBilling({})
+    return data({
+      view: cloudBillingView(billing),
+      form: formContext(context),
+    })
+  } catch (error) {
+    if (error instanceof ConnectError && error.code === Code.Unimplemented) {
+      throw new Response('This item does not exist.', { status: 404 })
+    }
+    managementFailure(error)
+  }
+}
+
+export async function action({ request, context }: Route.ActionArgs) {
+  const form = await mutationForm(request, context)
+  const intent = field(form, 'intent', 64)
+  const api = management(context).cloud
+
+  if (intent === 'switchPlan') {
+    const changeId = field(form, 'changeId', 128)
+    if (!/^[!-~]+$/.test(changeId)) throw new Response('Invalid form', { status: 400 })
+    try {
+      await api.switchCloudPlan({ changeId })
+      return data({ error: null, message: 'Updated subscription.' })
+    } catch (error) {
+      return cloudActionFailure(error, 'Coral could not change your plan. ')
+    }
+  }
+
+  if (intent === 'setSpendLimit') {
+    const mode = field(form, 'limitMode', 16)
+    if (mode !== 'set' && mode !== 'clear') {
+      throw new Response('Invalid form', { status: 400 })
+    }
+    try {
+      if (mode === 'clear') {
+        await api.setCloudSpendLimit({})
+        return data({ error: null })
+      }
+      const cents = parseSpendLimitCents(field(form, 'dollars', 32))
+      if (cents === null) {
+        return data(
+          {
+            error: 'Enter a monthly overage limit of $0 or more.',
+          },
+          { status: 400 },
+        )
+      }
+      await api.setCloudSpendLimit({ monthlySpendLimitCents: cents })
+      return data({ error: null })
+    } catch (error) {
+      return cloudActionFailure(error, 'Coral could not save your monthly overage limit. ')
+    }
+  }
+
+  if (intent === 'openPortal') {
+    const authConfig = context.get(runtimeConfigContext).auth
+    const origin = new URL(authConfig.mode === 'required' ? authConfig.publicUrl : request.url)
+      .origin
+    const returnUrl = `${origin}${settingsPath.organizationBilling}`
+    try {
+      const { url } = await api.createCloudBillingPortalSession({ returnUrl })
+      if (!url.startsWith('https://')) {
+        throw new Response('Coral is not available.', { status: 503 })
+      }
+      return redirect(url, {
+        headers: { 'Referrer-Policy': 'no-referrer' },
+      })
+    } catch (error) {
+      return cloudActionFailure(error, 'Coral could not open Stripe billing. ')
+    }
+  }
+
+  throw new Response('Invalid action', { status: 400 })
+}
+
+export default function OrganizationBillingRoute({ loaderData, actionData }: Route.ComponentProps) {
+  const navigation = useNavigation()
+  return (
+    <BillingPage
+      view={loaderData.view}
+      form={loaderData.form}
+      result={actionData ?? undefined}
+      pending={navigation.state !== 'idle'}
+    />
+  )
+}
