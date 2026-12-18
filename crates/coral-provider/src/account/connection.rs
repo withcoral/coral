@@ -342,7 +342,7 @@ async fn pending_completion(
     .is_some_and(|account| {
         account.id == row.account_id
             && account.authorization_version == row.account_authorization_version
-            && (account.disconnected || account.requires_authorization_for(&row.contract))
+            && account.requires_authorization_for(&row.contract)
     }) {
         Some(ConnectionCompletion::AuthorizationChanged)
     } else if now >= row.expires_at {
@@ -405,7 +405,7 @@ pub(super) async fn satisfy_pending(
         Some(&super::intent::Caller::User(user.clone())),
     )
     .await?
-    .filter(|current| current.id == account && !current.disconnected) else {
+    .filter(|current| current.id == account && !current.is_disconnected()) else {
         return Ok(());
     };
     let now = context.occurred_at();

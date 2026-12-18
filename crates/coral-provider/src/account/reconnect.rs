@@ -50,20 +50,20 @@ impl AccountModule {
         let access = crate::access::exact_in_transaction(tx, owner, provider)
             .await?
             .ok_or(Error::AccountNotFound)?;
-        let matches_scope = if row.user_id.is_some() || row.agent_id.is_some() {
-            access.credential_route() == crate::CredentialRoute::Caller
+        let route = if row.caller.is_some() {
+            crate::CredentialRoute::Caller
         } else {
-            access.credential_route() == crate::CredentialRoute::Fixed
+            crate::CredentialRoute::Fixed
         };
-        if !matches_scope {
+        if access.credential_route() != route {
             return Err(Error::AccountNotFound);
         }
-        if row.user_id.is_none() {
+        if row.user_id().is_none() {
             self.providers
                 .check_owner_configuration_in_transaction(tx, actor, owner)
                 .await?;
         }
-        if let Some(agent) = &row.agent_id {
+        if let Some(super::intent::Caller::Agent(agent)) = &row.caller {
             self.providers
                 .workspaces
                 .agent_in_transaction(tx, owner, agent)

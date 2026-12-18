@@ -3,8 +3,8 @@
 //! alone may create an already-connected Account from an explicitly reviewed grant.
 use super::{
     AccountModule, Authorization, AuthorizationId, AuthorizationState, CredentialMaterial,
-    ProviderAccountId, connection, event, expire, finish_authorization, intent, load_authorization,
-    provider_contract, repository,
+    ProviderAccountId, TerminatedAuthorization, connection, event, expire, finish_authorization,
+    intent, load_authorization, provider_contract, repository,
 };
 use crate::{Error, LifecycleAction, LifecycleOutcome, ProviderId};
 use coral_catalog::{AuthenticationConfiguration, ProviderCredentialContract};
@@ -82,7 +82,7 @@ impl AccountModule {
         self.check_authorization_actor(&mut tx, context.actor(), owner, &row)
             .await?;
         expire(&mut tx, context, owner, authority, &mut row).await?;
-        if !row.state.is_open() {
+        if !row.is_open() {
             tx.commit().await?;
             return Ok(row.view());
         }
@@ -98,7 +98,7 @@ impl AccountModule {
                 CredentialMaterial::OAuth(_),
                 AuthenticationConfiguration::OAuthAuthorizationCode { .. }
                 | AuthenticationConfiguration::OAuthDeviceCode { .. },
-            ) if row.state == AuthorizationState::Exchanging => {}
+            ) if row.state() == AuthorizationState::Exchanging => {}
             _ => return Err(Error::AccountInput),
         }
         if let Some(intent::Caller::Agent(agent)) = row.intent.caller() {
@@ -114,7 +114,7 @@ impl AccountModule {
                 owner,
                 authority,
                 &mut row,
-                AuthorizationState::Canceled,
+                TerminatedAuthorization::Canceled,
                 Some("configuration_changed"),
             )
             .await?;
@@ -135,7 +135,7 @@ impl AccountModule {
                 owner,
                 authority,
                 &mut row,
-                AuthorizationState::Failed,
+                TerminatedAuthorization::Failed,
                 Some("configuration_changed"),
             )
             .await?;
@@ -148,7 +148,8 @@ impl AccountModule {
         let current = account.as_ref().is_some_and(|account| {
             account.id == row.intent.account
                 && account.authorization_version == row.intent.authorization_version
-                && (row.intent.kind == intent::ConnectionIntent::Replace || account.disconnected)
+                && (row.intent.kind == intent::ConnectionIntent::Replace
+                    || account.is_disconnected())
         });
         if !current {
             finish_authorization(
@@ -157,7 +158,7 @@ impl AccountModule {
                 owner,
                 authority,
                 &mut row,
-                AuthorizationState::Failed,
+                TerminatedAuthorization::Failed,
                 Some("authorization_failed"),
             )
             .await?;
@@ -167,11 +168,11 @@ impl AccountModule {
         let account = account.ok_or(Error::AccountRequired)?;
         let generation = Uuid::new_v4().to_string();
         let ciphertext = material.seal(&self.vault, &generation)?;
-        row.granted_scope = match &material {
+        let granted_scope = match &material {
             CredentialMaterial::OAuth(token) => Some(token.granted_scope()),
             CredentialMaterial::Values(_) | CredentialMaterial::Fields { .. } => None,
         };
-        row.automatic_refresh = match &material {
+        let automatic_refresh = match &material {
             CredentialMaterial::OAuth(token) => Some(
                 token
                     .refresh_token
@@ -187,14 +188,14 @@ impl AccountModule {
             CredentialMaterial::Values(_) | CredentialMaterial::OAuth(_) => None,
         };
         let authorized = AuthorizedAccount {
-            automatic_refresh: row.automatic_refresh,
+            automatic_refresh,
             provider: &provider,
             id: account.id,
             generation: &generation,
             contract: &row.contract,
             ciphertext: &ciphertext,
             secret_references: secret_references.as_deref(),
-            granted_scope: row.granted_scope.as_deref().unwrap_or_default(),
+            granted_scope: granted_scope.as_deref().unwrap_or_default(),
             token_expires_at: material.token_expires_at(),
         };
         if repository::connect_account(
@@ -238,7 +239,15 @@ impl AccountModule {
             LifecycleOutcome::Succeeded,
         )
         .await?;
-        repository::succeed_authorization(&mut tx, owner, &row, account.id).await?;
+        repository::succeed_authorization(
+            &mut tx,
+            owner,
+            &row,
+            account.id,
+            granted_scope.as_deref(),
+            automatic_refresh,
+        )
+        .await?;
         event(
             &mut tx,
             context,
@@ -250,8 +259,11 @@ impl AccountModule {
             LifecycleOutcome::Succeeded,
         )
         .await?;
-        row.state = AuthorizationState::Succeeded;
-        row.account_id = Some(account.id);
+        row.transition_succeeded(
+            account.id,
+            granted_scope.unwrap_or_default(),
+            automatic_refresh,
+        );
         tx.commit().await?;
         Ok(row.view())
     }
