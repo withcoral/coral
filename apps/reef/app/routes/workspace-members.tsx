@@ -322,8 +322,8 @@ async function notFoundWarning(api: ManagementApi, added: string[], missing: str
     disabled &&
       disabled.length > 0 &&
       (disabled.length === 1
-        ? `An external directory disabled ${disabled[0].name}. You cannot add them.`
-        : `An external directory disabled ${disabled.length} people. You cannot add them.`),
+        ? `An external directory lists ${disabled[0].name} as disabled. You cannot add them.`
+        : `An external directory lists ${disabled.length} people as disabled. You cannot add them.`),
     outside.length > 0 &&
       (outside.length === 1
         ? `${outside[0]} is not in your organization. Check the email.`

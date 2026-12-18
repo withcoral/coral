@@ -365,17 +365,17 @@ it.each([
   [
     'a disabled member',
     ['cy@example.com'],
-    'An external directory disabled cy. You cannot add them.',
+    'An external directory lists cy as disabled. You cannot add them.',
   ],
   [
     'disabled members',
     ['cy@example.com', 'Dan@example.com'],
-    'An external directory disabled 2 people. You cannot add them.',
+    'An external directory lists 2 people as disabled. You cannot add them.',
   ],
   [
     'a disabled member and someone outside the organization',
     ['cy@example.com', 'ana@example.com'],
-    'An external directory disabled cy. You cannot add them. ana@example.com is not in your organization. Check the email. To add someone new, invite them to your organization first.',
+    'An external directory lists cy as disabled. You cannot add them. ana@example.com is not in your organization. Check the email. To add someone new, invite them to your organization first.',
   ],
   [
     'an enabled member Coral cannot add',
@@ -404,7 +404,9 @@ it('names a disabled member beside the people Coral added', async () => {
   unknown = new Set(['cy@example.com'])
   const result = await add('ben@example.com', 'cy@example.com')
   expect(result).toMatchObject({
-    data: { error: 'Coral added ben. An external directory disabled cy. You cannot add them.' },
+    data: {
+      error: 'Coral added ben. An external directory lists cy as disabled. You cannot add them.',
+    },
   })
 })
 

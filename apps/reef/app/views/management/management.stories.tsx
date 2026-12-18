@@ -2360,7 +2360,7 @@ export const AddMembersInviteNone: Story = {
 export const AddMembersDisabled: Story = {
   render: () => <WorkspaceMembersPage {...invitingMembers} />,
   parameters: {
-    dialogError: 'An external directory disabled Riley Park. You cannot add them.',
+    dialogError: 'An external directory lists Riley Park as disabled. You cannot add them.',
     dialogRefused: ['riley@example.com'],
     dialogNotFound: ['riley@example.com'],
     dialogWarning: true,
@@ -2372,7 +2372,7 @@ export const AddMembersDisabled: Story = {
     const mark = { name: 'Disabled by an external directory' }
     await expect(await dialog.findByRole('img', mark)).toBeVisible()
     await userEvent.click(await dialog.findByRole('button', { name: 'Add member' }))
-    const banner = (await dialog.findByText(/disabled Riley Park/)).closest('[role]')
+    const banner = (await dialog.findByText(/lists Riley Park as disabled/)).closest('[role]')
     await expect(banner).toHaveAttribute('role', 'status')
     await expect(dialog.getByRole('img', mark)).toBeVisible()
     await expect(dialog.queryByRole('img', { name: 'Not in your organization' })).toBeNull()
