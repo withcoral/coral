@@ -295,6 +295,260 @@ async fn authenticated_update_renews_expired_borrowed_material_without_reconnect
     );
 }
 
+const ANONYMOUS_OAUTH_METHODS: [coral_catalog::AuthenticationKind; 4] = [
+    coral_catalog::AuthenticationKind::None,
+    coral_catalog::AuthenticationKind::Bearer,
+    coral_catalog::AuthenticationKind::OAuthAuthorizationCode,
+    coral_catalog::AuthenticationKind::OAuthDeviceCode,
+];
+
+struct UpdateFixture {
+    h: Harness,
+    ctx: coral_workspace::ChangeContext,
+    owner: WorkspaceId,
+}
+
+impl UpdateFixture {
+    async fn new(owner_name: &str, cimd: Option<&str>) -> Self {
+        let h = harness(cimd).await;
+        let (actor, workspace) = workspace_owner(&h, owner_name).await;
+        Self {
+            h,
+            ctx: change_context(actor, 10, '1'),
+            owner: workspace.id().clone(),
+        }
+    }
+
+    async fn exec_sql(&self, sql: &str) {
+        self.h.fixture.execute_fixture_sql(sql).await.unwrap();
+    }
+
+    async fn setup_state(&self, setup: &crate::ProviderSetupId) -> ProviderSetupState {
+        self.h
+            .providers
+            .get_setup(self.ctx.actor(), &self.owner, setup)
+            .await
+            .unwrap()
+            .state()
+    }
+
+    async fn prepare_review(
+        &self,
+        source: ProviderSetupSource,
+        target: Option<&crate::ProviderId>,
+    ) -> (crate::ProviderSetup, crate::SetupConfigurationReview) {
+        let setup = self
+            .h
+            .providers
+            .prepare_setup(&self.ctx, &self.owner, source, target)
+            .await
+            .unwrap();
+        let review = self
+            .h
+            .providers
+            .review_setup_configuration(self.ctx.actor(), &self.owner, setup.id())
+            .await
+            .unwrap();
+        (setup, review)
+    }
+
+    async fn current_review(
+        &self,
+        provider: &crate::ProviderId,
+    ) -> (crate::ProviderSetup, crate::SetupConfigurationReview) {
+        self.prepare_review(ProviderSetupSource::Current, Some(provider))
+            .await
+    }
+
+    async fn current_review_offline(
+        &self,
+        upstream: &OAuthMcp,
+        provider: &crate::ProviderId,
+    ) -> (crate::ProviderSetup, crate::SetupConfigurationReview) {
+        let before = upstream.server.received_requests().await.unwrap().len();
+        let pair = self.current_review(provider).await;
+        assert_eq!(
+            upstream.server.received_requests().await.unwrap().len(),
+            before,
+            "Current preparation makes no network call"
+        );
+        pair
+    }
+
+    async fn confirm(
+        &self,
+        setup: &crate::ProviderSetupId,
+        revision: i64,
+        values: coral_catalog::ProviderConfiguration,
+        application: Option<SetupOAuthClient>,
+    ) -> crate::SetupConfigurationReview {
+        let saved = self
+            .h
+            .accounts
+            .confirm_setup_configuration(
+                &self.ctx,
+                &self.owner,
+                setup,
+                revision,
+                values,
+                application,
+            )
+            .await
+            .unwrap();
+        assert!(saved.errors.is_empty(), "{:?}", saved.errors);
+        saved
+    }
+
+    async fn publish_mcp(
+        &self,
+        url: String,
+        auth: Option<AuthenticationConfiguration>,
+        route: CredentialRoute,
+        application: Option<SetupOAuthClient>,
+        bearer_token: Option<&str>,
+    ) -> crate::Provider {
+        let (setup, review) = self.prepare_review(crate::tests::mcp_url(url), None).await;
+        let mut values = review.document.unwrap().suggested;
+        if let Some(auth) = auth {
+            values.authentication = Some(auth);
+        }
+        let confirmed = self
+            .confirm(setup.id(), review.revision, values, application)
+            .await;
+        let mut request = WorkspaceProviderPublicationRequest::new(
+            crate::account_tests::authorization_request(),
+            self.owner.clone(),
+            setup.id().clone(),
+            crate::ProviderNamespace::parse("mcp_target").unwrap(),
+            route,
+        );
+        if let Some(token) = bearer_token {
+            let grant = self
+                .h
+                .accounts
+                .authorize_setup(
+                    &self.ctx,
+                    &self.owner,
+                    setup.id(),
+                    confirmed.revision,
+                    coral_credentials::CredentialValues::token(Secret::new(token.into()).unwrap()),
+                )
+                .await
+                .unwrap();
+            request = request.with_account_grant(grant.provisional_grant_id.unwrap());
+        }
+        self.h
+            .providers
+            .publish_workspace_provider(&self.ctx, request)
+            .await
+            .unwrap()
+            .skip_search()
+            .published_provider()
+            .unwrap()
+            .clone()
+    }
+
+    async fn publish_bearer(&self, url: String, protected: bool) -> crate::Provider {
+        let route = if protected {
+            CredentialRoute::Fixed
+        } else {
+            CredentialRoute::Caller
+        };
+        self.publish_mcp(
+            url,
+            Some(AuthenticationConfiguration::Bearer),
+            route,
+            None,
+            protected.then_some(ACCESS),
+        )
+        .await
+    }
+
+    async fn regenerate_with(
+        &self,
+        provider: &crate::ProviderId,
+        setup: &crate::ProviderSetupId,
+        revision: i64,
+        configure: impl FnOnce(crate::ProviderRegenerationRequest) -> crate::ProviderRegenerationRequest,
+    ) -> ProviderPublicationOutcome {
+        let request = configure(crate::ProviderRegenerationRequest::new(
+            crate::account_tests::authorization_request(),
+            self.owner.clone(),
+            provider.clone(),
+            setup.clone(),
+            revision,
+        ));
+        self.h
+            .providers
+            .regenerate_provider(&self.ctx, &IfMatch::any(), request)
+            .await
+            .unwrap()
+            .skip_search()
+            .outcome()
+    }
+
+    async fn regenerate_incompatible(
+        &self,
+        provider: &crate::ProviderId,
+        setup: &crate::ProviderSetupId,
+        revision: i64,
+    ) -> ProviderPublicationOutcome {
+        self.regenerate_with(provider, setup, revision, |r| {
+            r.with_incompatible_configuration_confirmation()
+        })
+        .await
+    }
+
+    async fn replace_with_plain_mcp(&self, provider: &crate::ProviderId) {
+        let plain = MockServer::start().await;
+        mount_anonymous_mcp(&plain, "plain-mcp", "ping").await;
+        let url = crate::tests::mcp_url(format!("{}/mcp", plain.uri()));
+        let (setup, review) = self.prepare_review(url, Some(provider)).await;
+        let mut values = review.document.unwrap().suggested;
+        values.authentication = Some(AuthenticationConfiguration::Bearer);
+        let saved = self
+            .confirm(setup.id(), review.revision, values, None)
+            .await;
+        let outcome = self
+            .regenerate_incompatible(provider, setup.id(), saved.revision)
+            .await;
+        assert_eq!(outcome, ProviderPublicationOutcome::Succeeded);
+    }
+
+    async fn assert_discovered_oauth(
+        &self,
+        update: &crate::ProviderSetup,
+        review: &crate::SetupConfigurationReview,
+        upstream: &OAuthMcp,
+        expected_methods: &[coral_catalog::AuthenticationKind],
+        label: &str,
+    ) {
+        let device_url = format!("{}/device", upstream.server.uri());
+        assert_eq!(review.authentication_methods, expected_methods, "{label}");
+        assert_eq!(
+            (
+                review.issuer.as_deref(),
+                review.resource.as_deref(),
+                review.device_authorization_url.as_deref()
+            ),
+            (
+                Some(upstream.server.uri().as_str()),
+                Some(upstream.resource().as_str()),
+                Some(device_url.as_str())
+            ),
+            "{label}"
+        );
+        assert!(
+            self.h
+                .accounts
+                .setup_automatic_client_available(self.ctx.actor(), &self.owner, update.id())
+                .await
+                .unwrap(),
+            "{label}: automatic client bootstrap stays available"
+        );
+    }
+}
+
 fn device_auth(upstream: &OAuthMcp) -> AuthenticationConfiguration {
     AuthenticationConfiguration::OAuthDeviceCode {
         device_authorization_url: format!("{}/device", upstream.server.uri()),
@@ -307,421 +561,13 @@ fn device_auth(upstream: &OAuthMcp) -> AuthenticationConfiguration {
     }
 }
 
-async fn start_plain_mcp() -> MockServer {
-    let plain = MockServer::start().await;
-    for (rpc, result) in [
-        (
-            "initialize",
-            json!({"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"plain-mcp","version":"1"}}),
-        ),
-        (
-            "tools/list",
-            json!({"tools":[{"name":"ping","inputSchema":{"type":"object"}}]}),
-        ),
-    ] {
-        Mock::given(method("POST"))
-            .and(body_partial_json(json!({"method": rpc})))
-            .respond_with(move |request: &Request| envelope(request, &result))
-            .mount(&plain)
-            .await;
-    }
-    Mock::given(method("POST"))
-        .and(body_partial_json(
-            json!({"method": "notifications/initialized"}),
-        ))
-        .respond_with(ResponseTemplate::new(202))
-        .mount(&plain)
-        .await;
-    plain
-}
-
-async fn current_update_review(
-    h: &Harness,
-    context: &coral_workspace::ChangeContext,
-    owner: &WorkspaceId,
-    provider_id: &crate::ProviderId,
-) -> (crate::ProviderSetup, crate::SetupConfigurationReview) {
-    let update = h
-        .providers
-        .prepare_setup(
-            context,
-            owner,
-            ProviderSetupSource::Current,
-            Some(provider_id),
-        )
-        .await
-        .unwrap();
-    let review = h
-        .providers
-        .review_setup_configuration(context.actor(), owner, update.id())
-        .await
-        .unwrap();
-    (update, review)
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "test fixture helper configures one MCP publication across initial method, route and client"
-)]
-async fn publish_anonymous_mcp(
-    h: &Harness,
-    context: &coral_workspace::ChangeContext,
-    owner: &WorkspaceId,
-    url: String,
-    namespace: &str,
-    authentication: Option<AuthenticationConfiguration>,
-    route: CredentialRoute,
-    application: Option<SetupOAuthClient>,
-) -> crate::Provider {
-    let setup = h
-        .providers
-        .prepare_setup(context, owner, crate::tests::mcp_url(url), None)
-        .await
-        .unwrap();
-    let review = h
-        .providers
-        .review_setup_configuration(context.actor(), owner, setup.id())
-        .await
-        .unwrap();
-    let mut values = review.document.unwrap().suggested;
-    if let Some(authentication) = authentication {
-        values.authentication = Some(authentication);
-    }
-    let confirmed = h
-        .accounts
-        .confirm_setup_configuration(
-            context,
-            owner,
-            setup.id(),
-            review.revision,
-            values,
-            application,
-        )
-        .await
-        .unwrap();
-    assert!(confirmed.errors.is_empty(), "{:?}", confirmed.errors);
-    h.providers
-        .publish_workspace_provider(
-            context,
-            WorkspaceProviderPublicationRequest::new(
-                crate::account_tests::authorization_request(),
-                owner.clone(),
-                setup.id().clone(),
-                crate::ProviderNamespace::parse(namespace).unwrap(),
-                route,
-            ),
-        )
-        .await
-        .unwrap()
-        .skip_search()
-        .published_provider()
-        .unwrap()
-        .clone()
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "test helper mirrors regeneration request builders cleanly"
-)]
-async fn regenerate(
-    h: &Harness,
-    context: &coral_workspace::ChangeContext,
-    owner: &WorkspaceId,
-    provider_id: &crate::ProviderId,
-    setup_id: &crate::ProviderSetupId,
-    revision: i64,
-    route: Option<CredentialRoute>,
-    grant: Option<crate::account::ProviderAccountId>,
-    allow_incompatible: bool,
-) -> crate::ProviderRegenerationPublication {
-    let mut request = crate::ProviderRegenerationRequest::new(
-        crate::account_tests::authorization_request(),
-        owner.clone(),
-        provider_id.clone(),
-        setup_id.clone(),
-        revision,
-    );
-    if let Some(route) = route {
-        request = request.with_account_setting(route);
-    }
-    if let Some(grant) = grant {
-        request = request.with_account_grant(grant);
-    }
-    if allow_incompatible {
-        request = request.with_incompatible_configuration_confirmation();
-    }
-    h.providers
-        .regenerate_provider(context, &IfMatch::any(), request)
-        .await
-        .unwrap()
-        .skip_search()
-}
-
-async fn full_anonymous_oauth_catalog() -> OAuthMcp {
-    let upstream = public_oauth_catalog().await;
-    upstream.knobs.dcr.store(true, Ordering::SeqCst);
-    upstream.knobs.cimd.store(true, Ordering::SeqCst);
-    upstream.knobs.device.store(true, Ordering::SeqCst);
-    upstream
-}
-
-async fn assert_discovered_oauth(
-    h: &Harness,
-    actor: &coral_workspace::AuthenticatedUser,
-    update: &crate::ProviderSetup,
-    review: &crate::SetupConfigurationReview,
-    upstream: &OAuthMcp,
-    expected_methods: &[coral_catalog::AuthenticationKind],
-    label: &str,
-) {
-    assert_eq!(review.authentication_methods, expected_methods, "{label}");
-    assert_eq!(
-        review.issuer.as_deref(),
-        Some(upstream.server.uri().as_str()),
-        "{label}"
-    );
-    assert_eq!(
-        review.resource.as_deref(),
-        Some(upstream.resource().as_str()),
-        "{label}"
-    );
-    assert_eq!(
-        review.device_authorization_url.as_deref(),
-        Some(format!("{}/device", upstream.server.uri()).as_str()),
-        "{label}"
-    );
-    assert!(
-        h.accounts
-            .setup_automatic_client_available(actor, update.owner(), update.id())
-            .await
-            .unwrap(),
-        "{label}: automatic client bootstrap stays available"
-    );
-}
-
-async fn replace_with_plain_mcp(
-    h: &Harness,
-    context: &coral_workspace::ChangeContext,
-    owner: &WorkspaceId,
-    provider_id: &crate::ProviderId,
-) -> crate::ProviderRegenerationPublication {
-    let plain = start_plain_mcp().await;
-    let replace = h
-        .providers
-        .prepare_setup(
-            context,
-            owner,
-            crate::tests::mcp_url(format!("{}/mcp", plain.uri())),
-            Some(provider_id),
-        )
-        .await
-        .unwrap();
-    let review = h
-        .providers
-        .review_setup_configuration(context.actor(), owner, replace.id())
-        .await
-        .unwrap();
-    let mut values = review.document.unwrap().suggested;
-    values.authentication = Some(AuthenticationConfiguration::Bearer);
-    let confirmed = h
-        .providers
-        .confirm_setup_configuration(context, owner, replace.id(), review.revision, values)
-        .await
-        .unwrap();
-    assert!(confirmed.errors.is_empty(), "{:?}", confirmed.errors);
-    regenerate(
-        h,
-        context,
-        owner,
-        provider_id,
-        replace.id(),
-        confirmed.revision,
-        None,
-        None,
-        true,
-    )
-    .await
-}
-
-async fn publish_protected_bearer_mcp(
-    h: &Harness,
-    context: &coral_workspace::ChangeContext,
-    owner: &WorkspaceId,
-    url: String,
-    namespace: &str,
-) -> crate::Provider {
-    let setup = h
-        .providers
-        .prepare_setup(context, owner, crate::tests::mcp_url(url), None)
-        .await
-        .unwrap();
-    let review = h
-        .providers
-        .review_setup_configuration(context.actor(), owner, setup.id())
-        .await
-        .unwrap();
-    let mut values = review.document.unwrap().suggested;
-    values.authentication = Some(AuthenticationConfiguration::Bearer);
-    let confirmed = h
-        .providers
-        .confirm_setup_configuration(context, owner, setup.id(), review.revision, values)
-        .await
-        .unwrap();
-    assert!(confirmed.errors.is_empty(), "{:?}", confirmed.errors);
-    let authorized = h
-        .accounts
-        .authorize_setup(
-            context,
-            owner,
-            setup.id(),
-            confirmed.revision,
-            coral_credentials::CredentialValues::token(Secret::new(ACCESS.into()).unwrap()),
-        )
-        .await
-        .unwrap();
-    h.providers
-        .publish_workspace_provider(
-            context,
-            WorkspaceProviderPublicationRequest::new(
-                crate::account_tests::authorization_request(),
-                owner.clone(),
-                setup.id().clone(),
-                crate::ProviderNamespace::parse(namespace).unwrap(),
-                CredentialRoute::Fixed,
-            )
-            .with_account_grant(authorized.provisional_grant_id.unwrap()),
-        )
-        .await
-        .unwrap()
-        .skip_search()
-        .published_provider()
-        .unwrap()
-        .clone()
-}
-
-async fn switch_current_to_device_code(
-    h: &Harness,
-    context: &coral_workspace::ChangeContext,
-    owner: &WorkspaceId,
-    provider_id: &crate::ProviderId,
-    upstream: &OAuthMcp,
-    expected_methods: &[coral_catalog::AuthenticationKind],
-    label: &str,
-) {
-    let (device_update, device_review) =
-        current_update_review(h, context, owner, provider_id).await;
-    let mut device_values = device_review.confirmed.unwrap();
-    device_values.authentication = Some(device_auth(upstream));
-    let device_saved = h
-        .accounts
-        .confirm_setup_configuration(
-            context,
-            owner,
-            device_update.id(),
-            device_review.revision,
-            device_values,
-            Some(explicit("device-client")),
-        )
-        .await
-        .unwrap();
-    assert!(device_saved.errors.is_empty(), "{:?}", device_saved.errors);
-    let device_regenerated = regenerate(
-        h,
-        context,
-        owner,
-        provider_id,
-        device_update.id(),
-        device_saved.revision,
-        None,
-        None,
-        true,
-    )
-    .await;
-    assert_eq!(
-        device_regenerated.outcome(),
-        ProviderPublicationOutcome::Succeeded
-    );
-    let (after_device, after_review) = current_update_review(h, context, owner, provider_id).await;
-    assert_discovered_oauth(
-        h,
-        context.actor(),
-        &after_device,
-        &after_review,
-        upstream,
-        expected_methods,
-        label,
-    )
-    .await;
-}
-
-async fn attempt_broken_openapi_replacement(
-    h: &Harness,
-    context: &coral_workspace::ChangeContext,
-    owner: &WorkspaceId,
-    provider_id: &crate::ProviderId,
-) -> crate::ProviderRegenerationPublication {
-    let broken = h
-        .providers
-        .prepare_setup(
-            context,
-            owner,
-            ProviderSetupSource::OpenApiDocument(
-                coral_catalog::OpenApiDocument::parse("not openapi").unwrap(),
-            ),
-            Some(provider_id),
-        )
-        .await
-        .unwrap();
-    let review = h
-        .providers
-        .review_setup_configuration(context.actor(), owner, broken.id())
-        .await
-        .unwrap();
-    let confirmed = h
-        .providers
-        .confirm_setup_configuration(
-            context,
-            owner,
-            broken.id(),
-            review.revision,
-            coral_catalog::ProviderConfiguration {
-                display_name: "Broken".into(),
-                request_headers: std::collections::BTreeMap::new(),
-                authentication: Some(AuthenticationConfiguration::None),
-                credential_fields: std::collections::BTreeMap::new(),
-                servers: std::collections::BTreeMap::new(),
-            },
-        )
-        .await
-        .unwrap();
-    regenerate(
-        h,
-        context,
-        owner,
-        provider_id,
-        broken.id(),
-        confirmed.revision,
-        None,
-        None,
-        true,
-    )
-    .await
-}
-
-const ANONYMOUS_OAUTH_METHODS: [coral_catalog::AuthenticationKind; 4] = [
-    coral_catalog::AuthenticationKind::None,
-    coral_catalog::AuthenticationKind::Bearer,
-    coral_catalog::AuthenticationKind::OAuthAuthorizationCode,
-    coral_catalog::AuthenticationKind::OAuthDeviceCode,
-];
-
-fn anonymous_initial_cases() -> [(
-    &'static str,
-    Option<AuthenticationConfiguration>,
-    CredentialRoute,
-    Option<&'static str>,
-); 3] {
-    [
+// Catches: Edit configuration (ProviderSetupSource::Current) on an anonymous-catalog
+// MCP provider (such as Gmail MCP) reading NONE from the snapshot instead of the
+// discovered OAuth capabilities, dropping OAuth from offered methods and rejecting
+// confirmation of the provider's own OAuth configuration.
+#[tokio::test]
+async fn current_update_on_anonymous_mcp_catalog_preserves_discovered_oauth_capabilities() {
+    for (case, initial_auth, route, initial_client) in [
         (
             "oauth",
             None,
@@ -740,69 +586,37 @@ fn anonymous_initial_cases() -> [(
             CredentialRoute::Caller,
             None,
         ),
-    ]
-}
-
-// Catches: Edit configuration (ProviderSetupSource::Current) on an anonymous-catalog
-// MCP provider (such as Gmail MCP) reading NONE from the snapshot instead of the
-// discovered OAuth capabilities, dropping OAuth from offered methods and rejecting
-// confirmation of the provider's own OAuth configuration.
-#[tokio::test]
-async fn current_update_on_anonymous_mcp_catalog_preserves_discovered_oauth_capabilities() {
-    for (case, initial_auth, route, initial_client) in anonymous_initial_cases() {
-        let upstream = full_anonymous_oauth_catalog().await;
-        let h = harness(Some("https://coral.example/oauth/client-metadata.json")).await;
-        let (actor, workspace) =
-            workspace_owner(&h, &format!("anonymous-current-{case}-owner")).await;
-        let context = change_context(actor.clone(), 10, '1');
-        let owner = workspace.id();
-        let provider = publish_anonymous_mcp(
-            &h,
-            &context,
-            owner,
-            upstream.mcp_url(),
-            "gmail_mcp",
-            initial_auth,
-            route,
-            initial_client.map(explicit),
+    ] {
+        let upstream = public_oauth_catalog().await;
+        upstream.knobs.dcr.store(true, Ordering::SeqCst);
+        upstream.knobs.cimd.store(true, Ordering::SeqCst);
+        upstream.knobs.device.store(true, Ordering::SeqCst);
+        let f = UpdateFixture::new(
+            &format!("anonymous-current-{case}-owner"),
+            Some("https://coral.example/oauth/client-metadata.json"),
         )
         .await;
+        let provider = f
+            .publish_mcp(
+                upstream.mcp_url(),
+                initial_auth,
+                route,
+                initial_client.map(explicit),
+                None,
+            )
+            .await;
 
-        let requests_before = upstream.server.received_requests().await.unwrap().len();
-        let (update, review) = current_update_review(&h, &context, owner, provider.id()).await;
-        assert_eq!(
-            upstream.server.received_requests().await.unwrap().len(),
-            requests_before,
-            "{case}: Current preparation makes no network call"
-        );
+        let (update, review) = f.current_review_offline(&upstream, provider.id()).await;
         assert!(!review.discovery_authorization_required, "{case}");
-        assert_discovered_oauth(
-            &h,
-            &actor,
-            &update,
-            &review,
-            &upstream,
-            &ANONYMOUS_OAUTH_METHODS,
-            case,
-        )
-        .await;
+        f.assert_discovered_oauth(&update, &review, &upstream, &ANONYMOUS_OAUTH_METHODS, case)
+            .await;
 
         // Confirm switching to (or editing) OAuth authorization code with automatic CIMD bootstrap.
         let mut oauth_values = review.document.clone().unwrap().suggested;
         oauth_values.display_name = format!("Gmail {case}");
-        let saved = h
-            .accounts
-            .confirm_setup_configuration(
-                &context,
-                owner,
-                update.id(),
-                review.revision,
-                oauth_values,
-                Some(client()),
-            )
-            .await
-            .unwrap();
-        assert!(saved.errors.is_empty(), "{case}: {:?}", saved.errors);
+        let saved = f
+            .confirm(update.id(), review.revision, oauth_values, Some(client()))
+            .await;
         assert!(saved.configuration_confirmed && !saved.discovery_authorization_required);
         let auth = saved.confirmed.unwrap().authentication.unwrap();
         assert_eq!(
@@ -810,26 +624,34 @@ async fn current_update_on_anonymous_mcp_catalog_preserves_discovered_oauth_capa
             OAuthClientBootstrap::ClientIdMetadataDocument,
             "{case}"
         );
-        let regenerated = regenerate(
-            &h,
-            &context,
-            owner,
-            provider.id(),
-            update.id(),
-            saved.revision,
-            Some(CredentialRoute::Caller),
-            None,
-            true,
-        )
-        .await;
-        assert_eq!(regenerated.outcome(), ProviderPublicationOutcome::Succeeded);
+        let outcome = f
+            .regenerate_with(provider.id(), update.id(), saved.revision, |r| {
+                r.with_account_setting(CredentialRoute::Caller)
+                    .with_incompatible_configuration_confirmation()
+            })
+            .await;
+        assert_eq!(outcome, ProviderPublicationOutcome::Succeeded);
 
         // Switch OAuthAuthorizationCode -> OAuthDeviceCode via Current and verify it stays reversible.
-        switch_current_to_device_code(
-            &h,
-            &context,
-            owner,
-            provider.id(),
+        let (dev_update, dev_review) = f.current_review(provider.id()).await;
+        let mut dev_values = dev_review.confirmed.unwrap();
+        dev_values.authentication = Some(device_auth(&upstream));
+        let dev_saved = f
+            .confirm(
+                dev_update.id(),
+                dev_review.revision,
+                dev_values,
+                Some(explicit("device-client")),
+            )
+            .await;
+        let dev_outcome = f
+            .regenerate_incompatible(provider.id(), dev_update.id(), dev_saved.revision)
+            .await;
+        assert_eq!(dev_outcome, ProviderPublicationOutcome::Succeeded);
+        let (after, after_review) = f.current_review(provider.id()).await;
+        f.assert_discovered_oauth(
+            &after,
+            &after_review,
             &upstream,
             &ANONYMOUS_OAUTH_METHODS,
             case,
@@ -845,49 +667,32 @@ async fn current_update_on_anonymous_mcp_catalog_preserves_discovered_oauth_capa
 async fn ready_anonymous_mcp_current_setup_bootstraps_dcr_on_sign_in() {
     let upstream = public_oauth_catalog().await;
     upstream.knobs.dcr.store(true, Ordering::SeqCst);
-    let h = harness(None).await;
-    let (actor, workspace) = workspace_owner(&h, "anonymous-ready-dcr-owner").await;
-    let context = change_context(actor.clone(), 10, '1');
-    let owner = workspace.id();
-    let provider = publish_anonymous_mcp(
-        &h,
-        &context,
-        owner,
-        upstream.mcp_url(),
-        "ready_dcr",
-        Some(AuthenticationConfiguration::None),
-        CredentialRoute::None,
-        None,
-    )
-    .await;
+    let f = UpdateFixture::new("anonymous-ready-dcr-owner", None).await;
+    let provider = f
+        .publish_mcp(
+            upstream.mcp_url(),
+            Some(AuthenticationConfiguration::None),
+            CredentialRoute::None,
+            None,
+            None,
+        )
+        .await;
 
-    let (update, review) = current_update_review(&h, &context, owner, provider.id()).await;
-    let confirmed = h
-        .providers
-        .confirm_setup_configuration(
-            &context,
-            owner,
+    let (update, review) = f.current_review(provider.id()).await;
+    let confirmed = f
+        .confirm(
             update.id(),
             review.revision,
             review.document.unwrap().suggested,
+            None,
         )
-        .await
-        .unwrap();
-    assert!(confirmed.errors.is_empty(), "{:?}", confirmed.errors);
-    assert_eq!(
-        h.providers
-            .get_setup(&actor, owner, update.id())
+        .await;
+    assert_eq!(f.setup_state(update.id()).await, ProviderSetupState::Ready);
+    let started =
+        f.h.accounts
+            .start_setup_authorization(&f.ctx, &f.owner, update.id(), confirmed.revision, client())
             .await
-            .unwrap()
-            .state(),
-        ProviderSetupState::Ready
-    );
-
-    let started = h
-        .accounts
-        .start_setup_authorization(&context, owner, update.id(), confirmed.revision, client())
-        .await
-        .expect("Ready MCP Setup uses preserved DCR endpoint for automatic sign-in");
+            .expect("Ready MCP Setup uses preserved DCR endpoint for automatic sign-in");
     assert_eq!(
         started.authorization.unwrap().client_bootstrap,
         Some(OAuthClientBootstrap::DynamicClientRegistration)
@@ -904,24 +709,11 @@ async fn current_update_on_bearer_protected_mcp_preserves_discovered_oauth_and_d
     let upstream = OAuthMcp::start().await;
     upstream.knobs.dcr.store(true, Ordering::SeqCst);
     upstream.knobs.device.store(true, Ordering::SeqCst);
-    let h = harness(None).await;
-    let (actor, workspace) = workspace_owner(&h, "protected-bearer-current-owner").await;
-    let context = change_context(actor.clone(), 10, '1');
-    let owner = workspace.id();
-    let provider =
-        publish_protected_bearer_mcp(&h, &context, owner, upstream.mcp_url(), "protected_bearer")
-            .await;
+    let f = UpdateFixture::new("protected-bearer-current-owner", None).await;
+    let provider = f.publish_bearer(upstream.mcp_url(), true).await;
 
-    let requests_before = upstream.server.received_requests().await.unwrap().len();
-    let (update, review) = current_update_review(&h, &context, owner, provider.id()).await;
-    assert_eq!(
-        upstream.server.received_requests().await.unwrap().len(),
-        requests_before,
-        "Current preparation makes no network call"
-    );
-    assert_discovered_oauth(
-        &h,
-        &actor,
+    let (update, review) = f.current_review_offline(&upstream, provider.id()).await;
+    f.assert_discovered_oauth(
         &update,
         &review,
         &upstream,
@@ -934,57 +726,40 @@ async fn current_update_on_bearer_protected_mcp_preserves_discovered_oauth_and_d
     )
     .await;
 
-    // Switching Bearer -> automatic OAuthAuthorizationCode discards the Bearer snapshot
-    // and drives DCR + consent + authenticated discovery cleanly.
-    let confirmed = h
-        .accounts
-        .confirm_setup_configuration(
-            &context,
-            owner,
+    let confirmed = f
+        .confirm(
             update.id(),
             review.revision,
             review.document.unwrap().suggested,
             Some(client()),
         )
-        .await
-        .unwrap();
-    assert!(confirmed.errors.is_empty(), "{:?}", confirmed.errors);
+        .await;
     assert_eq!(
-        h.providers
-            .get_setup(&actor, owner, update.id())
-            .await
-            .unwrap()
-            .state(),
+        f.setup_state(update.id()).await,
         ProviderSetupState::AwaitingAuthorization
     );
-    let started = h
-        .accounts
-        .start_setup_authorization(&context, owner, update.id(), confirmed.revision, client())
-        .await
-        .unwrap();
-    let completed = h
-        .accounts
-        .complete_setup_code(
-            &context,
-            &state_of(&started.authorization.unwrap().authorization_url.unwrap()),
-            CODE,
-        )
-        .await
-        .unwrap();
+    let started =
+        f.h.accounts
+            .start_setup_authorization(&f.ctx, &f.owner, update.id(), confirmed.revision, client())
+            .await
+            .unwrap();
+    let completed =
+        f.h.accounts
+            .complete_setup_code(
+                &f.ctx,
+                &state_of(&started.authorization.unwrap().authorization_url.unwrap()),
+                CODE,
+            )
+            .await
+            .unwrap();
     assert!(completed.authentication.authorized);
-    let regenerated = regenerate(
-        &h,
-        &context,
-        owner,
-        provider.id(),
-        update.id(),
-        confirmed.revision,
-        None,
-        completed.authentication.provisional_grant_id,
-        true,
-    )
-    .await;
-    assert_eq!(regenerated.outcome(), ProviderPublicationOutcome::Succeeded);
+    let outcome = f
+        .regenerate_with(provider.id(), update.id(), confirmed.revision, |r| {
+            r.with_account_grant(completed.authentication.provisional_grant_id.unwrap())
+                .with_incompatible_configuration_confirmation()
+        })
+        .await;
+    assert_eq!(outcome, ProviderPublicationOutcome::Succeeded);
 }
 
 // Catches: Refreshing an MCP server whose tools did not change (reusing the active
@@ -997,79 +772,42 @@ async fn mcp_provenance_updates_on_unchanged_generation_and_clears_on_replacemen
     let upstream = public_oauth_catalog().await;
     upstream.knobs.dcr.store(false, Ordering::SeqCst);
     upstream.knobs.device.store(false, Ordering::SeqCst);
-    let h = harness(None).await;
-    let (actor, workspace) = workspace_owner(&h, "mcp-provenance-refresh-owner").await;
-    let context = change_context(actor.clone(), 10, '1');
-    let owner = workspace.id();
-    let provider = publish_anonymous_mcp(
-        &h,
-        &context,
-        owner,
-        upstream.mcp_url(),
-        "provenance_mcp",
-        Some(AuthenticationConfiguration::Bearer),
-        CredentialRoute::Caller,
-        None,
-    )
-    .await;
+    let f = UpdateFixture::new("mcp-provenance-refresh-owner", None).await;
+    let provider = f.publish_bearer(upstream.mcp_url(), false).await;
 
     // Upstream adds DCR and device code while its tools and saved Bearer config stay unchanged.
     upstream.knobs.dcr.store(true, Ordering::SeqCst);
     upstream.knobs.device.store(true, Ordering::SeqCst);
-    let refresh = h
-        .providers
-        .prepare_setup(
-            &context,
-            owner,
+    let (refresh, refresh_review) = f
+        .prepare_review(
             crate::tests::mcp_url(upstream.mcp_url()),
             Some(provider.id()),
         )
-        .await
-        .unwrap();
-    let refresh_review = h
-        .providers
-        .review_setup_configuration(&actor, owner, refresh.id())
-        .await
-        .unwrap();
-    let confirmed = h
-        .providers
-        .confirm_setup_configuration(
-            &context,
-            owner,
+        .await;
+    let confirmed = f
+        .confirm(
             refresh.id(),
             refresh_review.revision,
             refresh_review.confirmed.unwrap(),
+            None,
         )
-        .await
-        .unwrap();
-    let regenerated = regenerate(
-        &h,
-        &context,
-        owner,
-        provider.id(),
-        refresh.id(),
-        confirmed.revision,
-        None,
-        None,
-        false,
-    )
-    .await;
-    assert_eq!(regenerated.outcome(), ProviderPublicationOutcome::Succeeded);
-    let refreshed_provider = h
-        .providers
-        .inspect_provider(&actor, owner, provider.id())
-        .await
-        .unwrap();
+        .await;
+    let outcome = f
+        .regenerate_with(provider.id(), refresh.id(), confirmed.revision, |r| r)
+        .await;
+    assert_eq!(outcome, ProviderPublicationOutcome::Succeeded);
+    let inspected =
+        f.h.providers
+            .inspect_provider(f.ctx.actor(), &f.owner, provider.id())
+            .await
+            .unwrap();
     assert_ne!(
-        refreshed_provider.etag(),
+        inspected.etag(),
         provider.etag(),
         "a requirement-only provenance change advances the Provider etag"
     );
-    let (after_refresh, after_refresh_review) =
-        current_update_review(&h, &context, owner, provider.id()).await;
-    assert_discovered_oauth(
-        &h,
-        &actor,
+    let (after_refresh, after_refresh_review) = f.current_review(provider.id()).await;
+    f.assert_discovered_oauth(
         &after_refresh,
         &after_refresh_review,
         &upstream,
@@ -1079,25 +817,43 @@ async fn mcp_provenance_updates_on_unchanged_generation_and_clears_on_replacemen
     .await;
 
     // A failed replacement leaves the active Provider's stored requirement intact.
-    let failed = attempt_broken_openapi_replacement(&h, &context, owner, provider.id()).await;
-    assert_eq!(failed.outcome(), ProviderPublicationOutcome::Failed);
-    let (_, after_failed_review) = current_update_review(&h, &context, owner, provider.id()).await;
-    assert_eq!(
-        after_failed_review.authentication_methods,
-        ANONYMOUS_OAUTH_METHODS
-    );
+    let (broken, broken_review) = f
+        .prepare_review(
+            ProviderSetupSource::OpenApiDocument(
+                coral_catalog::OpenApiDocument::parse("not openapi").unwrap(),
+            ),
+            Some(provider.id()),
+        )
+        .await;
+    let broken_confirmed = f
+        .confirm(
+            broken.id(),
+            broken_review.revision,
+            coral_catalog::ProviderConfiguration {
+                display_name: "Broken".into(),
+                request_headers: std::collections::BTreeMap::new(),
+                authentication: Some(AuthenticationConfiguration::None),
+                credential_fields: std::collections::BTreeMap::new(),
+                servers: std::collections::BTreeMap::new(),
+            },
+            None,
+        )
+        .await;
+    let failed = f
+        .regenerate_incompatible(provider.id(), broken.id(), broken_confirmed.revision)
+        .await;
+    assert_eq!(failed, ProviderPublicationOutcome::Failed);
+    let (_, after_failed) = f.current_review(provider.id()).await;
+    assert_eq!(after_failed.authentication_methods, ANONYMOUS_OAUTH_METHODS);
 
-    // Replacing with an anonymous MCP server that publishes no OAuth metadata clears
-    // the stored requirement so stale OAuth metadata is never offered.
-    let replaced = replace_with_plain_mcp(&h, &context, owner, provider.id()).await;
-    assert_eq!(replaced.outcome(), ProviderPublicationOutcome::Succeeded);
-    let (_, after_replace_review) = current_update_review(&h, &context, owner, provider.id()).await;
+    // Replacing with an anonymous MCP server that publishes no OAuth metadata clears it.
+    f.replace_with_plain_mcp(provider.id()).await;
+    let (_, after_replace) = f.current_review(provider.id()).await;
     assert_eq!(
-        after_replace_review.authentication_methods,
+        after_replace.authentication_methods,
         [AuthenticationKind::None, AuthenticationKind::Bearer]
     );
-    assert_eq!(after_replace_review.issuer, None);
-    assert_eq!(after_replace_review.resource, None);
+    assert_eq!((after_replace.issuer, after_replace.resource), (None, None));
 }
 
 // Catches: Rolling-upgrade skew where an older Coral creates a Provider without
@@ -1110,24 +866,11 @@ async fn rolling_upgrade_recovers_unstamped_and_discards_stale_mcp_authorization
     let upstream = public_oauth_catalog().await;
     upstream.knobs.dcr.store(true, Ordering::SeqCst);
     upstream.knobs.device.store(true, Ordering::SeqCst);
-    let h = harness(None).await;
-    let (actor, workspace) = workspace_owner(&h, "rolling-upgrade-mcp-owner").await;
-    let context = change_context(actor.clone(), 10, '1');
-    let owner = workspace.id();
-    let provider = publish_anonymous_mcp(
-        &h,
-        &context,
-        owner,
-        upstream.mcp_url(),
-        "rolling_mcp",
-        Some(AuthenticationConfiguration::Bearer),
-        CredentialRoute::Caller,
-        None,
-    )
-    .await;
+    let f = UpdateFixture::new("rolling-upgrade-mcp-owner", None).await;
+    let provider = f.publish_bearer(upstream.mcp_url(), false).await;
 
-    let mut tx = h.database.begin_read_snapshot().await.unwrap();
-    let initial_rows: Vec<(String, Option<String>, Option<String>)> = tx
+    let mut tx = f.h.database.begin_read_snapshot().await.unwrap();
+    let rows: Vec<(String, Option<String>, Option<String>)> = tx
         .fetch_all_sql(
             &format!(
                 "SELECT active_generation_id, authorization_requirement, \
@@ -1140,64 +883,45 @@ async fn rolling_upgrade_recovers_unstamped_and_discards_stale_mcp_authorization
         .await
         .unwrap();
     tx.commit().await.unwrap();
-    let [(old_generation_id, old_requirement, old_stamp)] = initial_rows.as_slice() else {
-        panic!("expected one provider row, got {initial_rows:?}");
+    let [(old_gen, old_req, old_stamp)] = rows.as_slice() else {
+        panic!("expected one provider row, got {rows:?}");
     };
-    assert_eq!(old_stamp.as_deref(), Some(old_generation_id.as_str()));
-    let old_requirement = old_requirement.clone().unwrap();
+    assert_eq!(old_stamp.as_deref(), Some(old_gen.as_str()));
+    let escaped_req = old_req.as_ref().unwrap().replace('\'', "''");
 
     // 1. Older Coral created the Provider without writing either new provenance column.
-    h.fixture
-        .execute_fixture_sql(&format!(
-            "UPDATE provider_records \
-             SET authorization_requirement = NULL, authorization_requirement_generation_id = NULL \
-             WHERE id = '{}'",
-            provider.id()
-        ))
-        .await
-        .unwrap();
-    let (unstamped_update, unstamped_review) =
-        current_update_review(&h, &context, owner, provider.id()).await;
-    assert_discovered_oauth(
-        &h,
-        &actor,
-        &unstamped_update,
+    f.exec_sql(&format!(
+        "UPDATE provider_records SET authorization_requirement = NULL, \
+         authorization_requirement_generation_id = NULL WHERE id = '{}'",
+        provider.id()
+    ))
+    .await;
+    let (unstamped, unstamped_review) = f.current_review(provider.id()).await;
+    f.assert_discovered_oauth(
+        &unstamped,
         &unstamped_review,
         &upstream,
-        &[
-            AuthenticationKind::None,
-            AuthenticationKind::Bearer,
-            AuthenticationKind::OAuthAuthorizationCode,
-            AuthenticationKind::OAuthDeviceCode,
-        ],
+        &ANONYMOUS_OAUTH_METHODS,
         "unstamped rolling-upgrade row",
     )
     .await;
 
-    // 2. Older Coral replaced the OAuth MCP Provider with a plain MCP server,
-    // advancing `active_generation_id` while leaving stale `authorization_requirement`
-    // stamped with the previous Generation.
-    let replaced = replace_with_plain_mcp(&h, &context, owner, provider.id()).await;
-    assert_eq!(replaced.outcome(), ProviderPublicationOutcome::Succeeded);
-    let escaped_req = old_requirement.replace('\'', "''");
-    h.fixture
-        .execute_fixture_sql(&format!(
-            "UPDATE provider_records \
-             SET authorization_requirement = '{escaped_req}', \
-                 authorization_requirement_generation_id = '{old_generation_id}' \
-             WHERE id = '{}'",
-            provider.id()
-        ))
-        .await
-        .unwrap();
-    let (_, stale_review) = current_update_review(&h, &context, owner, provider.id()).await;
+    // 2. Older Coral replaced the OAuth MCP Provider with a plain MCP server, advancing
+    // `active_generation_id` while leaving stale metadata stamped with the previous Generation.
+    f.replace_with_plain_mcp(provider.id()).await;
+    f.exec_sql(&format!(
+        "UPDATE provider_records SET authorization_requirement = '{escaped_req}', \
+         authorization_requirement_generation_id = '{old_gen}' WHERE id = '{}'",
+        provider.id()
+    ))
+    .await;
+    let (_, stale) = f.current_review(provider.id()).await;
     assert_eq!(
-        stale_review.authentication_methods,
+        stale.authentication_methods,
         [AuthenticationKind::None, AuthenticationKind::Bearer],
         "stale Generation stamp discards prior server's OAuth metadata"
     );
-    assert_eq!(stale_review.issuer, None);
-    assert_eq!(stale_review.resource, None);
+    assert_eq!((stale.issuer, stale.resource), (None, None));
 }
 
 // Catches: A Provider with no stored Setup authorization requirement (such as an
@@ -1211,75 +935,58 @@ async fn legacy_anonymous_mcp_provider_without_stored_requirement_recovers_oauth
         let upstream = public_oauth_catalog().await;
         upstream.knobs.dcr.store(false, Ordering::SeqCst);
         upstream.knobs.device.store(true, Ordering::SeqCst);
-        let h = harness(None).await;
-        let (actor, workspace) = workspace_owner(&h, &format!("legacy-mcp-{case}-owner")).await;
-        let context = change_context(actor.clone(), 10, '1');
-        let owner = workspace.id();
-        let provider = publish_anonymous_mcp(
-            &h,
-            &context,
-            owner,
-            upstream.mcp_url(),
-            "legacy_mcp",
-            use_device.then(|| device_auth(&upstream)),
-            CredentialRoute::Caller,
-            Some(explicit("legacy-client")),
-        )
+        let f = UpdateFixture::new(&format!("legacy-mcp-{case}-owner"), None).await;
+        let provider = f
+            .publish_mcp(
+                upstream.mcp_url(),
+                use_device.then(|| device_auth(&upstream)),
+                CredentialRoute::Caller,
+                Some(explicit("legacy-client")),
+                None,
+            )
+            .await;
+
+        f.exec_sql(&format!(
+            "UPDATE provider_records SET authorization_requirement = NULL, \
+             authorization_requirement_generation_id = NULL WHERE id = '{}'; \
+             UPDATE provider_setups SET authorization_requirement = NULL",
+            provider.id()
+        ))
         .await;
 
-        // Clear stored requirement on both the Provider and its Setup to exercise
-        // the active-Generation contract fallback directly.
-        h.fixture
-            .execute_fixture_sql(&format!(
-                "UPDATE provider_records \
-                 SET authorization_requirement = NULL, authorization_requirement_generation_id = NULL \
-                 WHERE id = '{id}'; \
-                 UPDATE provider_setups SET authorization_requirement = NULL",
-                id = provider.id()
-            ))
-            .await
-            .unwrap();
-
-        let (update, edit_review) = current_update_review(&h, &context, owner, provider.id()).await;
-        let expected_method = if use_device {
+        let (update, review) = f.current_review(provider.id()).await;
+        let expected = if use_device {
             AuthenticationKind::OAuthDeviceCode
         } else {
             AuthenticationKind::OAuthAuthorizationCode
         };
         assert_eq!(
-            edit_review.authentication_methods,
+            review.authentication_methods,
             [
                 AuthenticationKind::None,
                 AuthenticationKind::Bearer,
-                expected_method,
+                expected
             ],
             "{case}"
         );
         assert_eq!(
-            edit_review.issuer.as_deref(),
-            Some(upstream.server.uri().as_str()),
+            (review.issuer.as_deref(), review.resource.as_deref()),
+            (
+                Some(upstream.server.uri().as_str()),
+                Some(upstream.resource().as_str())
+            ),
             "{case}"
         );
-        assert_eq!(
-            edit_review.resource.as_deref(),
-            Some(upstream.resource().as_str()),
-            "{case}"
-        );
-        let mut edited = edit_review.confirmed.unwrap();
+        let mut edited = review.confirmed.unwrap();
         edited.display_name = format!("Legacy {case} edited");
-        let saved = h
-            .accounts
-            .confirm_setup_configuration(
-                &context,
-                owner,
+        let saved = f
+            .confirm(
                 update.id(),
-                edit_review.revision,
+                review.revision,
                 edited,
                 Some(explicit("legacy-client")),
             )
-            .await
-            .unwrap();
-        assert!(saved.errors.is_empty(), "{case}: {:?}", saved.errors);
+            .await;
         assert!(saved.configuration_confirmed, "{case}");
     }
 }

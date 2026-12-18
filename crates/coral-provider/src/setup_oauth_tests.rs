@@ -3270,24 +3270,22 @@ async fn an_explicit_client_is_used_as_given_and_never_replaced_by_bootstrap() {
     );
 }
 
-/// An MCP server with OAuth metadata whose catalog lists without a credential.
-async fn public_oauth_catalog() -> OAuthMcp {
-    let upstream = OAuthMcp::start().await;
+async fn mount_anonymous_mcp(server: &MockServer, name: &str, tool: &str) {
     for (rpc, result) in [
         (
             "initialize",
-            json!({"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"public-catalog","version":"1"}}),
+            json!({"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":name,"version":"1"}}),
         ),
         (
             "tools/list",
-            json!({"tools":[{"name":"lookup","inputSchema":{"type":"object"}}]}),
+            json!({"tools":[{"name":tool,"inputSchema":{"type":"object"}}]}),
         ),
     ] {
         Mock::given(method("POST"))
             .and(body_partial_json(json!({"method":rpc})))
             .respond_with(move |request: &Request| envelope(request, &result))
             .with_priority(1)
-            .mount(&upstream.server)
+            .mount(server)
             .await;
     }
     Mock::given(method("POST"))
@@ -3296,8 +3294,14 @@ async fn public_oauth_catalog() -> OAuthMcp {
         ))
         .respond_with(ResponseTemplate::new(202))
         .with_priority(1)
-        .mount(&upstream.server)
+        .mount(server)
         .await;
+}
+
+/// An MCP server with OAuth metadata whose catalog lists without a credential.
+async fn public_oauth_catalog() -> OAuthMcp {
+    let upstream = OAuthMcp::start().await;
+    mount_anonymous_mcp(&upstream.server, "public-catalog", "lookup").await;
     upstream
 }
 
