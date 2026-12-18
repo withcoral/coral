@@ -13,7 +13,8 @@ export default [
     route('activity/observe', 'routes/activity-observe.ts'),
     route('activity/count', 'routes/activity-count.ts'),
     route('notifications/web-push', 'routes/web-push.ts'),
-    // Appearance and Notifications were pages of their own; they open Preferences.
+    // The former Appearance and Notifications pages open Preferences. Test
+    // notifications open /settings/notifications.
     route('settings/appearance', 'routes/settings-appearance.ts'),
     route('settings/notifications', 'routes/settings-notifications.ts'),
     route('activity/notifications', 'routes/activity-notifications.ts'),

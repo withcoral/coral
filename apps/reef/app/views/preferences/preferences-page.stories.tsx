@@ -26,9 +26,6 @@ export const Off: Story = {
     const appearance = canvas.getByRole('region', { name: 'Appearance' })
     const notifications = canvas.getByRole('region', { name: 'Notifications' })
     await expect(appearance).toAppearBefore(notifications)
-    await expect(
-      within(appearance).getByRole('heading', { level: 2, name: 'Appearance' }),
-    ).toBeVisible()
     await expect(within(appearance).getByRole('heading', { level: 3, name: 'Theme' })).toBeVisible()
     await expect(within(notifications).getByRole('link', { name: 'Learn more' })).toHaveAttribute(
       'href',

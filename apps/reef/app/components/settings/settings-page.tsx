@@ -36,7 +36,7 @@ export function SettingsPage({
         <PageHeader
           title={title}
           description={description}
-          link={docsUrl ? { href: docsUrl, label: 'Learn more' } : undefined}
+          link={docsLink(docsUrl)}
           actions={actions}
         />
       </div>
@@ -72,13 +72,12 @@ export function SettingsGroup({
 }) {
   return (
     <section id={id} aria-label={title} className={styles.group}>
-      <PageHeader
-        level={2}
-        title={title}
-        description={description}
-        link={docsUrl ? { href: docsUrl, label: 'Learn more' } : undefined}
-      />
+      <PageHeader level={2} title={title} description={description} link={docsLink(docsUrl)} />
       {children}
     </section>
   )
+}
+
+function docsLink(docsUrl: string | undefined) {
+  return docsUrl ? { href: docsUrl, label: 'Learn more' } : undefined
 }
