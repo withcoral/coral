@@ -254,6 +254,7 @@ const clientConfigHintGenerator = z
     'datadog_mcp_redirect_allowlist',
     'github_app_install_link',
     'google_workspace_mcp_agent',
+    'google_chat_mcp_agent',
   ])
   .describe(
     'A Reef helper that writes help below the client ID field, such as a link that creates an OAuth application or installs a GitHub App.',

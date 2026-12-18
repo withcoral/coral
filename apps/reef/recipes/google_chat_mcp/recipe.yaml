@@ -8,6 +8,7 @@ icons:
 
 # Enable the product API and MCP API in your Google Cloud project.
 # Configure a web application OAuth client with Coral's callback URL.
+# Configure a Chat app in the Chat API's settings for write operations.
 # https://developers.google.com/workspace/guides/configure-mcp-servers
 source:
   mcp:
@@ -20,8 +21,8 @@ authentication:
     oauth:
       method: oauth_discovery
       label: Sign in with Google
-      description: Select "Use this client for an AI-powered agent" on your Google OAuth client.
-      client_config_hint_generator: google_workspace_mcp_agent
+      description: Select "Use this client for an AI-powered agent" on your Google OAuth client. To send messages or make other changes, configure a Chat app in the Chat API's settings.
+      client_config_hint_generator: google_chat_mcp_agent
       documentation_url: https://developers.google.com/workspace/guides/configure-mcp-servers
       flow: authorization_code
       client:
