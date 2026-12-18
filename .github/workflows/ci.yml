@@ -302,9 +302,7 @@ jobs:
       contents: read
       packages: write
     outputs:
-      coral: ${{ steps.build.outputs.coral }}
-      coral-web: ${{ steps.build.outputs.coral-web }}
-      coral-run-executor: ${{ steps.build.outputs.coral-run-executor }}
+      manifest: ${{ steps.build.outputs.manifest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -324,15 +322,14 @@ jobs:
       # Keep GHCR access in the trusted job. Both test jobs load this archive.
       - name: Pull the exact Staging digests
         env:
-          CORAL: ${{ steps.build.outputs.coral }}
-          WEB: ${{ steps.build.outputs.coral-web }}
-          EXECUTOR: ${{ steps.build.outputs.coral-run-executor }}
+          RELEASE_MANIFEST: ${{ steps.build.outputs.manifest }}
         run: |
-          for pair in "coral@$CORAL" "coral-web@$WEB" "coral-run-executor@$EXECUTOR"; do
-            ref="ghcr.io/withcoral/${pair%@*}-staging@${pair#*@}"
+          refs="$(scripts/release-manifest.sh staging refs)"
+          while read -r ref; do
             docker pull "$ref"
-            docker tag "$ref" "${pair%@*}:local"
-          done
+            name="${ref##*/}"
+            docker tag "$ref" "${name%-staging@*}:local"
+          done <<<"$refs"
       - uses: ./.github/actions/save-install-images
 
   # PRs build locally without registry credentials. On main the same
@@ -557,6 +554,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - uses: ./.github/actions/setup-oras
       - name: Create GitHub App token for Coral Cloud Staging dispatch
         if: ${{ vars.CORAL_CLOUD_DISPATCH_APP_ID != '' }}
         id: dispatch-token
@@ -570,9 +568,7 @@ jobs:
       - name: Sign and tag tested images, then dispatch the Staging rollout
         env:
           COMMIT_SHA: ${{ github.sha }}
-          CORAL_DIGEST: ${{ needs.build-staging.outputs.coral }}
-          REEF_DIGEST: ${{ needs.build-staging.outputs.coral-web }}
-          EXECUTOR_DIGEST: ${{ needs.build-staging.outputs.coral-run-executor }}
+          RELEASE_MANIFEST: ${{ needs.build-staging.outputs.manifest }}
           CORAL_CLOUD_DISPATCH_APP_ID: ${{ vars.CORAL_CLOUD_DISPATCH_APP_ID }}
           GH_TOKEN: ${{ steps.dispatch-token.outputs.token }}
         run: scripts/publish-staging.sh "$COMMIT_SHA"

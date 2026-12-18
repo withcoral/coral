@@ -72,6 +72,15 @@ fi
 echo "gh $*" >>"$CALL_LOG"
 EOF
 
+cat >"$work/bin/oras" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "oras $*" >>"$CALL_LOG"
+[[ "$1" == push && "$*" == *"ghcr.io/withcoral/coral-staging:release-sha-"* ]]
+[[ "$(cat release.json)" == "$RELEASE_MANIFEST" ]]
+printf 'test-oci-manifest' >index.json
+EOF
+chmod +x "$work/bin/oras"
 chmod +x "$work/bin/docker" "$work/bin/cosign" "$work/bin/gh"
 
 sha256_hex() {
@@ -125,7 +134,7 @@ export FAKE_EXECUTOR_DIGEST="$executor_digest"
 summary="$work/summary.md"
 
 mkdir "$work/repo/scripts"
-cp "$root/scripts/staging-version.sh" "$work/repo/scripts/"
+cp "$root/scripts/release-manifest.sh" "$root/scripts/staging-version.sh" "$work/repo/scripts/"
 build_images() (
   cd "$work/repo"
   export PATH="$work/bin:$PATH" RUNNER_TEMP="$work" GITHUB_OUTPUT="$work/output" COMMIT_SHA="$commit_sha"
@@ -148,10 +157,11 @@ grep -qF -- "--build-arg CORAL_GIT_SHA=$short_git_sha" "$CALL_LOG"
 grep -qF -- "--build-arg CORAL_WEB_VERSION=$expected_version" "$CALL_LOG"
 grep -qF -- "--build-arg CORAL_WEB_REVISION=$commit_sha" "$CALL_LOG"
 grep -qF -- '--target run-executor' "$CALL_LOG"
-grep -qxF "version=$expected_version" "$work/output"
-grep -qxF "coral=$coral_digest" "$work/output"
-grep -qxF "coral-web=$reef_digest" "$work/output"
-grep -qxF "coral-run-executor=$executor_digest" "$work/output"
+manifest="$(sed -n 's/^manifest=//p' "$work/output")"
+manifest_digest="$(digest_of test-oci-manifest)"
+jq -e --arg revision "$expected_version" --arg commit "$commit_sha" \
+  --arg coral "$coral_digest" --arg web "$reef_digest" --arg executor "$executor_digest" \
+  '. == {schema:1, revision:$revision,commit:$commit,images:{coral:$coral,"coral-web":$web,"coral-run-executor":$executor}}' <<<"$manifest" >/dev/null
 if DOCKER_BUILD_FAIL=coral-run-executor-staging build_images staging 2>"$work/error"; then exit 1; fi
 grep -qF 'docker stand-in: build failed' "$work/error"
 if CORAL_RELEASE_BUILD=1 build_images staging 2>"$work/error"; then exit 1; fi
@@ -160,7 +170,15 @@ CORAL_RELEASE_BUILD=1 CORAL_RELEASE_DATE=2026-12-01 TAG_NAME=v1.15.0 build_image
 [[ $(grep -c 'CORAL_RELEASE_BUILD=1 .*CORAL_RELEASE_DATE=2026-12-01' "$CALL_LOG") == 2 ]]
 [[ $(grep -c 'index:org.opencontainers.image.description=' "$CALL_LOG") == 3 ]]
 ! grep -Eq -- '-staging|--tag ' "$CALL_LOG" || exit 1
-grep -qxF "version=1.15.0" "$work/output"
+release="$(sed -n 's/^manifest=//p' "$work/output")"
+jq -e '.revision == "1.15.0"' <<<"$release" >/dev/null
+pins="$(printf 'ghcr.io/withcoral/%s:1.15.0\n' coral coral-web coral-run-executor)"
+envoy="docker.io/envoyproxy/envoy@$coral_digest"
+images="$(printf '%s\n' "$pins" "$envoy" | RELEASE_MANIFEST="$release" "$root/scripts/release-manifest.sh" release images)"
+grep -qxF "ghcr.io/withcoral/coral-run-executor:1.15.0@$executor_digest" <<<"$images"
+grep -qxF "$envoy" <<<"$images"
+if RELEASE_MANIFEST="$release" "$root/scripts/release-manifest.sh" release images <<<"$envoy" 2>"$work/error"; then exit 1; fi
+grep -qF 'missing Coral image' "$work/error"
 echo "ok: Staging and release builds emit three untagged digests with separate build flags"
 
 # run_publish [ENV...] -- [ARG...]: runs publish-staging.sh in $work/repo with a
@@ -177,7 +195,7 @@ run_publish() {
   (
     cd "$work/repo" &&
       env -u CORAL_RELEASE_BUILD -u CORAL_CLOUD_DISPATCH_APP_ID -u GH_TOKEN -u COSIGN_FAIL -u DOCKER_BUILD_FAIL \
-        CORAL_DIGEST="$coral_digest" REEF_DIGEST="$reef_digest" EXECUTOR_DIGEST="$executor_digest" \
+        RELEASE_MANIFEST="$manifest" \
         ${env_args[@]+"${env_args[@]}"} \
         PATH="$work/bin:$PATH" \
         RUNNER_TEMP="$work" \
@@ -203,6 +221,8 @@ assert_published_and_signed() {
   grep -qF "cosign verify --certificate-identity https://github.com/withcoral/coral/.github/workflows/ci.yml@refs/heads/main --certificate-oidc-issuer https://token.actions.githubusercontent.com ghcr.io/withcoral/coral-staging@${coral_digest}" <<<"$calls"
   grep -qF "cosign verify --certificate-identity https://github.com/withcoral/coral/.github/workflows/ci.yml@refs/heads/main --certificate-oidc-issuer https://token.actions.githubusercontent.com ghcr.io/withcoral/coral-web-staging@${reef_digest}" <<<"$calls"
   grep -qF "cosign verify --certificate-identity https://github.com/withcoral/coral/.github/workflows/ci.yml@refs/heads/main --certificate-oidc-issuer https://token.actions.githubusercontent.com ghcr.io/withcoral/coral-run-executor-staging@${executor_digest}" <<<"$calls"
+  grep -qF "cosign sign --yes ghcr.io/withcoral/coral-staging@$manifest_digest" <<<"$calls"
+  grep -qF "$manifest_digest" "$summary"
   grep -qF "$commit_sha" "$summary"
   grep -qF "$expected_version" "$summary"
   grep -qF "$coral_digest" "$summary"
@@ -228,7 +248,7 @@ if grep -q '::notice' <<<"$out"; then
   echo "$out" >&2
   exit 1
 fi
-grep -qxF "gh workflow run deploy-coral-staging.yml --repo withcoral/coral-cloud --ref main -f commit_sha=${commit_sha} -f coral_version=${expected_version} -f coral_digest=${coral_digest} -f reef_digest=${reef_digest}" "$CALL_LOG"
+grep -qxF "gh workflow run deploy-coral-staging.yml --repo withcoral/coral-cloud --ref main -f manifest_digest=$manifest_digest" "$CALL_LOG"
 grep -q 'dispatched `deploy-coral-staging.yml`' "$summary"
 echo "ok: dispatches deploy-coral-staging.yml on withcoral/coral-cloud when CORAL_CLOUD_DISPATCH_APP_ID is set"
 
@@ -278,8 +298,10 @@ refuse_before 'refuses dispatch when the tag differs from the signed digest' '^g
   CORAL_CLOUD_DISPATCH_APP_ID=123456 GH_TOKEN=ghs_token -- "$commit_sha"
 
 reset_manifests
-refuse_preflight 'missing digest' 'Expected three tested' EXECUTOR_DIGEST= -- "$commit_sha"
-refuse_preflight 'malformed digest' 'Expected three tested' REEF_DIGEST=wrong -- "$commit_sha"
+refuse_preflight 'missing digest' 'Invalid release manifest' RELEASE_MANIFEST="$(jq -c 'del(.images.coral)' <<<"$manifest")" -- "$commit_sha"
+refuse_preflight 'malformed digest' 'Invalid release manifest' RELEASE_MANIFEST="$(jq -c '.images.coral="wrong"' <<<"$manifest")" -- "$commit_sha"
+refuse_preflight 'unknown repository' 'Invalid release manifest' RELEASE_MANIFEST="$(jq -c '.images.other=.images.coral' <<<"$manifest")" -- "$commit_sha"
+refuse_preflight 'other build' 'does not match the checkout' RELEASE_MANIFEST="$release" -- "$commit_sha"
 
 refuse_before 'refuses to dispatch when cosign verification fails' '^gh ' 'cosign stand-in: verify failed' \
   COSIGN_FAIL=verify CORAL_CLOUD_DISPATCH_APP_ID=123456 GH_TOKEN=ghs_token -- "$commit_sha"

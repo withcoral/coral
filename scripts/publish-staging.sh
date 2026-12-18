@@ -31,22 +31,15 @@ if [[ "$head_sha" != "$commit_sha" ]]; then
 fi
 
 coral_version="$(scripts/staging-version.sh "$commit_sha")"
-coral_digest="${CORAL_DIGEST:-}"
-reef_digest="${REEF_DIGEST:-}"
-executor_digest="${EXECUTOR_DIGEST:-}"
-for digest in "$coral_digest" "$reef_digest" "$executor_digest"; do
-  if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-    echo "Expected three tested Staging image digests" >&2
-    exit 1
-  fi
-done
-
-coral_image="ghcr.io/withcoral/coral-staging"
-executor_image="ghcr.io/withcoral/coral-run-executor-staging"
-reef_image="ghcr.io/withcoral/coral-web-staging"
+refs="$(scripts/release-manifest.sh staging refs)"
+jq -e --arg revision "$coral_version" --arg commit "$commit_sha" \
+  '.commit == $commit and .revision == $revision' <<<"$RELEASE_MANIFEST" >/dev/null || {
+  echo "Release manifest does not match the checkout" >&2
+  exit 1
+}
 tag="sha-${commit_sha}"
-signer_identity="https://github.com/withcoral/coral/.github/workflows/ci.yml@refs/heads/main"
-signer_issuer="https://token.actions.githubusercontent.com"
+export SIGNER_IDENTITY="https://github.com/withcoral/coral/.github/workflows/ci.yml@refs/heads/main"
+export SIGNER_ISSUER="https://token.actions.githubusercontent.com"
 
 sha256_hex() {
   if command -v sha256sum >/dev/null 2>&1; then
@@ -56,11 +49,11 @@ sha256_hex() {
   fi
 }
 
-for ref in "${coral_image}@${coral_digest}" "${reef_image}@${reef_digest}" "${executor_image}@${executor_digest}"; do
+while read -r ref; do
   cosign sign --yes "$ref"
   cosign verify \
-    --certificate-identity "$signer_identity" \
-    --certificate-oidc-issuer "$signer_issuer" \
+    --certificate-identity "$SIGNER_IDENTITY" \
+    --certificate-oidc-issuer "$SIGNER_ISSUER" \
     "$ref" >/dev/null
   image="${ref%@*}"
   docker buildx imagetools create --tag "${image}:${tag}" "$ref"
@@ -69,8 +62,9 @@ for ref in "${coral_image}@${coral_digest}" "${reef_image}@${reef_digest}" "${ex
     echo "publish-staging: ${image}:${tag} resolves to ${tagged}, not ${ref#*@}" >&2
     exit 1
   fi
-done
+done <<<"$refs"
 
+manifest_digest="$(scripts/release-manifest.sh staging publish)"
 write_summary() {
   local dispatch_status="$1"
   [[ -n "${GITHUB_STEP_SUMMARY:-}" ]] || return 0
@@ -79,9 +73,8 @@ write_summary() {
 
 - \`commit_sha\`: \`${commit_sha}\`
 - \`coral_version\`: \`${coral_version}\`
-- \`coral_digest\`: \`${coral_digest}\`
-- \`reef_digest\`: \`${reef_digest}\`
-- \`executor_digest\`: \`${executor_digest}\`
+- \`manifest_digest\`: \`${manifest_digest}\`
+- Images: ${refs}
 - \`dispatch\`: ${dispatch_status}
 EOF
 }
@@ -92,13 +85,8 @@ if [[ -z "${CORAL_CLOUD_DISPATCH_APP_ID:-}" ]]; then
   exit 0
 fi
 
-# Cloud's pinned 1.17.0 chart still starts executors from the Coral image.
-# Switch the dispatch only after the worker pins a chart with runExecutors.image.
 gh workflow run deploy-coral-staging.yml \
   --repo withcoral/coral-cloud \
   --ref main \
-  -f "commit_sha=${commit_sha}" \
-  -f "coral_version=${coral_version}" \
-  -f "coral_digest=${coral_digest}" \
-  -f "reef_digest=${reef_digest}"
+  -f "manifest_digest=${manifest_digest}"
 write_summary "dispatched \`deploy-coral-staging.yml\` on \`withcoral/coral-cloud\` (\`main\`)"

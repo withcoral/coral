@@ -20,6 +20,7 @@ case "${1:-}" in
   *) echo 'Usage: scripts/build-images.sh staging|release' >&2; exit 2 ;;
 esac
 
+images='{}'
 build() {
   local name="$1" description="$2" metadata="$RUNNER_TEMP/build.json" digest
   shift 2
@@ -32,7 +33,7 @@ build() {
     --output "type=image,name=ghcr.io/withcoral/$name$suffix,push-by-digest=true,name-canonical=true,push=true" \
     --metadata-file "$metadata" .
   digest="$(jq -er '."containerimage.digest" | select(test("^sha256:[0-9a-f]{64}$"))' "$metadata")"
-  echo "$name=$digest" >>"$GITHUB_OUTPUT"
+  images="$(jq -c --arg name "$name" --arg digest "$digest" '.[$name]=$digest' <<<"$images")"
 }
 
 args+=(--file docker/Dockerfile
@@ -43,4 +44,6 @@ build coral runtime "${args[@]}"
 build coral-run-executor 'Run Executor' "${args[@]}" --target run-executor
 build coral-web Web --file docker/Dockerfile.reef \
   --build-arg "CORAL_WEB_VERSION=$version" --build-arg "CORAL_WEB_REVISION=$COMMIT_SHA"
-echo "version=$version" >>"$GITHUB_OUTPUT"
+manifest="$(jq -cn --arg revision "$version" --arg commit "$COMMIT_SHA" --argjson images "$images" \
+  '{schema:1, revision:$revision, commit:$commit, images:$images}')"
+echo "manifest=$manifest" >>"$GITHUB_OUTPUT"

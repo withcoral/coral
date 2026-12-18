@@ -1,0 +1,14 @@
+name: Install ORAS
+description: Install the pinned Linux amd64 ORAS client for publishing signed release manifests.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        set -euo pipefail
+        dir="$(mktemp -d "$RUNNER_TEMP/oras.XXXXXX")"
+        cd "$dir"
+        curl -fsSL --retry 5 -o oras.tar.gz https://github.com/oras-project/oras/releases/download/v1.5.0/oras_1.5.0_linux_amd64.tar.gz
+        echo 'a3f9600ede822fa0eacc1160cb27243c1253f62cf2ddada7bebe203c551e6bb6  oras.tar.gz' | sha256sum --check
+        tar -xzf oras.tar.gz oras
+        echo "$dir" >> "$GITHUB_PATH"
