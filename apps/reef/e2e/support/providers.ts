@@ -592,11 +592,15 @@ export type SignInMethod =
   | 'OAuth authorization code'
   | 'OAuth device code'
 
-/** The button that opens the Sign-in menu. It reads the chosen method, or "Choose a method". */
+/**
+ * The button that opens the Sign-in menu. It reads the chosen method, or "Choose a method".
+ * It is the group's one button besides the help tip. Reef 1.17.0 gives it no name, and an
+ * upgrade scenario drives that Reef with this helper, so do not match the button by name.
+ */
 export function signInPicker(page: Page) {
   return page
     .getByRole('group', { name: 'Sign-in', exact: true })
-    .getByRole('button', { name: /^Sign-in method/ })
+    .getByRole('button', { name: /^(?!Sign-in help$)/ })
 }
 
 /** Chooses a sign-in method from the Sign-in menu. */
