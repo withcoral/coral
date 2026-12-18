@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { SettingsPage } from '@/components/settings/settings-page'
+import { SettingsGroup } from '@/components/settings/settings-page'
 import { Section } from '@/views/management/layout'
 import { Button, Typography } from '@/wax/components'
 import { Icon } from '@/wax/components/icon'
@@ -9,7 +9,7 @@ import * as styles from './preferences.css'
 
 const label = 'Notifications in this browser'
 
-interface NotificationProps {
+export interface NotificationProps {
   enabled: boolean
   blocked: boolean
   unavailable?: string
@@ -21,15 +21,17 @@ interface NotificationProps {
   onChoose: (enabled: boolean) => void
 }
 
-export function NotificationsPage(props: NotificationProps) {
+export function Notifications(props: NotificationProps) {
   return (
-    <SettingsPage
+    <SettingsGroup
+      // Test notifications and older bookmarks open the page here.
+      id="notifications"
       title="Notifications"
       description="Get notified when you need to approve a request or connect an account."
       docsUrl="https://withcoral.com/docs/guides/notifications"
     >
       <NotificationSettings {...props} />
-    </SettingsPage>
+    </SettingsGroup>
   )
 }
 
@@ -46,7 +48,7 @@ function NotificationSettings({
   const busy = status === 'change' || status === 'test'
   if (unavailable) {
     return (
-      <Section title={label}>
+      <Section title={label} level={3}>
         <Typography.Body as="p">{unavailable}</Typography.Body>
         {homeScreenGuide && (
           <ol className={styles.guide} aria-label="Add Coral to your Home Screen">
@@ -62,6 +64,7 @@ function NotificationSettings({
   return (
     <Section
       title={label}
+      level={3}
       description={
         // In the place of the description, beside the switch, so nothing below it moves.
         blocked ? (

@@ -4,7 +4,7 @@ import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createRoutesStub } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import SettingsNotifications from './settings-notifications'
+import SettingsPreferences from './settings-preferences'
 import { enabledFor, enableNotifications } from '@/lib/web-push'
 import { key, stubPushBrowser, subscription } from '@/lib/web-push.test-support'
 import { ToastContainer } from '@/wax/components/toast'
@@ -16,7 +16,7 @@ const Stub = createRoutesStub([
     path: '/',
     HydrateFallback: () => null,
     loader: () => ({ currentUser, auth: { mode: 'required', csrfToken: 'csrf' } }),
-    Component: SettingsNotifications,
+    Component: SettingsPreferences,
   },
 ])
 
@@ -35,7 +35,7 @@ it('names the desktop switch, and asks for no key, where sign-in is off', async 
       path: '/',
       HydrateFallback: () => null,
       loader: () => ({ currentUser: null, auth: { mode: 'disabled' } }),
-      Component: SettingsNotifications,
+      Component: SettingsPreferences,
     },
   ])
   render(<SignInOff />)

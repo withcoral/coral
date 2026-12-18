@@ -344,7 +344,7 @@ function SidebarContents({
                 Profile
               </Menu.Item>
             )}
-            <Menu.Item to={settingsPath.appearance} icon="Settings">
+            <Menu.Item to={settingsPath.preferences} icon="Settings">
               Settings
             </Menu.Item>
             {switchOrganizationUrl && (

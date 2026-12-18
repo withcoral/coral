@@ -13,6 +13,10 @@ export default [
     route('activity/observe', 'routes/activity-observe.ts'),
     route('activity/count', 'routes/activity-count.ts'),
     route('notifications/web-push', 'routes/web-push.ts'),
+    // The former Appearance and Notifications pages open Preferences. Test
+    // notifications open /settings/notifications.
+    route('settings/appearance', 'routes/settings-appearance.ts'),
+    route('settings/notifications', 'routes/settings-notifications.ts'),
     route('activity/notifications', 'routes/activity-notifications.ts'),
     route('activity/resolve', 'routes/activity-resolve.ts'),
     route('workspaces/:workspace/approvals/history', 'routes/approvals-history.ts'),
@@ -36,8 +40,7 @@ export default [
       // The settings. Their layout is what tells the shell to show
       // the settings nav, whatever the page's path.
       layout('routes/settings.tsx', [
-        route('settings/appearance', 'routes/settings-appearance.tsx'),
-        route('settings/notifications', 'routes/settings-notifications.tsx'),
+        route('settings/preferences', 'routes/settings-preferences.tsx'),
         route('settings/workspaces', 'routes/settings-workspaces.tsx'),
         route('organization/general', 'routes/organization-general.tsx'),
         route('organization/members', 'routes/organization-members.tsx'),

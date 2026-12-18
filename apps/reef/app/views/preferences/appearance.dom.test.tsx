@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { Provider } from 'jotai'
 import { afterEach, expect, it } from 'vitest'
 import { renderRoute } from '@/test-support/route'
-import { AppearancePage } from './appearance-page'
+import { Appearance } from './appearance'
 
 afterEach(() => localStorage.clear())
 
@@ -13,7 +13,7 @@ afterEach(() => localStorage.clear())
 // pre-hydration script in root.tsx reads it before the first paint.
 it('saves the chosen theme for the next page load', async () => {
   const user = userEvent.setup()
-  renderRoute(() => <AppearancePage />, { wrapper: Provider })
+  renderRoute(() => <Appearance />, { wrapper: Provider })
   expect(await screen.findByRole('radio', { name: 'System' })).toBeChecked()
   await user.click(screen.getByRole('radio', { name: 'Light' }))
   expect(screen.getByRole('radio', { name: 'Light' })).toBeChecked()

@@ -81,7 +81,7 @@ test('each section has its own id', () => {
 
 // Catches: a section losing its mark, or a page of work marking one.
 test.each([
-  ['/settings/appearance', 'appearance'],
+  ['/settings/preferences', 'preferences'],
   ['/settings/workspaces', 'your-workspaces'],
   ['/organization/general', 'general'],
   ['/organization/members', 'members'],

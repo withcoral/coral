@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import { SettingsPage } from '@/components/settings/settings-page'
+import { SettingsGroup } from '@/components/settings/settings-page'
 import { Section } from '@/views/management/layout'
 import { Radio } from '@/wax/components'
 import { CoralMark } from '@/wax/components/brand/brand-art'
@@ -17,11 +17,11 @@ const options = [
 // choice, so hydrate the radios with the same selection the server rendered.
 const noSubscription = () => () => {}
 
-export function AppearancePage() {
+export function Appearance() {
   return (
-    <SettingsPage title="Appearance" description="Choose how Coral looks in this browser.">
+    <SettingsGroup title="Appearance" description="Choose how Coral looks in this browser.">
       <Theme />
-    </SettingsPage>
+    </SettingsGroup>
   )
 }
 
@@ -33,7 +33,7 @@ function Theme() {
     () => 'system' as const,
   )
   return (
-    <Section title="Theme" description="Choose System to match your device’s theme.">
+    <Section title="Theme" level={3} description="Choose System to match your device’s theme.">
       <Radio.Group<typeof themePreference>
         aria-label="Theme"
         layout="columns"
