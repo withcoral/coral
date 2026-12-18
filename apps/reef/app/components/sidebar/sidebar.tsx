@@ -177,29 +177,38 @@ function workspaceDestinations(
   ]
 }
 
+/** The organization's sections that its menu opens, in the settings nav's order. */
+const organizationMenuSections = new Set<SettingsNavItem['id']>(['general', 'members', 'billing'])
+
 /**
- * The organization's sections that its menu opens, in the settings nav's order.
- * General is the first page of the organization's settings, so the menu names
- * it so, with the settings' icon: the building is Switch organization's.
+ * General is the first page of the organization's settings, so the menu names it
+ * so. It takes the settings' icon: the building is Switch organization's.
  */
-const organizationMenuSections: Partial<
-  Record<SettingsNavItem['id'], { label: string; icon: IconName }>
-> = {
-  general: { label: 'Organization settings', icon: 'Settings' },
-  members: { label: 'Members', icon: 'Users' },
-  billing: { label: 'Billing & Usage', icon: 'CreditCard' },
+const organizationMenuGeneral: Pick<SettingsNavItem, 'label' | 'icon'> = {
+  label: 'Organization settings',
+  icon: 'Settings',
+}
+
+/** The way to another organization, in the organization's menu or the account menu. */
+function SwitchOrganizationItem({ href }: { href: string }) {
+  return (
+    <Menu.Item href={href} icon="Building2">
+      Switch organization
+    </Menu.Item>
+  )
 }
 
 /**
- * The organization's menu: the sections of its settings that a reader may open,
- * then the way to another organization. Undefined when it would hold nothing,
- * so the organization's name links home instead.
+ * The items of the organization's menu: the sections of its settings that a
+ * reader may open, then the way to another organization. Undefined when there
+ * are none, so the organization's name links home instead.
  */
-function organizationMenu(reader: SettingsReader, switchOrganizationUrl?: string) {
-  const sections = settingsNav(reader).flatMap((section) => {
-    const item = organizationMenuSections[section.id]
-    return item ? [{ ...item, id: section.id, to: section.to }] : []
-  })
+function organizationMenuItems(reader: SettingsReader, switchOrganizationUrl?: string) {
+  const sections = settingsNav(reader)
+    .filter((section) => organizationMenuSections.has(section.id))
+    .map((section) =>
+      section.id === 'general' ? { ...section, ...organizationMenuGeneral } : section,
+    )
   if (sections.length === 0 && !switchOrganizationUrl) return undefined
   return (
     <>
@@ -209,29 +218,26 @@ function organizationMenu(reader: SettingsReader, switchOrganizationUrl?: string
         </Menu.Item>
       ))}
       {sections.length > 0 && switchOrganizationUrl && <Menu.Separator />}
-      {switchOrganizationUrl && (
-        <Menu.Item href={switchOrganizationUrl} icon="Building2">
-          Switch organization
-        </Menu.Item>
-      )}
+      {switchOrganizationUrl && <SwitchOrganizationItem href={switchOrganizationUrl} />}
     </>
   )
 }
 
-export function Sidebar({ initialIsMinimized, ...props }: SidebarProps) {
+export function Sidebar({
+  initialIsMinimized,
+  organizationOwner = false,
+  secretStoresEnabled = true,
+  cloudManaged = false,
+  consoleUrl,
+  ...props
+}: SidebarProps) {
   const { isMinimized, toggleSidebar } = useSidebarState(initialIsMinimized)
   const people = props.auth?.mode === 'required'
-  const reader: SettingsReader = {
-    organizationOwner: props.organizationOwner ?? false,
-    people,
-    secretStoresEnabled: props.secretStoresEnabled ?? true,
-    cloudManaged: props.cloudManaged ?? false,
-  }
-  const switchOrganizationUrl =
-    people && props.consoleUrl ? `${props.consoleUrl}/organizations` : undefined
+  const reader: SettingsReader = { organizationOwner, people, secretStoresEnabled, cloudManaged }
+  const switchOrganizationUrl = people && consoleUrl ? `${consoleUrl}/organizations` : undefined
   // The organization's menu holds Switch organization. Without one, the account menu does.
-  const organization = props.organizationName
-    ? organizationMenu(reader, switchOrganizationUrl)
+  const organizationItems = props.organizationName
+    ? organizationMenuItems(reader, switchOrganizationUrl)
     : undefined
   // A tab that opened on the settings goes back home.
   const back = useReturnTo(props.area === 'settings', '/')
@@ -241,8 +247,7 @@ export function Sidebar({ initialIsMinimized, ...props }: SidebarProps) {
   return (
     <WaxSidebar
       organizationName={props.organizationName}
-      organizationMenu={organization}
-      organizationDetail={people ? (reader.organizationOwner ? 'Owner' : 'Member') : undefined}
+      organizationMenu={organizationItems}
       home={props.workspace?.path ?? cameFrom ?? '/'}
       isMinimized={isMinimized}
       onToggle={toggleSidebar}
@@ -251,7 +256,7 @@ export function Sidebar({ initialIsMinimized, ...props }: SidebarProps) {
         <SidebarContents
           {...props}
           reader={reader}
-          switchOrganizationUrl={organization ? undefined : switchOrganizationUrl}
+          switchOrganizationUrl={organizationItems ? undefined : switchOrganizationUrl}
           back={back}
           isMinimized={minimized}
         />
@@ -275,7 +280,10 @@ function SidebarContents({
   switchOrganizationUrl,
   back,
   isMinimized,
-}: Omit<SidebarProps, 'initialIsMinimized'> & {
+}: Omit<
+  SidebarProps,
+  'initialIsMinimized' | 'organizationOwner' | 'secretStoresEnabled' | 'cloudManaged' | 'consoleUrl'
+> & {
   /** Decides which sections the organization's settings show. */
   reader: SettingsReader
   /** The account menu's way to another organization, when the organization's menu does not hold it. */
@@ -419,11 +427,7 @@ function SidebarContents({
             <Menu.Item to={settingsPath.appearance} icon="Settings">
               Settings
             </Menu.Item>
-            {switchOrganizationUrl && (
-              <Menu.Item href={switchOrganizationUrl} icon="Building2">
-                Switch organization
-              </Menu.Item>
-            )}
+            {switchOrganizationUrl && <SwitchOrganizationItem href={switchOrganizationUrl} />}
             <Menu.Separator />
             {auth.mode === 'required' ? (
               <Form action="/logout" method="post" ref={logout}>

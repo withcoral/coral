@@ -18,13 +18,11 @@ function Example({
   brandLabel,
   organizationName,
   organizationMenu,
-  organizationDetail,
   minimized,
 }: {
   brandLabel?: string
   organizationName?: string
   organizationMenu?: ReactNode
-  organizationDetail?: string
   minimized: boolean
 }) {
   const [isMinimized, setIsMinimized] = useState(minimized)
@@ -35,7 +33,6 @@ function Example({
           brandLabel={brandLabel}
           organizationName={organizationName}
           organizationMenu={organizationMenu}
-          organizationDetail={organizationDetail}
           home="/"
           isMinimized={isMinimized}
           onToggle={() => setIsMinimized(!isMinimized)}
@@ -142,7 +139,7 @@ export const LongOrganizationName: Story = {
   args: { organizationName: 'northwind-traders-international' },
 }
 
-const organizationMenu = (
+const organizationMenuItems = (
   <>
     <Menu.Item to="/settings" icon="Settings">
       Organization settings
@@ -156,9 +153,9 @@ const organizationMenu = (
 
 /** An app with the organization's menu shows the name as the row that opens it. */
 export const WithOrganizationMenu: Story = {
-  args: { organizationName: 'acme', organizationMenu, organizationDetail: 'Owner' },
+  args: { organizationName: 'acme', organizationMenu: organizationMenuItems },
   // Catches: a menu row off the centre line of the page's top bar, a name that
-  // still links home, or a menu that does not say whose it is.
+  // still links home, or a menu that does not name its organization.
   play: async ({ canvasElement }) => {
     if (!(await resizeViewport(1280, 800))) return
     const canvas = within(canvasElement)
@@ -167,11 +164,7 @@ export const WithOrganizationMenu: Story = {
     await expect(centre(trigger)).toBe(centre(canvasElement.querySelector('main header')!))
     await expect(within(sidebar).queryByRole('link', { name: 'acme' })).not.toBeInTheDocument()
 
-    await userEvent.click(trigger)
-    const page = within(canvasElement.ownerDocument.body)
-    const menu = await page.findByRole('menu')
-    // The menu fades in, so wait for it rather than check once.
-    await waitFor(() => expect(within(menu).getByText('Owner')).toBeVisible())
+    const menu = await openOrganizationMenu(trigger)
     await expect(within(menu).getByRole('menuitem', { name: 'Switch organization' })).toBeVisible()
   },
 }
@@ -179,12 +172,23 @@ export const WithOrganizationMenu: Story = {
 /** The rail keeps the organization's square, which still opens its menu. */
 export const CollapsedWithOrganizationMenu: Story = {
   args: { ...WithOrganizationMenu.args, minimized: true },
-  // Catches: a rail that drops the organization's menu, or shows the name cut down.
+  // Catches: a rail that drops the organization's menu, shows the name cut
+  // down, or keeps a square that no longer opens the menu.
   play: async ({ canvas }) => {
     const trigger = canvas.getByRole('button', { name: 'Organization: acme' })
     await expect(trigger).toBeVisible()
     await waitFor(() => expect(within(trigger).getByText('acme')).not.toBeVisible())
+    await openOrganizationMenu(trigger)
   },
+}
+
+/** Opens the organization's menu and waits until its header names acme. */
+async function openOrganizationMenu(trigger: HTMLElement) {
+  await userEvent.click(trigger)
+  const menu = await within(trigger.ownerDocument.body).findByRole('menu')
+  // The menu fades in, so wait for it rather than check once.
+  await waitFor(() => expect(within(menu).getByText('acme')).toBeVisible())
+  return menu
 }
 
 export const LongOrganizationNameMenu: Story = {

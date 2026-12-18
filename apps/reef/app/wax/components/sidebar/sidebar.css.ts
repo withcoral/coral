@@ -208,29 +208,22 @@ export const identityMenu = style({
   paddingInlineStart: 0,
   selectors: { [`&${identityMinimized}`]: { paddingInline: 0 } },
 })
-// As wide as the workspace switcher's menu.
-export const organizationMenu = style({ width: 240 })
-// The organization's square and name head its menu, with your role beneath.
+// The organization's name keeps to one line, in the sidebar and in its menu.
+const organizationNameText = {
+  ...theme.typography.bodyStrong,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+} as const
+// The organization's square and name head its menu.
 export const organizationHeader = style({
   alignItems: 'center',
   display: 'flex',
   gap: 10,
 })
-export const organizationHeaderText = style({
-  display: 'flex',
-  flexDirection: 'column',
-  minWidth: 0,
-})
 export const organizationHeaderName = style({
-  ...theme.typography.bodyStrong,
+  ...organizationNameText,
   color: theme.content.primary,
-  overflow: 'hidden',
-  textOverflow: 'ellipsis',
-  whiteSpace: 'nowrap',
-})
-export const organizationHeaderDetail = style({
-  ...theme.typography.bodySmall,
-  color: theme.content.tertiary,
 })
 // The organization's name and Coral's mark share one cell: the name while
 // expanded, the mark on the collapsed rail. The one leaving hides at once, so
@@ -250,14 +243,11 @@ export const organizationMark = style({
   opacity: 0,
 })
 export const organizationName = style({
-  ...theme.typography.bodyStrong,
+  ...organizationNameText,
   color: theme.content.secondary,
   gridArea: '1 / 1',
   marginInlineStart: 2,
   opacity: 0,
-  overflow: 'hidden',
-  textOverflow: 'ellipsis',
-  whiteSpace: 'nowrap',
 })
 export const shown = style({
   opacity: 1,

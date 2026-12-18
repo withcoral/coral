@@ -86,17 +86,20 @@ export const CollapsedActionCount: Story = {
   args: { ...ActionCount.args, initialIsMinimized: true },
 }
 export const Collapsed: Story = { args: { initialIsMinimized: true } }
-const openSwitcher: Story['play'] = async ({ canvas }) => {
-  await userEvent.click(canvas.getByRole('button', { name: /^Workspace: / }))
-}
+/** Opens the menu of the sidebar button named `button`, and fails if no menu opens. */
+const openMenu =
+  (button: RegExp): NonNullable<Story['play']> =>
+  async ({ canvas, canvasElement }) => {
+    await userEvent.click(canvas.getByRole('button', { name: button }))
+    await within(canvasElement.ownerDocument.body).findByRole('menu')
+  }
+const openSwitcher = openMenu(/^Workspace: /)
 /** Managed Cloud names the organization in place of Coral's brand. */
 export const CloudOrganization: Story = { args: { organizationName: 'acme', cloudManaged: true } }
 export const CollapsedCloudOrganization: Story = {
   args: { ...CloudOrganization.args, initialIsMinimized: true },
 }
-const openOrganizationMenu: Story['play'] = async ({ canvas }) => {
-  await userEvent.click(canvas.getByRole('button', { name: /^Organization: / }))
-}
+const openOrganizationMenu = openMenu(/^Organization: /)
 /** An owner's organization menu opens its settings, members and billing, and other organizations. */
 export const CloudOrganizationMenu: Story = {
   args: {
@@ -184,9 +187,7 @@ export const LocalUser: Story = {
 }
 export const MissingProfile: Story = { args: { userName: undefined } }
 export const EmailFallback: Story = { args: { userName: 'alex.morgan@example.com' } }
-const openAccountMenu: Story['play'] = async ({ canvas }) => {
-  await userEvent.click(canvas.getByRole('button', { name: /^Open account menu/ }))
-}
+const openAccountMenu = openMenu(/^Open account menu/)
 export const LongUserName: Story = {
   args: { userName: 'Alexandra Morgan with a name long enough to truncate' },
 }

@@ -33,8 +33,6 @@ interface SidebarProps {
    * the menu, and the collapsed rail keeps the square.
    */
   organizationMenu?: ReactNode
-  /** A line under the name at the top of the organization's menu, such as your role. */
-  organizationDetail?: string
   /** Where the brand goes. */
   home: To
   /** The person's choice. The app keeps it, so the next load shows the same sidebar. */
@@ -61,7 +59,6 @@ export function Sidebar({
   brandLabel,
   organizationName,
   organizationMenu,
-  organizationDetail,
   home,
   isMinimized,
   onToggle,
@@ -81,7 +78,6 @@ export function Sidebar({
           brandLabel={brandLabel}
           organizationName={organizationName}
           organizationMenu={organizationMenu}
-          organizationDetail={organizationDetail}
           home={home}
           isMinimized={!mobile && isMinimized}
           mobile={mobile}
@@ -99,7 +95,6 @@ function Navigation({
   brandLabel,
   organizationName,
   organizationMenu,
-  organizationDetail,
   home,
   isMinimized,
   mobile,
@@ -108,13 +103,7 @@ function Navigation({
   children,
 }: Pick<
   SidebarProps,
-  | 'brandLabel'
-  | 'organizationName'
-  | 'organizationMenu'
-  | 'organizationDetail'
-  | 'home'
-  | 'isMinimized'
-  | 'children'
+  'brandLabel' | 'organizationName' | 'organizationMenu' | 'home' | 'isMinimized' | 'children'
 > & {
   /** The sidebar is the drawer on a phone. */
   mobile: boolean
@@ -144,11 +133,7 @@ function Navigation({
               styles.identityMenu,
             )}
           >
-            <OrganizationMenu
-              name={organizationName}
-              detail={organizationDetail}
-              isMinimized={isMinimized}
-            >
+            <OrganizationMenu name={organizationName} isMinimized={isMinimized}>
               {organizationMenu}
             </OrganizationMenu>
           </div>
@@ -217,17 +202,15 @@ function Organization({ name, compact }: { name: string; compact: boolean }) {
 
 /**
  * The organization's square and name. They open the organization's menu, which
- * names the organization again above its items. Collapsed, the square stays and
- * the name moves to the tooltip.
+ * names the organization in full above its items, as wide as it needs. Collapsed,
+ * the square stays and the name moves to the tooltip.
  */
 function OrganizationMenu({
   name,
-  detail,
   isMinimized,
   children,
 }: {
   name: string
-  detail?: string
   isMinimized: boolean
   children: ReactNode
 }) {
@@ -247,18 +230,11 @@ function OrganizationMenu({
       >
         {name}
       </Menu.Trigger>
-      <Menu.Content
-        align="start"
-        side={isMinimized ? 'right' : 'bottom'}
-        className={styles.organizationMenu}
-      >
+      <Menu.Content align="start" side={isMinimized ? 'right' : 'bottom'} fitContent>
         <Menu.Group>
           <Menu.GroupLabel className={styles.organizationHeader}>
             <Avatar name={name} shape="square" size="28" />
-            <span className={styles.organizationHeaderText}>
-              <span className={styles.organizationHeaderName}>{name}</span>
-              {detail && <span className={styles.organizationHeaderDetail}>{detail}</span>}
-            </span>
+            <span className={styles.organizationHeaderName}>{name}</span>
           </Menu.GroupLabel>
           <Menu.Separator />
           {children}
