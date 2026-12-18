@@ -494,7 +494,12 @@ jobs:
   reel-helm-upgrade:
     name: Reel
     needs: [changes, images, chart-upgrade-from]
-    if: ${{ needs.changes.outputs.helm-upgrade != 'false' && needs.chart-upgrade-from.outputs.version != '' }}
+    # As for a fresh install, build-staging is a skipped ancestor on PRs.
+    # Check the jobs that supply this rehearsal's images and previous version.
+    if: >-
+      ${{ !cancelled() && needs.images.result == 'success'
+      && needs.chart-upgrade-from.result == 'success'
+      && needs.chart-upgrade-from.outputs.version != '' }}
     uses: ./.github/workflows/reel.yml
     with:
       suite: helm-install

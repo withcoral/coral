@@ -243,6 +243,22 @@ fn staging_build_reuses_image_cache_and_promotion_never_rebuilds() {
 }
 
 #[test]
+fn helm_rehearsals_run_on_pr_images_when_the_staging_build_is_skipped() {
+    let ci = read_ci_workflow();
+    let jobs = mapping(&ci, "jobs");
+    let required = needs_set(mapping(jobs, "required"));
+    for name in ["reel-helm-install", "reel-helm-upgrade"] {
+        let job = mapping(jobs, name);
+        assert!(required.contains(name));
+        let guard = str_field(job, "if");
+        assert!(
+            guard.contains("!cancelled()") && guard.contains("needs.images.result == 'success'"),
+            "{name} must check the image result explicitly because build-staging skips PRs"
+        );
+    }
+}
+
+#[test]
 fn reel_self_check_defaults_off_and_runs_once_in_ci() {
     let reel = read_workflow(".github/workflows/reel.yml");
     let reel_on = mapping(&reel, "on");
