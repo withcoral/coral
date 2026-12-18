@@ -19,6 +19,8 @@ export interface ContentProps {
   children: React.ReactNode
   className?: string
   container?: HTMLElement | null | RefObject<HTMLElement | null>
+  /** Fit the longest item within the available space. */
+  fitContent?: boolean
   side?: 'bottom' | 'left' | 'right' | 'top'
   sideOffset?: number
 }
@@ -29,6 +31,7 @@ export function Content({
   children,
   className,
   container,
+  fitContent = false,
   side = 'bottom',
   sideOffset = 4,
 }: ContentProps) {
@@ -42,7 +45,11 @@ export function Content({
         side={side}
         sideOffset={sideOffset}
       >
-        <BaseMenu.Popup className={classNames(styles.popup, className)}>{children}</BaseMenu.Popup>
+        <BaseMenu.Popup
+          className={classNames(styles.popup, fitContent && styles.fitContent, className)}
+        >
+          {children}
+        </BaseMenu.Popup>
       </BaseMenu.Positioner>
     </BaseMenu.Portal>
   )

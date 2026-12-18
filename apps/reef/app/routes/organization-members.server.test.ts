@@ -297,9 +297,8 @@ it('projects roles, upstream disablement, and sole-owner workspaces', async () =
 })
 
 // Catches: unaccepted invitations or post-migration unjoined users shown as Enabled,
-// unset rolling-upgrade flags shown as Invited/Not joined or exposing New link,
-// Disabled losing precedence, or New link / Change email availability diverging
-// from Built-in Sign-in vs post-IdP-move rules.
+// unset credential flags treated as a missing password, Disabled losing precedence,
+// or password and email actions diverging from the rules after a move to an identity provider.
 it.each([
   {
     label: 'credential_link',
@@ -346,7 +345,7 @@ it.each([
       ],
       [
         member('rolling', true, OrganizationRole.MEMBER),
-        { state: 'Enabled', canMakeCredentialLink: true, hasSignInCredential: false },
+        { state: 'Enabled', canMakeCredentialLink: true, hasSignInCredential: undefined },
       ],
     ] as const,
   },
@@ -361,14 +360,14 @@ it.each([
           hasUserIdentifier: false,
           activeInDirectory: true,
         }),
-        { state: 'Enabled', canMakeCredentialLink: false, hasSignInCredential: false },
+        { state: 'Enabled', canMakeCredentialLink: false, hasSignInCredential: undefined },
       ],
       [
         member('disabled', false, OrganizationRole.MEMBER, {
           hasUserIdentifier: false,
           activeInDirectory: true,
         }),
-        { state: 'Disabled', canMakeCredentialLink: false, hasSignInCredential: false },
+        { state: 'Disabled', canMakeCredentialLink: false, hasSignInCredential: undefined },
       ],
       [
         member('joined', true, OrganizationRole.OWNER, {
@@ -416,7 +415,7 @@ it.each([
       ],
       [
         member('rolling', true, OrganizationRole.MEMBER),
-        { state: 'Enabled', canMakeCredentialLink: false, hasSignInCredential: false },
+        { state: 'Enabled', canMakeCredentialLink: false, hasSignInCredential: undefined },
       ],
     ] as const,
   },
@@ -472,7 +471,7 @@ it.each([
       ],
       [
         member('rolling', true, OrganizationRole.MEMBER),
-        { state: 'Enabled', canMakeCredentialLink: false, hasSignInCredential: false },
+        { state: 'Enabled', canMakeCredentialLink: false, hasSignInCredential: undefined },
       ],
     ] as const,
   },

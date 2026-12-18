@@ -30,7 +30,7 @@ export interface OrganizationMembershipView {
   upstreamDisabled: boolean
   /** Whether an owner can make a new Credential Link for this person. */
   canMakeCredentialLink?: boolean
-  /** Whether this person already holds a Sign-in Credential (password). */
+  /** Whether this person has a password. Older servers can omit this flag. */
   hasSignInCredential?: boolean
   /** The workspaces this person alone owns, by display name. */
   soleOwnerOf: string[]
@@ -359,6 +359,15 @@ function NewCredentialLinkDialog({
   )
 }
 
+function passwordAction({ hasSignInCredential }: OrganizationMembershipView) {
+  if (hasSignInCredential === undefined) {
+    return { title: 'Set or reset password', verb: 'set or reset' }
+  }
+  return hasSignInCredential
+    ? { title: 'Reset password', verb: 'reset' }
+    : { title: 'Set up password', verb: 'set' }
+}
+
 function NewLinkConfirmStep({
   membership,
   self,
@@ -378,27 +387,27 @@ function NewLinkConfirmStep({
     csrf: form.csrf,
     requestId: crypto.randomUUID(),
   }))
-  const label = personLabel(membership.profile)
+  const { title, verb } = passwordAction(membership)
+  const instruction = self
+    ? `Use a one-time link to ${verb} your password.`
+    : `Give ${personLabel(membership.profile)} a one-time link to ${verb} their password.`
   const passwordNotice = membership.hasSignInCredential
     ? self
-      ? ' Your current password still works until you use the new link.'
-      : ' Their current password still works until they use the new link.'
+      ? ' Your current password works until you choose a new one.'
+      : ' Their current password works until they choose a new one.'
     : ''
-  const description = self
-    ? `Make a new one-time link for yourself. Any existing link stops working.${passwordNotice}`
-    : `Make a new one-time link for ${label}. Any existing link stops working.${passwordNotice}`
   return (
     <ActionDialogContent
-      title="Make a new link"
-      submit="Make new link"
-      description={description}
+      title={title}
+      submit="Create one-time link"
+      description={`${instruction}${passwordNotice} Any previous link stops working immediately.`}
       intent="makeCredentialLink"
       name={membership.name}
       form={requestForm}
       onPendingChange={onPendingChange}
       onCancel={onClose}
       validateSuccess={(result) =>
-        !result.credential ? 'Close this dialog. Make a new link again.' : null
+        !result.credential ? 'Close this dialog. Then create another link.' : null
       }
       onSuccess={(result) => {
         if (result.credential) onCredentialLink(result.credential)
@@ -507,7 +516,7 @@ function OrganizationMembershipActions({
       intent: 'removeOrganizationMember',
       destructive: true,
       disabled: transfer && !transferTo,
-      description: `Remove ${label} from every workspace. This removes their accounts and current private tools. Historical runs remain.`,
+      description: `Remove ${label} from every workspace. This removes their accounts and current private tools. Coral keeps the run history.`,
       onSuccess: undefined,
     },
   }[action ?? 'remove']
@@ -526,14 +535,14 @@ function OrganizationMembershipActions({
         >
           {null}
         </Menu.Trigger>
-        <Menu.Content>
+        <Menu.Content fitContent>
           {canResend && (
             <Menu.Item disabled={resendPending} onClick={onResend}>
               Resend invitation
             </Menu.Item>
           )}
           {m.canMakeCredentialLink && (
-            <Menu.Item onClick={() => onNewLink(trigger)}>New link</Menu.Item>
+            <Menu.Item onClick={() => onNewLink(trigger)}>{passwordAction(m).title}</Menu.Item>
           )}
           {canChangeEmail && (
             <Menu.Item
