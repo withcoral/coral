@@ -25,6 +25,8 @@ export interface SubmenuProps {
 }
 
 export interface SubmenuTriggerProps {
+  /** Replaces the label as the accessible name, as when `trailing` carries a meaning. */
+  ariaLabel?: string
   children: React.ReactNode
   className?: string
   closeDelay?: number
@@ -32,6 +34,8 @@ export interface SubmenuTriggerProps {
   disabled?: boolean
   icon?: IconName
   openOnHover?: boolean
+  /** An element after the label, such as a count. Include its meaning in `ariaLabel`. */
+  trailing?: React.ReactNode
 }
 
 export function Submenu({ children, onOpenChange, open }: SubmenuProps) {
@@ -70,6 +74,7 @@ export function SubmenuContent({
 }
 
 export function SubmenuTrigger({
+  ariaLabel,
   children,
   className,
   closeDelay,
@@ -77,9 +82,11 @@ export function SubmenuTrigger({
   disabled = false,
   icon,
   openOnHover = true,
+  trailing,
 }: SubmenuTriggerProps) {
   return (
     <BaseMenu.SubmenuTrigger
+      aria-label={ariaLabel}
       className={classNames(styles.item, styles.submenuTrigger, className)}
       closeDelay={closeDelay}
       delay={delay}
@@ -92,6 +99,7 @@ export function SubmenuTrigger({
           <span className={styles.itemLabel}>{children}</span>
         </Tooltip>
       </div>
+      {trailing}
       <span className={styles.submenuArrow}>
         <Icon color="tertiary" name="ChevronRight" size="16" />
       </span>

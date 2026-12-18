@@ -64,48 +64,8 @@ export const settingsGroupLabelMinimized = style({
 })
 // The switcher's menu holds workspace names. It is wider than a menu of short commands.
 export const menu = style({ width: 240 })
-// A Workspace's row in the switcher's menu: the Workspace, and the action that
-// copies its MCP URL.
-export const menuRow = style({
-  alignItems: 'center',
-  display: 'flex',
-  gap: 2,
-  position: 'relative',
-})
-// The Workspace takes the row's spare width, so a long name truncates before the action.
-export const menuRowItem = style({ flex: '1 1 0', minWidth: 0, width: 'auto' })
-const pointer = '(hover: hover)'
-// With a pointer, the action takes the avatar's place while you point at the
-// row or reach the action with the keyboard, so the row keeps its full width.
-// A touch device cannot point, so there the action stays at the row's end.
-export const menuRowAction = style({
-  '@media': {
-    [pointer]: {
-      insetBlockStart: 0,
-      // Centres the 32px action on the avatar, which starts 7px into the row.
-      insetInlineStart: 1,
-      position: 'absolute',
-      selectors: {
-        [`${menuRow}:not(:hover) &:not([data-highlighted])`]: { opacity: 0 },
-      },
-    },
-  },
-})
 // A 20px avatar takes an 18px icon's room, so the names line up under one another.
-export const menuAvatar = style({
-  display: 'flex',
-  flexShrink: 0,
-  marginInline: -1,
-  '@media': {
-    [pointer]: {
-      selectors: {
-        [`${menuRow}:hover &, ${menuRow}:has(${menuRowAction}[data-highlighted]) &`]: {
-          opacity: 0,
-        },
-      },
-    },
-  },
-})
+export const menuAvatar = style({ display: 'flex', flexShrink: 0, marginInline: -1 })
 // Keeps a count clear of the menu item's edge, as its check mark is.
 export const menuCount = style({ display: 'flex', flexShrink: 0, marginInlineEnd: 4 })
 // The release notice and the help and account menus are rows like the pages above them.

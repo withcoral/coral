@@ -1860,7 +1860,7 @@ export const ManyWorkspaceOwners: Story = {
   parameters: { chromatic: { viewports: [390, 1280] }, initialEntry: '/organization/workspaces' },
   play: async ({ canvas }) => {
     const row = within(canvas.getByRole('row', { name: /Operations team/ }))
-    await expect(await row.findByRole('button', { name: /^\d+ more owners$/ })).toBeVisible()
+    await expect(await row.findByRole('button', { name: /^Show \d+ more owners$/ })).toBeVisible()
     await expect(row.queryByText('Owner number 11')).not.toBeInTheDocument()
   },
 }
