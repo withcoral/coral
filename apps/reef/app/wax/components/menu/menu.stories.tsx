@@ -179,6 +179,42 @@ export const WithSubmenu: Story = {
   ),
 }
 
+// A trigger can carry a count before its arrow, and a name that says what the
+// count means, since a bare number reads as nothing to a screen reader.
+export const SubmenuWithTrailing: Story = {
+  render: () => (
+    <div style={{ padding: '100px' }}>
+      <Menu.Container>
+        <Menu.Trigger render={<Button.Container variant="secondary" />}>
+          <Button.Icon name="Ellipsis" />
+        </Menu.Trigger>
+        <Menu.Content>
+          <Menu.Item icon="Pencil">Edit</Menu.Item>
+          <Menu.Submenu>
+            <Menu.SubmenuTrigger icon="Bell" ariaLabel="Alerts, 3 unread" trailing={<span>3</span>}>
+              Alerts
+            </Menu.SubmenuTrigger>
+            <Menu.SubmenuContent>
+              <Menu.Item>Build failed</Menu.Item>
+              <Menu.Item>Deploy finished</Menu.Item>
+              <Menu.Item>New comment</Menu.Item>
+            </Menu.SubmenuContent>
+          </Menu.Submenu>
+        </Menu.Content>
+      </Menu.Container>
+    </div>
+  ),
+  play: async ({ canvas, userEvent }) => {
+    await userEvent.click(canvas.getByRole('button'))
+    const trigger = await screen.findByRole('menuitem', { name: 'Alerts, 3 unread' })
+    await expect(trigger).toHaveTextContent('Alerts3')
+    await userEvent.click(trigger)
+    await waitFor(() =>
+      expect(screen.getByRole('menuitem', { name: 'Build failed' })).toBeVisible(),
+    )
+  },
+}
+
 export const WithNestedSubmenu: Story = {
   render: () => (
     <div style={{ padding: '100px' }}>

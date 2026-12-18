@@ -38,6 +38,7 @@ export default [
       layout('routes/settings.tsx', [
         route('settings/appearance', 'routes/settings-appearance.tsx'),
         route('settings/notifications', 'routes/settings-notifications.tsx'),
+        route('settings/workspaces', 'routes/settings-workspaces.tsx'),
         route('organization/general', 'routes/organization-general.tsx'),
         route('organization/members', 'routes/organization-members.tsx'),
         route('organization/workspaces', 'routes/organization-workspaces.tsx'),

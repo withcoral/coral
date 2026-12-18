@@ -38,6 +38,7 @@ jobs:
       images: ${{ steps.filter.outputs.images }}
       desktop-app: ${{ github.event_name == 'pull_request' && steps.filter.outputs.desktop-app || '' }}
       helm-install: ${{ github.event_name == 'pull_request' && steps.filter.outputs.helm-install || '' }}
+      helm-upgrade: ${{ github.event_name == 'pull_request' && steps.filter.outputs.helm-upgrade || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -88,8 +89,15 @@ jobs:
             # The helm-install suite: the chart, migrations, .proto files, and Reel,
             # whose harness it runs on, but not the other suites' scenarios.
             helm-install:
-              - '{.github/**,charts/**,crates/coral-db/migrations/**,**/*.proto,apps/reef/e2e/**,scripts/postgres.ts}'
+              - '{.github/**,charts/**,crates/coral-db/migrations/**,**/*.proto,apps/reef/e2e/**,scripts/postgres.ts,scripts/chart-upgrade-from.sh}'
               - '!apps/reef/e2e/scenarios/!(helm-install)/**'
+            # The upgrade rehearsal drives the last release's Reef with this
+            # checkout's Reel, so a change to Reel's helpers can break it when
+            # the product has not changed, and a change to the script that picks
+            # that release can start it from the wrong one. Every path here is
+            # also in helm-install, so the images job builds the images it needs.
+            helm-upgrade:
+              - '{.github/workflows/ci.yml,.github/workflows/reel.yml,apps/reef/e2e/support/**,apps/reef/e2e/install/**,apps/reef/e2e/scenarios/helm-install/**,scripts/chart-upgrade-from.sh}'
 
   rust:
     name: Rust / Checks
@@ -398,6 +406,54 @@ jobs:
       suite: helm-install
       images-artifact: helm-install-images
 
+  # The release that reel-helm-upgrade starts from, chosen as release.yml
+  # chooses it: the newest stable release this commit holds that shipped its
+  # chart. None before the chart's first release, and the rehearsal skips.
+  chart-upgrade-from:
+    name: Chart / Find the release to upgrade from
+    needs: changes
+    if: ${{ needs.changes.outputs.helm-upgrade != 'false' }}
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.from.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The script reads every release tag.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.2
+      - id: from
+        env:
+          # The script reads each release's assets.
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version="$(scripts/chart-upgrade-from.sh HEAD)"
+          if [ -n "$version" ]; then
+            echo "Upgrading from $version"
+          else
+            echo 'No release shipped a chart: the upgrade rehearsal skips.'
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  # The release's upgrade gate, on this checkout's chart and images: the last
+  # release's Install, driven by this checkout's Reel, upgraded under load and
+  # rolled back.
+  reel-helm-upgrade:
+    name: Reel
+    needs: [changes, images, chart-upgrade-from]
+    if: ${{ needs.changes.outputs.helm-upgrade != 'false' && needs.chart-upgrade-from.outputs.version != '' }}
+    uses: ./.github/workflows/reel.yml
+    with:
+      suite: helm-install
+      images-artifact: helm-install-images
+      upgrade-from: ${{ needs.chart-upgrade-from.outputs.version }}
+
   # Lints, renders and validates the Helm chart, and runs its helm-unittest
   # suites. The release runs the same checks before it promotes.
   chart:
@@ -411,7 +467,7 @@ jobs:
   # requiring the gates one by one would also pass when `changes` fails.
   required:
     name: Required
-    needs: [changes, chart, rust, ee-boundary, script-tests, rust-embedded-js, postgres, rust-windows, reef, images, dev, desktop, reel-desktop, reel-main, reel-local-mode, reel-multi-instance, reel-helm-install]
+    needs: [changes, chart, rust, ee-boundary, script-tests, rust-embedded-js, postgres, rust-windows, reef, images, dev, desktop, reel-desktop, reel-main, reel-local-mode, reel-multi-instance, reel-helm-install, chart-upgrade-from, reel-helm-upgrade]
     if: ${{ always() }}
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 5

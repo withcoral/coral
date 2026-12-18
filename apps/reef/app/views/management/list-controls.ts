@@ -102,6 +102,23 @@ export const WORKSPACE_STATE_RANK: Record<'active' | 'archived', number> = {
   archived: 1,
 }
 
+/** Workspaces by name or by state, then by name. The resource name breaks a tie. */
+export function sortWorkspaces<
+  W extends { name: string; displayName: string; state: 'active' | 'archived' },
+>(rows: readonly W[], column: WorkspaceSortColumn, direction: SortDirection): W[] {
+  const way = direction === 'ascending' ? 1 : -1
+  return rows.toSorted((a, b) => {
+    if (column === 'state') {
+      return (
+        way * (WORKSPACE_STATE_RANK[a.state] - WORKSPACE_STATE_RANK[b.state]) ||
+        Table.compareText(a.displayName, b.displayName) ||
+        a.name.localeCompare(b.name)
+      )
+    }
+    return way * Table.compareText(a.displayName, b.displayName) || a.name.localeCompare(b.name)
+  })
+}
+
 /** Updates URL search params for a server-sorted/filtered list, resetting pagination cursors on any change. */
 export function useListSearchParams(pageParams: readonly string[]) {
   const [searchParams, setSearchParams] = useSearchParams()

@@ -45,9 +45,10 @@ on:
       kubernetes:
         type: string
         default: newest
-      # With release-artifact: rehearse an upgrade. The suite installs this
-      # published chart version first, upgrades it to the release's chart
-      # under load, and rolls it back.
+      # Rehearse an upgrade. The suite installs this published chart version
+      # first, upgrades it under load to the chart under test, and rolls it
+      # back. The chart under test is the release's, with release-artifact, or
+      # this checkout's on the images job's images, with images-artifact.
       upgrade-from:
         type: string
         default: ""
@@ -125,8 +126,8 @@ jobs:
             echo 'The air-gap rehearsal mirrors a release: give release-artifact.'
             exit 1
           fi
-          if [ -n "$UPGRADE_FROM" ] && { [ -z "$RELEASE" ] || [ "$AIR_GAPPED" = true ]; }; then
-            echo 'The upgrade rehearsal upgrades to a release, with egress: give release-artifact, not air-gapped.'
+          if [ -n "$UPGRADE_FROM" ] && [ "$AIR_GAPPED" = true ]; then
+            echo 'The upgrade rehearsal pulls the chart it starts from, so it needs egress: not air-gapped.'
             exit 1
           fi
       - if: ${{ inputs.suite == 'helm-install' }}

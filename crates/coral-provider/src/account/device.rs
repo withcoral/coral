@@ -377,20 +377,20 @@ impl AccountModule {
                     .await
                     .map(|_| ()),
                 Err(error) => {
-                    let state = if matches!(
+                    let outcome = if matches!(
                         error,
                         Error::OAuthTokenExchange(TokenExchangeFailure::DeviceExpired)
                     ) {
-                        super::AuthorizationState::Expired
+                        super::TerminatedAuthorization::Expired
                     } else {
-                        super::AuthorizationState::Failed
+                        super::TerminatedAuthorization::Failed
                     };
                     module
                         .end_authorization(
                             &context,
                             &owner,
                             id,
-                            state,
+                            outcome,
                             Some(oauth::authorization_failure_code(&error)),
                         )
                         .await
@@ -419,7 +419,7 @@ impl AccountModule {
         let row = super::load_authorization(tx, owner, id).await?;
         self.check_authorization_actor(tx, context.actor(), owner, &row)
             .await?;
-        if !row.state.is_open()
+        if !row.is_open()
             || context.occurred_at() >= row.expires_at
             || super::provider_contract(tx, owner, &row.provider_id).await? != row.contract
         {
@@ -437,17 +437,26 @@ impl AccountModule {
         started: super::Started<'_>,
         lease: &Lease,
     ) -> Result<oauth::TokenResponse, Error> {
+        use super::state::{AuthorizationPhase, PendingAuthorizationFlow};
         let mut tx = self.providers.database.begin().await?;
         let row = self
             .device_account(&mut tx, &advanced(context, started), owner, id)
             .await?;
-        if row.state == super::AuthorizationState::Exchanging {
-            let private = row.private_flow.as_deref().ok_or_else(no_stored_flow)?;
-            let token =
-                repository::decode_token(&self.vault.open_sealed(&id.to_string(), private)?)?;
-            tx.commit().await?;
-            return Ok(token);
-        }
+        let saved = match &row.phase {
+            AuthorizationPhase::DeviceTokenStaged { sealed_token, .. } => {
+                let token = repository::decode_token(
+                    &self.vault.open_sealed(&id.to_string(), sealed_token)?,
+                )?;
+                tx.commit().await?;
+                return Ok(token);
+            }
+            AuthorizationPhase::Pending(PendingAuthorizationFlow::DevicePolling {
+                sealed_flow,
+                ..
+            }) => Some(sealed_flow),
+            AuthorizationPhase::Pending(PendingAuthorizationFlow::DeviceAwaitingCode) => None,
+            _ => return Err(Error::AccountInput),
+        };
         let secret = self
             .provider_client_secret(
                 &mut tx,
@@ -461,10 +470,9 @@ impl AccountModule {
             policy: row.contract.oauth_client(),
             secret: secret.as_ref(),
         };
-        let (device, schedule) = if row.user_code.is_some() {
-            let private = row.private_flow.as_deref().ok_or_else(no_stored_flow)?;
+        let (device, schedule) = if let Some(sealed_flow) = saved {
             let device =
-                repository::decode_device(&self.vault.open_sealed(&id.to_string(), private)?)?;
+                repository::decode_device(&self.vault.open_sealed(&id.to_string(), sealed_flow)?)?;
             let schedule = PollSchedule::resumed(lease.timing(), row.expires_at);
             (device, schedule)
         } else {
@@ -897,7 +905,7 @@ impl AccountModule {
                 Err(error) => return Err(error),
             };
             if let Some(row) = row
-                && row.state.is_open()
+                && row.is_open()
                 && let Some(requirement) = StoredRequirement::from_contract(&row.contract)
             {
                 tx.commit().await?;

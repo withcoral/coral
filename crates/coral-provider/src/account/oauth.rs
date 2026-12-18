@@ -157,7 +157,8 @@ impl AccountModule {
         owner: &WorkspaceId,
         contract: &ProviderCredentialContract,
         client: Option<OAuthClient>,
-    ) -> Result<(Option<String>, Option<String>), Error> {
+    ) -> Result<super::state::PendingAuthorizationFlow, Error> {
+        use super::state::PendingAuthorizationFlow;
         match (contract.authentication(), client) {
             // Coral offers no Connect for a sign-in that names no application.
             (method, client)
@@ -178,7 +179,7 @@ impl AccountModule {
                 policy
                     .validate_device()
                     .map_err(|_error| Error::AccountInput)?;
-                Ok((None, None))
+                Ok(PendingAuthorizationFlow::DeviceAwaitingCode)
             }
             // Every method a person types values into, whatever its shape, needs no
             // OAuth flow; listing them would leave the next such method behind.
@@ -188,7 +189,7 @@ impl AccountModule {
                         .as_ref()
                         .is_none_or(|client| client.client_id.is_none()) =>
             {
-                Ok((None, None))
+                Ok(PendingAuthorizationFlow::CredentialSubmission)
             }
             (
                 AuthenticationConfiguration::OAuthAuthorizationCode {
@@ -227,7 +228,10 @@ impl AccountModule {
                     policy.as_ref(),
                 )?;
                 let json = repository::encode_flow(&flow)?;
-                Ok((Some(url), Some(self.vault.seal(&id.to_string(), &json)?)))
+                Ok(PendingAuthorizationFlow::OAuthCode {
+                    authorization_url: url,
+                    sealed_flow: self.vault.seal(&id.to_string(), &json)?,
+                })
             }
             _ => Err(Error::AccountInput),
         }
@@ -334,14 +338,17 @@ impl AccountModule {
         self.check_authorization_actor(&mut tx, actor, owner, &row)
             .await?;
         expire(&mut tx, context, owner, authority, &mut row).await?;
-        if row.state != AuthorizationState::Pending {
+        if row.state() != AuthorizationState::Pending {
             tx.commit().await?;
             return Ok(row.view());
         }
-        let private = self.vault.open_sealed(
-            &id.to_string(),
-            row.private_flow.as_deref().ok_or(Error::AccountInput)?,
-        )?;
+        let super::state::AuthorizationPhase::Pending(
+            super::state::PendingAuthorizationFlow::OAuthCode { sealed_flow, .. },
+        ) = &row.phase
+        else {
+            return Err(Error::AccountInput);
+        };
+        let private = self.vault.open_sealed(&id.to_string(), sealed_flow)?;
         let flow = repository::decode_flow(&private)?;
         flow.verify_state(state)?;
         let code = match response {
@@ -353,7 +360,7 @@ impl AccountModule {
                     owner,
                     authority,
                     &mut row,
-                    AuthorizationState::Failed,
+                    super::TerminatedAuthorization::Failed,
                     Some(failure),
                 )
                 .await?;
@@ -426,7 +433,7 @@ impl AccountModule {
                     &context,
                     owner,
                     id,
-                    AuthorizationState::Failed,
+                    super::TerminatedAuthorization::Failed,
                     Some(authorization_failure_code(&error)),
                 )
                 .await
