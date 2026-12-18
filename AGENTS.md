@@ -242,10 +242,16 @@ has the reasons; `ee/AGENTS.md` has the rules for work inside `ee/`.
   converts at its call edge with `UnixNanos::new` or `.get()`.
 - Give each independently identified entity one stable ID as its sole primary
   key. Use a composite primary key only when the tuple is the domain identity.
-- Identity Provider sign-ins check `user_identifiers` first by `(kind, value)`,
+- `user_identifiers` holds both Identity Provider sign-in identifiers
+  (`subject`, `name_id`) and Directory identifiers (`directory_user_name`,
+  `directory_external_id`)
+  ([ADR 0047](docs/adr/0047-a-saml-response-is-accepted-only-in-the-browser-that-began-the-sign-in-and-one-store-holds-every-user-identifier.md),
+  [ADR 0049](docs/adr/0049-a-directory-manages-people-through-stable-coral-user-ids.md)).
+  Queries checking whether a User has an Identity Provider sign-in identity
+  must filter `user_identifiers.kind` to sign-in kinds (`subject`, `name_id`);
+  Identity Provider sign-ins check `user_identifiers` first by `(kind, value)`,
   falling back on a missing OIDC Subject to an unlinked `users.subject` row only
-  when that User holds no stored identifier yet and linking it
-  ([ADR 0047](docs/adr/0047-a-saml-response-is-accepted-only-in-the-browser-that-began-the-sign-in-and-one-store-holds-every-user-identifier.md));
+  when that User holds no stored sign-in identifier yet and linking it.
   Built-in Sign-in resolves Members by email and Sign-in Credential instead
   ([ADR 0045](docs/adr/0045-coral-can-sign-people-in-without-an-identity-provider.md)).
   New identity channels add identifier kinds to `user_identifiers` rather than

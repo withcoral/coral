@@ -266,10 +266,93 @@ async fn login_preserves_coral_role_and_disablement() {
     );
 }
 
-/// Removal must not lift a disablement: the next sign-in brings the Membership
-/// back in the enabled or disabled state it had when it was removed.
+async fn authority_row(database: &coral_db::Database, user_id: &UserId) -> Option<(i64, i64, i64)> {
+    use sea_query::{Alias, Expr, ExprTrait as _, Query};
+
+    database
+        .fetch_optional(
+            Query::select()
+                .columns([
+                    Alias::new("revision"),
+                    Alias::new("removed"),
+                    Alias::new("upstream_disabled"),
+                ])
+                .from(Alias::new("organization_authority_records"))
+                .and_where(Expr::col(Alias::new("user_id")).eq(user_id.as_str()))
+                .to_owned(),
+        )
+        .await
+        .unwrap()
+}
+
+async fn assert_removed_suspended_refuses_return(
+    database: &coral_db::Database,
+    organization: &OrganizationModule,
+    owner: &ChangeContext,
+    member: &ChangeContext,
+    events_before: usize,
+    authority_row_before: Option<(i64, i64, i64)>,
+) {
+    let member_id = member.actor().user_id();
+    let outcome = organization.provision_login(member).await;
+    assert!(
+        matches!(
+            outcome,
+            Err(crate::Error::PermissionDenied(
+                crate::Denial::OrganizationMembershipRequired
+            ))
+        ),
+        "removed+suspended provision_login must refuse return: {outcome:?}"
+    );
+    let authority_row_after = authority_row(database, member_id).await;
+    assert_eq!(
+        authority_row_after, authority_row_before,
+        "refused return must leave persisted removed Membership revision and flags unchanged"
+    );
+    assert!(
+        matches!(authority_row_after, Some((_, 1, 1))),
+        "persisted row must remain removed=1 and upstream_disabled=1: {authority_row_after:?}"
+    );
+    let listed = crate::tests::list_organization_memberships(organization, owner.actor())
+        .await
+        .unwrap();
+    assert!(
+        listed
+            .iter()
+            .all(|(listed, _)| listed.user_id() != member_id),
+        "removed+suspended User must remain absent from current Memberships"
+    );
+    assert_eq!(
+        organization
+            .list_lifecycle_events(owner.actor())
+            .await
+            .unwrap()
+            .len(),
+        events_before,
+        "refused return must record no Created lifecycle event"
+    );
+    assert!(matches!(
+        organization.resolve_user_authority(member_id).await,
+        Err(crate::Error::PermissionDenied(
+            crate::Denial::NoOrganizationMembership
+        ))
+    ));
+
+    // Once upstream reactivates the removed User, signing in can rejoin.
+    let reactivated = set_upstream(database, member_id, false, 3).await;
+    assert!(reactivated.changed);
+    assert!(!reactivated.enabled, "still removed until sign-in rejoins");
+    let rejoined = organization.provision_login(member).await.unwrap();
+    assert!(rejoined.enabled());
+    assert_eq!(rejoined.version(), reactivated.version.next().unwrap());
+}
+
+/// ADR 0049: signing in can rejoin a removed enabled User, while a removed and
+/// upstream-suspended User (`removed = 1` and `upstream_disabled = 1`) cannot
+/// return by signing in — `removed` stays `1`, revision and lifecycle events do
+/// not change, and only upstream reactivation lets a later sign-in rejoin.
 #[tokio::test]
-async fn rejoin_after_removal_keeps_the_recorded_disablement() {
+async fn rejoin_after_removal_admits_enabled_users_and_refuses_suspended_users() {
     for enabled_when_removed in [true, false] {
         let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
         let database = fixture.database();
@@ -302,38 +385,36 @@ async fn rejoin_after_removal_keeps_the_recorded_disablement() {
                 .all(|(listed, _)| listed.user_id() != member_id),
             "enabled_when_removed={enabled_when_removed}: removal leaves no current Membership"
         );
-
-        let rejoined = organization.provision_login(&member).await.unwrap();
-
-        assert_eq!(
-            rejoined.enabled(),
-            enabled_when_removed,
-            "enabled_when_removed={enabled_when_removed}: rejoin keeps the recorded state"
-        );
-        assert_eq!(rejoined.role(), OrganizationRole::Member);
-        let listed = crate::tests::list_organization_memberships(&organization, owner.actor())
+        let events_before = organization
+            .list_lifecycle_events(owner.actor())
             .await
-            .unwrap();
-        assert!(
-            listed.iter().any(|(listed, _)| listed == &rejoined),
-            "enabled_when_removed={enabled_when_removed}: rejoin restores the Membership"
-        );
-        let authority = organization.resolve_user_authority(member_id).await;
+            .unwrap()
+            .len();
+        let authority_row_before = authority_row(&database, member_id).await;
+
         if enabled_when_removed {
+            let rejoined = organization.provision_login(&member).await.unwrap();
+            assert!(rejoined.enabled());
+            assert_eq!(rejoined.role(), OrganizationRole::Member);
+            let listed = crate::tests::list_organization_memberships(&organization, owner.actor())
+                .await
+                .unwrap();
+            assert!(listed.iter().any(|(listed, _)| listed == &rejoined));
+            let authority = organization.resolve_user_authority(member_id).await;
             assert_eq!(
                 authority.unwrap().organization_role(),
                 Some(OrganizationRole::Member)
             );
         } else {
-            assert!(
-                matches!(
-                    authority,
-                    Err(crate::Error::PermissionDenied(
-                        crate::Denial::OrganizationMembershipRequired
-                    ))
-                ),
-                "a rejoined disabled Membership holds no authority: {authority:?}"
-            );
+            assert_removed_suspended_refuses_return(
+                &database,
+                &organization,
+                &owner,
+                &member,
+                events_before,
+                authority_row_before,
+            )
+            .await;
         }
     }
 }
@@ -1358,11 +1439,26 @@ async fn organization_authority_operates_with_the_legacy_enabled_column_dropped(
     crate::tests::remove_access(&workspaces, &owner, removal)
         .await
         .unwrap();
-    let rejoined = org
+    let refused_rejoin = org
         .provision_login(&context("invited", OrganizationRole::Member))
-        .await
-        .unwrap();
-    assert!(!rejoined.enabled(), "rejoin keeps upstream_disabled");
+        .await;
+    assert!(
+        matches!(
+            refused_rejoin,
+            Err(crate::Error::PermissionDenied(
+                crate::Denial::OrganizationMembershipRequired
+            ))
+        ),
+        "removed+suspended User cannot return by signing in: {refused_rejoin:?}"
+    );
+    assert!(
+        crate::tests::list_organization_memberships(&org, owner.actor())
+            .await
+            .unwrap()
+            .iter()
+            .all(|(m, _)| m.user_id() != &invited_id),
+        "removed+suspended User stays absent from current Memberships"
+    );
 }
 
 async fn seed_profile_emails(

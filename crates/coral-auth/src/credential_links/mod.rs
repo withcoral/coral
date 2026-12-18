@@ -529,7 +529,8 @@ pub async fn inspect(
 
 /// Consumes a live Credential Link once, in one transaction: deletes the link,
 /// sets the User's Sign-in Credential (clearing failed attempts), sets the
-/// User's profile name, and ends all of the User's Refresh Grants.
+/// User's profile name unless the User holds a Directory identifier, and ends
+/// all of the User's Refresh Grants.
 ///
 /// # Errors
 ///
@@ -569,8 +570,9 @@ async fn consume_with_eligibility(
     Ok(change.user_id)
 }
 
-/// Consume a live Credential Link, set the credential and profile name,
-/// and end all Refresh Grants. The caller owns the final commit.
+/// Consume a live Credential Link, set the credential and (when the User holds
+/// no Directory identifier) profile name, and end all Refresh Grants. The
+/// caller owns the final commit.
 ///
 /// # Errors
 /// Refuses invalid or ineligible links and reports hashing or storage failures.
@@ -615,7 +617,12 @@ pub async fn begin_consumption<'db>(
     sign_in_credentials::set_in_transaction(&mut tx, &user_id, &hash, now)
         .await
         .map_err(map_credential_error)?;
-    OrganizationModule::set_profile_name_in_transaction(&mut tx, &user_id, name).await?;
+    if !crate::user_identifiers::has_any_directory(&mut tx, &user_id)
+        .await
+        .map_err(map_directory_error)?
+    {
+        OrganizationModule::set_profile_name_in_transaction(&mut tx, &user_id, name).await?;
+    }
     user_tokens::retire_user_grants_in_transaction(&mut tx, &user_id).await?;
     Ok(sign_in_credentials::CredentialChange {
         user_id,
