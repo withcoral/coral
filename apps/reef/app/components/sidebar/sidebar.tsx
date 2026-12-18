@@ -45,6 +45,8 @@ interface SidebarProps {
   cloudManaged?: boolean
   /** External organization console base URL without a trailing slash; null when unset. */
   consoleUrl?: string | null
+  /** Heads the sidebar in place of Coral's brand. Only managed Cloud knows it; elsewhere the brand stays. */
+  organizationName?: string
   userName?: string
   initialIsMinimized: boolean
   workspaces?: SidebarWorkspace[]
@@ -198,6 +200,7 @@ export function Sidebar({ initialIsMinimized, ...props }: SidebarProps) {
   const cameFrom = props.area === 'settings' ? /^\/workspaces\/[^/?#]+/.exec(back)?.[0] : undefined
   return (
     <WaxSidebar
+      organizationName={props.organizationName}
       home={props.workspace?.path ?? cameFrom ?? '/'}
       isMinimized={isMinimized}
       onToggle={toggleSidebar}

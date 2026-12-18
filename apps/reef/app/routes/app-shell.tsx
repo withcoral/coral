@@ -211,6 +211,7 @@ export default function AppShell({ loaderData }: Route.ComponentProps) {
                 secretStoresEnabled={loaderData.secretStoresEnabled}
                 cloudManaged={Boolean(loaderData.edition?.cloudManaged)}
                 consoleUrl={loaderData.consoleUrl}
+                organizationName={loaderData.edition?.organizationName}
                 newerRelease={loaderData.newerRelease}
                 userName={loaderData.userName}
                 initialIsMinimized={rootData?.sidebarIsMinimized ?? false}

@@ -89,6 +89,11 @@ export const Collapsed: Story = { args: { initialIsMinimized: true } }
 const openSwitcher: Story['play'] = async ({ canvas }) => {
   await userEvent.click(canvas.getByRole('button', { name: /^Workspace: / }))
 }
+/** Managed Cloud names the organization in place of Coral's brand. */
+export const CloudOrganization: Story = { args: { organizationName: 'acme', cloudManaged: true } }
+export const CollapsedCloudOrganization: Story = {
+  args: { ...CloudOrganization.args, initialIsMinimized: true },
+}
 export const Switcher: Story = { play: openSwitcher }
 // Each other Workspace shows its own count in the menu.
 export const SwitcherActionCount: Story = { ...ActionCount, play: openSwitcher }
