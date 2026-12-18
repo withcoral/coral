@@ -467,7 +467,7 @@ test('Built-in Sign-in recovers an Organization Owner beside the live server, is
         },
       )
     },
-    { target, actor: owner.name, label: 'Claim, create workspace, and invite' },
+    { target, actor: owner.name, label: 'Claim, create workspace, and invite', purpose: 'setup' },
   )
 
   await withBrowserSession(
@@ -490,7 +490,7 @@ test('Built-in Sign-in recovers an Organization Owner beside the live server, is
         await breadcrumb(gracePage, workspaceName).waitFor()
       })
     },
-    { target, actor: member.name, label: 'Initial Credential Link sign-in' },
+    { target, actor: member.name, label: 'Initial Credential Link sign-in', purpose: 'setup' },
   )
 
   await withBrowserSession(
@@ -601,7 +601,12 @@ test('Built-in Sign-in recovers an Organization Owner beside the live server, is
         graceOtherStorageState = await otherReefPage.context().storageState()
       })
     },
-    { target, actor: member.name, label: 'Second Reef Web Session before password change' },
+    {
+      target,
+      actor: member.name,
+      label: 'Second Reef Web Session before password change',
+      purpose: 'setup',
+    },
   )
 
   const mcpClientName = 'Built-in recovery MCP client'
@@ -629,7 +634,12 @@ test('Built-in Sign-in recovers an Organization Owner beside the live server, is
         })
       })
     },
-    { target, actor: member.name, label: 'Connect MCP client before password change' },
+    {
+      target,
+      actor: member.name,
+      label: 'Connect MCP client before password change',
+      purpose: 'setup',
+    },
   )
 
   await withBrowserSession(
