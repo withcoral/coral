@@ -214,6 +214,28 @@ impl StoredRequirement {
         }
     }
 
+    /// Keeps only server-discovered authorization metadata, clearing any
+    /// per-Provider destinations or OAuth client policy carried on a contract.
+    pub(crate) fn into_discovered(mut self) -> Self {
+        self.destinations.clear();
+        self.client = None;
+        self
+    }
+
+    /// Copies discovered DCR/CIMD bootstrap facts onto an authorization-code
+    /// requirement; device-code flows always use a named client.
+    pub(crate) fn with_discovered_bootstrap(mut self, discovered: Option<&Self>) -> Self {
+        if !self.device_code
+            && let Some(discovered) = discovered
+        {
+            self.registration_endpoint
+                .clone_from(&discovered.registration_endpoint);
+            self.client_id_metadata_document_supported =
+                discovered.client_id_metadata_document_supported;
+        }
+        self
+    }
+
     /// The exact credential contract this requirement selects for one client.
     pub(crate) fn contract(&self, client: Option<OAuthClientPolicy>) -> ProviderCredentialContract {
         if self.device_code {
@@ -605,18 +627,8 @@ impl AccountModule {
         };
         let contract = values.authentication.as_ref().ok_or(Error::AccountInput)?;
         let mut requirement = StoredRequirement::from_contract(&contract.clone().into())
-            .ok_or(Error::AccountInput)?;
-        if !requirement.device_code
-            && let Some(discovered) = loaded
-                .authorization_requirement
-                .as_deref()
-                .map(StoredRequirement::parse)
-                .transpose()?
-        {
-            requirement.registration_endpoint = discovered.registration_endpoint;
-            requirement.client_id_metadata_document_supported =
-                discovered.client_id_metadata_document_supported;
-        }
+            .ok_or(Error::AccountInput)?
+            .with_discovered_bootstrap(loaded.authorization_requirement.as_ref());
         let previous_contract = loaded
             .configuration
             .as_ref()
@@ -804,9 +816,7 @@ impl AccountModule {
         crate::configuration::check_preparation(self.providers.outbound_policy, &loaded)?;
         let requirement = loaded
             .authorization_requirement
-            .as_deref()
-            .map(StoredRequirement::parse)
-            .transpose()?
+            .clone()
             .or_else(|| application_requirement(&loaded));
         Ok(requirement.is_some_and(|requirement| {
             requirement.registration_endpoint.is_some()
@@ -1240,17 +1250,13 @@ impl ProviderModule {
         )?;
         let setup = loaded.setup.clone();
         let own = row.filter(|row| row.belongs_to(actor));
-        let requirement = loaded
-            .authorization_requirement
-            .as_deref()
-            .map(StoredRequirement::parse)
-            .transpose()?;
+        let requirement = loaded.authorization_requirement.as_ref();
         let policy = own
             .as_ref()
             .and_then(|row| row.oauth_client.as_ref())
             .map(StoredClient::policy);
         let contract = match (
-            &requirement,
+            requirement,
             loaded.setup_input.as_ref(),
             loaded.configuration.as_ref(),
         ) {

@@ -1,5 +1,5 @@
 use coral_workspace::WorkspaceId;
-use sea_query::{Expr, ExprTrait as _, Iden, Query};
+use sea_query::{Expr, ExprTrait as _, Iden, Order, Query};
 use sqlx::FromRow;
 
 use coral_db::{Transaction, UnixNanos};
@@ -644,4 +644,71 @@ pub(super) async fn insert_publication(
         .to_owned();
     transaction.execute(statement).await?;
     Ok(())
+}
+
+/// Setup id of the latest succeeded regeneration or creation Publication for
+/// `provider_id`. Used only to recover MCP source provenance when a row was
+/// created or regenerated to another Generation by an older Coral during a
+/// rolling upgrade.
+pub(crate) async fn latest_succeeded_setup_id_in_transaction(
+    transaction: &mut Transaction<'_>,
+    owner: &WorkspaceId,
+    provider_id: &ProviderId,
+) -> Result<Option<ProviderSetupId>, Error> {
+    let regen: Option<(String,)> = transaction
+        .fetch_optional(
+            Query::select()
+                .column(ProviderRegenerationPublications::SetupId)
+                .from(ProviderRegenerationPublications::Table)
+                .and_where(
+                    Expr::col(ProviderRegenerationPublications::WorkspaceId).eq(owner.to_string()),
+                )
+                .and_where(
+                    Expr::col(ProviderRegenerationPublications::ProviderId)
+                        .eq(provider_id.to_string()),
+                )
+                .and_where(
+                    Expr::col(ProviderRegenerationPublications::Outcome)
+                        .eq(ProviderPublicationOutcome::Succeeded.as_storage_str()),
+                )
+                .order_by(
+                    ProviderRegenerationPublications::CompletedAtUnixNanos,
+                    Order::Desc,
+                )
+                .order_by(ProviderRegenerationPublications::Id, Order::Desc)
+                .limit(1)
+                .to_owned(),
+        )
+        .await?;
+    let setup_id = if let Some((id,)) = regen {
+        Some(id)
+    } else {
+        let created: Option<(String,)> = transaction
+            .fetch_optional(
+                Query::select()
+                    .column(ProviderPublications::SetupId)
+                    .from(ProviderPublications::Table)
+                    .and_where(Expr::col(ProviderPublications::WorkspaceId).eq(owner.to_string()))
+                    .and_where(
+                        Expr::col(ProviderPublications::ProviderId).eq(provider_id.to_string()),
+                    )
+                    .and_where(
+                        Expr::col(ProviderPublications::Outcome)
+                            .eq(ProviderPublicationOutcome::Succeeded.as_storage_str()),
+                    )
+                    .order_by(ProviderPublications::CompletedAtUnixNanos, Order::Desc)
+                    .order_by(ProviderPublications::Id, Order::Desc)
+                    .limit(1)
+                    .to_owned(),
+            )
+            .await?;
+        created.map(|(id,)| id)
+    };
+    setup_id
+        .map(|id| {
+            ProviderSetupId::parse(&id).map_err(|_error| {
+                Error::CorruptData("Provider Publication has invalid Setup identity".to_string())
+            })
+        })
+        .transpose()
 }
