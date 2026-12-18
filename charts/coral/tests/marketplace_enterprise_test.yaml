@@ -90,6 +90,18 @@ tests:
           path: metadata.labels["app.kubernetes.io/component"]
           value: coral
 
+  # AWS's helm template check sees no override parameter for the name, so the
+  # overlay sets it: the listing's MarketplaceServiceAccountName.
+  - it: runs coral as the service account that the listing names
+    template: templates/coral.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: coral
+
   - it: turns on the AWS Marketplace check with the Enterprise listing's product ID
     template: templates/configmap.yaml
     asserts:
