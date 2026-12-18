@@ -231,9 +231,6 @@ export const addFields = style({
     [`screen and (max-width: ${breakpoints.mobile})`]: { gridTemplateColumns: 'minmax(0, 1fr)' },
   },
 })
-export const organizationMemberActions = style({
-  selectors: { '&&': { width: 'max-content', maxWidth: 'var(--available-width)' } },
-})
 // The role menu alone, as wide as the role column in the add dialog.
 export const roleField = style({ display: 'flex', flexDirection: 'column', gap: 8, width: 140 })
 export const addField = style({ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 })

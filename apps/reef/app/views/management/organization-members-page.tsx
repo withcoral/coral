@@ -30,7 +30,7 @@ export interface OrganizationMembershipView {
   upstreamDisabled: boolean
   /** Whether an owner can make a new Credential Link for this person. */
   canMakeCredentialLink?: boolean
-  /** Whether this person already holds a Sign-in Credential (password). */
+  /** Whether this person has a password. Older servers can omit this flag. */
   hasSignInCredential?: boolean
   /** The workspaces this person alone owns, by display name. */
   soleOwnerOf: string[]
@@ -359,8 +359,13 @@ function NewCredentialLinkDialog({
   )
 }
 
-function passwordAction(membership: OrganizationMembershipView) {
-  return membership.hasSignInCredential ? 'Reset password' : 'Set up password'
+function passwordAction({ hasSignInCredential }: OrganizationMembershipView) {
+  if (hasSignInCredential === undefined) {
+    return { title: 'Set or reset password', verb: 'set or reset' }
+  }
+  return hasSignInCredential
+    ? { title: 'Reset password', verb: 'reset' }
+    : { title: 'Set up password', verb: 'set' }
 }
 
 function NewLinkConfirmStep({
@@ -382,20 +387,19 @@ function NewLinkConfirmStep({
     csrf: form.csrf,
     requestId: crypto.randomUUID(),
   }))
-  const reset = membership.hasSignInCredential
-  const verb = reset ? 'reset' : 'set'
+  const { title, verb } = passwordAction(membership)
   const instruction = self
     ? `Use a one-time link to ${verb} your password.`
     : `Give ${personLabel(membership.profile)} a one-time link to ${verb} their password.`
-  const passwordNotice = reset
+  const passwordNotice = membership.hasSignInCredential
     ? self
       ? ' Your current password works until you choose a new one.'
       : ' Their current password works until they choose a new one.'
     : ''
   return (
     <ActionDialogContent
-      title={passwordAction(membership)}
-      submit={reset ? 'Create reset link' : 'Create setup link'}
+      title={title}
+      submit="Create one-time link"
       description={`${instruction}${passwordNotice} Any previous link stops working immediately.`}
       intent="makeCredentialLink"
       name={membership.name}
@@ -403,7 +407,7 @@ function NewLinkConfirmStep({
       onPendingChange={onPendingChange}
       onCancel={onClose}
       validateSuccess={(result) =>
-        !result.credential ? 'Close this dialog and create another link.' : null
+        !result.credential ? 'Close this dialog. Then create another link.' : null
       }
       onSuccess={(result) => {
         if (result.credential) onCredentialLink(result.credential)
@@ -531,14 +535,14 @@ function OrganizationMembershipActions({
         >
           {null}
         </Menu.Trigger>
-        <Menu.Content className={styles.organizationMemberActions}>
+        <Menu.Content fitContent>
           {canResend && (
             <Menu.Item disabled={resendPending} onClick={onResend}>
               Resend invitation
             </Menu.Item>
           )}
           {m.canMakeCredentialLink && (
-            <Menu.Item onClick={() => onNewLink(trigger)}>{passwordAction(m)}</Menu.Item>
+            <Menu.Item onClick={() => onNewLink(trigger)}>{passwordAction(m).title}</Menu.Item>
           )}
           {canChangeEmail && (
             <Menu.Item

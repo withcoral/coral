@@ -406,6 +406,28 @@ it('offers Resend invitation only on Invited rows when enabled and submits direc
   expect(submitted[1]!.requestId).not.toBe(submitted[0]!.requestId)
 })
 
+it('offers both password options when an older server omits the credential flag', async () => {
+  const user = userEvent.setup()
+  renderRoute(
+    <OrganizationMembersPage
+      inviteMode="credential_link"
+      memberships={[member('ben', 'Ben', 'Enabled', 'Member', { canMakeCredentialLink: true })]}
+      candidates={[]}
+      currentUser="users/ada"
+      nextPage=""
+      form={form}
+    />,
+    { entry: '/organization/members' },
+  )
+  await user.click(screen.getByRole('button', { name: 'Actions for Ben' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Set or reset password' }))
+  const dialog = within(await screen.findByRole('dialog', { name: 'Set or reset password' }))
+  expect(
+    dialog.getByText(/Give Ben a one-time link to set or reset their password\./),
+  ).toBeVisible()
+  expect(dialog.queryByText(/current password/i)).toBeNull()
+})
+
 // Catches: showing password links on ineligible rows, issuing a link without
 // confirming first, showing or omitting the existing-password notice on the
 // wrong branch, losing the revealed link on Escape or revalidation, or minting
@@ -503,7 +525,7 @@ it('distinguishes password reset from setup and reveals the one-time link safely
   nextResponse = {
     error: 'Coral could not make a new link. Coral is not available.',
   }
-  await user.click(within(invitedConfirm).getByRole('button', { name: 'Create setup link' }))
+  await user.click(within(invitedConfirm).getByRole('button', { name: 'Create one-time link' }))
   expect(
     await within(invitedConfirm).findByText(
       'Coral could not make a new link. Coral is not available.',
@@ -512,9 +534,9 @@ it('distinguishes password reset from setup and reveals the one-time link safely
 
   // Missing credential in a non-error response also stays open with recovery guidance.
   nextResponse = { error: null, credential: null, message: 'New link created.' }
-  await user.click(within(invitedConfirm).getByRole('button', { name: 'Create setup link' }))
+  await user.click(within(invitedConfirm).getByRole('button', { name: 'Create one-time link' }))
   expect(
-    await within(invitedConfirm).findByText('Close this dialog and create another link.'),
+    await within(invitedConfirm).findByText('Close this dialog. Then create another link.'),
   ).toBeTruthy()
   expect(submitted).toHaveLength(2)
   expect(submitted[1]!.requestId).toBe(submitted[0]!.requestId)
@@ -533,7 +555,7 @@ it('distinguishes password reset from setup and reveals the one-time link safely
   expect(
     within(memberConfirm).getByText(/Their current password works until they choose a new one\./),
   ).toBeTruthy()
-  await user.click(within(memberConfirm).getByRole('button', { name: 'Create reset link' }))
+  await user.click(within(memberConfirm).getByRole('button', { name: 'Create one-time link' }))
 
   const linkDialog = await screen.findByRole('dialog', { name: 'Save the one-time link' })
   // Revalidation has already removed Ben's row from the table behind the open dialog.
@@ -572,7 +594,7 @@ it('distinguishes password reset from setup and reveals the one-time link safely
   await user.click(screen.getByRole('button', { name: 'Actions for Ada' }))
   await user.click(await screen.findByRole('menuitem', { name: 'Reset password' }))
   const selfConfirmAgain = await screen.findByRole('dialog', { name: 'Reset password' })
-  await user.click(within(selfConfirmAgain).getByRole('button', { name: 'Create reset link' }))
+  await user.click(within(selfConfirmAgain).getByRole('button', { name: 'Create one-time link' }))
   const selfLinkDialog = await screen.findByRole('dialog', { name: 'Save the one-time link' })
   expect(within(selfLinkDialog).getByText(/Open it to set your password\./)).toBeTruthy()
   await user.click(within(selfLinkDialog).getByRole('button', { name: 'Close' }))

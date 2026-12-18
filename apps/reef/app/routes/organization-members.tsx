@@ -65,7 +65,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
           state: organizationMemberState(m, inviteMode),
           upstreamDisabled: m.upstreamDisabled ?? false,
           canMakeCredentialLink: canMakeCredentialLink(m, inviteMode),
-          hasSignInCredential: m.hasSignInCredential === true,
+          hasSignInCredential: m.hasSignInCredential,
           soleOwnerOf: soleOwner.get(profile.user) ?? [],
         }
       }),
