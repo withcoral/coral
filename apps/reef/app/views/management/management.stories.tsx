@@ -2201,6 +2201,7 @@ const invitingMembers: WorkspaceMembersPageProps = {
     // Disabled in the organization, so not a candidate, and not someone to invite.
     'riley@example.com',
   ],
+  disabledEmails: ['riley@example.com'],
 }
 // A recipient line and a sentence: two people in the organization and two outside it.
 const pastedList =
@@ -2352,6 +2353,29 @@ export const AddMembersInviteNone: Story = {
     await waitFor(() => expect(parameters.onAction).toHaveBeenCalledOnce())
     const sent = (parameters.onAction as Mock).mock.calls[0][0] as FormData
     await expect(sent.getAll('invite')).toEqual([])
+  },
+}
+// Catches: a disabled member's email unmarked until Coral refuses it, or then
+// marked as someone to invite. Only an external directory can enable them.
+export const AddMembersDisabled: Story = {
+  render: () => <WorkspaceMembersPage {...invitingMembers} />,
+  parameters: {
+    dialogError: 'An external directory lists Riley Park as disabled. You cannot add them.',
+    dialogRefused: ['riley@example.com'],
+    dialogNotFound: ['riley@example.com'],
+    dialogWarning: true,
+  },
+  play: async ({ canvas, canvasElement }) => {
+    const dialog = await openAddMembers(canvas, canvasElement)
+    await userEvent.type(dialog.getByRole('combobox', { name: 'People' }), 'riley@example.com')
+    await userEvent.keyboard('{Enter}')
+    const mark = { name: 'Disabled by an external directory' }
+    await expect(await dialog.findByRole('img', mark)).toBeVisible()
+    await userEvent.click(await dialog.findByRole('button', { name: 'Add member' }))
+    const banner = (await dialog.findByText(/lists Riley Park as disabled/)).closest('[role]')
+    await expect(banner).toHaveAttribute('role', 'status')
+    await expect(dialog.getByRole('img', mark)).toBeVisible()
+    await expect(dialog.queryByRole('img', { name: 'Not in your organization' })).toBeNull()
   },
 }
 // A workspace owner who is not an organization owner cannot list the organization,

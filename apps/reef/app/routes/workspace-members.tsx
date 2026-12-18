@@ -18,7 +18,10 @@ import {
   requestIdFor,
 } from '@/lib/management.server'
 import { WorkspaceMembershipOrder } from '@/generated/coral/management/v1/membership_pb'
-import { OrganizationRole } from '@/generated/coral/management/v1/organization_membership_pb'
+import {
+  type OrganizationMembership,
+  OrganizationRole,
+} from '@/generated/coral/management/v1/organization_membership_pb'
 import { parseWorkspaceMembersListParams } from '@/lib/management-list.server'
 import { inviteModeView, membershipView, ownerView } from '@/lib/management-views.server'
 import { enabledPeople, organizationMemberships } from '@/lib/organization.server'
@@ -73,6 +76,7 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
       // Only an organization that invites through its identity provider offers
       // to invite someone from outside it.
       organizationEmails: inviteMode === 'identity_provider' ? (directory?.emails ?? null) : null,
+      disabledEmails: directory?.disabled ?? null,
       list: {
         ...listParams.view,
         serverApplied:
@@ -105,11 +109,11 @@ export async function action({ request, context, params }: Route.ActionArgs) {
           throw new Response('Invalid form', { status: 400 })
         // One person per email, whatever its case, as Coral matches emails.
         const emails = (fields as string[]).filter(
-          (e, i, all) => all.findIndex((f) => f.toLowerCase() === e.toLowerCase()) === i,
+          (e, i, all) => all.findIndex((f) => sameEmail(f, e)) === i,
         )
         // The people to invite to the organization first. Each is also someone to add.
         const invites = new Set((inviteFields as string[]).map((e) => e.toLowerCase()))
-        if ([...invites].some((i) => !emails.some((e) => e.toLowerCase() === i)))
+        if ([...invites].some((i) => !emails.some((e) => sameEmail(e, i))))
           throw new Response('Invalid form', { status: 400 })
         const added: string[] = []
         const refused: { email: string; status: number; message: string; notFound: boolean }[] = []
@@ -247,8 +251,9 @@ const ADD_NOT_FOUND =
 /**
  * What an organization owner adds people from: the people they can pick,
  * enabled organization members with an email who are not designated members
- * on any page of the workspace, and the email of every organization member,
- * so that any other email is someone to invite. Only organization owners can
+ * on any page of the workspace, the email of every organization member, so
+ * that any other email is someone to invite, and the email of every disabled
+ * member, whom Coral cannot add. Only organization owners can
  * list the organization, so other workspace owners get null and type an email
  * instead.
  */
@@ -266,6 +271,10 @@ async function directoryFor(api: ManagementApi, workspace: string) {
       .map((p) => p.profile)
       .filter((p) => p.email && !members.has(p.user)),
     emails: memberships.map((m) => m.profile?.email ?? '').filter(Boolean),
+    disabled: memberships
+      .filter((m) => !m.enabled)
+      .map((m) => m.profile?.email ?? '')
+      .filter(Boolean),
   }
 }
 
@@ -295,35 +304,67 @@ async function reachable(api: ManagementApi, workspace: string) {
 /**
  * Says which people Coral cannot find in the organization, and how to add
  * someone new, which depends on your organization role and how the
- * organization invites people.
+ * organization invites people. An organization owner also learns which of
+ * them an external directory disabled, as inviting them does not help.
  */
 async function notFoundWarning(api: ManagementApi, added: string[], missing: string[]) {
+  const current = await optionalRead(() =>
+    api.organizationMemberships.getCurrentOrganizationMembership({}),
+  )
+  // Null when Reef cannot tell who is disabled, so no one is told to invite them.
+  const disabled =
+    current?.role === OrganizationRole.OWNER
+      ? await optionalRead(() => disabledAmong(api, missing))
+      : []
+  const outside = missing.filter((e) => !disabled?.some((d) => sameEmail(d.email, e)))
   return [
     added.length > 0 && `Coral added ${added.join(', ')}.`,
-    missing.length === 1
-      ? `${missing[0]} is not in your organization. Check the email.`
-      : `${missing.length} people are not in your organization. Check their emails.`,
-    await addSomeoneNew(api),
+    disabled &&
+      disabled.length > 0 &&
+      (disabled.length === 1
+        ? `An external directory lists ${disabled[0].name} as disabled. You cannot add them.`
+        : `An external directory lists ${disabled.length} people as disabled. You cannot add them.`),
+    outside.length > 0 &&
+      (outside.length === 1
+        ? `${outside[0]} is not in your organization. Check the email.`
+        : `${outside.length} people are not in your organization. Check their emails.`),
+    outside.length > 0 && current && disabled && addSomeoneNew(current),
   ]
     .filter(Boolean)
     .join(' ')
 }
 
-async function addSomeoneNew(api: ManagementApi) {
-  let current
+/**
+ * Reads what only refines the warning, which stands without it: null when the
+ * read fails. A defect in Reef is logged.
+ */
+async function optionalRead<T>(read: () => Promise<T>): Promise<T | null> {
   try {
-    current = await api.organizationMemberships.getCurrentOrganizationMembership({})
+    return await read()
   } catch (error) {
-    // The hint is extra: the warning stands without it. A defect in Reef is logged.
     coralErrorStatus(error, { logDefect: 'Unexpected failure in a Reef action:' })
-    return ''
+    return null
   }
+}
+
+/** The disabled organization members among these emails, by name. */
+async function disabledAmong(api: ManagementApi, emails: string[]) {
+  return (await organizationMemberships(api)).flatMap(({ enabled, profile }) =>
+    !enabled && profile?.email && emails.some((e) => sameEmail(e, profile.email))
+      ? [{ email: profile.email, name: profile.displayName || profile.email }]
+      : [],
+  )
+}
+
+function addSomeoneNew(current: OrganizationMembership) {
   if (inviteModeView(current.inviteMode) === 'none')
     return 'To add someone new, ask them to sign in to Coral first.'
   if (current.role === OrganizationRole.OWNER)
     return 'To add someone new, invite them to your organization first.'
   return 'To add someone new, ask an organization owner to invite them.'
 }
+
+const sameEmail = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
 
 async function memberUsers(api: ManagementApi, workspace: string) {
   const memberships = await collectPages(
