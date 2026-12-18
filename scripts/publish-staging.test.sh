@@ -134,6 +134,13 @@ build_images() (
   "$root/scripts/build-images.sh" "$1"
 )
 
+(
+  cd "$work/repo"
+  cp Cargo.toml ../stable.toml
+  sed 's/1.15.0/1.15.0-rc-1.2/' ../stable.toml >Cargo.toml
+  [[ "$(scripts/staging-version.sh "$commit_sha")" == "$expected_version" ]]
+  mv ../stable.toml Cargo.toml
+)
 build_images staging
 [[ $(grep -c '^docker buildx build .*push-by-digest=true' "$CALL_LOG") == 3 ]]
 ! grep -Eq -- 'CORAL_RELEASE_BUILD|--tag |--annotation |name=ghcr.io/withcoral/coral(-web|-run-executor)?,' "$CALL_LOG" || exit 1
@@ -267,7 +274,7 @@ refuse_preflight 'missing [workspace.package].version' '[workspace.package].vers
 mv "$work/Cargo.toml.bak" "$work/repo/Cargo.toml"
 
 printf 'ghcr.io/withcoral/coral-staging:sha-%s wrong-manifest\n' "$commit_sha" >"$work/manifests"
-refuse_before 'refuses when pushed tag resolves to an unexpected digest' '^gh ' 'resolves to' \
+refuse_before 'refuses dispatch when the tag differs from the signed digest' '^gh ' 'resolves to' \
   CORAL_CLOUD_DISPATCH_APP_ID=123456 GH_TOKEN=ghs_token -- "$commit_sha"
 
 reset_manifests

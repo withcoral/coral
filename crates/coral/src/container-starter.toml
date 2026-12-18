@@ -3,8 +3,9 @@
 # container, or set CORAL_CONFIG to replace it on every start.
 #
 # Without [auth], keep the gRPC, MCP and auth-support listeners on loopback.
-# The Run Executor listener can bind to another address when you set
-# token_env in [listeners.run_executor].
+# When local_run_executors = false, set token_env in [listeners.run_executor],
+# even on loopback. The listener uses plaintext HTTP/2. Every request carries
+# the token. Keep it on a private network and use TLS before traffic leaves it.
 
 [listeners.grpc]
 bind = "127.0.0.1:14555"

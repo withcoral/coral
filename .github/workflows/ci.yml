@@ -321,6 +321,19 @@ jobs:
         env:
           COMMIT_SHA: ${{ github.sha }}
         run: scripts/build-images.sh staging
+      # Keep GHCR access in the trusted job. Both test jobs load this archive.
+      - name: Pull the exact Staging digests
+        env:
+          CORAL: ${{ steps.build.outputs.coral }}
+          WEB: ${{ steps.build.outputs.coral-web }}
+          EXECUTOR: ${{ steps.build.outputs.coral-run-executor }}
+        run: |
+          for pair in "coral@$CORAL" "coral-web@$WEB" "coral-run-executor@$EXECUTOR"; do
+            ref="ghcr.io/withcoral/${pair%@*}-staging@${pair#*@}"
+            docker pull "$ref"
+            docker tag "$ref" "${pair%@*}:local"
+          done
+      - uses: ./.github/actions/save-install-images
 
   # PRs build locally without registry credentials. On main the same
   # digests go through Docker, the scanner, kind and then promotion.
@@ -331,9 +344,6 @@ jobs:
       ${{ !cancelled() && needs.changes.result == 'success'
       && (needs.build-staging.result == 'success' || needs.build-staging.result == 'skipped')
       && (needs.changes.outputs.images != 'false' || needs.changes.outputs.helm-install != 'false') }}
-    permissions:
-      contents: read
-      packages: read
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 60
     steps:
@@ -352,37 +362,17 @@ jobs:
       - if: needs.build-staging.result == 'skipped'
         run: make docker-test
       - if: needs.build-staging.result == 'success'
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - if: needs.build-staging.result == 'success'
-        env:
-          CORAL: ${{ needs.build-staging.outputs.coral }}
-          WEB: ${{ needs.build-staging.outputs.coral-web }}
-          EXECUTOR: ${{ needs.build-staging.outputs.coral-run-executor }}
-        run: |
-          make reef-image-checks
-          for pair in "coral@$CORAL" "coral-web@$WEB" "coral-run-executor@$EXECUTOR"; do
-            ref="ghcr.io/withcoral/${pair%@*}-staging@${pair#*@}"
-            docker pull "$ref"
-            docker tag "$ref" "${pair%@*}:local"
-          done
-          docker/image-test.sh
-      - run: make image-scan
-      # The helm-install suite loads all three images into its kind cluster.
-      - if: ${{ needs.changes.outputs.helm-install != 'false' }}
-        run: docker save coral:local coral-web:local coral-run-executor:local | zstd -T0 -3 > helm-install-images.tar.zst
-      - if: ${{ needs.changes.outputs.helm-install != 'false' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: helm-install-images
-          path: helm-install-images.tar.zst
-          # Already compressed, and needed only by this run.
-          compression-level: 0
-          retention-days: 1
-          overwrite: true
+      - if: needs.build-staging.result == 'success'
+        run: |
+          make reef-image-checks
+          zstd -dc helm-install-images.tar.zst | docker load
+          docker/image-test.sh
+      - run: make image-scan
+      - if: needs.build-staging.result == 'skipped' && needs.changes.outputs.helm-install != 'false'
+        uses: ./.github/actions/save-install-images
 
   dev:
     name: Dev scripts / Tests

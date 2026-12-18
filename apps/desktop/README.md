@@ -225,8 +225,8 @@ visibility to public so the install checks can pull it by digest. Keep
 `coral-run-executor-staging` internal. CI tests all three Staging images by
 digest and signs and tags them only after the required checks pass.
 Cloud still receives two digests while its pinned chart runs both roles
-from the Coral image. Grant Cloud read access to the executor package and
-pin a published chart with `runExecutors.image` before switching dispatch.
+from the Coral image. Grant Cloud read access to `coral-run-executor-staging`
+and pin a published chart with `runExecutors.image` before switching dispatch.
 
 The tag, `Cargo.toml` and `package.json` must name one version.
 release-please moves them together. To cut a beta, merge a commit with the
