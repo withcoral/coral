@@ -12,7 +12,7 @@ The Kubernetes guide's [Prerequisites](/getting-started/self-host/kubernetes#pre
 
 ## An AWS account
 
-Use one AWS account for the subscription and the cluster. AWS gives the Enterprise Edition entitlement to the account that accepts the private offer, and Coral checks it from the account it runs in.
+Use one AWS account for the subscription and the cluster. The account that accepts the private offer holds the Marketplace Agreement. Coral checks the agreement from the account that it runs in.
 
 You also need these tools on your computer:
 
@@ -25,7 +25,7 @@ You also need these tools on your computer:
 Create an Amazon EKS cluster that runs a Kubernetes version that Coral supports. See [Create an Amazon EKS cluster](https://docs.aws.amazon.com/eks/latest/userguide/create-cluster.html).
 
 - **amd64 nodes.** Coral's images run on amd64 (x86_64) only. Give the cluster a node group of x86_64 instances. The chart schedules Coral's pods on amd64 nodes only, so Graviton (arm64) nodes do not run them.
-- **A way to give pods an IAM role**, for the Enterprise Edition. Use [IAM roles for service accounts (IRSA)](https://docs.aws.amazon.com/eks/latest/userguide/iam-roles-for-service-accounts.html), which needs an IAM OIDC provider for the cluster, or [EKS Pod Identity](https://docs.aws.amazon.com/eks/latest/userguide/pod-identities.html), which needs the EKS Pod Identity Agent add-on. The Community Edition needs neither.
+- **A way to give pods an IAM role**, for the Enterprise Edition. Use [IAM roles for service accounts (IRSA)](https://docs.aws.amazon.com/eks/latest/userguide/iam-roles-for-service-accounts.html) or [EKS Pod Identity](https://docs.aws.amazon.com/eks/latest/userguide/pod-identities.html). The Community Edition does not need an IAM role.
 
 ## Amazon RDS for PostgreSQL
 
