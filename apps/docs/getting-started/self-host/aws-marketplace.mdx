@@ -19,54 +19,38 @@ Coral runs on amd64 nodes only.
 
 Set up Amazon EKS, Amazon RDS for PostgreSQL, routing with TLS and an OIDC identity provider. See [Prepare to install Coral from AWS Marketplace](/getting-started/self-host/aws-marketplace/prerequisites).
 
-## Subscribe
+## Subscribe and give Coral an IAM role
 
 <Tabs>
   <Tab title="Community Edition">
     Open the Coral Community Edition listing on AWS Marketplace. Select **Continue to Subscribe**, and accept the terms.
 
-    The Community Edition needs no IAM role. Go to [Create the Secret](#create-the-secret).
+    The Community Edition needs no IAM role.
   </Tab>
   <Tab title="Enterprise Edition">
     1. Open the Coral Enterprise Edition listing on AWS Marketplace. Select **Request private offer**, and send the form.
     2. Coral's sales team sends you a private offer.
     3. Accept the private offer in the AWS account that runs your EKS cluster. This makes your Marketplace Agreement.
-  </Tab>
-</Tabs>
+    4. Create the service-linked role of AWS License Manager. You need it once for each AWS account:
 
-## Create the service-linked role
+       ```shell
+       aws iam create-service-linked-role --aws-service-name license-manager.amazonaws.com
+       ```
 
-AWS License Manager needs a service-linked role in your AWS account. Create it once for each account:
+       If the role exists already, the command fails. You can ignore that error. Opening License Manager in the AWS console also creates the role.
 
-```shell
-aws iam create-service-linked-role --aws-service-name license-manager.amazonaws.com
-```
+    5. Create the `coral` namespace:
 
-If the role exists already, the command fails. You can ignore that error. Opening License Manager in the AWS console also creates the role.
+       ```shell
+       kubectl create namespace coral
+       ```
 
-## Create the service account and IAM role
+    6. Create a ServiceAccount named `coral` in that namespace. The `coral` pods run as it. Give it an IAM role with the AWS managed policy `AWSLicenseManagerConsumptionPolicy`. Use IRSA or EKS Pod Identity.
 
-The Enterprise listing runs the `coral` pods as a ServiceAccount named `coral`, in the `coral` namespace. You make the ServiceAccount, and give it an IAM role with the AWS managed policy `AWSLicenseManagerConsumptionPolicy`.
-
-Create the namespace:
-
-```shell
-kubectl create namespace coral
-```
-
-Then create the ServiceAccount and its role with IRSA or with EKS Pod Identity.
-
-<Tabs>
-  <Tab title="IRSA">
-    1. Make sure that your cluster has an IAM OIDC provider:
+       **With IRSA**, make sure that your cluster has an IAM OIDC provider, then create the role and the ServiceAccount:
 
        ```shell
        eksctl utils associate-iam-oidc-provider --cluster <cluster> --approve
-       ```
-
-    2. Create the role and the ServiceAccount:
-
-       ```shell
        eksctl create iamserviceaccount --cluster <cluster> \
          --namespace coral --name coral \
          --role-name coral \
@@ -75,15 +59,14 @@ Then create the ServiceAccount and its role with IRSA or with EKS Pod Identity.
        ```
 
        `eksctl` puts the role's ARN on the ServiceAccount, in the `eks.amazonaws.com/role-arn` annotation.
-  </Tab>
-  <Tab title="EKS Pod Identity">
-    1. Install the EKS Pod Identity Agent add-on, if your cluster does not have it:
+
+       **With EKS Pod Identity**, install the EKS Pod Identity Agent add-on, if your cluster does not have it:
 
        ```shell
        aws eks create-addon --cluster-name <cluster> --addon-name eks-pod-identity-agent
        ```
 
-    2. Write the role's trust policy to `trust-policy.json`:
+       Write the role's trust policy to `trust-policy.json`:
 
        ```json
        {
@@ -98,29 +81,22 @@ Then create the ServiceAccount and its role with IRSA or with EKS Pod Identity.
        }
        ```
 
-    3. Create the role, and attach the managed policy:
+       Create the role and the ServiceAccount, and associate them:
 
        ```shell
        aws iam create-role --role-name coral \
          --assume-role-policy-document file://trust-policy.json
        aws iam attach-role-policy --role-name coral \
          --policy-arn arn:aws:iam::aws:policy/AWSLicenseManagerConsumptionPolicy
-       ```
-
-    4. Create the ServiceAccount, and associate the role with it:
-
-       ```shell
        kubectl -n coral create serviceaccount coral
        aws eks create-pod-identity-association --cluster-name <cluster> \
          --namespace coral --service-account coral \
          --role-arn arn:aws:iam::111122223333:role/coral
        ```
+
+    If you also use an [AWS Secrets Manager secret store](/reference/configuration#read-from-aws-secrets-manager), give this role the permission to read the secrets. Do not make a second role: the `coral` pods run as one ServiceAccount, and it has one role. See [Give the role least privilege](/reference/configuration#give-the-role-least-privilege) for the policy. Your Marketplace Agreement turns on secret stores, so you do not need a License for them.
   </Tab>
 </Tabs>
-
-### Use the same role for AWS Secrets Manager
-
-If you also use an [AWS Secrets Manager secret store](/reference/configuration#read-from-aws-secrets-manager), give this role the permission to read the secrets. Do not make a second role: the `coral` pods run as one ServiceAccount, and it has one role. See [Give the role least privilege](/reference/configuration#give-the-role-least-privilege) for the policy. Your Marketplace Agreement turns on secret stores, so you do not need a License for them.
 
 ## Create the Secret
 
@@ -162,7 +138,7 @@ Then open `https://<coral-host>` and sign in.
 
 ## Network access to AWS License Manager
 
-With the Enterprise Edition, the `coral` pods call AWS License Manager over HTTPS, at `license-manager.<region>.amazonaws.com`, in the region that the pods run in. They connect directly: `coral` does not use `HTTPS_PROXY` for this call. Allow it in your firewall, with the other destinations in [What needs outside access](/getting-started/self-host/kubernetes#what-needs-outside-access).
+With the Enterprise Edition, the `coral` pods call AWS License Manager over HTTPS, at `license-manager.<region>.amazonaws.com` (`amazonaws.com.cn` in China regions), in the region that the pods run in. They connect directly: `coral` does not use `HTTPS_PROXY` for this call. Allow it in your firewall, with the other destinations in [What needs outside access](/getting-started/self-host/kubernetes#what-needs-outside-access).
 
 ### Private clusters
 
@@ -189,7 +165,7 @@ This setting also lets providers call addresses in your private networks.
 
 ## Check the Edition
 
-When the check passes, Coral logs your agreement ID and its end date:
+When the check passes, Coral logs the end date of your agreement, and its ID when AWS gives one:
 
 ```shell
 kubectl -n coral logs deployment/coral | grep "AWS Marketplace Agreement"
@@ -220,12 +196,12 @@ With the Enterprise Edition, Coral does not start when no Marketplace Agreement 
 Error: failed precondition: Coral could not check the AWS Marketplace Agreement. AWS License Manager has no service-linked role in this AWS account. Create it once: run `aws iam create-service-linked-role --aws-service-name license-manager.amazonaws.com`, or open License Manager in the AWS console. If Coral may not call the marketplace, ask Coral for a direct contract and a License. To run as the Community Edition, remove [license.aws_marketplace] from config.toml.
 ```
 
-Find the reason in this table, and do the fix. If you also set a License, the error starts with "Neither the License nor the Marketplace Agreement covers this build." It then gives a reason for each. Fix one of the two.
+Find the reason in this table, and do the fix. If you also set a License, and neither covers the build, the error starts with "Neither the License nor the Marketplace Agreement covers this build." It then gives a reason for each. Fix one of the two. A setting that Coral refuses, such as a wrong product ID, stops the start even when the License covers the build: fix the setting.
 
 | Reason                                                                                                         | Fix                                                                                                                                                                                                                                                                      |
 | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| AWS License Manager has no service-linked role in this AWS account.                                            | Create the role. See [Create the service-linked role](#create-the-service-linked-role).                                                                                                                                                                                         |
-| AWS refused Coral's call to License Manager, or Coral found no AWS credentials.                                | Give the ServiceAccount a role with `AWSLicenseManagerConsumptionPolicy`. See [Create the service account and IAM role](#create-the-service-account-and-iam-role). Make sure that the ServiceAccount is `coral`, in the `coral` namespace. If you added the role after the pods started, restart them. |
+| AWS License Manager has no service-linked role in this AWS account.                                            | Create the role. See [Subscribe and give Coral an IAM role](#subscribe-and-give-coral-an-iam-role).                                                                                                                                                                                         |
+| AWS refused Coral's call to License Manager, or Coral found no AWS credentials.                                | Give the ServiceAccount a role with `AWSLicenseManagerConsumptionPolicy`. See [Subscribe and give Coral an IAM role](#subscribe-and-give-coral-an-iam-role). Make sure that the ServiceAccount is `coral`, in the `coral` namespace. If you added the role after the pods started, restart them. |
 | Coral could not reach AWS License Manager at `<endpoint>`.                                                     | Open network access to AWS License Manager. On a private cluster, add its PrivateLink endpoint, and set `private_networks`. See [Network access](#network-access-to-aws-license-manager). If AWS throttled or failed the call, restart the pod. |
 | This AWS account holds no Coral Enterprise Edition entitlement for `prod-q653n3a26keu6`.                       | Accept the private offer in the AWS account that runs the cluster. If you did, another `coral` pod can hold the agreement's one unit for a short time. Wait a few minutes for the pod to restart. |
 | AWS License Manager refused Coral's check with `<code>`.                                                       | Look up `<code>` in the [AWS License Manager API reference](https://docs.aws.amazon.com/license-manager/latest/APIReference/API_CheckoutLicense.html). If you cannot fix it, [contact us](https://withcoral.com/contact) with the code.                                 |
@@ -234,7 +210,7 @@ Find the reason in this table, and do the fix. If you also set a License, the er
 | `license.aws_marketplace.endpoint` is for tests.                                                               | Remove `config.license.aws_marketplace.endpoint` from your values.                                                                                                                                                                                                       |
 | Coral knows no AWS License Manager endpoint for region `<region>`.                                             | Run Coral in a commercial, China or GovCloud region, or set one in `config.license.aws_marketplace.region`.                                                                                                                                                             |
 | The AWS Marketplace Agreement ended on `<date>`, and this build was released on `<date>`.                      | Renew the agreement, or roll back to a build released on or before the end date.                                                                                                                                                                                         |
-| `license.aws_marketplace.region` is required where `AWS_REGION` is not set.                                    | Set `config.license.aws_marketplace.region` to the region that the cluster runs in, such as `eu-west-2`.                                                                                                                                                                |
+| `license.aws_marketplace.region` is required where `AWS_REGION` is not set.                                    | Set `config.license.aws_marketplace.region` to the region that the cluster runs in, such as `eu-west-2`. Coral also reads the region from the pod's `AWS_REGION` or `AWS_DEFAULT_REGION`.                                                                                                                                                                |
 | `license.aws_marketplace.product_id` must be the listing's product ID.                                         | Set the `config.license.awsMarketplace.productId` override parameter to `prod-q653n3a26keu6`.                                                                                                                                                                          |
 | `license.aws_marketplace.region` must be an AWS region name.                                                   | Set `config.license.aws_marketplace.region`, or the pod's `AWS_REGION`, to a region name, such as `eu-west-2`. |
 | `license.aws_marketplace.endpoint` must be an http or https origin.                                            | Remove `config.license.aws_marketplace.endpoint` from your values. |

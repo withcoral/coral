@@ -12,7 +12,7 @@ The Kubernetes guide's [Prerequisites](/getting-started/self-host/kubernetes#pre
 
 ## An AWS account
 
-Use one AWS account for the subscription and the cluster. The account that accepts the private offer holds the Marketplace Agreement. Coral checks the agreement from the account that it runs in.
+For the Enterprise Edition, use one AWS account for the private offer and the cluster. The account that accepts the private offer holds the Marketplace Agreement. Coral checks the agreement from the account that it runs in. The Community Edition has no agreement to check.
 
 You also need these tools on your computer:
 
@@ -29,7 +29,7 @@ Create an Amazon EKS cluster that runs a Kubernetes version that Coral supports.
 
 ## Amazon RDS for PostgreSQL
 
-Create an [Amazon RDS for PostgreSQL](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_PostgreSQL.html) database that the cluster can reach. Amazon RDS has the pgvector and `pg_trgm` extensions. The master user can create both of them.
+Create an [Amazon RDS for PostgreSQL](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_PostgreSQL.html) database that the cluster can reach. Amazon RDS has the pgvector and `pg_trgm` extensions. Coral needs pgvector 0.7 or later, so choose an engine version that has it. See [pgvector on Amazon RDS](https://docs.aws.amazon.com/AmazonRDS/latest/PostgreSQLReleaseNotes/postgresql-extensions.html). The master user can create both extensions.
 
 Amazon RDS signs its certificates with its own CA. Give Coral that CA: see [Postgres with a private CA](/getting-started/self-host/kubernetes#postgres-with-a-private-ca).
 
