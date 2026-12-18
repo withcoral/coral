@@ -211,8 +211,6 @@ fn staging_build_reuses_image_cache_and_promotion_never_rebuilds() {
     for step in steps.iter().filter_map(Value::as_mapping) {
         let action = step.get("uses").and_then(Value::as_str).unwrap_or_default();
         assert!(!action.starts_with("useblacksmith/setup-docker-builder@"));
-        let run = step.get("run").and_then(Value::as_str).unwrap_or_default();
-        assert!(!run.contains("build-images.sh"));
     }
     let login = find_step_using(steps, "docker/login-action@");
     assert_eq!(str_field(mapping(login, "with"), "registry"), "ghcr.io");
@@ -234,15 +232,14 @@ fn staging_build_reuses_image_cache_and_promotion_never_rebuilds() {
         assert_no_release_build_env(step, "publish-staging step env");
     }
 
-    let has_publish_run = steps.iter().filter_map(Value::as_mapping).any(|step| {
-        step.get("run")
-            .and_then(Value::as_str)
-            .is_some_and(|run| run.contains("scripts/publish-staging.sh"))
-    });
-    assert!(
-        has_publish_run,
-        "publish-staging must delegate to scripts/publish-staging.sh"
-    );
+    // Whitelist the one promotion command. A direct Docker build, a build
+    // helper or an extra command in the same run step must all fail here.
+    let commands = steps
+        .iter()
+        .filter_map(Value::as_mapping)
+        .filter_map(|step| step.get("run").and_then(Value::as_str))
+        .collect::<Vec<_>>();
+    assert_eq!(commands, [r#"scripts/publish-staging.sh "$COMMIT_SHA""#]);
 }
 
 #[test]

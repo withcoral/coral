@@ -362,6 +362,7 @@ jobs:
       - if: needs.build-staging.result == 'skipped'
         run: make docker-test
       - if: needs.build-staging.result == 'success'
+        timeout-minutes: 5
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: helm-install-images
