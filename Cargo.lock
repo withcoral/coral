@@ -1478,7 +1478,9 @@ dependencies = [
  "coral-edition",
  "coral-ee-license",
  "coral-ee-saml",
+ "coral-ee-scim",
  "coral-ee-secret-stores",
+ "coral-provisioning",
  "coral-secret-store",
  "coral-sign-in",
 ]
@@ -1531,6 +1533,28 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "x509-cert",
+]
+
+[[package]]
+name = "coral-ee-scim"
+version = "1.19.0"
+dependencies = [
+ "axum",
+ "coral-db",
+ "coral-edition",
+ "coral-provisioning",
+ "coral-telemetry",
+ "http-body",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "toml",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "zeroize",
 ]
 
 [[package]]
