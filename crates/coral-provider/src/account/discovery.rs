@@ -158,7 +158,7 @@ pub(super) async fn load(
         .ok_or(Error::AccountRequired)?;
     // Exact equality includes normalized destinations, base paths, scopes and application.
     let contract = crate::configuration::effective_contract(policy, loaded)?;
-    if row.disconnected || row.requires_authorization_for(&contract) {
+    if row.requires_authorization_for(&contract) {
         return Err(Error::AccountRequired);
     }
     Ok(DiscoveryCredential {

@@ -13,6 +13,7 @@
 //! dispatch that finished a moment earlier would.
 use coral_workspace::WorkspaceId;
 
+use super::state::{ConnectedAccount, PendingRefresh, RefreshDecision};
 use super::{
     AccountModule, CredentialEvidence, CredentialMaterial, CredentialSelection, LoadedAccount,
     oauth, repository, shared_account,
@@ -30,13 +31,6 @@ use uuid::Uuid;
 /// How long one caller's claim on a renewal lasts, from the claim. Other
 /// callers wait for it until then.
 const REFRESH_CLAIM_LIFETIME: std::time::Duration = std::time::Duration::from_mins(1);
-
-// Contention is not an exchange failure. Remember the exact claim so observing
-// its failure cannot silently start or join a retry using the same token.
-struct PendingRefresh {
-    attempt_id: String,
-    material_revision: String,
-}
 
 enum CredentialResolution {
     Ready(CredentialValues),
@@ -81,14 +75,14 @@ enum SettledCredentials {
 /// references stored beside it. A reference that does not parse, or a field
 /// with both a value and a reference, leaves no usable Account.
 fn stored_fields(
-    row: &LoadedAccount,
+    connected: &ConnectedAccount,
     plaintext: &str,
 ) -> Result<std::collections::BTreeMap<String, CredentialField>, Error> {
     let mut fields: std::collections::BTreeMap<_, _> = repository::decode_sealed_fields(plaintext)?
         .into_iter()
         .map(|(name, secret)| (name, CredentialField::Value(secret)))
         .collect();
-    let Some(references) = &row.secret_references else {
+    let Some(references) = &connected.secret_references else {
         return Ok(fields);
     };
     let references = references
@@ -107,8 +101,8 @@ fn stored_fields(
 
 /// The values to send for an Account whose fields Coral holds. A field held in a
 /// Secret Store leaves no usable Account here, where no read can happen.
-fn field_values(row: &LoadedAccount, plaintext: &str) -> Result<CredentialValues, Error> {
-    let values = stored_fields(row, plaintext)?
+fn field_values(connected: &ConnectedAccount, plaintext: &str) -> Result<CredentialValues, Error> {
+    let values = stored_fields(connected, plaintext)?
         .into_iter()
         .map(|(name, field)| match field {
             CredentialField::Value(secret) => Ok((name, secret)),
@@ -227,9 +221,13 @@ impl AccountModule {
     /// usable Account: the caller ends as `account_required`, and the User
     /// reconnects. Failures past this read (the exchange, sealing the renewed
     /// material) keep their own meaning.
-    fn open_retained(&self, row: &LoadedAccount) -> Result<Zeroizing<String>, Error> {
+    fn open_retained(
+        &self,
+        revision: &str,
+        connected: &ConnectedAccount,
+    ) -> Result<Zeroizing<String>, Error> {
         self.vault
-            .open_sealed(&row.material_revision, &row.encrypted_credentials)
+            .open_sealed(revision, &connected.encrypted_credentials)
             .map_err(|error| match error {
                 coral_credentials::Error::Cryptography
                 | coral_credentials::Error::InvalidSecret => Error::AccountRequired,
@@ -251,13 +249,13 @@ impl AccountModule {
         now: UnixNanos,
     ) -> Result<Option<CredentialValues>, Error> {
         let row = held_account(tx, workspace, provider, evidence).await?;
-        let plaintext = self.open_retained(&row)?;
+        let connected = row.retained(evidence)?;
+        let plaintext = self.open_retained(&row.material_revision, connected)?;
         if refresh_endpoint(&evidence.contract).is_none() {
-            return field_values(&row, &plaintext).map(Some);
+            return field_values(connected, &plaintext).map(Some);
         }
         let token = repository::decode_token(&plaintext)?;
-        if row.refresh_attempt_id.is_some()
-            || token.expires_at.is_some_and(|expires| now >= expires)
+        if connected.refresh.is_claimed() || token.expires_at.is_some_and(|expires| now >= expires)
         {
             return Ok(None);
         }
@@ -279,13 +277,14 @@ impl AccountModule {
         evidence: &CredentialEvidence,
     ) -> Result<bool, Error> {
         let row = held_account(tx, workspace, provider, evidence).await?;
-        if row.secret_references.is_none() {
+        let connected = row.retained(evidence)?;
+        if connected.secret_references.is_none() {
             return Ok(false);
         }
-        let plaintext = self.open_retained(&row)?;
-        let stores_usable = self.stores_usable(tx, workspace, &row).await?;
+        let plaintext = self.open_retained(&row.material_revision, connected)?;
+        let stores_usable = self.stores_usable(tx, workspace, connected).await?;
         Ok(matches!(
-            static_resolution(&row, &plaintext, stores_usable)?,
+            static_resolution(connected, &plaintext, stores_usable)?,
             CredentialResolution::StoreBacked(_)
         ))
     }
@@ -304,35 +303,36 @@ impl AccountModule {
     ) -> Result<RetainedRead, Error> {
         let refreshes = refresh_endpoint(&evidence.contract).is_some();
         let mut snapshot = self.providers.database.begin_read_snapshot().await?;
-        let row = retained_account(&mut snapshot, workspace, provider, evidence).await?;
+        let row = selected_account(&mut snapshot, workspace, provider, evidence).await?;
+        let connected = row.retained(evidence)?;
         // Only typed-in fields name a Secret Store.
-        let stores_usable = refreshes || self.stores_usable(&mut snapshot, workspace, &row).await?;
+        let stores_usable = refreshes
+            || self
+                .stores_usable(&mut snapshot, workspace, connected)
+                .await?;
         snapshot.rollback().await?;
-        if observed.is_some_and(|claim| {
-            claim.material_revision == row.material_revision
-                && row.refresh_attempt_id.as_deref() != Some(claim.attempt_id.as_str())
-        }) {
-            return Err(Error::CredentialRefreshFailed);
-        }
-        if let Some(attempt_id) = &row.refresh_attempt_id {
-            if row.refresh_deadline.is_some_and(|deadline| now < deadline) {
+        match connected
+            .refresh
+            .decide(&row.material_revision, now, observed)
+        {
+            RefreshDecision::ObservedClaimFailed => return Err(Error::CredentialRefreshFailed),
+            RefreshDecision::WaitForClaim(claim) => {
                 // A claim commits before its exchange starts, so this caller
                 // waits for it whatever its own clock says of the token.
                 return Ok(RetainedRead::Settled(CredentialResolution::Refreshing(
-                    PendingRefresh {
-                        attempt_id: attempt_id.clone(),
-                        material_revision: row.material_revision.clone(),
-                    },
+                    claim,
                 )));
             }
-            let due = RenewalDue::Reconnect {
-                attempt_id: attempt_id.clone(),
-            };
-            return Ok(RetainedRead::Renewal(Box::new(Renewal { row, due })));
+            RefreshDecision::ClaimExpired { attempt_id } => {
+                let due = RenewalDue::Reconnect { attempt_id };
+                return Ok(RetainedRead::Renewal(Box::new(Renewal { row, due })));
+            }
+            RefreshDecision::OpenMaterial => {}
         }
-        let plaintext = self.open_retained(&row)?;
+        let plaintext = self.open_retained(&row.material_revision, connected)?;
         if !refreshes {
-            return static_resolution(&row, &plaintext, stores_usable).map(RetainedRead::Settled);
+            return static_resolution(connected, &plaintext, stores_usable)
+                .map(RetainedRead::Settled);
         }
         let token = repository::decode_token(&plaintext)?;
         if token.expires_at.is_none_or(|expires| now < expires) {
@@ -467,9 +467,9 @@ impl AccountModule {
         &self,
         tx: &mut Transaction<'_>,
         workspace: &WorkspaceId,
-        row: &LoadedAccount,
+        connected: &ConnectedAccount,
     ) -> Result<bool, Error> {
-        let Some(Ok(references)) = row
+        let Some(Ok(references)) = connected
             .secret_references
             .as_ref()
             .map(repository::StoredReferences::decode)
@@ -576,16 +576,16 @@ fn refresh_endpoint(
 /// transaction ends. A store the Workspace lost, or config no longer defines,
 /// leaves no usable Account, and Coral never falls back to a field it can read.
 fn static_resolution(
-    row: &LoadedAccount,
+    connected: &ConnectedAccount,
     plaintext: &str,
     stores_usable: bool,
 ) -> Result<CredentialResolution, Error> {
-    let fields = stored_fields(row, plaintext)?;
+    let fields = stored_fields(connected, plaintext)?;
     let store_backed = fields
         .values()
         .any(|field| matches!(field, CredentialField::Reference(_)));
     if !store_backed {
-        return field_values(row, plaintext).map(CredentialResolution::Ready);
+        return field_values(connected, plaintext).map(CredentialResolution::Ready);
     }
     if !stores_usable {
         return Err(Error::AccountRequired);
@@ -595,28 +595,24 @@ fn static_resolution(
 
 /// The Account an Invocation selected, read without a hold: the caller reads
 /// in a snapshot, or already holds the row.
-async fn retained_account(
+async fn selected_account(
     tx: &mut Transaction<'_>,
     workspace: &WorkspaceId,
     provider: &ProviderId,
     evidence: &CredentialEvidence,
 ) -> Result<LoadedAccount, Error> {
-    let row = match &evidence.selection {
+    match &evidence.selection {
         CredentialSelection::Caller { principal } => {
             repository::caller_account(tx, workspace, provider, principal, evidence.account_id)
-                .await?
+                .await
         }
         CredentialSelection::Fixed => {
-            shared_account(tx, workspace, provider, evidence.account_id).await?
+            shared_account(tx, workspace, provider, evidence.account_id).await
         }
-    };
-    if !row.matches_evidence(evidence) {
-        return Err(Error::AccountRequired);
     }
-    Ok(row)
 }
 
-/// [`retained_account`], held exclusively for the rest of the caller's write
+/// [`selected_account`], held exclusively for the rest of the caller's write
 /// transaction.
 async fn held_account(
     tx: &mut Transaction<'_>,
@@ -625,7 +621,7 @@ async fn held_account(
     evidence: &CredentialEvidence,
 ) -> Result<LoadedAccount, Error> {
     repository::hold_evidence(tx, workspace, provider, evidence).await?;
-    retained_account(tx, workspace, provider, evidence).await
+    selected_account(tx, workspace, provider, evidence).await
 }
 
 /// Records that the Account needs a new authorization, in the transaction
@@ -657,7 +653,7 @@ async fn refresh_event(
     trace: &coral_telemetry::TraceId,
 ) -> Result<(), Error> {
     let owner_workspace = Some(&row.workspace_id);
-    let user = row.user_id.as_ref();
+    let user = row.user_id();
     provider_repository::insert_scoped_lifecycle_event(
         tx,
         provider_repository::NewLifecycleEvent {

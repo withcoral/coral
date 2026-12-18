@@ -467,28 +467,85 @@ async fn device_reconnect_showing_its_code(
     pending
 }
 
-/// Waits until the reconnection succeeds. It must never report a failure.
+/// Subscribe before reading so a terminal commit during inspection is not lost.
+async fn finished_reconnect(
+    device: &DeviceSetup,
+    id: crate::account::AuthorizationId,
+) -> crate::account::Authorization {
+    let mut changes = device.harness.database.subscribe_changes().unwrap();
+    loop {
+        let progress = device
+            .harness
+            .accounts
+            .get_authorization(&device.context, &device.workspace, id)
+            .await
+            .unwrap();
+        if !matches!(
+            progress.state,
+            crate::account::AuthorizationState::Pending
+                | crate::account::AuthorizationState::Exchanging
+        ) {
+            return progress;
+        }
+        changes.changed().await.unwrap();
+    }
+}
+
 async fn reconnected(
     device: &DeviceSetup,
     id: crate::account::AuthorizationId,
 ) -> crate::account::Authorization {
-    tokio::time::timeout(coral_test_support::EVENTUALLY, async {
-        loop {
-            let progress = device
-                .harness
-                .accounts
-                .get_authorization(&device.context, &device.workspace, id)
-                .await
-                .unwrap();
-            if progress.state == crate::account::AuthorizationState::Succeeded {
-                break progress;
-            }
-            assert_eq!(progress.failure_code(), None, "{:?}", progress.state);
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("reconnection polls without a callback")
+    let end = finished_reconnect(device, id).await;
+    assert_eq!(end.state, crate::account::AuthorizationState::Succeeded);
+    assert_eq!(end.failure_code(), None);
+    end
+}
+
+#[tokio::test]
+async fn expired_account_device_poll_preserves_oauth_device_expired_failure_code() {
+    let api = OAuthApi::start().await;
+    mount_device_endpoint(&api, &DeviceGrant::EAGER, 2).await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({ "access_token": ACCESS, "token_type": "Bearer", "scope": "read" }),
+        ))
+        .with_priority(1)
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&api.server)
+        .await;
+    let (device, provider, completed) =
+        publish_device_provider(&api, "user:device-expired-token").await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({ "error": "expired_token" })))
+        .with_priority(1)
+        .expect(1)
+        .mount(&api.server)
+        .await;
+    let DeviceSetup {
+        harness,
+        context,
+        workspace,
+        ..
+    } = &device;
+    let pending = harness
+        .accounts
+        .start_reconnect(
+            context,
+            workspace,
+            provider.id(),
+            completed.provisional_grant_id.unwrap(),
+            crate::account_tests::authorization_request(),
+            None,
+        )
+        .await
+        .unwrap();
+    let end = finished_reconnect(&device, pending.id).await;
+    assert_eq!(end.state, crate::account::AuthorizationState::Expired);
+    assert_eq!(end.failure_code(), Some("oauth_device_expired"));
+    api.server.verify().await;
 }
 
 #[tokio::test]

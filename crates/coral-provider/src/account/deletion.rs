@@ -1,7 +1,7 @@
 //! Provider deletion retires its current credential state in the owning transaction.
 use coral_workspace::WorkspaceId;
 
-use super::{AuthorizationState, repository};
+use super::{TerminatedAuthorization, repository};
 use crate::{Error, ProviderId};
 use coral_workspace::{AuthoritySource, ChangeContext};
 
@@ -30,14 +30,14 @@ pub(crate) async fn delete_workspace_provider_current_in_transaction(
     }
     for id in repository::workspace_provider_open_authorizations(tx, workspace, provider).await? {
         let mut row = repository::load_authorization(tx, &owner, id).await?;
-        if row.state.is_open() {
+        if row.is_open() {
             super::finish_authorization(
                 tx,
                 context,
                 &owner,
                 authority,
                 &mut row,
-                AuthorizationState::Canceled,
+                TerminatedAuthorization::Canceled,
                 None,
             )
             .await?;
@@ -52,7 +52,7 @@ pub(crate) async fn delete_workspace_provider_current_in_transaction(
             &owner,
             authority,
             crate::LifecycleAction::AccountDeleted,
-            account.user_id.as_ref(),
+            account.user_id(),
             &account.id.to_string(),
             crate::LifecycleOutcome::Accepted,
         )

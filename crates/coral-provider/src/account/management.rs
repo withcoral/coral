@@ -249,7 +249,7 @@ impl AccountModule {
             workspace,
             authority,
             LifecycleAction::AccountDisconnected,
-            row.user_id.is_some(),
+            row.user_id().is_some(),
             &id.to_string(),
             LifecycleOutcome::Accepted,
         )
