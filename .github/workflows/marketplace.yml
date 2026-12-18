@@ -1,16 +1,18 @@
 name: AWS Marketplace
 
 # Brings each stable Coral release to the AWS Marketplace listings. It
-# reconciles: each run picks one release for one listing, pushes its images
+# reconciles: each run picks one release for each listing, pushes its images
 # and chart to the listing's Marketplace ECR repositories, starts the
 # AddDeliveryOptions change set that adds it as a version, and exits. AWS
 # checks the version after the run. A later run picks the next one.
 #
-# scripts/marketplace-next.mjs makes the choice. For each listing that is on,
-# Community first, it takes the oldest stable release, from the listing's
-# starting version, that is not a version there yet. It skips a release whose
-# change set (coral-<listing>-X.Y.Z) failed, unless a run by hand sets force,
-# and passes over a listing while a change set runs on its product.
+# scripts/marketplace-next.mjs makes the choices. For each listing that is on,
+# it takes the oldest stable release, from the listing's starting version,
+# that is not a version there yet. It skips a release whose change set
+# (coral-<listing>-X.Y.Z) failed, unless a run by hand sets force, and passes
+# over a listing while a change set runs on its product. The listings are
+# separate products with separate repositories, so each gets its own push
+# job, and one listing's failure does not stop the other's.
 #
 # It runs when release.yml's promote job finishes, every hour, and by hand.
 # It never gates the release: release.yml only dispatches it.
@@ -38,14 +40,15 @@ on:
 permissions:
   contents: read
 
-# Two runs could each start a change set for the same version.
+# Two runs could each start a change set for the same version. One run's push
+# jobs never share a listing.
 concurrency:
   group: marketplace
   cancel-in-progress: false
 
 jobs:
-  push:
-    name: Push the next release to a listing
+  choose:
+    name: Choose the next release for each listing
     # With both listings off, as before the release role exists, it runs
     # nothing.
     if: >-
@@ -53,27 +56,17 @@ jobs:
       && (vars.MARKETPLACE_COMMUNITY_ENABLED == 'true' || vars.MARKETPLACE_ENTERPRISE_ENABLED == 'true') }}
     runs-on: blacksmith-2vcpu-ubuntu-2404
     environment: marketplace
-    timeout-minutes: 30
+    timeout-minutes: 10
+    outputs:
+      pushes: ${{ steps.choose.outputs.pushes }}
     permissions:
       contents: read
       # Takes the release role through GitHub's OIDC token.
       id-token: write
     env:
       AWS_REGION: us-east-1
-      MARKETPLACE_REGISTRY: 709825985650.dkr.ecr.us-east-1.amazonaws.com
       COMMUNITY_PRODUCT: prod-lmj75jtesi7zc
       ENTERPRISE_PRODUCT: prod-q653n3a26keu6
-      # Helm adds the chart's name: the chart is ghcr.io/withcoral/charts/coral.
-      RELEASE_CHART: ghcr.io/withcoral/charts/coral
-      CRANE_VERSION: v0.22.1
-      CRANE_SHA256: 0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
-      # yq writes the listing's values.yaml, so a runner image's newer yq
-      # could not change it between two runs for one version.
-      YQ_VERSION: v4.55.1
-      YQ_SHA256: 6e92be74575f4a03255b0aff9f7fcba37071a26c955387d4f62ca21ed4e190e9
-      TOOLS: ${{ github.workspace }}/../marketplace-tools
-      # Who signed the release's images and chart: release.yml, on its tag.
-      SIGNER_ISSUER: https://token.actions.githubusercontent.com
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -88,11 +81,11 @@ jobs:
         with:
           role-to-assume: ${{ vars.AWS_MARKETPLACE_RELEASE_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
-          role-session-name: marketplace-${{ github.run_id }}
+          role-session-name: marketplace-choose-${{ github.run_id }}
 
       # A release is shipped once promote attached images.txt: by then its
       # images are tagged and its chart pushed and signed.
-      - name: Choose the next release and listing
+      - name: Choose the next release for each listing
         id: choose
         env:
           GH_TOKEN: ${{ github.token }}
@@ -136,34 +129,74 @@ jobs:
             | node scripts/marketplace-next.mjs | tee -a "$GITHUB_OUTPUT"
 
       - name: Say there is nothing to push
-        if: ${{ steps.choose.outputs.version == '' }}
+        if: ${{ steps.choose.outputs.pushes == '[]' }}
         run: echo "Every listing that is on has each release it can take, or a change set running."
+
+  push:
+    name: Push ${{ matrix.version }} to ${{ matrix.listing }}
+    needs: choose
+    if: ${{ needs.choose.outputs.pushes != '[]' }}
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    environment: marketplace
+    timeout-minutes: 30
+    strategy:
+      # Each listing is its own product: one's failure leaves the other's push.
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.choose.outputs.pushes) }}
+    permissions:
+      contents: read
+      # Takes the release role through GitHub's OIDC token.
+      id-token: write
+    env:
+      AWS_REGION: us-east-1
+      MARKETPLACE_REGISTRY: 709825985650.dkr.ecr.us-east-1.amazonaws.com
+      COMMUNITY_PRODUCT: prod-lmj75jtesi7zc
+      ENTERPRISE_PRODUCT: prod-q653n3a26keu6
+      LISTING: ${{ matrix.listing }}
+      VERSION: ${{ matrix.version }}
+      # Helm adds the chart's name: the chart is ghcr.io/withcoral/charts/coral.
+      RELEASE_CHART: ghcr.io/withcoral/charts/coral
+      CRANE_VERSION: v0.22.1
+      CRANE_SHA256: 0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
+      # yq writes the listing's values.yaml, so a runner image's newer yq
+      # could not change it between two runs for one version.
+      YQ_VERSION: v4.55.1
+      YQ_SHA256: 6e92be74575f4a03255b0aff9f7fcba37071a26c955387d4f62ca21ed4e190e9
+      TOOLS: ${{ github.workspace }}/../marketplace-tools
+      # Who signed the release's images and chart: release.yml, on its tag.
+      SIGNER_ISSUER: https://token.actions.githubusercontent.com
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_MARKETPLACE_RELEASE_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: marketplace-${{ matrix.listing }}-${{ github.run_id }}
 
       # The chart and Envoy come from the signed release: its overlay from the
       # release's tag, which this checkout of main lacks.
       - name: Fetch the release's tag
-        if: ${{ steps.choose.outputs.version != '' }}
-        env:
-          VERSION: ${{ steps.choose.outputs.version }}
         run: git fetch --no-tags --depth=1 origin "refs/tags/v${VERSION}:refs/tags/v${VERSION}"
 
       # crane and yq come from GitHub release downloads, so the cache keeps
       # them.
       - id: tools
-        if: ${{ steps.choose.outputs.version != '' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.TOOLS }}
           key: marketplace-tools-${{ env.CRANE_VERSION }}-${{ env.YQ_VERSION }}
       - name: Download crane and yq
-        if: ${{ steps.choose.outputs.version != '' && steps.tools.outputs.cache-hit != 'true' }}
+        if: ${{ steps.tools.outputs.cache-hit != 'true' }}
         run: |
           set -euo pipefail
           mkdir -p "$TOOLS"
           curl -fsSLo "$TOOLS/crane.tgz" "https://github.com/google/go-containerregistry/releases/download/$CRANE_VERSION/go-containerregistry_Linux_x86_64.tar.gz"
           curl -fsSLo "$TOOLS/yq" "https://github.com/mikefarah/yq/releases/download/$YQ_VERSION/yq_linux_amd64"
       - name: Check and unpack crane and yq
-        if: ${{ steps.choose.outputs.version != '' }}
         run: |
           set -euo pipefail
           cd "$TOOLS"
@@ -172,20 +205,17 @@ jobs:
           tar -xzf crane.tgz crane
           chmod +x crane yq
           echo "$TOOLS" >> "$GITHUB_PATH"
-      - if: ${{ steps.choose.outputs.version != '' && steps.tools.outputs.cache-hit != 'true' }}
+      - if: ${{ steps.tools.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.TOOLS }}
           key: marketplace-tools-${{ env.CRANE_VERSION }}-${{ env.YQ_VERSION }}
-      - if: ${{ steps.choose.outputs.version != '' }}
-        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v4.3.2
-      - if: ${{ steps.choose.outputs.version != '' }}
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Sign in to the Marketplace registry
-        if: ${{ steps.choose.outputs.version != '' }}
         run: |
           set -euo pipefail
           password="$(aws ecr get-login-password --region "$AWS_REGION")"
@@ -195,10 +225,6 @@ jobs:
       # The release's chart, as promote signed it, with the listing's overlay
       # merged into its values.
       - name: Build the listing's chart
-        if: ${{ steps.choose.outputs.version != '' }}
-        env:
-          LISTING: ${{ steps.choose.outputs.listing }}
-          VERSION: ${{ steps.choose.outputs.version }}
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/marketplace"
@@ -220,9 +246,6 @@ jobs:
       # Envoy by the digest the chart pins. AWS takes images by tag only.
       - name: Copy the images
         id: images
-        if: ${{ steps.choose.outputs.version != '' }}
-        env:
-          VERSION: ${{ steps.choose.outputs.version }}
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/marketplace"
@@ -274,10 +297,6 @@ jobs:
       # text: a later run with another yq or helm still matches.
       - name: Push the chart
         id: chart
-        if: ${{ steps.choose.outputs.version != '' }}
-        env:
-          LISTING: ${{ steps.choose.outputs.listing }}
-          VERSION: ${{ steps.choose.outputs.version }}
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/marketplace"
@@ -302,11 +321,8 @@ jobs:
           echo "uri=${repository}/coral:${VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Add the version to the listing
-        if: ${{ steps.choose.outputs.version != '' }}
         env:
-          LISTING: ${{ steps.choose.outputs.listing }}
-          VERSION: ${{ steps.choose.outputs.version }}
-          CHANGE_SET_NAME: ${{ steps.choose.outputs.change-set }}
+          CHANGE_SET_NAME: ${{ matrix.changeSet }}
           IMAGES: ${{ steps.images.outputs.images }}
           CHART_URI: ${{ steps.chart.outputs.uri }}
         run: |
