@@ -7,7 +7,7 @@ use coral_db::{Transaction, UnixNanos};
 use coral_workspace::WorkspaceId;
 use sea_query::{Condition, Expr, ExprTrait as _, Iden, Order, Query};
 use sqlx::FromRow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 
 /// Bounded submission attribution for already-selected Runs. Task reauthorizes these
@@ -489,8 +489,48 @@ pub(super) async fn associated_work(
         )
         .await?;
     rows.into_iter()
-        .map(|(id,)| coral_run::RunId::parse(&id).map_err(Into::into))
+        .map(|(id,)| {
+            coral_run::RunId::parse(&id).map_err(|_parse_error| {
+                Error::CorruptData("Task interaction has invalid Run identity".into())
+            })
+        })
         .collect()
+}
+
+/// Returns the subset of `runs` that have a Task association in `transaction`.
+pub(super) async fn associated_runs_in_batch(
+    transaction: &mut Transaction<'_>,
+    runs: &[(WorkspaceId, coral_run::RunId)],
+) -> Result<BTreeSet<(WorkspaceId, coral_run::RunId)>, Error> {
+    if runs.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let mut selected = Condition::any();
+    for (workspace, run) in runs {
+        selected = selected.add(
+            Expr::col(TaskInteractions::WorkspaceId)
+                .eq(workspace.to_string())
+                .and(Expr::col(TaskInteractions::RunId).eq(run.to_string())),
+        );
+    }
+    let rows: Vec<(String, String)> = transaction
+        .fetch_all(
+            Query::select()
+                .columns([TaskInteractions::WorkspaceId, TaskInteractions::RunId])
+                .from(TaskInteractions::Table)
+                .cond_where(selected)
+                .to_owned(),
+        )
+        .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(workspace, run)| {
+            Some((
+                WorkspaceId::parse(&workspace).ok()?,
+                coral_run::RunId::parse(&run).ok()?,
+            ))
+        })
+        .collect())
 }
 
 pub(super) async fn run_interaction(
@@ -545,7 +585,12 @@ pub(super) async fn run_task(
                 .to_owned(),
         )
         .await?;
-    row.map(|row| TaskId::parse(&row.0)).transpose()
+    row.map(|row| {
+        TaskId::parse(&row.0).map_err(|_parse_error| {
+            Error::CorruptData("Task interaction has invalid Task identity".into())
+        })
+    })
+    .transpose()
 }
 
 fn summary_select() -> sea_query::SelectStatement {

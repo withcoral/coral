@@ -30,7 +30,9 @@ pub(crate) use events::{
 };
 pub(crate) use ledger::{Chunk, ChunkEvent, commit_chunk};
 pub(crate) use queue::queue_counts;
-pub(crate) use retention::{delete_retained_history, hold_terminal_run, retention_activity};
+pub(crate) use retention::{
+    RawTerminalRun, delete_retained_history, hold_terminal_run, retention_activity, terminal_before,
+};
 use run_row::RunRow;
 pub(crate) use run_row::UndecodableRun;
 pub(crate) use stream::{RunHead, find_taken, heads, linked_tools, reopen_taken, start_taken};

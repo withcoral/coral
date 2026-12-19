@@ -222,6 +222,63 @@ fn visibility_condition(principal: &Principal, include_workspace_agents: bool) -
     }
 }
 
+pub(super) struct TaskCandidate {
+    pub(super) last_activity_at: UnixNanos,
+    pub(super) cursor_id: String,
+    pub(super) task: Result<(WorkspaceId, TaskId), Error>,
+}
+
+/// Lists Tasks with `last_activity_at_unix_nanos <= cutoff`, oldest first
+/// across Workspaces, after an optional `(last_activity_at, id)` keyset cursor.
+/// Each row decodes on its own so a corrupt row does not block later units.
+pub(super) async fn due_groups(
+    executor: impl QueryExecutor,
+    cutoff: UnixNanos,
+    after: Option<(UnixNanos, &str)>,
+    limit: u32,
+) -> Result<Vec<TaskCandidate>, Error> {
+    let mut query = Query::select();
+    query
+        .columns([
+            TaskRecords::WorkspaceId,
+            TaskRecords::Id,
+            TaskRecords::LastActivityAtUnixNanos,
+        ])
+        .from(TaskRecords::Table)
+        .and_where(Expr::col(TaskRecords::LastActivityAtUnixNanos).lte(cutoff));
+    if let Some((after_at, after_id)) = after {
+        query.and_where(
+            Expr::tuple([
+                Expr::col(TaskRecords::LastActivityAtUnixNanos),
+                Expr::col(TaskRecords::Id),
+            ])
+            .gt(Expr::tuple([Expr::val(after_at), Expr::val(after_id)])),
+        );
+    }
+    query
+        .order_by(TaskRecords::LastActivityAtUnixNanos, Order::Asc)
+        .order_by(TaskRecords::Id, Order::Asc)
+        .limit(u64::from(limit));
+    let rows: Vec<(String, String, UnixNanos)> = executor.fetch_all(query).await?;
+    Ok(rows
+        .into_iter()
+        .map(|(workspace_id, id, last_activity_at)| {
+            let task = match (WorkspaceId::parse(&workspace_id), TaskId::parse(&id)) {
+                (Ok(workspace), Ok(task)) => Ok((workspace, task)),
+                (Err(_), _) => Err(Error::CorruptData(
+                    "Task has invalid Workspace identity".into(),
+                )),
+                (_, Err(_)) => Err(Error::CorruptData("Task has invalid identity".into())),
+            };
+            TaskCandidate {
+                last_activity_at,
+                cursor_id: id,
+                task,
+            }
+        })
+        .collect())
+}
+
 pub(super) async fn retention_group(
     transaction: &mut coral_db::Transaction<'_>,
     workspace: &WorkspaceId,

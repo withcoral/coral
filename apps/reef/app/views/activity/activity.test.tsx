@@ -1085,3 +1085,55 @@ it.each(['a link opens a record under the Task', 'the Task itself is selected'] 
     expect(within(header).getByText(/^Found 3 invoices\./).textContent).toBe(feedback)
   },
 )
+
+// Catches: Task history lists omitting the 30-day retention rule, or repeating it when the
+// list itself is unavailable.
+it.each([
+  ['the full Task history list', {}, undefined, true],
+  [
+    'an Agent recent-activity glimpse',
+    { agent: `${workspace}/agents/worker` },
+    { to: `/${workspace}/agents/worker?view=activity`, label: 'View all activity', roots: 5 },
+    true,
+  ],
+  ['an unavailable list', { listUnavailable: true }, undefined, false],
+] as const)('states the 30-day retention notice on %s', (_, patch, more, shown) => {
+  renderRoute(<Activity page={activityPage({ rows: [goal], ...patch })} more={more} />, {
+    entry: '/activity',
+  })
+  const notice = screen.queryByText('History expires after 30 days without activity.')
+  if (shown) expect(notice).toBeVisible()
+  else expect(notice).toBeNull()
+})
+
+// Catches: a link to an expired Task or standalone Run opening a blank drawer, showing a
+// tombstone, or substituting current list rows inside the drawer.
+it.each([
+  [
+    'a direct link to an expired Task',
+    `/activity?record=${encodeURIComponent(`${workspace}/tasks/expired`)}`,
+    { selected: `${workspace}/tasks/expired`, unavailable: true },
+  ],
+  [
+    'an expanded link to an expired Task',
+    `/activity?expand=${encodeURIComponent(`${workspace}/tasks/expired`)}&record=${encodeURIComponent(`${workspace}/tasks/expired`)}`,
+    {
+      expanded: [`${workspace}/tasks/expired`],
+      selected: `${workspace}/tasks/expired`,
+      unavailable: true,
+    },
+  ],
+  [
+    'a direct link to an expired standalone Run',
+    `/activity?record=${encodeURIComponent(`${workspace}/runs/expired`)}`,
+    { selected: `${workspace}/runs/expired`, unavailable: true },
+  ],
+] satisfies [string, string, Partial<ActivityPage>][])(
+  'answers %s as unavailable without substituting current history',
+  (_, entry, patch) => {
+    renderRoute(<Activity page={activityPage({ rows: [goal], ...patch })} />, { entry })
+    const drawer = screen.getByRole('dialog', { name: 'Task activity' })
+    expect(within(drawer).getAllByText('This history is unavailable.')).toHaveLength(1)
+    expect(within(drawer).queryByText(goal.intent)).toBeNull()
+  },
+)

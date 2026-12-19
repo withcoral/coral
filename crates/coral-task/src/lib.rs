@@ -33,8 +33,9 @@
 //!   read snapshot. Standalone Runs have no synthetic association.
 //! - [`TaskModule::interactions`] and [`TaskModule::interaction`] separate bounded
 //!   summaries from exact private evidence.
-//! - [`TaskModule::expire_group`] and the standalone retention facets recheck one
-//!   exact unit. Deployment scheduling and activity browsing remain separate.
+//! - [`TaskModule::expire_history`] deletes due Task groups and standalone Runs in
+//!   bounded oldest-first passes; [`TaskModule::expire_group`] and
+//!   [`TaskModule::expire_standalone_run`] recheck one exact unit.
 //!
 //! # Invariants
 //!
@@ -81,7 +82,10 @@ pub use interaction::{
     DiscoveryContext, InteractionDetail, InteractionId, InteractionSummary, NewTaskCommand,
     SubAgentOrigin,
 };
-pub use retention::HISTORY_RETENTION;
+pub use retention::{
+    ExpiredHistory, HISTORY_EXPIRY_FIRST_DELAY, HISTORY_EXPIRY_INTERVAL, HISTORY_EXPIRY_PASS_LIMIT,
+    HISTORY_EXPIRY_SOON, HISTORY_RETENTION,
+};
 
 use std::sync::Arc;
 

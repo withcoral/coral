@@ -14,7 +14,7 @@ use tokio::task::JoinHandle;
 
 use super::error::AppError;
 use super::health::EngineReadiness;
-use super::periodic::{Passes, Schedule};
+use super::periodic::{Next, Passes, Schedule};
 use super::search_model::{Delivery, SearchModel};
 use super::server_config::{Launcher, LocalRunExecutorSettings, RunExecutorListener};
 use crate::state::StateLock;
@@ -872,6 +872,7 @@ fn start_passes(passes: &mut Passes, modules: &Modules, usage: Option<UsageRepor
             }
         });
     }
+    start_history_expiry(passes, modules);
     let accounts = modules.accounts.clone();
     let schedule = Schedule::every(DEVICE_RECOVERY_INTERVAL);
     let recovery_clock = Arc::clone(clock);
@@ -941,6 +942,30 @@ fn start_approval_notifications(passes: &mut Passes, modules: &Modules) {
                 .discard_obsolete()
                 .await
                 .map_err(|error| error.code())
+        }
+    });
+}
+
+fn start_history_expiry(passes: &mut Passes, modules: &Modules) {
+    let tasks =
+        coral_task::TaskModule::new(Arc::clone(&modules.database), modules.workspaces.clone())
+            .with_clock(Arc::clone(&modules.clock));
+    let clock = Arc::clone(&modules.clock);
+    let schedule = Schedule::every(coral_task::HISTORY_EXPIRY_INTERVAL)
+        .first_after(coral_task::HISTORY_EXPIRY_FIRST_DELAY);
+    passes.start("history_expiry", schedule, move || {
+        let tasks = tasks.clone();
+        let now = clock.now();
+        async move {
+            let expired = tasks
+                .expire_history(now, coral_task::HISTORY_EXPIRY_PASS_LIMIT)
+                .await
+                .map_err(|error| error.code())?;
+            if expired.reached_bound {
+                Ok(Next::After(coral_task::HISTORY_EXPIRY_SOON))
+            } else {
+                Ok(Next::Cadence)
+            }
         }
     });
 }

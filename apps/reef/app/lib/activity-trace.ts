@@ -556,6 +556,15 @@ function joinPage(
     change({ taskDetail: { feedback: page.detail.feedback } })
   // Coral returns the root again after it withheld it: the trace reads it from the start.
   if (listed && store.unavailable) change({ unavailable: false, retry: undefined })
+  // A page that selected the root and got no history back already asked Coral for it.
+  if (!listed && !asked && page.selected === store.root && page.unavailable) {
+    return store.unavailable &&
+      !store.rootRow &&
+      !Object.keys(store.branches).length &&
+      !store.retry
+      ? store
+      : { ...openTrace(store.root), unavailable: true }
+  }
   // The root's own children first, then each Run's: they name the records whose windows
   // follow. A tool call's window joins once the window that holds the call has.
   const rank = (name: string) => (name === store.root ? 0 : /\/runs\/[^/]+$/.test(name) ? 1 : 2)

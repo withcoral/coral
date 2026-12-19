@@ -1970,6 +1970,7 @@ version = "1.19.0"
 dependencies = [
  "coral-administration",
  "coral-catalog",
+ "coral-credentials",
  "coral-db",
  "coral-identifier",
  "coral-outbound",
@@ -1987,6 +1988,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlx",
+ "tempfile",
  "thiserror",
  "tokio",
  "tracing",

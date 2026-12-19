@@ -224,6 +224,13 @@ pub struct Task {
 #[derive(Debug, Clone, Copy)]
 pub struct FoundTaskId<'a>(&'a TaskId);
 
+impl<'a> FoundTaskId<'a> {
+    /// Marks a [`TaskId`] read from a stored Task row as a safe telemetry ID.
+    pub(crate) const fn of_stored_row(id: &'a TaskId) -> Self {
+        Self(id)
+    }
+}
+
 impl fmt::Display for FoundTaskId<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(formatter)

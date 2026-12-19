@@ -43,6 +43,38 @@ pub enum Error {
 }
 
 impl Error {
+    /// Stable bounded failure code for telemetry `error.type`.
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::InvalidInput(_) => "invalid_input",
+            Self::TaskNotFound => "task_not_found",
+            Self::TaskClosed => "task_closed",
+            Self::InteractionNotFound => "interaction_not_found",
+            Self::SnapshotTooLarge => "snapshot_too_large",
+            Self::Search(_) => "search",
+            Self::Tools(_) => "tools",
+            Self::Run(_) => "run",
+            Self::IdentifierIssuance(_) => "identifier_issuance",
+            Self::PermissionDenied(_) => "permission_denied",
+            Self::Workspace(_) => "workspace",
+            Self::CorruptData(_) => "corrupt_data",
+            Self::Database(_) => "database",
+        }
+    }
+
+    /// Whether this error reports corrupt persisted data directly or from a
+    /// wrapped domain module.
+    #[must_use]
+    pub(crate) const fn is_corrupt(&self) -> bool {
+        matches!(
+            self,
+            Self::CorruptData(_)
+                | Self::Run(coral_run::Error::CorruptData(_))
+                | Self::Workspace(coral_workspace::Error::CorruptData(_))
+        )
+    }
+
     /// The database error behind this one, directly or through the module
     /// error that wraps it.
     #[must_use]

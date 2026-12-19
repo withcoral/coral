@@ -1,13 +1,62 @@
 //! Retention activity and deletion across Run-owned execution history.
 
-use coral_db::{RowLock, Transaction};
+use coral_db::{QueryExecutor, RowLock, Transaction, UnixNanos};
 use coral_workspace::WorkspaceId;
-use sea_query::{Expr, ExprTrait as _, Query};
+use sea_query::{Expr, ExprTrait as _, Order, Query};
 
 use super::run_row::RunRow;
 use super::{ProgramRunRecords, RUN_COLUMNS};
 use crate::lifecycle::RunRecord;
 use crate::{Error, RunId, RunState};
+
+/// Raw terminal Run row from the expiry index, before per-row decoding.
+pub(crate) struct RawTerminalRun {
+    pub(crate) workspace_id: String,
+    pub(crate) id: String,
+    pub(crate) terminal_at: UnixNanos,
+}
+
+/// Lists terminal Runs with `terminal_at_unix_nanos <= cutoff`, oldest first,
+/// after an optional `(terminal_at_unix_nanos, id)` keyset cursor.
+pub(crate) async fn terminal_before(
+    executor: impl QueryExecutor,
+    cutoff: UnixNanos,
+    after: Option<(UnixNanos, &str)>,
+    limit: u32,
+) -> Result<Vec<RawTerminalRun>, Error> {
+    let mut query = Query::select();
+    query
+        .columns([
+            ProgramRunRecords::WorkspaceId,
+            ProgramRunRecords::Id,
+            ProgramRunRecords::TerminalAtUnixNanos,
+        ])
+        .from(ProgramRunRecords::Table)
+        .and_where(Expr::col(ProgramRunRecords::TerminalAtUnixNanos).is_not_null())
+        .and_where(Expr::col(ProgramRunRecords::TerminalAtUnixNanos).lte(cutoff));
+    if let Some((after_at, after_id)) = after {
+        query.and_where(
+            Expr::tuple([
+                Expr::col(ProgramRunRecords::TerminalAtUnixNanos),
+                Expr::col(ProgramRunRecords::Id),
+            ])
+            .gt(Expr::tuple([Expr::val(after_at), Expr::val(after_id)])),
+        );
+    }
+    query
+        .order_by(ProgramRunRecords::TerminalAtUnixNanos, Order::Asc)
+        .order_by(ProgramRunRecords::Id, Order::Asc)
+        .limit(u64::from(limit));
+    let rows: Vec<(String, String, UnixNanos)> = executor.fetch_all(query).await?;
+    Ok(rows
+        .into_iter()
+        .map(|(workspace_id, id, terminal_at)| RawTerminalRun {
+            workspace_id,
+            id,
+            terminal_at,
+        })
+        .collect())
+}
 
 /// Holds a terminal Run's row exclusively for the rest of `transaction` and
 /// returns the Run as held, in one round trip; `None` when no terminal Run

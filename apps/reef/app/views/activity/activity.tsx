@@ -463,9 +463,19 @@ export function Activity({
   // meanwhile, the step's own included, cannot reopen it. A new selection ends it.
   const [closing, setClosing] = useState<readonly string[] | null>(null)
   if (closing !== null && !(selected !== null && closing.includes(selected))) setClosing(null)
-  // A Task heads its own waterfall, whose header states its details: selecting it, from
-  // the list or by a link, opens no details.
-  const railSelected = selected !== null && TASK_NAME.test(selected) ? null : selected
+  const glimpse = more !== undefined
+  // A glimpse never loads more, and lists only the latest roots a live update merged in.
+  const roots = useMemo(
+    () => (more ? page.rows.slice(0, more.roots) : page.rows),
+    [more, page.rows],
+  )
+  // The top-level record whose waterfall shows. A glimpse lists roots only.
+  const rootName = glimpse ? null : openRoot(page)
+  // A Task heads its own waterfall, whose header states its details: selecting it while
+  // its waterfall shows opens no details. Without a waterfall, as when Coral returns no
+  // history for the link, the details state that.
+  const railSelected =
+    selected !== null && TASK_NAME.test(selected) && rootName !== null ? null : selected
   // Every detail panel names its own record, so it holds the controls of the details.
   const ownHeader = !page.unavailable && Boolean(page.detail)
   // A request review narrows the details to one decision; name it apart from a record glimpse.
@@ -501,14 +511,6 @@ export function Activity({
   useLayoutEffect(() => {
     if (selected && detailsRef.current) detailsRef.current.scrollTop = 0
   }, [selected])
-  const glimpse = more !== undefined
-  // A glimpse never loads more, and lists only the latest roots a live update merged in.
-  const roots = useMemo(
-    () => (more ? page.rows.slice(0, more.roots) : page.rows),
-    [more, page.rows],
-  )
-  // The top-level record whose waterfall shows. A glimpse lists roots only.
-  const rootName = glimpse ? null : openRoot(page)
   // The drawer is open while the address names a record, or the Task or Run it sits under.
   const drawerName = glimpse ? null : (rootName ?? selected)
   // The one a closing drawer shows. The drawer stays closed while the address catches up.
@@ -1488,11 +1490,16 @@ export function Activity({
           )}
         </Table.Body>
       </Table.Container>
-      {more && (page.hasAfter || page.rows.length > roots.length) && (
+      {!page.listUnavailable && (
         <div className={styles.filters}>
-          <Button.InternalLink to={more.to} variant="bare" size="x-small">
-            {more.label}
-          </Button.InternalLink>
+          {more && (page.hasAfter || page.rows.length > roots.length) && (
+            <Button.InternalLink to={more.to} variant="bare" size="x-small">
+              {more.label}
+            </Button.InternalLink>
+          )}
+          <Typography.BodySmall variant="secondary">
+            History expires after 30 days without activity.
+          </Typography.BodySmall>
         </div>
       )}
     </div>
