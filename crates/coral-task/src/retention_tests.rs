@@ -216,7 +216,7 @@ async fn task_groups_and_standalone_runs_follow_their_clocks_and_activity_rules(
         .unwrap();
 
     // 5. Task started at START whose older Run finishes at START, and whose second Run
-    // waits on approval, gets declined at START + 8d (Run-owned human-action activity!),
+    // waits on approval, gets declined at START + 8d (Run-owned Required Action activity!),
     // while `task_records.last_activity_at_unix_nanos` stays at START + 4d (submission).
     // Proves: older Run never expires on its own, Run-owned activity extends the group
     // clock to START + 8d + 30d, and ending the Task at START + 4d does not end the Run

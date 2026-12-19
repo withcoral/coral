@@ -225,6 +225,7 @@ fn visibility_condition(principal: &Principal, include_workspace_agents: bool) -
 pub(super) struct TaskCandidate {
     pub(super) last_activity_at: UnixNanos,
     pub(super) cursor_id: String,
+    pub(super) parsed_id: Option<TaskId>,
     pub(super) task: Result<(WorkspaceId, TaskId), Error>,
 }
 
@@ -237,6 +238,13 @@ pub(super) async fn due_groups(
     after: Option<(UnixNanos, &str)>,
     limit: u32,
 ) -> Result<Vec<TaskCandidate>, Error> {
+    #[derive(FromRow)]
+    struct DueTaskRow {
+        workspace_id: String,
+        id: String,
+        last_activity_at_unix_nanos: UnixNanos,
+    }
+
     let mut query = Query::select();
     query
         .columns([
@@ -259,23 +267,31 @@ pub(super) async fn due_groups(
         .order_by(TaskRecords::LastActivityAtUnixNanos, Order::Asc)
         .order_by(TaskRecords::Id, Order::Asc)
         .limit(u64::from(limit));
-    let rows: Vec<(String, String, UnixNanos)> = executor.fetch_all(query).await?;
+    let rows: Vec<DueTaskRow> = executor.fetch_all(query).await?;
     Ok(rows
         .into_iter()
-        .map(|(workspace_id, id, last_activity_at)| {
-            let task = match (WorkspaceId::parse(&workspace_id), TaskId::parse(&id)) {
-                (Ok(workspace), Ok(task)) => Ok((workspace, task)),
-                (Err(_), _) => Err(Error::CorruptData(
-                    "Task has invalid Workspace identity".into(),
-                )),
-                (_, Err(_)) => Err(Error::CorruptData("Task has invalid identity".into())),
-            };
-            TaskCandidate {
-                last_activity_at,
-                cursor_id: id,
-                task,
-            }
-        })
+        .map(
+            |DueTaskRow {
+                 workspace_id,
+                 id,
+                 last_activity_at_unix_nanos,
+             }| {
+                let parsed_id = TaskId::parse(&id).ok();
+                let task = match (WorkspaceId::parse(&workspace_id), parsed_id.clone()) {
+                    (Ok(workspace), Some(task)) => Ok((workspace, task)),
+                    (Err(_), _) => Err(Error::CorruptData(
+                        "Task has invalid Workspace identity".into(),
+                    )),
+                    (_, None) => Err(Error::CorruptData("Task has invalid identity".into())),
+                };
+                TaskCandidate {
+                    last_activity_at: last_activity_at_unix_nanos,
+                    cursor_id: id,
+                    parsed_id,
+                    task,
+                }
+            },
+        )
         .collect())
 }
 

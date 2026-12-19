@@ -402,7 +402,7 @@ Invocations, Program Run Events, source snapshots, and Approval Requests) 30 day
 across the Task and its Runs; a Run of a Task never expires by its own age, and any nonterminal Run protects the whole
 Task, while an unfinished Task with no activity and no nonterminal Run expires and unknown attempts do not protect it. A
 standalone Program Run expires with its execution history 30 days after it becomes terminal. Qualifying activity is a
-durable attempt or completion, the first Task ending, and execution or human-action transitions of a Run, never history
+durable attempt or completion, the first Task ending, and execution or Required Action transitions of a Run, never history
 reads, polling, repeated no-op lifecycle decisions, unauthorized probes, or unrelated configuration changes. Expiry
 leaves no tombstone and removes no current configuration, Private Tool, Shared Tool, Provider Account, shared Account
 Connection Request, or Administrative Lifecycle Event.

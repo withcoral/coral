@@ -16,6 +16,20 @@ pub struct TerminalRunCandidate {
 }
 
 impl TerminalRunCandidate {
+    pub(crate) const fn new(
+        terminal_at: UnixNanos,
+        cursor_id: String,
+        telemetry_id: Option<HeldRunId>,
+        run: Result<(WorkspaceId, RunId), Error>,
+    ) -> Self {
+        Self {
+            terminal_at,
+            cursor_id,
+            telemetry_id,
+            run,
+        }
+    }
+
     /// When the Run became terminal.
     #[must_use]
     pub const fn terminal_at(&self) -> UnixNanos {
@@ -27,12 +41,6 @@ impl TerminalRunCandidate {
     #[must_use]
     pub fn cursor_id(&self) -> &str {
         &self.cursor_id
-    }
-
-    /// The stored Run ID as a telemetry identifier when `id` itself decoded.
-    #[must_use]
-    pub const fn telemetry_id(&self) -> Option<&HeldRunId> {
-        self.telemetry_id.as_ref()
     }
 
     /// Borrowed `(WorkspaceId, RunId)` when both decoded cleanly.
@@ -72,33 +80,7 @@ pub async fn terminal_before_in_transaction(
     after: Option<(UnixNanos, &str)>,
     limit: u32,
 ) -> Result<Vec<TerminalRunCandidate>, Error> {
-    let rows = run_repository::terminal_before(transaction, cutoff, after, limit).await?;
-    Ok(rows
-        .into_iter()
-        .map(
-            |run_repository::RawTerminalRun {
-                 workspace_id,
-                 id,
-                 terminal_at,
-             }| {
-                let parsed_id = RunId::parse(&id).ok();
-                let telemetry_id = parsed_id.clone().map(HeldRunId::of_held_row);
-                let run = match (WorkspaceId::parse(&workspace_id), parsed_id) {
-                    (Ok(workspace), Some(run)) => Ok((workspace, run)),
-                    (Err(_), _) => Err(Error::CorruptData(
-                        "Run has invalid Workspace identity".into(),
-                    )),
-                    (_, None) => Err(Error::CorruptData("Run has invalid identity".into())),
-                };
-                TerminalRunCandidate {
-                    terminal_at,
-                    cursor_id: id,
-                    telemetry_id,
-                    run,
-                }
-            },
-        )
-        .collect())
+    run_repository::terminal_before(transaction, cutoff, after, limit).await
 }
 
 /// Scope-bound retained Run evidence: a terminal Run's read while holding its

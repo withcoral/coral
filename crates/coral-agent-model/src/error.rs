@@ -119,6 +119,24 @@ impl Error {
             | Self::Unavailable => Err(self),
         }
     }
+
+    /// Whether a persisted row failed to decode to the domain model.
+    #[must_use]
+    pub const fn is_corrupt(&self) -> bool {
+        match self {
+            Self::CorruptData(_) => true,
+            Self::PermissionDenied
+            | Self::Invalid(_)
+            | Self::NotSet
+            | Self::AlreadySet
+            | Self::WorkspaceArchived
+            | Self::EtagMismatch
+            | Self::Sealing
+            | Self::NoTester
+            | Self::Database(_)
+            | Self::Unavailable => false,
+        }
+    }
 }
 
 impl From<coral_workspace::Error> for Error {

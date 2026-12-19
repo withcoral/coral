@@ -31,7 +31,7 @@ pub(crate) use events::{
 pub(crate) use ledger::{Chunk, ChunkEvent, commit_chunk};
 pub(crate) use queue::queue_counts;
 pub(crate) use retention::{
-    RawTerminalRun, delete_retained_history, hold_terminal_run, retention_activity, terminal_before,
+    delete_retained_history, hold_terminal_run, retention_activity, terminal_before,
 };
 use run_row::RunRow;
 pub(crate) use run_row::UndecodableRun;

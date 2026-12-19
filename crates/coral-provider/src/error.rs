@@ -289,6 +289,61 @@ impl Error {
         }
     }
 
+    /// Whether a persisted row failed to decode, directly or through the
+    /// Catalog or Workspace error this wraps.
+    #[must_use]
+    pub const fn is_corrupt(&self) -> bool {
+        match self {
+            Self::CorruptData(_) | Self::EventFields(_) => true,
+            Self::Catalog(error) => error.is_corrupt(),
+            Self::Workspace(error) => error.is_corrupt(),
+            Self::ConsentDestinationRejected
+            | Self::OutboundDestinationRejected
+            | Self::InputUnavailable
+            | Self::SetupPreparationUnavailable
+            | Self::ProviderSetupNotApplicable
+            | Self::ProviderSetupNotReady
+            | Self::AuthorizationDiscovery(_)
+            | Self::ClientBootstrapUnavailable
+            | Self::ClientMetadataNotPublic
+            | Self::ClientMetadataUnresolved
+            | Self::AccountInput
+            | Self::DeviceLeaseLost
+            | Self::Internal(_)
+            | Self::SecretReferenceNotAllowed
+            | Self::SecretStoreNotGranted
+            | Self::SecretStoreRead(_)
+            | Self::CredentialRefreshFailed
+            | Self::OAuthTokenExchange(_)
+            | Self::OAuthClientConfiguration
+            | Self::AccountNotFound
+            | Self::AccountRequired
+            | Self::AccountAuthorizationChanged
+            | Self::AccountConnectionDeclined
+            | Self::AccountConnectionExpired
+            | Self::CredentialRouteChanged
+            | Self::Credentials(_)
+            | Self::InvalidInput(_)
+            | Self::ProviderSetupNotFound
+            | Self::ProviderSetupConsumed
+            | Self::ProviderPublicationNotFound
+            | Self::ProviderNotFound
+            | Self::ProviderAlreadyDisabled
+            | Self::ProviderAlreadyActive
+            | Self::ProviderCallRootConflict
+            | Self::BuiltinProviderManaged
+            | Self::ProviderAccountSettingVersionOverflow
+            | Self::ToolNotFound
+            | Self::RequestIdConflict
+            | Self::PendingAuthorizationLimit
+            | Self::EtagMismatch
+            | Self::IncompatibleConfigurationConfirmationRequired
+            | Self::ProviderChangedDuringPublication
+            | Self::OperationalPublication(_)
+            | Self::Database(_) => false,
+        }
+    }
+
     /// The database error behind this one, by value, or this error back
     /// when it holds none. [`Self::database_error`] says which it is.
     ///

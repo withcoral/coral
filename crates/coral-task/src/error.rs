@@ -63,16 +63,27 @@ impl Error {
         }
     }
 
-    /// Whether this error reports corrupt persisted data directly or from a
-    /// wrapped domain module.
+    /// Whether a persisted row failed to decode, directly or through a wrapped
+    /// domain module.
     #[must_use]
-    pub(crate) const fn is_corrupt(&self) -> bool {
-        matches!(
-            self,
-            Self::CorruptData(_)
-                | Self::Run(coral_run::Error::CorruptData(_))
-                | Self::Workspace(coral_workspace::Error::CorruptData(_))
-        )
+    pub const fn is_corrupt(&self) -> bool {
+        match self {
+            Self::CorruptData(_) => true,
+            Self::Workspace(error) => error.is_corrupt(),
+            Self::Search(error) => error.is_corrupt(),
+            Self::Tools(error) => error.is_corrupt(),
+            Self::Run(error) => error.is_corrupt(),
+            // Name every variant so a new one that reports corrupt persisted
+            // state is found here.
+            Self::InvalidInput(_)
+            | Self::TaskNotFound
+            | Self::TaskClosed
+            | Self::InteractionNotFound
+            | Self::SnapshotTooLarge
+            | Self::IdentifierIssuance(_)
+            | Self::PermissionDenied(_)
+            | Self::Database(_) => false,
+        }
     }
 
     /// The database error behind this one, directly or through the module
@@ -243,6 +254,34 @@ mod tests {
             (Error::TaskNotFound, None),
         ] {
             assert_eq!(error.workspace_refusal(), refusal, "{error:?}");
+        }
+    }
+
+    // Catches: a corrupt persisted row wrapped inside a nested domain error
+    // being mistaken for an operational failure instead of corrupt data.
+    #[test]
+    fn a_task_error_states_whether_persisted_data_is_corrupt() {
+        for corrupt in [
+            Error::CorruptData("row".into()),
+            Error::Workspace(coral_workspace::Error::CorruptData("row".into())),
+            Error::Run(coral_run::Error::CorruptData("row".into())),
+            Error::Run(coral_run::Error::Provider(coral_provider::Error::Catalog(
+                coral_catalog::Error::CorruptData("row".into()),
+            ))),
+            Error::Search(coral_search::Error::Policy(
+                coral_policy::Error::CorruptData("row".into()),
+            )),
+            Error::Tools(coral_tools::Error::CorruptData("row".into())),
+        ] {
+            assert!(corrupt.is_corrupt(), "{corrupt:?}");
+        }
+        for non_corrupt in [
+            Error::TaskNotFound,
+            Error::Database(coral_db::Error::WriterBusy),
+            Error::Run(coral_run::Error::RunNotFound),
+            Error::Workspace(coral_workspace::Error::WorkspaceNotFound),
+        ] {
+            assert!(!non_corrupt.is_corrupt(), "{non_corrupt:?}");
         }
     }
 }

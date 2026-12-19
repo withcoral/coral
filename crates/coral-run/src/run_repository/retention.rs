@@ -7,23 +7,26 @@ use sea_query::{Expr, ExprTrait as _, Order, Query};
 use super::run_row::RunRow;
 use super::{ProgramRunRecords, RUN_COLUMNS};
 use crate::lifecycle::RunRecord;
+use crate::retention::TerminalRunCandidate;
+use crate::types::HeldRunId;
 use crate::{Error, RunId, RunState};
 
-/// Raw terminal Run row from the expiry index, before per-row decoding.
-pub(crate) struct RawTerminalRun {
-    pub(crate) workspace_id: String,
-    pub(crate) id: String,
-    pub(crate) terminal_at: UnixNanos,
+#[derive(sqlx::FromRow)]
+struct TerminalRunRow {
+    workspace_id: String,
+    id: String,
+    terminal_at_unix_nanos: UnixNanos,
 }
 
 /// Lists terminal Runs with `terminal_at_unix_nanos <= cutoff`, oldest first,
-/// after an optional `(terminal_at_unix_nanos, id)` keyset cursor.
+/// after an optional `(terminal_at_unix_nanos, id)` keyset cursor. Each row
+/// decodes on its own so a corrupt row does not block later Runs.
 pub(crate) async fn terminal_before(
     executor: impl QueryExecutor,
     cutoff: UnixNanos,
     after: Option<(UnixNanos, &str)>,
     limit: u32,
-) -> Result<Vec<RawTerminalRun>, Error> {
+) -> Result<Vec<TerminalRunCandidate>, Error> {
     let mut query = Query::select();
     query
         .columns([
@@ -47,14 +50,27 @@ pub(crate) async fn terminal_before(
         .order_by(ProgramRunRecords::TerminalAtUnixNanos, Order::Asc)
         .order_by(ProgramRunRecords::Id, Order::Asc)
         .limit(u64::from(limit));
-    let rows: Vec<(String, String, UnixNanos)> = executor.fetch_all(query).await?;
+    let rows: Vec<TerminalRunRow> = executor.fetch_all(query).await?;
     Ok(rows
         .into_iter()
-        .map(|(workspace_id, id, terminal_at)| RawTerminalRun {
-            workspace_id,
-            id,
-            terminal_at,
-        })
+        .map(
+            |TerminalRunRow {
+                 workspace_id,
+                 id,
+                 terminal_at_unix_nanos,
+             }| {
+                let parsed_id = RunId::parse(&id).ok();
+                let telemetry_id = parsed_id.clone().map(HeldRunId::of_held_row);
+                let run = match (WorkspaceId::parse(&workspace_id), parsed_id) {
+                    (Ok(workspace), Some(run)) => Ok((workspace, run)),
+                    (Err(_), _) => Err(Error::CorruptData(
+                        "Run has invalid Workspace identity".into(),
+                    )),
+                    (_, None) => Err(Error::CorruptData("Run has invalid identity".into())),
+                };
+                TerminalRunCandidate::new(terminal_at_unix_nanos, id, telemetry_id, run)
+            },
+        )
         .collect())
 }
 

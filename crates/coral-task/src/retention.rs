@@ -34,6 +34,55 @@ enum NextUnit {
     StandaloneRun(TerminalRunCandidate),
 }
 
+/// Paged keyset selection state for one stream of due history candidates.
+struct CandidateWindow<T> {
+    queue: VecDeque<T>,
+    cursor: Option<(UnixNanos, String)>,
+    exhausted: bool,
+}
+
+impl<T> Default for CandidateWindow<T> {
+    fn default() -> Self {
+        Self {
+            queue: VecDeque::new(),
+            cursor: None,
+            exhausted: false,
+        }
+    }
+}
+
+impl<T> CandidateWindow<T> {
+    fn after(&self) -> Option<(UnixNanos, &str)> {
+        self.cursor.as_ref().map(|(at, id)| (*at, id.as_str()))
+    }
+
+    fn advance(&mut self, page_len: usize, last_cursor: Option<(UnixNanos, String)>) {
+        if page_len < SELECTION_PAGE_LIMIT as usize {
+            self.exhausted = true;
+        }
+        if let Some(cursor) = last_cursor {
+            self.cursor = Some(cursor);
+        }
+    }
+}
+
+fn warn_corrupt_task_group(task_id: Option<&TaskId>) {
+    let telemetry_id = task_id.map(FoundTaskId::of_stored_row);
+    tracing::warn!(
+        coral.task.id = telemetry_id.as_ref().map(safe::id),
+        error.type = safe::kind("corrupt_data"),
+        "History Expiry skipped a corrupt Task group"
+    );
+}
+
+fn warn_corrupt_standalone_run(telemetry_id: Option<&coral_run::HeldRunId>) {
+    tracing::warn!(
+        coral.run.id = telemetry_id.map(safe::id),
+        error.type = safe::kind("corrupt_data"),
+        "History Expiry skipped a corrupt standalone Run"
+    );
+}
+
 /// What one History Expiry pass deleted.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ExpiredHistory {
@@ -76,36 +125,19 @@ impl TaskModule {
             return Ok(ExpiredHistory::default());
         }
         let mut expired = ExpiredHistory::default();
-        let mut tasks_queue = VecDeque::new();
-        let mut task_cursor: Option<(UnixNanos, String)> = None;
-        let mut tasks_exhausted = false;
-
-        let mut runs_queue = VecDeque::new();
-        let mut run_cursor: Option<(UnixNanos, String)> = None;
-        let mut runs_exhausted = false;
+        let mut tasks = CandidateWindow::default();
+        let mut runs = CandidateWindow::default();
 
         while expired.total() < bound {
-            self.refill_due_tasks(
-                cutoff,
-                &mut tasks_queue,
-                &mut task_cursor,
-                &mut tasks_exhausted,
-            )
-            .await?;
-            self.refill_due_standalone_runs(
-                cutoff,
-                &mut runs_queue,
-                &mut run_cursor,
-                &mut runs_exhausted,
-            )
-            .await?;
+            self.refill_due_tasks(cutoff, &mut tasks).await?;
+            self.refill_due_standalone_runs(cutoff, &mut runs).await?;
 
-            let next = match (tasks_queue.front(), runs_queue.front()) {
+            let next = match (tasks.queue.front(), runs.queue.front()) {
                 (Some(task), Some(run)) if task.last_activity_at <= run.terminal_at() => {
-                    tasks_queue.pop_front().map(NextUnit::Task)
+                    tasks.queue.pop_front().map(NextUnit::Task)
                 }
-                (Some(_) | None, Some(_)) => runs_queue.pop_front().map(NextUnit::StandaloneRun),
-                (Some(_), None) => tasks_queue.pop_front().map(NextUnit::Task),
+                (Some(_) | None, Some(_)) => runs.queue.pop_front().map(NextUnit::StandaloneRun),
+                (Some(_), None) => tasks.queue.pop_front().map(NextUnit::Task),
                 (None, None) => None,
             };
             let Some(next) = next else {
@@ -133,49 +165,44 @@ impl TaskModule {
     async fn refill_due_tasks(
         &self,
         cutoff: UnixNanos,
-        queue: &mut VecDeque<repository::TaskCandidate>,
-        cursor: &mut Option<(UnixNanos, String)>,
-        exhausted: &mut bool,
+        window: &mut CandidateWindow<repository::TaskCandidate>,
     ) -> Result<(), Error> {
-        if !queue.is_empty() || *exhausted {
+        if !window.queue.is_empty() || window.exhausted {
             return Ok(());
         }
-        let after = cursor.as_ref().map(|(at, id)| (*at, id.as_str()));
-        let batch =
-            repository::due_groups(&*self.database, cutoff, after, SELECTION_PAGE_LIMIT).await?;
-        if batch.len() < SELECTION_PAGE_LIMIT as usize {
-            *exhausted = true;
-        }
-        if let Some(last) = batch.last() {
-            *cursor = Some((last.last_activity_at, last.cursor_id.clone()));
-        }
-        queue.extend(batch);
+        let batch = repository::due_groups(
+            &*self.database,
+            cutoff,
+            window.after(),
+            SELECTION_PAGE_LIMIT,
+        )
+        .await?;
+        let last = batch
+            .last()
+            .map(|row| (row.last_activity_at, row.cursor_id.clone()));
+        window.advance(batch.len(), last);
+        window.queue.extend(batch);
         Ok(())
     }
 
     async fn refill_due_standalone_runs(
         &self,
         cutoff: UnixNanos,
-        queue: &mut VecDeque<TerminalRunCandidate>,
-        cursor: &mut Option<(UnixNanos, String)>,
-        exhausted: &mut bool,
+        window: &mut CandidateWindow<TerminalRunCandidate>,
     ) -> Result<(), Error> {
-        while queue.is_empty() && !*exhausted {
+        while window.queue.is_empty() && !window.exhausted {
             let mut snapshot = self.database.begin_read_snapshot().await?;
-            let after = cursor.as_ref().map(|(at, id)| (*at, id.as_str()));
             let batch = coral_run::retention::terminal_before_in_transaction(
                 &mut snapshot,
                 cutoff,
-                after,
+                window.after(),
                 SELECTION_PAGE_LIMIT,
             )
             .await?;
-            if batch.len() < SELECTION_PAGE_LIMIT as usize {
-                *exhausted = true;
-            }
-            if let Some(last) = batch.last() {
-                *cursor = Some((last.terminal_at(), last.cursor_id().to_owned()));
-            }
+            let last = batch
+                .last()
+                .map(|row| (row.terminal_at(), row.cursor_id().to_owned()));
+            window.advance(batch.len(), last);
             let decoded: Vec<(WorkspaceId, coral_run::RunId)> = batch
                 .iter()
                 .filter_map(|candidate| {
@@ -193,7 +220,7 @@ impl TaskModule {
                     associated.contains(&(workspace.clone(), run.clone()))
                 });
                 if !is_associated {
-                    queue.push_back(candidate);
+                    window.queue.push_back(candidate);
                 }
             }
         }
@@ -205,29 +232,16 @@ impl TaskModule {
         candidate: repository::TaskCandidate,
         now: UnixNanos,
     ) -> Result<bool, Error> {
-        let (workspace, task_id) = match candidate.task {
-            Ok(pair) => pair,
-            Err(_corrupt) => {
-                let parsed_id = TaskId::parse(&candidate.cursor_id).ok();
-                let telemetry_id = parsed_id.as_ref().map(FoundTaskId::of_stored_row);
-                tracing::warn!(
-                    coral.task.id = telemetry_id.as_ref().map(safe::id),
-                    error.type = safe::kind("corrupt_data"),
-                    "History Expiry skipped a corrupt Task group"
-                );
-                return Ok(false);
-            }
+        let parsed_id = candidate.parsed_id;
+        let Ok((workspace, task_id)) = candidate.task else {
+            warn_corrupt_task_group(parsed_id.as_ref());
+            return Ok(false);
         };
         match self.expire_group(&workspace, &task_id, now).await {
             Ok(deleted) => Ok(deleted),
             Err(Error::TaskNotFound) => Ok(false),
             Err(error) if error.is_corrupt() => {
-                let telemetry_id = FoundTaskId::of_stored_row(&task_id);
-                tracing::warn!(
-                    coral.task.id = safe::id(&telemetry_id),
-                    error.type = safe::kind("corrupt_data"),
-                    "History Expiry skipped a corrupt Task group"
-                );
+                warn_corrupt_task_group(Some(&task_id));
                 Ok(false)
             }
             Err(error) => Err(error),
@@ -240,25 +254,14 @@ impl TaskModule {
         now: UnixNanos,
     ) -> Result<bool, Error> {
         let (telemetry_id, decoded) = candidate.into_parts();
-        let (workspace, run_id) = match decoded {
-            Ok(pair) => pair,
-            Err(_corrupt) => {
-                tracing::warn!(
-                    coral.run.id = telemetry_id.as_ref().map(safe::id),
-                    error.type = safe::kind("corrupt_data"),
-                    "History Expiry skipped a corrupt standalone Run"
-                );
-                return Ok(false);
-            }
+        let Ok((workspace, run_id)) = decoded else {
+            warn_corrupt_standalone_run(telemetry_id.as_ref());
+            return Ok(false);
         };
         match self.expire_standalone_run(&workspace, &run_id, now).await {
             Ok(deleted) => Ok(deleted),
             Err(error) if error.is_corrupt() => {
-                tracing::warn!(
-                    coral.run.id = telemetry_id.as_ref().map(safe::id),
-                    error.type = safe::kind("corrupt_data"),
-                    "History Expiry skipped a corrupt standalone Run"
-                );
+                warn_corrupt_standalone_run(telemetry_id.as_ref());
                 Ok(false)
             }
             Err(error) => Err(error),

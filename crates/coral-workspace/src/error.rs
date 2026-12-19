@@ -229,6 +229,50 @@ impl Error {
             | Self::EventFields(_) => None,
         }
     }
+
+    /// Whether a persisted row failed to decode to the domain model. A module
+    /// that wraps this error asks here, so it never lists another module's
+    /// variants.
+    #[must_use]
+    pub const fn is_corrupt(&self) -> bool {
+        match self {
+            Self::CorruptData(_) | Self::EventFields(_) => true,
+            // Name every variant so a new one that reports corrupt persisted
+            // state is found here.
+            Self::InvalidInput(_)
+            | Self::OrganizationAuthorityConflict
+            | Self::EtagMismatch
+            | Self::RequestAlreadyApplied
+            | Self::MembershipAlreadyExists
+            | Self::AmbiguousEmail
+            | Self::EmailHeld(_)
+            | Self::EmailAdmissionOff
+            | Self::EmailChangesOff
+            | Self::ProfileNameChangesOff
+            | Self::ProfileManagedByDirectory
+            | Self::DirectoryManagedUserActive
+            | Self::WorkspaceNotFound
+            | Self::PermissionDenied(_)
+            | Self::WorkspaceArchived
+            | Self::WorkspaceAlreadyActive
+            | Self::WorkspaceAlreadyArchived
+            | Self::MembershipNotFound
+            | Self::LastWorkspaceOwner
+            | Self::OwnerTransferRequired
+            | Self::OwnerTargetNotEnabled
+            | Self::OrganizationMembershipNotFound
+            | Self::LastOrganizationOwner
+            | Self::OrganizationOwnerAlreadyExists
+            | Self::MemberTargetNotEnabled
+            | Self::AccessRemovalMismatch
+            | Self::AgentNotFound
+            | Self::AgentDisabled
+            | Self::AgentRegistrationExpired
+            | Self::InvalidAgentCredential
+            | Self::CredentialGeneration
+            | Self::Database(_) => false,
+        }
+    }
 }
 
 /// Why Coral denies the caller an action. The set is closed, so code that
