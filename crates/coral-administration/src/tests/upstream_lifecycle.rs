@@ -1188,3 +1188,212 @@ async fn built_in_sign_in_credential_member_is_suspended_not_removed_on_upstream
         &saved_tool_id
     );
 }
+
+// Catches: `sync_member` with `removed: true` removing an unjoined
+// email-provisioned User who is the last enabled (or sole current) Organization
+// Owner instead of falling back to suspension.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end journey covers recovery Owner removal, repeat suspend-remove, and sole current Owner removal"
+)]
+async fn upstream_removal_of_unjoined_last_organization_owner_falls_back_to_suspension() {
+    let f = LifecycleFixture::new().await;
+
+    // 1. Suspend the initial Owner, then recover by designating a new unjoined
+    // email-provisioned Owner (`recovery@example.test`), who is now the sole
+    // enabled Organization Owner.
+    f.workflow
+        .sync_member(
+            SyncMember {
+                target: LifecycleTarget {
+                    identity: Some(UpstreamIdentity::Oidc {
+                        issuer: ISSUER,
+                        subject: "owner-sub",
+                    }),
+                    email: None,
+                },
+                upstream_disabled: true,
+                removed: false,
+            },
+            UnixNanos::new(NOW + 10),
+            trace('9'),
+        )
+        .await
+        .unwrap();
+    let recovery = f
+        .workflow
+        .designate_owner(
+            DesignateOwner {
+                target: LifecycleTarget {
+                    identity: None,
+                    email: Some("recovery@example.test"),
+                },
+                name: Some("Recovery Owner"),
+            },
+            UnixNanos::new(NOW + 11),
+            trace('9'),
+        )
+        .await
+        .unwrap();
+    assert!(recovery.enabled);
+
+    // Upstream removal of that unjoined sole enabled Owner must fall back to
+    // suspension rather than removing the Organization Membership.
+    let first_sync = f
+        .workflow
+        .sync_member(
+            SyncMember {
+                target: LifecycleTarget {
+                    identity: None,
+                    email: Some("recovery@example.test"),
+                },
+                upstream_disabled: true,
+                removed: true,
+            },
+            UnixNanos::new(NOW + 12),
+            trace('9'),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        first_sync,
+        MemberSyncOutcome::Updated {
+            user_id: recovery.user_id.clone(),
+            enabled: false,
+        }
+    );
+    assert!(f.organization.has_owner().await.unwrap());
+
+    // Repeating upstream removal while already suspended must remain a no-op
+    // suspension, never removing the Owner.
+    let repeat_sync = f
+        .workflow
+        .sync_member(
+            SyncMember {
+                target: LifecycleTarget {
+                    identity: None,
+                    email: Some("recovery@example.test"),
+                },
+                upstream_disabled: true,
+                removed: true,
+            },
+            UnixNanos::new(NOW + 13),
+            trace('9'),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        repeat_sync,
+        MemberSyncOutcome::Unchanged {
+            user_id: recovery.user_id.clone(),
+            enabled: false,
+        }
+    );
+
+    // 2. Reactivate `owner`, remove `recovery` cleanly via upstream removal now
+    // that another enabled Owner exists, then demote `owner` after promoting a
+    // freshly invited unjoined Owner so the unjoined User is the ONLY current
+    // Owner (`has_owner` depends solely on them).
+    f.workflow
+        .sync_member(
+            SyncMember {
+                target: LifecycleTarget {
+                    identity: Some(UpstreamIdentity::Oidc {
+                        issuer: ISSUER,
+                        subject: "owner-sub",
+                    }),
+                    email: None,
+                },
+                upstream_disabled: false,
+                removed: false,
+            },
+            UnixNanos::new(NOW + 14),
+            trace('9'),
+        )
+        .await
+        .unwrap();
+    let removed_now = f
+        .workflow
+        .sync_member(
+            SyncMember {
+                target: LifecycleTarget {
+                    identity: None,
+                    email: Some("recovery@example.test"),
+                },
+                upstream_disabled: true,
+                removed: true,
+            },
+            UnixNanos::new(NOW + 15),
+            trace('9'),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        removed_now,
+        MemberSyncOutcome::InvitationRemoved {
+            user_id: recovery.user_id,
+        }
+    );
+
+    let invited = f
+        .directory
+        .create_from_email(
+            &change(&f.owner),
+            &coral_workspace::RequestId::generate(),
+            "sole-unjoined-owner@example.test",
+            coral_workspace::EmailAdmission::On,
+        )
+        .await
+        .unwrap()
+        .membership;
+    f.organization
+        .set_role(
+            &change(&f.owner),
+            invited.user_id(),
+            &IfMatch::version(invited.version()),
+            OrganizationRole::Owner,
+        )
+        .await
+        .unwrap();
+    let owner_mem = f.member_membership(&f.owner, f.owner.user_id()).await;
+    f.organization
+        .set_role(
+            &change(&f.owner),
+            f.owner.user_id(),
+            &IfMatch::version(owner_mem.version()),
+            OrganizationRole::Member,
+        )
+        .await
+        .unwrap();
+
+    // Upstream removal of the sole current Owner must suspend them and preserve
+    // `has_owner == true` so first-owner claiming cannot reopen.
+    let sole_outcome = f
+        .workflow
+        .sync_member(
+            SyncMember {
+                target: LifecycleTarget {
+                    identity: None,
+                    email: Some("sole-unjoined-owner@example.test"),
+                },
+                upstream_disabled: true,
+                removed: true,
+            },
+            UnixNanos::new(NOW + 16),
+            trace('9'),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        sole_outcome,
+        MemberSyncOutcome::Updated {
+            user_id: invited.user_id().clone(),
+            enabled: false,
+        }
+    );
+    assert!(
+        f.organization.has_owner().await.unwrap(),
+        "Organization must never lose its last current Owner to upstream invitation removal"
+    );
+}

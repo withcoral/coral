@@ -973,6 +973,94 @@ async fn unjoined_invitation_removal_succeeds_without_an_enabled_owner_and_prote
     assert_eq!(sole_owners.len(), 1);
 }
 
+// Catches: removing an unjoined invitation who is the last enabled (or last
+// current, even when already suspended) Organization Owner, which would drop
+// `enabled_owner_count` to zero by removal or flip `has_owner` back to false.
+#[tokio::test]
+async fn unjoined_invitation_removal_protects_last_organization_owner() {
+    let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let database = fixture.database();
+    let organization = OrganizationModule::new(database.clone());
+    let workspaces = crate::WorkspaceModule::new(database.clone());
+    let first_owner = context("owner-1", OrganizationRole::Owner);
+    let invited_owner = context("invited-owner", OrganizationRole::Member);
+    let trace_id = TraceId::parse(&"e".repeat(32)).unwrap();
+
+    let first_mem = organization.provision_login(&first_owner).await.unwrap();
+    let invited_mem = organization.provision_login(&invited_owner).await.unwrap();
+
+    // Promote the unjoined invitation to Owner, then demote the original Owner
+    // so `invited_owner` is the sole Organization Owner on record.
+    organization
+        .set_role(
+            &first_owner,
+            invited_owner.actor().user_id(),
+            &IfMatch::version(invited_mem.version()),
+            OrganizationRole::Owner,
+        )
+        .await
+        .unwrap();
+    organization
+        .set_role(
+            &first_owner,
+            first_owner.actor().user_id(),
+            &IfMatch::version(first_mem.version()),
+            OrganizationRole::Member,
+        )
+        .await
+        .unwrap();
+
+    let lifecycle_ctx =
+        OrganizationModule::upstream_lifecycle_context(UnixNanos::new(10), trace_id.clone());
+
+    // Removing the sole enabled Organization Owner is refused.
+    let err = crate::tests::remove_access(
+        &workspaces,
+        &lifecycle_ctx,
+        crate::AccessRemovalTarget::UnjoinedInvitation {
+            user: invited_owner.actor().user_id(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, crate::Error::LastOrganizationOwner),
+        "{err:?}"
+    );
+    assert!(organization.has_owner().await.unwrap());
+
+    // Even after suspending the sole Owner first, removing them is still
+    // refused so `has_owner` cannot flip back to false.
+    set_upstream(&database, invited_owner.actor().user_id(), true, 11).await;
+    let err = crate::tests::remove_access(
+        &workspaces,
+        &lifecycle_ctx,
+        crate::AccessRemovalTarget::UnjoinedInvitation {
+            user: invited_owner.actor().user_id(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, crate::Error::LastOrganizationOwner),
+        "{err:?}"
+    );
+    assert!(organization.has_owner().await.unwrap());
+
+    // Once another enabled Organization Owner exists, removal succeeds.
+    designate_owner(&database, first_owner.actor().user_id(), 12).await;
+    crate::tests::remove_access(
+        &workspaces,
+        &lifecycle_ctx,
+        crate::AccessRemovalTarget::UnjoinedInvitation {
+            user: invited_owner.actor().user_id(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(organization.has_owner().await.unwrap());
+}
+
 #[tokio::test]
 async fn hold_owner_target_enforces_authority_without_writing() {
     let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
