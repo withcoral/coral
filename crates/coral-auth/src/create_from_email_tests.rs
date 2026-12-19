@@ -503,3 +503,215 @@ async fn upstream_identifiers_reads_oidc_and_saml_identities_and_rejects_corrupt
             .unwrap_err();
     assert!(matches!(err, Error::CorruptData(_)), "{err:?}");
 }
+
+// Catches: `LoginAdmission::Invited` letting an explicitly removed Member
+// self-rejoin on sign-in because `user_identifiers` still holds their upstream
+// identifier, or misclassifying a disabled current Member / bootstrap Owner.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one end-to-end invited-admission journey covers OIDC, SAML, disabled, and open rejoin"
+)]
+async fn invited_admission_refuses_removed_members_while_keeping_disabled_and_bootstrap_behavior() {
+    let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let database = fixture.database();
+    let organization = coral_workspace::OrganizationModule::new(database.clone());
+    let bootstrap_sub = UserIdentifier::new(UserIdentifierKind::Subject, "sub-owner");
+    let invited_dir = UserDirectory::new(database.clone())
+        .with_bootstrap_owner(bootstrap_sub)
+        .with_login_admission(LoginAdmission::Invited);
+    let open_dir = UserDirectory::new(database.clone()).with_bootstrap_owner(bootstrap_sub);
+
+    // Bootstrap Owner provisions under `Invited` admission.
+    let LoginProvisioning::Provisioned(owner_id) = invited_dir
+        .provision_login(VerifiedLogin::oidc(
+            "https://idp.example.test",
+            "sub-owner",
+            Some("Owner"),
+            UnixNanos::new(10),
+        ))
+        .await
+        .unwrap()
+    else {
+        panic!("expected bootstrap owner");
+    };
+    let owner = organization
+        .resolve_user_authority(&owner_id)
+        .await
+        .unwrap();
+
+    // Invite two Members by email and have them join via OIDC and SAML.
+    let oidc_member = invited_dir
+        .create_from_email(
+            &change(owner.clone(), 11, '1'),
+            &RequestId::generate(),
+            "removed-oidc@example.test",
+            EmailAdmission::On,
+        )
+        .await
+        .unwrap()
+        .membership;
+    let saml_member = invited_dir
+        .create_from_email(
+            &change(owner.clone(), 12, '2'),
+            &RequestId::generate(),
+            "removed-saml@example.test",
+            EmailAdmission::On,
+        )
+        .await
+        .unwrap()
+        .membership;
+    let disabled_member = invited_dir
+        .create_from_email(
+            &change(owner.clone(), 13, '3'),
+            &RequestId::generate(),
+            "disabled-oidc@example.test",
+            EmailAdmission::On,
+        )
+        .await
+        .unwrap()
+        .membership;
+
+    assert_eq!(
+        invited_dir
+            .provision_login(
+                VerifiedLogin::oidc(
+                    "https://idp.example.test",
+                    "sub-removed-oidc",
+                    Some("OIDC"),
+                    UnixNanos::new(20),
+                )
+                .with_profile(VerifiedUserProfile::new(
+                    Some("OIDC"),
+                    Some("removed-oidc@example.test"),
+                    Some(true),
+                    None,
+                )),
+            )
+            .await
+            .unwrap(),
+        LoginProvisioning::Provisioned(oidc_member.user_id().clone())
+    );
+    assert_eq!(
+        invited_dir
+            .provision_login(
+                VerifiedLogin::name_id("nid-removed-saml", Some("SAML"), UnixNanos::new(21))
+                    .with_profile(VerifiedUserProfile::new(
+                        Some("SAML"),
+                        Some("removed-saml@example.test"),
+                        None,
+                        None,
+                    )),
+            )
+            .await
+            .unwrap(),
+        LoginProvisioning::Provisioned(saml_member.user_id().clone())
+    );
+    assert_eq!(
+        invited_dir
+            .provision_login(
+                VerifiedLogin::oidc(
+                    "https://idp.example.test",
+                    "sub-disabled-oidc",
+                    Some("Disabled"),
+                    UnixNanos::new(22),
+                )
+                .with_profile(VerifiedUserProfile::new(
+                    Some("Disabled"),
+                    Some("disabled-oidc@example.test"),
+                    Some(true),
+                    None,
+                )),
+            )
+            .await
+            .unwrap(),
+        LoginProvisioning::Provisioned(disabled_member.user_id().clone())
+    );
+
+    // Explicitly remove both `oidc_member` and `saml_member` from the Organization,
+    // and suspend `disabled_member` upstream.
+    remove_organization_member(
+        database.clone(),
+        &change(owner.clone(), 30, '4'),
+        oidc_member.user_id(),
+        &IfMatch::version(oidc_member.version()),
+    )
+    .await;
+    remove_organization_member(
+        database.clone(),
+        &change(owner.clone(), 31, '5'),
+        saml_member.user_id(),
+        &IfMatch::version(saml_member.version()),
+    )
+    .await;
+    let mut tx = database.begin().await.unwrap();
+    coral_workspace::OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
+        .await
+        .unwrap();
+    coral_workspace::OrganizationModule::set_upstream_disabled_in_transaction(
+        &mut tx,
+        disabled_member.user_id(),
+        true,
+        UnixNanos::new(32),
+        &coral_workspace::TraceId::parse(&"a".repeat(32)).unwrap(),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    // Under `Invited` admission, removed Members must be refused (`NotInvited`)
+    // on both `provision_login` and `resolve_login`, leaving their Membership removed.
+    let oidc_retry = |at| {
+        VerifiedLogin::oidc(
+            "https://idp.example.test",
+            "sub-removed-oidc",
+            Some("OIDC"),
+            UnixNanos::new(at),
+        )
+    };
+    let saml_retry = VerifiedLogin::name_id("nid-removed-saml", Some("SAML"), UnixNanos::new(41));
+    assert_eq!(
+        invited_dir.provision_login(oidc_retry(40)).await.unwrap(),
+        LoginProvisioning::NotInvited
+    );
+    assert_eq!(
+        invited_dir.resolve_login(oidc_retry(40)).await.unwrap(),
+        crate::LoginResolution::Completed(LoginProvisioning::NotInvited)
+    );
+    assert_eq!(
+        invited_dir.provision_login(saml_retry).await.unwrap(),
+        LoginProvisioning::NotInvited
+    );
+    organization
+        .resolve_user_authority(oidc_member.user_id())
+        .await
+        .unwrap_err();
+    organization
+        .resolve_user_authority(saml_member.user_id())
+        .await
+        .unwrap_err();
+
+    // A suspended current Member still gets `Disabled` (not `NotInvited`).
+    assert_eq!(
+        invited_dir
+            .provision_login(VerifiedLogin::oidc(
+                "https://idp.example.test",
+                "sub-disabled-oidc",
+                Some("Disabled"),
+                UnixNanos::new(42),
+            ))
+            .await
+            .unwrap(),
+        LoginProvisioning::Disabled
+    );
+
+    // Under `Open` admission, a removed Member can still rejoin their stable User ID.
+    assert_eq!(
+        open_dir.provision_login(oidc_retry(43)).await.unwrap(),
+        LoginProvisioning::Provisioned(oidc_member.user_id().clone())
+    );
+    organization
+        .resolve_user_authority(oidc_member.user_id())
+        .await
+        .unwrap();
+}
