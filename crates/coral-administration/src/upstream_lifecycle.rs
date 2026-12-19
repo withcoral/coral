@@ -226,9 +226,13 @@ impl UpstreamLifecycleWorkflow {
                     return Ok(MemberSyncOutcome::NotFound);
                 }
                 // A sole designated Workspace Owner cannot be removed without
-                // a transfer target; suspend them instead so no Workspace is
-                // orphaned.
-                Err(Error::Workspace(coral_workspace::Error::OwnerTransferRequired)) => {}
+                // a transfer target, and the last Organization Owner cannot be
+                // removed; suspend them instead so neither a Workspace nor the
+                // Organization is left without an Owner.
+                Err(Error::Workspace(
+                    coral_workspace::Error::OwnerTransferRequired
+                    | coral_workspace::Error::LastOrganizationOwner,
+                )) => {}
                 Err(error) => {
                     let _rollback = tx.rollback().await;
                     return Err(LifecycleError::Administration(error));

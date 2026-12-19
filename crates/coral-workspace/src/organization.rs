@@ -1167,9 +1167,16 @@ pub(crate) async fn prepare_unjoined_invitation_removal(
             crate::Denial::OrganizationOwnerRequired,
         ));
     }
-    repository::hold_membership(tx, user)
+    let membership = repository::hold_membership(tx, user)
         .await?
         .ok_or(Error::OrganizationMembershipNotFound)?;
+    if membership.role() == OrganizationRole::Owner {
+        let other_enabled_owners =
+            repository::enabled_owner_count(tx).await? - i64::from(membership.enabled());
+        if other_enabled_owners < 1 {
+            return Err(Error::LastOrganizationOwner);
+        }
+    }
     Ok(())
 }
 
