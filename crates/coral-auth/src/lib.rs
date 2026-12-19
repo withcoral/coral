@@ -330,7 +330,7 @@ pub enum LoginAdmission {
     /// Any verified login provisions a User.
     #[default]
     Open,
-    /// Only an existing User, the configured bootstrap Owner, or an unjoined
+    /// Only a current Member, the configured bootstrap Owner, or an unjoined
     /// invited Member matched on verified email is admitted.
     Invited,
 }
@@ -344,7 +344,7 @@ pub enum LoginProvisioning {
     IssuerMismatch,
     /// Coral-side disablement persists across otherwise valid logins.
     Disabled,
-    /// Invite-only admission refused an uninvited first sign-in.
+    /// Invite-only admission refused an uninvited or removed User.
     NotInvited,
     /// The Coral User ID names no current Organization Member.
     NoOrganizationMembership,
@@ -410,7 +410,7 @@ pub enum TransactionLogin {
     },
     /// Subject is bound to another issuer; caller must roll back so no link commits.
     IssuerMismatch,
-    /// Invite-only admission refused an uninvited first sign-in; caller must roll back.
+    /// Invite-only admission refused an uninvited or removed User; caller must roll back.
     NotInvited,
     /// The Coral User ID names no current Organization Member; caller must roll back.
     NoOrganizationMembership,
@@ -979,6 +979,14 @@ impl UserDirectory {
                 if issuer_conflicts(transaction, &user_id, upstream.oidc_issuer).await? {
                     return Ok(TransactionLoginResolution::Completed(
                         TransactionLogin::IssuerMismatch,
+                    ));
+                }
+                if self.admission != LoginAdmission::Open
+                    && !bootstrap_owner
+                    && !hold_current_membership_if_present(transaction, &user_id).await?
+                {
+                    return Ok(TransactionLoginResolution::Completed(
+                        TransactionLogin::NotInvited,
                     ));
                 }
                 repository::record_login(transaction, &user_id, &upstream, occurred_at).await?;
