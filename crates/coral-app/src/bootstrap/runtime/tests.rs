@@ -1078,7 +1078,27 @@ async fn lifecycle_http_bearer_authentication_rotation_and_status_mapping() {
         .unwrap();
     assert_eq!(untouched, serde_json::json!({ "outcome": "not_found" }));
 
-    // Both primary and rotated tokens are admitted.
+    // Both primary and rotated tokens are admitted. Keep a second enabled
+    // Organization Owner on record so removing `invited-owner@example.test`
+    // does not fall back to suspension for the last Organization Owner.
+    let keeper: serde_json::Value = client
+        .post(format!("{base}/lifecycle/v1/owners/designate"))
+        .bearer_auth(token_primary)
+        .json(&serde_json::json!({
+            "email": "keeper-owner@example.test",
+            "name": "Keeper Owner"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        keeper.get("outcome").and_then(serde_json::Value::as_str),
+        Some("created")
+    );
+
     let created: serde_json::Value = client
         .post(format!("{base}/lifecycle/v1/owners/designate"))
         .bearer_auth(token_primary)

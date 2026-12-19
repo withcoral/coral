@@ -28,8 +28,8 @@ pub enum AccessRemovalTarget<'a> {
     },
     /// Remove an unjoined email invitation whose upstream directory invitation
     /// was removed. Requires [`OrganizationModule::upstream_lifecycle_context`]
-    /// and refuses to remove the last Organization Owner or orphan a Workspace
-    /// whose sole designated Owner is `user`.
+    /// and refuses to remove an Organization Owner when no other enabled Owner
+    /// exists or orphan a Workspace whose sole designated Owner is `user`.
     UnjoinedInvitation {
         /// Invited User with no upstream identifier.
         user: &'a UserId,

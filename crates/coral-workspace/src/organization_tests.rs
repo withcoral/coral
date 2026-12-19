@@ -977,6 +977,10 @@ async fn unjoined_invitation_removal_succeeds_without_an_enabled_owner_and_prote
 // current, even when already suspended) Organization Owner, which would drop
 // `enabled_owner_count` to zero by removal or flip `has_owner` back to false.
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "covers enabled refusal, suspended refusal with state snapshots, and removal once another Owner exists"
+)]
 async fn unjoined_invitation_removal_protects_last_organization_owner() {
     let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
     let database = fixture.database();
@@ -1013,7 +1017,52 @@ async fn unjoined_invitation_removal_protects_last_organization_owner() {
     let lifecycle_ctx =
         OrganizationModule::upstream_lifecycle_context(UnixNanos::new(10), trace_id.clone());
 
-    // Removing the sole enabled Organization Owner is refused.
+    let snapshot_state = async || {
+        use sea_query::{Alias, Expr, ExprTrait as _, Order, Query};
+
+        let authority: Option<(i64, String, i64, i64)> = database
+            .fetch_optional(
+                Query::select()
+                    .columns([
+                        Alias::new("revision"),
+                        Alias::new("role"),
+                        Alias::new("upstream_disabled"),
+                        Alias::new("removed"),
+                    ])
+                    .from(Alias::new("organization_authority_records"))
+                    .and_where(
+                        Expr::col(Alias::new("user_id"))
+                            .eq(invited_owner.actor().user_id().as_str()),
+                    )
+                    .to_owned(),
+            )
+            .await
+            .unwrap();
+        let events: Vec<(String, String, String)> = database
+            .fetch_all(
+                Query::select()
+                    .columns([
+                        Alias::new("id"),
+                        Alias::new("target_user_id"),
+                        Alias::new("action"),
+                    ])
+                    .from(Alias::new("organization_lifecycle_events"))
+                    .order_by(Alias::new("occurred_at_unix_nanos"), Order::Asc)
+                    .order_by(Alias::new("id"), Order::Asc)
+                    .to_owned(),
+            )
+            .await
+            .unwrap();
+        (authority, events)
+    };
+
+    // Removing the sole enabled Organization Owner is refused without mutating
+    // the target Membership or recording any lifecycle Event.
+    let (membership_before_enabled, _) = organization
+        .inspect_current_membership(invited_owner.actor())
+        .await
+        .unwrap();
+    let state_before_enabled = snapshot_state().await;
     let err = crate::tests::remove_access(
         &workspaces,
         &lifecycle_ctx,
@@ -1028,10 +1077,18 @@ async fn unjoined_invitation_removal_protects_last_organization_owner() {
         "{err:?}"
     );
     assert!(organization.has_owner().await.unwrap());
+    let (membership_after_enabled, _) = organization
+        .inspect_current_membership(invited_owner.actor())
+        .await
+        .unwrap();
+    assert_eq!(membership_after_enabled, membership_before_enabled);
+    assert_eq!(snapshot_state().await, state_before_enabled);
 
     // Even after suspending the sole Owner first, removing them is still
-    // refused so `has_owner` cannot flip back to false.
+    // refused without mutating their Membership or lifecycle Events so
+    // `has_owner` cannot flip back to false.
     set_upstream(&database, invited_owner.actor().user_id(), true, 11).await;
+    let state_before_suspended = snapshot_state().await;
     let err = crate::tests::remove_access(
         &workspaces,
         &lifecycle_ctx,
@@ -1046,6 +1103,7 @@ async fn unjoined_invitation_removal_protects_last_organization_owner() {
         "{err:?}"
     );
     assert!(organization.has_owner().await.unwrap());
+    assert_eq!(snapshot_state().await, state_before_suspended);
 
     // Once another enabled Organization Owner exists, removal succeeds.
     designate_owner(&database, first_owner.actor().user_id(), 12).await;
@@ -1059,6 +1117,14 @@ async fn unjoined_invitation_removal_protects_last_organization_owner() {
     .await
     .unwrap();
     assert!(organization.has_owner().await.unwrap());
+    assert!(matches!(
+        organization
+            .resolve_user_authority(invited_owner.actor().user_id())
+            .await,
+        Err(crate::Error::PermissionDenied(
+            crate::Denial::NoOrganizationMembership
+        ))
+    ));
 }
 
 #[tokio::test]
