@@ -102,17 +102,22 @@ export function useActivityTrace(
   if (concealed ? !restoring : restoring && (!root || settled)) setRestoring(concealed)
 
   const prefer = useRef<TracePreference[]>([])
-  // The read in flight, with the fetcher's data from before it. A quick load can start and
-  // end between two renders, so only new data, not a state change, says it has answered.
-  // `listed`: what the list held when it left. `marked`: later evidence came while it was
-  // on its way.
+  // The read in flight. `endedBefore`: how many reads had ended when it left, so its load has
+  // ended once one more has. `before`: the fetcher's data then, which a load that ends without
+  // an answer leaves. `listed`: what the list held when it left. `marked`: later evidence came
+  // while it was on its way.
   const flight = useRef<{
     epoch: number
     request: TraceRequest
+    endedBefore: number
     before: unknown
     listed: Held['page']
     marked: boolean
   } | null>(null)
+  // How many reads have ended. Its change makes React commit a render when a read ends, so
+  // the answer effect runs then: the renders that see the fetcher's answer can be ones that
+  // React bails out of.
+  const [ended, setEnded] = useState(0)
   // An answer joined the trace in this commit, so this render's store still lacks it.
   const joining = useRef(false)
   const path = activityLoaderPath(page)
@@ -187,14 +192,23 @@ export function useActivityTrace(
 
   // The answer to the read in flight joins the trace that asked for it. An answer for a
   // root you left, or from before the page was concealed, is dropped: the trace that shows
-  // now starts its own read at once.
+  // now starts its own read at once. It runs after every commit: a render that React bails
+  // out of drops its effects, and the commit after it can change nothing else this effect
+  // reads, as the fetcher keeps its data outside React's state.
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- It sets state once for each read: it clears the read in flight first.
   useEffect(() => {
     const asked = flight.current
-    if (!asked || fetchState !== 'idle' || fetchData === asked.before) return
+    if (!asked || asked.endedBefore === ended) return
+    // React Router stops a fetcher's load when the page revalidates or submits a form, and
+    // loads the fetcher again itself. The stopped load ends with the fetcher's data as it was,
+    // and the router's load answers the read, so the read waits for new data. The fetcher's
+    // state can still read idle then, as React has not yet rendered that it loads again.
+    if (fetchData === asked.before) return
     flight.current = null
     if (latest.current.epoch !== asked.epoch) return
     // The next read waits for the store this answer makes.
     joining.current = true
+    // This render came after the load ended, so the fetcher holds its answer.
     const answer = fetchedActivityPage(fetchData)
     setHeld((value) => {
       if (value?.epoch !== asked.epoch) return value
@@ -210,7 +224,7 @@ export function useActivityTrace(
     // asks at the rate of the marks, so a list that never stops changing costs no more,
     // and it asks once: when the evidence stops, so do the reads.
     if (asked.marked || !samePage(asked.listed, latest.current.page)) markSoon(true)
-  }, [fetchState, fetchData, markSoon])
+  })
 
   // One read at a time, until the trace asks for nothing more.
   useEffect(() => {
@@ -221,14 +235,15 @@ export function useActivityTrace(
     flight.current = {
       epoch,
       request,
+      endedBefore: ended,
       before: fetchData,
       listed: latest.current.page,
       marked: false,
     }
     const query = traceQuery(store, request)
     query.set(activityPageFetchKey, 'page')
-    void load(`${path}?${query}`)
-  }, [store, epoch, concealed, load, fetchState, fetchData, path])
+    void load(`${path}?${query}`).then(() => setEnded((count) => count + 1))
+  }, [store, epoch, concealed, load, fetchState, fetchData, path, ended])
 
   const retry = useCallback(
     () =>

@@ -1,7 +1,8 @@
 /** @vitest-environment happy-dom */
 import { act, render, screen, waitFor } from '@testing-library/react'
-import { createMemoryRouter, RouterProvider, useLoaderData } from 'react-router'
-import { useEffect, useMemo, useState } from 'react'
+import { createMemoryRouter, RouterProvider, useFetcher, useLoaderData } from 'react-router'
+import { use, useEffect, useMemo, useReducer, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import type { ActivityPage } from '@/views/activity/types'
 import { loadActivityPage } from './activity-page-fetch'
@@ -12,6 +13,12 @@ import {
   useActivityTrace,
 } from './activity-trace-reader'
 import { call, coral, runRow, task, type Row } from './activity-trace.test-support'
+
+const never = new Promise<never>(() => {})
+function Suspending() {
+  if (useFetcher({ key: 'activity-trace' }).state === 'loading') use(never)
+  return null
+}
 
 /**
  * Mounts a trace reader on a route whose loader is `source`, as the Activity route is. The
@@ -24,11 +31,17 @@ function mount(
   {
     listed,
     answerMs,
+    suspends,
   }: {
     /** What the list itself expands, so its page holds those windows. */
     listed?: string[]
     /** How long each answer takes. Coral gives it when the read arrives. */
     answerMs?: number
+    /**
+     * A part of the page suspends while the trace loads, so React commits no render in which
+     * it loads: the router's update for a read shows only with the read's answer.
+     */
+    suspends?: boolean
   } = {},
 ) {
   let report!: () => void
@@ -36,6 +49,7 @@ function mount(
   let conceal!: (hidden: boolean) => void
   let snapshot!: () => void
   let repage!: () => void
+  let renderUnchanged!: () => void
   const list = () =>
     source.load(new URLSearchParams((listed ?? []).map((name) => ['expand', name])))
   // The reads the test holds in flight until it lets them answer.
@@ -46,12 +60,17 @@ function mount(
   } | null = null
   const shown: { reader: ReturnType<typeof useActivityTrace> } = { reader: null }
   const requests: URLSearchParams[] = []
+  // The read the page revalidates on as it arrives, before React renders that it loads.
+  let interrupting: ((query: URLSearchParams) => boolean) | null = null
   function Reader() {
     const loaded = useLoaderData<ActivityPage>()
     const [evidence, setEvidence] = useState(0)
     const [root, setRoot] = useState(first)
     const [hidden, setHidden] = useState(false)
     const [pushed, setPushed] = useState<ActivityPage | null>(null)
+    // Keeps its state, so React renders the page and then bails out, as it does when a store
+    // the page reads, such as a Jotai atom, tells it of a change that leaves its value.
+    const [, renderAgain] = useReducer((count: number) => count, 0)
     useEffect(() => {
       report = () => setEvidence((value) => value + 1)
       open = setRoot
@@ -61,6 +80,7 @@ function mount(
         setEvidence((value) => value + 1)
       }
       repage = () => setPushed(list())
+      renderUnchanged = renderAgain
     }, [])
     const shownPage = pushed ?? loaded
     // Observation lost its authority: the page hides its list.
@@ -69,17 +89,19 @@ function mount(
       [shownPage, hidden],
     )
     const reader = useActivityTrace(page, root, evidence)
+    const fetching = useFetcher({ key: 'activity-trace' }).state
     useEffect(() => {
       shown.reader = reader
     })
     const progress = reader && traceProgress(reader.store)
     return (
-      <output>
+      <output data-fetcher={fetching}>
         {reader?.store.failed
           ? 'failed'
           : progress
             ? `${progress.loaded}/${progress.total}${progress.complete ? ' complete' : ''}`
             : 'none'}
+        {suspends && <Suspending />}
       </output>
     )
   }
@@ -92,6 +114,11 @@ function mount(
           const query = new URL(request.url).searchParams
           if (query.get('load') !== 'page') return list()
           requests.push(query)
+          if (interrupting?.(query)) {
+            interrupting = null
+            // React renders the router's update for this read in a later task.
+            queueMicrotask(() => void router.revalidate())
+          }
           return loadActivityPage(request, async () => {
             if (answerMs) {
               const slow = source.load(query)
@@ -121,6 +148,12 @@ function mount(
     snapshot: () => act(async () => snapshot()),
     /** The list's page changes for another record, with no evidence for this root. */
     repage: () => act(async () => repage()),
+    /** The page renders again at once with nothing changed, outside the router's update. */
+    renderUnchanged: () => flushSync(() => renderUnchanged()),
+    /** The page revalidates as the read `when` picks arrives, before React shows it loading. */
+    interrupt: (when: (query: URLSearchParams) => boolean) => {
+      interrupting = when
+    },
     /** You open another top-level record. */
     open: (root: string) => act(async () => open(root)),
     /** The page is concealed, as after observation lost its authority, or shows again. */
@@ -182,6 +215,62 @@ it('reads the root you open while a read of the root you left is in flight', asy
   expect(view.reader().store.root).toBe(other.name)
   // The answer you no longer need joined nothing.
   expect(traceChildren(view.reader().store, a.name)).toEqual([])
+})
+
+// Catches: a read whose answer a render that React bailed out of saw first, waited for
+// forever. The task drawer then showed a Task's runs without the records under them.
+it('reads on after a render that changes nothing saw an answer first', async () => {
+  const a = runRow('a')
+  const view = mount(coral({ [task.name]: [a], [a.name]: [call(a, 0)] }))
+  // Each answer reaches the fetcher before React renders the router's update for it.
+  view.router.subscribe((state) => {
+    if (state.fetchers.get('activity-trace')?.state === 'idle') view.renderUnchanged()
+  })
+  await view.shows('2/2 complete')
+})
+
+// Catches: a read that a revalidation interrupted, taken as answered by what the fetcher held
+// before it, read a third time because the router's own reload of it was ignored, or waited for
+// forever because a render that React bailed out of saw that reload's answer first. React Router
+// aborts a fetcher's load when the page revalidates or submits a form, so the load ends without
+// an answer, and loads the fetcher again itself. The abort can come before React renders that
+// the fetcher loads, and then the fetcher shows idle when the load ends. React can also show
+// the reload only with its answer, so the fetcher shows idle throughout.
+it.each([
+  { when: 'after React shows the read loading', early: false, suspends: false },
+  { when: 'before React shows the read loading', early: true, suspends: false },
+  { when: 'that React never shows loading', early: true, suspends: true },
+])('reads on when a revalidation interrupts a read $when', async ({ early, suspends }) => {
+  const a = runRow('a')
+  const source = coral({
+    [task.name]: [a],
+    [a.name]: Array.from({ length: 250 }, (_, index) => call(a, index)),
+  })
+  const view = mount(source, task.name, { suspends })
+  view.router.subscribe((state) => {
+    if (state.fetchers.get('activity-trace')?.state === 'idle') view.renderUnchanged()
+  })
+  const secondWindow = (query: URLSearchParams) => query.get(`offset.${a.name}`) === '100'
+  const release = view.hold(secondWindow)
+  if (early) view.interrupt(secondWindow)
+  await waitFor(() => expect(view.requests.at(-1)?.get(`offset.${a.name}`)).toBe('100'))
+  // The revalidation loads the fetcher again, and the hold keeps that load too.
+  if (!early) {
+    // This row's order: React has rendered the read loading. The router's own state shows it
+    // loading before React renders it.
+    await waitFor(() =>
+      expect(screen.getByRole('status')).toHaveAttribute('data-fetcher', 'loading'),
+    )
+    await act(async () => {
+      void view.router.revalidate()
+    })
+  }
+  await waitFor(() => expect(view.requests.filter(secondWindow)).toHaveLength(2))
+  await act(async () => release())
+  await view.shows('251/251 complete')
+  await waitFor(() => expect(traceChildren(view.reader().store, a.name)).toHaveLength(250))
+  // The interrupted read and the router's reload of it.
+  expect(view.requests.filter(secondWindow)).toHaveLength(2)
 })
 
 it('reads nothing without a root', async () => {
