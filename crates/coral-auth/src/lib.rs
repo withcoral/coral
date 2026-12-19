@@ -344,7 +344,7 @@ pub enum LoginProvisioning {
     IssuerMismatch,
     /// Coral-side disablement persists across otherwise valid logins.
     Disabled,
-    /// Invite-only admission refused an uninvited first sign-in.
+    /// Invite-only admission refused an uninvited or removed User.
     NotInvited,
     /// The Coral User ID names no current Organization Member.
     NoOrganizationMembership,

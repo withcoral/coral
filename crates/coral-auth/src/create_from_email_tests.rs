@@ -522,7 +522,8 @@ async fn invited_admission_refuses_removed_members_while_keeping_disabled_and_bo
         .with_login_admission(LoginAdmission::Invited);
     let open_dir = UserDirectory::new(database.clone()).with_bootstrap_owner(bootstrap_sub);
 
-    // Bootstrap Owner provisions under `Invited` admission.
+    // Bootstrap Owner provisions under `Invited` admission, and a subsequent
+    // sign-in (matching `Located::Existing`) remains admitted.
     let LoginProvisioning::Provisioned(owner_id) = invited_dir
         .provision_login(VerifiedLogin::oidc(
             "https://idp.example.test",
@@ -535,6 +536,18 @@ async fn invited_admission_refuses_removed_members_while_keeping_disabled_and_bo
     else {
         panic!("expected bootstrap owner");
     };
+    assert_eq!(
+        invited_dir
+            .provision_login(VerifiedLogin::oidc(
+                "https://idp.example.test",
+                "sub-owner",
+                Some("Owner"),
+                UnixNanos::new(10),
+            ))
+            .await
+            .unwrap(),
+        LoginProvisioning::Provisioned(owner_id.clone())
+    );
     let owner = organization
         .resolve_user_authority(&owner_id)
         .await
@@ -660,16 +673,76 @@ async fn invited_admission_refuses_removed_members_while_keeping_disabled_and_bo
     tx.commit().await.unwrap();
 
     // Under `Invited` admission, removed Members must be refused (`NotInvited`)
-    // on both `provision_login` and `resolve_login`, leaving their Membership removed.
+    // on both `provision_login` and `resolve_login`, leaving persisted login
+    // metadata, profiles, Memberships, and lifecycle Events unchanged.
+    let persisted_snapshot = async || {
+        type UserRow = (String, Option<String>, Option<i64>);
+        type ProfileRow = (String, Option<String>, Option<String>, Option<i64>);
+        type MembershipRow = (String, i64, String, i64, i64);
+        type EventRow = (String, String, String);
+
+        let mut snap = database.begin_read_snapshot().await.unwrap();
+        let empty = || sea_query::Values(Vec::new());
+        let user_rows: Vec<UserRow> = snap
+            .fetch_all_sql(
+                "SELECT user_id, display_name, last_login_at_unix_nanos \
+                 FROM users ORDER BY user_id",
+                empty(),
+            )
+            .await
+            .unwrap();
+        let profile_rows: Vec<ProfileRow> = snap
+            .fetch_all_sql(
+                "SELECT user_id, name, email, observed_at \
+                 FROM user_profiles ORDER BY user_id",
+                empty(),
+            )
+            .await
+            .unwrap();
+        let membership_rows: Vec<MembershipRow> = snap
+            .fetch_all_sql(
+                "SELECT user_id, revision, role, upstream_disabled, removed \
+                 FROM organization_authority_records ORDER BY user_id",
+                empty(),
+            )
+            .await
+            .unwrap();
+        let event_rows: Vec<EventRow> = snap
+            .fetch_all_sql(
+                "SELECT id, target_user_id, action \
+                 FROM organization_lifecycle_events ORDER BY occurred_at_unix_nanos, id",
+                empty(),
+            )
+            .await
+            .unwrap();
+        snap.rollback().await.unwrap();
+        (user_rows, profile_rows, membership_rows, event_rows)
+    };
+
     let oidc_retry = |at| {
         VerifiedLogin::oidc(
             "https://idp.example.test",
             "sub-removed-oidc",
-            Some("OIDC"),
+            Some("OIDC Changed"),
             UnixNanos::new(at),
         )
+        .with_profile(VerifiedUserProfile::new(
+            Some("OIDC Changed"),
+            Some("changed-oidc@example.test"),
+            Some(true),
+            None,
+        ))
     };
-    let saml_retry = VerifiedLogin::name_id("nid-removed-saml", Some("SAML"), UnixNanos::new(41));
+    let saml_retry =
+        VerifiedLogin::name_id("nid-removed-saml", Some("SAML Changed"), UnixNanos::new(41))
+            .with_profile(VerifiedUserProfile::new(
+                Some("SAML Changed"),
+                Some("changed-saml@example.test"),
+                None,
+                None,
+            ));
+
+    let before_retries = persisted_snapshot().await;
     assert_eq!(
         invited_dir.provision_login(oidc_retry(40)).await.unwrap(),
         LoginProvisioning::NotInvited
@@ -682,14 +755,23 @@ async fn invited_admission_refuses_removed_members_while_keeping_disabled_and_bo
         invited_dir.provision_login(saml_retry).await.unwrap(),
         LoginProvisioning::NotInvited
     );
-    organization
-        .resolve_user_authority(oidc_member.user_id())
-        .await
-        .unwrap_err();
-    organization
-        .resolve_user_authority(saml_member.user_id())
-        .await
-        .unwrap_err();
+    assert_eq!(persisted_snapshot().await, before_retries);
+    assert!(matches!(
+        organization
+            .resolve_user_authority(oidc_member.user_id())
+            .await,
+        Err(coral_workspace::Error::PermissionDenied(
+            coral_workspace::Denial::NoOrganizationMembership
+        ))
+    ));
+    assert!(matches!(
+        organization
+            .resolve_user_authority(saml_member.user_id())
+            .await,
+        Err(coral_workspace::Error::PermissionDenied(
+            coral_workspace::Denial::NoOrganizationMembership
+        ))
+    ));
 
     // A suspended current Member still gets `Disabled` (not `NotInvited`).
     assert_eq!(
@@ -714,4 +796,56 @@ async fn invited_admission_refuses_removed_members_while_keeping_disabled_and_bo
         .resolve_user_authority(oidc_member.user_id())
         .await
         .unwrap();
+
+    // Even if the configured bootstrap Owner is removed after another Owner is
+    // promoted, the bootstrap Owner can still rejoin under `Invited` admission.
+    let (rejoined_mem, _) = organization
+        .inspect_current_membership(
+            &organization
+                .resolve_user_authority(oidc_member.user_id())
+                .await
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    organization
+        .set_role(
+            &change(owner.clone(), 44, '6'),
+            oidc_member.user_id(),
+            &IfMatch::version(rejoined_mem.version()),
+            OrganizationRole::Owner,
+        )
+        .await
+        .unwrap();
+    let (owner_mem, _) = organization
+        .inspect_current_membership(&owner)
+        .await
+        .unwrap();
+    remove_organization_member(
+        database.clone(),
+        &change(owner.clone(), 45, '7'),
+        &owner_id,
+        &IfMatch::version(owner_mem.version()),
+    )
+    .await;
+    assert_eq!(
+        invited_dir
+            .provision_login(VerifiedLogin::oidc(
+                "https://idp.example.test",
+                "sub-owner",
+                Some("Owner"),
+                UnixNanos::new(46),
+            ))
+            .await
+            .unwrap(),
+        LoginProvisioning::Provisioned(owner_id.clone())
+    );
+    assert_eq!(
+        organization
+            .resolve_user_authority(&owner_id)
+            .await
+            .unwrap()
+            .organization_role(),
+        Some(OrganizationRole::Owner)
+    );
 }
