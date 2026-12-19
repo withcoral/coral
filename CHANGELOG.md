@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.20.0](https://github.com/withcoral/coral/compare/v1.19.0...v1.20.0) (2026-12-19)
+
+
+### Features
+
+* **chart:** accept built-in sign-in and lead the docs with Built-in Sign-in ([#4055](https://github.com/withcoral/coral/issues/4055)) ([53169a4](https://github.com/withcoral/coral/commit/53169a43cdc612bb8c372bd95fe892355511ee60))
+* **release:** push each release to both AWS Marketplace listings in one run ([#4065](https://github.com/withcoral/coral/issues/4065)) ([f0d53ef](https://github.com/withcoral/coral/commit/f0d53eff00405e6607269e3248780a9643aaa20f))
+* **release:** sign the tested Helm chart and images as one Coral release ([#4043](https://github.com/withcoral/coral/issues/4043)) ([f77c08a](https://github.com/withcoral/coral/commit/f77c08a975549e4819d2c67ed55e6d1a01df9508))
+* **ui:** merge Appearance and Notifications into one Preferences page ([#4063](https://github.com/withcoral/coral/issues/4063)) ([f0a8ffb](https://github.com/withcoral/coral/commit/f0a8ffb766436f4d304093bb186923cb32a17e10))
+* **ui:** open the organization's menu from the top of the sidebar in Cloud ([#4064](https://github.com/withcoral/coral/issues/4064)) ([082f59c](https://github.com/withcoral/coral/commit/082f59c3178d79ff07d747f74b85fdeb4a957c55))
+
+
+### Bug Fixes
+
+* **auth:** protect the last Organization Owner from unjoined invitation removal ([#4076](https://github.com/withcoral/coral/issues/4076)) ([eed8840](https://github.com/withcoral/coral/commit/eed884085c1f8916c1b58dd1170b930c9326701d))
+* **auth:** refuse removed Members under invite-only admission ([#4077](https://github.com/withcoral/coral/issues/4077)) ([1b432e2](https://github.com/withcoral/coral/commit/1b432e2dc6fb89c239f8e398ac1870d7d556dfcc))
+* **providers:** preserve discovered MCP OAuth metadata on current configuration edits ([#4061](https://github.com/withcoral/coral/issues/4061)) ([6f28db6](https://github.com/withcoral/coral/commit/6f28db6e703ee7e9f53bc5689b617437da1afe1d))
+
 ## [1.19.0](https://github.com/withcoral/coral/compare/v1.18.1...v1.19.0) (2026-12-18)
 
 
