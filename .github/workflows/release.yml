@@ -865,10 +865,6 @@ jobs:
     name: Build, test and sign the runtime, Run Executor and coral-web images
     needs: validate
     runs-on: blacksmith-8vcpu-ubuntu-2404
-    # Only for its secrets: a deployment would post to Slack.
-    environment:
-      name: release
-      deployment: false
     timeout-minutes: 90
     permissions:
       contents: read
