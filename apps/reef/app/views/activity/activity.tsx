@@ -472,10 +472,10 @@ export function Activity({
   // The top-level record whose waterfall shows. A glimpse lists roots only.
   const rootName = glimpse ? null : openRoot(page)
   // A Task heads its own waterfall, whose header states its details: selecting it while
-  // its waterfall shows opens no details. Without a waterfall, as when Coral returns no
-  // history for the link, the details state that.
+  // its own waterfall shows opens no details. Without a waterfall, as when Coral returns
+  // no history for the link, the details state that.
   const railSelected =
-    selected !== null && TASK_NAME.test(selected) && rootName !== null ? null : selected
+    selected !== null && TASK_NAME.test(selected) && rootName === selected ? null : selected
   // Every detail panel names its own record, so it holds the controls of the details.
   const ownHeader = !page.unavailable && Boolean(page.detail)
   // A request review narrows the details to one decision; name it apart from a record glimpse.

@@ -10,6 +10,7 @@ import { ProviderMarksContext } from './call-tool'
 import { rowLabel } from './record'
 import { ActionReviewSession } from '../actions/review'
 import { activityPage, approvalRequest, run as waiting, taskRow, workspace } from './fixtures'
+import { mergeActivityPage, openActivityList } from '@/lib/activity-list'
 import { absorbPage, openTrace, receiveTrace, type ActivityTraceStore } from '@/lib/activity-trace'
 import type { ActivityPage, ActivityRow, ActivityViewProps } from './types'
 
@@ -1124,6 +1125,24 @@ it.each([
     },
   ],
   [
+    'a link to an expired Task that also expands an existing Task',
+    `/activity?expand=${encodeURIComponent(`${workspace}/tasks/expired`)}&expand=${encodeURIComponent(goal.name)}&record=${encodeURIComponent(`${workspace}/tasks/expired`)}`,
+    {
+      expanded: [`${workspace}/tasks/expired`, goal.name],
+      selected: `${workspace}/tasks/expired`,
+      unavailable: true,
+    },
+  ],
+  [
+    'a direct link to an expired Task beside another expanded Task',
+    `/activity?expand=${encodeURIComponent(goal.name)}&record=${encodeURIComponent(`${workspace}/tasks/expired`)}`,
+    {
+      expanded: [goal.name],
+      selected: `${workspace}/tasks/expired`,
+      unavailable: true,
+    },
+  ],
+  [
     'a direct link to an expired standalone Run',
     `/activity?record=${encodeURIComponent(`${workspace}/runs/expired`)}`,
     { selected: `${workspace}/runs/expired`, unavailable: true },
@@ -1137,3 +1156,48 @@ it.each([
     expect(within(drawer).queryByText(goal.intent)).toBeNull()
   },
 )
+
+// Catches: `mergeActivityPage` retaining the previously loaded Task row in `rows` and
+// keeping an expired Task's feedback or header visible after Coral reports it unavailable.
+it('clears an open Task and its feedback once a merged snapshot reports it unavailable', () => {
+  const feedback = 'Paid 3 invoices.'
+  const initial = activityPage({
+    rows: [goal],
+    expanded: [goal.name],
+    selected: goal.name,
+    selectedRow: goal,
+    detail: { kind: 'task', task: goal, feedback },
+  })
+  const initialStore = absorbPage(openTrace(goal.name), initial)
+  expect(initialStore.taskDetail?.feedback).toBe(feedback)
+
+  const snapshot = activityPage({
+    rows: [],
+    expanded: [goal.name],
+    selected: goal.name,
+    selectedRow: null,
+    detail: null,
+    unavailable: true,
+  })
+  const list = mergeActivityPage(openActivityList(initial), snapshot, { retained: false })!
+  const mergedPage: ActivityPage = { ...snapshot, rows: list.rows, branches: list.branches }
+  const nextStore = absorbPage(initialStore, mergedPage)
+
+  renderRoute(
+    <Activity
+      page={mergedPage}
+      trace={{
+        store: nextStore,
+        retry: () => {},
+        prefer: () => {},
+      }}
+    />,
+    {
+      entry: `/activity?expand=${encodeURIComponent(goal.name)}&record=${encodeURIComponent(goal.name)}`,
+    },
+  )
+  const drawer = screen.getByRole('dialog', { name: 'Task activity' })
+  expect(within(drawer).getAllByText('This history is unavailable.')).toHaveLength(1)
+  expect(within(drawer).queryByText(feedback)).toBeNull()
+  expect(within(drawer).queryByText(goal.intent)).toBeNull()
+})

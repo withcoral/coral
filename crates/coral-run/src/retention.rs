@@ -3,7 +3,7 @@
 //! writers': its loop, the receiver of an outside request, and the sweeper.
 use crate::types::HeldRunId;
 use crate::{Error, RunId, RunState, run_repository};
-use coral_db::{Transaction, UnixNanos};
+use coral_db::{Page, PageRequest, Transaction, UnixNanos};
 use coral_workspace::{Principal, WorkspaceId};
 
 /// One terminal Run row at or before a retention cutoff, carrying its raw
@@ -64,8 +64,9 @@ impl TerminalRunCandidate {
     }
 }
 
-/// Lists terminal Runs with `terminal_at_unix_nanos <= cutoff`, oldest first
-/// across Workspaces, after an optional `(terminal_at, id)` keyset cursor.
+/// Lists one forward page of terminal Runs with `terminal_at_unix_nanos <= cutoff`,
+/// oldest first across Workspaces, ordered by `(terminal_at, id)` in bytewise ID
+/// order.
 ///
 /// This is a selection filter only: callers still hold and recheck each unit
 /// before deletion. Each row decodes on its own so one corrupt row does not
@@ -77,10 +78,9 @@ impl TerminalRunCandidate {
 pub async fn terminal_before_in_transaction(
     transaction: &mut Transaction<'_>,
     cutoff: UnixNanos,
-    after: Option<(UnixNanos, &str)>,
-    limit: u32,
-) -> Result<Vec<TerminalRunCandidate>, Error> {
-    run_repository::terminal_before(transaction, cutoff, after, limit).await
+    page: &PageRequest<(UnixNanos, String)>,
+) -> Result<Page<TerminalRunCandidate, (UnixNanos, String)>, Error> {
+    run_repository::terminal_before(transaction, cutoff, page).await
 }
 
 /// Scope-bound retained Run evidence: a terminal Run's read while holding its

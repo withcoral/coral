@@ -63,10 +63,18 @@ interface Held {
   epoch: number
   store: ActivityTraceStore
   /** What the store last joined of a page. It joins once, so it never undoes a later read. */
-  page: Pick<ActivityPage, 'rows' | 'branches' | 'selectedRow'>
+  page: Pick<
+    ActivityPage,
+    'rows' | 'branches' | 'selectedRow' | 'selected' | 'unavailable' | 'detail'
+  >
 }
 const samePage = (a: Held['page'], b: Held['page']) =>
-  a.rows === b.rows && a.branches === b.branches && a.selectedRow === b.selectedRow
+  a.rows === b.rows &&
+  a.branches === b.branches &&
+  a.selectedRow === b.selectedRow &&
+  a.selected === b.selected &&
+  a.unavailable === b.unavailable &&
+  a.detail === b.detail
 
 /**
  * Reads everything under the top-level record `root` in the background, through the

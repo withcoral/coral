@@ -110,6 +110,10 @@ pub struct TaskModule {
     /// Dates what the Module and its commands record, and what they recheck
     /// a caller's authority by after transaction work.
     clock: Arc<dyn coral_db::Clock>,
+    /// Where a bounded History Expiry pass resumes on its next short-wait run
+    /// so skipped or refused candidates at the head of an index cannot starve
+    /// later due units.
+    pub(crate) expiry_resume: Arc<std::sync::Mutex<Option<retention::ExpiryResume>>>,
     #[cfg(test)]
     pub(crate) retention_control: Arc<crate::command_tests::Control>,
 }
@@ -123,6 +127,7 @@ impl TaskModule {
             database,
             workspaces,
             clock: Arc::new(coral_db::SystemClock),
+            expiry_resume: Arc::default(),
             #[cfg(test)]
             retention_control: Arc::default(),
         }
@@ -221,6 +226,23 @@ impl TaskModule {
     ) -> Result<(Task, PrincipalWorkspaceEvidence), Error> {
         self.hold_open(transaction, actor, workspace_id, task_id, concealed)
             .await
+    }
+
+    /// Advances `task_id`'s qualifying activity timestamp to at least `now` in
+    /// the caller's write transaction, which must already hold or scope the
+    /// Task.
+    ///
+    /// # Errors
+    ///
+    /// Returns persistence failure.
+    pub async fn record_activity_in_transaction(
+        &self,
+        transaction: &mut coral_db::Transaction<'_>,
+        workspace_id: &WorkspaceId,
+        task_id: &TaskId,
+        now: UnixNanos,
+    ) -> Result<(), Error> {
+        repository::touch(transaction, workspace_id, task_id, now).await
     }
 
     /// Checks that `actor` can still use the open Task it started, as

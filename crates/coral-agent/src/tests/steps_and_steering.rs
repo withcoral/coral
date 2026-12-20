@@ -612,3 +612,135 @@ async fn exec_records_sub_agent_origin_before_wait_even_when_turn_is_canceled() 
         Some(&expected)
     );
 }
+
+async fn wait_for_task_runs(lead: &Lead, task_id: &TaskId) {
+    let interactions = lead
+        .modules
+        .tasks
+        .interactions(&lead.actor, &lead.workspace_id, task_id, None, 10)
+        .await
+        .unwrap();
+    for interaction in interactions {
+        if let Some(run_id) = interaction.run {
+            let observed = lead
+                .modules
+                .runs
+                .observe(
+                    &lead.actor,
+                    &lead.workspace_id,
+                    &run_id,
+                    &coral_run::RunObservation::initial(Duration::from_secs(10)).unwrap(),
+                )
+                .await
+                .unwrap();
+            assert!(observed.state().is_terminal());
+        }
+    }
+}
+
+// Catches: resuming a Sub-agent from another Task leaving the Sub-agent's
+// owning Task activity unchanged so History Expiry deletes the active Turn.
+#[tokio::test]
+async fn continuing_a_sub_agent_from_another_task_protects_its_turn_from_history_expiry() {
+    let lead = Lead::new_with_manual_module_clock().await;
+    let start_at = NOON;
+    let tools = lead.tools();
+    let caller = lead.caller();
+
+    let task_a = lead
+        .modules
+        .tasks
+        .start(
+            &lead.actor,
+            &lead.workspace_id,
+            TaskIntent::parse("Originating Sub-agent Task").unwrap(),
+            start_at,
+        )
+        .await
+        .unwrap()
+        .id()
+        .clone();
+    Mock::given(any())
+        .respond_with(reply("First answer"))
+        .up_to_n_times(1)
+        .mount(&lead.model)
+        .await;
+    let (sub_agent_id, first) = lead.turn(&*tools, &task_a).await;
+    assert_eq!(field(&first, "state"), "completed", "{first}");
+    wait_for_task_runs(&lead, &task_a).await;
+
+    // 31 days later, resume the Sub-agent from Task B while holding the model reply.
+    let resume_at = start_at
+        .checked_add(coral_task::HISTORY_RETENTION)
+        .unwrap()
+        .checked_add(Duration::from_hours(24))
+        .unwrap();
+    lead.clock.set(resume_at);
+    let task_b = lead
+        .modules
+        .tasks
+        .start(
+            &lead.actor,
+            &lead.workspace_id,
+            TaskIntent::parse("Resuming Task").unwrap(),
+            resume_at,
+        )
+        .await
+        .unwrap()
+        .id()
+        .clone();
+    let (heard, release) = lead.hold_first_reply(reply("Second answer")).await;
+    let resumed = result(
+        call(
+            &*tools,
+            &caller,
+            "agent",
+            json!({
+                "task_id": task_b.as_str(),
+                "sub_agent_id": sub_agent_id,
+                "message": REPLY,
+                "wait_ms": 0,
+            }),
+        )
+        .await,
+    );
+    assert_eq!(field(&resumed, "state"), "running", "{resumed}");
+    heard.await.unwrap();
+
+    assert_eq!(
+        lead.modules
+            .tasks
+            .expire_history(resume_at, 500)
+            .await
+            .unwrap(),
+        coral_task::ExpiredHistory::default(),
+        "active Sub-agent Turn must protect its owning Task group"
+    );
+
+    release.send(()).unwrap();
+    let finished = result(
+        call(
+            &*tools,
+            &caller,
+            "agent",
+            json!({"sub_agent_id": sub_agent_id, "wait_ms": 30_000}),
+        )
+        .await,
+    );
+    assert_eq!(field(&finished, "state"), "completed", "{finished}");
+    assert_eq!(field(&finished, "answer"), "Second answer", "{finished}");
+
+    let before_new_cutoff = resume_at
+        .checked_add(coral_task::HISTORY_RETENTION)
+        .unwrap()
+        .checked_sub(Duration::from_nanos(1))
+        .unwrap();
+    assert_eq!(
+        lead.modules
+            .tasks
+            .expire_history(before_new_cutoff, 500)
+            .await
+            .unwrap(),
+        coral_task::ExpiredHistory::default()
+    );
+}

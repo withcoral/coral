@@ -76,22 +76,21 @@ fn expired_counts(metrics: &coral_telemetry::testing::MetricCapture) -> (f64, f6
     (groups, standalone)
 }
 
-async fn wait_for_terminal_in(
-    fixture: &Fixture,
-    workspace: &coral_workspace::WorkspaceId,
-    run: &coral_run::RunId,
-) {
-    let update = fixture
-        .runs
-        .observe(
-            &fixture.actor,
-            workspace,
-            run,
-            &coral_run::RunObservation::initial(Duration::from_secs(10)).unwrap(),
+async fn publish_notes_provider(fixture: &Fixture) -> coral_provider::Provider {
+    fixture
+        .publish_openapi(
+            "notes",
+            &serde_json::json!({
+                "openapi": "3.1.0",
+                "info": {"title": "Notes", "version": "1"},
+                "servers": [{"url": "https://notes.example"}],
+                "paths": {
+                    "/notes": {"post": {"operationId": "createNote",
+                        "responses": {"200": {"description": "OK"}}}}
+                }
+            }),
         )
         .await
-        .unwrap();
-    assert!(update.state().is_terminal(), "Run did not finish");
 }
 
 async fn run_exists(
@@ -134,20 +133,7 @@ async fn task_groups_and_standalone_runs_follow_their_clocks_and_activity_rules(
     let metrics = coral_telemetry::testing::MetricCapture::default();
     let _measured = tracing::subscriber::set_default(metrics.subscriber());
 
-    fixture
-        .publish_openapi(
-            "notes",
-            &serde_json::json!({
-                "openapi": "3.1.0",
-                "info": {"title": "Notes", "version": "1"},
-                "servers": [{"url": "https://notes.example"}],
-                "paths": {
-                    "/notes": {"post": {"operationId": "createNote",
-                        "responses": {"200": {"description": "OK"}}}}
-                }
-            }),
-        )
-        .await;
+    publish_notes_provider(&fixture).await;
 
     // 1. Open unfinished Task with no attempts: due at START + 30d.
     let idle_open = fixture
@@ -384,6 +370,11 @@ async fn task_groups_and_standalone_runs_follow_their_clocks_and_activity_rules(
         .await
         .unwrap();
     // Unauthorized probe by an outsider creates no attempt and extends no clock.
+    let interactions_before = fixture
+        .tasks
+        .interactions(&fixture.actor, &fixture.workspace, idle_open.id(), None, 10)
+        .await
+        .unwrap();
     let outsider = AuthenticatedPrincipal::user(
         provision_user(
             fixture.tasks.database.clone(),
@@ -406,8 +397,16 @@ async fn task_groups_and_standalone_runs_follow_their_clocks_and_activity_rules(
                 coral_search::SearchInput::default(),
             )
             .await,
-        Err(Error::Workspace(_))
+        Err(Error::Workspace(coral_workspace::Error::WorkspaceNotFound))
     ));
+    assert_eq!(
+        fixture
+            .tasks
+            .interactions(&fixture.actor, &fixture.workspace, idle_open.id(), None, 10)
+            .await
+            .unwrap(),
+        interactions_before
+    );
     // Unrelated Workspace configuration change at DAY 20 extends no Task or Run.
     fixture.publish_provider("weather").await;
 
@@ -567,6 +566,150 @@ async fn task_groups_and_standalone_runs_follow_their_clocks_and_activity_rules(
     assert!(!run_exists(&fixture, &fixture.workspace, &spinning_run).await);
 }
 
+async fn seed_running_sub_agent_turn(
+    fixture: &Fixture,
+    sub_agent_id: &str,
+    turn_id: &str,
+    task_id: &TaskId,
+    started_at: UnixNanos,
+    lease_expires_at: UnixNanos,
+) {
+    for statement in [
+        format!(
+            "INSERT INTO sub_agent_records (id, workspace_id, task_id, principal_id, principal_kind) \
+             VALUES ('{sub_agent_id}', '{}', '{task_id}', '{}', 'user')",
+            fixture.workspace,
+            fixture.actor.principal().id().as_str(),
+        ),
+        format!(
+            "INSERT INTO sub_agent_turns (id, workspace_id, sub_agent_id, turn_number, state, started_at_unix_nanos, lease_expires_at_unix_nanos) \
+             VALUES ('{turn_id}', '{}', '{sub_agent_id}', 1, 'running', {}, {})",
+            fixture.workspace,
+            started_at.get(),
+            lease_expires_at.get(),
+        ),
+    ] {
+        fixture
+            .test_database
+            .execute_fixture_sql(&statement)
+            .await
+            .unwrap();
+    }
+}
+
+async fn renew_sub_agent_turn_lease(fixture: &Fixture, turn_id: &str, lease_expires_at: UnixNanos) {
+    fixture
+        .test_database
+        .execute_fixture_sql(&format!(
+            "UPDATE sub_agent_turns SET lease_expires_at_unix_nanos = {} WHERE id = '{turn_id}'",
+            lease_expires_at.get()
+        ))
+        .await
+        .unwrap();
+}
+
+async fn complete_sub_agent_turn(fixture: &Fixture, turn_id: &str, ended_at: UnixNanos) {
+    fixture
+        .test_database
+        .execute_fixture_sql(&format!(
+            "UPDATE sub_agent_turns SET state = 'completed', answer = 'done', ended_at_unix_nanos = {} WHERE id = '{turn_id}'",
+            ended_at.get()
+        ))
+        .await
+        .unwrap();
+}
+
+// Catches: `expire_group` deleting a Task group while a Sub-agent Turn holds an
+// active lease, expiring a finished Turn before its 30-day window, or retaining
+// an abandoned crashed Turn forever after its lease lapsed.
+#[tokio::test]
+async fn sub_agent_turns_protect_while_running_and_extend_group_clock_until_lapsed_or_ended() {
+    let clock = ManualClock::starting_at(START);
+    let fixture = Fixture::at(Arc::new(clock.clone())).await;
+
+    let active_task =
+        start_task_at(&fixture, &clock, &fixture.workspace, "Active Turn", START).await;
+    let crashed_task =
+        start_task_at(&fixture, &clock, &fixture.workspace, "Crashed Turn", START).await;
+
+    let due_from_start = START.checked_add(HISTORY_RETENTION).unwrap();
+    let active_lease = due_from_start.checked_add(Duration::from_secs(30)).unwrap();
+    let crashed_lease = START.checked_add(Duration::from_secs(30)).unwrap();
+
+    seed_running_sub_agent_turn(
+        &fixture,
+        "sa-active",
+        "turn-active",
+        active_task.id(),
+        START,
+        active_lease,
+    )
+    .await;
+    seed_running_sub_agent_turn(
+        &fixture,
+        "sa-crashed",
+        "turn-crashed",
+        crashed_task.id(),
+        START,
+        crashed_lease,
+    )
+    .await;
+
+    // At START + 30d: `active_task` has an unexpired Turn lease, and `crashed_task`
+    // lapsed at START + 30s (so it is 30s short of its 30-day window).
+    assert_eq!(
+        fixture
+            .tasks
+            .expire_history(due_from_start, 500)
+            .await
+            .unwrap(),
+        ExpiredHistory::default()
+    );
+
+    // At (START + 30s) + 30d: `crashed_task`'s lapsed Turn expires, while `active_task`
+    // (whose lease is renewed past `crashed_due`) still survives.
+    let crashed_due = crashed_lease.checked_add(HISTORY_RETENTION).unwrap();
+    let renewed_lease = crashed_due.checked_add(Duration::from_secs(30)).unwrap();
+    renew_sub_agent_turn_lease(&fixture, "turn-active", renewed_lease).await;
+    assert_eq!(
+        fixture
+            .tasks
+            .expire_history(crashed_due, 500)
+            .await
+            .unwrap(),
+        ExpiredHistory {
+            groups: 1,
+            standalone_runs: 0,
+            reached_bound: false,
+        }
+    );
+    assert!(!task_exists(&fixture, &fixture.workspace, crashed_task.id()).await);
+    assert!(task_exists(&fixture, &fixture.workspace, active_task.id()).await);
+
+    // Complete `turn-active` at `turn_ended_at`: it gets a full 30 days from `turn_ended_at`.
+    let turn_ended_at = crashed_due.checked_add(Duration::from_mins(5)).unwrap();
+    complete_sub_agent_turn(&fixture, "turn-active", turn_ended_at).await;
+    let active_due = turn_ended_at.checked_add(HISTORY_RETENTION).unwrap();
+    let before_active_due = active_due.checked_sub(Duration::from_nanos(1)).unwrap();
+    assert_eq!(
+        fixture
+            .tasks
+            .expire_history(before_active_due, 500)
+            .await
+            .unwrap(),
+        ExpiredHistory::default()
+    );
+    assert_eq!(
+        fixture.tasks.expire_history(active_due, 500).await.unwrap(),
+        ExpiredHistory {
+            groups: 1,
+            standalone_runs: 0,
+            reached_bound: false,
+        }
+    );
+    assert!(!task_exists(&fixture, &fixture.workspace, active_task.id()).await);
+}
+
 #[tokio::test]
 async fn backlog_drains_oldest_first_across_workspaces_in_consecutive_bounded_passes() {
     let clock = ManualClock::starting_at(START);
@@ -616,7 +759,9 @@ async fn backlog_drains_oldest_first_across_workspaces_in_consecutive_bounded_pa
 
     clock.set(START.checked_add(DAY * 2).unwrap());
     let u2_run_ws2 = submit_standalone(&fixture, &second_workspace, "return 'u2';").await;
-    wait_for_terminal_in(&fixture, &second_workspace, &u2_run_ws2).await;
+    fixture
+        .wait_for_terminal_in(&second_workspace, &u2_run_ws2)
+        .await;
 
     let u3_task_ws2 = start_task_at(
         &fixture,
@@ -636,48 +781,240 @@ async fn backlog_drains_oldest_first_across_workspaces_in_consecutive_bounded_pa
 
     let pass_time = t5_at.checked_add(HISTORY_RETENTION).unwrap();
 
-    // Pass 1 (bound = 2): expires u1 (Task in ws1) and u2 (standalone Run in ws2).
-    assert_eq!(
-        fixture.tasks.expire_history(pass_time, 2).await.unwrap(),
-        ExpiredHistory {
-            groups: 1,
-            standalone_runs: 1,
-            reached_bound: true,
-        }
-    );
-    assert!(!task_exists(&fixture, &fixture.workspace, u1_task_ws1.id()).await);
-    assert!(!run_exists(&fixture, &second_workspace, &u2_run_ws2).await);
-    assert!(task_exists(&fixture, &second_workspace, u3_task_ws2.id()).await);
-    assert!(run_exists(&fixture, &fixture.workspace, &u4_run_ws1).await);
-    assert!(task_exists(&fixture, &fixture.workspace, u5_task_ws1.id()).await);
-
-    // Pass 2 (bound = 2): expires u3 (Task in ws2) and u4 (standalone Run in ws1).
-    assert_eq!(
-        fixture.tasks.expire_history(pass_time, 2).await.unwrap(),
-        ExpiredHistory {
-            groups: 1,
-            standalone_runs: 1,
-            reached_bound: true,
-        }
-    );
-    assert!(!task_exists(&fixture, &second_workspace, u3_task_ws2.id()).await);
-    assert!(!run_exists(&fixture, &fixture.workspace, &u4_run_ws1).await);
-    assert!(task_exists(&fixture, &fixture.workspace, u5_task_ws1.id()).await);
-
-    // Pass 3 (bound = 2): expires u5 (1 < 2 -> backlog drained, `reached_bound` is false).
+    // Pass 1 (bound = 2): inspects `protected` (refused) and `u1` (deleted), and scans past
+    // `associated_old_run`.
     assert_eq!(
         fixture.tasks.expire_history(pass_time, 2).await.unwrap(),
         ExpiredHistory {
             groups: 1,
             standalone_runs: 0,
+            reached_bound: true,
+        }
+    );
+    assert!(!task_exists(&fixture, &fixture.workspace, u1_task_ws1.id()).await);
+    assert!(run_exists(&fixture, &second_workspace, &u2_run_ws2).await);
+    assert!(task_exists(&fixture, &second_workspace, u3_task_ws2.id()).await);
+
+    // Pass 2 (bound = 2): resumes past `protected`/`u1`/`associated_old_run`, expiring
+    // `u2` (standalone Run in ws2) and `u3` (Task in ws2).
+    assert_eq!(
+        fixture.tasks.expire_history(pass_time, 2).await.unwrap(),
+        ExpiredHistory {
+            groups: 1,
+            standalone_runs: 1,
+            reached_bound: true,
+        }
+    );
+    assert!(!run_exists(&fixture, &second_workspace, &u2_run_ws2).await);
+    assert!(!task_exists(&fixture, &second_workspace, u3_task_ws2.id()).await);
+    assert!(run_exists(&fixture, &fixture.workspace, &u4_run_ws1).await);
+    assert!(task_exists(&fixture, &fixture.workspace, u5_task_ws1.id()).await);
+
+    // Pass 3 (bound = 2): expires `u4` (standalone Run in ws1) and `u5` (Task in ws1),
+    // and lookahead confirms both streams are exhausted (`reached_bound` is false).
+    assert_eq!(
+        fixture.tasks.expire_history(pass_time, 2).await.unwrap(),
+        ExpiredHistory {
+            groups: 1,
+            standalone_runs: 1,
             reached_bound: false,
         }
     );
+    assert!(!run_exists(&fixture, &fixture.workspace, &u4_run_ws1).await);
     assert!(!task_exists(&fixture, &fixture.workspace, u5_task_ws1.id()).await);
     assert!(task_exists(&fixture, &fixture.workspace, protected.id()).await);
     assert!(run_exists(&fixture, &fixture.workspace, &associated_old_run).await);
 
     fixture.cancel(&spinning).await;
+}
+
+async fn measure_single_pass_statements(
+    skipped_count: usize,
+) -> (u64, Fixture, TaskId, coral_run::RunId, UnixNanos) {
+    let clock = ManualClock::starting_at(START);
+    let fixture = Fixture::at(Arc::new(clock.clone())).await;
+    let host_task = start_task_at(
+        &fixture,
+        &clock,
+        &fixture.workspace,
+        "Active host for associated Runs",
+        START,
+    )
+    .await;
+    let spinning = fixture
+        .commands
+        .submit(&fixture.call(&host_task, "Keep active"), SPINS, 60_000)
+        .await
+        .unwrap()
+        .run_id()
+        .clone();
+
+    for index in 0..skipped_count {
+        let at = START
+            .checked_add(Duration::from_secs(u64::try_from(index + 1).unwrap()))
+            .unwrap();
+        let bad = start_task_at(&fixture, &clock, &fixture.workspace, "Corrupt row", at).await;
+        fixture
+            .test_database
+            .execute_fixture_sql(&format!(
+                "UPDATE task_records SET id = 'bad-task-{index:04}' WHERE id = '{}'",
+                bad.id()
+            ))
+            .await
+            .unwrap();
+        let assoc_run = fixture
+            .commands
+            .submit(&fixture.call(&host_task, "Old child"), "return 0;", 60_000)
+            .await
+            .unwrap()
+            .run_id()
+            .clone();
+        fixture.wait_for_terminal(&assoc_run).await;
+        fixture
+            .test_database
+            .execute_fixture_sql(&format!(
+                "UPDATE program_run_records SET terminal_at_unix_nanos = {} WHERE id = '{assoc_run}'",
+                at.get()
+            ))
+            .await
+            .unwrap();
+    }
+
+    let tail_at = START.checked_add(DAY).unwrap();
+    let valid_task = start_task_at(
+        &fixture,
+        &clock,
+        &fixture.workspace,
+        "Valid tail Task",
+        tail_at,
+    )
+    .await;
+    let valid_run = submit_standalone(&fixture, &fixture.workspace, "return 42;").await;
+    fixture.wait_for_terminal(&valid_run).await;
+    let pass_time = tail_at.checked_add(HISTORY_RETENTION).unwrap();
+
+    let before = fixture.test_database.statements_sent();
+    let first = fixture.tasks.expire_history(pass_time, 1).await.unwrap();
+    let sent = fixture.test_database.statements_sent() - before;
+    assert_eq!(
+        first,
+        ExpiredHistory {
+            groups: 0,
+            standalone_runs: 0,
+            reached_bound: true,
+        }
+    );
+    assert!(task_exists(&fixture, &fixture.workspace, valid_task.id()).await);
+    assert!(run_exists(&fixture, &fixture.workspace, &valid_run).await);
+
+    // Leave the spinning Run stopped only after the caller finishes draining.
+    let _ = spinning;
+    (sent, fixture, valid_task.id().clone(), valid_run, pass_time)
+}
+
+async fn cancel_nonterminal_runs(fixture: &Fixture) {
+    for raw_id in fixture.run_ids().await {
+        let run_id = coral_run::RunId::parse(&raw_id).unwrap();
+        if !fixture
+            .runs
+            .observe(
+                &fixture.actor,
+                &fixture.workspace,
+                &run_id,
+                &coral_run::RunObservation::immediate(None, 1).unwrap(),
+            )
+            .await
+            .unwrap()
+            .state()
+            .is_terminal()
+        {
+            fixture.cancel(&run_id).await;
+        }
+    }
+}
+
+// Catches: a bounded pass scanning every skipped Task or associated Run in one call,
+// starving valid units behind skipped rows, or ordering equal-timestamp IDs by locale
+// collation instead of bytewise text order.
+#[tokio::test]
+async fn bounded_pass_caps_statements_resumes_past_skipped_rows_and_orders_ids_bytewise() {
+    let (small_statements, small_fixture, _, _, _) = measure_single_pass_statements(3).await;
+    let (large_statements, large_fixture, valid_task, valid_run, pass_time) =
+        measure_single_pass_statements(30).await;
+    assert_eq!(
+        small_statements, large_statements,
+        "one bounded pass must send O(bound) statements regardless of skipped backlog depth"
+    );
+
+    // Consecutive bounded passes resume past all 30 corrupt Tasks and 30 associated Runs
+    // and expire both valid units behind them.
+    let mut deleted_groups = 0;
+    let mut deleted_runs = 0;
+    let mut passes = 0_usize;
+    loop {
+        passes += 1;
+        assert!(passes <= 40, "resume cursor failed to drain backlog");
+        let outcome = large_fixture
+            .tasks
+            .expire_history(pass_time, 4)
+            .await
+            .unwrap();
+        deleted_groups += outcome.groups;
+        deleted_runs += outcome.standalone_runs;
+        if !outcome.reached_bound {
+            break;
+        }
+    }
+    assert_eq!((deleted_groups, deleted_runs), (1, 1));
+    assert!(!task_exists(&large_fixture, &large_fixture.workspace, &valid_task).await);
+    assert!(!run_exists(&large_fixture, &large_fixture.workspace, &valid_run).await);
+
+    // Equal-timestamp Tasks expire in deterministic bytewise ID order (`text_key_order`).
+    let tie_at = START.checked_add(DAY * 2).unwrap();
+    let tie_clock = ManualClock::starting_at(START);
+    let t_a = start_task_at(
+        &small_fixture,
+        &tie_clock,
+        &small_fixture.workspace,
+        "Tie A",
+        tie_at,
+    )
+    .await;
+    let t_b = start_task_at(
+        &small_fixture,
+        &tie_clock,
+        &small_fixture.workspace,
+        "Tie B",
+        tie_at,
+    )
+    .await;
+    let (first_tie, second_tie) = if t_a.id().as_str() < t_b.id().as_str() {
+        (t_a.id().clone(), t_b.id().clone())
+    } else {
+        (t_b.id().clone(), t_a.id().clone())
+    };
+    let tie_pass = tie_at.checked_add(HISTORY_RETENTION).unwrap();
+    while small_fixture
+        .tasks
+        .expire_history(pass_time, 50)
+        .await
+        .unwrap()
+        .reached_bound
+    {}
+    while task_exists(&small_fixture, &small_fixture.workspace, &first_tie).await {
+        small_fixture
+            .tasks
+            .expire_history(tie_pass, 1)
+            .await
+            .unwrap();
+    }
+    assert!(
+        task_exists(&small_fixture, &small_fixture.workspace, &second_tie).await,
+        "lexicographically smaller ID must expire before larger ID at equal timestamp"
+    );
+
+    cancel_nonterminal_runs(&small_fixture).await;
+    cancel_nonterminal_runs(&large_fixture).await;
 }
 
 async fn corrupt_head_rows(
@@ -887,20 +1224,7 @@ async fn expiry_preserves_authored_tools_lifecycle_events_configuration_and_shar
         .await
         .unwrap();
 
-    let notes_provider = fixture
-        .publish_openapi(
-            "notes",
-            &serde_json::json!({
-                "openapi": "3.1.0",
-                "info": {"title": "Notes", "version": "1"},
-                "servers": [{"url": "https://notes.example"}],
-                "paths": {
-                    "/notes": {"post": {"operationId": "createNote",
-                        "responses": {"200": {"description": "OK"}}}}
-                }
-            }),
-        )
-        .await;
+    let notes_provider = publish_notes_provider(&fixture).await;
     let policy_module = coral_policy::ToolPolicyModule::new(
         fixture.tasks.database.clone(),
         fixture.tasks.workspaces.clone(),
@@ -1139,9 +1463,11 @@ async fn expiry_preserves_authored_tools_lifecycle_events_configuration_and_shar
         policy_module
             .rules(&fixture.actor, &fixture.workspace, None, pass_time)
             .await
-            .unwrap()
-            .len(),
-        1
+            .unwrap(),
+        std::collections::BTreeMap::from([(
+            "coral.providers.notes.createNote".to_owned(),
+            coral_policy::ToolAccessState::ApprovalRequired,
+        )])
     );
     assert_eq!(
         fixture
@@ -1272,8 +1598,9 @@ async fn two_coral_instances_and_concurrent_transitions_expire_each_due_unit_onc
 }
 
 async fn assert_submission_races(fixture: &Fixture, clock: &ManualClock, pass_time: UnixNanos) {
-    // Race 1: new submission commits just before `expire_history` locks the Task ->
-    // the newly active Task and its Run survive.
+    // Race 1: `expire_history` selects the stale due Task before `submit` commits,
+    // then `submit` commits just before `expire_group` takes the Task lock ->
+    // the held recheck sees the new activity and preserves the Task and its Run.
     let revived = start_task_at(
         fixture,
         clock,
@@ -1284,23 +1611,33 @@ async fn assert_submission_races(fixture: &Fixture, clock: &ManualClock, pass_ti
     .await;
     clock.set(pass_time);
     fixture.commands.control.arm(Checkpoint::BeforeBeginCommit);
+    fixture
+        .tasks
+        .retention_control
+        .arm(Checkpoint::CleanupSelected);
     let commands = fixture.commands.clone();
     let revived_call = fixture.call(&revived, "Fresh Run wins");
     let mut submit =
         tokio::spawn(async move { commands.submit(&revived_call, "return 7;", 60_000).await });
     fixture.commands.control.reached_by(&mut submit).await;
     let tasks = fixture.tasks.clone();
-    let expiry = tokio::spawn(async move { tasks.expire_history(pass_time, 500).await });
-    tokio::task::yield_now().await;
+    let mut expiry = tokio::spawn(async move { tasks.expire_history(pass_time, 500).await });
+    fixture
+        .tasks
+        .retention_control
+        .reached_by(&mut expiry)
+        .await;
     fixture.commands.control.release.notify_one();
     let accepted = submit.await.unwrap().unwrap();
+    fixture.tasks.retention_control.release.notify_one();
     assert_eq!(expiry.await.unwrap().unwrap(), ExpiredHistory::default());
     fixture.wait_for_terminal(accepted.run_id()).await;
     assert!(task_exists(fixture, &fixture.workspace, revived.id()).await);
     assert!(run_exists(fixture, &fixture.workspace, accepted.run_id()).await);
 
-    // Race 2: `expire_history` locks a due Task while a late submission waits to begin ->
-    // the Task expires, the late submission gets `TaskNotFound`, and no orphan Run is left.
+    // Race 2: `expire_history` locks and deletes a due Task while a late submission
+    // waits right before its lock -> the Task expires, the late submission gets
+    // `TaskNotFound`, and no orphan Run is created.
     let losing = start_task_at(
         fixture,
         clock,
@@ -1310,6 +1647,8 @@ async fn assert_submission_races(fixture: &Fixture, clock: &ManualClock, pass_ti
     )
     .await;
     clock.set(pass_time);
+    let mut runs_before = fixture.run_ids().await;
+    runs_before.sort();
     fixture.commands.control.arm(Checkpoint::BeforeBeginLock);
     let commands = fixture.commands.clone();
     let losing_call = fixture.call(&losing, "Too late");
@@ -1327,8 +1666,6 @@ async fn assert_submission_races(fixture: &Fixture, clock: &ManualClock, pass_ti
         .retention_control
         .reached_by(&mut expiry)
         .await;
-    fixture.commands.control.release.notify_one();
-    tokio::task::yield_now().await;
     fixture.tasks.retention_control.release.notify_one();
     assert_eq!(
         expiry.await.unwrap().unwrap(),
@@ -1338,9 +1675,16 @@ async fn assert_submission_races(fixture: &Fixture, clock: &ManualClock, pass_ti
             reached_bound: false,
         }
     );
+    fixture.commands.control.release.notify_one();
     assert!(matches!(
         late_submit.await.unwrap(),
         Err(Error::TaskNotFound)
     ));
+    let mut runs_after = fixture.run_ids().await;
+    runs_after.sort();
+    assert_eq!(
+        runs_after, runs_before,
+        "late submission leaves no orphan Run"
+    );
     assert!(!task_exists(fixture, &fixture.workspace, losing.id()).await);
 }

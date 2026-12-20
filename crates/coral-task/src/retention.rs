@@ -1,9 +1,10 @@
 //! History Expiry pass and exact-unit retention facets.
 use std::collections::VecDeque;
+use std::sync::PoisonError;
 use std::time::Duration;
 
 use crate::{Error, FoundTaskId, TaskId, TaskModule, interaction_repository, repository};
-use coral_db::UnixNanos;
+use coral_db::{Page, PageRequest, PageSize, UnixNanos};
 use coral_run::retention::TerminalRunCandidate;
 use coral_telemetry::{
     metric::{self, HistoryUnitKind},
@@ -23,46 +24,77 @@ pub const HISTORY_EXPIRY_FIRST_DELAY: Duration = Duration::from_mins(5);
 /// Short wait before the next pass when a pass stopped at its unit bound.
 pub const HISTORY_EXPIRY_SOON: Duration = Duration::from_mins(1);
 
-/// Maximum number of units one History Expiry pass deletes before yielding.
+/// Maximum number of units one History Expiry pass inspects before yielding.
 pub const HISTORY_EXPIRY_PASS_LIMIT: usize = 500;
 
-/// Rows fetched per candidate selection page inside a pass.
+/// Maximum rows fetched per candidate selection page inside a pass.
 const SELECTION_PAGE_LIMIT: u32 = 256;
+
+type CursorKey = (UnixNanos, String);
+
+/// Saved keyset positions when a bounded History Expiry pass stops with more
+/// candidates remaining.
+#[derive(Clone, Debug)]
+pub(crate) struct ExpiryResume {
+    cutoff: UnixNanos,
+    task_after: Option<CursorKey>,
+    run_after: Option<CursorKey>,
+}
 
 enum NextUnit {
     Task(repository::TaskCandidate),
     StandaloneRun(TerminalRunCandidate),
 }
 
+enum QueuedRun {
+    Associated { key: CursorKey },
+    Standalone(TerminalRunCandidate),
+}
+
 /// Paged keyset selection state for one stream of due history candidates.
 struct CandidateWindow<T> {
     queue: VecDeque<T>,
-    cursor: Option<(UnixNanos, String)>,
+    /// Keyset cursor for the next database page read in this pass.
+    page_after: Option<CursorKey>,
+    /// Keyset cursor after the last candidate already processed or filtered.
+    resume_after: Option<CursorKey>,
     exhausted: bool,
 }
 
-impl<T> Default for CandidateWindow<T> {
-    fn default() -> Self {
+impl<T> CandidateWindow<T> {
+    fn starting_after(after: Option<CursorKey>) -> Self {
         Self {
             queue: VecDeque::new(),
-            cursor: None,
+            page_after: after.clone(),
+            resume_after: after,
             exhausted: false,
         }
     }
-}
 
-impl<T> CandidateWindow<T> {
-    fn after(&self) -> Option<(UnixNanos, &str)> {
-        self.cursor.as_ref().map(|(at, id)| (*at, id.as_str()))
-    }
-
-    fn advance(&mut self, page_len: usize, last_cursor: Option<(UnixNanos, String)>) {
-        if page_len < SELECTION_PAGE_LIMIT as usize {
+    fn absorb_page<R>(&mut self, page: Page<R, CursorKey>, mut map: impl FnMut(R) -> T) {
+        if let Some(next_after) = page.next_after {
+            self.page_after = Some(next_after);
+        } else {
             self.exhausted = true;
         }
-        if let Some(cursor) = last_cursor {
-            self.cursor = Some(cursor);
-        }
+        self.queue.extend(page.items.into_iter().map(&mut map));
+    }
+
+    fn has_remaining(&self) -> bool {
+        !self.queue.is_empty() || !self.exhausted
+    }
+}
+
+fn drain_leading_associated(
+    window: &mut CandidateWindow<QueuedRun>,
+    associated_skipped: &mut usize,
+) {
+    while matches!(window.queue.front(), Some(QueuedRun::Associated { .. })) {
+        let Some(QueuedRun::Associated { key }) = window.queue.pop_front() else {
+            break;
+        };
+        window.resume_after = Some(key);
+        *associated_skipped += 1;
     }
 }
 
@@ -104,7 +136,13 @@ impl ExpiredHistory {
 
 impl TaskModule {
     /// Finds due Task groups and standalone Runs across Workspaces, oldest
-    /// first, and deletes up to `bound` units, each in its own transaction.
+    /// first, and inspects up to `bound` units, expiring each due unit in its
+    /// own transaction.
+    ///
+    /// Both candidate rechecks (deleted, refused, or corrupt units) and
+    /// filtered Task-associated Run scans are budgeted by `bound`. When more
+    /// candidates remain, `reached_bound` is `true` and the Module records a
+    /// resume cursor so the next pass continues past already-skipped rows.
     ///
     /// A unit whose persisted rows fail domain decoding (`CorruptData`) is
     /// logged and skipped so later history still expires. A database failure
@@ -121,89 +159,135 @@ impl TaskModule {
         let Some(cutoff) = now.checked_sub(HISTORY_RETENTION) else {
             return Ok(ExpiredHistory::default());
         };
-        if bound == 0 {
+        let clamped = u32::try_from(bound.min(SELECTION_PAGE_LIMIT as usize)).unwrap_or(0);
+        let Some(page_size) = PageSize::new(clamped) else {
             return Ok(ExpiredHistory::default());
-        }
-        let mut expired = ExpiredHistory::default();
-        let mut tasks = CandidateWindow::default();
-        let mut runs = CandidateWindow::default();
+        };
 
-        while expired.total() < bound {
-            self.refill_due_tasks(cutoff, &mut tasks).await?;
-            self.refill_due_standalone_runs(cutoff, &mut runs).await?;
+        let (initial_task_after, initial_run_after) = self
+            .expiry_resume
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .filter(|resume| cutoff >= resume.cutoff)
+            .map_or((None, None), |resume| (resume.task_after, resume.run_after));
+
+        let mut expired = ExpiredHistory::default();
+        let mut tasks = CandidateWindow::starting_after(initial_task_after);
+        let mut runs = CandidateWindow::starting_after(initial_run_after);
+        let mut rechecks_used = 0_usize;
+        let mut associated_skipped = 0_usize;
+
+        while rechecks_used < bound {
+            self.refill_due_tasks(cutoff, page_size, &mut tasks).await?;
+            self.refill_due_standalone_runs(
+                cutoff,
+                page_size,
+                bound,
+                &mut associated_skipped,
+                &mut runs,
+            )
+            .await?;
 
             let next = match (tasks.queue.front(), runs.queue.front()) {
-                (Some(task), Some(run)) if task.last_activity_at <= run.terminal_at() => {
+                (Some(task), Some(QueuedRun::Standalone(run)))
+                    if task.last_activity_at <= run.terminal_at() =>
+                {
                     tasks.queue.pop_front().map(NextUnit::Task)
                 }
-                (Some(_) | None, Some(_)) => runs.queue.pop_front().map(NextUnit::StandaloneRun),
+                (Some(_) | None, Some(QueuedRun::Standalone(_))) => match runs.queue.pop_front() {
+                    Some(QueuedRun::Standalone(run)) => Some(NextUnit::StandaloneRun(run)),
+                    Some(QueuedRun::Associated { .. }) | None => None,
+                },
                 (Some(_), None) => tasks.queue.pop_front().map(NextUnit::Task),
-                (None, None) => None,
+                (None, None) | (_, Some(QueuedRun::Associated { .. })) => None,
             };
             let Some(next) = next else {
                 break;
             };
+            rechecks_used += 1;
             match next {
                 NextUnit::Task(candidate) => {
+                    let key = (candidate.last_activity_at, candidate.cursor_id.clone());
                     if self.expire_task_candidate(candidate, now).await? {
                         expired.groups += 1;
                         metric::history_expired(HistoryUnitKind::TaskGroup);
                     }
+                    tasks.resume_after = Some(key);
                 }
                 NextUnit::StandaloneRun(candidate) => {
+                    let key = (candidate.terminal_at(), candidate.cursor_id().to_owned());
                     if self.expire_standalone_candidate(candidate, now).await? {
                         expired.standalone_runs += 1;
                         metric::history_expired(HistoryUnitKind::StandaloneRun);
                     }
+                    runs.resume_after = Some(key);
+                    drain_leading_associated(&mut runs, &mut associated_skipped);
                 }
             }
         }
-        expired.reached_bound = expired.total() == bound;
+
+        if tasks.has_remaining() || runs.has_remaining() {
+            expired.reached_bound = true;
+            *self
+                .expiry_resume
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(ExpiryResume {
+                cutoff,
+                task_after: tasks.resume_after,
+                run_after: runs.resume_after,
+            });
+        }
         Ok(expired)
     }
 
     async fn refill_due_tasks(
         &self,
         cutoff: UnixNanos,
+        size: PageSize,
         window: &mut CandidateWindow<repository::TaskCandidate>,
     ) -> Result<(), Error> {
         if !window.queue.is_empty() || window.exhausted {
             return Ok(());
         }
-        let batch = repository::due_groups(
-            &*self.database,
-            cutoff,
-            window.after(),
-            SELECTION_PAGE_LIMIT,
-        )
-        .await?;
-        let last = batch
-            .last()
-            .map(|row| (row.last_activity_at, row.cursor_id.clone()));
-        window.advance(batch.len(), last);
-        window.queue.extend(batch);
+        let request = PageRequest {
+            after: window.page_after.clone(),
+            size,
+        };
+        let page = repository::due_groups(&self.database, cutoff, &request).await?;
+        window.absorb_page(page, std::convert::identity);
         Ok(())
     }
 
     async fn refill_due_standalone_runs(
         &self,
         cutoff: UnixNanos,
-        window: &mut CandidateWindow<TerminalRunCandidate>,
+        page_size: PageSize,
+        bound: usize,
+        associated_skipped: &mut usize,
+        window: &mut CandidateWindow<QueuedRun>,
     ) -> Result<(), Error> {
-        while window.queue.is_empty() && !window.exhausted {
+        drain_leading_associated(window, associated_skipped);
+        while window.queue.is_empty() && !window.exhausted && *associated_skipped < bound {
+            let remaining_scan = bound.saturating_sub(*associated_skipped);
+            let max_page = usize::try_from(page_size.get()).unwrap_or(1);
+            let raw_size = u32::try_from(remaining_scan.min(max_page)).unwrap_or(1);
+            let Some(size) = PageSize::new(raw_size) else {
+                break;
+            };
+            let request = PageRequest {
+                after: window.page_after.clone(),
+                size,
+            };
             let mut snapshot = self.database.begin_read_snapshot().await?;
-            let batch = coral_run::retention::terminal_before_in_transaction(
+            let page = coral_run::retention::terminal_before_in_transaction(
                 &mut snapshot,
                 cutoff,
-                window.after(),
-                SELECTION_PAGE_LIMIT,
+                &request,
             )
             .await?;
-            let last = batch
-                .last()
-                .map(|row| (row.terminal_at(), row.cursor_id().to_owned()));
-            window.advance(batch.len(), last);
-            let decoded: Vec<(WorkspaceId, coral_run::RunId)> = batch
+            let decoded: Vec<(WorkspaceId, coral_run::RunId)> = page
+                .items
                 .iter()
                 .filter_map(|candidate| {
                     candidate
@@ -215,14 +299,19 @@ impl TaskModule {
             let associated =
                 interaction_repository::associated_runs_in_batch(&mut snapshot, &decoded).await?;
             snapshot.commit().await?;
-            for candidate in batch {
+            window.absorb_page(page, |candidate| {
                 let is_associated = candidate.run().is_ok_and(|(workspace, run)| {
                     associated.contains(&(workspace.clone(), run.clone()))
                 });
-                if !is_associated {
-                    window.queue.push_back(candidate);
+                if is_associated {
+                    QueuedRun::Associated {
+                        key: (candidate.terminal_at(), candidate.cursor_id().to_owned()),
+                    }
+                } else {
+                    QueuedRun::Standalone(candidate)
                 }
-            }
+            });
+            drain_leading_associated(window, associated_skipped);
         }
         Ok(())
     }
@@ -269,9 +358,10 @@ impl TaskModule {
     }
 
     /// Rechecks and atomically removes one inactive group, including associated work.
-    /// An open or unknown goal does not protect history; any nonterminal Run does.
-    /// The Task lock serializes begin, completion, ending, and cleanup. Run locks
-    /// preserve current lifecycle evidence without reverse Task callbacks.
+    /// An open or unknown goal does not protect history; any nonterminal Run or
+    /// running Sub-agent Turn does. The Task lock serializes begin, completion,
+    /// ending, and cleanup. Run locks preserve current lifecycle evidence without
+    /// reverse Task callbacks.
     /// # Errors
     /// Returns persistence or attribution corruption; the complete deletion rolls back.
     pub async fn expire_group(
@@ -283,6 +373,10 @@ impl TaskModule {
         let Some(cutoff) = now.checked_sub(HISTORY_RETENTION) else {
             return Ok(false);
         };
+        #[cfg(test)]
+        self.retention_control
+            .pause(crate::command_tests::Checkpoint::CleanupSelected)
+            .await;
         let mut transaction = self.database.begin().await?;
         if !repository::hold(&mut transaction, workspace, task_id).await? {
             return Ok(false);
@@ -296,6 +390,13 @@ impl TaskModule {
             .ok_or(Error::TaskNotFound)?;
         if activity > cutoff {
             return Ok(false);
+        }
+        match repository::sub_agent_retention(&mut transaction, workspace, task_id, now).await? {
+            repository::SubAgentRetention::Active => return Ok(false),
+            repository::SubAgentRetention::Inactive {
+                last_activity_at: Some(at),
+            } if at > cutoff => return Ok(false),
+            repository::SubAgentRetention::Inactive { .. } => {}
         }
         let runs =
             interaction_repository::associated_work(&mut transaction, workspace, task_id).await?;

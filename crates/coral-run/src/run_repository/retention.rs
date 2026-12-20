@@ -1,6 +1,6 @@
 //! Retention activity and deletion across Run-owned execution history.
 
-use coral_db::{QueryExecutor, RowLock, Transaction, UnixNanos};
+use coral_db::{Page, PageRequest, RowLock, Transaction, UnixNanos, keyset_after, text_key_order};
 use coral_workspace::WorkspaceId;
 use sea_query::{Expr, ExprTrait as _, Order, Query};
 
@@ -18,15 +18,16 @@ struct TerminalRunRow {
     terminal_at_unix_nanos: UnixNanos,
 }
 
-/// Lists terminal Runs with `terminal_at_unix_nanos <= cutoff`, oldest first,
-/// after an optional `(terminal_at_unix_nanos, id)` keyset cursor. Each row
-/// decodes on its own so a corrupt row does not block later Runs.
+/// Lists one forward page of terminal Runs with `terminal_at_unix_nanos <= cutoff`,
+/// oldest first, ordered by `(terminal_at_unix_nanos, id)` with bytewise ID order
+/// on both databases. Each row decodes on its own so a corrupt row does not block
+/// later Runs.
 pub(crate) async fn terminal_before(
-    executor: impl QueryExecutor,
+    transaction: &mut Transaction<'_>,
     cutoff: UnixNanos,
-    after: Option<(UnixNanos, &str)>,
-    limit: u32,
-) -> Result<Vec<TerminalRunCandidate>, Error> {
+    page: &PageRequest<(UnixNanos, String)>,
+) -> Result<Page<TerminalRunCandidate, (UnixNanos, String)>, Error> {
+    let id_order = text_key_order(transaction.system(), ProgramRunRecords::Id);
     let mut query = Query::select();
     query
         .columns([
@@ -37,21 +38,22 @@ pub(crate) async fn terminal_before(
         .from(ProgramRunRecords::Table)
         .and_where(Expr::col(ProgramRunRecords::TerminalAtUnixNanos).is_not_null())
         .and_where(Expr::col(ProgramRunRecords::TerminalAtUnixNanos).lte(cutoff));
-    if let Some((after_at, after_id)) = after {
-        query.and_where(
-            Expr::tuple([
+    if let Some((after_at, after_id)) = &page.after {
+        query.and_where(keyset_after(&[
+            (
                 Expr::col(ProgramRunRecords::TerminalAtUnixNanos),
-                Expr::col(ProgramRunRecords::Id),
-            ])
-            .gt(Expr::tuple([Expr::val(after_at), Expr::val(after_id)])),
-        );
+                (*after_at).into(),
+                Order::Asc,
+            ),
+            (id_order.clone(), after_id.as_str().into(), Order::Asc),
+        ]));
     }
     query
         .order_by(ProgramRunRecords::TerminalAtUnixNanos, Order::Asc)
-        .order_by(ProgramRunRecords::Id, Order::Asc)
-        .limit(u64::from(limit));
-    let rows: Vec<TerminalRunRow> = executor.fetch_all(query).await?;
-    Ok(rows
+        .order_by_expr(id_order, Order::Asc)
+        .limit(page.size.lookahead_limit());
+    let rows: Vec<TerminalRunRow> = transaction.fetch_all(query).await?;
+    let candidates = rows
         .into_iter()
         .map(
             |TerminalRunRow {
@@ -71,7 +73,10 @@ pub(crate) async fn terminal_before(
                 TerminalRunCandidate::new(terminal_at_unix_nanos, id, telemetry_id, run)
             },
         )
-        .collect())
+        .collect();
+    Ok(Page::from_lookahead(candidates, page.size, |candidate| {
+        (candidate.terminal_at(), candidate.cursor_id().to_owned())
+    }))
 }
 
 /// Holds a terminal Run's row exclusively for the rest of `transaction` and

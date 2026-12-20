@@ -141,6 +141,9 @@ impl SubAgents {
         authority
             .require_current_at(now)
             .map_err(coral_task::Error::from)?;
+        self.tasks
+            .record_activity_in_transaction(&mut transaction, workspace_id, task_id, now)
+            .await?;
         let sub_agent_id = insert_sub_agent(&mut transaction, actor, workspace_id, task_id).await?;
         let turn_number = NonZeroU32::MIN;
         let turn = RunningTurn::new(

@@ -77,11 +77,21 @@ struct Lead {
 
 impl Lead {
     async fn new() -> Self {
+        Self::with_module_clock(false).await
+    }
+
+    async fn new_with_manual_module_clock() -> Self {
+        Self::with_module_clock(true).await
+    }
+
+    async fn with_module_clock(manual_modules: bool) -> Self {
         let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
         let database = fixture.database();
         let user = provision_user(database.clone(), "lead", OrganizationRole::Owner).await;
         let workspaces = WorkspaceModule::new(database.clone());
         let workspace_id = workspace(&workspaces, &user, "Lead").await;
+        let clock = ManualClock::starting_at(NOON);
+        let shared_clock: Arc<dyn coral_db::Clock> = Arc::new(clock.clone());
         let providers =
             ProviderModule::with_running_catalog(POLICY, database.clone(), workspaces.clone());
         let runs = RunModule::new(
@@ -95,8 +105,18 @@ impl Lead {
         .unwrap();
         let reef = HumanInterfaceUrl::parse("https://reef.example.test").unwrap();
         let runs = runs.with_human_interface(reef.clone());
+        let runs = if manual_modules {
+            runs.with_clock(shared_clock.clone())
+        } else {
+            runs
+        };
         let (runs, serving) = coral_run::testing::serve_on_run_executor(runs).await;
         let tasks = TaskModule::new(database.clone(), workspaces.clone());
+        let tasks = if manual_modules {
+            tasks.with_clock(shared_clock)
+        } else {
+            tasks
+        };
         let search = UniversalSearchModule::new(database.clone(), workspaces.clone());
         let commands = TaskCommands::new(tasks.clone(), runs.clone());
         let vault_dir = tempfile::tempdir().unwrap();
@@ -110,7 +130,7 @@ impl Lead {
             actor: AuthenticatedPrincipal::user(user),
             workspace_id,
             model: MockServer::start().await,
-            clock: ManualClock::starting_at(NOON),
+            clock,
             stop: tokio::sync::watch::Sender::new(false),
             database,
             fixture,

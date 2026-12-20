@@ -2,7 +2,9 @@ pub(crate) mod activity;
 use sea_query::{Condition, Expr, ExprTrait as _, Iden, OnConflict, Order, Query};
 use sqlx::FromRow;
 
-use coral_db::{Database, QueryExecutor, UnixNanos};
+use coral_db::{
+    Database, Page, PageRequest, QueryExecutor, UnixNanos, keyset_after, text_key_order,
+};
 use coral_workspace::{Principal, PrincipalId, PrincipalKind, WorkspaceId};
 
 use crate::{Error, Task, TaskId, TaskIntent, TaskOutcome};
@@ -20,6 +22,25 @@ enum TaskRecords {
     StartedAtUnixNanos,
     EndedAtUnixNanos,
     LastActivityAtUnixNanos,
+}
+
+#[derive(Iden)]
+enum SubAgentRecords {
+    Table,
+    Id,
+    WorkspaceId,
+    TaskId,
+}
+
+#[derive(Iden)]
+enum SubAgentTurns {
+    Table,
+    WorkspaceId,
+    SubAgentId,
+    State,
+    LeaseExpiresAtUnixNanos,
+    StartedAtUnixNanos,
+    EndedAtUnixNanos,
 }
 
 #[derive(Debug, FromRow)]
@@ -229,15 +250,15 @@ pub(super) struct TaskCandidate {
     pub(super) task: Result<(WorkspaceId, TaskId), Error>,
 }
 
-/// Lists Tasks with `last_activity_at_unix_nanos <= cutoff`, oldest first
-/// across Workspaces, after an optional `(last_activity_at, id)` keyset cursor.
-/// Each row decodes on its own so a corrupt row does not block later units.
+/// Lists one forward page of Tasks with `last_activity_at_unix_nanos <= cutoff`,
+/// oldest first across Workspaces, ordered by `(last_activity_at, id)` in
+/// bytewise ID order on both databases. Each row decodes on its own so a corrupt
+/// row does not block later units.
 pub(super) async fn due_groups(
-    executor: impl QueryExecutor,
+    database: &Database,
     cutoff: UnixNanos,
-    after: Option<(UnixNanos, &str)>,
-    limit: u32,
-) -> Result<Vec<TaskCandidate>, Error> {
+    page: &PageRequest<(UnixNanos, String)>,
+) -> Result<Page<TaskCandidate, (UnixNanos, String)>, Error> {
     #[derive(FromRow)]
     struct DueTaskRow {
         workspace_id: String,
@@ -245,6 +266,7 @@ pub(super) async fn due_groups(
         last_activity_at_unix_nanos: UnixNanos,
     }
 
+    let id_order = text_key_order(database.system(), TaskRecords::Id);
     let mut query = Query::select();
     query
         .columns([
@@ -254,21 +276,22 @@ pub(super) async fn due_groups(
         ])
         .from(TaskRecords::Table)
         .and_where(Expr::col(TaskRecords::LastActivityAtUnixNanos).lte(cutoff));
-    if let Some((after_at, after_id)) = after {
-        query.and_where(
-            Expr::tuple([
+    if let Some((after_at, after_id)) = &page.after {
+        query.and_where(keyset_after(&[
+            (
                 Expr::col(TaskRecords::LastActivityAtUnixNanos),
-                Expr::col(TaskRecords::Id),
-            ])
-            .gt(Expr::tuple([Expr::val(after_at), Expr::val(after_id)])),
-        );
+                (*after_at).into(),
+                Order::Asc,
+            ),
+            (id_order.clone(), after_id.as_str().into(), Order::Asc),
+        ]));
     }
     query
         .order_by(TaskRecords::LastActivityAtUnixNanos, Order::Asc)
-        .order_by(TaskRecords::Id, Order::Asc)
-        .limit(u64::from(limit));
-    let rows: Vec<DueTaskRow> = executor.fetch_all(query).await?;
-    Ok(rows
+        .order_by_expr(id_order, Order::Asc)
+        .limit(page.size.lookahead_limit());
+    let rows: Vec<DueTaskRow> = database.fetch_all(query).await?;
+    let candidates = rows
         .into_iter()
         .map(
             |DueTaskRow {
@@ -292,7 +315,10 @@ pub(super) async fn due_groups(
                 }
             },
         )
-        .collect())
+        .collect();
+    Ok(Page::from_lookahead(candidates, page.size, |candidate| {
+        (candidate.last_activity_at, candidate.cursor_id.clone())
+    }))
 }
 
 pub(super) async fn retention_group(
@@ -317,6 +343,71 @@ pub(super) async fn retention_group(
         .await?;
     row.map(|row| Ok((row.task.decode()?, row.last_activity_at_unix_nanos)))
         .transpose()
+}
+
+pub(super) enum SubAgentRetention {
+    /// At least one Turn of a Sub-agent in this Task is running under an
+    /// unexpired lease.
+    Active,
+    /// Every Turn has ended or its lease has lapsed at or before `now`.
+    Inactive { last_activity_at: Option<UnixNanos> },
+}
+
+pub(super) async fn sub_agent_retention(
+    transaction: &mut coral_db::Transaction<'_>,
+    workspace: &WorkspaceId,
+    task: &TaskId,
+    now: UnixNanos,
+) -> Result<SubAgentRetention, Error> {
+    #[derive(FromRow)]
+    struct SubAgentTurnRetentionRow {
+        state: String,
+        started_at_unix_nanos: Option<UnixNanos>,
+        ended_at_unix_nanos: Option<UnixNanos>,
+        lease_expires_at_unix_nanos: UnixNanos,
+    }
+
+    let join = Expr::col((SubAgentTurns::Table, SubAgentTurns::WorkspaceId))
+        .equals((SubAgentRecords::Table, SubAgentRecords::WorkspaceId))
+        .and(
+            Expr::col((SubAgentTurns::Table, SubAgentTurns::SubAgentId))
+                .equals((SubAgentRecords::Table, SubAgentRecords::Id)),
+        );
+    let statement = Query::select()
+        .column((SubAgentTurns::Table, SubAgentTurns::State))
+        .column((SubAgentTurns::Table, SubAgentTurns::StartedAtUnixNanos))
+        .column((SubAgentTurns::Table, SubAgentTurns::EndedAtUnixNanos))
+        .column((SubAgentTurns::Table, SubAgentTurns::LeaseExpiresAtUnixNanos))
+        .from(SubAgentTurns::Table)
+        .inner_join(SubAgentRecords::Table, join)
+        .and_where(
+            Expr::col((SubAgentRecords::Table, SubAgentRecords::WorkspaceId))
+                .eq(workspace.to_string()),
+        )
+        .and_where(
+            Expr::col((SubAgentRecords::Table, SubAgentRecords::TaskId)).eq(task.to_string()),
+        )
+        .to_owned();
+    let rows: Vec<SubAgentTurnRetentionRow> = transaction.fetch_all(statement).await?;
+    let mut latest: Option<UnixNanos> = None;
+    let mut observe = |instant: Option<UnixNanos>| {
+        if let Some(instant) = instant {
+            latest = Some(latest.map_or(instant, |prev| Ord::max(prev, instant)));
+        }
+    };
+    for row in rows {
+        if row.state == "running" {
+            if row.lease_expires_at_unix_nanos > now {
+                return Ok(SubAgentRetention::Active);
+            }
+            observe(Some(row.lease_expires_at_unix_nanos));
+        }
+        observe(row.started_at_unix_nanos);
+        observe(row.ended_at_unix_nanos);
+    }
+    Ok(SubAgentRetention::Inactive {
+        last_activity_at: latest,
+    })
 }
 
 pub(super) async fn delete_group(

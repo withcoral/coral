@@ -363,11 +363,21 @@ impl Fixture {
 
     /// Waits for the Run to finish through Run observation's own terminal wait.
     async fn wait_for_terminal(&self, run: &coral_run::RunId) -> coral_run::RunUpdate {
+        self.wait_for_terminal_in(&self.workspace, run).await
+    }
+
+    /// Waits for a Run in `workspace` to finish through Run observation's own
+    /// terminal wait.
+    async fn wait_for_terminal_in(
+        &self,
+        workspace: &coral_workspace::WorkspaceId,
+        run: &coral_run::RunId,
+    ) -> coral_run::RunUpdate {
         let update = self
             .runs
             .observe(
                 &self.actor,
-                &self.workspace,
+                workspace,
                 run,
                 &coral_run::RunObservation::initial(std::time::Duration::from_secs(10)).unwrap(),
             )
@@ -1033,6 +1043,7 @@ pub(crate) enum Checkpoint {
     BeforeBeginLock,
     BeforeBeginCommit,
     CompletionLocked,
+    CleanupSelected,
     CleanupLocked,
 }
 
