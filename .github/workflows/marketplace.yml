@@ -55,7 +55,12 @@ jobs:
       ${{ github.ref == 'refs/heads/main'
       && (vars.MARKETPLACE_COMMUNITY_ENABLED == 'true' || vars.MARKETPLACE_ENTERPRISE_ENABLED == 'true') }}
     runs-on: blacksmith-2vcpu-ubuntu-2404
-    environment: marketplace
+    # The environment gives this job the release role, but the job deploys
+    # nothing. Without a deployment, the hourly run posts no notice to Slack;
+    # the push job still does.
+    environment:
+      name: marketplace
+      deployment: false
     timeout-minutes: 10
     outputs:
       pushes: ${{ steps.choose.outputs.pushes }}
