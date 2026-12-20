@@ -591,10 +591,8 @@ jobs:
       && needs.validate.result == 'success'
       && (needs.promote.result == 'success' || needs.promote.result == 'skipped') }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
-    # Only for its secrets: a deployment would post to Slack.
-    environment:
-      name: release
-      deployment: false
+    # Moving the public docs site is a deployment, so it posts to Slack.
+    environment: release
     timeout-minutes: 10
     # Release runs are grouped per tag, so two tags can reach this job at
     # once. No shared concurrency group serializes them: a group keeps one
