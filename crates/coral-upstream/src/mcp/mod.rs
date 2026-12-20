@@ -421,6 +421,8 @@ impl McpUpstream {
         let client =
             connect_pinned_client(transport, dispatch.binding.protocol_version(), &captured)
                 .await?;
+        let modern =
+            coral_catalog::is_modern_mcp_protocol_version(dispatch.binding.protocol_version());
         // The SDK's multi-round convenience API can repeat a tool call. Never use it here.
         let required_content = match dispatch.binding.invocation_method() {
             McpInvocationMethod::CallTool => {
@@ -458,7 +460,10 @@ impl McpUpstream {
                         dispatch.resource_uri.ok_or(SendError::Internal)?,
                     ))
                     .await
-                    .map_err(|_request| request_error())?;
+                    .map_err(|error| match error {
+                        rmcp::ServiceError::UnexpectedResponse => SendError::MalformedResult,
+                        _ => request_error(),
+                    })?;
                 if !matches!(response, ReadResourceResponse::Complete(_)) {
                     return Err(SendError::MalformedResult);
                 }
@@ -471,6 +476,13 @@ impl McpUpstream {
             .take()
             .ok_or(SendError::MalformedResult)?
             .into_result()?;
+        if modern
+            && data
+                .get("resultType")
+                .is_some_and(|value| value.as_str() != Some("complete"))
+        {
+            return Err(SendError::MalformedResult);
+        }
         if !data.get(required_content).is_some_and(Value::is_array) {
             return Err(SendError::MalformedResult);
         }
@@ -521,10 +533,12 @@ async fn connect_pinned_client(
             }
             ClientInitializeError::JsonRpcError(data)
                 if !pinned_is_legacy
-                    && matches!(
-                        data.code,
-                        ErrorCode::METHOD_NOT_FOUND | ErrorCode::UNSUPPORTED_PROTOCOL_VERSION
-                    ) =>
+                    && (data.code == ErrorCode::UNSUPPORTED_PROTOCOL_VERSION
+                        || !matches!(
+                            data.code,
+                            ErrorCode::MISSING_REQUIRED_CLIENT_CAPABILITY
+                                | ErrorCode::HEADER_MISMATCH
+                        )) =>
             {
                 SendError::McpProtocolChanged
             }

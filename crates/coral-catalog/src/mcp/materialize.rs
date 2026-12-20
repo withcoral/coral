@@ -268,7 +268,7 @@ pub(super) fn server_name(root: &Map<String, Value>) -> Result<Option<String>, C
     let modern = root
         .get("protocolVersion")
         .and_then(Value::as_str)
-        .is_some_and(is_modern_protocol_version);
+        .is_some_and(crate::is_modern_mcp_protocol_version);
     let info = match root.get("serverInfo") {
         Some(value) => Some(value),
         None if modern => root
@@ -317,7 +317,7 @@ fn display_name(root: &Map<String, Value>, server_url: &str) -> Result<String, C
     url::Url::parse(server_url)
         .ok()
         .and_then(|url| url.host_str().map(str::to_owned))
-        .filter(|host| !host.is_empty() && host.len() <= 256 && !host.chars().any(char::is_control))
+        .filter(|host| is_safe_server_text(host))
         .ok_or_else(|| {
             diagnostic(
                 "invalid_mcp_server_info",
@@ -326,14 +326,14 @@ fn display_name(root: &Map<String, Value>, server_url: &str) -> Result<String, C
         })
 }
 
-fn is_modern_protocol_version(version: &str) -> bool {
-    version >= "2026-07-28"
+fn is_safe_server_text(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
 }
 
 fn safe_server_text(value: Option<&Value>) -> Option<&str> {
-    value.and_then(Value::as_str).filter(|value| {
-        !value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
-    })
+    value
+        .and_then(Value::as_str)
+        .filter(|value| is_safe_server_text(value))
 }
 
 pub(super) fn server_binding(
@@ -527,7 +527,7 @@ fn materialize_tool(
                 schemas,
                 &source,
                 output,
-                !is_modern_protocol_version(protocol_version),
+                !crate::is_modern_mcp_protocol_version(protocol_version),
                 "unsupported_mcp_output_schema",
                 "an MCP tool output schema cannot be projected faithfully",
                 &mut diagnostics,

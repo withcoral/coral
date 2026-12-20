@@ -377,7 +377,7 @@ fn result_request(request: &Value) -> Option<CaptureRequest> {
         .and_then(|params| params.get("_meta"))
         .and_then(|meta| meta.get("io.modelcontextprotocol/protocolVersion"))
         .and_then(Value::as_str)
-        .is_some_and(|version| version >= "2026-07-28");
+        .is_some_and(coral_catalog::is_modern_mcp_protocol_version);
     Some(CaptureRequest {
         method: method.to_string(),
         id: request.get("id")?.clone(),
@@ -455,16 +455,18 @@ fn capture(
     Ok(())
 }
 
+fn decode_input_required(result: &Value) -> Result<Value, serde_json::Error> {
+    serde_json::from_value::<InputRequiredResult>(protocol_fields(
+        result,
+        &["resultType", "inputRequests", "requestState", "_meta"],
+    ))
+    .and_then(serde_json::to_value)
+}
+
 fn decode_tool_result(result: &Value, modern: bool) -> Result<Value, serde_json::Error> {
     if modern {
         match result.get("resultType").and_then(Value::as_str) {
-            Some("input_required") => {
-                return serde_json::from_value::<InputRequiredResult>(protocol_fields(
-                    result,
-                    &["resultType", "inputRequests", "requestState", "_meta"],
-                ))
-                .and_then(serde_json::to_value);
-            }
+            Some("input_required") => return decode_input_required(result),
             Some("task") => {
                 return serde_json::from_value::<CreateTaskResult>(result.clone())
                     .and_then(serde_json::to_value);
@@ -488,12 +490,16 @@ fn decode_tool_result(result: &Value, modern: bool) -> Result<Value, serde_json:
 }
 
 fn decode_resource_result(result: &Value, modern: bool) -> Result<Value, serde_json::Error> {
-    if modern && result.get("resultType").and_then(Value::as_str) == Some("input_required") {
-        return serde_json::from_value::<InputRequiredResult>(protocol_fields(
-            result,
-            &["resultType", "inputRequests", "requestState", "_meta"],
-        ))
-        .and_then(serde_json::to_value);
+    if modern {
+        match result.get("resultType").and_then(Value::as_str) {
+            Some("input_required") => return decode_input_required(result),
+            Some("task") => {
+                if let Ok(task) = serde_json::from_value::<CreateTaskResult>(result.clone()) {
+                    return serde_json::to_value(task);
+                }
+            }
+            _ => {}
+        }
     }
     let fields: &[&str] = if modern {
         &["resultType", "ttlMs", "cacheScope", "contents", "_meta"]

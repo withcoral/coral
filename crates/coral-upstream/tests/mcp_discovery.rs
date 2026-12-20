@@ -772,3 +772,58 @@ async fn discovery_rejects_incompatible_2026_07_28_server_versions_without_falli
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
     server.verify().await;
 }
+
+#[tokio::test]
+async fn legacy_fallback_to_unsupported_protocol_version_reports_unsupported_protocol() {
+    for version in ["2024-11-05", "2020-01-01"] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(body_partial_json(json!({"method": "server/discover"})))
+            .respond_with(|request: &Request| {
+                let request: Value = request.body_json().expect("json-rpc request");
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": request["id"],
+                    "error": {"code": -32601, "message": "Method not found"}
+                }))
+            })
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(body_partial_json(json!({"method": "initialize"})))
+            .respond_with(move |request: &Request| {
+                envelope(
+                    request,
+                    &json!({
+                        "protocolVersion": version,
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "ancient", "version": "1"}
+                    }),
+                )
+            })
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(body_partial_json(
+                json!({"method": "notifications/initialized"}),
+            ))
+            .respond_with(ResponseTemplate::new(202))
+            .mount(&server)
+            .await;
+
+        let error = discover_catalog(
+            &format!("{}/mcp", server.uri()),
+            None,
+            &ProviderCredentialContract::NONE,
+        )
+        .await
+        .expect_err("unsupported legacy version must fail");
+        assert!(
+            matches!(error, McpDiscoveryError::UnsupportedProtocol),
+            "{version}: {error:?}"
+        );
+        server.verify().await;
+    }
+}

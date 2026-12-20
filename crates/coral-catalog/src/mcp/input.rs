@@ -9,6 +9,13 @@ pub const MCP_DISCOVERY_SNAPSHOT_MAX_BYTES: usize = 4 * 1024 * 1024;
 pub const MCP_PROTOCOL_VERSIONS: [&str; 4] =
     ["2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"];
 
+/// Whether `version` uses the modern `server/discover` MCP lifecycle
+/// (`2026-07-28` and later) rather than legacy `initialize`.
+#[must_use]
+pub fn is_modern_mcp_protocol_version(version: &str) -> bool {
+    version >= "2026-07-28"
+}
+
 /// Exact UTF-8 normalized MCP discovery snapshot accepted for durable Provider Setup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpDiscoverySnapshot {

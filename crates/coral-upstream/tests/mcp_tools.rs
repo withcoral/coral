@@ -1590,6 +1590,124 @@ async fn modern_2026_07_28_rejects_non_complete_result_types_as_malformed() {
     }
 }
 
+async fn mount_modern_resource_seed(server: &MockServer) {
+    mount_modern_discover(server).await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(json!({"method": "tools/call"})))
+        .respond_with(|request: &Request| {
+            let req: Value = request.body_json().expect("call");
+            ResponseTemplate::new(200).set_body_json(json!({
+                "jsonrpc": "2.0",
+                "id": req["id"],
+                "result": {
+                    "resultType": "complete",
+                    "content": [{"type": "resource_link", "uri": "private://modern/doc", "name": "doc"}]
+                }
+            }))
+        })
+        .expect(1)
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn modern_2026_07_28_resources_read_rejects_non_complete_result_types() {
+    let policy =
+        DestinationPolicy::default().with_loopback(coral_outbound::NetworkAccess::HttpAndHttps);
+    for (case, read_body) in [
+        (
+            "input_required",
+            json!({
+                "resultType": "input_required",
+                "requestState": "state-1",
+                "inputRequests": {"q1": {"method": "elicitation/create", "params": {"mode": "form", "message": "Confirm", "requestedSchema": {"type": "object", "properties": {}}}}}
+            }),
+        ),
+        (
+            "task_without_contents",
+            json!({
+                "resultType": "task",
+                "taskId": "task-1",
+                "status": "working",
+                "createdAt": "2026-12-20T00:00:00Z",
+                "lastUpdatedAt": "2026-12-20T00:00:00Z",
+                "ttlMs": 60_000
+            }),
+        ),
+        (
+            "task_with_contents",
+            json!({
+                "resultType": "task",
+                "ttlMs": 0,
+                "cacheScope": "private",
+                "contents": [{"uri": "private://modern/doc", "text": "not complete"}]
+            }),
+        ),
+    ] {
+        let server = MockServer::start().await;
+        mount_modern_resource_seed(&server).await;
+        Mock::given(method("POST"))
+            .and(body_partial_json(json!({"method": "resources/read"})))
+            .respond_with(move |request: &Request| {
+                let req: Value = request.body_json().expect("read");
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": req["id"],
+                    "result": read_body
+                }))
+            })
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let catalog = modern_catalog(&server.uri());
+        let tool = catalog
+            .tools()
+            .iter()
+            .find(|op| op.key().as_str() == "mixed")
+            .expect("tool");
+        let read = catalog
+            .tools()
+            .iter()
+            .find(|op| op.key().as_str() == "resources/read")
+            .expect("resources/read");
+        let resources = Arc::new(McpResources::default());
+        let upstream = McpUpstream::new(policy).expect("client");
+        let seeded = upstream
+            .send(
+                ReadyMcpDispatch::plan(
+                    tool,
+                    &json!({}),
+                    "provider-a",
+                    Arc::clone(&resources),
+                    coral_value::ValueLimits::default(),
+                )
+                .expect("plan"),
+            )
+            .await
+            .expect("seed");
+        let reference = seeded.tool_result()["data"]["content"][0]["resource"].clone();
+        let error = upstream
+            .send(
+                ReadyMcpDispatch::plan(
+                    read,
+                    &json!({"reference": reference}),
+                    "provider-a",
+                    resources,
+                    coral_value::ValueLimits::default(),
+                )
+                .expect("read plan"),
+            )
+            .await
+            .expect_err(case);
+        assert!(
+            matches!(error, coral_upstream::SendError::MalformedResult),
+            "{case}: expected MalformedResult, got {error:?}"
+        );
+        server.verify().await;
+    }
+}
+
 async fn mount_modern_tool_and_resource(server: &MockServer) {
     mount_modern_discover(server).await;
     Mock::given(method("POST"))
@@ -1750,6 +1868,12 @@ async fn modern_2026_07_28_protocol_drift_reports_protocol_changed() {
             "jsonrpc": "2.0",
             "id": 0,
             "error": {"code": -32601, "message": "Method not found"}
+        })),
+        ResponseTemplate::new(400).set_body_string("Missing Mcp-Session-Id"),
+        ResponseTemplate::new(400).set_body_json(json!({
+            "jsonrpc": "2.0",
+            "id": "server-error",
+            "error": {"code": -32000, "message": "Bad Request: No valid session ID provided"}
         })),
     ] {
         let server = MockServer::start().await;

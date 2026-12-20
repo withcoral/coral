@@ -259,6 +259,14 @@ async fn discover(
         Err(ClientInitializeError::NoCompatibleProtocolVersion { .. }) => {
             return Err(McpDiscoveryError::UnsupportedProtocol);
         }
+        Err(ClientInitializeError::LegacyFallbackFailed { fallback, .. })
+            if matches!(
+                fallback.as_ref(),
+                ClientInitializeError::NoCompatibleProtocolVersion { .. }
+            ) =>
+        {
+            return Err(McpDiscoveryError::UnsupportedProtocol);
+        }
         Err(_initialization) => return Err(failure(&captured)),
     };
     let result = async {

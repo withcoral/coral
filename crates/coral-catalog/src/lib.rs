@@ -126,6 +126,7 @@ pub use inspection::{ToolListing, ToolSummary};
 pub use mcp::{
     MCP_DISCOVERY_SNAPSHOT_MAX_BYTES, MCP_PROTOCOL_VERSIONS, McpDiscoverySnapshot,
     McpExecutionBinding, McpInvocationMethod, McpTaskSupport, McpToolAnnotations, McpTransport,
+    is_modern_mcp_protocol_version,
 };
 pub use openapi::{
     HTTP_RESULT, HttpContentBinding, HttpCredentialSlot, HttpEncodingBinding, HttpExecutionBinding,
