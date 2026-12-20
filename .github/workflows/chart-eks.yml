@@ -52,7 +52,11 @@ jobs:
     # waits for a reviewer. A release's runs on its tag, with no wait. Only
     # release.yml passes ref, so a run by hand never takes chart-test, even
     # from a tag; the role trusts a run by hand only from a branch.
-    environment: ${{ inputs.ref != '' && 'chart-test' || 'chart-test-manual' }}
+    # Only for the role: a deployment would post to Slack. Reviewers still
+    # approve a run in chart-test-manual.
+    environment:
+      name: ${{ inputs.ref != '' && 'chart-test' || 'chart-test-manual' }}
+      deployment: false
     concurrency:
       group: chart-eks
       cancel-in-progress: false
