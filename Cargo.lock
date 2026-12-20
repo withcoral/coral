@@ -1648,6 +1648,8 @@ dependencies = [
  "coral-telemetry",
  "coral-test-support",
  "coral-tools",
+ "coral-upstream",
+ "coral-value",
  "coral-workspace",
  "jsonschema",
  "opentelemetry",

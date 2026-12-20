@@ -24,15 +24,17 @@ use tracing::Instrument as _;
 use coral_catalog::{
     ExecutionBinding, MaterializedTool, McpExecutionBinding, McpInvocationMethod, ToolAvailability,
 };
+use rmcp::RoleClient;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, ClientConfig, ReadResourceRequestParams,
-    ReadResourceResponse,
+    CallToolRequestParams, CallToolResponse, ClientConfig, ErrorCode, ProgressToken,
+    ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse, RequestMetaObject,
 };
-use rmcp::service::RunningService;
+use rmcp::service::{
+    ClientInitializeError, ClientLifecycleMode, ClientServiceExt as _, RunningService,
+};
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::common::client_side_sse::NeverRetry;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
-use rmcp::{RoleClient, ServiceExt as _};
 use serde_json::{Value, json};
 
 use crate::span_field::{self, Declared};
@@ -188,13 +190,29 @@ fn validate_request_size(
         )
     };
     let mut params = params.map_err(PlanError::EncodeJson)?;
-    // Each dispatch initializes a fresh SDK session (request 0), then sends one
-    // request (1) with its first progress token (0). The wire-boundary test pins
-    // these SDK facts so dependency changes cannot silently undercount requests.
+    // Each dispatch opens a fresh SDK lifecycle (`initialize` or
+    // `server/discover` as request 0), then sends one request (1) with its
+    // first progress token (0). Modern protocols also carry client request
+    // context in `_meta`. The wire-boundary tests pin these SDK facts so
+    // dependency changes cannot silently undercount requests.
+    let pinned_version: ProtocolVersion = serde_json::from_value(json!(binding.protocol_version()))
+        .map_err(|_invalid_version| PlanError::UnsupportedProtocol)?;
+    let meta = if pinned_version.has_initialize() {
+        json!({"progressToken": 0})
+    } else {
+        let info = ClientConfig::default();
+        let mut meta = RequestMetaObject::with_client_context(
+            pinned_version,
+            info.client_info,
+            info.capabilities,
+        );
+        meta.set_progress_token(ProgressToken(rmcp::model::NumberOrString::Number(0)));
+        serde_json::to_value(meta).map_err(PlanError::EncodeJson)?
+    };
     params
         .as_object_mut()
         .ok_or(PlanError::Internal)?
-        .insert("_meta".to_string(), json!({"progressToken":0}));
+        .insert("_meta".to_string(), meta);
     let request = json!({"jsonrpc":"2.0", "id":1, "method":method, "params":params});
     if serde_json::to_vec(&request)
         .map_err(PlanError::EncodeJson)?
@@ -400,18 +418,9 @@ impl McpUpstream {
         let captured = Arc::new(Mutex::new(None));
         let request_error = || request_failure(&captured);
         let transport = self.session_transport(&dispatch, captured.clone(), span, bytes)?;
-        let mut info = ClientConfig::default();
-        info.protocol_version = serde_json::from_value(json!(dispatch.binding.protocol_version()))
-            .map_err(|_invalid_version| SendError::McpProtocolChanged)?;
-        let client = info
-            .serve(transport)
-            .await
-            .map_err(|_initialization| request_error())?;
-        if !client.peer_info().is_some_and(|info| {
-            info.protocol_version.as_str() == dispatch.binding.protocol_version()
-        }) {
-            return Err(SendError::McpProtocolChanged);
-        }
+        let client =
+            connect_pinned_client(transport, dispatch.binding.protocol_version(), &captured)
+                .await?;
         // The SDK's multi-round convenience API can repeat a tool call. Never use it here.
         let required_content = match dispatch.binding.invocation_method() {
             McpInvocationMethod::CallTool => {
@@ -482,6 +491,52 @@ impl McpUpstream {
         )?;
         McpOutcome::from_data(data, dispatch.binding.invocation_method(), dispatch.limits)
     }
+}
+
+/// Connects one fresh SDK client pinned to `pinned_version`, using `initialize`
+/// for legacy protocols and `server/discover` for modern protocols.
+async fn connect_pinned_client(
+    transport: StreamableHttpClientTransport<transport::McpHttpClient>,
+    pinned_version: &str,
+    captured: &Mutex<Option<transport::Captured>>,
+) -> Result<RunningService<RoleClient, ClientConfig>, SendError> {
+    let mut info = ClientConfig::default();
+    let parsed: ProtocolVersion = serde_json::from_value(json!(pinned_version))
+        .map_err(|_invalid_version| SendError::McpProtocolChanged)?;
+    let pinned_is_legacy = parsed.has_initialize();
+    let lifecycle = if pinned_is_legacy {
+        info.protocol_version = parsed;
+        ClientLifecycleMode::Initialize
+    } else {
+        ClientLifecycleMode::Discover {
+            preferred_versions: vec![parsed],
+        }
+    };
+    let client = info
+        .serve_with_lifecycle(transport, lifecycle)
+        .await
+        .map_err(|error| match error {
+            ClientInitializeError::NoCompatibleProtocolVersion { .. } => {
+                SendError::McpProtocolChanged
+            }
+            ClientInitializeError::JsonRpcError(data)
+                if !pinned_is_legacy
+                    && matches!(
+                        data.code,
+                        ErrorCode::METHOD_NOT_FOUND | ErrorCode::UNSUPPORTED_PROTOCOL_VERSION
+                    ) =>
+            {
+                SendError::McpProtocolChanged
+            }
+            _ => request_failure(captured),
+        })?;
+    if client
+        .peer_info()
+        .is_none_or(|info| info.protocol_version.as_str() != pinned_version)
+    {
+        return Err(SendError::McpProtocolChanged);
+    }
+    Ok(client)
 }
 
 /// The OpenTelemetry MCP client span of one dispatch: its method, the

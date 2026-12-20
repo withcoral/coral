@@ -325,8 +325,9 @@ fn a_snapshot_materializes_only_at_a_protocol_version_coral_speaks() {
         (serde_json::json!("2025-03-26"), true),
         (serde_json::json!("2025-06-18"), true),
         (serde_json::json!("2025-11-25"), true),
+        (serde_json::json!("2026-07-28"), true),
         (serde_json::json!("2024-11-05"), false),
-        (serde_json::json!("2026-07-28"), false),
+        (serde_json::json!("2027-01-01"), false),
         (serde_json::json!(20_250_326), false),
         (serde_json::Value::Null, false),
     ] {
@@ -666,4 +667,152 @@ fn absent_snapshot_credential_contract_is_credential_free_and_headers_are_reject
         };
         assert_eq!(diagnostic.code(), "invalid_credential_contract");
     }
+}
+
+#[test]
+fn discover_result_server_info_uses_meta_or_falls_back_to_host_on_2026_07_28() {
+    let with_meta = serde_json::json!({
+        "protocolVersion": "2026-07-28",
+        "resultType": "complete",
+        "supportedVersions": ["2025-11-25", "2026-07-28"],
+        "ttlMs": 0,
+        "cacheScope": "private",
+        "_meta": {
+            "io.modelcontextprotocol/serverInfo": {
+                "name": "entire",
+                "title": "Entire MCP",
+                "version": "1.0.0"
+            }
+        },
+        "server": { "transport": "streamable_http", "url": "https://mcp.entire.example/mcp" },
+        "capabilities": { "tools": {} },
+        "tools": [{ "name": "lookup", "inputSchema": { "type": "object" } }]
+    });
+    let snapshot = McpDiscoverySnapshot::parse(&with_meta.to_string()).expect("snapshot");
+    assert_eq!(snapshot.server_name().as_deref(), Some("Entire MCP"));
+    assert_eq!(ready(&with_meta.to_string()).display_name(), "Entire MCP");
+
+    let without_server_info = serde_json::json!({
+        "protocolVersion": "2026-07-28",
+        "resultType": "complete",
+        "supportedVersions": ["2026-07-28"],
+        "ttlMs": 0,
+        "cacheScope": "private",
+        "server": { "transport": "streamable_http", "url": "https://mcp.entire.example/mcp" },
+        "capabilities": { "tools": {} },
+        "tools": [{ "name": "lookup", "inputSchema": { "type": "object" } }]
+    });
+    let snapshot = McpDiscoverySnapshot::parse(&without_server_info.to_string()).expect("snapshot");
+    assert_eq!(snapshot.server_name(), None);
+    assert_eq!(
+        ready(&without_server_info.to_string()).display_name(),
+        "mcp.entire.example"
+    );
+
+    let malformed_meta = serde_json::json!({
+        "protocolVersion": "2026-07-28",
+        "resultType": "complete",
+        "supportedVersions": ["2026-07-28"],
+        "ttlMs": 0,
+        "cacheScope": "private",
+        "_meta": {
+            "io.modelcontextprotocol/serverInfo": { "name": "missing-version" }
+        },
+        "server": { "transport": "streamable_http", "url": "https://mcp.entire.example/mcp" },
+        "capabilities": { "tools": {} },
+        "tools": [{ "name": "lookup", "inputSchema": { "type": "object" } }]
+    });
+    let snapshot = McpDiscoverySnapshot::parse(&malformed_meta.to_string()).expect("snapshot");
+    let MaterializationOutcome::Rejected(diagnostic) = materialize(
+        DestinationPolicy::default(),
+        &ProviderSetupInput::from(snapshot),
+        &[],
+    ) else {
+        panic!("malformed _meta serverInfo must reject");
+    };
+    assert_eq!(diagnostic.code(), "invalid_mcp_server_info");
+
+    let legacy_missing = serde_json::json!({
+        "protocolVersion": "2025-11-25",
+        "server": { "transport": "streamable_http", "url": "https://legacy.example/mcp" },
+        "capabilities": { "tools": {} },
+        "tools": [{ "name": "lookup", "inputSchema": { "type": "object" } }]
+    });
+    let snapshot = McpDiscoverySnapshot::parse(&legacy_missing.to_string()).expect("snapshot");
+    let MaterializationOutcome::Rejected(diagnostic) = materialize(
+        DestinationPolicy::default(),
+        &ProviderSetupInput::from(snapshot),
+        &[],
+    ) else {
+        panic!("2025-11-25 still requires serverInfo");
+    };
+    assert_eq!(diagnostic.code(), "invalid_mcp_discovery_snapshot");
+}
+
+#[test]
+fn non_object_output_schema_materializes_on_2026_07_28_only() {
+    let modern = serde_json::json!({
+        "protocolVersion": "2026-07-28",
+        "server": { "transport": "streamable_http", "url": "https://modern.example/mcp" },
+        "capabilities": { "tools": {} },
+        "tools": [
+            {
+                "name": "list_ids",
+                "inputSchema": { "type": "object" },
+                "outputSchema": { "type": "array", "items": { "type": "string" } }
+            },
+            {
+                "name": "bad_input",
+                "inputSchema": { "type": "array", "items": { "type": "string" } }
+            }
+        ]
+    });
+    let prepared = ready(&modern.to_string());
+    let list_ids = prepared
+        .tools()
+        .iter()
+        .find(|tool| tool.key().as_str() == "list_ids")
+        .expect("list_ids");
+    assert_eq!(list_ids.availability(), ToolAvailability::Available);
+    assert!(
+        list_ids.diagnostics().is_empty(),
+        "{:?}",
+        list_ids.diagnostics()
+    );
+    assert!(
+        list_ids
+            .typescript_declaration()
+            .contains("structuredContent?: Array<string>"),
+        "{}",
+        list_ids.typescript_declaration()
+    );
+    let bad_input = prepared
+        .tools()
+        .iter()
+        .find(|tool| tool.key().as_str() == "bad_input")
+        .expect("bad_input");
+    assert_eq!(bad_input.availability(), ToolAvailability::Unavailable);
+    assert_eq!(
+        bad_input.diagnostic().expect("diagnostic").code(),
+        "unsupported_mcp_input_schema"
+    );
+
+    let legacy = serde_json::json!({
+        "protocolVersion": "2025-11-25",
+        "serverInfo": { "name": "legacy", "version": "1" },
+        "server": { "transport": "streamable_http", "url": "https://legacy.example/mcp" },
+        "capabilities": { "tools": {} },
+        "tools": [{
+            "name": "list_ids",
+            "inputSchema": { "type": "object" },
+            "outputSchema": { "type": "array", "items": { "type": "string" } }
+        }]
+    });
+    let prepared = ready(&legacy.to_string());
+    let tool = &prepared.tools()[0];
+    assert_eq!(tool.availability(), ToolAvailability::Unavailable);
+    assert_eq!(
+        tool.diagnostic().expect("diagnostic").code(),
+        "unsupported_mcp_output_schema"
+    );
 }

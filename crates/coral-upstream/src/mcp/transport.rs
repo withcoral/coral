@@ -7,7 +7,10 @@ use std::sync::{Arc, Mutex};
 
 use futures_util::{StreamExt as _, stream};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
-use rmcp::model::{CallToolResult, ClientJsonRpcMessage, ReadResourceResult};
+use rmcp::model::{
+    CallToolResult, ClientJsonRpcMessage, ClientRequest, CreateTaskResult, ErrorData,
+    InputRequiredResult, ReadResourceResult, ServerJsonRpcMessage,
+};
 use rmcp::transport::common::client_side_sse::BoxedSseResponse;
 use rmcp::transport::streamable_http_client::{
     StreamableHttpClient, StreamableHttpError, StreamableHttpPostResponse,
@@ -150,66 +153,12 @@ impl StreamableHttpClient for McpHttpClient {
             self.attribution.as_ref(),
         )
         .map_err(TransportError::Client)?;
-        let mut response = request
+        let response = request
             .send()
             .await
             .map_err(|error| self.capture_destination(SendError::send(error)))?;
-        if response.status() == reqwest::StatusCode::ACCEPTED
-            || response.status() == reqwest::StatusCode::NO_CONTENT
-        {
-            return Ok(StreamableHttpPostResponse::Accepted);
-        }
-        if response.status() == reqwest::StatusCode::NOT_FOUND && session_id.is_some() {
-            return Err(TransportError::SessionExpired);
-        }
-        if matches!(
-            response.status(),
-            reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
-        ) {
-            return Err(self.capture_authentication(response.headers()));
-        }
-        if !response.status().is_success() {
-            return Err(TransportError::Client(SendError::McpRequest));
-        }
-        let session_id = response
-            .headers()
-            .get("mcp-session-id")
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_string);
-        let media_type = response
-            .headers()
-            .get("content-type")
-            .and_then(|value| value.to_str().ok())
-            .map(crate::media_type_essence);
-        match media_type.as_deref() {
-            Some("application/json") => {
-                let body = crate::read_bounded_body(&mut response, self.limit, true)
-                    .await
-                    .map_err(|error| {
-                        if matches!(error, SendError::ResultTooLarge)
-                            && let Ok(mut slot) = self.result.lock()
-                        {
-                            *slot = Some(Captured::ResultTooLarge);
-                        }
-                        TransportError::Client(error)
-                    })?;
-                if let Some(bytes) = &self.bytes {
-                    bytes.received(body.len());
-                }
-                let mut value = serde_json::from_slice(&body)?;
-                capture(&self.result, capture_request.as_ref(), &mut value)
-                    .map_err(TransportError::Client)?;
-                Ok(StreamableHttpPostResponse::Json(
-                    serde_json::from_value(value)?,
-                    session_id,
-                ))
-            }
-            Some("text/event-stream") => Ok(StreamableHttpPostResponse::Sse(
-                self.bounded_sse(response, capture_request),
-                session_id,
-            )),
-            _ => Err(TransportError::Client(SendError::MalformedResult)),
-        }
+        self.handle_post_response(&message, session_id.is_some(), capture_request, response)
+            .await
     }
 
     async fn delete_session(
@@ -255,6 +204,79 @@ impl StreamableHttpClient for McpHttpClient {
 }
 
 impl McpHttpClient {
+    async fn handle_post_response(
+        &self,
+        message: &ClientJsonRpcMessage,
+        had_session: bool,
+        capture_request: Option<CaptureRequest>,
+        mut response: reqwest::Response,
+    ) -> Result<StreamableHttpPostResponse, TransportError> {
+        if response.status() == reqwest::StatusCode::ACCEPTED
+            || response.status() == reqwest::StatusCode::NO_CONTENT
+        {
+            return Ok(StreamableHttpPostResponse::Accepted);
+        }
+        if response.status() == reqwest::StatusCode::NOT_FOUND && had_session {
+            return Err(TransportError::SessionExpired);
+        }
+        if matches!(
+            response.status(),
+            reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
+        ) {
+            return Err(self.capture_authentication(response.headers()));
+        }
+        if !had_session
+            && response.status().is_client_error()
+            && let Some(fallback) =
+                legacy_discover_response(message, response.status(), &mut response, self.limit)
+                    .await
+        {
+            return Ok(fallback);
+        }
+        if !response.status().is_success() {
+            return Err(TransportError::Client(SendError::McpRequest));
+        }
+        let session_id = response
+            .headers()
+            .get("mcp-session-id")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        let media_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .map(crate::media_type_essence);
+        match media_type.as_deref() {
+            Some("application/json") => {
+                let body = crate::read_bounded_body(&mut response, self.limit, true)
+                    .await
+                    .map_err(|error| {
+                        if matches!(error, SendError::ResultTooLarge)
+                            && let Ok(mut slot) = self.result.lock()
+                        {
+                            *slot = Some(Captured::ResultTooLarge);
+                        }
+                        TransportError::Client(error)
+                    })?;
+                if let Some(bytes) = &self.bytes {
+                    bytes.received(body.len());
+                }
+                let mut value = serde_json::from_slice(&body)?;
+                capture(&self.result, capture_request.as_ref(), &mut value)
+                    .map_err(TransportError::Client)?;
+                Ok(StreamableHttpPostResponse::Json(
+                    serde_json::from_value(value)?,
+                    session_id,
+                ))
+            }
+            Some("text/event-stream") => Ok(StreamableHttpPostResponse::Sse(
+                self.bounded_sse(response, capture_request),
+                session_id,
+            )),
+            _ => Err(TransportError::Client(SendError::MalformedResult)),
+        }
+    }
+
     fn capture_authentication(&self, headers: &HeaderMap) -> TransportError {
         // The challenge is typed setup evidence; the body and realm are dropped.
         let challenges: Vec<String> = headers
@@ -288,7 +310,7 @@ impl McpHttpClient {
     fn bounded_sse(
         &self,
         response: reqwest::Response,
-        capture_request: Option<(String, Value)>,
+        capture_request: Option<CaptureRequest>,
     ) -> BoxedSseResponse {
         // Bound bytes before parsing, including peers that never finish an event.
         let bytes = stream::try_unfold(
@@ -336,30 +358,77 @@ impl McpHttpClient {
     }
 }
 
-fn result_request(request: &Value) -> Option<(String, Value)> {
+struct CaptureRequest {
+    method: String,
+    id: Value,
+    modern: bool,
+}
+
+fn result_request(request: &Value) -> Option<CaptureRequest> {
     let method = request.get("method")?.as_str()?;
     if !matches!(
         method,
-        "tools/call" | "resources/read" | "initialize" | "tools/list"
+        "tools/call" | "resources/read" | "initialize" | "server/discover" | "tools/list"
     ) {
         return None;
     }
-    Some((method.to_string(), request.get("id")?.clone()))
+    let modern = request
+        .get("params")
+        .and_then(|params| params.get("_meta"))
+        .and_then(|meta| meta.get("io.modelcontextprotocol/protocolVersion"))
+        .and_then(Value::as_str)
+        .is_some_and(|version| version >= "2026-07-28");
+    Some(CaptureRequest {
+        method: method.to_string(),
+        id: request.get("id")?.clone(),
+        modern,
+    })
+}
+
+/// Converts a sessionless 4xx rejection of `server/discover` into a correlated
+/// JSON-RPC error so `rmcp`'s `Auto` lifecycle can classify legacy peers vs.
+/// modern protocol rejections, matching `rmcp`'s own HTTP client.
+async fn legacy_discover_response(
+    message: &ClientJsonRpcMessage,
+    status: reqwest::StatusCode,
+    response: &mut reqwest::Response,
+    limit: usize,
+) -> Option<StreamableHttpPostResponse> {
+    const MAX_DISCOVER_ERROR_BYTES: usize = 64 * 1024;
+    let ClientJsonRpcMessage::Request(request) = message else {
+        return None;
+    };
+    if !matches!(request.request, ClientRequest::DiscoverRequest(_)) {
+        return None;
+    }
+    let body = crate::read_bounded_body(response, limit.min(MAX_DISCOVER_ERROR_BYTES), false)
+        .await
+        .unwrap_or_default();
+    let error = match serde_json::from_slice::<ServerJsonRpcMessage>(&body) {
+        Ok(ServerJsonRpcMessage::Error(error)) => error.error,
+        _ => {
+            ErrorData::invalid_request(format!("server/discover rejected with HTTP {status}"), None)
+        }
+    };
+    Some(StreamableHttpPostResponse::Json(
+        ServerJsonRpcMessage::error(error, Some(request.id.clone())),
+        None,
+    ))
 }
 
 fn capture(
     slot: &Mutex<Option<Captured>>,
-    request: Option<&(String, Value)>,
+    request: Option<&CaptureRequest>,
     message: &mut Value,
 ) -> Result<(), SendError> {
-    let Some((method, id)) = request else {
+    let Some(request) = request else {
         return Ok(());
     };
-    if message.get("id") != Some(id) {
+    if message.get("id") != Some(&request.id) {
         return Ok(());
     }
     if message.get("result").is_none() {
-        return capture_rejection(slot, method, message);
+        return capture_rejection(slot, &request.method, message);
     }
     if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
         return Err(SendError::MalformedResult);
@@ -371,26 +440,68 @@ fn capture(
     // Decode by the outstanding method. Otherwise the SDK's untagged
     // ServerResult can mistake a tool extension named `tools` for discovery.
     // Only the internal SDK envelope is narrowed; Programs get the raw copy.
-    // Publication supports the 2025 protocols. Newer SDK fields such as
-    // resultType and ttlMs must remain uninterpreted provider extensions.
-    *result = match method.as_str() {
-        "tools/call" => serde_json::from_value::<CallToolResult>(protocol_fields(
-            result,
-            &["content", "structuredContent", "isError", "_meta"],
-        ))
-        .and_then(serde_json::to_value),
-        "resources/read" => serde_json::from_value::<ReadResourceResult>(protocol_fields(
-            result,
-            &["contents", "_meta"],
-        ))
-        .and_then(serde_json::to_value),
+    // On 2025 protocols, 2026-07-28 fields such as `resultType` and `ttlMs`
+    // remain uninterpreted provider extensions; on 2026-07-28, `resultType`
+    // distinguishes complete outcomes from `input_required` and `task`.
+    *result = match request.method.as_str() {
+        "tools/call" => decode_tool_result(result, request.modern),
+        "resources/read" => decode_resource_result(result, request.modern),
         // Discovery keeps the raw result; the SDK decodes its own copy.
-        "initialize" | "tools/list" => Ok(result.clone()),
+        "initialize" | "server/discover" | "tools/list" => Ok(result.clone()),
         // `result_request` captures no other method.
         _ => return Err(SendError::Internal),
     }
     .map_err(|_invalid_result| SendError::MalformedResult)?;
     Ok(())
+}
+
+fn decode_tool_result(result: &Value, modern: bool) -> Result<Value, serde_json::Error> {
+    if modern {
+        match result.get("resultType").and_then(Value::as_str) {
+            Some("input_required") => {
+                return serde_json::from_value::<InputRequiredResult>(protocol_fields(
+                    result,
+                    &["resultType", "inputRequests", "requestState", "_meta"],
+                ))
+                .and_then(serde_json::to_value);
+            }
+            Some("task") => {
+                return serde_json::from_value::<CreateTaskResult>(result.clone())
+                    .and_then(serde_json::to_value);
+            }
+            _ => {}
+        }
+    }
+    let fields: &[&str] = if modern {
+        &[
+            "resultType",
+            "content",
+            "structuredContent",
+            "isError",
+            "_meta",
+        ]
+    } else {
+        &["content", "structuredContent", "isError", "_meta"]
+    };
+    serde_json::from_value::<CallToolResult>(protocol_fields(result, fields))
+        .and_then(serde_json::to_value)
+}
+
+fn decode_resource_result(result: &Value, modern: bool) -> Result<Value, serde_json::Error> {
+    if modern && result.get("resultType").and_then(Value::as_str) == Some("input_required") {
+        return serde_json::from_value::<InputRequiredResult>(protocol_fields(
+            result,
+            &["resultType", "inputRequests", "requestState", "_meta"],
+        ))
+        .and_then(serde_json::to_value);
+    }
+    let fields: &[&str] = if modern {
+        &["resultType", "ttlMs", "cacheScope", "contents", "_meta"]
+    } else {
+        &["contents", "_meta"]
+    };
+    serde_json::from_value::<ReadResourceResult>(protocol_fields(result, fields))
+        .and_then(serde_json::to_value)
 }
 
 /// A JSON-RPC error is the peer's complete answer to the request, not

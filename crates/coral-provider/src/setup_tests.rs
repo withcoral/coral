@@ -1291,6 +1291,19 @@ pub(super) async fn mcp_server(token: &str) -> MockServer {
         .mount(&server)
         .await;
     Mock::given(method("POST"))
+        .and(header("authorization", bearer.as_str()))
+        .and(body_partial_json(json!({"method": "server/discover"})))
+        .respond_with(|request: &Request| {
+            let request: Value = request.body_json().expect("json-rpc");
+            ResponseTemplate::new(200).set_body_json(json!({
+                "jsonrpc": "2.0",
+                "id": request["id"],
+                "error": {"code": -32601, "message": "Method not found"}
+            }))
+        })
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
         .respond_with(
             ResponseTemplate::new(401)
                 .insert_header("www-authenticate", "Bearer realm=\"fixture\""),

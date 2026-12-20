@@ -5,12 +5,14 @@
 use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex};
 
-use rmcp::model::{ClientConfig, PaginatedRequestParams};
-use rmcp::service::RunningService;
+use rmcp::RoleClient;
+use rmcp::model::{ClientConfig, PaginatedRequestParams, ProtocolVersion};
+use rmcp::service::{
+    ClientInitializeError, ClientLifecycleMode, ClientServiceExt as _, RunningService,
+};
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::common::client_side_sse::NeverRetry;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
-use rmcp::{RoleClient, ServiceExt as _};
 use serde_json::{Value, json};
 
 use super::transport::{Captured, McpHttpClient};
@@ -250,24 +252,24 @@ async fn discover(
         },
         config,
     );
-    let mut info = ClientConfig::default();
-    // The SDK reads the version that Coral itself names: the newest it speaks.
-    let [.., newest] = coral_catalog::MCP_PROTOCOL_VERSIONS;
-    info.protocol_version = serde_json::from_value(json!(newest))
-        .map_err(|_invalid_version| McpDiscoveryError::Internal)?;
-    let mut client = match info.serve(transport).await {
+    let info = ClientConfig::default();
+    let lifecycle = discovery_lifecycle()?;
+    let mut client = match info.serve_with_lifecycle(transport, lifecycle).await {
         Ok(client) => client,
+        Err(ClientInitializeError::NoCompatibleProtocolVersion { .. }) => {
+            return Err(McpDiscoveryError::UnsupportedProtocol);
+        }
         Err(_initialization) => return Err(failure(&captured)),
     };
     let result = async {
-        let initialization = take(&captured)?;
-        if !initialization
-            .get("protocolVersion")
-            .and_then(Value::as_str)
-            .is_some_and(|version| coral_catalog::MCP_PROTOCOL_VERSIONS.contains(&version))
-        {
+        let negotiated = client
+            .peer_info()
+            .map(|info| info.protocol_version.as_str().to_owned())
+            .ok_or(McpDiscoveryError::UnsupportedProtocol)?;
+        if !coral_catalog::MCP_PROTOCOL_VERSIONS.contains(&negotiated.as_str()) {
             return Err(McpDiscoveryError::UnsupportedProtocol);
         }
+        let initialization = take(&captured)?;
         let mut tools = Vec::new();
         if initialization.pointer("/capabilities/tools").is_some() {
             visit_tool_pages(&client, &captured, |page| {
@@ -276,11 +278,32 @@ async fn discover(
             })
             .await?;
         }
-        snapshot(initialization, tools, url, contract)
+        snapshot(initialization, &negotiated, tools, url, contract)
     }
     .await;
     let _closed = client.close().await;
     result
+}
+
+/// Probes `server/discover` for modern MCP versions, newest first, and falls
+/// back to legacy `initialize` at the newest pre-2026-07-28 version Coral
+/// speaks.
+fn discovery_lifecycle() -> Result<ClientLifecycleMode, McpDiscoveryError> {
+    let mut preferred_versions = Vec::new();
+    let mut legacy_version = None;
+    for version in coral_catalog::MCP_PROTOCOL_VERSIONS.iter().rev() {
+        let parsed: ProtocolVersion = serde_json::from_value(json!(version))
+            .map_err(|_invalid_version| McpDiscoveryError::Internal)?;
+        if parsed.has_initialize() {
+            legacy_version.get_or_insert(parsed);
+        } else {
+            preferred_versions.push(parsed);
+        }
+    }
+    Ok(ClientLifecycleMode::Auto {
+        preferred_versions,
+        legacy_version,
+    })
 }
 
 fn failure(slot: &Mutex<Option<Captured>>) -> McpDiscoveryError {
@@ -354,6 +377,7 @@ pub(super) async fn visit_tool_pages(
 
 fn snapshot(
     mut initialization: Value,
+    protocol_version: &str,
     tools: Vec<Value>,
     url: &str,
     contract: &coral_catalog::ProviderCredentialContract,
@@ -361,6 +385,10 @@ fn snapshot(
     let root = initialization
         .as_object_mut()
         .ok_or(McpDiscoveryError::MalformedResult)?;
+    root.insert(
+        "protocolVersion".into(),
+        Value::String(protocol_version.to_owned()),
+    );
     root.insert(
         "server".into(),
         json!({"url": url, "transport": "streamable_http"}),
