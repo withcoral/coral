@@ -398,10 +398,8 @@ jobs:
         || (needs.chart-upgrade.result == 'skipped'
           && needs.chart-upgrade-from.outputs.version == '')) }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
-    # Only for its secrets: a deployment would post to Slack.
-    environment:
-      name: release
-      deployment: false
+    # Publishing the release is the deployment, so it posts to Slack.
+    environment: release
     timeout-minutes: 30
     permissions:
       # Attaches images.txt to this repository's release.
