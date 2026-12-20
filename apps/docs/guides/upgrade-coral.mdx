@@ -74,6 +74,6 @@ Coral 1.x is a ground-up rewrite: TypeScript [programs](/learn/programs-and-runs
 - **Desktop app:** Coral 1.x installs with its own data folder alongside 0.x. Install [Coral Desktop](/quick-starts/desktop-app), add your providers again, and uninstall 0.x when ready.
 - **Shared server / binary:**
   1. Stop Coral 0.x and keep a backup copy of its config folder or volume.
-  2. Point Coral 1.x at an empty `CORAL_CONFIG_DIR` (or new volume) and an empty database—never start a 1.x container on a 0.x volume because the entrypoint overwrites `config.toml`.
+  2. Point Coral 1.x at an empty `CORAL_CONFIG_DIR` (or new volume) and an empty database. Do not start a 1.x container on a 0.x volume: with `CORAL_CONFIG` set, the entrypoint overwrites `config.toml`; without it, Coral 1.x refuses the 0.x configuration keys.
   3. Write a fresh `config.toml` from the [Configuration reference](/reference/configuration) or follow [Docker Compose](/guides/deploy-with-docker-compose) or [Kubernetes](/guides/deploy-on-kubernetes).
   4. Start Coral, add your providers, reconnect accounts, and update MCP client URLs.

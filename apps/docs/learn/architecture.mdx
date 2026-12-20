@@ -23,7 +23,7 @@ Executing user- and agent-authored TypeScript inside the same process that holds
 
 Coral never starts a V8 isolate inside the `coral` server process. Every compilation and [program](/learn/programs-and-runs#programs) execution happens inside a **Run Executor** ([`coral run-executor`](/reference/cli#coral-run-executor)):
 
-- **Isolation.** A Run Executor holds no database connection and no provider credentials. It holds only its link token back to Coral. Each run executes in a fresh V8 isolate bounded by heap, CPU, and output limits. Compilation runs in a separate compiler-only isolate.
+- **Isolation.** A Run Executor holds no database connection and no provider credentials. It holds only its link token back to Coral. Each run executes in a fresh V8 isolate bounded by heap, output, and optional CPU-time limits. Compilation runs in a separate compiler-only isolate.
 - **Local vs. standalone.** By default (`local_run_executors = true` in [`[runtime]`](/reference/configuration#runtime)), Coral spawns Run Executors as local child processes. On Kubernetes or hardened servers, set `local_run_executors = false` and run [`coral run-executor`](/reference/cli#coral-run-executor) in separate pods or containers dialing [`[listeners.run_executor]`](/reference/configuration#listeners-run_executor).
 - **Resilience.** Any Coral instance can admit Run Executors and serve MCP requests. If a Run Executor loses its link to one Coral instance, it reconnects to another instance without ending the running program.
 

@@ -6,6 +6,7 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import {
   buildUrlList,
@@ -20,7 +21,7 @@ import {
   runAllChecks,
 } from './check-docs.mjs';
 
-const REPO_ROOT = resolve(new URL('..', import.meta.url).pathname);
+const REPO_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const DOCS_ROOT = join(REPO_ROOT, 'apps/docs');
 
 function withTempDocs(fn) {

@@ -13,7 +13,7 @@ Install Coral in a Kubernetes cluster with Coral's Helm chart (`coral`, `coral-w
 ## Prerequisites {#prerequisites}
 
 - **Kubernetes 1.35+** and **Helm 3.8+** (`amd64` nodes).
-- **Postgres** with `pgvector` 0.7+ and `pg_trgm` (or set `config.search.semantic_search_enabled: false` if `pgvector` is unavailable). Coral requires `sslmode=verify-full`; for a private CA see [Postgres with a private CA](#postgres-with-a-private-ca).
+- **Postgres** with `pg_trgm` and, when semantic search is enabled, `pgvector` 0.7+. Coral creates the `vector` extension if its database role has permission; otherwise create it first or set `config.search.semantic_search_enabled: false`. Coral requires `sslmode=verify-full`; for a private CA see [Postgres with a private CA](#postgres-with-a-private-ca).
 - **Routing and TLS** for `<coral-host>`, `auth.<coral-host>`, and `mcp.<coral-host>` (see [Routing](#routing)).
 
 Each release is tested on Amazon EKS (with RDS and AWS Load Balancer Controller) and on `kind`. GKE and AKS are not release-tested.
@@ -79,7 +79,7 @@ Each release is tested on Amazon EKS (with RDS and AWS Load Balancer Controller)
 
   <Step title="Configure routing and claim the first owner">
     1. Configure Ingress, Gateway API HTTPRoute, or external routing (see [Routing](#routing)).
-    2. Read the one-time claim link from `kubectl logs -n coral deploy/coral` and open it to create the first organization owner.
+    2. On a fresh Built-in Sign-in deployment with no organization owner yet, read the one-time claim link from `kubectl logs -n coral deploy/coral` and open it to create the first organization owner. Restrict access to these logs until claimed: anyone who reads the link first becomes the organization owner.
     3. Remove `coral.replicas: 1` from `values.yaml` and run `helm upgrade` to scale back to 2 replicas.
   </Step>
 </Steps>
@@ -294,7 +294,7 @@ otel:
     deployment.environment.name: production
 ```
 
-For authenticated collectors, set `otel.headersSecret` (`name=value,name=value`). Run Executors never read secrets, so use an in-cluster Collector that forwards with auth headers. Set extra [`[otel]`](/reference/configuration#otel) keys (`trace_filter`, `log_filter`) under `config.otel`. See the [Metrics reference](/reference/metrics) for every `coral.*` metric.
+For authenticated collectors, set `otel.headersSecret` (`name=value,name=value`). The chart does not pass `otel.headersSecret` to Run Executors, so use an in-cluster Collector that forwards with auth headers. Set extra [`[otel]`](/reference/configuration#otel) keys (`trace_filter`, `log_filter`) under `config.otel`. See the [Metrics reference](/reference/metrics) for every `coral.*` metric.
 
 Key alerting thresholds:
 - [`coral.request.duration`](/reference/metrics#requests) (`outcome="server_error"` > 1% for 10m)
@@ -311,7 +311,18 @@ Probes: `coral` uses gRPC health on port `14555` (startup allows 15 minutes for 
 <div id="pull-images-from-your-registry" />
 <div id="what-needs-outside-access" />
 
-1. Pull the chart (`helm pull oci://ghcr.io/withcoral/charts/coral --version <version>`) and release `images.txt`, then mirror every pinned image to your registry with `crane copy`.
+1. On a machine with internet access, download the chart (`helm pull oci://ghcr.io/withcoral/charts/coral --version <version>`) and release `images.txt`, then mirror every pinned image to your registry with [crane](https://github.com/google/go-containerregistry/blob/main/cmd/crane/README.md):
+
+   ```shell
+   registry=<registry>
+   while read -r image; do
+     path="${image#*/}"
+     case "$path" in
+       *:*@*) crane copy "$image" "$registry/${path%@*}" ;;
+       *) crane copy "$image" "$registry/$path" ;;
+     esac
+   done < images.txt
+   ```
 2. Start from [`values-airgapped.yaml`](https://github.com/withcoral/coral/blob/main/charts/coral/examples/values-airgapped.yaml), set `global.imageRegistry` and `imagePullSecrets`, and install from `./coral-<version>.tgz`.
 3. Allow only the outbound destinations you use: Postgres, your OIDC provider (if OIDC), `auth.<coral-host>` from inside the cluster, provider APIs/OAuth servers, client metadata URLs, external secret stores, AWS STS/License Manager (if AWS), your OTel Collector, `telemetry.withcoral.com:443` (unless `usageReports.enabled: false`), and `api.github.com:443` (if `config.updates.check: true`). Coral bundles the semantic search model in the `coral` image and downloads nothing at startup.
 

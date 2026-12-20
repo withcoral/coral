@@ -6,7 +6,7 @@ description: "Start a self-hosted Coral server with Docker Compose, SQLite, Cadd
 
 Start a self-hosted Coral server for your team with Docker Compose, SQLite, Caddy TLS, and [Built-in Sign-in](/learn/architecture#sign-in), then connect an MCP client and run your first [program](/learn/programs-and-runs#programs).
 
-For production Postgres, Kubernetes, or AWS Marketplace installs, see the [deployment guides](/guides/deploy-with-docker-compose).
+For production installs, see [Docker Compose](/guides/deploy-with-docker-compose) (with Postgres), [Kubernetes](/guides/deploy-on-kubernetes), or [AWS Marketplace](/guides/install-from-aws-marketplace).
 
 ## Prerequisites
 
@@ -127,6 +127,10 @@ For production Postgres, Kubernetes, or AWS Marketplace installs, see the [deplo
     ```
 
     Open that link in your browser and set your email, name, and password. You become the first [organization owner](/learn/access-control#user-roles).
+
+    <Warning>
+      Treat the claim link as a secret and restrict access to `coral`'s startup logs until you finish claiming. Anyone who opens the link first becomes the first organization owner.
+    </Warning>
   </Step>
 
   <Step title="Create a workspace, add a provider, and connect an agent">

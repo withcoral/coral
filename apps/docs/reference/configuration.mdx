@@ -55,6 +55,8 @@ Public origin of the [Coral UI](/learn/programs-and-runs#coral-ui) (`coral-web`)
 
 ### `[listeners.run_executor]` {#listeners-run_executor}
 
+<div id="listeners-runexecutor" />
+
 Plaintext HTTP/2 listener that standalone [Run Executors](/learn/architecture#run-executors) (`coral run-executor`) dial. Keep this traffic on a private network or encrypt it with a service mesh.
 
 | Key | Description | Required | Default |
@@ -159,6 +161,8 @@ key_env = "CORAL_LICENSE"
 
 ### `[license.aws_marketplace]` {#license-aws_marketplace}
 
+<div id="license-awsmarketplace" />
+
 Enables the [Enterprise Edition](/learn/architecture#editions) from an AWS Marketplace Agreement. See [Editions](/reference/editions#aws-marketplace) and [Install from AWS Marketplace](/guides/install-from-aws-marketplace).
 
 ```toml
@@ -173,6 +177,8 @@ product_id = "prod-q653n3a26keu6"
 | `endpoint` | Override origin for AWS License Manager (tests only; refused in released builds). | No | AWS regional endpoint |
 
 ### `[[secret_stores]]` {#secret_stores}
+
+<div id="secretstores" />
 
 Defines connections to external [secret stores](/learn/access-control#secret-stores). Add one `[[secret_stores]]` table per store. For IAM policies, Vault HCL rules, and step-by-step setup, see [Configure secret stores](/guides/configure-secret-stores).
 
@@ -363,6 +369,8 @@ bootstrap_owner_name_id = "00u1abcd"
 | `admission` | `"open"` or `"invited"`. | No | `open` |
 
 ### `[auth.provider.access_token]` {#auth-provider-access_token}
+
+<div id="auth-provider-accesstoken" />
 
 Optional OIDC-only section requiring claims on the upstream OIDC access token. See [Sign-in modes](/learn/architecture#sign-in).
 

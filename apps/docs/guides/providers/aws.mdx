@@ -47,7 +47,7 @@ flowchart LR
   </Step>
 
   <Step title="Run the bridge">
-    The examples target `https://aws-mcp.us-east-1.api.aws/mcp` (see AWS's [other Regions](https://docs.aws.amazon.com/agent-toolkit/latest/userguide/getting-started-aws-mcp-server.html#step-2-choose-auth-method)). On Amazon ECS, assign the role as the task role; outside AWS, use IAM Roles Anywhere.
+    The examples target `https://aws-mcp.us-east-1.api.aws/mcp` (see AWS's [other Regions](https://docs.aws.amazon.com/agent-toolkit/latest/userguide/getting-started-aws-mcp-server.html#step-2-choose-auth-method)). On Amazon ECS, assign the role as the task role (every container in that task can use it); on EC2, every container on the instance can use the attached instance role. Outside AWS, use IAM Roles Anywhere.
 
     <Tabs>
       <Tab title="Docker Compose">
@@ -171,20 +171,30 @@ flowchart LR
   </Step>
 
   <Step title="Allow Coral to reach the bridge">
-    Allow private network HTTP under [`[outbound]`](/reference/configuration#outbound) (or serve the bridge over TLS and keep `private_networks = "https"`):
+    Allow private network HTTP under [`[outbound]`](/reference/configuration#outbound). In Docker Compose, add this to `CORAL_CONFIG` and recreate the `coral` container:
 
     ```toml
     [outbound]
     private_networks = "http-and-https"
     ```
 
-    In Helm `values.yaml`, set `config.outbound.private_networks: http-and-https` and run `helm upgrade`.
+    In Kubernetes, add this to `values.yaml` and run `helm upgrade`:
+
+    ```yaml
+    config:
+      outbound:
+        private_networks: http-and-https
+    ```
+
+    <Note>
+      Over plain HTTP, the bridge API key is unencrypted between Coral and the bridge, and `http-and-https` lets any workspace owner add a provider at any private address Coral can reach. Use plain HTTP only on a trusted private network, or serve the bridge over TLS and keep `private_networks = "https"`.
+    </Note>
   </Step>
 
   <Step title="Add the provider in Coral">
     1. Open your workspace's **Tools** page and select **Add provider → Add custom**.
     2. Enter the bridge's MCP server URL and select **Connect**.
-    3. Set display name `AWS` and namespace `aws`.
+    3. Set display name `AWS` and namespace `aws` (you cannot change the namespace later).
     4. Under **Sign-in**, select **Bearer token**, enter the API key from step 2, and select **List tools**.
     5. Under **One shared account**, select **Use this account**, then select **Add provider**.
   </Step>

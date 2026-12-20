@@ -2,6 +2,9 @@
 
 - Public pages are MDX with YAML frontmatter. Navigation, redirects, and
   Mintlify settings live in `docs.json`.
+- Document public behavior and the minimum operational knowledge that readers
+  need. Prefer the best existing page over a new page, and do not publish
+  internal agent process.
 - The site is organized into **Quick starts** (Desktop app and Shared server),
   **Learn** (concepts in learning-graph order with one home per fact),
   **Guides** (single-task instructions), and **Reference** (hand-written entries

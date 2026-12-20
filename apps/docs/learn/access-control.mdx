@@ -62,7 +62,7 @@ An organization owner governs workspaces from outside. Workspace owners govern e
 | Choose each provider's [account setting](#account-setting) and connect shared accounts | — | ✓ |
 | Set [tool policy](#tool-policy) | — | ✓ |
 | Publish and remove [shared tools](/learn/custom-tools#shared-tools) | — | ✓ |
-| Create, disable, and delete [agents](#agent-identities) and connect accounts for them | — | ✓ |
+| Create, disable, and delete [agents](#agent-identities), connect accounts for them, and inspect or delete their private tools | — | ✓ |
 | Approve agents' tool calls and inspect agents' runs and tasks | — | ✓ |
 | Rename, archive, and restore the workspace | — | ✓ |
 
@@ -110,7 +110,7 @@ Until an owner sets an exact rule, Coral applies safe defaults:
 
 - Tools that declare themselves read-only default to **Allow**.
 - OpenAPI HTTP tools using `GET`, `HEAD`, `OPTIONS`, or `TRACE` default to **Allow**.
-- Built-in tools for managing your own [private tools](/learn/custom-tools#private-tools) default to **Allow**.
+- Built-in tools whose catalog declares **Allow** as their default (such as tools for managing your own [private tools](/learn/custom-tools#private-tools)) default to **Allow**.
 - Every other tool defaults to **Ask**.
 
 Programs read exact rules with [`coral.getPolicy`](/reference/program-runtime#coral.getPolicy). A workspace owner's program updates rules for provider tools, shared tools, and their own private tools with [`coral.updatePolicy`](/reference/program-runtime#coral.updatePolicy) (which defaults to **Ask** and cannot modify built-in tool policies):

@@ -42,7 +42,7 @@ An AWS Marketplace Agreement from the Coral Enterprise Edition listing enables t
 - See [Install from AWS Marketplace](/guides/install-from-aws-marketplace) for IAM and network prerequisites.
 - Covers every Coral build released on or before the agreement's end date, like a Commercial License.
 - Renewals take effect automatically on the next hourly check without restarting. Starting 60 days before the end date, Coral logs a warning at startup and on each check.
-- If a startup check fails, Coral starts using the last saved end date if it covers the build. Otherwise Coral refuses to start.
+- If a startup check fails, Coral starts using the last saved end date if it covers the build. Otherwise Coral refuses to start. A refused Marketplace setting (such as a wrong product ID) stops startup even when a saved end date or a License covers the build.
 
 ## Kinds of License {#kinds-of-license}
 

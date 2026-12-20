@@ -39,15 +39,17 @@ See [Toolbox's integration catalog](https://mcp-toolbox.dev/integrations/) for t
 
     <Tabs>
       <Tab title="Desktop / Local">
-        Run Toolbox on the same host with `--address 127.0.0.1` and use `http://127.0.0.1:5000/mcp`. Local deployments allow loopback HTTP by default.
+        Run Toolbox on the same host with `--address 127.0.0.1` and use `http://127.0.0.1:5000/mcp`. Desktop and local deployments without [`[auth]`](/reference/configuration#auth) allow loopback HTTP by default. Loopback blocks remote hosts, but other processes on the same machine can still reach an unauthenticated Toolbox directly.
       </Tab>
       <Tab title="Docker Compose">
-        Add Toolbox to your [Docker Compose deployment](/guides/deploy-with-docker-compose) on an internal network shared only with `coral` (omit `ports` on Toolbox), use `http://toolbox:5000/mcp`, and set `private_networks = "http-and-https"` under [`[outbound]`](/reference/configuration#outbound).
+        Add Toolbox to your [Docker Compose deployment](/guides/deploy-with-docker-compose) on an internal network shared only with `coral` (omit `ports` on Toolbox), bind Toolbox to a container-reachable address such as `--address 0.0.0.0`, and use `http://toolbox:5000/mcp`. Add `private_networks = "http-and-https"` under [`[outbound]`](/reference/configuration#outbound) in `CORAL_CONFIG` and recreate `coral`.
       </Tab>
       <Tab title="Kubernetes">
-        Run Toolbox alongside your [Kubernetes deployment](/guides/deploy-on-kubernetes) either as a sidecar in the `coral` pod (`http://127.0.0.1:5000/mcp` with `loopback = "http-and-https"`) or as a ClusterIP Service guarded by a NetworkPolicy (`http://toolbox.coral.svc.cluster.local:5000/mcp` with `private_networks = "http-and-https"` under [`[outbound]`](/reference/configuration#outbound)).
+        Run Toolbox alongside your [Kubernetes deployment](/guides/deploy-on-kubernetes) either as a sidecar in the `coral` pod (`--address 127.0.0.1`, URL `http://127.0.0.1:5000/mcp`, `config.outbound.loopback: http-and-https`) or as a ClusterIP Service guarded by a NetworkPolicy (`--address 0.0.0.0`, URL `http://toolbox.coral.svc.cluster.local:5000/mcp`, `config.outbound.private_networks: http-and-https`), then run `helm upgrade`.
       </Tab>
     </Tabs>
+
+    Example [`[outbound]`](/reference/configuration#outbound) config for Docker Compose or a Kubernetes ClusterIP Service (use `loopback = "http-and-https"` for a Kubernetes sidecar):
 
     ```toml
     [outbound]

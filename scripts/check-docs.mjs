@@ -19,6 +19,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 
 const NON_CODE_LANGUAGES = new Set([
@@ -719,29 +720,6 @@ export function checkExamples(repoRoot, docsRoot, pages, surface) {
   const errors = [];
   const { ts, libs } = loadVendoredTypeScript(repoRoot);
 
-  const knownTables = new Set([
-    'listeners.grpc',
-    'listeners.mcp',
-    'listeners.auth',
-    'listeners.web',
-    'listeners.run_executor',
-    'credentials',
-    'notifications',
-    'outbound',
-    'runtime',
-    'search',
-    'updates',
-    'license',
-    'license.aws_marketplace',
-    'secret_stores',
-    'secret_stores.auth',
-    'otel',
-    'auth',
-    'auth.session',
-    'auth.provider',
-    'auth.provider.access_token',
-    'database',
-  ]);
   const knownKeys = new Map();
   for (const [table, keys] of Object.entries(surface.configKeysByTable)) {
     if (table.startsWith('auth.provider.') && table !== 'auth.provider.access_token') {
@@ -758,6 +736,7 @@ export function checkExamples(repoRoot, docsRoot, pages, surface) {
       knownKeys.set(table, new Set(keys));
     }
   }
+  const knownTables = new Set(knownKeys.keys());
 
   for (const page of pages) {
     if (page.route.startsWith('/legal')) continue;
@@ -1397,11 +1376,11 @@ export function runAllChecks(repoRoot, docsRoot = join(repoRoot, 'apps/docs'), o
 }
 
 const invokedDirectly =
-  process.argv[1] && resolve(process.argv[1]) === resolve(new URL(import.meta.url).pathname);
+  process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
 
 if (invokedDirectly) {
   const args = new Set(process.argv.slice(2));
-  const repoRoot = resolve(new URL('..', import.meta.url).pathname);
+  const repoRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
   const docsRoot = join(repoRoot, 'apps/docs');
   const results = runAllChecks(repoRoot, docsRoot, { writeUrls: args.has('--write-urls') });
 

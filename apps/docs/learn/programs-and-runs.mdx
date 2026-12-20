@@ -34,10 +34,10 @@ return unreviewed.map((pull: { number: number; title: string }) => ({
 JavaScript is valid input. TypeScript types guide authoring without adding runtime type checks.
 
 <Accordion title="Sandbox rules" id="program-limits">
-  Programs compile from TypeScript to ES2025 and run with standard ES2025 globals only.
+  Programs compile from TypeScript to ES2025 and run with standard JavaScript globals (such as `Date`, `JSON`, `Map`, `Set`, `Intl`, and `RegExp`) plus Coral's `coral` and [`console`](/reference/program-runtime#console) globals.
 
-  - No DOM, Node, npm, `import`, timers, filesystem, direct network, credentials, or dynamic code evaluation (`eval` / `new Function`).
-  - Before accepting a run, Coral verifies that every literal tool call path names a tool the caller can call and rejects syntax or missing-tool errors with mapped line and column diagnostics.
+  - No DOM, Node, npm, `import`, timers, binary buffers (`ArrayBuffer` / typed arrays), filesystem, direct network, credentials, or dynamic code evaluation (`eval` / `new Function`).
+  - Before accepting a run, Coral checks syntax and literal tool call paths and rejects errors with mapped line and column diagnostics.
 </Accordion>
 
 ## Runs {#runs}

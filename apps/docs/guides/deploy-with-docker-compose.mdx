@@ -243,13 +243,17 @@ Run Coral for your team with Docker Compose using SQLite or Postgres and your ow
   </Step>
 
   <Step title="Claim the first organization owner">
-    Read the one-time claim URL from `coral`'s startup logs (`docker compose logs coral`):
+    On first start with Built-in Sign-in while no organization owner exists, `coral` prints a one-time claim URL in its startup logs (`docker compose logs coral`):
 
     ```text
     No organization owner yet. To claim this Coral, open: https://auth.<coral-host>/claim?value=...
     ```
 
-    Open the link in your browser to set your email, name, and password. Treat the claim link as a secret; it lives only in the memory of the `coral` process that printed it. Then open `https://<coral-host>`, sign in, create a workspace, and connect your MCP client to `https://mcp.<coral-host>/workspaces/<workspace-id>/mcp`.
+    Open the link in your browser to set your email, name, and password. Then open `https://<coral-host>`, sign in, create a workspace, and connect your MCP client to `https://mcp.<coral-host>/workspaces/<workspace-id>/mcp`.
+
+    <Warning>
+      Treat the claim link as a secret and restrict access to `coral`'s startup logs until you finish claiming. Anyone who can read the logs before you claim Coral can become the first organization owner.
+    </Warning>
   </Step>
 </Steps>
 

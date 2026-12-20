@@ -183,6 +183,7 @@
 /reference/configuration#auth
 /reference/configuration#auth-provider
 /reference/configuration#auth-provider-access_token
+/reference/configuration#auth-provider-accesstoken
 /reference/configuration#auth-session
 /reference/configuration#built-in-sign-in
 /reference/configuration#common-keys
@@ -195,12 +196,14 @@
 /reference/configuration#give-the-role-least-privilege
 /reference/configuration#license
 /reference/configuration#license-aws_marketplace
+/reference/configuration#license-awsmarketplace
 /reference/configuration#limit-what-each-store-can-read
 /reference/configuration#listeners
 /reference/configuration#listeners-auth
 /reference/configuration#listeners-grpc
 /reference/configuration#listeners-mcp
 /reference/configuration#listeners-run_executor
+/reference/configuration#listeners-runexecutor
 /reference/configuration#listeners-web
 /reference/configuration#mcp-oauth-clients
 /reference/configuration#metrics
@@ -216,6 +219,7 @@
 /reference/configuration#runtime
 /reference/configuration#search
 /reference/configuration#secret_stores
+/reference/configuration#secretstores
 /reference/configuration#semantic-search-requirements
 /reference/configuration#sign-in-with-oidc
 /reference/configuration#sign-in-with-saml

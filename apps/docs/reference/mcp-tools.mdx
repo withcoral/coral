@@ -30,7 +30,7 @@ Learn more: [Programs](/learn/programs-and-runs#programs), [Runs](/learn/program
 
 ## `wait` {#wait}
 
-Observes an in-progress [run](/learn/programs-and-runs#runs) and waits up to `wait_ms` for new events, pending [required actions](/learn/access-control#approvals), or its final result.
+Observes an in-progress [run](/learn/programs-and-runs#runs) and returns when [required actions](/learn/access-control#approvals) change, the run ends, or `wait_ms` runs out (with any output that arrived by then). New output alone does not end the wait.
 
 - **`run_id`** (required): Identifier of the run.
 - **`cursor`** (optional): `next_cursor` from a previous `exec` or `wait` call to read only newer events.

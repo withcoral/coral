@@ -107,7 +107,6 @@ script-tests:
 	scripts/check-proto-compat.test.sh
 	scripts/publish-staging.test.sh
 	node --test scripts/marketplace-next.test.mjs
-	node --test scripts/check-docs.test.mjs
 
 # ----------------------------------------------------------------------------
 # ee/ boundary
