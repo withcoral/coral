@@ -1,0 +1,76 @@
+---
+title: "Custom tools"
+description: "Save working TypeScript programs as private tools and publish proven tools as shared tools for the workspace."
+---
+
+Once an agent solves a multi-step task with a [program](/learn/programs-and-runs#programs), running that task tomorrow forces the agent to rediscover schemas and rewrite the same glue code. Plain [tool policy](/learn/access-control#tool-policy) also cannot express business rules like "only close tickets untouched for 30 days."
+
+## Custom tools {#custom-tools}
+
+A **custom tool** is a reusable [tool](/learn/workspaces-and-providers#tools) that Coral performs from TypeScript source authored by a [principal](/learn/access-control#principals). Custom tools compose provider tools, embed validation or filtering rules in code, and appear in [`coral.search`](/reference/program-runtime#coral.search) alongside provider tools.
+
+Every custom tool is either a **private tool** or a **shared tool**. Both take one JSON data object and return JSON data directly (not a provider `{ status, data, metadata }` wrapper). Every provider call inside a custom tool still passes through Coral's [tool policy](/learn/access-control#tool-policy) and [account](/learn/access-control#account-setting) checks.
+
+## Private tools {#private-tools}
+
+An agent or user often wants to keep a working helper for their own future tasks without exposing untested code to teammates.
+
+A **private tool** is a custom tool owned by one caller inside one [workspace](/learn/workspaces-and-providers#workspaces), called under [`coral.private`](/reference/program-runtime#coral.private):
+
+```ts
+const stale = await coral.private.triage.staleIssues({ days: 30 });
+return stale;
+```
+
+To save a private tool from a program, declare a top-level function, run it to verify it works, and pass that function identifier as `source` to [`coral.addCustomTool`](/reference/program-runtime#coral.addCustomTool). Coral saves the function together with every top-level helper and type declaration it reaches:
+
+```ts
+async function staleIssues({ days }: { days: number }) {
+  const since = daysAgo(days);
+  const res = await coral.providers.github.issues.list({ state: "open", since });
+  return res.data;
+}
+
+function daysAgo(days: number) {
+  return new Date(Date.now() - days * 86_400_000).toISOString();
+}
+
+const issues = await staleIssues({ days: 30 });
+await coral.addCustomTool({
+  path: "triage.staleIssues",
+  description: "List open issues with no update in the given number of days.",
+  source: staleIssues,
+});
+return issues;
+```
+
+- [`coral.addCustomTool`](/reference/program-runtime#coral.addCustomTool) creates a new private tool and fails if the path already exists.
+- [`coral.updateCustomTool`](/reference/program-runtime#coral.updateCustomTool) replaces an existing private tool (optionally guarded by `expectedRevision`).
+- [`coral.removeCustomTool`](/reference/program-runtime#coral.removeCustomTool) deletes a private tool.
+
+All three act only on the caller's own private tools and default to **Allow**. A user's private tools stay private to that user. [Workspace owners](/learn/access-control#user-roles) can read and delete private tools created by [agents](/learn/access-control#agent-identities). They cannot edit them as the agent.
+
+## Shared tools {#shared-tools}
+
+When a private tool proves reliable, the rest of the team should call the same vetted logic instead of each person maintaining their own copy.
+
+A **shared tool** is a workspace-owned custom tool under [`coral.shared`](/reference/program-runtime#coral.shared) that a workspace owner publishes from a private tool in the [Coral UI](/learn/programs-and-runs#coral-ui):
+
+```ts
+const stale = await coral.shared.triage.staleIssues({ days: 30 });
+return stale;
+```
+
+- Every user and agent in the workspace can discover, read, and call a shared tool.
+- A shared tool runs with the **caller's own** authority, policy, and accounts. It never uses the publisher's credentials.
+- Publishing copies the source into an immutable numbered revision and lets the owner choose its default tool policy. The original private tool stays untouched.
+- Removing or disabling the original author never affects a published shared tool. Only a workspace owner can publish new revisions or remove a shared tool. Coral refuses removal while another shared tool's current revision calls it.
+
+<Accordion title="Linking, revisions, and the data-only contract" id="custom-tool-rules">
+  - **Static linking at admission.** Coral links the current private and shared tools named by literal call paths when a [run](/learn/programs-and-runs#runs) is accepted. Computed paths under [`coral.private`](/reference/program-runtime#coral.private) or [`coral.shared`](/reference/program-runtime#coral.shared) are rejected. A program that saves a private tool cannot call it via `coral.private.<path>` in the same run; call the local function directly instead.
+  - **Data-only boundary.** Custom tool inputs and outputs must be plain JSON data (`null`, booleans, finite numbers, strings, arrays, and plain objects). Coral rejects `Date`, `Map`, `Set`, `NaN`, `Infinity`, functions, and class instances instead of coercing them.
+  - **Same run, same limits.** Calling a custom tool creates a child tool invocation inside the enclosing run rather than a new run. Nested provider calls count toward the run's concurrent call limit and output budget.
+  - **TypeScript declarations.** Coral emits a self-contained `.d.ts` declaration from each saved custom tool so [`coral.search`](/reference/program-runtime#coral.search) shows exact signatures.
+</Accordion>
+
+Finally, [Sign-in, architecture, and editions](/learn/architecture) covers team sign-in modes, Run Executors, outbound network controls, and editions.

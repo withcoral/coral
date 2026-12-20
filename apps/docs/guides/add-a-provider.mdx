@@ -1,0 +1,65 @@
+---
+title: "Add a provider"
+sidebarTitle: "Add a provider"
+description: "Connect an upstream service to your workspace from Coral's catalog, an OpenAPI document, an MCP server URL, or through your agent."
+---
+
+Add an upstream service to your workspace so your agents can discover and call its tools through Coral.
+
+**What this assumes:** You are a [workspace owner](/learn/access-control#user-roles) and understand [providers](/learn/workspaces-and-providers#providers), [account settings](/learn/access-control#account-setting), and [tool policy](/learn/access-control#tool-policy).
+
+## Add from Coral's catalog {#adding-a-provider-from-corals-catalog}
+
+1. In the [Coral UI](/learn/programs-and-runs#coral-ui), open your workspace's **Tools** page.
+2. Select **Add provider**.
+3. Pick a provider from the catalog and follow the guided setup steps to choose its [account setting](/learn/access-control#account-setting) and connect credentials.
+
+## Add from an OpenAPI document or MCP server URL {#adding-a-provider-using-an-openapi-document-or-mcp-server-url}
+
+Coral supports any OpenAPI 3.0/3.1 document or Streamable HTTP MCP server.
+
+1. Open your workspace's **Tools** page and select **Add provider**.
+2. Select **Add custom**.
+3. Enter the Streamable HTTP MCP server URL, enter an OpenAPI document URL, or upload an OpenAPI file.
+4. Set the display name, immutable namespace, authentication method, and [account setting](/learn/access-control#account-setting), then publish the provider.
+
+## Prepare a provider with your agent {#adding-a-provider-using-your-agent}
+
+Your agent can call [`coral.addProvider`](/reference/program-runtime#coral.addProvider) to prepare a provider setup, then return a [Coral UI](/learn/programs-and-runs#coral-ui) link for a workspace owner to review and publish:
+
+```ts
+const setup = await coral.addProvider({
+  namespace: "clickup",
+  source: { kind: "mcp_url", url: "https://mcp.clickup.com/mcp" },
+  credentialRoute: "caller",
+  displayName: "ClickUp",
+});
+return setup.data;
+```
+
+Open the returned `url` in the Coral UI within one hour to confirm the tools and publish the provider.
+
+## Advanced scenarios {#advanced-scenarios}
+
+### Connect a database {#adding-databases}
+
+Use MCP Toolbox for Databases. See [Connect a database](/guides/providers/databases).
+
+### Bridge a stdio-only MCP server {#adding-a-provider-for-a-service-that-only-has-a-stdio-mcp-server}
+
+Run a bridge that wraps the stdio MCP server behind a Streamable HTTP endpoint:
+
+- [Supergateway](https://github.com/supercorp-ai/supergateway) (Node)
+- [MCP Proxy](https://github.com/sparfenyuk/mcp-proxy) (Python)
+- [FastMCP](https://gofastmcp.com/getting-started/welcome) (Python)
+
+For a full example, see [Connect the AWS MCP Server with IAM](/guides/providers/aws).
+
+<Note>
+  Shared servers deny loopback and private network addresses by default. If your bridge runs on the same host or private network as Coral, update [`[outbound]`](/reference/configuration#outbound) in `config.toml`.
+</Note>
+
+### Wrap a service with no OpenAPI document or MCP server {#adding-a-provider-for-a-service-that-has-no-openapi-document-and-no-mcp-server}
+
+- For a REST API without a specification, generate an OpenAPI 3.0/3.1 document and upload it in **Add custom**.
+- Otherwise, expose a small HTTP or Streamable HTTP MCP wrapper using [FastAPI](https://fastapi.tiangolo.com/) or [FastMCP](https://gofastmcp.com/getting-started/welcome) and add it by URL.

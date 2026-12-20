@@ -1,0 +1,58 @@
+---
+title: "Sign-in, architecture, and editions"
+description: "How shared Coral servers authenticate people, isolate program execution in Run Executors, restrict outbound networks, and separate editions."
+---
+
+Running Coral for a team adds operator concerns that a single-user desktop install never faces: how people sign in, how untrusted TypeScript runs safely at scale, what networks Coral may reach, and which features require a License.
+
+## Sign-in modes {#sign-in}
+
+A shared deployment needs to authenticate people on day one without requiring an external identity provider, while letting teams switch to OIDC or SAML 2.0 when ready.
+
+A shared Coral server runs exactly one sign-in mode at a time, configured under [`[auth.provider]`](/reference/configuration#auth-provider):
+
+- **Built-in Sign-in (`mode = "built-in"`)**: Coral verifies passwords itself using one-way hashes, with no external identity provider. On first boot, Coral logs a one-time claim link for the first organization owner. Owners invite teammates or reset passwords by generating a 7-day single-use **Credential Link** (Coral sends no email). If no owner can sign in, an operator runs [`coral recover-owner`](/reference/cli#coral-recover-owner) on the host.
+- **OIDC (`mode = "oidc"`)**: signs users in through any OIDC identity provider (such as Okta, Google Workspace, or WorkOS) in every edition.
+- **SAML 2.0 (`mode = "saml"`)**: signs users in through SAML 2.0 in the Enterprise Edition.
+
+You can start with Built-in Sign-in and later [connect an identity provider](/guides/connect-an-identity-provider) without losing users, memberships, accounts, or history. Once the first user joins through an identity provider, Coral refuses to return to `mode = "built-in"`.
+
+## Run Executors {#run-executors}
+
+Executing user- and agent-authored TypeScript inside the same process that holds database connections and provider credentials expands the blast radius of a V8 bug or runaway script.
+
+Coral never starts a V8 isolate inside the `coral` server process. Every compilation and [program](/learn/programs-and-runs#programs) execution happens inside a **Run Executor** ([`coral run-executor`](/reference/cli#coral-run-executor)):
+
+- **Isolation.** A Run Executor holds no database connection and no provider credentials. It holds only its link token back to Coral. Each run executes in a fresh V8 isolate bounded by heap, CPU, and output limits. Compilation runs in a separate compiler-only isolate.
+- **Local vs. standalone.** By default (`local_run_executors = true` in [`[runtime]`](/reference/configuration#runtime)), Coral spawns Run Executors as local child processes. On Kubernetes or hardened servers, set `local_run_executors = false` and run [`coral run-executor`](/reference/cli#coral-run-executor) in separate pods or containers dialing [`[listeners.run_executor]`](/reference/configuration#listeners-run_executor).
+- **Resilience.** Any Coral instance can admit Run Executors and serve MCP requests. If a Run Executor loses its link to one Coral instance, it reconnects to another instance without ending the running program.
+
+## Outbound network policy {#outbound-policy}
+
+A workspace owner on a shared server can add a custom provider by URL. Without network controls, a provider URL could probe internal services or cloud metadata endpoints.
+
+[`[outbound]`](/reference/configuration#outbound) controls whether Coral may reach loopback addresses (`loopback`) and non-public networks (`private_networks`). On shared servers (with [`[auth]`](/reference/configuration#auth) enabled), both default to `deny`. On desktop and local installs (without [`[auth]`](/reference/configuration#auth)), both default to `http-and-https`. See [`[outbound]`](/reference/configuration#outbound) for all policy values and proxy behavior.
+
+## Usage reports {#usage-reports}
+
+Operators running self-hosted infrastructure need to know what data leaves their deployment and how to inspect or stop it.
+
+Official release builds (the desktop app and `ghcr.io/withcoral/coral`) send one anonymous **usage report** per UTC day to `https://telemetry.withcoral.com/v1/report` while sharing is on.
+
+A report holds a random install ID, build metadata, and activity counts. It never holds programs, tool arguments, tool results, credentials, names, emails, or URLs. Organization owners can inspect the exact report and turn sharing off in **Settings → Usage data**. Operators can also disable reporting per process using the environment variables under [Usage data](/reference/configuration#usage-data).
+
+## Editions {#editions}
+
+Teams need an open-source core they can self-host freely alongside a clean path to enable Enterprise Features without changing container images.
+
+Coral ships two editions in the same official container image:
+
+- **Community Edition**: the Apache 2.0 edition with no Enterprise Features enabled. The desktop app always runs as the Community Edition.
+- **Enterprise Edition**: enables Enterprise Features on a self-hosted server using a signed **License** ([`[license]`](/reference/configuration#license)) or an **AWS Marketplace Agreement** ([`[license.aws_marketplace]`](/reference/configuration#license-aws_marketplace)).
+
+See the [Editions reference](/reference/editions) for the full feature comparison, License kinds, and source-build behavior.
+
+## Next steps
+
+- Deploy a shared server with [Docker Compose](/guides/deploy-with-docker-compose), [Kubernetes](/guides/deploy-on-kubernetes), or [AWS Marketplace](/guides/install-from-aws-marketplace).
+- Look up settings and signals in the [Configuration reference](/reference/configuration), [CLI reference](/reference/cli), and [Metrics reference](/reference/metrics).

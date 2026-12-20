@@ -46,7 +46,7 @@
     "links": [
       {
         "label": "Download",
-        "href": "/getting-started/install-locally",
+        "href": "/quick-starts/desktop-app",
         "icon": "download"
       },
       {
@@ -92,36 +92,46 @@
   "navigation": {
     "groups": [
       {
-        "group": "Get started",
+        "group": "Quick starts",
         "pages": [
           "index",
-          "getting-started/quickstart",
-          "getting-started/install-locally",
-          {
-            "group": "Shared server",
-            "pages": [
-              "getting-started/self-host",
-              "getting-started/self-host/docker-compose",
-              "getting-started/self-host/kubernetes",
-              "getting-started/self-host/aws-marketplace"
-            ]
-          }
+          "quick-starts/desktop-app",
+          "quick-starts/shared-server"
+        ]
+      },
+      {
+        "group": "Learn",
+        "pages": [
+          "learn/why-coral",
+          "learn/workspaces-and-providers",
+          "learn/programs-and-runs",
+          "learn/access-control",
+          "learn/custom-tools",
+          "learn/architecture"
         ]
       },
       {
         "group": "Guides",
         "pages": [
-          "guides/concepts",
-          "guides/permissions",
-          "guides/notifications",
-          "guides/connect-an-identity-provider",
           {
             "group": "Providers",
             "pages": [
-              "guides/providers",
+              "guides/add-a-provider",
               "guides/providers/databases",
               "guides/providers/aws",
               "guides/providers/slack"
+            ]
+          },
+          {
+            "group": "Deploy and operate",
+            "pages": [
+              "guides/deploy-with-docker-compose",
+              "guides/deploy-on-kubernetes",
+              "guides/install-from-aws-marketplace",
+              "guides/connect-an-identity-provider",
+              "guides/configure-secret-stores",
+              "guides/enable-notifications",
+              "guides/upgrade-coral"
             ]
           }
         ]
@@ -129,7 +139,11 @@
       {
         "group": "Reference",
         "pages": [
+          "reference/mcp-tools",
+          "reference/program-runtime",
           "reference/configuration",
+          "reference/cli",
+          "reference/metrics",
           "reference/editions"
         ]
       }
@@ -138,17 +152,62 @@
   "redirects": [
     {
       "source": "/getting-started/installation",
-      "destination": "/getting-started/install-locally",
+      "destination": "/quick-starts/desktop-app",
+      "permanent": true
+    },
+    {
+      "source": "/getting-started/install-locally",
+      "destination": "/quick-starts/desktop-app",
+      "permanent": true
+    },
+    {
+      "source": "/getting-started/quickstart",
+      "destination": "/quick-starts/desktop-app",
+      "permanent": true
+    },
+    {
+      "source": "/getting-started/self-host",
+      "destination": "/quick-starts/shared-server",
+      "permanent": true
+    },
+    {
+      "source": "/getting-started/self-host/docker-compose",
+      "destination": "/guides/deploy-with-docker-compose",
+      "permanent": true
+    },
+    {
+      "source": "/getting-started/self-host/kubernetes",
+      "destination": "/guides/deploy-on-kubernetes",
+      "permanent": true
+    },
+    {
+      "source": "/getting-started/self-host/aws-marketplace",
+      "destination": "/guides/install-from-aws-marketplace",
       "permanent": true
     },
     {
       "source": "/guides/self-host-with-docker",
-      "destination": "/getting-started/self-host",
+      "destination": "/guides/deploy-with-docker-compose",
       "permanent": true
     },
     {
-      "source": "/guides/deploy-on-kubernetes",
-      "destination": "/getting-started/self-host",
+      "source": "/guides/concepts",
+      "destination": "/learn/workspaces-and-providers",
+      "permanent": true
+    },
+    {
+      "source": "/guides/permissions",
+      "destination": "/learn/access-control",
+      "permanent": true
+    },
+    {
+      "source": "/guides/notifications",
+      "destination": "/guides/enable-notifications",
+      "permanent": true
+    },
+    {
+      "source": "/guides/providers",
+      "destination": "/guides/add-a-provider",
       "permanent": true
     },
     {

@@ -1,0 +1,178 @@
+---
+title: "Install from AWS Marketplace"
+sidebarTitle: "AWS Marketplace"
+description: "Subscribe to Coral Community or Enterprise Edition on AWS Marketplace, configure IAM for AWS License Manager, and install the Helm chart on Amazon EKS."
+---
+
+Deploy Coral on Amazon EKS from the **Coral Community Edition** or **Coral Enterprise Edition** listing on AWS Marketplace.
+
+**What this assumes:** You meet the [Kubernetes guide prerequisites](/guides/deploy-on-kubernetes#prerequisites) and understand [editions](/learn/architecture#editions) and [outbound network policy](/learn/architecture#outbound-policy).
+
+`<coral-host>` is your root domain, `<cluster>` is your EKS cluster name, and `111122223333` is your AWS account ID.
+
+## Before you start {#before-you-start}
+
+- **Amazon EKS** with `amd64` (`x86_64`) nodes (Coral pods do not run on Graviton). For Enterprise Edition, enable [IRSA](https://docs.aws.amazon.com/eks/latest/userguide/iam-roles-for-service-accounts.html) or [EKS Pod Identity](https://docs.aws.amazon.com/eks/latest/userguide/pod-identities.html).
+- **Amazon RDS for PostgreSQL** with `pgvector` 0.7+ and the [Amazon RDS CA bundle](/guides/deploy-on-kubernetes#postgres-with-a-private-ca).
+- **Routing and TLS**, such as [AWS Load Balancer Controller](/guides/deploy-on-kubernetes#aws-load-balancer-controller) with ACM.
+- **An OIDC identity provider** (issuer URL and client ID).
+- **Tools:** AWS CLI, `kubectl`, Helm 3.8+, and `eksctl` (for IRSA).
+
+## Subscribe and configure IAM {#subscribe-and-give-coral-an-iam-role}
+
+<Tabs>
+  <Tab title="Community Edition">
+    Open the Coral Community Edition listing on AWS Marketplace, select **Continue to Subscribe**, and accept the terms. No IAM role is required.
+  </Tab>
+
+  <Tab title="Enterprise Edition">
+    1. Open the Coral Enterprise Edition listing on AWS Marketplace, select **Request private offer**, and accept the private offer in the AWS account running your EKS cluster.
+    2. Create the AWS License Manager service-linked role once per AWS account (ignore the error if it already exists):
+
+       ```shell
+       aws iam create-service-linked-role --aws-service-name license-manager.amazonaws.com
+       ```
+
+    3. Create the `coral` namespace:
+
+       ```shell
+       kubectl create namespace coral
+       ```
+
+    4. Create the `coral` ServiceAccount with an IAM role carrying `AWSLicenseManagerConsumptionPolicy`.
+
+       **With IRSA:**
+
+       ```shell
+       eksctl utils associate-iam-oidc-provider --cluster <cluster> --approve
+       eksctl create iamserviceaccount --cluster <cluster> \
+         --namespace coral --name coral \
+         --role-name coral \
+         --attach-policy-arn arn:aws:iam::aws:policy/AWSLicenseManagerConsumptionPolicy \
+         --approve
+       ```
+
+       **With EKS Pod Identity:**
+
+       ```shell
+       aws eks create-addon --cluster-name <cluster> --addon-name eks-pod-identity-agent
+       ```
+
+       Save `trust-policy.json`:
+
+       ```json
+       {
+         "Version": "2012-10-17",
+         "Statement": [
+           {
+             "Effect": "Allow",
+             "Principal": { "Service": "pods.eks.amazonaws.com" },
+             "Action": ["sts:AssumeRole", "sts:TagSession"]
+           }
+         ]
+       }
+       ```
+
+       ```shell
+       aws iam create-role --role-name coral \
+         --assume-role-policy-document file://trust-policy.json
+       aws iam attach-role-policy --role-name coral \
+         --policy-arn arn:aws:iam::aws:policy/AWSLicenseManagerConsumptionPolicy
+       kubectl -n coral create serviceaccount coral
+       aws eks create-pod-identity-association --cluster-name <cluster> \
+         --namespace coral --service-account coral \
+         --role-arn arn:aws:iam::111122223333:role/coral
+       ```
+
+    If you also use an AWS Secrets Manager [secret store](/guides/configure-secret-stores#aws-secrets-manager), attach its secret-reading policy to this same role—do not create a second role.
+  </Tab>
+</Tabs>
+
+## Create the Secret {#create-the-secret}
+
+Create the `coral` Secret in the `coral` namespace following step 1 of [Deploy on Kubernetes](/guides/deploy-on-kubernetes#install). Omit `CORAL_LICENSE`.
+
+## Install the chart {#install-the-chart}
+
+Open your subscription in the AWS Marketplace console, select **Launch → Amazon EKS → Helm**, and supply the override parameters:
+
+| Override parameter | Listing | Value |
+| --- | --- | --- |
+| `host` | Both | `<coral-host>` |
+| `config.auth.provider.issuer` | Both | OIDC issuer URL |
+| `config.auth.provider.clientId` | Both | OIDC client ID |
+| `config.license.awsMarketplace.productId` | Enterprise | `prod-q653n3a26keu6` (keep default) |
+
+Enterprise install command:
+
+```shell
+aws ecr get-login-password --region us-east-1 \
+  | helm registry login --username AWS --password-stdin 709825985650.dkr.ecr.us-east-1.amazonaws.com
+helm install coral oci://709825985650.dkr.ecr.us-east-1.amazonaws.com/coral/enterprise/charts/coral \
+  --version <version> --namespace coral \
+  --set host=<coral-host> \
+  --set config.auth.provider.issuer=https://your-idp.example.com \
+  --set config.auth.provider.clientId=... \
+  -f values.yaml --wait --timeout 20m
+```
+
+The Community chart URI is `oci://709825985650.dkr.ecr.us-east-1.amazonaws.com/coral/charts/coral`. Put remaining settings (`bootstrap_owner_subject`, routing, RDS CA) in `values.yaml`.
+
+## Route the hosts {#route-the-hosts}
+
+Route `<coral-host>`, `auth.<coral-host>`, and `mcp.<coral-host>` to Coral's Services as described in [Routing](/guides/deploy-on-kubernetes#routing), then open `https://<coral-host>` and sign in.
+
+## Network access to AWS License Manager {#network-access-to-aws-license-manager}
+
+Enterprise `coral` pods call `license-manager.<region>.amazonaws.com` (`amazonaws.com.cn` in China regions) directly without `HTTPS_PROXY`.
+
+### Private clusters {#private-clusters}
+
+In clusters without internet access, create an interface VPC endpoint (PrivateLink) for AWS License Manager with private DNS enabled (and for `com.amazonaws.<region>.sts` when using IRSA):
+
+```shell
+aws ec2 create-vpc-endpoint --vpc-endpoint-type Interface \
+  --vpc-id <vpc-id> --subnet-ids <subnet-ids> --security-group-ids <security-group-id> \
+  --service-name com.amazonaws.<region>.license-manager \
+  --private-dns-enabled
+```
+
+Allow private-network HTTPS in [`[outbound]`](/reference/configuration#outbound):
+
+```yaml
+config:
+  outbound:
+    private_networks: https
+```
+
+## Complete result {#check-the-edition}
+
+Confirm your Enterprise Edition agreement in the `coral` pod logs:
+
+```shell
+kubectl -n coral logs deployment/coral | grep "AWS Marketplace Agreement"
+```
+
+```text
+The AWS Marketplace Agreement agmt-4vtgkb0rpmczw9mxd9nfg8xwm sets the Enterprise Edition. It ends on 2027-12-31: updates are covered until 2027-12-31.
+```
+
+Both AWS Marketplace listings disable [Usage Reports](/learn/architecture#usage-reports) by default; set `usageReports.enabled: true` in `values.yaml` to enable them. See [Editions: AWS Marketplace](/reference/editions#aws-marketplace) for hourly checks and renewal behavior.
+
+## Troubleshooting {#if-coral-does-not-start}
+
+If Enterprise Coral fails to start, inspect `kubectl -n coral logs deployment/coral`:
+
+| Reason | Fix |
+| --- | --- |
+| AWS License Manager has no service-linked role in this AWS account. | Create the service-linked role (step 2 above). |
+| AWS refused Coral's call to License Manager, or Coral found no AWS credentials. | Attach `AWSLicenseManagerConsumptionPolicy` to the `coral` ServiceAccount in namespace `coral` and restart the pods. |
+| Coral could not reach AWS License Manager at `<endpoint>`. | Allow HTTPS egress or create the PrivateLink endpoint and set `config.outbound.private_networks: https`. |
+| This AWS account holds no Coral Enterprise Edition entitlement for `prod-q653n3a26keu6`. | Accept the private offer in the cluster's AWS account (or wait a few minutes if another pod holds the unit temporarily). |
+| AWS License Manager refused Coral's check with `<code>`. | Check `<code>` in AWS's `CheckoutLicense` reference, or [contact us](https://withcoral.com/contact). |
+| `license.aws_marketplace.product_id` is invalid. | Set `config.license.awsMarketplace.productId` to `prod-q653n3a26keu6`. |
+| `license.aws_marketplace.endpoint` is for tests. | Remove `config.license.aws_marketplace.endpoint` from `values.yaml`. |
+| `license.aws_marketplace.region` is missing or invalid. | Set `config.license.aws_marketplace.region` (or pod `AWS_REGION`) to a commercial, China, or GovCloud region name. |
+| Agreement ended before this build's release date. | Renew the agreement or roll back to a build released on or before the end date. |
+
+If policy forbids calling AWS License Manager, [contact us](https://withcoral.com/contact) for an offline License ([`[license]`](/reference/configuration#license)). To switch back to the Community Edition, upgrade with the Community chart, remove `config.license.aws_marketplace`, and set `coral.serviceAccount.create: false` with `coral.serviceAccount.name: coral`.

@@ -1,0 +1,62 @@
+---
+title: "CLI reference"
+sidebarTitle: "CLI"
+description: "Reference for the coral binary: server startup, coral run-executor, and coral recover-owner."
+---
+
+The `coral` binary runs the Coral server, standalone [Run Executors](/learn/architecture#run-executors), and owner recovery for [Built-in Sign-in](/learn/architecture#sign-in).
+
+## `coral` {#coral}
+
+Starts the Coral runtime server using `config.toml` from Coral's [configuration folder](/reference/configuration).
+
+```shell
+coral [--version | -V] [--help | -h]
+```
+
+- **`--version`, `-V`**: Prints the build version and exits.
+- **Environment variables:** `CORAL_CONFIG_DIR`, `CORAL_LOCAL_WEB_URL`, `CORAL_DISABLE_USAGE_DATA`, `DO_NOT_TRACK` (see [Container image and process variables](/reference/configuration#container-image)).
+
+Learn more: [Run Executors](/learn/architecture#run-executors), [Quick start: Shared server](/quick-starts/shared-server).
+
+## `coral run-executor` {#coral-run-executor}
+
+Starts a standalone [Run Executor](/learn/architecture#run-executors) that dials Coral's [`[listeners.run_executor]`](/reference/configuration#listeners-run_executor) listener. Use this when [`[runtime]`](/reference/configuration#runtime) sets `local_run_executors = false`.
+
+```shell
+coral run-executor --coral-address <url> [options]
+```
+
+Every option also reads an environment variable.
+
+| Flag | Environment variable | Description | Default |
+| --- | --- | --- | --- |
+| `--coral-address` | `CORAL_RUN_EXECUTOR_CORAL_ADDRESS` | Address of Coral's Run Executor listener, such as `http://coral:14557`. Required. | N/A |
+| None | `CORAL_RUN_EXECUTOR_TOKEN` | Shared bearer token matching `[listeners.run_executor].token_env`. Required. No CLI flag carries it so it stays out of process lists. | N/A |
+| `--max-runs-held` | `CORAL_RUN_EXECUTOR_MAX_RUNS_HELD` | Maximum concurrent runs held by this executor. | `128` |
+| `--execution-heap-bytes` | `CORAL_RUN_EXECUTOR_EXECUTION_HEAP_BYTES` | Maximum V8 heap bytes per running program (min 8 MiB). | 128 MiB |
+| `--compiler-heap-bytes` | `CORAL_RUN_EXECUTOR_COMPILER_HEAP_BYTES` | Maximum V8 heap bytes per TypeScript compilation (min 8 MiB). | 512 MiB |
+| `--health-listen` | `CORAL_RUN_EXECUTOR_HEALTH_LISTEN` | `host:port` for the gRPC readiness health service. | Disabled |
+
+Standalone Run Executors also read standard OpenTelemetry variables (`OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_SERVICE_NAME`, `OTEL_TRACES_SAMPLER_ARG`, `OTEL_RESOURCE_ATTRIBUTES`).
+
+Size each Run Executor's memory limit to at least:
+
+```text
+max runs held × (execution heap + 64 MiB) + compiler heap + 64 MiB + 512 MiB
+```
+
+Learn more: [Run Executors](/learn/architecture#run-executors).
+
+## `coral recover-owner` {#coral-recover-owner}
+
+Issues a 7-day single-use Credential Link for an enabled [organization owner](/learn/access-control#user-roles) on a [Built-in Sign-in](/learn/architecture#sign-in) deployment (`mode = "built-in"`), without starting the server or running migrations.
+
+```shell
+coral recover-owner <email>
+```
+
+- **`<email>`** (required): Email address of an enabled organization owner.
+- Reads `CORAL_CONFIG_DIR` (or the default configuration folder) and database environment variables from `config.toml`, then prints the one-time link to stdout.
+
+Learn more: [Sign-in modes](/learn/architecture#sign-in), [User roles](/learn/access-control#user-roles).

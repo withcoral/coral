@@ -1,0 +1,312 @@
+---
+title: "Deploy with Docker Compose"
+sidebarTitle: "Docker Compose"
+description: "Deploy a shared Coral server with Docker Compose, SQLite or Postgres, TLS termination, and Built-in Sign-in."
+---
+
+Run Coral for your team with Docker Compose using SQLite or Postgres and your own reverse proxy for TLS.
+
+**What this assumes:** You understand [sign-in modes](/learn/architecture#sign-in), [semantic search](/learn/workspaces-and-providers#semantic-search), and [outbound network policy](/learn/architecture#outbound-policy). For the minimal single-host starter, see [Quick start: Shared server](/quick-starts/shared-server).
+
+`<coral-host>` is your root domain, such as `coral.example.com`.
+
+## Before you start {#before-you-start}
+
+- **Hostnames and TLS.** Coral expects three HTTPS origins: `<coral-host>` (UI), `auth.<coral-host>` (auth), and `mcp.<coral-host>` (MCP). If you have only one hostname, see [Using a single hostname](#using-a-single-hostname).
+- **Images.** `latest` tracks the newest stable release; pin a release tag without the leading `v`, such as `ghcr.io/withcoral/coral:1.12.0`. Official images are `linux/amd64` only. On `arm64` hosts, add `platform: linux/amd64` (under Rosetta emulation, [semantic search](/learn/workspaces-and-providers#semantic-search) searches by words only).
+
+## Deploy {#deploy}
+
+<Steps>
+  <Step title="Write compose.yaml">
+    Do not publish Coral's gRPC port (`14555`) outside the compose network—it speaks plaintext HTTP/2. Expose ports `14556` (MCP), `8779` (auth), and `3000` (UI) only to your reverse proxy or add the Caddy service in step 4.
+
+    <Tabs>
+      <Tab title="With SQLite">
+        ```yaml expandable
+        services:
+          coral:
+            image: ghcr.io/withcoral/coral:latest
+            volumes:
+              - coral-state:/var/lib/coral
+            environment:
+              CORAL_SESSION_SIGNING_KEY: ${CORAL_SESSION_SIGNING_KEY}
+              CORAL_CONFIG: |
+                [listeners.grpc]
+                bind = "0.0.0.0:14555"
+
+                [listeners.mcp]
+                bind = "0.0.0.0:14556"
+                public_url = "https://mcp.<coral-host>"
+
+                [listeners.auth]
+                bind = "0.0.0.0:8779"
+                public_url = "https://auth.<coral-host>"
+
+                [listeners.web]
+                public_url = "https://<coral-host>"
+
+                [auth.session]
+                signing_key_env = "CORAL_SESSION_SIGNING_KEY"
+
+                [auth.provider]
+                mode = "built-in"
+
+          coral-web:
+            image: ghcr.io/withcoral/coral-web:latest
+            depends_on:
+              coral:
+                condition: service_healthy
+            environment:
+              CORAL_ENDPOINT: http://coral:14555
+              CORAL_WEB_ALLOW_INSECURE_CORAL_ENDPOINT: "1"
+              CORAL_WEB_AUTH_MODE: required
+              CORAL_WEB_PUBLIC_URL: https://<coral-host>
+              CORAL_WEB_AUTH_ISSUER: https://auth.<coral-host>
+              CORAL_WEB_SESSION_SECRET: ${CORAL_WEB_SESSION_SECRET}
+
+        volumes:
+          coral-state:
+        ```
+
+        <Note>
+          Coral stores the SQLite database and generated `credentials.key` in the `coral-state` volume.
+        </Note>
+      </Tab>
+
+      <Tab title="With Postgres">
+        This example uses `pgvector/pgvector` (required for [semantic search](/learn/workspaces-and-providers#semantic-search)) over a local Unix socket. Over TCP, Coral requires `sslmode=verify-full`.
+
+        ```yaml expandable
+        services:
+          postgres:
+            image: pgvector/pgvector:0.8.7-pg18-trixie
+            volumes:
+              - postgres-data:/var/lib/postgresql
+              - postgres-socket:/var/run/postgresql
+            environment:
+              POSTGRES_USER: coral
+              POSTGRES_DB: coral
+              POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+            healthcheck:
+              test: ["CMD-SHELL", "pg_isready -U coral -d coral"]
+              interval: 5s
+              retries: 10
+
+          coral:
+            image: ghcr.io/withcoral/coral:latest
+            depends_on:
+              postgres:
+                condition: service_healthy
+            volumes:
+              - postgres-socket:/var/run/postgresql
+            environment:
+              CORAL_DATABASE_URL: postgres://coral:${POSTGRES_PASSWORD}@localhost/coral?host=/var/run/postgresql
+              CORAL_CREDENTIALS_KEY: ${CORAL_CREDENTIALS_KEY}
+              CORAL_SESSION_SIGNING_KEY: ${CORAL_SESSION_SIGNING_KEY}
+              CORAL_CONFIG: |
+                [listeners.grpc]
+                bind = "0.0.0.0:14555"
+
+                [listeners.mcp]
+                bind = "0.0.0.0:14556"
+                public_url = "https://mcp.<coral-host>"
+
+                [listeners.auth]
+                bind = "0.0.0.0:8779"
+                public_url = "https://auth.<coral-host>"
+
+                [listeners.web]
+                public_url = "https://<coral-host>"
+
+                [credentials]
+                key_env = "CORAL_CREDENTIALS_KEY"
+
+                [auth.session]
+                signing_key_env = "CORAL_SESSION_SIGNING_KEY"
+
+                [auth.provider]
+                mode = "built-in"
+
+                [database]
+                backend = "postgres"
+                url_env = "CORAL_DATABASE_URL"
+
+          coral-web:
+            image: ghcr.io/withcoral/coral-web:latest
+            depends_on:
+              coral:
+                condition: service_healthy
+            environment:
+              CORAL_ENDPOINT: http://coral:14555
+              CORAL_WEB_ALLOW_INSECURE_CORAL_ENDPOINT: "1"
+              CORAL_WEB_AUTH_MODE: required
+              CORAL_WEB_PUBLIC_URL: https://<coral-host>
+              CORAL_WEB_AUTH_ISSUER: https://auth.<coral-host>
+              CORAL_WEB_SESSION_SECRET: ${CORAL_WEB_SESSION_SECRET}
+
+        volumes:
+          postgres-data:
+          postgres-socket:
+        ```
+
+        To use an external Postgres server: remove the `postgres` service, `depends_on`, and `postgres-socket` volume, set `CORAL_DATABASE_URL: ${CORAL_DATABASE_URL}`, and put `postgres://coral:PASSWORD@db.example.com:5432/coral?sslmode=verify-full` in `.env`. Ensure `pgvector` 0.7+ is installed (or disable semantic search under [`[search]`](/reference/configuration#search)).
+
+        For a custom Postgres CA (such as Amazon RDS), download the bundle, mount it read-only, and append `sslrootcert`:
+
+        ```bash
+        curl -sSo rds-ca.pem https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem
+        ```
+
+        ```yaml
+        services:
+          coral:
+            image: ghcr.io/withcoral/coral:latest
+            volumes:
+              - ./rds-ca.pem:/etc/coral/rds-ca.pem:ro
+        ```
+
+        ```dotenv
+        CORAL_DATABASE_URL=postgres://coral:PASSWORD@<rds-endpoint>:5432/coral?sslmode=verify-full&sslrootcert=/etc/coral/rds-ca.pem
+        ```
+      </Tab>
+    </Tabs>
+
+    See the [Configuration reference](/reference/configuration) for all `config.toml` tables and `coral-web` variables.
+  </Step>
+
+  <Step title="Create .env">
+    ```dotenv
+    # Session signing key:
+    # openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt -outform DER | base64 -w0
+    CORAL_SESSION_SIGNING_KEY=...
+
+    # Web session secret (at least 32 chars): openssl rand -hex 32
+    CORAL_WEB_SESSION_SECRET=...
+
+    # Postgres example only:
+    # Credential encryption key: openssl rand -base64 32
+    CORAL_CREDENTIALS_KEY=...
+    # Postgres container password: openssl rand -hex 32
+    POSTGRES_PASSWORD=...
+    ```
+  </Step>
+
+  <Step title="Start Coral">
+    ```shell
+    docker compose up -d
+    ```
+
+    If `coral-web` reports `dependency coral failed to start`, check `docker compose logs coral`.
+  </Step>
+
+  <Step title="Configure TLS termination">
+    Route `<coral-host>` → `coral-web:3000`, `auth.<coral-host>` → `coral:8779`, and `mcp.<coral-host>` → `coral:14556` in your reverse proxy, or add Caddy to your compose file:
+
+    ```yaml
+    services:
+      caddy:
+        image: caddy:2
+        ports:
+          - "80:80"
+          - "443:443"
+          - "443:443/udp"
+        volumes:
+          - ./Caddyfile:/etc/caddy/Caddyfile:ro
+          - caddy-data:/data
+          - caddy-config:/config
+        depends_on:
+          coral:
+            condition: service_healthy
+          coral-web:
+            condition: service_healthy
+
+    volumes:
+      caddy-data:
+      caddy-config:
+    ```
+
+    ```caddyfile
+    {
+      email ops@example.com
+    }
+    <coral-host> {
+      reverse_proxy coral-web:3000
+    }
+    auth.<coral-host> {
+      reverse_proxy coral:8779
+    }
+    mcp.<coral-host> {
+      reverse_proxy coral:14556
+    }
+    ```
+  </Step>
+
+  <Step title="Claim the first organization owner">
+    Read the one-time claim URL from `coral`'s startup logs (`docker compose logs coral`):
+
+    ```text
+    No organization owner yet. To claim this Coral, open: https://auth.<coral-host>/claim?value=...
+    ```
+
+    Open the link in your browser to set your email, name, and password. Treat the claim link as a secret; it lives only in the memory of the `coral` process that printed it. Then open `https://<coral-host>`, sign in, create a workspace, and connect your MCP client to `https://mcp.<coral-host>/workspaces/<workspace-id>/mcp`.
+  </Step>
+</Steps>
+
+## Managing people with Built-in Sign-in {#managing-people-with-built-in-sign-in}
+
+- **Invite teammates:** Open **Settings → Members** and select **Invite**. Coral creates the member and displays a [Credential Link](/learn/architecture#sign-in) to share with them.
+- **Reset a password:** Change your own password under **Profile**. An organization owner resets another user's password from **Settings → Members → Reset password → Create one-time link**.
+- **Recover an organization owner:** When no owner can sign in, run [`coral recover-owner`](/reference/cli#coral-recover-owner) inside the running container:
+
+  ```shell
+  docker compose exec coral coral recover-owner <owner-email>
+  ```
+
+- **Move to OIDC or SAML 2.0 later:** See [Connect an identity provider](/guides/connect-an-identity-provider).
+
+## Offering a Coral plugin {#offering-a-coral-plugin}
+
+To advertise a Coral plugin in the onboarding prompt for specific MCP clients, set [`AGENTS_WITH_AVAILABLE_PLUGINS`](/reference/configuration#web-interface) on `coral-web`:
+
+```yaml
+services:
+  coral-web:
+    environment:
+      AGENTS_WITH_AVAILABLE_PLUGINS: "claude, chatgpt"
+```
+
+## Using a single hostname {#using-a-single-hostname}
+
+Each `public_url` must be an origin with no path prefix. If you have only one hostname (such as with Tailscale Serve), keep MCP and auth on port `443` (required by remote Anthropic servers) and serve the Coral UI on port `8443`:
+
+| Setting | Example value |
+| --- | --- |
+| `listeners.mcp.public_url` | `https://<coral-host>` |
+| `listeners.auth.public_url`, `CORAL_WEB_AUTH_ISSUER` | `https://<coral-host>` |
+| `listeners.web.public_url`, `CORAL_WEB_PUBLIC_URL` | `https://<coral-host>:8443` |
+
+```caddyfile
+{
+  email ops@example.com
+}
+<coral-host> {
+  @auth path /oauth/* /auth/* /claim /credential-link /change-password /.well-known/oauth-authorization-server /.well-known/jwks.json
+  reverse_proxy @auth coral:8779
+  reverse_proxy coral:14556
+}
+<coral-host>:8443 {
+  reverse_proxy coral-web:3000
+}
+```
+
+Expose `"8443:8443"` on Caddy. Your OIDC redirect URI becomes `https://<coral-host>/auth/oidc/callback`.
+
+## Upgrade {#upgrade}
+
+See [Upgrade Coral with Docker Compose](/guides/upgrade-coral#docker-compose) for backup, upgrade, and rollback commands.
+
+## Troubleshooting {#troubleshooting}
+
+- **`coral-web` cannot reach the auth server.** `coral-web` calls `CORAL_WEB_AUTH_ISSUER` from inside the compose network. Ensure the hostname resolves and routes from inside containers, not only from your browser.
+- **`/.well-known/openid-configuration` returns `404`.** Expected: Coral's auth server is an OAuth 2.0 authorization server exposing `/.well-known/oauth-authorization-server`, not an OpenID Provider.

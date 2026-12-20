@@ -1,0 +1,34 @@
+---
+title: "Why Coral"
+description: "The four problems agents hit with raw MCP servers and APIs, and how Coral solves them."
+---
+
+Connecting an agent directly to raw MCP servers and REST APIs breaks down as soon as real work spans several services.
+
+## Four problems with direct tool access
+
+1. **Tool bloat and raw payloads flood the context window.** Loading hundreds of tool schemas eats tokens before the agent starts. Fetching an entire list of issues or logs dumps raw JSON into context just to filter it down to three fields.
+2. **Access is all or nothing.** Most gateways only decide whether an agent can see a tool. If an agent can call `update_record`, it can update any record in any way the API allows, with no per-call review.
+3. **Credentials live too close to the agent.** Putting API tokens in local MCP configs or agent environments exposes secrets to prompts, logs, and every process on the machine.
+4. **Agents repeat solved work from scratch.** Every session rediscovers schemas, retries broken calls, and rewrites the same multi-step query it got right yesterday.
+
+## How Coral solves them
+
+Coral sits between your agents and the upstream services they work on.
+
+<Frame caption="A principal submits a program. Its run calls provider tools, directly or through custom tools. Coral checks each tool's policy, adds the account's credentials, and calls the upstream service.">
+  <img
+    src="/images/concepts.svg"
+    alt="Diagram of an organization that holds a workspace. In the workspace, a principal submits a program. Its run calls a tool of a provider, or a custom tool that calls the provider's tools. Each tool of the provider has a policy: Allow, Ask or Block. Coral adds the credentials of the provider's account. Then Coral calls the upstream service."
+  />
+</Frame>
+
+- **Agents write short TypeScript programs.** Your agent connects to one [MCP endpoint](/learn/programs-and-runs#mcp-endpoints) and submits a TypeScript [program](/learn/programs-and-runs#programs) through [`exec`](/reference/mcp-tools#exec). One program discovers tools with [`coral.search`](/reference/program-runtime#coral.search), calls several services, filters the data in V8, and returns only the answer.
+- **Coral holds credentials and enforces policy on every call.** Each program runs in a fresh, secret-free V8 isolate with no network access. Coral checks the [tool policy](/learn/access-control#tool-policy) (**Allow**, **Ask**, or **Block**), pauses for human [approval](/learn/access-control#approvals) when required, attaches credentials from the provider's [account](/learn/access-control#account-setting), and dispatches the call itself.
+- **Working code becomes a custom tool.** When a program succeeds, the agent saves it as a [private tool](/learn/custom-tools#private-tools) with [`coral.addCustomTool`](/reference/program-runtime#coral.addCustomTool). Next time, it calls that tool in one step. A workspace owner can publish it as a [shared tool](/learn/custom-tools#shared-tools) for the whole team. Across 34 real tasks on GitHub, Linear, and Slack, custom tools cut tokens by 37%, cost by 31%, and time by 29% ([see the 34 tasks](/examples/custom-tools)).
+- **Everything stays on your infrastructure.** Coral runs as a [desktop app](/quick-starts/desktop-app) on your machine or as a [shared server](/quick-starts/shared-server) in your own cloud. Your programs, credentials, and tool results stay on your infrastructure.
+
+## Where to go next
+
+- Start at [Workspaces, providers, and tools](/learn/workspaces-and-providers) to learn Coral's concepts in order.
+- Jump straight to a quick start for the [Desktop app](/quick-starts/desktop-app) or a [Shared server](/quick-starts/shared-server).

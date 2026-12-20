@@ -1,0 +1,87 @@
+---
+title: "Programs, runs, and tasks"
+description: "How agents execute TypeScript programs in isolated runs, track goals with tasks, and connect over MCP."
+---
+
+With [providers](/learn/workspaces-and-providers#providers) and [tools](/learn/workspaces-and-providers#tools) in a [workspace](/learn/workspaces-and-providers#workspaces), an agent needs a way to combine calls without dumping raw API responses into its context window.
+
+## Programs {#programs}
+
+Calling one tool per model turn forces an agent to pass megabytes of intermediate JSON back and forth just to filter a list or join two APIs.
+
+A **program** is a short TypeScript async-function body that an agent submits for Coral to run. Coral compiles it to JavaScript and executes it in a fresh, secret-free V8 isolate.
+
+Inside a program, code reaches external systems only through tools on [`coral.providers`](/reference/program-runtime#coral.providers) and built-in tools on `coral`. It streams intermediate JSON output with [`coral.emit`](/reference/program-runtime#coral.emit), writes diagnostic logs with [`console`](/reference/program-runtime#console), and catches [`coral.ToolError`](/reference/program-runtime#coral.ToolError):
+
+```ts
+const pulls = await coral.providers.github.pulls.list({
+  owner: "withcoral",
+  repo: "coral",
+  state: "open",
+});
+
+const unreviewed = pulls.data.filter(
+  (pull: { requested_reviewers: unknown[] }) => pull.requested_reviewers.length === 0,
+);
+
+await coral.emit({ count: unreviewed.length });
+return unreviewed.map((pull: { number: number; title: string }) => ({
+  number: pull.number,
+  title: pull.title,
+}));
+```
+
+JavaScript is valid input. TypeScript types guide authoring without adding runtime type checks.
+
+<Accordion title="Sandbox rules" id="program-limits">
+  Programs compile from TypeScript to ES2025 and run with standard ES2025 globals only.
+
+  - No DOM, Node, npm, `import`, timers, filesystem, direct network, credentials, or dynamic code evaluation (`eval` / `new Function`).
+  - Before accepting a run, Coral verifies that every literal tool call path names a tool the caller can call and rejects syntax or missing-tool errors with mapped line and column diagnostics.
+</Accordion>
+
+## Runs {#runs}
+
+An MCP request can time out or drop while a multi-step script is waiting on a slow API or human review.
+
+A **run** is one durable, server-side execution of an accepted program, identified by a four-word run identifier such as `height-word-database-library`.
+
+- A run executes on Coral, not inside the agent. If the agent disconnects, the run continues until it completes, is canceled, or hits its deadline.
+- Each tool call inside a run is one **tool invocation**. Coral never retries a tool automatically.
+- Handled [`coral.ToolError`](/reference/program-runtime#coral.ToolError) rejections let the program recover. Unhandled errors fail the run and return mapped stack frames.
+- An agent starts a run with [`exec`](/reference/mcp-tools#exec), observes it with [`wait`](/reference/mcp-tools#wait), and stops an active run with [`cancel`](/reference/mcp-tools#cancel).
+
+<Accordion title="Context impact and output budgets" id="context-impact">
+  Each run enforces an output budget across emissions, logs, tool results, and the final return value. When a run ends with complete evidence, Coral records its **context impact**: the bytes of emissions, logs, and final value minus the bytes of its tool results. A negative number means the program filtered data down and saved context.
+</Accordion>
+
+## Tasks {#tasks}
+
+A single user question often takes several runs: one to search for tools, one to inspect data, and one to take action.
+
+A **task** groups related runs toward one declared goal, identified by a four-word task identifier such as `random-big-business-store`.
+
+- On the first [`exec`](/reference/mcp-tools#exec) call, the agent supplies a `goal` and Coral creates a task.
+- Later [`exec`](/reference/mcp-tools#exec) calls pass that `task_id` to attach follow-up runs to the same task.
+- When finished, the agent calls [`end_task`](/reference/mcp-tools#end_task) with `outcome` (`"success"` or `"failure"`) and optional feedback. Closing a task blocks new runs on it without canceling runs already underway.
+
+## MCP endpoints {#mcp-endpoints}
+
+An interactive AI app often needs one fixed MCP URL where each user picks a workspace at sign-in. Local mode and multi-workspace clients need the workspace fixed in the URL.
+
+Agents connect to Coral over stateless Streamable HTTP MCP. Coral keeps no MCP session state, so any Coral instance can serve any request.
+
+Coral exposes two MCP endpoints:
+
+- **Workspace endpoint** (`/workspaces/<workspace-id>/mcp`): fixes the workspace in the URL. Use this in local mode, or when one client connects to several workspaces at once.
+- **Organization endpoint** (`/mcp`): names no workspace in the URL. A user picks an active workspace at [sign-in](/learn/architecture#sign-in), and the issued token fixes that workspace until expiry. An [agent API key](/learn/access-control#agent-identities) fixes its workspace at both endpoints.
+
+See the [MCP tools reference](/reference/mcp-tools) for all five tools ([`exec`](/reference/mcp-tools#exec), [`wait`](/reference/mcp-tools#wait), [`show_required_actions`](/reference/mcp-tools#show_required_actions), [`cancel`](/reference/mcp-tools#cancel), and [`end_task`](/reference/mcp-tools#end_task)).
+
+## Coral UI {#coral-ui}
+
+Agents interact through MCP, while people need a browser interface to manage workspaces and review activity.
+
+The **Coral UI** is Coral's web interface, bundled in both the desktop app and shared server deployments (`coral-web`). People use it to manage providers, inspect runs and tasks, and review workspace activity over the last 24 hours, 7 days, or 30 days. Agents never use the Coral UI.
+
+Next, [Principals, roles, and access control](/learn/access-control) explains who can run what, whose credentials Coral sends, and how approvals work.
