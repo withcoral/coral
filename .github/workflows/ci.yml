@@ -139,6 +139,24 @@ jobs:
       - run: rustup show
       - run: make ee-boundary
 
+  # Runs on every change so source edits cannot drift from apps/docs and docs
+  # edits are checked for examples, coverage, cross-links, links, and redirects.
+  docs:
+    name: Docs / Checks
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # scripts/check-docs.mjs compares removed URLs against origin/main.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: apps/reef/.node-version
+          package-manager-cache: false
+      - run: make docs-checks
+
   script-tests:
     name: Dev scripts / Checker tests
     needs: changes
@@ -519,7 +537,7 @@ jobs:
   # requiring the gates one by one would also pass when `changes` fails.
   required:
     name: Required
-    needs: [changes, build-staging, chart, rust, ee-boundary, script-tests, rust-embedded-js, postgres, rust-windows, reef, images, dev, desktop, reel-desktop, reel-main, reel-local-mode, reel-multi-instance, reel-helm-install, chart-upgrade-from, reel-helm-upgrade]
+    needs: [changes, build-staging, chart, docs, rust, ee-boundary, script-tests, rust-embedded-js, postgres, rust-windows, reef, images, dev, desktop, reel-desktop, reel-main, reel-local-mode, reel-multi-instance, reel-helm-install, chart-upgrade-from, reel-helm-upgrade]
     if: ${{ always() }}
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 5

@@ -1,0 +1,66 @@
+---
+title: "MCP tools"
+description: "Coral's MCP endpoints and the five tools exposed to agents."
+---
+
+Coral exposes a stateless Streamable HTTP MCP server for [programs, runs, and tasks](/learn/programs-and-runs). Agents discover these tools automatically when they connect.
+
+## Endpoints {#endpoints}
+
+See [MCP endpoints](/learn/programs-and-runs#mcp-endpoints) for when to use each URL.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `/workspaces/{workspace_id}/mcp` | Workspace MCP endpoint. Fixes the workspace in the URL. |
+| `/mcp` | Organization MCP endpoint. Fixes the workspace from the user's OAuth sign-in or the agent's API key. |
+
+## `exec` {#exec}
+
+Starts a new [program](/learn/programs-and-runs#programs) [run](/learn/programs-and-runs#runs) inside an existing [task](/learn/programs-and-runs#tasks), or creates a new task when `goal` is provided.
+
+- **`program`** (required): TypeScript async-function body to execute in V8.
+- **`intent`** (required): Short description of what this run is doing.
+- **`task_id`** or **`goal`** (one required): Attach to an existing task with `task_id`, or start a new task with `goal`.
+- **`run_timeout_ms`** (optional): Run timeout in milliseconds (default 15 minutes).
+- **`wait_ms`** (optional): How long to wait for events or completion before returning (default 30 seconds).
+
+Returns the run's state (`running`, `succeeded`, `failed`, `canceled`, `timed_out`, or `interrupted`), emitted events and logs, pending [required actions](/learn/access-control#approvals), and the final value or error once complete.
+
+Learn more: [Programs](/learn/programs-and-runs#programs), [Runs](/learn/programs-and-runs#runs), [Tasks](/learn/programs-and-runs#tasks).
+
+## `wait` {#wait}
+
+Observes an in-progress [run](/learn/programs-and-runs#runs) and returns when [required actions](/learn/access-control#approvals) change, the run ends, or `wait_ms` runs out (with any output that arrived by then). New output alone does not end the wait.
+
+- **`run_id`** (required): Identifier of the run.
+- **`cursor`** (optional): `next_cursor` from a previous `exec` or `wait` call to read only newer events.
+- **`wait_ms`** (optional): Milliseconds to wait for updates before returning (default `0`).
+
+Learn more: [Runs](/learn/programs-and-runs#runs), [Approvals and required actions](/learn/access-control#approvals).
+
+## `show_required_actions` {#show_required_actions}
+
+Returns the current pending [required actions](/learn/access-control#approvals) (approval requests and account connection requests) for a [run](/learn/programs-and-runs#runs), and renders Coral's MCP Apps view in clients that support MCP Apps.
+
+- **`run_id`** (required): Identifier of the run.
+
+Learn more: [Approvals and required actions](/learn/access-control#approvals).
+
+## `cancel` {#cancel}
+
+Cancels an active [run](/learn/programs-and-runs#runs) and returns its updated state.
+
+- **`run_id`** (required): Identifier of the run.
+- **`cursor`** (optional): `next_cursor` from a previous response.
+
+Learn more: [Runs](/learn/programs-and-runs#runs).
+
+## `end_task` {#end_task}
+
+Marks a [task](/learn/programs-and-runs#tasks) complete with a final outcome and optional feedback. Closing a task rejects new runs on it without canceling runs already underway.
+
+- **`task_id`** (required): Identifier of the task.
+- **`outcome`** (required): `"success"` or `"failure"`.
+- **`feedback`** (optional): Summary or completion feedback saved with the task.
+
+Learn more: [Tasks](/learn/programs-and-runs#tasks).
