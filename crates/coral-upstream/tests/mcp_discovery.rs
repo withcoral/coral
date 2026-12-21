@@ -821,3 +821,47 @@ async fn legacy_fallback_to_unsupported_protocol_version_reports_unsupported_pro
         server.verify().await;
     }
 }
+
+#[tokio::test]
+async fn initial_403_on_server_discover_fails_in_one_request_without_fallback() {
+    for (case, response, expected_scopes) in [
+        (
+            "403_with_bearer_challenge",
+            ResponseTemplate::new(403).insert_header(
+                "www-authenticate",
+                r#"Bearer error="insufficient_scope", scope="read write""#,
+            ),
+            Some(vec!["read", "write"]),
+        ),
+        ("403_without_challenge", ResponseTemplate::new(403), None),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(body_partial_json(json!({"method": "server/discover"})))
+            .respond_with(response)
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let error = discover_catalog(
+            &format!("{}/mcp", server.uri()),
+            Some(TOKEN),
+            &AuthenticationConfiguration::Bearer.into(),
+        )
+        .await
+        .expect_err(case);
+        match (error, expected_scopes) {
+            (McpDiscoveryError::Unauthorized(Some(challenge)), Some(scopes)) => {
+                assert_eq!(challenge.scopes(), scopes, "{case}");
+            }
+            (McpDiscoveryError::Unauthorized(None), None) => {}
+            (other, _) => panic!("{case}: unexpected {other:?}"),
+        }
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            1,
+            "{case}: must not fall back to initialize"
+        );
+        server.verify().await;
+    }
+}

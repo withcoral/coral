@@ -1,4 +1,5 @@
-//! Bounded setup discovery: initialize and every `tools/list` page, nothing else.
+//! Bounded setup discovery: `server/discover` (falling back to `initialize`
+//! for legacy servers) and every `tools/list` page, nothing else.
 //! Raw tool definitions survive SDK decoding, and an authentication challenge is
 //! returned as typed evidence instead of being collapsed into a request failure.
 

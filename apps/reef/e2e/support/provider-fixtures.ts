@@ -400,11 +400,18 @@ export async function bearerMcpServer(
               },
             ],
       }
-    } else {
+    } else if (message.method === 'tools/call') {
       counts.calls++
       result = {
         content: [{ type: 'text', text: 'Hello from the bearer fixture' }],
       }
+    } else {
+      json(response, 200, {
+        jsonrpc: '2.0',
+        id: message.id,
+        error: { code: -32601, message: 'Method not found' },
+      })
+      return
     }
     json(response, 200, { jsonrpc: '2.0', id: message.id, result })
   })
@@ -653,11 +660,18 @@ export async function oauthMcpServer(
             ...(state.invalidCatalog ? [{ name: 'lookup', inputSchema: { type: 'object' } }] : []),
           ],
         }
-      } else {
+      } else if (message.method === 'tools/call') {
         counts.calls++
         result = {
           content: [{ type: 'text', text: 'Hello from the OAuth fixture' }],
         }
+      } else {
+        json(response, 200, {
+          jsonrpc: '2.0',
+          id: message.id,
+          error: { code: -32601, message: 'Method not found' },
+        })
+        return
       }
       json(response, 200, { jsonrpc: '2.0', id: message.id, result })
       return

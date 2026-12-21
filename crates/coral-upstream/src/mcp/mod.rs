@@ -461,7 +461,9 @@ impl McpUpstream {
                     ))
                     .await
                     .map_err(|error| match error {
-                        rmcp::ServiceError::UnexpectedResponse => SendError::MalformedResult,
+                        rmcp::ServiceError::UnexpectedResponse if modern => {
+                            SendError::MalformedResult
+                        }
                         _ => request_error(),
                     })?;
                 if !matches!(response, ReadResourceResponse::Complete(_)) {
@@ -476,11 +478,7 @@ impl McpUpstream {
             .take()
             .ok_or(SendError::MalformedResult)?
             .into_result()?;
-        if modern
-            && data
-                .get("resultType")
-                .is_some_and(|value| value.as_str() != Some("complete"))
-        {
+        if modern && data.get("resultType").and_then(Value::as_str) != Some("complete") {
             return Err(SendError::MalformedResult);
         }
         if !data.get(required_content).is_some_and(Value::is_array) {

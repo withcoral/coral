@@ -1539,6 +1539,13 @@ async fn modern_2026_07_28_rejects_non_complete_result_types_as_malformed() {
             true,
         ),
         (
+            "missing_result_type",
+            json!({
+                "content": [{"type": "text", "text": "missing resultType"}]
+            }),
+            true,
+        ),
+        (
             "undecodable_non_complete_with_content",
             json!({
                 "resultType": "input_required",
@@ -1627,6 +1634,14 @@ async fn modern_2026_07_28_resources_read_rejects_non_complete_result_types() {
                 "createdAt": "2026-12-20T00:00:00Z",
                 "lastUpdatedAt": "2026-12-20T00:00:00Z",
                 "ttlMs": 60_000
+            }),
+        ),
+        (
+            "missing_result_type",
+            json!({
+                "ttlMs": 0,
+                "cacheScope": "private",
+                "contents": [{"uri": "private://modern/doc", "text": "missing resultType"}]
             }),
         ),
         (

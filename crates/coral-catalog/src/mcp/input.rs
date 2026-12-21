@@ -10,7 +10,7 @@ pub const MCP_PROTOCOL_VERSIONS: [&str; 4] =
     ["2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"];
 
 /// Whether `version` uses the modern `server/discover` MCP lifecycle
-/// (`2026-07-28` and later) rather than legacy `initialize`.
+/// (`2026-07-28`) rather than legacy `initialize`.
 #[must_use]
 pub fn is_modern_mcp_protocol_version(version: &str) -> bool {
     matches!(version, "2026-07-28")
