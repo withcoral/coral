@@ -146,6 +146,150 @@ pub struct DirectoryUserInput<'a> {
     pub active: bool,
 }
 
+/// Owned target state produced inside [`DirectoryProvisioningWorkflow::update_user_with`].
+///
+/// Intentionally not `Debug`: raw profile attributes must not enter logs.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DirectoryUserUpdate {
+    /// Required non-empty Directory `userName`.
+    pub user_name: String,
+    /// Optional Directory `externalId` (`None` clears any stored value).
+    pub external_id: Option<String>,
+    /// Optional display name (`None` falls back to `given_name`/`family_name`).
+    pub display_name: Option<String>,
+    /// Optional structured given name (`None` clears any stored value).
+    pub given_name: Option<String>,
+    /// Optional structured family name (`None` clears any stored value).
+    pub family_name: Option<String>,
+    /// Required primary email address.
+    pub email: Option<String>,
+    /// Whether the User is active (`!upstream_disabled`).
+    pub active: bool,
+}
+
+impl DirectoryUserUpdate {
+    /// Clones a current [`DirectoryUserRecord`] into a mutable update target.
+    ///
+    /// When `record.display_name` equals the derived `"givenName familyName"`
+    /// fallback, `display_name` is set to `None` so subsequent edits to
+    /// `given_name` or `family_name` recompute the derived display name and
+    /// derived names longer than the explicit limit round-trip cleanly.
+    #[must_use]
+    pub fn from_record(record: &DirectoryUserRecord) -> Self {
+        let derived_current = DirectoryUserProfile::derived_display_name(
+            record.given_name.as_deref(),
+            record.family_name.as_deref(),
+        );
+        let display_name = if record.display_name == derived_current {
+            None
+        } else {
+            record.display_name.clone()
+        };
+        Self {
+            user_name: record.user_name.clone(),
+            external_id: record.external_id.clone(),
+            display_name,
+            given_name: record.given_name.clone(),
+            family_name: record.family_name.clone(),
+            email: record.email.clone(),
+            active: record.active,
+        }
+    }
+
+    /// Converts borrowed [`DirectoryUserInput`] into an owned update target.
+    #[must_use]
+    pub fn from_input(input: DirectoryUserInput<'_>) -> Self {
+        Self {
+            user_name: input.user_name.to_owned(),
+            external_id: input.external_id.map(str::to_owned),
+            display_name: input.display_name.map(str::to_owned),
+            given_name: input.given_name.map(str::to_owned),
+            family_name: input.family_name.map(str::to_owned),
+            email: input.email.map(str::to_owned),
+            active: input.active,
+        }
+    }
+
+    /// Borrows this owned update target as a [`DirectoryUserInput`].
+    #[must_use]
+    pub fn as_input(&self) -> DirectoryUserInput<'_> {
+        DirectoryUserInput {
+            user_name: &self.user_name,
+            external_id: self.external_id.as_deref(),
+            display_name: self.display_name.as_deref(),
+            given_name: self.given_name.as_deref(),
+            family_name: self.family_name.as_deref(),
+            email: self.email.as_deref(),
+            active: self.active,
+        }
+    }
+}
+
+/// Tri-state patch for an optional Directory User attribute.
+///
+/// Intentionally not `Debug`: raw profile attributes must not enter logs.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub enum OptionalFieldPatch {
+    /// Leave the stored value unchanged.
+    #[default]
+    Unchanged,
+    /// Set or replace the stored value.
+    Set(String),
+    /// Clear the stored value (`None`).
+    Clear,
+}
+
+/// Partial update applied atomically by [`DirectoryProvisioningWorkflow::patch_user`].
+///
+/// Intentionally not `Debug`: raw profile attributes must not enter logs.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct DirectoryUserPatch {
+    /// Replacement `userName`, when present.
+    pub user_name: Option<String>,
+    /// Change to optional `externalId`.
+    pub external_id: OptionalFieldPatch,
+    /// Change to optional `displayName`.
+    pub display_name: OptionalFieldPatch,
+    /// Change to optional structured `givenName`.
+    pub given_name: OptionalFieldPatch,
+    /// Change to optional structured `familyName`.
+    pub family_name: OptionalFieldPatch,
+    /// Replacement primary email, when present.
+    pub email: Option<String>,
+    /// Replacement active flag (`!upstream_disabled`), when present.
+    pub active: Option<bool>,
+}
+
+impl DirectoryUserPatch {
+    /// Applies this partial patch onto `current`, recomputing a derived display
+    /// name when `given_name` or `family_name` changed without an explicit
+    /// `display_name` override.
+    #[must_use]
+    pub fn apply(&self, current: &DirectoryUserRecord) -> DirectoryUserUpdate {
+        let mut update = DirectoryUserUpdate::from_record(current);
+        if let Some(user_name) = &self.user_name {
+            update.user_name.clone_from(user_name);
+        }
+        update.external_id =
+            apply_optional_patch(current.external_id.as_deref(), &self.external_id);
+        update.given_name = apply_optional_patch(current.given_name.as_deref(), &self.given_name);
+        update.family_name =
+            apply_optional_patch(current.family_name.as_deref(), &self.family_name);
+        match &self.display_name {
+            OptionalFieldPatch::Set(value) => update.display_name = Some(value.clone()),
+            OptionalFieldPatch::Clear => update.display_name = None,
+            OptionalFieldPatch::Unchanged => {}
+        }
+        if let Some(email) = &self.email {
+            update.email = Some(email.clone());
+        }
+        if let Some(active) = self.active {
+            update.active = active;
+        }
+        update
+    }
+}
+
 /// Failure of an inbound Directory provisioning operation.
 #[derive(Debug, thiserror::Error)]
 pub enum DirectoryProvisioningError {
@@ -331,6 +475,150 @@ impl DirectoryProvisioningWorkflow {
             list_visible_directory_users_in_transaction(&mut tx, filter, offset, limit).await?;
         tx.commit().await?;
         Ok(list)
+    }
+
+    /// Replaces all Directory-controlled attributes of a visible Directory User.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DirectoryProvisioningError::NotFound`] for unknown,
+    /// non-Directory, or Owner-removed Users,
+    /// [`DirectoryProvisioningError::InvalidInput`] for invalid attributes,
+    /// [`DirectoryProvisioningError::Conflict`] for collisions, or persistence
+    /// failures.
+    pub async fn replace_user(
+        &self,
+        user_id: &UserId,
+        input: DirectoryUserInput<'_>,
+        context: DirectoryRequestContext<'_>,
+    ) -> Result<DirectoryUserRecord, DirectoryProvisioningError> {
+        self.update_user_with(user_id, context, |_| {
+            Ok(DirectoryUserUpdate::from_input(input))
+        })
+        .await
+    }
+
+    /// Applies a partial [`DirectoryUserPatch`] atomically to a visible
+    /// Directory User.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DirectoryProvisioningError::NotFound`],
+    /// [`DirectoryProvisioningError::InvalidInput`],
+    /// [`DirectoryProvisioningError::Conflict`], or persistence failures.
+    pub async fn patch_user(
+        &self,
+        user_id: &UserId,
+        patch: &DirectoryUserPatch,
+        context: DirectoryRequestContext<'_>,
+    ) -> Result<DirectoryUserRecord, DirectoryProvisioningError> {
+        self.update_user_with(user_id, context, |current| Ok(patch.apply(current)))
+            .await
+    }
+
+    /// Atomically reads a visible Directory User under the Organization
+    /// administration hold, applies `mutate` to compute the target attributes,
+    /// validates and writes the update, and records a Directory lifecycle
+    /// event when any field changed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DirectoryProvisioningError::NotFound`],
+    /// [`DirectoryProvisioningError::InvalidInput`],
+    /// [`DirectoryProvisioningError::Conflict`], or persistence failures.
+    pub async fn update_user_with<F>(
+        &self,
+        user_id: &UserId,
+        context: DirectoryRequestContext<'_>,
+        mutate: F,
+    ) -> Result<DirectoryUserRecord, DirectoryProvisioningError>
+    where
+        F: FnOnce(&DirectoryUserRecord) -> Result<DirectoryUserUpdate, DirectoryProvisioningError>,
+    {
+        validate_context(context)?;
+        let mut tx = self.database.begin().await?;
+        OrganizationModule::hold_profile_updates_in_transaction(&mut tx).await?;
+
+        let current = find_visible_directory_user_in_transaction(&mut tx, user_id)
+            .await?
+            .ok_or(DirectoryProvisioningError::NotFound)?;
+        if !matches!(
+            OrganizationModule::hold_membership_state_in_transaction(&mut tx, user_id).await?,
+            OrganizationMembershipState::Current(_)
+        ) {
+            return Err(DirectoryProvisioningError::NotFound);
+        }
+
+        let target = mutate(&current)?;
+        let validated = ValidatedDirectoryUser::parse(target.as_input())?;
+        let changed_fields = diff_directory_fields(
+            &DirectoryFieldSnapshot {
+                active: current.active,
+                display_name: current.display_name.as_deref(),
+                email: current.email.as_deref(),
+                external_id: current.external_id.as_deref(),
+                family_name: current.family_name.as_deref(),
+                given_name: current.given_name.as_deref(),
+                user_name: Some(current.user_name.as_str()),
+            },
+            &validated,
+        );
+
+        if validated.user_name != current.user_name {
+            set_directory_id(
+                &mut tx,
+                user_id,
+                DirectoryIdentifierKind::UserName,
+                &validated.user_name,
+                context.occurred_at,
+            )
+            .await?;
+        }
+        sync_optional_external_id(
+            &mut tx,
+            user_id,
+            current.external_id.as_deref(),
+            validated.external_id.as_deref(),
+            context.occurred_at,
+        )
+        .await?;
+
+        let profile_changed = changed_fields.iter().any(|field| {
+            matches!(
+                *field,
+                "display_name" | "given_name" | "family_name" | "email"
+            )
+        });
+        if profile_changed {
+            write_profile(&mut tx, user_id, &validated.profile).await?;
+        }
+
+        if validated.active != current.active {
+            OrganizationModule::set_upstream_disabled_in_transaction(
+                &mut tx,
+                user_id,
+                !validated.active,
+                context.occurred_at,
+                context.trace_id,
+            )
+            .await?;
+        }
+        if !validated.active {
+            retire_user_sessions_and_notifications_in_transaction(&mut tx, user_id).await?;
+        }
+
+        if !changed_fields.is_empty() {
+            record_directory_change(&mut tx, user_id, context, &changed_fields).await?;
+        }
+
+        let updated = read_written_directory_user_in_transaction(
+            &mut tx,
+            user_id,
+            "updated Directory User was not visible in its own transaction",
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(updated)
     }
 }
 
@@ -668,38 +956,34 @@ async fn adopt_existing_user(
         retire_user_sessions_and_notifications_in_transaction(tx, &user_id).await?;
     }
 
-    let fields = diff_adopted_fields(
-        &AdoptedFieldSnapshot {
+    let fields = diff_directory_fields(
+        &DirectoryFieldSnapshot {
             active: previous_active,
             display_name: previous_profile.name.as_deref(),
             email: previous_profile.email.as_deref(),
+            external_id: None,
             family_name: previous_profile.family_name.as_deref(),
             given_name: previous_profile.given_name.as_deref(),
+            user_name: None,
         },
         validated,
     );
-    let change = parse_directory_change(context, &fields)?;
-    OrganizationModule::record_directory_user_changed_in_transaction(
-        tx,
-        &user_id,
-        &change,
-        context.occurred_at,
-        context.trace_id,
-    )
-    .await?;
+    record_directory_change(tx, &user_id, context, &fields).await?;
     Ok(user_id)
 }
 
-struct AdoptedFieldSnapshot<'a> {
+struct DirectoryFieldSnapshot<'a> {
     active: bool,
     display_name: Option<&'a str>,
     email: Option<&'a str>,
+    external_id: Option<&'a str>,
     family_name: Option<&'a str>,
     given_name: Option<&'a str>,
+    user_name: Option<&'a str>,
 }
 
-fn diff_adopted_fields(
-    previous: &AdoptedFieldSnapshot<'_>,
+fn diff_directory_fields(
+    previous: &DirectoryFieldSnapshot<'_>,
     validated: &ValidatedDirectoryUser,
 ) -> Vec<&'static str> {
     let mut fields = Vec::new();
@@ -712,7 +996,7 @@ fn diff_adopted_fields(
     if validated.profile.email() != previous.email {
         fields.push("email");
     }
-    if validated.external_id.is_some() {
+    if validated.external_id.as_deref() != previous.external_id {
         fields.push("external_id");
     }
     if validated.profile.family_name() != previous.family_name {
@@ -721,7 +1005,9 @@ fn diff_adopted_fields(
     if validated.profile.given_name() != previous.given_name {
         fields.push("given_name");
     }
-    fields.push("user_name");
+    if previous.user_name != Some(validated.user_name.as_str()) {
+        fields.push("user_name");
+    }
     fields
 }
 
@@ -769,6 +1055,12 @@ fn map_workspace_error(error: coral_workspace::Error) -> DirectoryProvisioningEr
     }
 }
 
+fn validate_context(
+    context: DirectoryRequestContext<'_>,
+) -> Result<(), DirectoryProvisioningError> {
+    parse_directory_change(context, &["user_name"]).map(drop)
+}
+
 fn parse_directory_change(
     context: DirectoryRequestContext<'_>,
     changed_fields: &[&str],
@@ -789,6 +1081,14 @@ fn validate_identifier(value: &str, field: &str) -> Result<String, DirectoryProv
         )));
     }
     Ok(value.to_owned())
+}
+
+fn apply_optional_patch(current: Option<&str>, patch: &OptionalFieldPatch) -> Option<String> {
+    match patch {
+        OptionalFieldPatch::Unchanged => current.map(str::to_owned),
+        OptionalFieldPatch::Set(value) => Some(value.clone()),
+        OptionalFieldPatch::Clear => None,
+    }
 }
 
 async fn write_profile(
@@ -837,4 +1137,52 @@ async fn set_directory_id(
             ))),
         },
     }
+}
+async fn sync_optional_external_id(
+    tx: &mut Transaction<'_>,
+    user_id: &UserId,
+    current: Option<&str>,
+    next: Option<&str>,
+    occurred_at: UnixNanos,
+) -> Result<(), DirectoryProvisioningError> {
+    match (current, next) {
+        (prev, Some(value)) if prev != Some(value) => {
+            set_directory_id(
+                tx,
+                user_id,
+                DirectoryIdentifierKind::ExternalId,
+                value,
+                occurred_at,
+            )
+            .await
+        }
+        (Some(_), None) => {
+            let _removed = UserDirectory::remove_directory_identifier_in_transaction(
+                tx,
+                user_id,
+                DirectoryIdentifierKind::ExternalId,
+            )
+            .await?;
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+async fn record_directory_change(
+    tx: &mut Transaction<'_>,
+    user_id: &UserId,
+    context: DirectoryRequestContext<'_>,
+    changed_fields: &[&str],
+) -> Result<(), DirectoryProvisioningError> {
+    let change = parse_directory_change(context, changed_fields)?;
+    OrganizationModule::record_directory_user_changed_in_transaction(
+        tx,
+        user_id,
+        &change,
+        context.occurred_at,
+        context.trace_id,
+    )
+    .await?;
+    Ok(())
 }
