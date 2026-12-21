@@ -6,7 +6,8 @@ use super::*;
 use crate::{
     DirectoryIdentifierKind, DirectoryLinkMapping, DirectoryProvisioningError,
     DirectoryProvisioningWorkflow, DirectoryRequestContext, DirectorySignInTarget,
-    DirectoryUserFilter, DirectoryUserInput, MAX_DIRECTORY_LIST_COUNT,
+    DirectoryUserFilter, DirectoryUserInput, DirectoryUserPatch, DirectoryUserUpdate,
+    MAX_DIRECTORY_LIST_COUNT, OptionalFieldPatch,
 };
 use coral_auth::credential_links::{self, CredentialLinkEligibility, CredentialLinkError};
 use coral_auth::oauth_clients::{AuthenticatedClient, OAuthClients, PresentedCredential};
@@ -300,6 +301,18 @@ impl DirectoryFixture {
             target,
         )
         .await
+    }
+    async fn active_sign_in_id(
+        &self,
+        user_id: &UserId,
+        kind: UserIdentifierKind,
+    ) -> Option<String> {
+        let mut snap = self.base.database.begin_read_snapshot().await.unwrap();
+        let id = UserDirectory::active_sign_in_identifier_in_transaction(&mut snap, user_id, kind)
+            .await
+            .unwrap();
+        snap.commit().await.unwrap();
+        id
     }
 }
 
@@ -1028,12 +1041,12 @@ async fn sign_in_first_adoption_preserves_access_enforces_unambiguous_match_and_
 
 // Catches: identifier (`userName` case-insensitive including Unicode,
 // `externalId` byte-exact) or primary-email collisions across active and
-// suspended current Members slipping through create, or leaving partial writes
-// on Conflict.
+// suspended current Members slipping through create/replace/patch, or leaving
+// partial writes on Conflict.
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
-    reason = "table test covering userName, externalId, and primary-email collisions across create"
+    reason = "table test covering userName, externalId, and primary-email collisions across create/replace/patch"
 )]
 async fn uniqueness_collisions_across_active_and_suspended_members_refuse_with_zero_writes() {
     let f = DirectoryFixture::new().await;
@@ -1158,6 +1171,52 @@ async fn uniqueness_collisions_across_active_and_suspended_members_refuse_with_z
         );
     }
 
+    // Replace/patch colliding on another User's email, userName, or externalId
+    // also refuses with Conflict and rolls back partial writes.
+    assert!(matches!(
+        workflow
+            .replace_user(
+                &active_user.user_id,
+                DirectoryUserInput {
+                    user_name: "changed.before.email.collision@example.test",
+                    external_id: Some("changed-ext"),
+                    display_name: Some("Changed"),
+                    given_name: None,
+                    family_name: None,
+                    email: Some("bob@example.test"),
+                    active: true,
+                },
+                req(Some("PUT"), 325, &t),
+            )
+            .await,
+        Err(DirectoryProvisioningError::Conflict(_))
+    ));
+    assert!(matches!(
+        workflow
+            .patch_user(
+                &active_user.user_id,
+                &DirectoryUserPatch {
+                    user_name: Some("BOB@EXAMPLE.TEST".into()),
+                    ..DirectoryUserPatch::default()
+                },
+                req(Some("PATCH"), 326, &t),
+            )
+            .await,
+        Err(DirectoryProvisioningError::Conflict(_))
+    ));
+    assert!(matches!(
+        workflow
+            .patch_user(
+                &active_user.user_id,
+                &DirectoryUserPatch {
+                    external_id: OptionalFieldPatch::Set("ext-case-1".into()),
+                    ..DirectoryUserPatch::default()
+                },
+                req(Some("PATCH"), 327, &t),
+            )
+            .await,
+        Err(DirectoryProvisioningError::Conflict(_))
+    ));
     assert_eq!(db_snapshot(&f.base.database).await, before);
 }
 
@@ -1527,6 +1586,521 @@ async fn list_users_filters_paginates_and_runs_in_constant_sql_statements() {
                 coral_auth::Error::CorruptData(_)
             )))
         ));
+    }
+}
+
+// Catches: renaming user_name or email moving/deleting a held sign-in
+// identifier, patch failing to clear optional fields or recompute display name,
+// no-op updates writing spurious events, or update_user_with failing to roll
+// back on error.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "covers replace, patch, display-name recomputation, no-op event suppression, and update_user_with rollback"
+)]
+async fn replace_patch_and_update_with_preserve_sign_in_ids_and_record_changed_fields() {
+    let f = DirectoryFixture::new().await;
+    let workflow = f.workflow(Some(DirectoryLinkMapping {
+        directory_kind: DirectoryIdentifierKind::UserName,
+        target: DirectorySignInTarget::OidcSubject {
+            issuer: ISSUER.to_owned(),
+        },
+    }));
+    let t = trace('5');
+
+    let signed_in = f
+        .provision_oidc("grace@example.test", "grace@example.test", 10)
+        .await;
+    let adopted = workflow
+        .create_user(
+            DirectoryUserInput {
+                user_name: "grace@example.test",
+                external_id: Some("ext-grace-1"),
+                display_name: None,
+                given_name: Some("Grace"),
+                family_name: Some("Hopper"),
+                email: Some("grace@example.test"),
+                active: true,
+            },
+            req(Some("POST"), 600, &t),
+        )
+        .await
+        .unwrap();
+    assert_eq!(&adopted.user_id, signed_in.user_id());
+
+    // Rename user_name & email via `replace_user`: held Subject stays intact.
+    let replaced = workflow
+        .replace_user(
+            &adopted.user_id,
+            DirectoryUserInput {
+                user_name: "rear.admiral@example.test",
+                external_id: Some("ext-grace-2"),
+                display_name: Some("Grace Murray Hopper"),
+                given_name: Some("Grace"),
+                family_name: Some("Hopper"),
+                email: Some("admiral@example.test"),
+                active: true,
+            },
+            req(Some("PUT"), 610, &t),
+        )
+        .await
+        .unwrap();
+    assert_eq!(replaced.user_name, "rear.admiral@example.test");
+    assert_eq!(replaced.external_id.as_deref(), Some("ext-grace-2"));
+    assert_eq!(
+        replaced.display_name.as_deref(),
+        Some("Grace Murray Hopper")
+    );
+    assert_eq!(replaced.email.as_deref(), Some("admiral@example.test"));
+    assert_eq!(replaced.updated_at, UnixNanos::new(610));
+    assert_eq!(
+        f.active_sign_in_id(&adopted.user_id, UserIdentifierKind::Subject)
+            .await
+            .as_deref(),
+        Some("grace@example.test"),
+        "renaming Directory user_name/email must leave held Subject in place"
+    );
+
+    // Patch: clear external_id and display_name -> display_name recomputes from
+    // given_name + family_name ("Grace Hopper").
+    let patched = workflow
+        .patch_user(
+            &adopted.user_id,
+            &DirectoryUserPatch {
+                external_id: OptionalFieldPatch::Clear,
+                display_name: OptionalFieldPatch::Clear,
+                ..DirectoryUserPatch::default()
+            },
+            req(Some("PATCH"), 620, &t),
+        )
+        .await
+        .unwrap();
+    assert_eq!(patched.external_id, None);
+    assert_eq!(patched.display_name.as_deref(), Some("Grace Hopper"));
+
+    // Patch: clear given_name while display_name is derived -> recomputes to "Hopper".
+    let recomputed = workflow
+        .patch_user(
+            &adopted.user_id,
+            &DirectoryUserPatch {
+                given_name: OptionalFieldPatch::Clear,
+                ..DirectoryUserPatch::default()
+            },
+            req(Some("PATCH"), 625, &t),
+        )
+        .await
+        .unwrap();
+    assert_eq!(recomputed.given_name, None);
+    assert_eq!(recomputed.family_name.as_deref(), Some("Hopper"));
+    assert_eq!(recomputed.display_name.as_deref(), Some("Hopper"));
+
+    // No-op replace writes zero new lifecycle events.
+    let events_before_noop = f
+        .organization
+        .list_lifecycle_events(&f.owner)
+        .await
+        .unwrap()
+        .len();
+    let noop = workflow
+        .replace_user(
+            &adopted.user_id,
+            DirectoryUserInput {
+                user_name: "rear.admiral@example.test",
+                external_id: None,
+                display_name: Some("Hopper"),
+                given_name: None,
+                family_name: Some("Hopper"),
+                email: Some("admiral@example.test"),
+                active: true,
+            },
+            req(Some("PUT"), 630, &t),
+        )
+        .await
+        .unwrap();
+    assert_eq!(noop, recomputed);
+    assert_eq!(
+        f.organization
+            .list_lifecycle_events(&f.owner)
+            .await
+            .unwrap()
+            .len(),
+        events_before_noop
+    );
+
+    // `update_user_with` returning InvalidInput leaves state unchanged.
+    let before_err = db_snapshot(&f.base.database).await;
+    assert!(matches!(
+        workflow
+            .update_user_with(&adopted.user_id, req(Some("PATCH"), 635, &t), |current| {
+                let mut next = DirectoryUserUpdate::from_record(current);
+                next.email = None;
+                Ok(next)
+            })
+            .await,
+        Err(DirectoryProvisioningError::InvalidInput(_))
+    ));
+    assert_eq!(db_snapshot(&f.base.database).await, before_err);
+
+    // Verify PATCH lifecycle event metadata.
+    let events = f
+        .organization
+        .list_lifecycle_events(&f.owner)
+        .await
+        .unwrap();
+    let patch_event = events
+        .iter()
+        .find(|e| e.occurred_at == UnixNanos::new(625))
+        .expect("PATCH lifecycle event recorded");
+    assert_eq!(patch_event.action.channel(), Some(CHANNEL));
+    assert_eq!(patch_event.action.request_method(), Some("PATCH"));
+    assert_eq!(
+        patch_event.action.changed_field_paths(),
+        vec!["display_name", "given_name"]
+    );
+
+    // Derived `"givenName familyName"` longer than 256 chars survives
+    // subsequent `patch_user`, `update_user_with(from_record)`, and
+    // `replace_user` round-tripping.
+    let long_given = "A".repeat(200);
+    let long_family = "B".repeat(200);
+    let long_expected = format!("{long_given} {long_family}");
+    let long_user = workflow
+        .create_user(
+            DirectoryUserInput {
+                user_name: "long.derived@example.test",
+                external_id: None,
+                display_name: None,
+                given_name: Some(&long_given),
+                family_name: Some(&long_family),
+                email: Some("long.derived@example.test"),
+                active: true,
+            },
+            req(Some("POST"), 650, &t),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        long_user.display_name.as_deref(),
+        Some(long_expected.as_str())
+    );
+    let patched_long = workflow
+        .patch_user(
+            &long_user.user_id,
+            &DirectoryUserPatch {
+                active: Some(false),
+                ..DirectoryUserPatch::default()
+            },
+            req(Some("PATCH"), 655, &t),
+        )
+        .await
+        .unwrap();
+    assert!(!patched_long.active);
+    assert_eq!(
+        patched_long.display_name.as_deref(),
+        Some(long_expected.as_str())
+    );
+    let reactivated_long = workflow
+        .update_user_with(&long_user.user_id, req(Some("PATCH"), 660, &t), |cur| {
+            let mut next = DirectoryUserUpdate::from_record(cur);
+            next.active = true;
+            Ok(next)
+        })
+        .await
+        .unwrap();
+    assert!(reactivated_long.active);
+    assert_eq!(
+        reactivated_long.display_name.as_deref(),
+        Some(long_expected.as_str())
+    );
+    // Changing `given_name` on a `from_record` update recomputes a derived
+    // display_name because `from_record` unwrapped the derived fallback.
+    let renamed_long = workflow
+        .update_user_with(&long_user.user_id, req(Some("PATCH"), 662, &t), |cur| {
+            let mut next = DirectoryUserUpdate::from_record(cur);
+            next.given_name = Some("Short".into());
+            Ok(next)
+        })
+        .await
+        .unwrap();
+    let short_expected = format!("Short {long_family}");
+    assert_eq!(
+        renamed_long.display_name.as_deref(),
+        Some(short_expected.as_str())
+    );
+    let replaced_long = workflow
+        .replace_user(
+            &long_user.user_id,
+            DirectoryUserInput {
+                user_name: &renamed_long.user_name,
+                external_id: renamed_long.external_id.as_deref(),
+                display_name: renamed_long.display_name.as_deref(),
+                given_name: renamed_long.given_name.as_deref(),
+                family_name: renamed_long.family_name.as_deref(),
+                email: renamed_long.email.as_deref(),
+                active: false,
+            },
+            req(Some("PUT"), 665, &t),
+        )
+        .await
+        .unwrap();
+    assert!(!replaced_long.active);
+    assert_eq!(
+        replaced_long.display_name.as_deref(),
+        Some(short_expected.as_str())
+    );
+}
+
+// Catches: `replace_user`/`patch_user`/`update_user_with` adopting or writing
+// for unknown/unadopted/Owner-removed Users, failing to retire grants/sessions/
+// push subscriptions when setting `active = false`, or clobbering a held
+// `NameId` across renames.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "covers update NotFound zero-write matrix, NameId preservation on rename, and inactive retirement via patch and replace"
+)]
+async fn update_refuses_invisible_targets_preserves_name_id_and_retires_sessions_on_inactive() {
+    let f = DirectoryFixture::new().await;
+    let (_push_dir, push) = f.base.web_push();
+    let t = trace('7');
+
+    let name_id_wf = f.workflow(Some(DirectoryLinkMapping {
+        directory_kind: DirectoryIdentifierKind::UserName,
+        target: DirectorySignInTarget::NameId,
+    }));
+
+    let unadopted = f
+        .provision_name_id("unadopted-nameid", "unadopted.nameid@example.test", 10)
+        .await;
+    let removed_user = name_id_wf
+        .create_user(
+            DirectoryUserInput {
+                user_name: "removed.for.update@example.test",
+                external_id: None,
+                display_name: Some("Removed"),
+                given_name: None,
+                family_name: None,
+                email: Some("removed.for.update@example.test"),
+                active: true,
+            },
+            req(Some("POST"), 20, &t),
+        )
+        .await
+        .unwrap();
+    f.base
+        .lifecycle()
+        .remove_organization_member(
+            &change(&f.owner),
+            &removed_user.user_id,
+            &IfMatch::any(),
+            None,
+        )
+        .await
+        .unwrap();
+    let unknown_id = UserId::parse(&uuid::Uuid::new_v4().to_string()).unwrap();
+
+    // Unknown, unadopted (even with link_mapping configured), and Owner-removed
+    // targets all fail with NotFound and zero writes across all three update APIs.
+    let before_not_found = db_snapshot(&f.base.database).await;
+    for (label, target_id) in [
+        ("unknown user", &unknown_id),
+        ("unadopted sign-in user", unadopted.user_id()),
+        ("Owner-removed Directory user", &removed_user.user_id),
+    ] {
+        assert!(
+            matches!(
+                name_id_wf
+                    .replace_user(
+                        target_id,
+                        DirectoryUserInput {
+                            user_name: "unadopted-nameid",
+                            external_id: None,
+                            display_name: Some("Nope"),
+                            given_name: None,
+                            family_name: None,
+                            email: Some("nope@example.test"),
+                            active: true,
+                        },
+                        req(Some("PUT"), 30, &t),
+                    )
+                    .await,
+                Err(DirectoryProvisioningError::NotFound)
+            ),
+            "{label}: replace_user must return NotFound"
+        );
+        assert!(
+            matches!(
+                name_id_wf
+                    .patch_user(
+                        target_id,
+                        &DirectoryUserPatch {
+                            active: Some(false),
+                            ..DirectoryUserPatch::default()
+                        },
+                        req(Some("PATCH"), 31, &t),
+                    )
+                    .await,
+                Err(DirectoryProvisioningError::NotFound)
+            ),
+            "{label}: patch_user must return NotFound"
+        );
+        assert!(
+            matches!(
+                name_id_wf
+                    .update_user_with(target_id, req(Some("PATCH"), 32, &t), |cur| {
+                        Ok(DirectoryUserUpdate::from_record(cur))
+                    })
+                    .await,
+                Err(DirectoryProvisioningError::NotFound)
+            ),
+            "{label}: update_user_with must return NotFound"
+        );
+    }
+    assert_eq!(db_snapshot(&f.base.database).await, before_not_found);
+
+    // Adopt the NameId User, rename user_name & email, and verify held NameId
+    // stays intact.
+    let adopted = name_id_wf
+        .create_user(
+            DirectoryUserInput {
+                user_name: "unadopted-nameid",
+                external_id: Some("ext-nid-1"),
+                display_name: Some("NameId User"),
+                given_name: None,
+                family_name: None,
+                email: Some("unadopted.nameid@example.test"),
+                active: true,
+            },
+            req(Some("POST"), 40, &t),
+        )
+        .await
+        .unwrap();
+    assert_eq!(&adopted.user_id, unadopted.user_id());
+    let renamed = name_id_wf
+        .replace_user(
+            &adopted.user_id,
+            DirectoryUserInput {
+                user_name: "renamed.nameid@example.test",
+                external_id: Some("ext-nid-1"),
+                display_name: Some("Renamed NameId"),
+                given_name: None,
+                family_name: None,
+                email: Some("renamed.nameid@example.test"),
+                active: true,
+            },
+            req(Some("PUT"), 50, &t),
+        )
+        .await
+        .unwrap();
+    assert_eq!(renamed.user_name, "renamed.nameid@example.test");
+    assert_eq!(
+        f.active_sign_in_id(&adopted.user_id, UserIdentifierKind::NameId)
+            .await
+            .as_deref(),
+        Some("unadopted-nameid"),
+        "renaming Directory user_name/email must leave held NameId in place"
+    );
+
+    // Setting `active = false` via both `patch_user` and `replace_user` retires
+    // Refresh Grants, Web Sessions, Notification Subscriptions, and access tokens.
+    let member_auth = f
+        .organization
+        .resolve_user_authority(&adopted.user_id)
+        .await
+        .unwrap();
+    for (idx, use_replace) in [(0_i64, false), (1_i64, true)] {
+        let (jwt, rt) = f.issue_tokens(&adopted.user_id, AccessTarget::Reef).await;
+        let (_, session_rt) = f.issue_tokens(&adopted.user_id, AccessTarget::Reef).await;
+        let session = f
+            .tokens
+            .start_web_session(
+                &session_rt,
+                &f.client,
+                Duration::from_hours(1),
+                f.clock.now(),
+            )
+            .await
+            .unwrap();
+        let push_url = format!("https://fcm.googleapis.com/send/update-inactive-{idx}");
+        f.base
+            .register_web_push(&push, &member_auth, &push_url, f.clock.now())
+            .await;
+
+        let suspended = if use_replace {
+            name_id_wf
+                .replace_user(
+                    &adopted.user_id,
+                    DirectoryUserInput {
+                        user_name: &renamed.user_name,
+                        external_id: renamed.external_id.as_deref(),
+                        display_name: renamed.display_name.as_deref(),
+                        given_name: renamed.given_name.as_deref(),
+                        family_name: renamed.family_name.as_deref(),
+                        email: renamed.email.as_deref(),
+                        active: false,
+                    },
+                    req(Some("PUT"), 60 + idx * 10, &t),
+                )
+                .await
+                .unwrap()
+        } else {
+            name_id_wf
+                .patch_user(
+                    &adopted.user_id,
+                    &DirectoryUserPatch {
+                        active: Some(false),
+                        ..DirectoryUserPatch::default()
+                    },
+                    req(Some("PATCH"), 60 + idx * 10, &t),
+                )
+                .await
+                .unwrap()
+        };
+        assert!(!suspended.active);
+        assert_eq!(
+            f.tokens
+                .refresh(
+                    &rt,
+                    RefreshRequest {
+                        client: &f.client,
+                        resource: None,
+                        audience: None,
+                    },
+                    f.clock.now(),
+                )
+                .await
+                .err(),
+            Some(TokenRefusal::InvalidGrant)
+        );
+        assert_eq!(
+            f.tokens
+                .web_session_token(session.handle.expose(), &f.client, f.clock.now())
+                .await
+                .err(),
+            Some(TokenRefusal::InvalidGrant)
+        );
+        assert_eq!(
+            f.authentication
+                .authenticate_user(Some(&jwt), PrivateAudience::Reef.as_str())
+                .await
+                .unwrap_err(),
+            AuthenticationError::Unauthenticated
+        );
+        // Reactivate via `patch_user` and confirm via WebPush's boundary that
+        // the subscription row was deleted on suspension.
+        let reactivated = name_id_wf
+            .patch_user(
+                &adopted.user_id,
+                &DirectoryUserPatch {
+                    active: Some(true),
+                    ..DirectoryUserPatch::default()
+                },
+                req(Some("PATCH"), 65 + idx * 10, &t),
+            )
+            .await
+            .unwrap();
+        assert!(reactivated.active);
+        assert!(!push.remove(&member_auth, &push_url).await.unwrap());
     }
 }
 
