@@ -9,7 +9,10 @@ use std::collections::HashSet;
 use coral_db::{DatabaseSystem, QueryExecutor, Transaction, UnixNanos};
 use sea_query::{Expr, ExprTrait as _, Iden, OnConflict, Query};
 
-use super::{DirectoryUserNameMatch, SignInIdentifierMatch, UserIdentifier, UserIdentifierKind};
+use super::{
+    DirectoryExternalIdMatch, DirectoryUserNameMatch, SignInIdentifierMatch, UserIdentifier,
+    UserIdentifierKind,
+};
 use crate::{Error, UserId};
 
 pub(crate) const SIGN_IN_KIND_NAMES: [&str; 2] = [
@@ -231,6 +234,21 @@ async fn find_candidates_by_kind(
         }
     }
     Ok(matches)
+}
+
+/// Case-insensitively finds every stored `directory_external_id` row whose
+/// value has the same Unicode lowercase form as `value`.
+pub(super) async fn find_directory_external_id_candidates(
+    tx: &mut Transaction<'_>,
+    value: &str,
+) -> Result<Vec<DirectoryExternalIdMatch>, Error> {
+    Ok(
+        find_candidates_by_kind(tx, UserIdentifierKind::DirectoryExternalId, value)
+            .await?
+            .into_iter()
+            .map(|(user_id, value)| DirectoryExternalIdMatch { user_id, value })
+            .collect(),
+    )
 }
 
 /// Case-insensitively finds every stored `user_identifiers` row of sign-in

@@ -108,6 +108,17 @@ pub struct DirectoryUserNameMatch {
     pub value: String,
 }
 
+/// A case-insensitive `directory_external_id` lookup hit, carrying the exact
+/// stored bytes so callers can distinguish exact byte-for-byte matches from
+/// case mismatches or ambiguous candidates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DirectoryExternalIdMatch {
+    /// Stable Coral User ID holding the identifier.
+    pub(crate) user_id: UserId,
+    /// Exact `directory_external_id` bytes stored in `user_identifiers`.
+    pub(crate) value: String,
+}
+
 /// Directory-owned identifiers stored for one Coral User.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StoredDirectoryIdentifiers {
@@ -224,6 +235,18 @@ pub(crate) async fn find_directory_user_name(
     value: &str,
 ) -> Result<Option<DirectoryUserNameMatch>, Error> {
     repository::find_directory_user_name(executor, value).await
+}
+
+/// Case-insensitively finds every User holding a stored `directory_external_id`
+/// matching `value` under Rust Unicode `str::to_lowercase()`, returning each
+/// holder's `UserId` and stored exact bytes so callers can enforce exact
+/// byte-for-byte uniqueness with no case mismatch or second case-equivalent
+/// candidate.
+pub(crate) async fn find_directory_external_id_candidates(
+    tx: &mut Transaction<'_>,
+    value: &str,
+) -> Result<Vec<DirectoryExternalIdMatch>, Error> {
+    repository::find_directory_external_id_candidates(tx, value).await
 }
 
 /// Case-insensitively finds every User holding a stored sign-in identifier of
