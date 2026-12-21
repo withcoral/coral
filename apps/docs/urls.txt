@@ -108,7 +108,6 @@
 /guides/upgrade-coral#docker-compose
 /guides/upgrade-coral#kubernetes
 /guides/upgrade-coral#shared-server
-/guides/upgrade-coral#upgrade-from-coral-0-x
 /learn/access-control
 /learn/access-control#account-setting
 /learn/access-control#agent-identities
