@@ -332,9 +332,9 @@ Signs users in through an OIDC identity provider (default when `mode` is omitted
 | `name_claim` | Claim used for user names. | No | `name` |
 | `email_claim` | Claim used for user emails. | No | `email` |
 | `email_verified_claim` | Claim checked for email verification. | No | `email_verified` |
-| `trust_emails` | When `true`, treats an absent `email_verified` claim as verified when matching a pre-added or invited member with no password or identifier yet. An explicit `false` is never trusted. | No | `false` |
+| `trust_emails` | When `true`, treats an absent `email_verified` claim as verified when matching a member with no password or identifier yet. An explicit `false` is never trusted. | No | `false` |
 | `bootstrap_owner_subject` | Exact `sub` claim of the first organization owner (omit rather than setting `""`). | No | N/A |
-| `admission` | `"open"` (admit any authenticated user) or `"invited"` (existing members, people pre-added with **Settings → Members** (**Add member**; Coral sends no email or link), and the bootstrap owner only; refuses others with `not_invited`). | No | `open` |
+| `admission` | `"open"` admits any authenticated user. `"invited"` admits only members already added in Coral and the bootstrap owner, refusing others with `not_invited`. | No | `open` |
 | `auth_params` | Extra authorization query parameters (cannot override reserved OAuth/OIDC parameters such as `client_id`, `scope`, `state`, `nonce`, `code_challenge`). | No | `{}` |
 | `required_claims` | Claim values required on the OIDC ID token (strings, booleans, numbers, or arrays; matched with exact JSON typing). | No | `{}` |
 
@@ -366,7 +366,7 @@ bootstrap_owner_name_id = "00u1abcd"
 | `email_attribute` | SAML attribute holding a verified email address controlled by the identity provider. | No | `email` |
 | `name_attribute` | SAML attribute holding a user's name. | No | `name` |
 | `bootstrap_owner_name_id` | Exact `NameID` of the first organization owner (omit rather than setting `""`). | No | N/A |
-| `admission` | `"open"` (admit any authenticated user) or `"invited"` (existing members, people pre-added with **Settings → Members** (**Add member**; Coral sends no email or link), and the bootstrap owner only; refuses others with `not_invited`). | No | `open` |
+| `admission` | `"open"` or `"invited"`. | No | `open` |
 
 ### `[auth.provider.access_token]` {#auth-provider-access_token}
 

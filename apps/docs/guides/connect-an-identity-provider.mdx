@@ -212,7 +212,7 @@ Coral logs every refusal at `warn` with `error.type` set to the code and shows t
 | `saml_validity` | Clock outside `NotBefore`/`NotOnOrAfter` or non-UTC time. | Sync clocks with NTP and send UTC (`...Z`) timestamps. |
 | `saml_audience` | Missing or wrong `AudienceRestriction`, or unsupported condition (`OneTimeUse`, `ProxyRestriction`). | Set Audience URI to `<listeners.auth.public_url>/auth/saml/metadata` and remove unsupported conditions. |
 | `saml_name_id` | Missing, encrypted, `transient`, oversized, or qualifier-mismatched `NameID`. | Send a persistent unencrypted `NameID`. |
-| `not_invited` | `admission = "invited"` found no current member, pre-added member, or configured bootstrap owner (`bootstrap_owner_name_id`). | If the person should have access, add them on **Settings → Members** (**Add member**). If you previously removed them, add them again. |
+| `not_invited` | `admission = "invited"` found no matching member. | Add the person in **Settings → Members**. |
 
 <div id="common-issues" />
 
