@@ -280,23 +280,10 @@ pub(super) fn server_name(root: &Map<String, Value>) -> Result<Option<String>, C
     let Some(info) = info else {
         return Ok(None);
     };
-    let info = info.as_object().ok_or_else(|| {
-        diagnostic(
-            "invalid_mcp_server_info",
-            "the MCP discovery snapshot has invalid server identity metadata",
-        )
-    })?;
-    let name = safe_server_text(info.get("name")).ok_or_else(|| {
-        diagnostic(
-            "invalid_mcp_server_info",
-            "the MCP discovery snapshot has invalid server identity metadata",
-        )
-    })?;
+    let info = info.as_object().ok_or_else(invalid_server_identity)?;
+    let name = safe_server_text(info.get("name")).ok_or_else(invalid_server_identity)?;
     if safe_server_text(info.get("version")).is_none() {
-        return Err(diagnostic(
-            "invalid_mcp_server_info",
-            "the MCP discovery snapshot has invalid server identity metadata",
-        ));
+        return Err(invalid_server_identity());
     }
     let title = match info.get("title") {
         None => None,
@@ -318,12 +305,14 @@ fn display_name(root: &Map<String, Value>, server_url: &str) -> Result<String, C
         .ok()
         .and_then(|url| url.host_str().map(str::to_owned))
         .filter(|host| is_safe_server_text(host))
-        .ok_or_else(|| {
-            diagnostic(
-                "invalid_mcp_server_info",
-                "the MCP discovery snapshot has invalid server identity metadata",
-            )
-        })
+        .ok_or_else(invalid_server_identity)
+}
+
+fn invalid_server_identity() -> CatalogDiagnostic {
+    diagnostic(
+        "invalid_mcp_server_info",
+        "the MCP discovery snapshot has invalid server identity metadata",
+    )
 }
 
 fn is_safe_server_text(value: &str) -> bool {

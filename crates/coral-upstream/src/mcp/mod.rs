@@ -42,10 +42,37 @@ use crate::{
     AuthorizeError, ClientError, DispatchAttribution, McpDiscoveryError, PlanError, SendError,
 };
 
+/// The MCP protocol version resolved once during planning and reused for
+/// sizing, lifecycle connection, and result capture.
+#[derive(Clone, Debug)]
+struct PinnedProtocol {
+    version: ProtocolVersion,
+    modern: bool,
+}
+
+impl PinnedProtocol {
+    fn parse(version: &str) -> Result<Self, PlanError> {
+        if !coral_catalog::MCP_PROTOCOL_VERSIONS.contains(&version) {
+            return Err(PlanError::UnsupportedProtocol);
+        }
+        let parsed: ProtocolVersion = serde_json::from_value(json!(version))
+            .map_err(|_invalid_version| PlanError::UnsupportedProtocol)?;
+        Ok(Self {
+            version: parsed,
+            modern: coral_catalog::is_modern_mcp_protocol_version(version),
+        })
+    }
+
+    const fn is_modern(&self) -> bool {
+        self.modern
+    }
+}
+
 /// A validated, one-use request against an exact retained MCP binding.
 pub struct ReadyMcpDispatch {
     credential: Option<coral_credentials::Secret>,
     binding: McpExecutionBinding,
+    protocol: PinnedProtocol,
     arguments: serde_json::Map<String, Value>,
     limits: coral_value::ValueLimits,
     provider: String,
@@ -97,8 +124,10 @@ impl ReadyMcpDispatch {
         } else {
             None
         };
+        let protocol = PinnedProtocol::parse(binding.protocol_version())?;
         validate_request_size(
             binding,
+            &protocol,
             &arguments,
             resource_uri.as_deref(),
             limits.upstream_bytes(),
@@ -106,6 +135,7 @@ impl ReadyMcpDispatch {
         Ok(Self {
             credential: None,
             binding: binding.clone(),
+            protocol,
             arguments,
             limits,
             provider: provider.to_string(),
@@ -166,6 +196,7 @@ impl ReadyMcpDispatch {
 
 fn validate_request_size(
     binding: &McpExecutionBinding,
+    protocol: &PinnedProtocol,
     arguments: &serde_json::Map<String, Value>,
     resource_uri: Option<&str>,
     maximum: usize,
@@ -195,19 +226,17 @@ fn validate_request_size(
     // first progress token (0). Modern protocols also carry client request
     // context in `_meta`. The wire-boundary tests pin these SDK facts so
     // dependency changes cannot silently undercount requests.
-    let pinned_version: ProtocolVersion = serde_json::from_value(json!(binding.protocol_version()))
-        .map_err(|_invalid_version| PlanError::UnsupportedProtocol)?;
-    let meta = if pinned_version.has_initialize() {
-        json!({"progressToken": 0})
-    } else {
+    let meta = if protocol.is_modern() {
         let info = ClientConfig::default();
         let mut meta = RequestMetaObject::with_client_context(
-            pinned_version,
+            protocol.version.clone(),
             info.client_info,
             info.capabilities,
         );
         meta.set_progress_token(ProgressToken(rmcp::model::NumberOrString::Number(0)));
         serde_json::to_value(meta).map_err(PlanError::EncodeJson)?
+    } else {
+        json!({"progressToken": 0})
     };
     params
         .as_object_mut()
@@ -311,6 +340,8 @@ fn request_failure(captured: &Mutex<Option<transport::Captured>>) -> SendError {
         Some(transport::Captured::Unauthorized(challenge)) => {
             SendError::McpUnauthorized(challenge.clone())
         }
+        Some(transport::Captured::MalformedResult) => SendError::MalformedResult,
+        Some(transport::Captured::ProtocolChanged) => SendError::McpProtocolChanged,
         Some(transport::Captured::Rejected(rejection)) => SendError::McpRejected(*rejection),
         _ => SendError::McpRequest,
     }
@@ -402,6 +433,7 @@ impl McpUpstream {
                 span,
                 bytes: Some(bytes),
                 attribution,
+                modern: dispatch.protocol.is_modern(),
             },
             config,
         ))
@@ -418,11 +450,7 @@ impl McpUpstream {
         let captured = Arc::new(Mutex::new(None));
         let request_error = || request_failure(&captured);
         let transport = self.session_transport(&dispatch, captured.clone(), span, bytes)?;
-        let client =
-            connect_pinned_client(transport, dispatch.binding.protocol_version(), &captured)
-                .await?;
-        let modern =
-            coral_catalog::is_modern_mcp_protocol_version(dispatch.binding.protocol_version());
+        let client = connect_pinned_client(transport, &dispatch.protocol, &captured).await?;
         // The SDK's multi-round convenience API can repeat a tool call. Never use it here.
         let required_content = match dispatch.binding.invocation_method() {
             McpInvocationMethod::CallTool => {
@@ -460,12 +488,7 @@ impl McpUpstream {
                         dispatch.resource_uri.ok_or(SendError::Internal)?,
                     ))
                     .await
-                    .map_err(|error| match error {
-                        rmcp::ServiceError::UnexpectedResponse if modern => {
-                            SendError::MalformedResult
-                        }
-                        _ => request_error(),
-                    })?;
+                    .map_err(|_request| request_error())?;
                 if !matches!(response, ReadResourceResponse::Complete(_)) {
                     return Err(SendError::MalformedResult);
                 }
@@ -478,9 +501,6 @@ impl McpUpstream {
             .take()
             .ok_or(SendError::MalformedResult)?
             .into_result()?;
-        if modern && data.get("resultType").and_then(Value::as_str) != Some("complete") {
-            return Err(SendError::MalformedResult);
-        }
         if !data.get(required_content).is_some_and(Value::is_array) {
             return Err(SendError::MalformedResult);
         }
@@ -503,24 +523,21 @@ impl McpUpstream {
     }
 }
 
-/// Connects one fresh SDK client pinned to `pinned_version`, using `initialize`
+/// Connects one fresh SDK client pinned to `protocol`, using `initialize`
 /// for legacy protocols and `server/discover` for modern protocols.
 async fn connect_pinned_client(
     transport: StreamableHttpClientTransport<transport::McpHttpClient>,
-    pinned_version: &str,
+    protocol: &PinnedProtocol,
     captured: &Mutex<Option<transport::Captured>>,
 ) -> Result<RunningService<RoleClient, ClientConfig>, SendError> {
     let mut info = ClientConfig::default();
-    let parsed: ProtocolVersion = serde_json::from_value(json!(pinned_version))
-        .map_err(|_invalid_version| SendError::McpProtocolChanged)?;
-    let pinned_is_legacy = parsed.has_initialize();
-    let lifecycle = if pinned_is_legacy {
-        info.protocol_version = parsed;
-        ClientLifecycleMode::Initialize
-    } else {
+    let lifecycle = if protocol.is_modern() {
         ClientLifecycleMode::Discover {
-            preferred_versions: vec![parsed],
+            preferred_versions: vec![protocol.version.clone()],
         }
+    } else {
+        info.protocol_version = protocol.version.clone();
+        ClientLifecycleMode::Initialize
     };
     let client = info
         .serve_with_lifecycle(transport, lifecycle)
@@ -529,14 +546,19 @@ async fn connect_pinned_client(
             ClientInitializeError::NoCompatibleProtocolVersion { .. } => {
                 SendError::McpProtocolChanged
             }
-            // Any other `server/discover` JSON-RPC error—including
-            // `UNSUPPORTED_PROTOCOL_VERSION` and legacy `-32601`/`-32600`—
-            // signals that the peer no longer speaks the pinned modern version.
+            // Explicit version rejection or legacy `server/discover` refusal
+            // (`-32601` method not found, `-32600` invalid request, or legacy
+            // `-32000` missing-session rejection) signals that the peer no
+            // longer speaks the pinned modern version. Transient/internal
+            // errors (such as `-32603` or HTTP 429) stay `McpRequest`.
             ClientInitializeError::JsonRpcError(data)
-                if !pinned_is_legacy
-                    && !matches!(
+                if protocol.is_modern()
+                    && matches!(
                         data.code,
-                        ErrorCode::MISSING_REQUIRED_CLIENT_CAPABILITY | ErrorCode::HEADER_MISMATCH
+                        ErrorCode::UNSUPPORTED_PROTOCOL_VERSION
+                            | ErrorCode::METHOD_NOT_FOUND
+                            | ErrorCode::INVALID_REQUEST
+                            | ErrorCode(-32000)
                     ) =>
             {
                 SendError::McpProtocolChanged
@@ -545,7 +567,7 @@ async fn connect_pinned_client(
         })?;
     if client
         .peer_info()
-        .is_none_or(|info| info.protocol_version.as_str() != pinned_version)
+        .is_none_or(|info| info.protocol_version != protocol.version)
     {
         return Err(SendError::McpProtocolChanged);
     }

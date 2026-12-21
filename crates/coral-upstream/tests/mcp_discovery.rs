@@ -865,3 +865,111 @@ async fn initial_403_on_server_discover_fails_in_one_request_without_fallback() 
         server.verify().await;
     }
 }
+
+#[tokio::test]
+async fn rate_limited_server_discover_fails_in_one_request_without_fallback() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(json!({"method": "server/discover"})))
+        .respond_with(ResponseTemplate::new(429).set_body_json(json!({
+            "jsonrpc": "2.0",
+            "id": 0,
+            "error": {"code": -32603, "message": "Rate limited"}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let error = discover_catalog(
+        &format!("{}/mcp", server.uri()),
+        None,
+        &ProviderCredentialContract::NONE,
+    )
+    .await
+    .expect_err("429 must fail without falling back");
+    assert!(
+        matches!(error, McpDiscoveryError::Request),
+        "expected Request, got {error:?}"
+    );
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn discovery_never_duplicates_sdk_mcp_method_or_name_headers() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(json!({"method": "server/discover"})))
+        .respond_with(|request: &Request| {
+            envelope(
+                request,
+                &json!({
+                    "resultType": "complete",
+                    "supportedVersions": ["2026-07-28"],
+                    "capabilities": {"tools": {}},
+                    "ttlMs": 0,
+                    "cacheScope": "private"
+                }),
+            )
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(json!({"method": "tools/list"})))
+        .respond_with(|request: &Request| {
+            envelope(
+                request,
+                &json!({
+                    "tools": [{"name": "query", "inputSchema": {"type": "object"}}],
+                    "ttlMs": 0,
+                    "cacheScope": "private"
+                }),
+            )
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut headers = std::collections::BTreeMap::new();
+    headers.insert("x-tenant".to_string(), "acme".to_string());
+    headers.insert("mcp-method".to_string(), "tools/call".to_string());
+    headers.insert("mcp-name".to_string(), "forged".to_string());
+
+    let snapshot = coral_upstream::discover_mcp(
+        DestinationPolicy::default().with_loopback(coral_outbound::NetworkAccess::HttpAndHttps),
+        &format!("{}/mcp", server.uri()),
+        None,
+        &ProviderCredentialContract::NONE,
+        &headers,
+    )
+    .await
+    .expect("discovery should succeed with SDK headers intact");
+    let pinned: Value = serde_json::from_str(snapshot.as_str()).unwrap();
+    assert_eq!(pinned["protocolVersion"], "2026-07-28");
+
+    for request in server.received_requests().await.unwrap() {
+        let method_values: Vec<_> = request
+            .headers
+            .get_all("mcp-method")
+            .iter()
+            .map(|v| v.to_str().unwrap())
+            .collect();
+        assert_eq!(
+            method_values.len(),
+            1,
+            "expected single mcp-method header, got {method_values:?}"
+        );
+        assert!(
+            request.headers.get("mcp-name").is_none(),
+            "persisted mcp-name must not leak onto discovery requests"
+        );
+        assert_eq!(
+            request
+                .headers
+                .get("x-tenant")
+                .and_then(|v| v.to_str().ok()),
+            Some("acme")
+        );
+    }
+}

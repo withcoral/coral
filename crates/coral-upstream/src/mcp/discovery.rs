@@ -250,6 +250,7 @@ async fn discover(
             span: tracing::Span::none(),
             bytes: None,
             attribution: None,
+            modern: false,
         },
         config,
     );
@@ -303,10 +304,10 @@ fn discovery_lifecycle() -> Result<ClientLifecycleMode, McpDiscoveryError> {
     for version in coral_catalog::MCP_PROTOCOL_VERSIONS.iter().rev() {
         let parsed: ProtocolVersion = serde_json::from_value(json!(version))
             .map_err(|_invalid_version| McpDiscoveryError::Internal)?;
-        if parsed.has_initialize() {
-            legacy_version.get_or_insert(parsed);
-        } else {
+        if coral_catalog::is_modern_mcp_protocol_version(version) {
             preferred_versions.push(parsed);
+        } else {
+            legacy_version.get_or_insert(parsed);
         }
     }
     Ok(ClientLifecycleMode::Auto {
@@ -335,6 +336,8 @@ fn answer(captured: Captured) -> Result<Value, McpDiscoveryError> {
         Captured::ResultTooLarge => Err(McpDiscoveryError::SnapshotTooLarge),
         Captured::Unauthorized(challenge) => Err(McpDiscoveryError::Unauthorized(challenge)),
         Captured::AuthenticationUnsupported => Err(McpDiscoveryError::AuthenticationUnsupported),
+        Captured::MalformedResult => Err(McpDiscoveryError::MalformedResult),
+        Captured::ProtocolChanged => Err(McpDiscoveryError::UnsupportedProtocol),
         // The transport captures a JSON-RPC error only for a tool call or a
         // resource read, and discovery sends neither.
         Captured::Rejected(_) => Err(McpDiscoveryError::Request),

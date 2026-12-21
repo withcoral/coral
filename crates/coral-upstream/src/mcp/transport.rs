@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 use futures_util::{StreamExt as _, stream};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use rmcp::model::{
-    CallToolResult, ClientJsonRpcMessage, ClientRequest, CreateTaskResult, ErrorData,
-    InputRequiredResult, ReadResourceResult, ServerJsonRpcMessage,
+    CallToolResult, ClientJsonRpcMessage, ClientRequest, ErrorCode, ErrorData, ReadResourceResult,
+    ServerJsonRpcMessage,
 };
 use rmcp::transport::common::client_side_sse::BoxedSseResponse;
 use rmcp::transport::streamable_http_client::{
@@ -25,6 +25,8 @@ type TransportError = StreamableHttpError<SendError>;
 pub(super) enum Captured {
     Result(Value),
     Rejected(McpRejection),
+    MalformedResult,
+    ProtocolChanged,
     InputTooLarge,
     DestinationRejected,
     ResultTooLarge,
@@ -38,6 +40,8 @@ impl Captured {
         match self {
             Self::Result(value) => Ok(value),
             Self::Rejected(rejection) => Err(SendError::McpRejected(rejection)),
+            Self::MalformedResult => Err(SendError::MalformedResult),
+            Self::ProtocolChanged => Err(SendError::McpProtocolChanged),
             Self::DestinationRejected => Err(SendError::DestinationRejected),
             Self::InputTooLarge => Err(SendError::InputTooLarge),
             Self::ResultTooLarge => Err(SendError::ResultTooLarge),
@@ -100,6 +104,9 @@ pub(super) struct McpHttpClient {
     /// Run and Invocation attribution sent on every HTTP request of a Tool
     /// Invocation session when enabled; `None` for discovery or when disabled.
     pub(super) attribution: Option<crate::DispatchAttribution>,
+    /// Whether this transport is pinned to a modern (`2026-07-28`) protocol
+    /// where `resultType: "complete"` is required on tool and resource results.
+    pub(super) modern: bool,
 }
 
 impl StreamableHttpClient for McpHttpClient {
@@ -135,12 +142,7 @@ impl StreamableHttpClient for McpHttpClient {
             .post(uri.as_ref())
             .map_err(|error| self.capture_destination(error.into()))?
             .header("accept", "application/json, text/event-stream");
-        for (name, value) in &self.request_headers {
-            request = request.header(name, value);
-        }
-        for (name, value) in custom_headers {
-            request = request.header(name, value);
-        }
+        request = self.apply_request_headers(request, custom_headers);
         if let Some(session_id) = &session_id {
             request = request.header("mcp-session-id", session_id.as_ref());
         }
@@ -173,12 +175,7 @@ impl StreamableHttpClient for McpHttpClient {
             .delete(uri.as_ref())
             .map_err(|error| self.capture_destination(error.into()))?
             .header("mcp-session-id", session_id.as_ref());
-        for (name, value) in &self.request_headers {
-            request = request.header(name, value);
-        }
-        for (name, value) in custom_headers {
-            request = request.header(name, value);
-        }
+        request = self.apply_request_headers(request, custom_headers);
         if let Some(token) = auth_header {
             request = request.bearer_auth(token);
         }
@@ -226,16 +223,15 @@ impl McpHttpClient {
             return Err(self.capture_authentication(response.headers()));
         }
         if !had_session
-            && response.status().is_client_error()
-            && let Some(fallback) = discover_client_error_response(
-                message,
-                response.status(),
-                &mut response,
-                self.limit,
-            )
-            .await
+            && is_discover_error_status(response.status())
+            && let Some(fallback) = self
+                .discover_client_error_response(message, response.status(), &mut response)
+                .await
         {
             return Ok(fallback);
+        }
+        if response.status() == reqwest::StatusCode::BAD_REQUEST {
+            return Err(self.bad_request_error(&mut response).await);
         }
         if !response.status().is_success() {
             return Err(TransportError::Client(SendError::McpRequest));
@@ -266,8 +262,13 @@ impl McpHttpClient {
                     bytes.received(body.len());
                 }
                 let mut value = serde_json::from_slice(&body)?;
-                capture(&self.result, capture_request.as_ref(), &mut value)
-                    .map_err(TransportError::Client)?;
+                capture(
+                    &self.result,
+                    capture_request.as_ref(),
+                    self.modern,
+                    &mut value,
+                )
+                .map_err(TransportError::Client)?;
                 Ok(StreamableHttpPostResponse::Json(
                     serde_json::from_value(value)?,
                     session_id,
@@ -341,6 +342,7 @@ impl McpHttpClient {
             },
         );
         let result = self.result.clone();
+        let modern = self.modern;
         sse_stream::SseStream::from_bytes_stream(bytes)
             .map(move |event| {
                 let mut event = event?;
@@ -349,7 +351,7 @@ impl McpHttpClient {
                 {
                     let mut value = serde_json::from_str(data)
                         .map_err(|error| sse_stream::Error::Body(Box::new(error)))?;
-                    capture(&result, capture_request.as_ref(), &mut value)
+                    capture(&result, capture_request.as_ref(), modern, &mut value)
                         .map_err(|error| sse_stream::Error::Body(Box::new(error)))?;
                     event.data = Some(
                         serde_json::to_string(&value)
@@ -365,7 +367,6 @@ impl McpHttpClient {
 struct CaptureRequest {
     method: String,
     id: Value,
-    modern: bool,
 }
 
 fn result_request(request: &Value) -> Option<CaptureRequest> {
@@ -376,53 +377,121 @@ fn result_request(request: &Value) -> Option<CaptureRequest> {
     ) {
         return None;
     }
-    let modern = request
-        .get("params")
-        .and_then(|params| params.get("_meta"))
-        .and_then(|meta| meta.get("io.modelcontextprotocol/protocolVersion"))
-        .and_then(Value::as_str)
-        .is_some_and(coral_catalog::is_modern_mcp_protocol_version);
     Some(CaptureRequest {
         method: method.to_string(),
         id: request.get("id")?.clone(),
-        modern,
     })
 }
 
-/// Converts a sessionless 4xx rejection of `server/discover` into a correlated
-/// JSON-RPC error so `rmcp`'s lifecycle can classify legacy peers vs. modern
-/// protocol rejections, matching `rmcp`'s own HTTP client.
-async fn discover_client_error_response(
-    message: &ClientJsonRpcMessage,
-    status: reqwest::StatusCode,
-    response: &mut reqwest::Response,
-    limit: usize,
-) -> Option<StreamableHttpPostResponse> {
-    const MAX_DISCOVER_ERROR_BYTES: usize = 64 * 1024;
-    let ClientJsonRpcMessage::Request(request) = message else {
-        return None;
-    };
-    if !matches!(request.request, ClientRequest::DiscoverRequest(_)) {
-        return None;
-    }
-    let body = crate::read_bounded_body(response, limit.min(MAX_DISCOVER_ERROR_BYTES), false)
-        .await
-        .unwrap_or_default();
-    let error = match serde_json::from_slice::<ServerJsonRpcMessage>(&body) {
-        Ok(ServerJsonRpcMessage::Error(error)) => error.error,
-        _ => {
-            ErrorData::invalid_request(format!("server/discover rejected with HTTP {status}"), None)
+const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
+
+/// HTTP 4xx statuses that a legacy peer or proxy can return when rejecting
+/// `server/discover` (missing session, unknown method, or unsupported protocol
+/// header). Excludes rate limiting (`429`), request timeout (`408`), and
+/// unrelated client errors.
+fn is_discover_error_status(status: reqwest::StatusCode) -> bool {
+    matches!(
+        status,
+        reqwest::StatusCode::BAD_REQUEST
+            | reqwest::StatusCode::NOT_FOUND
+            | reqwest::StatusCode::METHOD_NOT_ALLOWED
+            | reqwest::StatusCode::NOT_ACCEPTABLE
+            | reqwest::StatusCode::UNSUPPORTED_MEDIA_TYPE
+            | reqwest::StatusCode::UNPROCESSABLE_ENTITY
+    )
+}
+
+fn is_sdk_owned_header(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "accept" | "mcp-session-id" | "mcp-protocol-version" | "mcp-method" | "mcp-name"
+    )
+}
+
+impl McpHttpClient {
+    fn apply_request_headers(
+        &self,
+        mut request: reqwest::RequestBuilder,
+        custom_headers: HashMap<HeaderName, HeaderValue>,
+    ) -> reqwest::RequestBuilder {
+        // SDK transport headers always win over persisted custom headers so
+        // pre-existing configurations cannot duplicate `Mcp-Method`/`Mcp-Name`.
+        for (name, value) in &self.request_headers {
+            if !is_sdk_owned_header(name)
+                && !custom_headers
+                    .keys()
+                    .any(|custom| custom.as_str().eq_ignore_ascii_case(name))
+            {
+                request = request.header(name, value);
+            }
         }
-    };
-    Some(StreamableHttpPostResponse::Json(
-        ServerJsonRpcMessage::error(error, Some(request.id.clone())),
-        None,
-    ))
+        for (name, value) in custom_headers {
+            request = request.header(name, value);
+        }
+        request
+    }
+
+    async fn read_error_body(&self, response: &mut reqwest::Response) -> Vec<u8> {
+        let body = crate::read_bounded_body(response, self.limit.min(MAX_ERROR_BODY_BYTES), false)
+            .await
+            .unwrap_or_default();
+        if let Some(bytes) = &self.bytes {
+            bytes.received(body.len());
+        }
+        body
+    }
+
+    /// Converts a sessionless 4xx rejection of `server/discover` into a
+    /// correlated JSON-RPC error so `rmcp`'s lifecycle can classify legacy
+    /// peers vs. modern protocol rejections.
+    async fn discover_client_error_response(
+        &self,
+        message: &ClientJsonRpcMessage,
+        status: reqwest::StatusCode,
+        response: &mut reqwest::Response,
+    ) -> Option<StreamableHttpPostResponse> {
+        let ClientJsonRpcMessage::Request(request) = message else {
+            return None;
+        };
+        if !matches!(request.request, ClientRequest::DiscoverRequest(_)) {
+            return None;
+        }
+        let body = self.read_error_body(response).await;
+        let error = match serde_json::from_slice::<ServerJsonRpcMessage>(&body) {
+            Ok(ServerJsonRpcMessage::Error(error)) => error.error,
+            _ => ErrorData::invalid_request(
+                format!("server/discover rejected with HTTP {status}"),
+                None,
+            ),
+        };
+        Some(StreamableHttpPostResponse::Json(
+            ServerJsonRpcMessage::error(error, Some(request.id.clone())),
+            None,
+        ))
+    }
+
+    /// Inspects an HTTP 400 body on a non-discover request for an explicit
+    /// `UNSUPPORTED_PROTOCOL_VERSION` (`-32022`) JSON-RPC error without
+    /// replaying the call.
+    async fn bad_request_error(&self, response: &mut reqwest::Response) -> TransportError {
+        let body = self.read_error_body(response).await;
+        if let Ok(ServerJsonRpcMessage::Error(error)) =
+            serde_json::from_slice::<ServerJsonRpcMessage>(&body)
+            && error.error.code == ErrorCode::UNSUPPORTED_PROTOCOL_VERSION
+        {
+            if let Ok(mut slot) = self.result.lock() {
+                *slot = Some(Captured::ProtocolChanged);
+            }
+            return TransportError::Client(SendError::McpProtocolChanged);
+        }
+        TransportError::Client(SendError::McpRequest)
+    }
 }
 
 fn capture(
     slot: &Mutex<Option<Captured>>,
     request: Option<&CaptureRequest>,
+    modern: bool,
     message: &mut Value,
 ) -> Result<(), SendError> {
     let Some(request) = request else {
@@ -440,44 +509,43 @@ fn capture(
     let result = message
         .get_mut("result")
         .ok_or(SendError::MalformedResult)?;
-    *slot.lock().map_err(|_poisoned| SendError::Internal)? = Some(Captured::Result(result.clone()));
-    // Decode by the outstanding method. Otherwise the SDK's untagged
-    // ServerResult can mistake a tool extension named `tools` for discovery.
-    // Only the internal SDK envelope is narrowed; Programs get the raw copy.
-    // On 2025 protocols, 2026-07-28 fields such as `resultType` and `ttlMs`
-    // remain uninterpreted provider extensions; on 2026-07-28, `resultType`
-    // distinguishes complete outcomes from `input_required` and `task`.
-    *result = match request.method.as_str() {
-        "tools/call" => decode_tool_result(result, request.modern),
-        "resources/read" => decode_resource_result(result, request.modern),
-        // Discovery keeps the raw result; the SDK decodes its own copy.
-        "initialize" | "server/discover" | "tools/list" => Ok(result.clone()),
-        // `result_request` captures no other method.
-        _ => return Err(SendError::Internal),
-    }
-    .map_err(|_invalid_result| SendError::MalformedResult)?;
-    Ok(())
-}
-
-fn decode_input_required(result: &Value) -> Result<Value, serde_json::Error> {
-    serde_json::from_value::<InputRequiredResult>(protocol_fields(
-        result,
-        &["resultType", "inputRequests", "requestState", "_meta"],
-    ))
-    .and_then(serde_json::to_value)
-}
-
-fn decode_tool_result(result: &Value, modern: bool) -> Result<Value, serde_json::Error> {
-    if modern {
-        match result.get("resultType").and_then(Value::as_str) {
-            Some("input_required") => return decode_input_required(result),
-            Some("task") => {
-                return serde_json::from_value::<CreateTaskResult>(result.clone())
-                    .and_then(serde_json::to_value);
-            }
-            _ => {}
+    if matches!(request.method.as_str(), "tools/call" | "resources/read") {
+        // On 2026-07-28, only `resultType: "complete"` is usable; `input_required`,
+        // `task`, unknown, or missing `resultType` are all rejected consistently
+        // as `MalformedResult`. On 2025 protocols, `resultType` stays an
+        // uninterpreted provider extension.
+        if modern && result.get("resultType").and_then(Value::as_str) != Some("complete") {
+            *slot.lock().map_err(|_poisoned| SendError::Internal)? =
+                Some(Captured::MalformedResult);
+            return Err(SendError::MalformedResult);
         }
+        *slot.lock().map_err(|_poisoned| SendError::Internal)? =
+            Some(Captured::Result(result.clone()));
+        // Decode by the outstanding method. Otherwise the SDK's untagged
+        // ServerResult can mistake a tool extension named `tools` for discovery.
+        // Only the internal SDK envelope is narrowed; Programs get the raw copy.
+        *result = match request.method.as_str() {
+            "tools/call" => decode_complete_tool_result(result, modern),
+            "resources/read" => decode_complete_resource_result(result, modern),
+            _ => unreachable!(),
+        }
+        .map_err(|_invalid_result| SendError::MalformedResult)?;
+        return Ok(());
     }
+    if matches!(
+        request.method.as_str(),
+        "initialize" | "server/discover" | "tools/list"
+    ) {
+        // Discovery keeps the raw result; the SDK decodes its own copy.
+        *slot.lock().map_err(|_poisoned| SendError::Internal)? =
+            Some(Captured::Result(result.clone()));
+        return Ok(());
+    }
+    // `result_request` captures no other method.
+    Err(SendError::Internal)
+}
+
+fn decode_complete_tool_result(result: &Value, modern: bool) -> Result<Value, serde_json::Error> {
     let fields: &[&str] = if modern {
         &[
             "resultType",
@@ -493,18 +561,10 @@ fn decode_tool_result(result: &Value, modern: bool) -> Result<Value, serde_json:
         .and_then(serde_json::to_value)
 }
 
-fn decode_resource_result(result: &Value, modern: bool) -> Result<Value, serde_json::Error> {
-    if modern {
-        match result.get("resultType").and_then(Value::as_str) {
-            Some("input_required") => return decode_input_required(result),
-            Some("task") => {
-                if let Ok(task) = serde_json::from_value::<CreateTaskResult>(result.clone()) {
-                    return serde_json::to_value(task);
-                }
-            }
-            _ => {}
-        }
-    }
+fn decode_complete_resource_result(
+    result: &Value,
+    modern: bool,
+) -> Result<Value, serde_json::Error> {
     let fields: &[&str] = if modern {
         &["resultType", "ttlMs", "cacheScope", "contents", "_meta"]
     } else {
@@ -521,7 +581,7 @@ fn capture_rejection(
     method: &str,
     message: &Value,
 ) -> Result<(), SendError> {
-    if !matches!(method, "tools/call" | "resources/read")
+    if !matches!(method, "tools/call" | "resources/read" | "tools/list")
         || message.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
     {
         return Ok(());
@@ -532,8 +592,13 @@ fn capture_rejection(
         && error.get("message").and_then(Value::as_str).is_some()
         && let Some(code) = error.get("code").and_then(Value::as_i64)
     {
-        *slot.lock().map_err(|_poisoned| SendError::Internal)? =
-            Some(Captured::Rejected(McpRejection::from_code(code)));
+        if code == i64::from(ErrorCode::UNSUPPORTED_PROTOCOL_VERSION.0) {
+            *slot.lock().map_err(|_poisoned| SendError::Internal)? =
+                Some(Captured::ProtocolChanged);
+        } else if matches!(method, "tools/call" | "resources/read") {
+            *slot.lock().map_err(|_poisoned| SendError::Internal)? =
+                Some(Captured::Rejected(McpRejection::from_code(code)));
+        }
     }
     Ok(())
 }

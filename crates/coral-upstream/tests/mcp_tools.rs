@@ -360,64 +360,123 @@ fn an_http_plan_refuses_an_mcp_binding() {
     ));
 }
 
-#[tokio::test]
-async fn mcp_request_at_the_wire_byte_limit_is_sent_once() {
-    let server = server_with_response(
-        |request: &Request| {
-            let request: Value = request.body_json().expect("request");
-            ResponseTemplate::new(200).set_body_json(
-                json!({"jsonrpc":"2.0", "id":request["id"], "result":{"content":[]}}),
-            )
-        },
-        true,
-    )
-    .await;
-    let catalog = catalog(&server.uri());
-    let tool = catalog
-        .tools()
-        .iter()
-        .find(|op| op.key().as_str() == "mixed")
-        .expect("Tool");
-    let empty_wire = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mixed","arguments":{"text":""},"_meta":{"progressToken":0}}}"#;
-    let arguments = json!({"text":"x".repeat(1024 - empty_wire.len())});
-    let limits = coral_value::ValueLimits::new(512, 2048, 1024, 4096).expect("limits");
+async fn modern_server_with_response(response: impl wiremock::Respond + 'static) -> MockServer {
+    let server = MockServer::start().await;
+    mount_modern_discover(&server).await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(json!({"method": "tools/call"})))
+        .respond_with(response)
+        .mount(&server)
+        .await;
+    server
+}
+
+async fn send_tool_once(
+    catalog: &coral_catalog::PreparedProviderCatalog,
+    arguments: &Value,
+    limits: coral_value::ValueLimits,
+) -> Result<coral_upstream::McpOutcome, coral_upstream::SendError> {
     let dispatch = ReadyMcpDispatch::plan(
-        tool,
-        &arguments,
+        tool_named(catalog, "mixed"),
+        arguments,
         "provider-a",
         Arc::new(McpResources::default()),
         limits,
     )
-    .expect("exact boundary accepted");
-    McpUpstream::new(
-        DestinationPolicy::default().with_loopback(coral_outbound::NetworkAccess::HttpAndHttps),
-    )
-    .expect("client")
-    .send(dispatch)
-    .await
-    .expect("complete outcome");
-    let requests = server.received_requests().await.expect("requests");
-    let calls = requests
-        .iter()
-        .filter(|request| {
-            request
-                .body_json::<Value>()
-                .is_ok_and(|value| value["method"] == "tools/call")
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls.first().expect("call").body.len(), 1024);
-    let oversized = json!({"text":"x".repeat(1025 - empty_wire.len())});
-    assert!(matches!(
-        ReadyMcpDispatch::plan(
-            tool,
-            &oversized,
-            "provider-a",
-            Arc::new(McpResources::default()),
-            limits
-        ),
-        Err(coral_upstream::PlanError::InputTooLarge)
-    ));
+    .expect("plan");
+    McpUpstream::new(loopback())
+        .expect("client")
+        .send(dispatch)
+        .await
+}
+
+#[tokio::test]
+async fn mcp_request_at_the_wire_byte_limit_is_sent_once() {
+    let limit = 1024;
+    let limits = coral_value::ValueLimits::new(512, 2048, limit, 4096).expect("limits");
+
+    for modern in [false, true] {
+        let respond = move |request: &Request| {
+            let req: Value = request.body_json().expect("call");
+            let result = if modern {
+                json!({"resultType": "complete", "content": []})
+            } else {
+                json!({"content": []})
+            };
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"jsonrpc": "2.0", "id": req["id"], "result": result}))
+        };
+        let (server, catalog) = if modern {
+            let server = modern_server_with_response(respond).await;
+            let catalog = modern_catalog(&server.uri());
+            (server, catalog)
+        } else {
+            let server = server_with_response(respond, true).await;
+            let catalog = catalog(&server.uri());
+            (server, catalog)
+        };
+        let (empty_len, expected_calls) = if modern {
+            send_tool_once(
+                &catalog,
+                &json!({"text": ""}),
+                coral_value::ValueLimits::default(),
+            )
+            .await
+            .expect("probe outcome");
+            let probe_len = server
+                .received_requests()
+                .await
+                .expect("requests")
+                .into_iter()
+                .find(|req| {
+                    req.body_json::<Value>()
+                        .is_ok_and(|value| value["method"] == "tools/call")
+                })
+                .expect("probe call")
+                .body
+                .len();
+            (probe_len, 2)
+        } else {
+            let empty_wire = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mixed","arguments":{"text":""},"_meta":{"progressToken":0}}}"#;
+            (empty_wire.len(), 1)
+        };
+
+        let exact = json!({"text": "x".repeat(limit - empty_len)});
+        send_tool_once(&catalog, &exact, limits)
+            .await
+            .expect("complete outcome");
+        let calls: Vec<_> = server
+            .received_requests()
+            .await
+            .expect("requests")
+            .into_iter()
+            .filter(|req| {
+                req.body_json::<Value>()
+                    .is_ok_and(|value| value["method"] == "tools/call")
+            })
+            .collect();
+        assert_eq!(calls.len(), expected_calls, "modern={modern}");
+        assert_eq!(
+            calls.last().expect("call").body.len(),
+            limit,
+            "modern={modern}"
+        );
+
+        let oversized = json!({"text": "x".repeat(limit + 1 - empty_len)});
+        assert!(
+            matches!(
+                ReadyMcpDispatch::plan(
+                    tool_named(&catalog, "mixed"),
+                    &oversized,
+                    "provider-a",
+                    Arc::new(McpResources::default()),
+                    limits,
+                ),
+                Err(coral_upstream::PlanError::InputTooLarge)
+            ),
+            "modern={modern}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -529,10 +588,80 @@ async fn requests_for(server: &MockServer, method: &str) -> usize {
         .count()
 }
 
+async fn assert_json_rpc_rejection(
+    modern: bool,
+    code: i64,
+    sse: bool,
+    listing: ToolListing,
+    expected: McpRejection,
+    listings: usize,
+) {
+    let respond = move |request: &Request| {
+        let request: Value = request.body_json().expect("call");
+        let envelope = json!({"jsonrpc": "2.0", "id": request["id"], "error": {
+            "code": code, "message": "Invalid params: message-canary",
+            "data": {"field": "zzzUnknown", "secret": "data-canary"}
+        }});
+        if sse {
+            ResponseTemplate::new(200)
+                .set_body_raw(format!("data: {envelope}\n\n"), "text/event-stream")
+        } else {
+            ResponseTemplate::new(200).set_body_json(envelope)
+        }
+    };
+    let server = if modern {
+        modern_server_with_response(respond).await
+    } else {
+        server_with_response(respond, true).await
+    };
+    mount_tool_listing(&server, listing).await;
+    let error = if modern {
+        let catalog = modern_catalog(&server.uri());
+        send_tool_once(&catalog, &json!({}), coral_value::ValueLimits::default())
+            .await
+            .expect_err("a JSON-RPC error is an answer, not a result")
+    } else {
+        call_once(&server, 4096)
+            .await
+            .expect_err("a JSON-RPC error is an answer, not a result")
+    };
+    assert!(
+        matches!(error, coral_upstream::SendError::McpRejected(rejection) if rejection == expected),
+        "modern={modern} {listing:?}: {error:?}"
+    );
+    assert!(
+        !error.to_string().contains("canary"),
+        "the peer's error payload never leaves the Adapter: {error}"
+    );
+    server.verify().await;
+    assert_eq!(requests_for(&server, "tools/call").await, 1);
+    assert_eq!(requests_for(&server, "tools/list").await, listings);
+    if modern && listings > 0 {
+        let list_req = server
+            .received_requests()
+            .await
+            .expect("requests")
+            .into_iter()
+            .find(|req| {
+                req.body_json::<Value>()
+                    .is_ok_and(|value| value["method"] == "tools/list")
+            })
+            .expect("tools/list request");
+        assert_eq!(
+            list_req
+                .headers
+                .get("mcp-method")
+                .and_then(|v| v.to_str().ok()),
+            Some("tools/list")
+        );
+    }
+}
+
 #[tokio::test]
 async fn json_rpc_errors_are_typed_rejections_that_never_repeat_the_call() {
-    for (code, sse, listing, expected, listings) in [
+    for (modern, code, sse, listing, expected, listings) in [
         (
+            false,
             -32602,
             false,
             ToolListing::Lists,
@@ -540,6 +669,7 @@ async fn json_rpc_errors_are_typed_rejections_that_never_repeat_the_call() {
             1,
         ),
         (
+            false,
             -32602,
             true,
             ToolListing::Lists,
@@ -547,6 +677,7 @@ async fn json_rpc_errors_are_typed_rejections_that_never_repeat_the_call() {
             1,
         ),
         (
+            false,
             -32602,
             false,
             ToolListing::ListsOnSecondPage,
@@ -554,6 +685,15 @@ async fn json_rpc_errors_are_typed_rejections_that_never_repeat_the_call() {
             2,
         ),
         (
+            false,
+            -32602,
+            false,
+            ToolListing::Omits,
+            McpRejection::UnknownTool,
+            1,
+        ),
+        (
+            true,
             -32602,
             false,
             ToolListing::Omits,
@@ -562,6 +702,7 @@ async fn json_rpc_errors_are_typed_rejections_that_never_repeat_the_call() {
         ),
         // An unreadable listing keeps the peer's own answer.
         (
+            false,
             -32602,
             false,
             ToolListing::Fails,
@@ -569,6 +710,7 @@ async fn json_rpc_errors_are_typed_rejections_that_never_repeat_the_call() {
             1,
         ),
         (
+            false,
             -32603,
             false,
             ToolListing::Lists,
@@ -576,46 +718,7 @@ async fn json_rpc_errors_are_typed_rejections_that_never_repeat_the_call() {
             0,
         ),
     ] {
-        let server = server_with_response(
-            move |request: &Request| {
-                let request: Value = request.body_json().expect("call");
-                let envelope = json!({"jsonrpc": "2.0", "id": request["id"], "error": {
-                    "code": code, "message": "Invalid params: message-canary",
-                    "data": {"field": "zzzUnknown", "secret": "data-canary"}
-                }});
-                if sse {
-                    ResponseTemplate::new(200)
-                        .set_body_raw(format!("data: {envelope}\n\n"), "text/event-stream")
-                } else {
-                    ResponseTemplate::new(200).set_body_json(envelope)
-                }
-            },
-            true,
-        )
-        .await;
-        mount_tool_listing(&server, listing).await;
-        let error = call_once(&server, 4096)
-            .await
-            .expect_err("a JSON-RPC error is an answer, not a result");
-        assert!(
-            matches!(error, coral_upstream::SendError::McpRejected(rejection) if rejection == expected),
-            "{listing:?}: {error:?}"
-        );
-        assert!(
-            !error.to_string().contains("canary"),
-            "the peer's error payload never leaves the Adapter: {error}"
-        );
-        server.verify().await;
-        assert_eq!(
-            requests_for(&server, "tools/call").await,
-            1,
-            "{listing:?}: a rejection is never retried"
-        );
-        assert_eq!(
-            requests_for(&server, "tools/list").await,
-            listings,
-            "{listing:?}: only a -32602 on tools/call reads the listing"
-        );
+        assert_json_rpc_rejection(modern, code, sse, listing, expected, listings).await;
     }
 }
 
@@ -1516,7 +1619,7 @@ async fn mount_modern_discover(server: &MockServer) {
 #[tokio::test]
 async fn modern_2026_07_28_rejects_non_complete_result_types_as_malformed() {
     let upstream = McpUpstream::new(loopback()).expect("client");
-    for (case, body, expect_malformed) in [
+    for (case, body) in [
         (
             "input_required",
             json!({
@@ -1524,7 +1627,6 @@ async fn modern_2026_07_28_rejects_non_complete_result_types_as_malformed() {
                 "requestState": "state-1",
                 "inputRequests": {"q1": {"method": "elicitation/create", "params": {"mode": "form", "message": "Confirm", "requestedSchema": {"type": "object", "properties": {}}}}}
             }),
-            true,
         ),
         (
             "task",
@@ -1536,14 +1638,12 @@ async fn modern_2026_07_28_rejects_non_complete_result_types_as_malformed() {
                 "lastUpdatedAt": "2026-12-20T00:00:00Z",
                 "ttlMs": 60_000
             }),
-            true,
         ),
         (
             "missing_result_type",
             json!({
                 "content": [{"type": "text", "text": "missing resultType"}]
             }),
-            true,
         ),
         (
             "undecodable_non_complete_with_content",
@@ -1551,7 +1651,6 @@ async fn modern_2026_07_28_rejects_non_complete_result_types_as_malformed() {
                 "resultType": "input_required",
                 "content": [{"type": "text", "text": "not complete"}]
             }),
-            false,
         ),
     ] {
         let server = MockServer::start().await;
@@ -1582,11 +1681,7 @@ async fn modern_2026_07_28_rejects_non_complete_result_types_as_malformed() {
         .expect("plan");
         let error = upstream.send(dispatch).await.expect_err(case);
         assert!(
-            if expect_malformed {
-                matches!(error, coral_upstream::SendError::MalformedResult)
-            } else {
-                matches!(error, coral_upstream::SendError::McpRequest)
-            },
+            matches!(error, coral_upstream::SendError::MalformedResult),
             "{case}: unexpected {error:?}"
         );
         server.verify().await;
@@ -1835,36 +1930,84 @@ async fn modern_2026_07_28_dispatch_handles_tools_and_resources_statelessly() {
 }
 
 #[tokio::test]
-async fn modern_2026_07_28_protocol_drift_reports_protocol_changed() {
+async fn modern_2026_07_28_protocol_drift_and_transient_errors_classify_accurately() {
     let upstream = McpUpstream::new(loopback()).expect("client");
-    for drift in [
-        ResponseTemplate::new(200).set_body_json(json!({
-            "jsonrpc": "2.0",
-            "id": 0,
-            "result": {
-                "resultType": "complete",
-                "supportedVersions": ["2025-11-25"],
-                "capabilities": {"tools": {}},
-                "ttlMs": 0,
-                "cacheScope": "private"
-            }
-        })),
-        ResponseTemplate::new(200).set_body_json(json!({
-            "jsonrpc": "2.0",
-            "id": 0,
-            "error": {"code": -32601, "message": "Method not found"}
-        })),
-        ResponseTemplate::new(400).set_body_string("Missing Mcp-Session-Id"),
-        ResponseTemplate::new(400).set_body_json(json!({
-            "jsonrpc": "2.0",
-            "id": "server-error",
-            "error": {"code": -32000, "message": "Bad Request: No valid session ID provided"}
-        })),
+    for (case, response, expect_protocol_changed) in [
+        (
+            "discover_only_legacy_versions",
+            ResponseTemplate::new(200).set_body_json(json!({
+                "jsonrpc": "2.0",
+                "id": 0,
+                "result": {
+                    "resultType": "complete",
+                    "supportedVersions": ["2025-11-25"],
+                    "capabilities": {"tools": {}},
+                    "ttlMs": 0,
+                    "cacheScope": "private"
+                }
+            })),
+            true,
+        ),
+        (
+            "discover_method_not_found",
+            ResponseTemplate::new(200).set_body_json(json!({
+                "jsonrpc": "2.0",
+                "id": 0,
+                "error": {"code": -32601, "message": "Method not found"}
+            })),
+            true,
+        ),
+        (
+            "discover_400_unsupported_protocol_version",
+            ResponseTemplate::new(400).set_body_json(json!({
+                "jsonrpc": "2.0",
+                "id": 0,
+                "error": {"code": -32022, "message": "Unsupported protocol version"}
+            })),
+            true,
+        ),
+        (
+            "discover_400_missing_session_text",
+            ResponseTemplate::new(400).set_body_string("Missing Mcp-Session-Id"),
+            true,
+        ),
+        (
+            "discover_400_legacy_session_json_rpc",
+            ResponseTemplate::new(400).set_body_json(json!({
+                "jsonrpc": "2.0",
+                "id": "server-error",
+                "error": {"code": -32000, "message": "Bad Request: No valid session ID provided"}
+            })),
+            true,
+        ),
+        (
+            "discover_429_rate_limited_json_rpc",
+            ResponseTemplate::new(429).set_body_json(json!({
+                "jsonrpc": "2.0",
+                "id": 0,
+                "error": {"code": -32603, "message": "Rate limited"}
+            })),
+            false,
+        ),
+        (
+            "discover_429_rate_limited_text",
+            ResponseTemplate::new(429).set_body_string("Too Many Requests"),
+            false,
+        ),
+        (
+            "discover_200_internal_error",
+            ResponseTemplate::new(200).set_body_json(json!({
+                "jsonrpc": "2.0",
+                "id": 0,
+                "error": {"code": -32603, "message": "Internal error"}
+            })),
+            false,
+        ),
     ] {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(body_partial_json(json!({"method": "server/discover"})))
-            .respond_with(drift)
+            .respond_with(response)
             .expect(1)
             .mount(&server)
             .await;
@@ -1877,46 +2020,68 @@ async fn modern_2026_07_28_protocol_drift_reports_protocol_changed() {
             coral_value::ValueLimits::default(),
         )
         .expect("plan");
-        let error = upstream.send(dispatch).await.expect_err("protocol changed");
+        let error = upstream.send(dispatch).await.expect_err(case);
         assert!(
-            matches!(error, coral_upstream::SendError::McpProtocolChanged),
-            "expected McpProtocolChanged, got {error:?}"
+            if expect_protocol_changed {
+                matches!(error, coral_upstream::SendError::McpProtocolChanged)
+            } else {
+                matches!(error, coral_upstream::SendError::McpRequest)
+            },
+            "{case}: unexpected {error:?}"
         );
         server.verify().await;
     }
 }
 
 #[tokio::test]
-async fn modern_2026_07_28_unknown_tool_uses_tools_list() {
-    let server = MockServer::start().await;
-    mount_modern_discover(&server).await;
-    Mock::given(method("POST"))
-        .and(body_partial_json(json!({"method": "tools/call"})))
-        .respond_with(|request: &Request| {
+async fn modern_2026_07_28_tool_call_unsupported_protocol_reports_protocol_changed() {
+    // A tool call rejected with -32022 (on HTTP 400 or HTTP 200) reports
+    // McpProtocolChanged without replaying the call.
+    for (case, status) in [
+        ("tool_call_400_unsupported_protocol", 400u16),
+        ("tool_call_200_unsupported_protocol", 200u16),
+    ] {
+        let server = modern_server_with_response(move |request: &Request| {
             let req: Value = request.body_json().expect("call");
-            ResponseTemplate::new(200).set_body_json(json!({
+            ResponseTemplate::new(status).set_body_json(json!({
                 "jsonrpc": "2.0",
                 "id": req["id"],
-                "error": {"code": -32602, "message": "unknown tool"}
+                "error": {"code": -32022, "message": "Unsupported protocol version"}
             }))
         })
-        .expect(1)
-        .mount(&server)
         .await;
+        let catalog = modern_catalog(&server.uri());
+        let error = send_tool_once(&catalog, &json!({}), coral_value::ValueLimits::default())
+            .await
+            .expect_err(case);
+        assert!(
+            matches!(error, coral_upstream::SendError::McpProtocolChanged),
+            "{case}: expected McpProtocolChanged, got {error:?}"
+        );
+        assert_eq!(
+            requests_for(&server, "tools/call").await,
+            1,
+            "{case}: must not replay"
+        );
+        server.verify().await;
+    }
+}
+
+#[tokio::test]
+async fn modern_2026_07_28_discover_400_body_records_response_size_telemetry() {
+    coral_telemetry::testing::process_spans();
+    let metrics = coral_telemetry::testing::MetricCapture::default();
+    let _metrics = tracing::subscriber::set_default(metrics.subscriber());
+
+    let body = "Missing Mcp-Session-Id";
+    let server = MockServer::start().await;
     Mock::given(method("POST"))
-        .and(wiremock::matchers::header("mcp-method", "tools/list"))
-        .and(body_partial_json(json!({"method": "tools/list"})))
-        .respond_with(|request: &Request| {
-            let req: Value = request.body_json().expect("list");
-            ResponseTemplate::new(200).set_body_json(json!({
-                "jsonrpc": "2.0",
-                "id": req["id"],
-                "result": {"tools": [], "ttlMs": 0, "cacheScope": "private"}
-            }))
-        })
+        .and(body_partial_json(json!({"method": "server/discover"})))
+        .respond_with(ResponseTemplate::new(400).set_body_string(body))
         .expect(1)
         .mount(&server)
         .await;
+
     let catalog = modern_catalog(&server.uri());
     let dispatch = ReadyMcpDispatch::plan(
         tool_named(&catalog, "mixed"),
@@ -1930,19 +2095,23 @@ async fn modern_2026_07_28_unknown_tool_uses_tools_list() {
         .expect("client")
         .send(dispatch)
         .await
-        .expect_err("unknown tool");
-    assert!(
-        matches!(
-            error,
-            coral_upstream::SendError::McpRejected(McpRejection::UnknownTool)
-        ),
-        "{error:?}"
+        .expect_err("protocol changed");
+    assert!(matches!(
+        error,
+        coral_upstream::SendError::McpProtocolChanged
+    ));
+
+    let responses = metrics.named("coral.upstream.response.size");
+    assert_eq!(responses.len(), 1, "expected one response size metric");
+    assert_eq!(
+        responses[0].value,
+        f64::from(u32::try_from(body.len()).expect("small"))
     );
     server.verify().await;
 }
 
 #[tokio::test]
-async fn modern_2026_07_28_request_at_the_wire_byte_limit_is_sent_once() {
+async fn modern_2026_07_28_persisted_mcp_headers_never_override_or_duplicate_sdk_headers() {
     let server = MockServer::start().await;
     mount_modern_discover(&server).await;
     Mock::given(method("POST"))
@@ -1955,79 +2124,83 @@ async fn modern_2026_07_28_request_at_the_wire_byte_limit_is_sent_once() {
                 "result": {"resultType": "complete", "content": []}
             }))
         })
+        .expect(1)
         .mount(&server)
         .await;
 
-    let catalog = modern_catalog(&server.uri());
-    let tool = tool_named(&catalog, "mixed");
-    let upstream = McpUpstream::new(loopback()).expect("client");
-
-    // Probe the exact wire length of an empty-string `tools/call` on 2026-07-28
-    // (which carries per-request client context in `_meta`).
-    upstream
-        .send(
-            ReadyMcpDispatch::plan(
-                tool,
-                &json!({"text": ""}),
-                "provider-a",
-                Arc::new(McpResources::default()),
-                coral_value::ValueLimits::default(),
-            )
-            .expect("probe plan"),
-        )
-        .await
-        .expect("probe outcome");
-    let probe_len = server
-        .received_requests()
-        .await
-        .expect("requests")
-        .into_iter()
-        .find(|req| {
-            req.body_json::<Value>()
-                .is_ok_and(|value| value["method"] == "tools/call")
+    let snapshot = McpDiscoverySnapshot::parse(
+        &json!({
+            "protocolVersion": "2026-07-28",
+            "resultType": "complete",
+            "supportedVersions": ["2026-07-28"],
+            "ttlMs": 0,
+            "cacheScope": "private",
+            "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "modern", "version": "1"}},
+            "server": {"transport": "streamable_http", "url": server.uri()},
+            "capabilities": {"tools": {}},
+            "tools": [{"name": "mixed", "inputSchema": {"type": "object"}}]
         })
-        .expect("probe call")
-        .body
-        .len();
-
-    let limit = 1024;
-    let limits = coral_value::ValueLimits::new(512, 2048, limit, 4096).expect("limits");
-    let exact = json!({"text": "x".repeat(limit - probe_len)});
+        .to_string(),
+    )
+    .unwrap()
+    .restore_configuration(
+        &json!({
+            "authentication": {"method": "none"},
+            "display_name": "Modern",
+            "servers": {},
+            "request_headers": {
+                "x-tenant": "acme",
+                "mcp-method": "tools/call",
+                "mcp-name": "forged"
+            }
+        })
+        .to_string(),
+        1,
+    )
+    .unwrap();
+    let MaterializationOutcome::Ready(catalog) =
+        coral_catalog::materialize(loopback(), &snapshot.into(), &[])
+    else {
+        panic!("catalog");
+    };
     let dispatch = ReadyMcpDispatch::plan(
-        tool,
-        &exact,
+        tool_named(&catalog, "mixed"),
+        &json!({}),
         "provider-a",
         Arc::new(McpResources::default()),
-        limits,
+        coral_value::ValueLimits::default(),
     )
-    .expect("exact 2026-07-28 wire boundary accepted");
-    upstream
+    .expect("plan");
+    McpUpstream::new(loopback())
+        .expect("client")
         .send(dispatch)
         .await
-        .expect("exact boundary sends once without InputTooLarge");
+        .expect("dispatch should succeed");
 
-    let calls: Vec<_> = server
-        .received_requests()
-        .await
-        .expect("requests")
-        .into_iter()
-        .filter(|req| {
-            req.body_json::<Value>()
-                .is_ok_and(|value| value["method"] == "tools/call")
-        })
-        .collect();
-    assert_eq!(calls.len(), 2);
-    assert_eq!(calls[1].body.len(), limit);
-
-    let oversized = json!({"text": "x".repeat(limit + 1 - probe_len)});
-    assert!(matches!(
-        ReadyMcpDispatch::plan(
-            tool,
-            &oversized,
-            "provider-a",
-            Arc::new(McpResources::default()),
-            limits,
-        ),
-        Err(coral_upstream::PlanError::InputTooLarge)
-    ));
+    let requests = server.received_requests().await.expect("requests");
+    assert_eq!(requests.len(), 2);
+    for (req, expected_method, expected_name) in [
+        (&requests[0], "server/discover", None),
+        (&requests[1], "tools/call", Some("mixed")),
+    ] {
+        let methods: Vec<_> = req
+            .headers
+            .get_all("mcp-method")
+            .iter()
+            .map(|v| v.to_str().unwrap())
+            .collect();
+        assert_eq!(methods, vec![expected_method]);
+        let names: Vec<_> = req
+            .headers
+            .get_all("mcp-name")
+            .iter()
+            .map(|v| v.to_str().unwrap())
+            .collect();
+        assert_eq!(names, expected_name.into_iter().collect::<Vec<_>>());
+        assert_eq!(
+            req.headers.get("x-tenant").and_then(|v| v.to_str().ok()),
+            Some("acme")
+        );
+    }
+    server.verify().await;
 }
