@@ -1,0 +1,184 @@
+---
+title: "Quick start: Shared server"
+sidebarTitle: "Shared server"
+description: "Run a self-hosted Coral server with Docker Compose and complete your first agent task."
+---
+
+Start a self-hosted Coral server with Docker Compose and [Built-in Sign-in](/learn/access-control#sign-in), then connect an MCP client and run your first [program](/learn/programs-and-runs#programs).
+
+For production installs, see [Docker Compose](/guides/deploy-with-docker-compose) (with Postgres), [Kubernetes](/guides/deploy-on-kubernetes), or [AWS Marketplace](/guides/install-from-aws-marketplace).
+
+## Prerequisites
+
+- A Linux host with Docker Compose and public DNS records pointing `<coral-host>`, `auth.<coral-host>`, and `mcp.<coral-host>` at that host.
+- Ports `80` and `443` open so Caddy can obtain TLS certificates.
+
+`<coral-host>` is your root domain, such as `coral.example.com`.
+
+<Steps>
+  <Step title="Create compose.yaml and Caddyfile">
+    Save this `compose.yaml` in an empty directory (replace `<coral-host>` with your domain):
+
+    ```yaml expandable
+    services:
+      coral:
+        image: ghcr.io/withcoral/coral:latest
+        volumes:
+          - coral-state:/var/lib/coral
+        environment:
+          CORAL_SESSION_SIGNING_KEY: ${CORAL_SESSION_SIGNING_KEY}
+          CORAL_CONFIG: |
+            [listeners.grpc]
+            bind = "0.0.0.0:14555"
+
+            [listeners.mcp]
+            bind = "0.0.0.0:14556"
+            public_url = "https://mcp.<coral-host>"
+
+            [listeners.auth]
+            bind = "0.0.0.0:8779"
+            public_url = "https://auth.<coral-host>"
+
+            [listeners.web]
+            public_url = "https://<coral-host>"
+
+            [auth.session]
+            signing_key_env = "CORAL_SESSION_SIGNING_KEY"
+
+            [auth.provider]
+            mode = "built-in"
+
+      coral-web:
+        image: ghcr.io/withcoral/coral-web:latest
+        depends_on:
+          coral:
+            condition: service_healthy
+        environment:
+          CORAL_ENDPOINT: http://coral:14555
+          CORAL_WEB_ALLOW_INSECURE_CORAL_ENDPOINT: "1"
+          CORAL_WEB_AUTH_MODE: required
+          CORAL_WEB_PUBLIC_URL: https://<coral-host>
+          CORAL_WEB_AUTH_ISSUER: https://auth.<coral-host>
+          CORAL_WEB_SESSION_SECRET: ${CORAL_WEB_SESSION_SECRET}
+
+      caddy:
+        image: caddy:2
+        ports:
+          - "80:80"
+          - "443:443"
+          - "443:443/udp"
+        volumes:
+          - ./Caddyfile:/etc/caddy/Caddyfile:ro
+          - caddy-data:/data
+          - caddy-config:/config
+        depends_on:
+          coral:
+            condition: service_healthy
+          coral-web:
+            condition: service_healthy
+
+    volumes:
+      coral-state:
+      caddy-data:
+      caddy-config:
+    ```
+
+    Save this `Caddyfile` in the same directory:
+
+    ```caddyfile
+    {
+      email ops@example.com
+    }
+    <coral-host> {
+      reverse_proxy coral-web:3000
+    }
+    auth.<coral-host> {
+      reverse_proxy coral:8779
+    }
+    mcp.<coral-host> {
+      reverse_proxy coral:14556
+    }
+    ```
+
+    Every key in `CORAL_CONFIG` is documented in the [configuration reference](/reference/configuration), including [`[listeners.grpc]`](/reference/configuration#listeners-grpc), [`[listeners.mcp]`](/reference/configuration#listeners-mcp), [`[listeners.auth]`](/reference/configuration#listeners-auth), [`[listeners.web]`](/reference/configuration#listeners-web), [`[auth.session]`](/reference/configuration#auth-session), and [`[auth.provider]`](/reference/configuration#auth-provider).
+  </Step>
+
+  <Step title="Generate secrets and start Coral">
+    Generate the two required keys in a `.env` file, then start the stack:
+
+    ```shell
+    cat <<EOF > .env
+    CORAL_SESSION_SIGNING_KEY=$(openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt -outform DER | base64 -w0)
+    CORAL_WEB_SESSION_SECRET=$(openssl rand -hex 32)
+    EOF
+    docker compose up -d
+    ```
+  </Step>
+
+  <Step title="Claim the first organization owner">
+    Read the one-time claim link from `coral`'s startup logs:
+
+    ```shell
+    docker compose logs coral
+    ```
+
+    ```text
+    No organization owner yet. To claim this Coral, open: https://auth.<coral-host>/claim?value=...
+    ```
+
+    Open that link in your browser and set your email, name, and password. You become the first [organization owner](/learn/access-control#user-roles).
+
+    <Warning>
+      Treat the claim link as a secret and restrict access to `coral`'s startup logs until you finish claiming. Anyone who opens the link first becomes the first organization owner.
+    </Warning>
+  </Step>
+
+  <Step title="Create a workspace, add a provider, and connect an agent">
+    1. Open `https://<coral-host>` and sign in.
+    2. Create a [workspace](/learn/workspaces-and-providers#workspaces) and add a [provider](/learn/workspaces-and-providers#providers) from **Tools → Add provider**.
+    3. Copy your workspace's [MCP endpoint](/learn/programs-and-runs#mcp-endpoints) (`https://mcp.<coral-host>/workspaces/<workspace-id>/mcp`) from the [Coral UI](/learn/programs-and-runs#coral-ui) and add it to your MCP client:
+
+       ```shell
+       claude mcp add --scope user --transport http coral https://mcp.<coral-host>/workspaces/<workspace-id>/mcp
+       ```
+
+    4. Ask your agent a question that uses your provider. Your browser opens once to sign the MCP client in.
+  </Step>
+</Steps>
+
+## Complete result
+
+Your team now runs `coral` and `coral-web` behind HTTPS on your own host. Your agent calls [`exec`](/reference/mcp-tools#exec) with a program that lists your workspace's providers and searches their tools:
+
+```ts
+const providers = await coral.listProviders();
+const tools = await coral.search({ query: "open issues" });
+return { providers: providers.data.providers.length, hits: tools.data.hits.length };
+```
+
+That program uses [`coral.listProviders`](/reference/program-runtime#coral.listProviders) and [`coral.search`](/reference/program-runtime#coral.search) under your signed-in [principal](/learn/access-control#principals).
+
+<div id="semantic-search" />
+<div id="postgres-needs-pgvector" />
+<div id="upgrade-coral" />
+<div id="upgrade-from-coral-0-x" />
+<div id="older-cpus" />
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Deploy with Docker Compose" icon="container" href="/guides/deploy-with-docker-compose">
+    Use Postgres, custom CAs, a single hostname, and team management.
+  </Card>
+  <Card title="Deploy on Kubernetes" icon="server" href="/guides/deploy-on-kubernetes">
+    Run Coral's Helm chart with separate Run Executors, Ingress or Gateway API, and telemetry.
+  </Card>
+  <Card title="Install from AWS Marketplace" icon="cloud" href="/guides/install-from-aws-marketplace">
+    Deploy Community or Enterprise Edition on Amazon EKS from AWS Marketplace.
+  </Card>
+  <Card title="Upgrade Coral" icon="arrow-up-circle" href="/guides/upgrade-coral">
+    Upgrade an existing server safely or roll back a release.
+  </Card>
+</CardGroup>
+
+For how [semantic search](/learn/workspaces-and-providers#semantic-search) works, including Postgres `pgvector`, model files, and CPU requirements, see [Workspaces, providers, and tools](/learn/workspaces-and-providers#semantic-search).

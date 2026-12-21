@@ -1,0 +1,128 @@
+---
+title: "Metrics reference"
+sidebarTitle: "Metrics"
+description: "All coral.* OpenTelemetry metrics, units, and attributes."
+---
+
+When [`[otel]`](/reference/configuration#otel) sets `endpoint`, Coral and its [Run Executors](/learn/architecture#run-executors) export the `coral.*` OpenTelemetry metrics below over OTLP/HTTP. Durations are in seconds, sizes are in bytes, and metrics are never sampled. No attribute contains identifiers, provider names, call paths, clients, or URLs.
+
+## Requests {#requests}
+
+Measures inbound requests across MCP, gRPC, and sign-in endpoints. See [MCP endpoints](/learn/programs-and-runs#mcp-endpoints).
+
+| Metric | Kind | Attributes |
+| --- | --- | --- |
+| `coral.request.duration` | Histogram | `interface`, `operation`, `outcome` |
+| `coral.request.cpu.duration` | Histogram | `interface`, `operation`, `outcome` |
+
+- `operation` is the route template or gRPC method (for MCP calls, `tools/call <name>`, such as `tools/call exec`).
+- `coral.request.cpu.duration` is recorded on Linux and macOS only.
+
+## Compiler and programs {#compiler-and-programs}
+
+Measures TypeScript compilation and V8 isolate execution for [programs](/learn/programs-and-runs#programs) and [custom tools](/learn/custom-tools#custom-tools).
+
+| Metric | Kind | Attributes |
+| --- | --- | --- |
+| `coral.compiler.request.duration` | Histogram | `compiler.role`, `operation`, `outcome` |
+| `coral.compiler.queue.duration` | Histogram | `compiler.role`, `operation` |
+| `coral.compiler.work.duration` | Histogram | `compiler.role`, `operation`, `outcome` |
+| `coral.compiler.isolate.build.duration` | Histogram | `compiler.role`, `build.reason`, `outcome` |
+| `coral.compiler.queue.depth` | Gauge | `compiler.role` |
+| `coral.compiler.active` | Gauge | `compiler.role` |
+| `coral.program.compile.duration` | Histogram | `outcome` |
+| `coral.compile.relayed` | Counter | None |
+| `coral.program.execution.cpu.duration` | Histogram | None (Linux and macOS only) |
+| `coral.program.execution.heap.peak` | Histogram | None |
+| `coral.program.termination` | Counter | `outcome` |
+
+- `compiler.role` is `run` or `authoring`; `operation` is `program`, `authored_tool`, or `analysis`.
+- `build.reason` is `fault`, `recycle`, or `retry`.
+- `coral.compile.relayed` counts compiles routed through the database when no Run Executor is directly connected to the serving Coral instance.
+
+## Runs and Run Executors {#runs-and-run-executors}
+
+Measures [run](/learn/programs-and-runs#runs) queueing, lifecycle, and [Run Executor](/learn/architecture#run-executors) capacity.
+
+| Metric | Kind | Attributes |
+| --- | --- | --- |
+| `coral.run.accepted` | Counter | `principal.kind` |
+| `coral.run.ended` | Counter | `run.status`, `failure.code` |
+| `coral.run.duration` | Histogram | `run.status` |
+| `coral.run.phase.duration` | Histogram | `run.phase` |
+| `coral.run.start.wait` | Histogram | `run_executor.kind` |
+| `coral.run.put_backs` | Counter | `run_executor.kind` |
+| `coral.run.reconnects` | Counter | `run_executor.kind` |
+| `coral.run.active` | Gauge | None |
+| `coral.run.waiting` | Gauge | None |
+| `coral.run.waiting.age` | Gauge | None |
+| `coral.run.held` | Gauge | None |
+| `coral.run_executor.linked` | Gauge | `run_executor.kind` |
+| `coral.run_executor.room.free` | Gauge | `run_executor.kind` |
+| `coral.run_executor.room.limit` | Gauge | `run_executor.kind` |
+
+- `run_executor.kind` is `local` (child process) or `dialed` (standalone [Run Executor](/reference/configuration#run-executors)).
+- Take the **maximum** across Coral instances (not the sum) for `coral.run.waiting`, `coral.run.waiting.age`, and `coral.run.held`.
+- Sum `coral.run_executor.room.limit` and `coral.run_executor.room.free` across Run Executors to get fleet capacity.
+
+## Invocations and upstream calls {#invocations-and-upstream}
+
+Measures individual [tool](/learn/workspaces-and-providers#tools) invocations, [approval](/learn/access-control#approvals) and account waits, and upstream HTTP/MCP calls.
+
+| Metric | Kind | Attributes |
+| --- | --- | --- |
+| `coral.invocation.started` | Counter | `provider.protocol`, `tool.effect` |
+| `coral.invocation.ended` | Counter | `provider.protocol`, `tool.effect`, `invocation.result_kind`, `failure.code` |
+| `coral.invocation.duration` | Histogram | `provider.protocol`, `tool.effect`, `invocation.result_kind` |
+| `coral.invocation.gate.duration` | Histogram | `gate.kind` |
+| `coral.invocation.active` | Gauge | None |
+| `coral.upstream.duration` | Histogram | `provider.protocol`, `outcome` |
+| `coral.upstream.request.size` | Histogram | `provider.protocol` |
+| `coral.upstream.response.size` | Histogram | `provider.protocol` |
+
+## Persistence {#persistence}
+
+Measures database connection pool acquisition and transactions across SQLite and Postgres. See [Security and architecture](/learn/architecture).
+
+| Metric | Kind | Attributes |
+| --- | --- | --- |
+| `coral.persistence.acquisition.duration` | Histogram | `db.system`, `operation`, `outcome` |
+| `coral.persistence.acquisition.waiters` | Gauge | `db.system`, `operation` |
+| `coral.persistence.transaction.duration` | Histogram | `db.system`, `outcome` |
+| `coral.persistence.transaction.failures` | Counter | `db.system`, `failure.code` |
+| `coral.persistence.pool.in_use` | Gauge | `db.system` |
+
+- `operation` is `begin_write`, `begin_read_snapshot`, `execute`, `fetch_optional`, `fetch_all`, or `ping`.
+
+## Search {#search}
+
+Measures [Universal Search](/learn/workspaces-and-providers#search) indexing backlog, visibility latency, and [semantic search](/learn/workspaces-and-providers#semantic-search) embedding batches.
+
+| Metric | Kind | Attributes |
+| --- | --- | --- |
+| `coral.search.index.backlog` | Gauge | `search.projection.kind` |
+| `coral.search.index.backlog.sample.age` | Gauge | None |
+| `coral.search.index.first_visibility.age` | Gauge | None |
+| `coral.search.publication.visibility.duration` | Histogram | `outcome` |
+| `coral.search.index.recovery.duration` | Histogram | None |
+| `coral.search.embed.backlog` | Gauge | None |
+| `coral.search.embed.skipped` | Gauge | None |
+| `coral.search.embed.batch.duration` | Histogram | `outcome` |
+
+- `search.projection.kind` is `provider_catalog`, `private_tool`, or `shared_tool`.
+- `coral.search.embed.backlog` and `coral.search.embed.skipped` report only while `semantic_search_enabled = true`.
+
+## Output, secret stores, push, and telemetry {#output-and-operations}
+
+Measures [program](/learn/programs-and-runs#programs) output budgets, [secret store](/learn/access-control#secret-stores) reads, Web Push [notifications](/learn/access-control#notifications), and OTLP exporter drops.
+
+| Metric | Kind | Attributes |
+| --- | --- | --- |
+| `coral.output.size` | Histogram | `output.kind` |
+| `coral.output.rejections` | Counter | `output.kind` |
+| `coral.secret_store.read.duration` | Histogram | `secret_store.kind`, `outcome` |
+| `coral.web_push.failures` | Counter | `failure.code` |
+| `coral.telemetry.dropped` | Counter | `signal.kind`, `drop.reason` |
+
+- No metric names an individual secret store; correlate slow or failing reads with structured logs carrying `coral.secret_store.name`, `coral.secret_store.kind`, and `error.type`.
+- `coral.telemetry.dropped` reports `drop.reason` values `queue_full` and `export_failed`.

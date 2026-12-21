@@ -1,0 +1,279 @@
+---
+title: "Program runtime and built-in tools"
+sidebarTitle: "Program runtime"
+description: "The coral host API, console global, and built-in tools available in programs."
+---
+
+Every Coral [program](/learn/programs-and-runs#programs) and [custom tool](/learn/custom-tools#custom-tools) runs inside Coral's [sandbox](/learn/programs-and-runs#program-limits) with standard JavaScript globals (such as `Date`, `JSON`, `Map`, `Set`, `Intl`, and `RegExp`), [`console`](#console), and the `coral` host object below.
+
+## Host globals
+
+### `coral.providers` {#coral.providers}
+
+Namespace root for every workspace-added [provider](/learn/workspaces-and-providers#providers). Call a provider's [tools](/learn/workspaces-and-providers#tools) under `coral.providers.<namespace>` with one object argument.
+
+```ts signature
+declare const coral: {
+  readonly providers: { readonly [namespace: string]: any };
+};
+```
+
+- HTTP provider tools resolve to `{ status, data, metadata }`.
+- MCP provider tools resolve to `{ data, metadata }`.
+- Rejects with [`coral.ToolError`](#coral.ToolError) on upstream failure, policy denial, invalid input, or missing account.
+
+Learn more: [Providers](/learn/workspaces-and-providers#providers), [Tools](/learn/workspaces-and-providers#tools).
+
+### `coral.private` {#coral.private}
+
+Namespace root for the caller's own [private tools](/learn/custom-tools#private-tools).
+
+```ts signature
+declare const coral: {
+  readonly private: { readonly [segment: string]: unknown };
+};
+```
+
+Each private tool takes one plain JSON data object and returns a `Promise` resolving directly to plain JSON data.
+
+Learn more: [Private tools](/learn/custom-tools#private-tools).
+
+### `coral.shared` {#coral.shared}
+
+Namespace root for the workspace's published [shared tools](/learn/custom-tools#shared-tools).
+
+```ts signature
+declare const coral: {
+  readonly shared: { readonly [segment: string]: unknown };
+};
+```
+
+Each shared tool takes one plain JSON data object, returns a `Promise` resolving directly to plain JSON data, and executes with the caller's own authority, [tool policy](/learn/access-control#tool-policy), and accounts.
+
+Learn more: [Shared tools](/learn/custom-tools#shared-tools).
+
+### `coral.emit` {#coral.emit}
+
+Publishes a structured JSON value to the [run](/learn/programs-and-runs#runs)'s event stream without stopping execution. Emissions remain visible even if the run later fails.
+
+```ts signature
+declare function emit(value: unknown): Promise<void>;
+```
+
+Learn more: [Programs](/learn/programs-and-runs#programs), [Runs](/learn/programs-and-runs#runs).
+
+### `coral.ToolError` {#coral.ToolError}
+
+Non-constructible `Error` subclass thrown when a tool call fails. Use `err instanceof coral.ToolError` inside a [program](/learn/programs-and-runs#programs) to catch tool failures separately from JavaScript errors.
+
+```ts signature
+interface ToolError extends Error {
+  readonly code: string;
+  readonly traceId?: string;
+  readonly status?: number;
+  readonly data?: unknown;
+  readonly metadata?: unknown;
+  readonly suggestions?: readonly string[];
+}
+```
+
+- `data` and `metadata` (plus `status` for HTTP) are present when Coral rejected an upstream response. When absent, the failure occurred in Coral (such as policy denial or an incomplete upstream call).
+- `suggestions` lists nearby callable paths when `code` is `"tool_not_found"`.
+
+Learn more: [Tools](/learn/workspaces-and-providers#tools), [Programs](/learn/programs-and-runs#programs).
+
+### `console` {#console}
+
+Diagnostic logger inside a [program](/learn/programs-and-runs#programs). Writes log events to the [run](/learn/programs-and-runs#runs).
+
+```ts signature
+declare const console: {
+  readonly debug: (...values: unknown[]) => void;
+  readonly info: (...values: unknown[]) => void;
+  readonly log: (...values: unknown[]) => void;
+  readonly warn: (...values: unknown[]) => void;
+  readonly error: (...values: unknown[]) => void;
+};
+```
+
+Learn more: [Programs](/learn/programs-and-runs#programs), [Runs](/learn/programs-and-runs#runs).
+
+## Built-in tools: Search
+
+Every workspace includes the [built-in provider](/learn/workspaces-and-providers#built-in-provider), **Coral**. Built-in tools return `{ data, metadata }`.
+
+### `coral.search` {#coral.search}
+
+Finds discoverable [tools](/learn/workspaces-and-providers#tools) and [custom tools](/learn/custom-tools#custom-tools) by query, or fetches full TypeScript declarations for exact call paths.
+
+- **Access:** Every principal. **Default policy:** Allow.
+
+```ts signature
+declare function search(input: {
+  query?: string;
+  provider?: string | string[];
+  limit?: number;
+  offset?: number;
+}): Promise<{ data: { hits: Array<{ call_path: string; signature_line: string; description_snippet: string }>; next_offset?: number } }>;
+
+declare function search(input: {
+  paths: string[];
+  types?: string[];
+}): Promise<{ data: { descriptions: Array<Record<string, unknown>>; missing: Array<{ call_path: string; suggestions: string[] }> } }>;
+```
+
+- **Query mode:** Pass `query` (and optional `provider` namespace filter, `limit`, `offset`) to get ranked search hits.
+- **Exact lookup:** Pass `paths` to fetch TypeScript declarations (plus saved source and revision for custom tools). Pass `types` with a single path to expand nested result types.
+
+Learn more: [Search](/learn/workspaces-and-providers#search).
+
+## Built-in tools: Custom tools
+
+### `coral.addCustomTool` {#coral.addCustomTool}
+
+Saves a top-level function declared in the calling program as a new [private tool](/learn/custom-tools#private-tools) under `coral.private.<path>`. Fails if `path` already exists.
+
+- **Access:** Every principal (own private tools only). **Default policy:** Allow.
+
+```ts signature
+declare function addCustomTool(input: {
+  path: string;
+  description: string;
+  source: (...args: never[]) => unknown;
+  policy?: "enabled" | "approval_required" | "disabled";
+}): Promise<{ data: { call_path: string; declaration: string; revision: number } }>;
+```
+
+Coral saves the function together with every top-level helper and type declaration it uses.
+
+Learn more: [Private tools](/learn/custom-tools#private-tools).
+
+### `coral.updateCustomTool` {#coral.updateCustomTool}
+
+Replaces one of the caller's existing [private tools](/learn/custom-tools#private-tools).
+
+- **Access:** Every principal (own private tools only). **Default policy:** Allow.
+
+```ts signature
+declare function updateCustomTool(input: {
+  path: string;
+  description: string;
+  source: (...args: never[]) => unknown;
+  expectedRevision?: number;
+  policy?: "enabled" | "approval_required" | "disabled";
+}): Promise<{ data: { call_path: string; declaration: string; revision: number } }>;
+```
+
+Pass `expectedRevision` to reject the update if another save happened first. Omit `policy` to keep the current default policy.
+
+Learn more: [Private tools](/learn/custom-tools#private-tools).
+
+### `coral.removeCustomTool` {#coral.removeCustomTool}
+
+Deletes one of the caller's [private tools](/learn/custom-tools#private-tools) and its policy rules.
+
+- **Access:** Every principal (own private tools only). **Default policy:** Allow.
+
+```ts signature
+declare function removeCustomTool(input: {
+  path: string;
+}): Promise<{ data: { call_path: string } }>;
+```
+
+Learn more: [Private tools](/learn/custom-tools#private-tools).
+
+## Built-in tools: Tool policy
+
+Policy states in programs map to the Coral UI labels as `"enabled"` (**Allow**), `"approval_required"` (**Ask**), and `"disabled"` (**Block**).
+
+### `coral.getPolicy` {#coral.getPolicy}
+
+Reads exact [tool policy](/learn/access-control#tool-policy) rules configured in the workspace. Pass an optional `under` prefix (such as `"coral.providers.github"`) to filter by namespace.
+
+- **Access:** Every principal. **Default policy:** Allow.
+
+```ts signature
+declare function getPolicy(input?: {
+  under?: string;
+}): Promise<{ data: { rules: Record<string, "enabled" | "approval_required" | "disabled"> } }>;
+```
+
+Learn more: [Tool policy](/learn/access-control#tool-policy).
+
+### `coral.updatePolicy` {#coral.updatePolicy}
+
+Sets exact [tool policy](/learn/access-control#tool-policy) rules atomically. Cannot modify built-in tools (manage those in the Coral UI).
+
+- **Access:** Workspace owners only. **Default policy:** Ask.
+
+```ts signature
+declare function updatePolicy(input: {
+  tools: Record<string, "enabled" | "approval_required" | "disabled">;
+}): Promise<{ data: { tools: Record<string, "enabled" | "approval_required" | "disabled"> } }>;
+```
+
+Learn more: [Tool policy](/learn/access-control#tool-policy).
+
+## Built-in tools: Providers
+
+### `coral.listProviders` {#coral.listProviders}
+
+Lists every [provider](/learn/workspaces-and-providers#providers) in the workspace and any open provider setups prepared by the invoking user.
+
+- **Access:** Every principal. **Default policy:** Allow.
+
+```ts signature
+declare function listProviders(): Promise<{
+  data: { providers: Array<Record<string, unknown>>; setups: Array<Record<string, unknown>> };
+}>;
+```
+
+Learn more: [Providers](/learn/workspaces-and-providers#providers).
+
+### `coral.addProvider` {#coral.addProvider}
+
+Prepares a setup for a new [provider](/learn/workspaces-and-providers#providers) from an OpenAPI document, OpenAPI URL, or MCP server URL, and returns a [Coral UI](/learn/programs-and-runs#coral-ui) link for a person to review and publish.
+
+- **Access:** Workspace owners only. **Default policy:** Ask.
+
+```ts signature
+declare function addProvider(input: {
+  namespace: string;
+  source: { kind: "openapi_document"; document: string } | { kind: "openapi_url"; url: string } | { kind: "mcp_url"; url: string };
+  credentialRoute: "none" | "fixed" | "caller";
+  displayName?: string;
+}): Promise<{ data: { status: "needs_person"; url: string; namespace: string } }>;
+```
+
+Learn more: [Providers](/learn/workspaces-and-providers#providers), [Account setting](/learn/access-control#account-setting).
+
+### `coral.getProvider` {#coral.getProvider}
+
+Reads the saved non-secret configuration of one owner-created [provider](/learn/workspaces-and-providers#providers) by `namespace`.
+
+- **Access:** Workspace owners only. **Default policy:** Allow.
+
+```ts signature
+declare function getProvider(input: {
+  namespace: string;
+}): Promise<{ data: Record<string, unknown> }>;
+```
+
+Learn more: [Providers](/learn/workspaces-and-providers#providers).
+
+### `coral.updateProvider` {#coral.updateProvider}
+
+Updates an owner-created [provider](/learn/workspaces-and-providers#providers)'s display name, source, catalog refresh (`refresh: true`), account setting, or authentication configuration. Renaming `displayName` alone publishes immediately; all other changes return a [Coral UI](/learn/programs-and-runs#coral-ui) link to review and publish.
+
+- **Access:** Workspace owners only. **Default policy:** Ask.
+
+```ts signature
+declare function updateProvider(input: {
+  namespace: string;
+  displayName?: string;
+  refresh?: true;
+  credentialRoute?: "none" | "fixed" | "caller";
+}): Promise<{ data: { status: "published" | "needs_person"; namespace: string; url?: string } }>;
+```
+
+Learn more: [Providers](/learn/workspaces-and-providers#providers).
