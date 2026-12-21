@@ -1,20 +1,21 @@
 //! Transport-neutral inbound Directory User provisioning workflow (ADR 0049).
 //!
-//! Creates, adopts, reads, and lists/filters Directory-managed Coral Users
-//! atomically inside single transactions while leaving protocol parsing,
-//! authentication, and edition gating to transport Adapters.
+//! Creates, adopts, reads, lists/filters, updates, suspends, and re-adds
+//! Directory-managed Coral Users atomically inside single transactions while
+//! leaving protocol parsing, authentication, and edition gating to transport
+//! Adapters.
 
 use std::sync::Arc;
 
 use coral_auth::{
-    DirectoryIdentifierError, UserDirectory, UserIdentifierKind, credential_links,
-    sign_in_credentials,
+    DirectoryIdentifierError, StoredDirectoryIdentifiers, UserDirectory, UserIdentifierKind,
+    credential_links, sign_in_credentials,
 };
 pub use coral_auth::{DirectoryIdentifierKind, DirectoryUserFilter};
 use coral_db::{Database, Transaction, UnixNanos};
 use coral_workspace::{
     AuthorityRefusal, DirectoryUserChange, DirectoryUserProfile, OrganizationMembershipState,
-    OrganizationModule, TraceId, UserId,
+    OrganizationModule, TraceId, UserId, UserProfile,
 };
 
 use crate::Error;
@@ -123,7 +124,7 @@ pub struct DirectoryRequestContext<'a> {
     pub trace_id: &'a TraceId,
 }
 
-/// Directory-supplied attributes for creating a User.
+/// Directory-supplied attributes for creating or replacing a User.
 ///
 /// Intentionally not `Debug`: raw profile attributes must not enter logs.
 #[derive(Clone, Copy)]
@@ -309,17 +310,17 @@ pub enum DirectoryProvisioningError {
 }
 
 impl DirectoryProvisioningError {
-    /// The database error behind this one, if any.
+    /// The database error behind this failure, if any.
     #[must_use]
-    pub fn database_error(&self) -> Option<&coral_db::Error> {
+    pub const fn database_error(&self) -> Option<&coral_db::Error> {
         match self {
             Self::Administration(error) => error.database_error(),
             Self::InvalidInput(_) | Self::NotFound | Self::Conflict(_) => None,
         }
     }
 
-    /// The database error behind this one, by value, or this error back when
-    /// it holds none. [`Self::database_error`] says which it is.
+    /// The database error behind this failure, by value, or this error back
+    /// when it holds none. [`Self::database_error`] says which it is.
     ///
     /// # Errors
     ///
@@ -387,8 +388,9 @@ impl DirectoryProvisioningWorkflow {
         self
     }
 
-    /// Creates a new Directory-managed Member or adopts an unambiguous existing
-    /// Identity Provider User when configured.
+    /// Creates a new Directory-managed Member, adopts an unambiguous existing
+    /// Identity Provider User when configured, or re-adds an Owner-removed
+    /// User onto their preserved `UserId` as a fresh `Member`.
     ///
     /// # Errors
     ///
@@ -401,7 +403,7 @@ impl DirectoryProvisioningWorkflow {
         context: DirectoryRequestContext<'_>,
     ) -> Result<DirectoryUserRecord, DirectoryProvisioningError> {
         let validated = ValidatedDirectoryUser::parse(input)?;
-        let fields = populated_create_fields(&validated);
+        let fields = create_or_readd_changed_fields(&validated, None, false);
         let create_change = parse_directory_change(context, &fields)?;
 
         let mut tx = self.database.begin().await?;
@@ -411,6 +413,21 @@ impl DirectoryProvisioningWorkflow {
         let user_id = match plan {
             CreatePlan::CreateFresh => {
                 create_fresh_user(&mut tx, &validated, &create_change, context).await?
+            }
+            CreatePlan::ReaddRemoved {
+                user_id,
+                previous_ids,
+                link_legacy_subject,
+            } => {
+                readd_removed_user(
+                    &mut tx,
+                    user_id,
+                    &previous_ids,
+                    link_legacy_subject,
+                    &validated,
+                    context,
+                )
+                .await?
             }
             CreatePlan::AdoptExisting {
                 user_id,
@@ -620,6 +637,57 @@ impl DirectoryProvisioningWorkflow {
         tx.commit().await?;
         Ok(updated)
     }
+
+    /// Suspends a visible Directory User (`upstream_disabled = true`), retiring
+    /// their Refresh Grants, Web Sessions, and Notification Subscriptions while
+    /// keeping `removed = 0`, identifiers, profile, and work intact so the User
+    /// remains readable as `active = false`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DirectoryProvisioningError::NotFound`] for unknown,
+    /// non-Directory, or Owner-removed Users,
+    /// [`DirectoryProvisioningError::InvalidInput`] for invalid metadata, or
+    /// persistence failures.
+    pub async fn suspend_user(
+        &self,
+        user_id: &UserId,
+        context: DirectoryRequestContext<'_>,
+    ) -> Result<DirectoryUserRecord, DirectoryProvisioningError> {
+        validate_context(context)?;
+        let mut tx = self.database.begin().await?;
+        OrganizationModule::hold_profile_updates_in_transaction(&mut tx).await?;
+
+        if find_visible_directory_user_in_transaction(&mut tx, user_id)
+            .await?
+            .is_none()
+        {
+            return Err(DirectoryProvisioningError::NotFound);
+        }
+
+        let state = OrganizationModule::set_upstream_disabled_in_transaction(
+            &mut tx,
+            user_id,
+            true,
+            context.occurred_at,
+            context.trace_id,
+        )
+        .await?;
+        retire_user_sessions_and_notifications_in_transaction(&mut tx, user_id).await?;
+
+        if state.changed {
+            record_directory_change(&mut tx, user_id, context, &["active"]).await?;
+        }
+
+        let suspended = read_written_directory_user_in_transaction(
+            &mut tx,
+            user_id,
+            "suspended Directory User was not visible in its own transaction",
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(suspended)
+    }
 }
 
 async fn read_written_directory_user_in_transaction(
@@ -752,6 +820,21 @@ impl ValidatedDirectoryUser {
 
 enum CreatePlan {
     CreateFresh,
+    ReaddRemoved {
+        user_id: UserId,
+        previous_ids: StoredDirectoryIdentifiers,
+        link_legacy_subject: bool,
+    },
+    AdoptExisting {
+        user_id: UserId,
+        previous_active: bool,
+        link_legacy_subject: bool,
+    },
+}
+
+enum UnverifiedCreatePlan {
+    CreateFresh,
+    ReaddRemoved(UserId),
     AdoptExisting {
         user_id: UserId,
         previous_active: bool,
@@ -776,7 +859,7 @@ async fn resolve_create_plan(
     let mut holders: Vec<&UserId> = name_holder.iter().chain(ext_holder.iter()).collect();
     holders.sort();
     holders.dedup();
-    if let Some(holder) = holders.into_iter().next() {
+    for holder in holders {
         match OrganizationModule::hold_membership_state_in_transaction(tx, holder).await? {
             OrganizationMembershipState::Current(_) => {
                 let message = if name_holder.as_ref() == Some(holder) {
@@ -786,31 +869,71 @@ async fn resolve_create_plan(
                 };
                 return Err(DirectoryProvisioningError::Conflict(message));
             }
-            OrganizationMembershipState::Absent | OrganizationMembershipState::Removed { .. } => {
+            OrganizationMembershipState::Absent => {
                 return Err(DirectoryProvisioningError::Conflict(
                     "directory identifier is already held",
                 ));
             }
+            OrganizationMembershipState::Removed { .. } => {}
         }
     }
 
-    match link_mapping {
-        None => Ok(CreatePlan::CreateFresh),
-        Some(mapping) => resolve_sign_in_adoption_plan(tx, validated, mapping).await,
+    if let (Some(by_name), Some(by_ext)) = (&name_holder, &ext_holder)
+        && by_name != by_ext
+    {
+        return Err(DirectoryProvisioningError::Conflict(
+            "user_name and external_id match different Users",
+        ));
+    }
+    let removed_dir_match = name_holder.or(ext_holder);
+
+    let unverified = match link_mapping {
+        None => removed_dir_match.map_or(
+            UnverifiedCreatePlan::CreateFresh,
+            UnverifiedCreatePlan::ReaddRemoved,
+        ),
+        Some(mapping) => {
+            resolve_sign_in_adoption_plan(tx, validated, removed_dir_match, mapping).await?
+        }
+    };
+
+    match unverified {
+        UnverifiedCreatePlan::CreateFresh => Ok(CreatePlan::CreateFresh),
+        UnverifiedCreatePlan::AdoptExisting {
+            user_id,
+            previous_active,
+            link_legacy_subject,
+        } => Ok(CreatePlan::AdoptExisting {
+            user_id,
+            previous_active,
+            link_legacy_subject,
+        }),
+        UnverifiedCreatePlan::ReaddRemoved(user_id) => {
+            let previous_ids = verify_readd_target(tx, &user_id, validated, link_mapping).await?;
+            Ok(CreatePlan::ReaddRemoved {
+                user_id,
+                previous_ids,
+                link_legacy_subject: link_mapping.is_some_and(|m| m.target.oidc_issuer().is_some()),
+            })
+        }
     }
 }
 
 async fn resolve_sign_in_adoption_plan(
     tx: &mut Transaction<'_>,
     validated: &ValidatedDirectoryUser,
+    removed_dir_match: Option<UserId>,
     mapping: &DirectoryLinkMapping,
-) -> Result<CreatePlan, DirectoryProvisioningError> {
+) -> Result<UnverifiedCreatePlan, DirectoryProvisioningError> {
     let mapped_value = match mapping.directory_kind {
         DirectoryIdentifierKind::UserName => Some(validated.user_name.as_str()),
         DirectoryIdentifierKind::ExternalId => validated.external_id.as_deref(),
     };
     let Some(mapped) = mapped_value else {
-        return Ok(CreatePlan::CreateFresh);
+        return Ok(removed_dir_match.map_or(
+            UnverifiedCreatePlan::CreateFresh,
+            UnverifiedCreatePlan::ReaddRemoved,
+        ));
     };
     let candidates = UserDirectory::find_sign_in_identifier_candidates_in_transaction(
         tx,
@@ -819,11 +942,22 @@ async fn resolve_sign_in_adoption_plan(
     )
     .await?;
     match candidates.as_slice() {
-        [] => Ok(CreatePlan::CreateFresh),
+        [] => Ok(removed_dir_match.map_or(
+            UnverifiedCreatePlan::CreateFresh,
+            UnverifiedCreatePlan::ReaddRemoved,
+        )),
         [matched] => {
+            if removed_dir_match.as_ref() == Some(&matched.user_id) {
+                return Ok(UnverifiedCreatePlan::ReaddRemoved(matched.user_id.clone()));
+            }
             if matched.value != mapped {
                 return Err(DirectoryProvisioningError::Conflict(
                     "mapped sign-in identifier differs in case",
+                ));
+            }
+            if removed_dir_match.is_some() {
+                return Err(DirectoryProvisioningError::Conflict(
+                    "directory and sign-in identifiers match different Users",
                 ));
             }
             match OrganizationModule::hold_membership_state_in_transaction(tx, &matched.user_id)
@@ -846,15 +980,17 @@ async fn resolve_sign_in_adoption_plan(
                             ));
                         }
                     }
-                    Ok(CreatePlan::AdoptExisting {
+                    Ok(UnverifiedCreatePlan::AdoptExisting {
                         user_id: matched.user_id.clone(),
                         previous_active: membership.enabled(),
                         link_legacy_subject: mapping.target.oidc_issuer().is_some(),
                     })
                 }
-                OrganizationMembershipState::Removed { .. }
-                | OrganizationMembershipState::Absent => Err(DirectoryProvisioningError::Conflict(
-                    "matched sign-in User has no current Organization authority record",
+                OrganizationMembershipState::Removed { .. } => {
+                    Ok(UnverifiedCreatePlan::ReaddRemoved(matched.user_id.clone()))
+                }
+                OrganizationMembershipState::Absent => Err(DirectoryProvisioningError::Conflict(
+                    "matched sign-in User has no Organization authority record",
                 )),
             }
         }
@@ -862,6 +998,51 @@ async fn resolve_sign_in_adoption_plan(
             "multiple Users match the mapped sign-in identifier",
         )),
     }
+}
+
+async fn verify_readd_target(
+    tx: &mut Transaction<'_>,
+    removed_id: &UserId,
+    validated: &ValidatedDirectoryUser,
+    link_mapping: Option<&DirectoryLinkMapping>,
+) -> Result<StoredDirectoryIdentifiers, DirectoryProvisioningError> {
+    let previous_ids = UserDirectory::directory_identifiers_in_transaction(tx, removed_id).await?;
+    if let (Some(prev_ext), Some(new_ext)) = (
+        previous_ids.external_id.as_deref(),
+        validated.external_id.as_deref(),
+    ) && prev_ext != new_ext
+    {
+        return Err(DirectoryProvisioningError::Conflict(
+            "user_name matches a removed User with a different external_id",
+        ));
+    }
+    if let Some(mapping) = link_mapping {
+        let held = UserDirectory::active_sign_in_identifier_in_transaction(
+            tx,
+            removed_id,
+            mapping.target.sign_in_kind(),
+        )
+        .await?;
+        if let Some(held_id) = held.as_deref() {
+            if let Some(expected_issuer) = mapping.target.oidc_issuer() {
+                let stored_issuer =
+                    UserDirectory::oidc_issuer_in_transaction(tx, removed_id).await?;
+                if stored_issuer.as_deref() != Some(expected_issuer) {
+                    return Err(DirectoryProvisioningError::Conflict(
+                        "matched sign-in User belongs to a different OIDC issuer",
+                    ));
+                }
+            }
+            if mapping.directory_kind == DirectoryIdentifierKind::ExternalId
+                && validated.external_id.as_deref() != Some(held_id)
+            {
+                return Err(DirectoryProvisioningError::Conflict(
+                    "matched removed User holds a different sign-in identifier",
+                ));
+            }
+        }
+    }
+    Ok(previous_ids)
 }
 
 async fn create_fresh_user(
@@ -924,6 +1105,60 @@ async fn write_profile_and_directory_identifiers(
     Ok(())
 }
 
+async fn readd_removed_user(
+    tx: &mut Transaction<'_>,
+    user_id: UserId,
+    previous_ids: &StoredDirectoryIdentifiers,
+    link_legacy_subject: bool,
+    validated: &ValidatedDirectoryUser,
+    context: DirectoryRequestContext<'_>,
+) -> Result<UserId, DirectoryProvisioningError> {
+    OrganizationModule::create_or_readd_directory_member_in_transaction(
+        tx,
+        &user_id,
+        validated.active,
+        context.occurred_at,
+        context.trace_id,
+    )
+    .await?;
+    let previous_profile =
+        OrganizationModule::read_current_member_profile_in_transaction(tx, &user_id).await?;
+    write_profile(tx, &user_id, &validated.profile).await?;
+    set_directory_id(
+        tx,
+        &user_id,
+        DirectoryIdentifierKind::UserName,
+        &validated.user_name,
+        context.occurred_at,
+    )
+    .await?;
+    sync_optional_external_id(
+        tx,
+        &user_id,
+        previous_ids.external_id.as_deref(),
+        validated.external_id.as_deref(),
+        context.occurred_at,
+    )
+    .await?;
+    if link_legacy_subject {
+        UserDirectory::ensure_legacy_subject_linked_in_transaction(
+            tx,
+            &user_id,
+            context.occurred_at,
+        )
+        .await?;
+    }
+    retire_sign_in_credential_and_link(tx, &user_id).await?;
+    if !validated.active {
+        retire_user_sessions_and_notifications_in_transaction(tx, &user_id).await?;
+    }
+    let cleared_external_id = previous_ids.external_id.is_some() && validated.external_id.is_none();
+    let fields =
+        create_or_readd_changed_fields(validated, Some(&previous_profile), cleared_external_id);
+    record_directory_change(tx, &user_id, context, &fields).await?;
+    Ok(user_id)
+}
+
 async fn adopt_existing_user(
     tx: &mut Transaction<'_>,
     user_id: UserId,
@@ -982,6 +1217,35 @@ struct DirectoryFieldSnapshot<'a> {
     user_name: Option<&'a str>,
 }
 
+fn create_or_readd_changed_fields(
+    validated: &ValidatedDirectoryUser,
+    previous_profile: Option<&UserProfile>,
+    cleared_external_id: bool,
+) -> Vec<&'static str> {
+    let mut fields = vec!["active"];
+    if validated.profile.name().is_some()
+        || previous_profile.is_some_and(|profile| profile.name.is_some())
+    {
+        fields.push("display_name");
+    }
+    fields.push("email");
+    if validated.external_id.is_some() || cleared_external_id {
+        fields.push("external_id");
+    }
+    if validated.profile.family_name().is_some()
+        || previous_profile.is_some_and(|profile| profile.family_name.is_some())
+    {
+        fields.push("family_name");
+    }
+    if validated.profile.given_name().is_some()
+        || previous_profile.is_some_and(|profile| profile.given_name.is_some())
+    {
+        fields.push("given_name");
+    }
+    fields.push("user_name");
+    fields
+}
+
 fn diff_directory_fields(
     previous: &DirectoryFieldSnapshot<'_>,
     validated: &ValidatedDirectoryUser,
@@ -1025,25 +1289,6 @@ async fn retire_sign_in_credential_and_link(
         })?;
     credential_links::delete_in_transaction(tx, user_id).await?;
     Ok(())
-}
-
-fn populated_create_fields(validated: &ValidatedDirectoryUser) -> Vec<&'static str> {
-    let mut fields = vec!["active"];
-    if validated.profile.name().is_some() {
-        fields.push("display_name");
-    }
-    fields.push("email");
-    if validated.external_id.is_some() {
-        fields.push("external_id");
-    }
-    if validated.profile.family_name().is_some() {
-        fields.push("family_name");
-    }
-    if validated.profile.given_name().is_some() {
-        fields.push("given_name");
-    }
-    fields.push("user_name");
-    fields
 }
 
 fn map_workspace_error(error: coral_workspace::Error) -> DirectoryProvisioningError {

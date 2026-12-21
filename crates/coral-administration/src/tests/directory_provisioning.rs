@@ -17,12 +17,17 @@ use coral_auth::{
     AuthenticationError, LoginProvisioning, PrincipalAuthentication, PrivateAudience,
     SessionTokenIssuer, UserDirectory, UserIdentifier, UserIdentifierKind, VerifiedLogin,
 };
+use coral_catalog::AuthoredToolKind;
 use coral_db::{Clock as _, UnixNanos};
 use coral_test_support::{ManualClock, trace};
+use coral_tools::{
+    AuthoredToolDescription, AuthoredToolSource, PrivateToolChangeContext, PrivateToolPath,
+    PrivateToolSave,
+};
 use coral_workspace::{
-    AuthenticatedUser, DirectoryProvisioning, DirectoryUserProfile, EmailAdmission,
-    OrganizationLifecycleAction, OrganizationModule, OrganizationRole, TraceId, UserId,
-    VerifiedUserProfile, WorkspaceId, WorkspaceModule, WorkspaceRole,
+    AuthenticatedPrincipal, AuthenticatedUser, DirectoryProvisioning, DirectoryUserProfile,
+    EmailAdmission, IfMatch, OrganizationLifecycleAction, OrganizationModule, OrganizationRole,
+    TraceId, UserId, VerifiedUserProfile, WorkspaceId, WorkspaceModule, WorkspaceRole,
 };
 use sea_query::{Alias, Expr, ExprTrait as _, Query};
 
@@ -1900,7 +1905,8 @@ async fn update_refuses_invisible_targets_preserves_name_id_and_retires_sessions
     let unknown_id = UserId::parse(&uuid::Uuid::new_v4().to_string()).unwrap();
 
     // Unknown, unadopted (even with link_mapping configured), and Owner-removed
-    // targets all fail with NotFound and zero writes across all three update APIs.
+    // targets all fail with NotFound and zero writes across all update APIs and
+    // suspend_user.
     let before_not_found = db_snapshot(&f.base.database).await;
     for (label, target_id) in [
         ("unknown user", &unknown_id),
@@ -1954,6 +1960,15 @@ async fn update_refuses_invisible_targets_preserves_name_id_and_retires_sessions
                 Err(DirectoryProvisioningError::NotFound)
             ),
             "{label}: update_user_with must return NotFound"
+        );
+        assert!(
+            matches!(
+                name_id_wf
+                    .suspend_user(target_id, req(Some("DELETE"), 33, &t))
+                    .await,
+                Err(DirectoryProvisioningError::NotFound)
+            ),
+            "{label}: suspend_user must return NotFound"
         );
     }
     assert_eq!(db_snapshot(&f.base.database).await, before_not_found);
@@ -2102,6 +2117,660 @@ async fn update_refuses_invisible_targets_preserves_name_id_and_retires_sessions
         assert!(reactivated.active);
         assert!(!push.remove(&member_auth, &push_url).await.unwrap());
     }
+}
+
+// Catches: suspend_user failing to retire grants/sessions/notifications or
+// hiding the suspended User from get_user; Owner removal not refusing active
+// Directory Users with zero writes or not hiding removed Users as NotFound; or
+// later create_user failing to re-add onto the preserved UserId with fresh
+// Member role and zero restored Workspace Memberships/Accounts/Tools.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end suspend -> Owner remove -> NotFound -> re-add lifecycle journey"
+)]
+async fn suspend_owner_remove_and_readd_preserves_user_id_with_zero_restored_work() {
+    let f = DirectoryFixture::new().await;
+    let (_push_dir, push) = f.base.web_push();
+    let t = trace('6');
+    let workflow = f.workflow(Some(DirectoryLinkMapping {
+        directory_kind: DirectoryIdentifierKind::UserName,
+        target: DirectorySignInTarget::OidcSubject {
+            issuer: ISSUER.to_owned(),
+        },
+    }));
+
+    // 1. Directory creates Member, Member signs in via Directory-first match,
+    // joins Workspace, connects Provider Account, saves Private Tool, and holds
+    // active Refresh Grant, Web Session, and Web Push subscription.
+    let created = workflow
+        .create_user(
+            DirectoryUserInput {
+                user_name: "katherine@example.test",
+                external_id: Some("ext-katherine"),
+                display_name: Some("Katherine Johnson"),
+                given_name: Some("Katherine"),
+                family_name: Some("Johnson"),
+                email: Some("katherine@example.test"),
+                active: true,
+            },
+            req(Some("POST"), 700, &t),
+        )
+        .await
+        .unwrap();
+    let original_id = created.user_id.clone();
+
+    let dir_login = UserDirectory::new(f.base.database.clone())
+        .with_directory_join(DirectoryIdentifierKind::UserName, Arc::new(|| true));
+    assert_eq!(
+        dir_login
+            .provision_login(
+                VerifiedLogin::oidc(
+                    ISSUER,
+                    "katherine@example.test",
+                    Some("Katherine"),
+                    UnixNanos::new(705),
+                )
+                .with_profile(VerifiedUserProfile::new(
+                    Some("IdP Katherine"),
+                    Some("idp@example.test"),
+                    Some(true),
+                    None,
+                )),
+            )
+            .await
+            .unwrap(),
+        LoginProvisioning::Provisioned(original_id.clone())
+    );
+    let member = f
+        .organization
+        .resolve_user_authority(&original_id)
+        .await
+        .unwrap();
+    f.workspaces
+        .set_membership(
+            &change(&f.owner),
+            &f.workspace,
+            &member,
+            WorkspaceRole::Member,
+        )
+        .await
+        .unwrap();
+    let account_scope = ConnectedScope::new(
+        f.base.database.clone(),
+        f.workspaces.clone(),
+        &f.owner,
+        &member,
+        &f.workspace,
+    )
+    .await;
+    let private_tools = f.base.private_tools();
+    let tool_path = PrivateToolPath::parse("orbit").unwrap();
+    let _saved_tool = private_tools
+        .save(
+            &PrivateToolChangeContext::new(
+                AuthenticatedPrincipal::user(member.clone()),
+                UnixNanos::new(710),
+                trace('7'),
+            ),
+            &f.workspace,
+            PrivateToolSave::new(
+                tool_path.clone(),
+                AuthoredToolDescription::parse("Trajectory helper").unwrap(),
+                AuthoredToolSource::parse("export default () => 42;").unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+    let (jwt, rt) = f.issue_tokens(&original_id, AccessTarget::Reef).await;
+    let (_, session_rt) = f.issue_tokens(&original_id, AccessTarget::Reef).await;
+    let session = f
+        .tokens
+        .start_web_session(
+            &session_rt,
+            &f.client,
+            Duration::from_hours(1),
+            f.clock.now(),
+        )
+        .await
+        .unwrap();
+    let push_url = "https://fcm.googleapis.com/send/katherine";
+    f.base
+        .register_web_push(&push, &member, push_url, f.clock.now())
+        .await;
+
+    // 2. While active, Owner removal is refused (`DirectoryManagedUserActive`)
+    // with zero writes.
+    let access_lifecycle =
+        AccessLifecycleModule::new(f.base.database.clone(), f.workspaces.clone())
+            .with_directory_provisioning(DirectoryProvisioning::Configured);
+    let before_active_remove = db_snapshot(&f.base.database).await;
+    assert!(matches!(
+        access_lifecycle
+            .remove_organization_member(&change(&f.owner), &original_id, &IfMatch::any(), None)
+            .await,
+        Err(Error::Workspace(
+            coral_workspace::Error::DirectoryManagedUserActive
+        ))
+    ));
+    assert_eq!(db_snapshot(&f.base.database).await, before_active_remove);
+
+    // 3. Directory suspends User (`suspend_user`, e.g. HTTP DELETE).
+    let suspended = workflow
+        .suspend_user(&original_id, req(Some("DELETE"), 720, &t))
+        .await
+        .unwrap();
+    assert_eq!(suspended.user_id, original_id);
+    assert!(!suspended.active);
+    assert_eq!(workflow.get_user(&original_id).await.unwrap(), suspended);
+    assert_eq!(
+        f.tokens
+            .refresh(
+                &rt,
+                RefreshRequest {
+                    client: &f.client,
+                    resource: None,
+                    audience: None,
+                },
+                f.clock.now(),
+            )
+            .await
+            .err(),
+        Some(TokenRefusal::InvalidGrant)
+    );
+    assert_eq!(
+        f.tokens
+            .web_session_token(session.handle.expose(), &f.client, f.clock.now())
+            .await
+            .err(),
+        Some(TokenRefusal::InvalidGrant)
+    );
+    assert_eq!(
+        f.authentication
+            .authenticate_user(Some(&jwt), PrivateAudience::Reef.as_str())
+            .await
+            .unwrap_err(),
+        AuthenticationError::Unauthenticated
+    );
+    // Reactivating via patch restores access (leaving work intact and never
+    // reviving retired grants, sessions, or subscriptions), then deactivating
+    // via patch retires newly issued grants/sessions/subscriptions too.
+    let reactivated = workflow
+        .patch_user(
+            &original_id,
+            &DirectoryUserPatch {
+                active: Some(true),
+                ..DirectoryUserPatch::default()
+            },
+            req(Some("PATCH"), 722, &t),
+        )
+        .await
+        .unwrap();
+    assert!(reactivated.active);
+    account_scope.assert_unchanged(&member).await;
+    assert_eq!(
+        private_tools
+            .get(
+                &AuthenticatedPrincipal::user(member.clone()),
+                &f.workspace,
+                &tool_path,
+            )
+            .await
+            .unwrap()
+            .path(),
+        &tool_path
+    );
+    assert!(!push.remove(&member, push_url).await.unwrap());
+    let (_, rt2) = f.issue_tokens(&original_id, AccessTarget::Reef).await;
+    f.base
+        .register_web_push(&push, &member, push_url, f.clock.now())
+        .await;
+    let suspended = workflow
+        .patch_user(
+            &original_id,
+            &DirectoryUserPatch {
+                active: Some(false),
+                ..DirectoryUserPatch::default()
+            },
+            req(Some("PATCH"), 723, &t),
+        )
+        .await
+        .unwrap();
+    assert!(!suspended.active);
+    assert_eq!(
+        f.tokens
+            .refresh(
+                &rt2,
+                RefreshRequest {
+                    client: &f.client,
+                    resource: None,
+                    audience: None,
+                },
+                f.clock.now(),
+            )
+            .await
+            .err(),
+        Some(TokenRefusal::InvalidGrant)
+    );
+
+    // Idempotent second suspend_user succeeds without emitting a duplicate event.
+    let events_after_first_suspend = f
+        .organization
+        .list_lifecycle_events(&f.owner)
+        .await
+        .unwrap()
+        .len();
+    let suspended_again = workflow
+        .suspend_user(&original_id, req(Some("DELETE"), 725, &t))
+        .await
+        .unwrap();
+    assert_eq!(suspended_again, suspended);
+    assert_eq!(
+        f.organization
+            .list_lifecycle_events(&f.owner)
+            .await
+            .unwrap()
+            .len(),
+        events_after_first_suspend
+    );
+
+    // 4. Owner removes the suspended User.
+    access_lifecycle
+        .remove_organization_member(&change(&f.owner), &original_id, &IfMatch::any(), None)
+        .await
+        .unwrap();
+
+    // Now the Owner-removed User is NotFound to get/replace/patch/suspend with
+    // zero writes and omitted from list_users.
+    let before_removed_ops = db_snapshot(&f.base.database).await;
+    assert!(matches!(
+        workflow.get_user(&original_id).await,
+        Err(DirectoryProvisioningError::NotFound)
+    ));
+    assert_eq!(
+        workflow
+            .list_users(&DirectoryUserFilter::default(), 0, 50)
+            .await
+            .unwrap()
+            .total_results,
+        0
+    );
+    assert!(matches!(
+        workflow
+            .replace_user(
+                &original_id,
+                DirectoryUserInput {
+                    user_name: "katherine@example.test",
+                    external_id: Some("ext-katherine"),
+                    display_name: Some("Katherine"),
+                    given_name: None,
+                    family_name: None,
+                    email: Some("katherine@example.test"),
+                    active: true,
+                },
+                req(Some("PUT"), 730, &t),
+            )
+            .await,
+        Err(DirectoryProvisioningError::NotFound)
+    ));
+    assert!(matches!(
+        workflow
+            .patch_user(
+                &original_id,
+                &DirectoryUserPatch {
+                    active: Some(true),
+                    ..DirectoryUserPatch::default()
+                },
+                req(Some("PATCH"), 731, &t),
+            )
+            .await,
+        Err(DirectoryProvisioningError::NotFound)
+    ));
+    assert!(matches!(
+        workflow
+            .suspend_user(&original_id, req(Some("DELETE"), 732, &t))
+            .await,
+        Err(DirectoryProvisioningError::NotFound)
+    ));
+    assert_eq!(db_snapshot(&f.base.database).await, before_removed_ops);
+
+    // 5. Directory re-adds via preserved identifier (case-different user_name,
+    // clearing external_id, fresh email/profile): preserves UserId, creates
+    // fresh Member Membership, and restores ZERO Workspace Memberships,
+    // Provider Accounts, or Private Tools.
+    let readded = workflow
+        .create_user(
+            DirectoryUserInput {
+                user_name: "KATHERINE@EXAMPLE.TEST",
+                external_id: None,
+                display_name: Some("Katherine Readded"),
+                given_name: Some("Katherine"),
+                family_name: Some("Readded"),
+                email: Some("katherine.readded@example.test"),
+                active: true,
+            },
+            req(Some("POST"), 740, &t),
+        )
+        .await
+        .unwrap();
+    assert_eq!(readded.user_id, original_id);
+    assert_eq!(readded.user_name, "KATHERINE@EXAMPLE.TEST");
+    assert_eq!(readded.external_id, None);
+    assert_eq!(readded.display_name.as_deref(), Some("Katherine Readded"));
+    assert_eq!(
+        readded.email.as_deref(),
+        Some("katherine.readded@example.test")
+    );
+    assert!(readded.active);
+    assert_eq!(readded.created_at, UnixNanos::new(700));
+    assert_eq!(readded.updated_at, UnixNanos::new(740));
+    assert_eq!(workflow.get_user(&original_id).await.unwrap(), readded);
+
+    let readded_authority = f
+        .organization
+        .resolve_user_authority(&original_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        readded_authority.organization_role(),
+        Some(OrganizationRole::Member)
+    );
+    assert!(
+        f.workspaces
+            .list(&readded_authority)
+            .await
+            .unwrap()
+            .is_empty(),
+        "re-added User must have zero restored Workspace Memberships"
+    );
+    // Even if an Owner explicitly invites the re-added User back into the same
+    // Workspace on their preserved UserId, deleted Provider Accounts and
+    // Private Tools must stay gone.
+    f.workspaces
+        .set_membership(
+            &change(&f.owner),
+            &f.workspace,
+            &readded_authority,
+            WorkspaceRole::Member,
+        )
+        .await
+        .unwrap();
+    account_scope.assert_retired(&readded_authority).await;
+    assert!(
+        matches!(
+            private_tools
+                .get(
+                    &AuthenticatedPrincipal::user(readded_authority),
+                    &f.workspace,
+                    &tool_path,
+                )
+                .await,
+            Err(coral_tools::Error::NotFound(AuthoredToolKind::Private))
+        ),
+        "re-added User must have zero restored Private Tools"
+    );
+}
+
+// Catches: re-add merging distinct Owner-removed Users, silently dropping
+// cleared fields from lifecycle events, recycling a removed User's sign-in
+// link across ExternalId or foreign OIDC issuers, or failing to re-add a
+// removed sign-in-only User onto their preserved UserId.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "covers re-add cross-user, external_id, recycled user_name, foreign OIDC issuer, and sign-in-only re-add cases"
+)]
+async fn readd_removed_user_enforces_identity_conflicts_and_clears_omitted_fields() {
+    let f = DirectoryFixture::new().await;
+    let t = trace('8');
+    let workflow = f.workflow(Some(DirectoryLinkMapping {
+        directory_kind: DirectoryIdentifierKind::UserName,
+        target: DirectorySignInTarget::OidcSubject {
+            issuer: ISSUER.to_owned(),
+        },
+    }));
+    let access_lifecycle =
+        AccessLifecycleModule::new(f.base.database.clone(), f.workspaces.clone())
+            .with_directory_provisioning(DirectoryProvisioning::Configured);
+
+    let rem_a = workflow
+        .create_user(
+            DirectoryUserInput {
+                user_name: "removed.a@example.test",
+                external_id: Some("ext-rem-a"),
+                display_name: Some("Rem A"),
+                given_name: None,
+                family_name: None,
+                email: Some("removed.a@example.test"),
+                active: false,
+            },
+            req(Some("POST"), 750, &t),
+        )
+        .await
+        .unwrap();
+    let rem_b = workflow
+        .create_user(
+            DirectoryUserInput {
+                user_name: "removed.b@example.test",
+                external_id: Some("ext-rem-b"),
+                display_name: Some("Rem B"),
+                given_name: None,
+                family_name: None,
+                email: Some("removed.b@example.test"),
+                active: false,
+            },
+            req(Some("POST"), 751, &t),
+        )
+        .await
+        .unwrap();
+    for removed in [&rem_a.user_id, &rem_b.user_id] {
+        access_lifecycle
+            .remove_organization_member(&change(&f.owner), removed, &IfMatch::any(), None)
+            .await
+            .unwrap();
+    }
+
+    // Mismatched removed Users (user_name matches rem_a, external_id matches rem_b) -> Conflict.
+    let before_cross = db_snapshot(&f.base.database).await;
+    assert!(matches!(
+        workflow
+            .create_user(
+                DirectoryUserInput {
+                    user_name: "removed.a@example.test",
+                    external_id: Some("ext-rem-b"),
+                    display_name: Some("Cross"),
+                    given_name: None,
+                    family_name: None,
+                    email: Some("cross@example.test"),
+                    active: true,
+                },
+                req(Some("POST"), 760, &t),
+            )
+            .await,
+        Err(DirectoryProvisioningError::Conflict(_))
+    ));
+    assert_eq!(db_snapshot(&f.base.database).await, before_cross);
+
+    // Re-add `rem_a` by preserved `external_id` with a new `user_name`,
+    // clearing its previous `display_name` (and verifying the cleared path is
+    // recorded on the Directory lifecycle event) with `active = false`.
+    let readded_a = workflow
+        .create_user(
+            DirectoryUserInput {
+                user_name: "renamed.a@example.test",
+                external_id: Some("ext-rem-a"),
+                display_name: None,
+                given_name: None,
+                family_name: None,
+                email: Some("renamed.a@example.test"),
+                active: false,
+            },
+            req(Some("POST"), 765, &t),
+        )
+        .await
+        .unwrap();
+    assert_eq!(readded_a.user_id, rem_a.user_id);
+    assert!(!readded_a.active);
+    assert_eq!(readded_a.display_name, None);
+    let readd_a_events = f
+        .organization
+        .list_lifecycle_events(&f.owner)
+        .await
+        .unwrap();
+    let last_readd_a = readd_a_events
+        .iter()
+        .find(|e| {
+            e.target_user_id == rem_a.user_id
+                && e.occurred_at == UnixNanos::new(765)
+                && e.action.channel() == Some(CHANNEL)
+        })
+        .expect("re-add Directory lifecycle event recorded");
+    assert!(
+        last_readd_a
+            .action
+            .changed_field_paths()
+            .contains(&"display_name"),
+        "re-add clearing previously stored display_name must record it on the lifecycle event"
+    );
+
+    // Recycled `user_name` with a different `external_id` (or with `external_id`
+    // absent under `link_by = ExternalId` when the removed User holds a
+    // preserved sign-in identifier) must refuse with `Conflict` and zero writes.
+    let ext_workflow = f.workflow(Some(DirectoryLinkMapping {
+        directory_kind: DirectoryIdentifierKind::ExternalId,
+        target: DirectorySignInTarget::OidcSubject {
+            issuer: ISSUER.to_owned(),
+        },
+    }));
+    let ext_removed_member = f
+        .provision_oidc("ext-recycled-1", "recycled.old@example.test", 766)
+        .await;
+    let ext_adopted = ext_workflow
+        .create_user(
+            DirectoryUserInput {
+                user_name: "recycled@example.test",
+                external_id: Some("ext-recycled-1"),
+                display_name: Some("Original Recycled"),
+                given_name: None,
+                family_name: None,
+                email: Some("recycled.old@example.test"),
+                active: false,
+            },
+            req(Some("POST"), 767, &t),
+        )
+        .await
+        .unwrap();
+    assert_eq!(&ext_adopted.user_id, ext_removed_member.user_id());
+    access_lifecycle
+        .remove_organization_member(
+            &change(&f.owner),
+            &ext_adopted.user_id,
+            &IfMatch::any(),
+            None,
+        )
+        .await
+        .unwrap();
+    // Removed OIDC User from a different OIDC issuer must also be refused.
+    let foreign_removed = f
+        .provision_oidc_under(
+            "https://other-idp.example.test",
+            "removed.foreign@example.test",
+            "removed.foreign@example.test",
+            767,
+        )
+        .await;
+    access_lifecycle
+        .remove_organization_member(
+            &change(&f.owner),
+            foreign_removed.user_id(),
+            &IfMatch::any(),
+            None,
+        )
+        .await
+        .unwrap();
+
+    let before_recycled = db_snapshot(&f.base.database).await;
+    for (label, next_ext) in [
+        ("different external_id", Some("ext-recycled-2")),
+        ("omitted external_id under ExternalId link_by", None),
+    ] {
+        assert!(
+            matches!(
+                ext_workflow
+                    .create_user(
+                        DirectoryUserInput {
+                            user_name: "recycled@example.test",
+                            external_id: next_ext,
+                            display_name: Some("New Person"),
+                            given_name: None,
+                            family_name: None,
+                            email: Some("recycled.new@example.test"),
+                            active: true,
+                        },
+                        req(Some("POST"), 768, &t),
+                    )
+                    .await,
+                Err(DirectoryProvisioningError::Conflict(_))
+            ),
+            "{label}: recycled user_name must not reactivate removed User's sign-in link"
+        );
+    }
+    assert!(matches!(
+        workflow
+            .create_user(
+                DirectoryUserInput {
+                    user_name: "removed.foreign@example.test",
+                    external_id: None,
+                    display_name: Some("Foreign Removed"),
+                    given_name: None,
+                    family_name: None,
+                    email: Some("removed.foreign@example.test"),
+                    active: true,
+                },
+                req(Some("POST"), 769, &t),
+            )
+            .await,
+        Err(DirectoryProvisioningError::Conflict(
+            "matched sign-in User belongs to a different OIDC issuer"
+        ))
+    ));
+    assert_eq!(db_snapshot(&f.base.database).await, before_recycled);
+
+    // Owner-removed sign-in-only User (never Directory-managed before) is
+    // re-added onto their preserved UserId via `link_by`.
+    let removed_sign_in = f
+        .provision_oidc(
+            "removed.signin@example.test",
+            "removed.signin@example.test",
+            770,
+        )
+        .await;
+    access_lifecycle
+        .remove_organization_member(
+            &change(&f.owner),
+            removed_sign_in.user_id(),
+            &IfMatch::any(),
+            None,
+        )
+        .await
+        .unwrap();
+    let readded_sign_in = workflow
+        .create_user(
+            DirectoryUserInput {
+                user_name: "removed.signin@example.test",
+                external_id: Some("ext-signin-readd"),
+                display_name: Some("SignIn Readded"),
+                given_name: None,
+                family_name: None,
+                email: Some("removed.signin@example.test"),
+                active: true,
+            },
+            req(Some("POST"), 775, &t),
+        )
+        .await
+        .unwrap();
+    assert_eq!(&readded_sign_in.user_id, removed_sign_in.user_id());
+    assert!(readded_sign_in.active);
 }
 
 // Catches: DirectoryProvisioningError failing to expose wrapped database or
