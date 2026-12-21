@@ -143,7 +143,7 @@ Controls GitHub release checks shown to [organization owners](/learn/access-cont
 
 | Key | Description | Required | Default |
 | --- | --- | --- | --- |
-| `check` | Checks `api.github.com` at startup and every 6 hours for a newer Coral release (subject to `[outbound]`). | No | `false` |
+| `check` | Periodically checks `api.github.com` for a newer Coral release (subject to `[outbound]`). | No | `false` |
 
 ### `[license]` {#license}
 
@@ -186,7 +186,7 @@ Defines connections to external [secret stores](/learn/access-control#secret-sto
 
 | Key | Description | Required | Default |
 | --- | --- | --- | --- |
-| `name` | Stable store name: up to 64 lowercase letters, digits, `-`, or `_`, starting with a letter or digit (max 58 chars for `aws-secrets-manager`). | Yes | N/A |
+| `name` | Stable lowercase identifier for the store. | Yes | N/A |
 | `kind` | Store kind: `env` (Community), `kv-v2` (Enterprise), or `aws-secrets-manager` (Enterprise). | Yes | N/A |
 
 #### `kind = "env"` {#read-from-environment-variables}
@@ -430,7 +430,7 @@ Environment variables read at startup by the [Coral UI](/learn/programs-and-runs
 | `CORAL_WEB_SESSION_COOKIE_NAME` | Session cookie name (auto-prefixed with `__Host-` over HTTPS). | `coral_web_session` |
 | `HOST` | Bind address (must be loopback when `CORAL_WEB_AUTH_MODE=disabled`). | `0.0.0.0` (`127.0.0.1` with `disabled`) |
 | `PORT` | Listen port. | `3000` |
-| `AGENTS_WITH_AVAILABLE_PLUGINS` | Comma-separated list of up to 8 MCP client names (≤ 32 chars each) advertised as having a Coral plugin. | None |
+| `AGENTS_WITH_AVAILABLE_PLUGINS` | Comma-separated list of MCP client names advertised as having a Coral plugin. | None |
 
 ### Web UI OpenTelemetry variables {#web-otel}
 

@@ -38,10 +38,10 @@ At startup, Coral logs the customer name and expiry date. If the License is inva
 
 An AWS Marketplace Agreement from the Coral Enterprise Edition listing enables the Enterprise Edition without a License via [`[license.aws_marketplace]`](/reference/configuration#license-aws_marketplace).
 
-- At startup and every hour, one Coral instance checks your agreement with AWS License Manager and stores the agreement end date in Coral's database.
+- At startup and periodically afterward, one Coral instance checks your agreement with AWS License Manager and stores the agreement end date in Coral's database.
 - See [Install from AWS Marketplace](/guides/install-from-aws-marketplace) for IAM and network prerequisites.
 - Covers every Coral build released on or before the agreement's end date, like a Commercial License.
-- Renewals take effect automatically on the next hourly check without restarting. Starting 60 days before the end date, Coral logs a warning at startup and on each check.
+- Renewals take effect automatically without restarting. As the end date approaches, Coral logs a warning at startup and on each check.
 - If a startup check fails, Coral starts using the last saved end date if it covers the build. Otherwise Coral refuses to start. A refused Marketplace setting (such as a wrong product ID) stops startup even when a saved end date or a License covers the build.
 
 ## Kinds of License {#kinds-of-license}
@@ -52,12 +52,12 @@ Every License is either a Commercial License or an Evaluation License.
 
 - Covers every Coral build whose release date is on or before the License's expiry date, regardless of the current clock.
 - Covered builds continue running as Enterprise Edition after expiry; newer builds refuse to start until you renew.
-- Logs a warning at startup starting 60 days before expiry.
+- Logs a warning at startup as expiry approaches.
 
 ### Evaluation License {#evaluation-license}
 
 - Enables the Enterprise Edition only until the end of its expiry date (UTC) on the clock and only for builds released on or before that date.
-- When the expiry passes on the clock, every running Coral instance stops within one minute and refuses to restart with that License.
+- When the expiry passes on the clock, every running Coral instance stops and refuses to restart with that License.
 - Logs the expiry date as a warning at every startup.
 
 ## Running without a License {#run-without-a-license}

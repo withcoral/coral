@@ -44,7 +44,7 @@ JavaScript is valid input. TypeScript types guide authoring without adding runti
 
 An MCP request can time out or drop while a multi-step script is waiting on a slow API or human review.
 
-A **run** is one durable, server-side execution of an accepted program, identified by a four-word run identifier such as `height-word-database-library`.
+A **run** is one durable, server-side execution of an accepted program, identified by a run ID.
 
 - A run executes on Coral, not inside the agent. If the agent disconnects, the run continues until it completes, is canceled, or hits its deadline.
 - Each tool call inside a run is one **tool invocation**. Coral never retries a tool automatically.
@@ -59,7 +59,7 @@ A **run** is one durable, server-side execution of an accepted program, identifi
 
 A single user question often takes several runs: one to search for tools, one to inspect data, and one to take action.
 
-A **task** groups related runs toward one declared goal, identified by a four-word task identifier such as `random-big-business-store`.
+A **task** groups related runs toward one declared goal, identified by a task ID.
 
 - On the first [`exec`](/reference/mcp-tools#exec) call, the agent supplies a `goal` and Coral creates a task.
 - Later [`exec`](/reference/mcp-tools#exec) calls pass that `task_id` to attach follow-up runs to the same task.
@@ -82,6 +82,6 @@ See the [MCP tools reference](/reference/mcp-tools) for all five tools ([`exec`]
 
 Agents interact through MCP, while people need a browser interface to manage workspaces and review activity.
 
-The **Coral UI** is Coral's web interface, bundled in both the desktop app and shared server deployments (`coral-web`). People use it to manage providers, inspect runs and tasks, and review workspace activity over the last 24 hours, 7 days, or 30 days. Agents never use the Coral UI.
+The **Coral UI** is Coral's web interface, bundled in both the desktop app and shared server deployments (`coral-web`). People use it to manage providers, inspect runs and tasks, and review recent workspace activity. Agents never use the Coral UI.
 
 Next, [Principals, roles, and access control](/learn/access-control) explains who can run what, whose credentials Coral sends, and how approvals work.

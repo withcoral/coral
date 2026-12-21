@@ -275,7 +275,7 @@ Default replicas (`2` each): `coral` (`500m` CPU, `2Gi` memory), `coral-web` (`2
 
 ## Upgrade {#upgrade}
 
-See [Upgrade Coral on Kubernetes](/guides/upgrade-coral#kubernetes) for backup, `helm upgrade`, and rollback steps. Ensure `coral.terminationGracePeriodSeconds` exceeds `coral.stopDelaySeconds` (15s) + `shutdown_drain_seconds` (30s) + 6s, and raise `coral.probes.startup.failureThreshold` if migrations take longer than 15 minutes.
+See [Upgrade Coral on Kubernetes](/guides/upgrade-coral#kubernetes) for backup, `helm upgrade`, and rollback steps. Ensure `coral.terminationGracePeriodSeconds` exceeds your stop delay and shutdown drain time, and raise `coral.probes.startup.failureThreshold` if migrations take longer than 15 minutes.
 
 ## Observability {#observability}
 

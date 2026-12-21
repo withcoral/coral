@@ -179,7 +179,7 @@ Requires the [Enterprise Edition](/reference/editions) on Coral 1.14.0+, shared 
 
 ## Rotate SAML signing certificates {#rotate-signing-certificates}
 
-Coral logs warnings at startup for certificates in `certificates` that are expired or expire within 30 days. At sign-in, Coral ignores certificates embedded in SAML responses. To rotate with zero downtime:
+Coral logs warnings at startup for certificates in `certificates` that are expired or expiring soon. At sign-in, Coral ignores certificates embedded in SAML responses. To rotate with zero downtime:
 
 1. Append the new PEM certificate as the second entry in `certificates` and restart Coral.
 2. Switch signing to the new certificate at your identity provider.
@@ -198,7 +198,7 @@ Coral logs every refusal at `warn` with `error.type` set to the code and shows t
 | Code | Cause | Fix |
 | --- | --- | --- |
 | `saml_needs_enterprise` | Running Community Edition without a License. | Configure [`[license]`](/reference/configuration#license) and restart. |
-| `saml_no_sign_in` | Expired (>5 min), replayed, cross-browser, or cookie-blocked sign-in. | Restart sign-in in the same browser; confirm HTTPS and shared [`[auth.session]`](/reference/configuration#auth-session) signing key across Coral instances. |
+| `saml_no_sign_in` | Expired, replayed, cross-browser, or cookie-blocked sign-in. | Restart sign-in in the same browser; confirm HTTPS and shared [`[auth.session]`](/reference/configuration#auth-session) signing key across Coral instances. |
 | `saml_not_requested` | Identity-provider-initiated POST without [`[listeners.web]`](/reference/configuration#listeners-web). | Set `[listeners.web].public_url` or start sign-in from Coral. |
 | `saml_malformed` | Invalid HTTP-POST `SAMLResponse`, XML, or missing `AuthnStatement`. | Use SAML 2.0 HTTP-POST with one unencrypted assertion. |
 | `saml_status` | Non-`Success` SAML `StatusCode`. | Check your identity provider's sign-in logs (assignment or MFA policy). |
@@ -209,9 +209,9 @@ Coral logs every refusal at `warn` with `error.type` set to the code and shows t
 | `saml_issuer` | `Issuer` does not match `idp_entity_id`. | Match `idp_entity_id` verbatim (scheme and trailing slash). |
 | `saml_recipient` | `Recipient` or `Destination` does not match ACS URL. | Set ACS/Recipient URL to `<listeners.auth.public_url>/auth/saml/acs` with no trailing slash. |
 | `saml_request_id` | `InResponseTo` missing or mismatched. | Ensure your identity provider echoes `AuthnRequest` `ID` into `InResponseTo`. |
-| `saml_validity` | Clock outside `NotBefore`/`NotOnOrAfter` (>60s skew) or non-UTC time. | Sync clocks with NTP and send UTC (`...Z`) timestamps. |
+| `saml_validity` | Clock outside `NotBefore`/`NotOnOrAfter` or non-UTC time. | Sync clocks with NTP and send UTC (`...Z`) timestamps. |
 | `saml_audience` | Missing or wrong `AudienceRestriction`, or unsupported condition (`OneTimeUse`, `ProxyRestriction`). | Set Audience URI to `<listeners.auth.public_url>/auth/saml/metadata` and remove unsupported conditions. |
-| `saml_name_id` | Missing, encrypted, `transient`, oversized (>1024 B), or qualifier-mismatched `NameID`. | Send a persistent unencrypted `NameID`. |
+| `saml_name_id` | Missing, encrypted, `transient`, oversized, or qualifier-mismatched `NameID`. | Send a persistent unencrypted `NameID`. |
 | `not_invited` | `admission = "invited"` found no matching member or invitation. | Invite the person in **Settings → Members**. |
 
 <div id="common-issues" />
