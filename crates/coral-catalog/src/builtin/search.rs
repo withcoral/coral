@@ -24,7 +24,7 @@ use crate::{ToolHints, ToolPresentation};
 pub(super) const NEEDS: WorkspaceAction = WorkspaceAction::Inspect;
 
 /// The most Call Paths one exact lookup names.
-pub const SEARCH_PATHS_MAX: usize = 10;
+pub const SEARCH_PATHS_MAX: usize = 32;
 /// The longest Call Path an exact lookup accepts, in UTF-8 bytes.
 pub const SEARCH_PATH_MAX_BYTES: usize = 1024;
 /// The most namespaces one `provider` filter names.
@@ -121,7 +121,7 @@ struct QueryInput {
     offset: Option<u32>,
 }
 
-/// The exact descriptions of 1 to 10 Call Paths.
+/// The exact descriptions of 1 to [`SEARCH_PATHS_MAX`] Call Paths.
 #[derive(JsonSchema)]
 #[schemars(inline, deny_unknown_fields, description = "")]
 #[expect(
@@ -130,10 +130,12 @@ struct QueryInput {
 )]
 struct PathsInput {
     #[schemars(
-        length(min = 1, max = 10),
+        length(min = 1, max = SEARCH_PATHS_MAX),
         inner(length(max = SEARCH_PATH_MAX_BYTES)),
-        description = "1 to 10 complete call paths to read exactly, each at most 1024 UTF-8 \
-                       bytes, such as coral.providers.github.repos.get."
+        description = format!(
+            "1 to {SEARCH_PATHS_MAX} complete call paths to read exactly, each at most \
+             {SEARCH_PATH_MAX_BYTES} UTF-8 bytes, such as coral.providers.github.repos.get."
+        )
     )]
     paths: Vec<String>,
 }
@@ -603,14 +605,15 @@ pub struct SearchRetrieverCoverage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[schemars(deny_unknown_fields, description = "")]
 pub struct PathsResult {
-    /// One description for each path the caller can call, in the order named.
+    /// One description for each unique path the caller can call, in first-seen order.
     #[schemars(
-        description = "The exact description of each path you can call, in the order \
-                       you named them."
+        description = "The exact description of each unique path you can call, in first-seen order."
     )]
     pub descriptions: Vec<Description>,
-    /// Each path that names nothing the caller can call.
-    #[schemars(description = "The paths that name nothing you can call.")]
+    /// Each unique path that names nothing the caller can call, in first-seen order.
+    #[schemars(
+        description = "The unique paths that name nothing you can call, in first-seen order."
+    )]
     pub missing: Vec<MissingPath>,
 }
 
@@ -1053,6 +1056,21 @@ pub(super) mod tests {
             (json!({ "paths": ["a", past_limit] }), false),
             (json!({ "paths": [at_limit], "types": ["T"] }), true),
             (json!({ "paths": [past_limit], "types": ["T"] }), false),
+        ]);
+    }
+
+    // Catches: a schema whose maxItems drifts from SEARCH_PATHS_MAX, so a
+    // typed Program or schema validator disagrees with Coral's parser.
+    #[test]
+    fn the_schema_bounds_the_path_count_as_coral_reads_it() {
+        schema_and_parser_agree(&[
+            (json!({ "paths": [] }), false),
+            (json!({ "paths": ["a"] }), true),
+            (json!({ "paths": vec!["a"; super::SEARCH_PATHS_MAX] }), true),
+            (
+                json!({ "paths": vec!["a"; super::SEARCH_PATHS_MAX + 1] }),
+                false,
+            ),
         ]);
     }
 

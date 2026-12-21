@@ -21,8 +21,9 @@ use super::plan::QueryPlan;
 use super::repository;
 use super::vector_list::{self, Merged, VectorList};
 use super::{
-    Answer, EntityRef, EntityRetriever, Hydrated, LexicalReason, Listing, Mark, QueryError,
-    QueryRequest, RequestContext, RetrievalError, Semantic, ToolRef, WindowEntry, count,
+    Answer, EntityRef, EntityRetriever, Hydrated, LexicalReason, Listing, LookupCache, Mark,
+    QueryError, QueryRequest, RequestContext, RetrievalError, Semantic, ToolRef, WindowEntry,
+    count,
 };
 use crate::eligibility::tool_approval;
 use crate::hit::{HitMaterial, hit_text};
@@ -241,13 +242,35 @@ impl EntityRetriever for ToolRetriever {
         transaction: &mut Transaction<'_>,
         context: RequestContext<'_>,
         call_path: &CallPath,
+        cache: &mut LookupCache,
     ) -> Result<Option<ExactAuthoringDescription>, Error> {
-        Ok(
-            describe_tools(transaction, context, std::slice::from_ref(call_path))
-                .await?
-                .pop()
-                .map(ExactAuthoringDescription::tool),
+        let Some((call_root, relative_path)) =
+            ProviderCallRoot::split_call_path(call_path.as_str())
+        else {
+            return Ok(None);
+        };
+        match call_root {
+            ProviderCallRoot::Owner(_) | ProviderCallRoot::Builtin => {}
+            ProviderCallRoot::Private | ProviderCallRoot::Shared => return Ok(None),
+        }
+        let Some(provider) = cache
+            .visible_provider(transaction, context, &call_root)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let Some(material) = coral_provider::tool_material_by_relative_path_in_transaction(
+            transaction,
+            &provider,
+            relative_path,
         )
+        .await?
+        else {
+            return Ok(None);
+        };
+        let rules = cache.rules(transaction, context.workspace_id).await?;
+        Ok(describe_material(context, &material, &rules, call_path)?
+            .map(ExactAuthoringDescription::tool))
     }
 }
 

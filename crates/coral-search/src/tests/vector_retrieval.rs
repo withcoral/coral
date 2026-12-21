@@ -1502,8 +1502,11 @@ impl EntityRetriever for LosesNearestTool {
         transaction: &mut Transaction<'_>,
         context: RequestContext<'_>,
         call_path: &CallPath,
+        cache: &mut crate::retriever::LookupCache,
     ) -> Result<Option<ExactAuthoringDescription>, Error> {
-        self.0.describe(transaction, context, call_path).await
+        self.0
+            .describe(transaction, context, call_path, cache)
+            .await
     }
 }
 

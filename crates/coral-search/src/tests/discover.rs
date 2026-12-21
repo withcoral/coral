@@ -514,3 +514,127 @@ async fn a_missing_private_path_names_the_callers_own_nearest_private_tools() {
         "only the caller's own Private Tools, never the Agent's"
     );
 }
+
+// Catches: duplicate Call Paths repeating DB reads or returning duplicate
+// descriptions/missing entries instead of deduplicating in first-seen order.
+#[tokio::test]
+async fn a_lookup_deduplicates_repeated_paths_in_first_seen_order_without_extra_queries() {
+    let fixture = TestModules::new().await;
+    let scope = TracerScope::new(&fixture).await;
+    let absent = "coral.providers.weather.getForecasts";
+    let malformed = "coral.providers.weather.get-forecast";
+
+    let before_unique = fixture.fixture.statements_sent();
+    let unique = look_up(
+        &fixture,
+        &scope,
+        &[absent, TracerScope::TOOL, malformed, TracerScope::FUNCTION],
+    )
+    .await;
+    let unique_sent = fixture.fixture.statements_sent() - before_unique;
+
+    let before_repeated = fixture.fixture.statements_sent();
+    let repeated = look_up(
+        &fixture,
+        &scope,
+        &[
+            absent,
+            TracerScope::TOOL,
+            TracerScope::TOOL,
+            malformed,
+            absent,
+            TracerScope::FUNCTION,
+            TracerScope::TOOL,
+            malformed,
+        ],
+    )
+    .await;
+    let repeated_sent = fixture.fixture.statements_sent() - before_repeated;
+
+    assert_eq!(repeated, unique);
+    assert_eq!(repeated_sent, unique_sent);
+}
+
+// Catches: `look_up` re-reading Workspace policy rules, Provider visibility, or
+// suggestion listings per path when `SEARCH_PATHS_MAX` paths are queried at once.
+#[tokio::test]
+async fn a_lookup_batches_policy_provider_and_suggestion_reads_per_call_root() {
+    let fixture = TestModules::new().await;
+    let scope = TracerScope::new(&fixture).await;
+
+    // Unknown Call Root: 1 distinct path and 5 distinct paths send the exact same SQL statements.
+    let before_one = fixture.fixture.statements_sent();
+    let one = look_up(&fixture, &scope, &["coral.providers.absent_api.a"]).await;
+    let one_sent = fixture.fixture.statements_sent() - before_one;
+
+    let before_five = fixture.fixture.statements_sent();
+    let five = look_up(
+        &fixture,
+        &scope,
+        &[
+            "coral.providers.absent_api.a",
+            "coral.providers.absent_api.b",
+            "coral.providers.absent_api.c",
+            "coral.providers.absent_api.d",
+            "coral.providers.absent_api.e",
+        ],
+    )
+    .await;
+    let five_sent = fixture.fixture.statements_sent() - before_five;
+
+    assert_eq!(one.missing().len(), 1);
+    assert_eq!(five.missing().len(), 5);
+    assert_eq!(one_sent, five_sent);
+
+    // Distinct Private Tools under `coral.private`: fixed auth, policy, and
+    // provider overhead is paid once, so adding paths adds only per-tool fetches.
+    for (index, name) in ["batch.one", "batch.two", "batch.three"].iter().enumerate() {
+        fixture
+            .private_tools
+            .save(
+                &PrivateToolChangeContext::new(
+                    scope.principal.clone(),
+                    coral_db::UnixNanos::new(40 + i64::try_from(index).expect("small index")),
+                    trace('7'),
+                ),
+                &scope.workspace_id,
+                PrivateToolSave::new(
+                    PrivateToolPath::parse(name).expect("a path"),
+                    AuthoredToolDescription::parse("Batch lookup fixture").expect("a description"),
+                    AuthoredToolSource::parse(
+                        "export default async ({ value }: { value: number }): Promise<string> => `${value}`;",
+                    )
+                    .expect("a source"),
+                ),
+            )
+            .await
+            .expect("save Private Tool");
+    }
+    let measure = async |paths: &[&str]| {
+        let before = fixture.fixture.statements_sent();
+        let found = look_up(&fixture, &scope, paths).await;
+        assert_eq!(found.descriptions().len(), paths.len());
+        fixture.fixture.statements_sent() - before
+    };
+    let s1 = measure(&["coral.private.batch.one"]).await;
+    let s2 = measure(&["coral.private.batch.one", "coral.private.batch.two"]).await;
+    let s3 = measure(&[
+        "coral.private.batch.one",
+        "coral.private.batch.two",
+        "coral.private.batch.three",
+    ])
+    .await;
+    let per_tool = s2 - s1;
+    assert_eq!(s3 - s2, per_tool);
+    assert!(
+        per_tool < s1,
+        "shared policy and provider reads must happen once (first={s1}, per_tool={per_tool})"
+    );
+
+    // Full SEARCH_PATHS_MAX (32) batch succeeds in one lookup.
+    let full_batch: Vec<&str> = std::iter::once("coral.private.batch.one")
+        .chain(std::iter::repeat_n(TracerScope::TOOL, SEARCH_PATHS_MAX - 1))
+        .collect();
+    let found = look_up(&fixture, &scope, &full_batch).await;
+    assert_eq!(found.descriptions().len(), 2);
+}

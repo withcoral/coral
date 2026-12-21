@@ -12,8 +12,8 @@ use coral_db::Transaction;
 use coral_telemetry::safe;
 
 use crate::retriever::{
-    EntityRetriever, LexicalReason, QueryError, QueryRequest, RequestContext, abandon_query,
-    begin_query, end_query,
+    EntityRetriever, LexicalReason, LookupCache, QueryError, QueryRequest, RequestContext,
+    abandon_query, begin_query, end_query,
 };
 use crate::{EntityKind, Error, ProviderCallRoot, ProviderFilter, query_terms};
 
@@ -44,6 +44,7 @@ pub(crate) async fn suggestions(
     transaction: &mut Transaction<'_>,
     context: RequestContext<'_>,
     retrievers: &[Arc<dyn EntityRetriever>],
+    cache: &mut LookupCache,
     written: &str,
 ) -> Result<Vec<String>, Error> {
     let Some((call_root, relative_path)) = ProviderCallRoot::split_call_path(written) else {
@@ -60,19 +61,16 @@ pub(crate) async fn suggestions(
     let Some(tools) = retrievers.iter().find(|retriever| retriever.kind() == kind) else {
         return Ok(Vec::new());
     };
-    let listing = match tools
-        .list(transaction, context, &ProviderFilter::one(&call_root))
-        .await
-    {
-        Ok(listing) => listing,
-        Err(Error::UnknownProviderCallRoot { .. }) => return Ok(Vec::new()),
-        Err(error) => return Err(error),
+    let Some(listed_paths) = cache
+        .suggestion_paths(transaction, context, tools.as_ref(), &call_root)
+        .await?
+    else {
+        return Ok(Vec::new());
     };
     let leaf = leaf_words(relative_path);
-    let mut exact = listing
-        .entities
+    let mut exact = listed_paths
         .iter()
-        .map(|entity| entity.call_path().as_str())
+        .map(String::as_str)
         .filter(|path| {
             *path != written
                 && ProviderCallRoot::split_call_path(path)

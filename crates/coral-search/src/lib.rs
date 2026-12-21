@@ -542,9 +542,9 @@ impl UniversalSearchModule {
             .ok_or(Error::AuthoringDescriptionNotFound)
     }
 
-    /// Describes each named path the caller can discover, in one read
-    /// snapshot, and reports the rest missing. A path that does not parse
-    /// is missing too: it names nothing.
+    /// Describes each unique named path the caller can discover, in one read
+    /// snapshot, and reports the rest missing in first-seen order. A path that
+    /// does not parse is missing too: it names nothing.
     async fn look_up(
         &self,
         actor: &AuthenticatedPrincipal,
@@ -557,12 +557,17 @@ impl UniversalSearchModule {
             .await?;
         let mut found = Vec::with_capacity(paths.paths().len());
         let mut missing = Vec::new();
+        let mut seen = std::collections::HashSet::with_capacity(paths.paths().len());
+        let mut cache = retriever::LookupCache::default();
         let context = RequestContext {
             actor,
             authority: &authority,
             workspace_id,
         };
         for written in paths.paths() {
+            if !seen.insert(written.as_str()) {
+                continue;
+            }
             let exact = match CallPath::parse(written) {
                 Ok(call_path) => self
                     .describe_in_transaction(
@@ -571,6 +576,7 @@ impl UniversalSearchModule {
                         &authority,
                         workspace_id,
                         &call_path,
+                        &mut cache,
                     )
                     .await
                     .map_err(conceal_description_error),
@@ -583,6 +589,7 @@ impl UniversalSearchModule {
                         &mut transaction,
                         context,
                         &self.retrievers,
+                        &mut cache,
                         written,
                     )
                     .await?;
@@ -625,9 +632,17 @@ impl UniversalSearchModule {
             .await
             .map_err(Error::from)
             .map_err(conceal_description_error)?;
-        self.describe_in_transaction(&mut transaction, actor, &authority, workspace_id, call_path)
-            .await?
-            .ok_or(Error::AuthoringDescriptionNotFound)?;
+        let mut cache = retriever::LookupCache::default();
+        self.describe_in_transaction(
+            &mut transaction,
+            actor,
+            &authority,
+            workspace_id,
+            call_path,
+            &mut cache,
+        )
+        .await?
+        .ok_or(Error::AuthoringDescriptionNotFound)?;
         transaction.commit().await?;
         Ok(())
     }
@@ -678,6 +693,7 @@ impl UniversalSearchModule {
         authority: &PrincipalWorkspaceEvidence,
         workspace_id: &WorkspaceId,
         call_path: &CallPath,
+        cache: &mut retriever::LookupCache,
     ) -> Result<Option<ExactAuthoringDescription>, Error> {
         let context = RequestContext {
             actor,
@@ -685,7 +701,10 @@ impl UniversalSearchModule {
             workspace_id,
         };
         for retriever in self.retrievers.iter() {
-            if let Some(exact) = retriever.describe(transaction, context, call_path).await? {
+            if let Some(exact) = retriever
+                .describe(transaction, context, call_path, cache)
+                .await?
+            {
                 return Ok(Some(exact));
             }
         }

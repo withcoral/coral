@@ -29,6 +29,11 @@ use crate::{
 /// bounds them. A Program that names more has its paths checked when called.
 const TOOL_CHECK_MAX_PATHS: usize = 128;
 
+/// The most unknown literal Call Paths admission looks up for suggestions
+/// within the compilation deadline and 4 KiB diagnostic budget.
+const UNKNOWN_PATH_SUGGESTIONS_MAX: usize = 10;
+const _: () = assert!(UNKNOWN_PATH_SUGGESTIONS_MAX <= SEARCH_PATHS_MAX);
+
 /// The source that names a linked Tool: the submitted Program, or a
 /// linked Private or Shared Tool.
 #[derive(Clone)]
@@ -809,9 +814,9 @@ async fn hold_linked_sources(
     }
 }
 
-/// The nearest Discoverable Call Paths to the first [`SEARCH_PATHS_MAX`]
-/// unknown paths, by path, from one lookup. Discovery is advice: a failed
-/// lookup suggests nothing.
+/// The nearest Discoverable Call Paths to the first
+/// [`UNKNOWN_PATH_SUGGESTIONS_MAX`] unknown paths, by path, from one lookup.
+/// Discovery is advice: a failed lookup suggests nothing.
 async fn unknown_path_suggestions<'a>(
     search: &coral_search::UniversalSearchModule,
     actor: &AuthenticatedPrincipal,
@@ -820,7 +825,7 @@ async fn unknown_path_suggestions<'a>(
 ) -> HashMap<String, Vec<String>> {
     let paths = unknown
         .filter(|path| path.len() <= coral_catalog::SEARCH_PATH_MAX_BYTES)
-        .take(SEARCH_PATHS_MAX)
+        .take(UNKNOWN_PATH_SUGGESTIONS_MAX)
         .map(str::to_owned)
         .collect::<Vec<_>>();
     let Ok(paths) = coral_search::ExactPaths::new(paths, Vec::new()) else {

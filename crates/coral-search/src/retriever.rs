@@ -21,9 +21,11 @@ pub(crate) mod vector_list;
 pub(crate) use repository::{abandon_query, begin_query, end_query};
 pub(crate) use vector_list::{Distance, LexicalReason, Semantic};
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use coral_catalog::AuthoredToolKind;
 use coral_db::Transaction;
 use coral_policy::ExactToolRules;
 use coral_provider::ActiveProvider;
@@ -31,8 +33,8 @@ use coral_tools::AuthoredToolSearchMaterial;
 use coral_workspace::{AuthenticatedPrincipal, PrincipalWorkspaceEvidence, WorkspaceId};
 
 use crate::{
-    CallPath, EntityKind, Error, ExactAuthoringDescription, ProviderFilter, RetrieverCoverage,
-    SearchHit,
+    CallPath, EntityKind, Error, ExactAuthoringDescription, ProviderCallRoot, ProviderFilter,
+    RetrieverCoverage, SearchHit,
 };
 
 /// The request one retriever call serves: who asks, and in which Workspace.
@@ -207,6 +209,136 @@ pub(crate) enum Hydrated {
     Unreadable,
 }
 
+/// Per-snapshot cache shared across every path in one `look_up` call so
+/// Workspace policy rules, active Providers, per-Call-Root visibility, and
+/// missing-path suggestion listings are loaded at most once per Call Root.
+#[derive(Default)]
+pub(crate) struct LookupCache {
+    rules: Option<Arc<ExactToolRules>>,
+    active_providers: Option<Vec<ActiveProvider>>,
+    visible_providers: HashMap<ProviderCallRoot, Option<ActiveProvider>>,
+    authored_providers: HashMap<AuthoredToolKind, Option<coral_provider::Provider>>,
+    suggestion_paths: HashMap<ProviderCallRoot, Option<Vec<String>>>,
+}
+
+impl LookupCache {
+    /// Loads the Workspace's exact Tool policy rules once per snapshot.
+    pub(crate) async fn rules(
+        &mut self,
+        transaction: &mut Transaction<'_>,
+        workspace_id: &WorkspaceId,
+    ) -> Result<Arc<ExactToolRules>, Error> {
+        if let Some(rules) = &self.rules {
+            return Ok(Arc::clone(rules));
+        }
+        let rules = Arc::new(
+            coral_policy::exact_tool_rules_in_transaction(transaction, workspace_id).await?,
+        );
+        self.rules = Some(Arc::clone(&rules));
+        Ok(rules)
+    }
+
+    /// Resolves whether `call_root` is an Active Provider visible to the caller,
+    /// caching both the Workspace's active Provider list and each Call Root's
+    /// discoverability check.
+    pub(crate) async fn visible_provider(
+        &mut self,
+        transaction: &mut Transaction<'_>,
+        context: RequestContext<'_>,
+        call_root: &ProviderCallRoot,
+    ) -> Result<Option<ActiveProvider>, Error> {
+        if let Some(cached) = self.visible_providers.get(call_root) {
+            return Ok(cached.clone());
+        }
+        if self.active_providers.is_none() {
+            let active =
+                coral_provider::active_providers_in_transaction(transaction, context.workspace_id)
+                    .await?;
+            self.active_providers = Some(active);
+        }
+        let candidate = self
+            .active_providers
+            .as_ref()
+            .and_then(|providers| {
+                providers
+                    .iter()
+                    .find(|provider| provider.provider().call_root() == call_root)
+            })
+            .cloned();
+        let visible = match candidate {
+            Some(provider)
+                if coral_provider::account::discoverable_in_transaction(
+                    transaction,
+                    &provider,
+                    context.actor.principal(),
+                    context.authority,
+                )
+                .await? =>
+            {
+                Some(provider)
+            }
+            _ => None,
+        };
+        self.visible_providers
+            .insert(call_root.clone(), visible.clone());
+        Ok(visible)
+    }
+
+    /// Loads the Workspace's Active Private or Shared Provider once per kind.
+    pub(crate) async fn authored_provider(
+        &mut self,
+        transaction: &mut Transaction<'_>,
+        context: RequestContext<'_>,
+        kind: AuthoredToolKind,
+    ) -> Result<Option<coral_provider::Provider>, Error> {
+        if let Some(cached) = self.authored_providers.get(&kind) {
+            return Ok(cached.clone());
+        }
+        let provider = coral_provider::authored_tool_provider_in_transaction(
+            transaction,
+            context.workspace_id,
+            kind,
+        )
+        .await?
+        .filter(|provider| provider.state() == coral_provider::ProviderState::Active);
+        self.authored_providers.insert(kind, provider.clone());
+        Ok(provider)
+    }
+
+    /// Loads the discoverable Call Paths under `call_root` at most once per
+    /// snapshot for missing-path suggestions. `None` means the Call Root is
+    /// absent or not searchable for the caller.
+    pub(crate) async fn suggestion_paths(
+        &mut self,
+        transaction: &mut Transaction<'_>,
+        context: RequestContext<'_>,
+        tools: &dyn EntityRetriever,
+        call_root: &ProviderCallRoot,
+    ) -> Result<Option<&[String]>, Error> {
+        if !self.suggestion_paths.contains_key(call_root) {
+            let paths = match tools
+                .list(transaction, context, &ProviderFilter::one(call_root))
+                .await
+            {
+                Ok(listing) => Some(
+                    listing
+                        .entities
+                        .into_iter()
+                        .map(|entity| entity.call_path().as_str().to_owned())
+                        .collect(),
+                ),
+                Err(Error::UnknownProviderCallRoot { .. }) => None,
+                Err(error) => return Err(error),
+            };
+            self.suggestion_paths.insert(call_root.clone(), paths);
+        }
+        Ok(self
+            .suggestion_paths
+            .get(call_root)
+            .and_then(Option::as_deref))
+    }
+}
+
 /// Reads one Search Entity kind for Universal Search.
 #[async_trait]
 pub(crate) trait EntityRetriever: Send + Sync {
@@ -247,6 +379,7 @@ pub(crate) trait EntityRetriever: Send + Sync {
         transaction: &mut Transaction<'_>,
         context: RequestContext<'_>,
         call_path: &CallPath,
+        cache: &mut LookupCache,
     ) -> Result<Option<ExactAuthoringDescription>, Error>;
 }
 

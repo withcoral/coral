@@ -27,8 +27,9 @@ use super::plan::QueryPlan;
 use super::repository;
 use super::vector_list::{self, Merged, VectorList};
 use super::{
-    Answer, AuthoredToolRef, EntityRef, EntityRetriever, Hydrated, LexicalReason, Listing, Mark,
-    QueryError, QueryRequest, RequestContext, RetrievalError, Semantic, WindowEntry, count,
+    Answer, AuthoredToolRef, EntityRef, EntityRetriever, Hydrated, LexicalReason, Listing,
+    LookupCache, Mark, QueryError, QueryRequest, RequestContext, RetrievalError, Semantic,
+    WindowEntry, count,
 };
 use crate::hit::{HitMaterial, hit_text};
 use crate::signature::Callable;
@@ -229,8 +230,15 @@ impl EntityRetriever for AuthoredToolRetriever {
         transaction: &mut Transaction<'_>,
         context: RequestContext<'_>,
         call_path: &CallPath,
+        cache: &mut LookupCache,
     ) -> Result<Option<ExactAuthoringDescription>, Error> {
         let Some(path) = call_path.authored_tool_path(self.kind) else {
+            return Ok(None);
+        };
+        let Some(provider) = cache
+            .authored_provider(transaction, context, self.kind)
+            .await?
+        else {
             return Ok(None);
         };
         let Some(exact) = coral_tools::exact_authored_tool_description_in_transaction(
@@ -243,24 +251,31 @@ impl EntityRetriever for AuthoredToolRetriever {
         else {
             return Ok(None);
         };
-        let Some(policy) = AuthoredToolPolicy::load(transaction, context, self.kind).await? else {
-            return Ok(None);
-        };
+        let rules = cache.rules(transaction, context.workspace_id).await?;
+        let caller = coral_policy::PrivateToolOwner::of(
+            context.actor.principal().kind(),
+            context.authority.effective_user_role(),
+        );
         // A disabled Tool leaves describe, as a disabled Provider Tool does.
-        let approval_requirement =
-            match policy.access_state(exact.id(), exact.default_access_state()) {
-                coral_policy::ToolAccessState::Enabled => ApprovalRequirement::NotRequired,
-                coral_policy::ToolAccessState::ApprovalRequired => ApprovalRequirement::Required,
-                coral_policy::ToolAccessState::Disabled => return Ok(None),
-            };
+        let approval_requirement = match rules.authored_tool_access_state(
+            provider.id(),
+            &exact.id().tool_key(),
+            self.kind,
+            exact.default_access_state(),
+            caller,
+        ) {
+            coral_policy::ToolAccessState::Enabled => ApprovalRequirement::NotRequired,
+            coral_policy::ToolAccessState::ApprovalRequired => ApprovalRequirement::Required,
+            coral_policy::ToolAccessState::Disabled => return Ok(None),
+        };
         Ok(Some(ExactAuthoringDescription::authored_tool(
             AuthoredToolAuthoringDescription::new(
                 self.kind,
                 call_path.clone(),
                 exact.authoring().description().as_str().to_string(),
                 exact.authoring().declaration().as_str().to_string(),
-                policy.provider.id().clone(),
-                policy.provider.display_name().to_owned(),
+                provider.id().clone(),
+                provider.display_name().to_owned(),
                 exact.revision(),
                 approval_requirement,
             ),
