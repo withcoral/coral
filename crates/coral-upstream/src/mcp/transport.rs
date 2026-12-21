@@ -227,9 +227,13 @@ impl McpHttpClient {
         }
         if !had_session
             && response.status().is_client_error()
-            && let Some(fallback) =
-                legacy_discover_response(message, response.status(), &mut response, self.limit)
-                    .await
+            && let Some(fallback) = discover_client_error_response(
+                message,
+                response.status(),
+                &mut response,
+                self.limit,
+            )
+            .await
         {
             return Ok(fallback);
         }
@@ -386,9 +390,9 @@ fn result_request(request: &Value) -> Option<CaptureRequest> {
 }
 
 /// Converts a sessionless 4xx rejection of `server/discover` into a correlated
-/// JSON-RPC error so `rmcp`'s `Auto` lifecycle can classify legacy peers vs.
-/// modern protocol rejections, matching `rmcp`'s own HTTP client.
-async fn legacy_discover_response(
+/// JSON-RPC error so `rmcp`'s lifecycle can classify legacy peers vs. modern
+/// protocol rejections, matching `rmcp`'s own HTTP client.
+async fn discover_client_error_response(
     message: &ClientJsonRpcMessage,
     status: reqwest::StatusCode,
     response: &mut reqwest::Response,

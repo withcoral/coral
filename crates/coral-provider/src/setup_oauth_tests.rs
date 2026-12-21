@@ -61,15 +61,6 @@ struct Knobs {
     registrations: AtomicUsize,
 }
 
-fn method_not_found(request: &Request) -> ResponseTemplate {
-    let request: Value = request.body_json().expect("json-rpc");
-    ResponseTemplate::new(200).set_body_json(json!({
-        "jsonrpc": "2.0",
-        "id": request["id"],
-        "error": {"code": -32601, "message": "Method not found"}
-    }))
-}
-
 struct OAuthMcp {
     server: MockServer,
     knobs: Arc<Knobs>,
@@ -138,7 +129,7 @@ impl OAuthMcp {
             .and(path("/mcp"))
             .and(header("authorization", bearer.as_str()))
             .and(body_partial_json(json!({"method": "server/discover"})))
-            .respond_with(method_not_found)
+            .respond_with(crate::setup_tests::method_not_found)
             .mount(&server)
             .await;
         Mock::given(method("POST"))
@@ -3306,7 +3297,7 @@ async fn mount_anonymous_mcp(server: &MockServer, name: &str, tool: &str) {
     }
     Mock::given(method("POST"))
         .and(body_partial_json(json!({"method":"server/discover"})))
-        .respond_with(method_not_found)
+        .respond_with(crate::setup_tests::method_not_found)
         .with_priority(1)
         .mount(server)
         .await;

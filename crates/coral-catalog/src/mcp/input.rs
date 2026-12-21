@@ -13,7 +13,7 @@ pub const MCP_PROTOCOL_VERSIONS: [&str; 4] =
 /// (`2026-07-28` and later) rather than legacy `initialize`.
 #[must_use]
 pub fn is_modern_mcp_protocol_version(version: &str) -> bool {
-    version >= "2026-07-28"
+    matches!(version, "2026-07-28")
 }
 
 /// Exact UTF-8 normalized MCP discovery snapshot accepted for durable Provider Setup.

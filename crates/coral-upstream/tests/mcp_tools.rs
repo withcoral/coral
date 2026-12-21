@@ -16,6 +16,29 @@ use std::sync::Arc;
 use wiremock::matchers::{body_partial_json, method};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
+fn loopback() -> DestinationPolicy {
+    DestinationPolicy::default().with_loopback(coral_outbound::NetworkAccess::HttpAndHttps)
+}
+
+fn materialize_snapshot(snapshot: &Value) -> coral_catalog::PreparedProviderCatalog {
+    let snapshot = McpDiscoverySnapshot::parse(&snapshot.to_string()).expect("snapshot");
+    match coral_catalog::materialize(loopback(), &ProviderSetupInput::from(snapshot), &[]) {
+        MaterializationOutcome::Ready(catalog) => catalog,
+        MaterializationOutcome::Rejected(reason) => panic!("{}", reason.message()),
+    }
+}
+
+fn tool_named<'a>(
+    catalog: &'a coral_catalog::PreparedProviderCatalog,
+    key: &str,
+) -> &'a coral_catalog::MaterializedTool {
+    catalog
+        .tools()
+        .iter()
+        .find(|op| op.key().as_str() == key)
+        .unwrap_or_else(|| panic!("tool {key}"))
+}
+
 fn catalog(url: &str) -> coral_catalog::PreparedProviderCatalog {
     catalog_with_contract(url, None)
 }
@@ -39,15 +62,7 @@ fn catalog_with_contract(
     if let Some(contract) = credential_contract {
         snapshot["credentialContract"] = contract;
     }
-    let snapshot = McpDiscoverySnapshot::parse(&snapshot.to_string()).expect("snapshot");
-    match coral_catalog::materialize(
-        DestinationPolicy::default().with_loopback(coral_outbound::NetworkAccess::HttpAndHttps),
-        &ProviderSetupInput::from(snapshot),
-        &[],
-    ) {
-        MaterializationOutcome::Ready(catalog) => catalog,
-        MaterializationOutcome::Rejected(reason) => panic!("{}", reason.message()),
-    }
+    materialize_snapshot(&snapshot)
 }
 
 async fn server(result: Value) -> MockServer {
@@ -1452,7 +1467,7 @@ async fn mcp_attribution_headers_apply_to_every_session_request_only_when_enable
 }
 
 fn modern_catalog(url: &str) -> coral_catalog::PreparedProviderCatalog {
-    let snapshot = json!({
+    materialize_snapshot(&json!({
         "protocolVersion": "2026-07-28",
         "resultType": "complete",
         "supportedVersions": ["2026-07-28"],
@@ -1469,16 +1484,7 @@ fn modern_catalog(url: &str) -> coral_catalog::PreparedProviderCatalog {
             "outputSchema": {"type": "array", "items": {"type": "string"}},
             "annotations": {"readOnlyHint": true}
         }]
-    });
-    let snapshot = McpDiscoverySnapshot::parse(&snapshot.to_string()).expect("snapshot");
-    match coral_catalog::materialize(
-        DestinationPolicy::default().with_loopback(coral_outbound::NetworkAccess::HttpAndHttps),
-        &ProviderSetupInput::from(snapshot),
-        &[],
-    ) {
-        MaterializationOutcome::Ready(catalog) => catalog,
-        MaterializationOutcome::Rejected(reason) => panic!("{}", reason.message()),
-    }
+    }))
 }
 
 async fn mount_modern_discover(server: &MockServer) {
@@ -1509,8 +1515,7 @@ async fn mount_modern_discover(server: &MockServer) {
 
 #[tokio::test]
 async fn modern_2026_07_28_rejects_non_complete_result_types_as_malformed() {
-    let policy =
-        DestinationPolicy::default().with_loopback(coral_outbound::NetworkAccess::HttpAndHttps);
+    let upstream = McpUpstream::new(loopback()).expect("client");
     for (case, body, expect_malformed) in [
         (
             "input_required",
@@ -1560,24 +1565,15 @@ async fn modern_2026_07_28_rejects_non_complete_result_types_as_malformed() {
             .await;
 
         let catalog = modern_catalog(&server.uri());
-        let tool = catalog
-            .tools()
-            .iter()
-            .find(|op| op.key().as_str() == "mixed")
-            .expect("tool");
         let dispatch = ReadyMcpDispatch::plan(
-            tool,
+            tool_named(&catalog, "mixed"),
             &json!({}),
             "provider-a",
             Arc::new(McpResources::default()),
             coral_value::ValueLimits::default(),
         )
         .expect("plan");
-        let error = McpUpstream::new(policy)
-            .expect("client")
-            .send(dispatch)
-            .await
-            .expect_err(case);
+        let error = upstream.send(dispatch).await.expect_err(case);
         assert!(
             if expect_malformed {
                 matches!(error, coral_upstream::SendError::MalformedResult)
@@ -1612,8 +1608,7 @@ async fn mount_modern_resource_seed(server: &MockServer) {
 
 #[tokio::test]
 async fn modern_2026_07_28_resources_read_rejects_non_complete_result_types() {
-    let policy =
-        DestinationPolicy::default().with_loopback(coral_outbound::NetworkAccess::HttpAndHttps);
+    let upstream = McpUpstream::new(loopback()).expect("client");
     for (case, read_body) in [
         (
             "input_required",
@@ -1661,22 +1656,11 @@ async fn modern_2026_07_28_resources_read_rejects_non_complete_result_types() {
             .await;
 
         let catalog = modern_catalog(&server.uri());
-        let tool = catalog
-            .tools()
-            .iter()
-            .find(|op| op.key().as_str() == "mixed")
-            .expect("tool");
-        let read = catalog
-            .tools()
-            .iter()
-            .find(|op| op.key().as_str() == "resources/read")
-            .expect("resources/read");
         let resources = Arc::new(McpResources::default());
-        let upstream = McpUpstream::new(policy).expect("client");
         let seeded = upstream
             .send(
                 ReadyMcpDispatch::plan(
-                    tool,
+                    tool_named(&catalog, "mixed"),
                     &json!({}),
                     "provider-a",
                     Arc::clone(&resources),
@@ -1690,7 +1674,7 @@ async fn modern_2026_07_28_resources_read_rejects_non_complete_result_types() {
         let error = upstream
             .send(
                 ReadyMcpDispatch::plan(
-                    read,
+                    tool_named(&catalog, "resources/read"),
                     &json!({"reference": reference}),
                     "provider-a",
                     resources,
@@ -1769,29 +1753,17 @@ async fn mount_modern_tool_and_resource(server: &MockServer) {
 
 #[tokio::test]
 async fn modern_2026_07_28_dispatch_handles_tools_and_resources_statelessly() {
-    let policy =
-        DestinationPolicy::default().with_loopback(coral_outbound::NetworkAccess::HttpAndHttps);
     let server = MockServer::start().await;
     mount_modern_tool_and_resource(&server).await;
 
     let catalog = modern_catalog(&server.uri());
-    let tool = catalog
-        .tools()
-        .iter()
-        .find(|op| op.key().as_str() == "mixed")
-        .expect("tool");
-    let read = catalog
-        .tools()
-        .iter()
-        .find(|op| op.key().as_str() == "resources/read")
-        .expect("resources/read");
     let resources = Arc::new(McpResources::default());
-    let upstream = McpUpstream::new(policy).expect("client");
+    let upstream = McpUpstream::new(loopback()).expect("client");
 
     let call_outcome = upstream
         .send(
             ReadyMcpDispatch::plan(
-                tool,
+                tool_named(&catalog, "mixed"),
                 &json!({}),
                 "provider-a",
                 Arc::clone(&resources),
@@ -1809,7 +1781,7 @@ async fn modern_2026_07_28_dispatch_handles_tools_and_resources_statelessly() {
     let read_outcome = upstream
         .send(
             ReadyMcpDispatch::plan(
-                read,
+                tool_named(&catalog, "resources/read"),
                 &json!({"reference": reference}),
                 "provider-a",
                 resources,
@@ -1849,9 +1821,7 @@ async fn modern_2026_07_28_dispatch_handles_tools_and_resources_statelessly() {
 
 #[tokio::test]
 async fn modern_2026_07_28_protocol_drift_reports_protocol_changed() {
-    let policy =
-        DestinationPolicy::default().with_loopback(coral_outbound::NetworkAccess::HttpAndHttps);
-    let upstream = McpUpstream::new(policy).expect("client");
+    let upstream = McpUpstream::new(loopback()).expect("client");
     for drift in [
         ResponseTemplate::new(200).set_body_json(json!({
             "jsonrpc": "2.0",
@@ -1884,13 +1854,8 @@ async fn modern_2026_07_28_protocol_drift_reports_protocol_changed() {
             .mount(&server)
             .await;
         let catalog = modern_catalog(&server.uri());
-        let tool = catalog
-            .tools()
-            .iter()
-            .find(|op| op.key().as_str() == "mixed")
-            .expect("tool");
         let dispatch = ReadyMcpDispatch::plan(
-            tool,
+            tool_named(&catalog, "mixed"),
             &json!({}),
             "provider-a",
             Arc::new(McpResources::default()),
@@ -1908,8 +1873,6 @@ async fn modern_2026_07_28_protocol_drift_reports_protocol_changed() {
 
 #[tokio::test]
 async fn modern_2026_07_28_unknown_tool_uses_tools_list() {
-    let policy =
-        DestinationPolicy::default().with_loopback(coral_outbound::NetworkAccess::HttpAndHttps);
     let server = MockServer::start().await;
     mount_modern_discover(&server).await;
     Mock::given(method("POST"))
@@ -1940,20 +1903,15 @@ async fn modern_2026_07_28_unknown_tool_uses_tools_list() {
         .mount(&server)
         .await;
     let catalog = modern_catalog(&server.uri());
-    let tool = catalog
-        .tools()
-        .iter()
-        .find(|op| op.key().as_str() == "mixed")
-        .expect("tool");
     let dispatch = ReadyMcpDispatch::plan(
-        tool,
+        tool_named(&catalog, "mixed"),
         &json!({}),
         "provider-a",
         Arc::new(McpResources::default()),
         coral_value::ValueLimits::default(),
     )
     .expect("plan");
-    let error = McpUpstream::new(policy)
+    let error = McpUpstream::new(loopback())
         .expect("client")
         .send(dispatch)
         .await
@@ -1970,8 +1928,6 @@ async fn modern_2026_07_28_unknown_tool_uses_tools_list() {
 
 #[tokio::test]
 async fn modern_2026_07_28_request_at_the_wire_byte_limit_is_sent_once() {
-    let policy =
-        DestinationPolicy::default().with_loopback(coral_outbound::NetworkAccess::HttpAndHttps);
     let server = MockServer::start().await;
     mount_modern_discover(&server).await;
     Mock::given(method("POST"))
@@ -1988,12 +1944,8 @@ async fn modern_2026_07_28_request_at_the_wire_byte_limit_is_sent_once() {
         .await;
 
     let catalog = modern_catalog(&server.uri());
-    let tool = catalog
-        .tools()
-        .iter()
-        .find(|op| op.key().as_str() == "mixed")
-        .expect("tool");
-    let upstream = McpUpstream::new(policy).expect("client");
+    let tool = tool_named(&catalog, "mixed");
+    let upstream = McpUpstream::new(loopback()).expect("client");
 
     // Probe the exact wire length of an empty-string `tools/call` on 2026-07-28
     // (which carries per-request client context in `_meta`).

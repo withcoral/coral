@@ -747,6 +747,22 @@ fn discover_result_server_info_uses_meta_or_falls_back_to_host_on_2026_07_28() {
         panic!("2025-11-25 still requires serverInfo");
     };
     assert_eq!(diagnostic.code(), "invalid_mcp_discovery_snapshot");
+
+    // Arbitrary non-allowlisted strings must not be treated as modern versions.
+    let bogus_version = serde_json::json!({
+        "protocolVersion": "foo",
+        "_meta": {
+            "io.modelcontextprotocol/serverInfo": {
+                "name": "bogus",
+                "version": "1.0.0"
+            }
+        },
+        "server": { "transport": "streamable_http", "url": "https://bogus.example/mcp" },
+        "capabilities": { "tools": {} },
+        "tools": [{ "name": "lookup", "inputSchema": { "type": "object" } }]
+    });
+    let snapshot = McpDiscoverySnapshot::parse(&bogus_version.to_string()).expect("snapshot");
+    assert_eq!(snapshot.server_name(), None);
 }
 
 #[test]

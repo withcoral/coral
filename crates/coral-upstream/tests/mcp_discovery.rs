@@ -54,6 +54,14 @@ fn envelope(request: &Request, result: &Value) -> ResponseTemplate {
     }))
 }
 
+fn method_not_found(request: &Request) -> ResponseTemplate {
+    let request: Value = request.body_json().expect("json-rpc request");
+    ResponseTemplate::new(200).set_body_json(json!({
+        "jsonrpc": "2.0", "id": request["id"],
+        "error": {"code": -32601, "message": "Method not found"}
+    }))
+}
+
 async fn authenticated_server() -> MockServer {
     let server = MockServer::start().await;
     let bearer = format!("Bearer {TOKEN}");
@@ -92,14 +100,7 @@ async fn authenticated_server() -> MockServer {
     Mock::given(method("POST"))
         .and(header("authorization", bearer.as_str()))
         .and(body_partial_json(json!({"method": "server/discover"})))
-        .respond_with(|request: &Request| {
-            let request: Value = request.body_json().expect("json-rpc request");
-            ResponseTemplate::new(200).set_body_json(json!({
-                "jsonrpc": "2.0",
-                "id": request["id"],
-                "error": {"code": -32601, "message": "Method not found"}
-            }))
-        })
+        .respond_with(method_not_found)
         .mount(&server)
         .await;
     Mock::given(method("POST"))
@@ -779,14 +780,7 @@ async fn legacy_fallback_to_unsupported_protocol_version_reports_unsupported_pro
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(body_partial_json(json!({"method": "server/discover"})))
-            .respond_with(|request: &Request| {
-                let request: Value = request.body_json().expect("json-rpc request");
-                ResponseTemplate::new(200).set_body_json(json!({
-                    "jsonrpc": "2.0",
-                    "id": request["id"],
-                    "error": {"code": -32601, "message": "Method not found"}
-                }))
-            })
+            .respond_with(method_not_found)
             .expect(1)
             .mount(&server)
             .await;

@@ -531,14 +531,15 @@ async fn connect_pinned_client(
             ClientInitializeError::NoCompatibleProtocolVersion { .. } => {
                 SendError::McpProtocolChanged
             }
+            // Any other `server/discover` JSON-RPC error—including
+            // `UNSUPPORTED_PROTOCOL_VERSION` and legacy `-32601`/`-32600`—
+            // signals that the peer no longer speaks the pinned modern version.
             ClientInitializeError::JsonRpcError(data)
                 if !pinned_is_legacy
-                    && (data.code == ErrorCode::UNSUPPORTED_PROTOCOL_VERSION
-                        || !matches!(
-                            data.code,
-                            ErrorCode::MISSING_REQUIRED_CLIENT_CAPABILITY
-                                | ErrorCode::HEADER_MISMATCH
-                        )) =>
+                    && !matches!(
+                        data.code,
+                        ErrorCode::MISSING_REQUIRED_CLIENT_CAPABILITY | ErrorCode::HEADER_MISMATCH
+                    ) =>
             {
                 SendError::McpProtocolChanged
             }
