@@ -20,8 +20,8 @@ struct TerminalRunRow {
 
 /// Lists one forward page of terminal Runs with `terminal_at_unix_nanos <= cutoff`,
 /// oldest first, ordered by `(terminal_at_unix_nanos, id)` with bytewise ID order
-/// on both databases. Each row decodes on its own so a corrupt row does not block
-/// later Runs.
+/// on both databases. Each row's identities parse on their own so a malformed ID
+/// does not block later Runs.
 pub(crate) async fn terminal_before(
     transaction: &mut Transaction<'_>,
     cutoff: UnixNanos,

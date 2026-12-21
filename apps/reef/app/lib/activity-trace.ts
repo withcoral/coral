@@ -506,25 +506,29 @@ export function absorbPage(
   const told = asked
     ? []
     : Object.keys(page.branches).filter((parent) => page.branches[parent]!.unavailable)
-  return learn(store, joinPage(store, page, asked), told)
+  const rootTold = !asked && page.selected === store.root && Boolean(page.unavailable)
+  return learn(store, joinPage(store, page, asked), told, rootTold)
 }
 
 /**
  * `next` with what the trace has learned that Coral withholds, after `store`: the count,
  * and for each withheld parent the count at which the trace was last told. `told` names the
- * parents a snapshot of the list states as withheld now: it is news also when the trace
- * holds them as withheld already, because it is later than a read that left before it.
+ * parents a snapshot of the list states as withheld now, and `rootTold` says the snapshot
+ * withholds the selected root now: either is news also when the trace holds it as withheld
+ * already, because the snapshot is later than a read that left before it.
  */
 function learn(
   store: ActivityTraceStore,
   next: ActivityTraceStore,
   told: readonly string[] = [],
+  rootTold = false,
 ): ActivityTraceStore {
-  if (next === store && !told.length) return store
+  if (next === store && !told.length && !rootTold) return store
   const news = new Set(told.filter((parent) => next.branches[parent]?.unavailable))
   for (const [parent, branch] of Object.entries(next.branches))
     if (branch.unavailable && !store.branches[parent]?.unavailable) news.add(parent)
-  if (!news.size && !(next.unavailable && !store.unavailable)) return next
+  const rootWithheld = next.unavailable && (!store.unavailable || rootTold)
+  if (!news.size && !rootWithheld) return next
   const learned = (store.learned ?? 0) + 1
   // Only what is withheld now has a count to compare with.
   const toldAt: Record<string, number> = {}
@@ -532,6 +536,16 @@ function learn(
     if (branch.unavailable)
       toldAt[parent] = news.has(parent) ? learned : (store.toldAt?.[parent] ?? 0)
   return { ...next, learned, toldAt }
+}
+
+function withheldRoot(store: ActivityTraceStore, retry?: true): ActivityTraceStore {
+  return {
+    ...openTrace(store.root),
+    unavailable: true,
+    ...(retry ? { retry } : {}),
+    ...(store.learned !== undefined ? { learned: store.learned } : {}),
+    ...(store.toldAt ? { toldAt: store.toldAt } : {}),
+  }
 }
 
 function joinPage(
@@ -548,7 +562,7 @@ function joinPage(
       !Object.keys(store.branches).length &&
       !store.retry
       ? store
-      : { ...openTrace(store.root), unavailable: true }
+      : withheldRoot(store)
   }
   const listed =
     page.rows.find((row) => row.name === store.root) ??
@@ -768,7 +782,7 @@ export function receiveTrace(
         newer?.rows?.some((row) => row.name === store.root) ||
         newer?.selectedRow?.name === store.root,
       )
-    return learn(store, { ...openTrace(store.root), unavailable: true, retry: listed || undefined })
+    return learn(store, withheldRoot(store, listed ? true : undefined))
   }
   // The request left before the trace was last told that Coral withholds something, so the
   // answer can be from before that. What the trace was told since stays withheld.

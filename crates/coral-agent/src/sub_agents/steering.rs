@@ -27,7 +27,7 @@ impl SubAgents {
             let turn = self.turn(actor, workspace_id, sub_agent_id).await?;
             if turn.state == TurnState::Running
                 && self
-                    .add_unread(workspace_id, sub_agent_id, &turn.id, message)
+                    .add_unread(actor, workspace_id, sub_agent_id, &turn.id, message)
                     .await?
             {
                 return Ok(());
@@ -97,6 +97,7 @@ impl SubAgents {
 
     async fn add_unread(
         &self,
+        actor: &AuthenticatedPrincipal,
         workspace_id: &WorkspaceId,
         sub_agent_id: &str,
         turn_id: &str,
@@ -106,13 +107,16 @@ impl SubAgents {
         let task_id = repository::task_id(&mut transaction, workspace_id, sub_agent_id)
             .await?
             .ok_or(Error::SubAgentNotFound)?;
+        let (_task, authority) = self
+            .tasks
+            .hold_open_in_transaction(&mut transaction, actor, workspace_id, &task_id)
+            .await?;
+        let now = self.clock.now();
+        authority
+            .require_current_at(now)
+            .map_err(coral_task::Error::from)?;
         self.tasks
-            .record_activity_in_transaction(
-                &mut transaction,
-                workspace_id,
-                &task_id,
-                self.clock.now(),
-            )
+            .record_activity_in_transaction(&mut transaction, workspace_id, &task_id, now)
             .await?;
         if !repository::add_unread_message(&mut transaction, workspace_id, turn_id, message).await?
         {

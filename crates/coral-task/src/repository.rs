@@ -388,7 +388,9 @@ pub(super) async fn sub_agent_retention(
             Expr::col((SubAgentRecords::Table, SubAgentRecords::TaskId)).eq(task.to_string()),
         )
         .to_owned();
-    let rows: Vec<SubAgentTurnRetentionRow> = transaction.fetch_all(statement).await?;
+    let rows: Vec<SubAgentTurnRetentionRow> = transaction
+        .fetch_all_locked(statement, coral_db::RowLock::Exclusive)
+        .await?;
     let mut latest: Option<UnixNanos> = None;
     let mut observe = |instant: Option<UnixNanos>| {
         if let Some(instant) = instant {

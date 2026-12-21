@@ -78,11 +78,23 @@ impl AgentRow {
             self.created_at_unix_nanos,
             self.updated_at_unix_nanos,
         )?;
+        let principal_id = PrincipalId::parse(&self.id).map_err(|_parse_error| {
+            Error::CorruptData("Agent row has invalid Principal identity".into())
+        })?;
+        let workspace_id = WorkspaceId::parse(&self.workspace_id).map_err(|_parse_error| {
+            Error::CorruptData("Agent row has invalid Workspace identity".into())
+        })?;
+        let display_name = AgentDisplayName::parse(&self.display_name).map_err(|_parse_error| {
+            Error::CorruptData("Agent row has invalid display name".into())
+        })?;
+        let created_by = UserId::parse(&self.created_by).map_err(|_parse_error| {
+            Error::CorruptData("Agent row has invalid creator User identity".into())
+        })?;
         let agent = Agent {
-            principal: Principal::from_parts(PrincipalId::parse(&self.id)?, PrincipalKind::Agent),
-            workspace_id: WorkspaceId::parse(&self.workspace_id)?,
-            display_name: AgentDisplayName::parse(&self.display_name)?,
-            created_by: UserId::parse(&self.created_by)?,
+            principal: Principal::from_parts(principal_id, PrincipalKind::Agent),
+            workspace_id,
+            display_name,
+            created_by,
             state: AgentState::from_storage_str(&self.state)?,
         };
         Ok((agent, metadata))
@@ -110,10 +122,19 @@ impl RegistrationRow {
             self.created_at_unix_nanos,
             self.updated_at_unix_nanos,
         )?;
+        let id = AgentRegistrationId::parse(&self.id).map_err(|_parse_error| {
+            Error::CorruptData("Agent Registration row has invalid identity".into())
+        })?;
+        let workspace_id = WorkspaceId::parse(&self.workspace_id).map_err(|_parse_error| {
+            Error::CorruptData("Agent Registration row has invalid Workspace identity".into())
+        })?;
+        let agent_id = PrincipalId::parse(&self.agent_id).map_err(|_parse_error| {
+            Error::CorruptData("Agent Registration row has invalid Agent identity".into())
+        })?;
         let registration = AgentRegistration {
-            id: AgentRegistrationId::parse(&self.id)?,
-            workspace_id: WorkspaceId::parse(&self.workspace_id)?,
-            agent_id: PrincipalId::parse(&self.agent_id)?,
+            id,
+            workspace_id,
+            agent_id,
             enabled: match self.enabled {
                 0 => false,
                 1 => true,
@@ -515,7 +536,9 @@ pub(super) async fn history(
     Ok(crate::AgentHistory {
         id: agent.clone(),
         workspace: workspace.clone(),
-        display_name: AgentDisplayName::parse(&display_name)?,
+        display_name: AgentDisplayName::parse(&display_name).map_err(|_parse_error| {
+            Error::CorruptData("Agent row has invalid display name".into())
+        })?,
         deleted: match deleted {
             0 => false,
             1 => true,
@@ -825,4 +848,39 @@ pub(crate) async fn agent_total(tx: &mut Transaction<'_>) -> Result<u64, Error> 
         )
         .await?;
     Ok(total.map_or(0, |(total,)| u64::try_from(total).unwrap_or_default()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AgentRow, RegistrationRow};
+
+    // Catches: `AgentRow::decode` or `RegistrationRow::decode` propagating
+    // `InvalidInput` instead of `CorruptData` for malformed persisted IDs so
+    // `Error::is_corrupt` misclassifies corrupt rows.
+    #[test]
+    fn corrupt_persisted_agent_and_registration_rows_report_is_corrupt() {
+        let bad_agent = AgentRow {
+            id: String::new(),
+            workspace_id: "ws-valid".into(),
+            display_name: "Valid Agent".into(),
+            created_by: "user-valid".into(),
+            state: "enabled".into(),
+            version: 1,
+            created_at_unix_nanos: None,
+            updated_at_unix_nanos: None,
+        };
+        assert!(bad_agent.decode().unwrap_err().is_corrupt());
+
+        let bad_registration = RegistrationRow {
+            id: String::new(),
+            workspace_id: "ws-valid".into(),
+            agent_id: "agent-valid".into(),
+            enabled: 1,
+            expires_at_unix_nanos: None,
+            version: 1,
+            created_at_unix_nanos: None,
+            updated_at_unix_nanos: None,
+        };
+        assert!(bad_registration.decode().unwrap_err().is_corrupt());
+    }
 }

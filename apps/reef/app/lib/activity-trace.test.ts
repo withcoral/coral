@@ -1144,3 +1144,52 @@ it.each([9, 10, 12, 20])(
     expect(traceChildren(store, a.name)).toHaveLength(1)
   },
 )
+
+// Catches: a snapshot that confirms the selected root is unavailable during a root retry
+// dropping or failing to advance `learned`, so the retry's older readable answer restores
+// expired history.
+it('keeps the root withheld when a retry answer from before an unavailable snapshot joins', () => {
+  const { a, source, store } = settled()
+  const seeded = absorbPage(
+    store,
+    activityPage({
+      selected: task.name,
+      rows: [task],
+      detail: { kind: 'task', task, feedback: 'Looks good' },
+    }),
+  )
+  const checking = revalidateTrace(seeded)
+  const initialRequest = nextTraceRequest(checking)!
+  const readableBeforeExpiry = source.load(traceQuery(checking, initialRequest))
+  const withheld = { ...readableBeforeExpiry, rows: [], branches: {}, anchorUnavailable: true }
+
+  // First check is withheld while a concurrent snapshot still lists the root -> retry scheduled.
+  const retrying = receiveTrace(checking, initialRequest, withheld, { rows: [task], branches: {} })
+  expect(retrying).toMatchObject({ unavailable: true, retry: true })
+  const retryRequest = nextTraceRequest(retrying)!
+  const retryAnswerBeforeExpiry = source.load(traceQuery(retrying, retryRequest))
+
+  // A newer live snapshot confirms the selected root is unavailable (even if merged rows keep `task`).
+  const confirmed = absorbPage(
+    retrying,
+    activityPage({
+      selected: task.name,
+      unavailable: true,
+      rows: [task],
+    }),
+  )
+  expect(confirmed).toMatchObject({ unavailable: true, rootRow: null, branches: none })
+  expect(confirmed.retry).toBeUndefined()
+  expect(confirmed.taskDetail).toBeUndefined()
+
+  // Neither the in-flight retry answer nor an earlier pre-withholding answer can restore it.
+  for (const [req, ans] of [
+    [retryRequest, retryAnswerBeforeExpiry],
+    [initialRequest, readableBeforeExpiry],
+  ] as const) {
+    const afterStale = receiveTrace(confirmed, req, ans)
+    expect(afterStale).toMatchObject({ unavailable: true, rootRow: null, branches: none })
+    expect(afterStale.taskDetail).toBeUndefined()
+    expect(traceChildren(afterStale, a.name)).toEqual([])
+  }
+})
