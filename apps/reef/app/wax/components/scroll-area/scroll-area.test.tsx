@@ -1,6 +1,6 @@
 /** @vitest-environment happy-dom */
 
-import { act, render, screen } from '@testing-library/react'
+import { act, render } from '@testing-library/react'
 import { createRef } from 'react'
 import { expect, it, vi } from 'vitest'
 
@@ -24,7 +24,6 @@ it('keeps the outer ref distinct from the reading viewport without leaking readi
   expect(outer.current).not.toBe(port.current)
   expect(outer.current?.contains(port.current)).toBe(true)
   expect(port.current?.querySelector('article')?.dataset.recordKey).toBe('approval')
-  expect(screen.queryByRole('table')).not.toBeInTheDocument()
   expect(host.innerHTML).not.toMatch(/readingkey|readingpaused|readingfollowstart|revealrecord/i)
   unmount()
   expect(outer.current).toBeNull()

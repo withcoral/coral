@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { useState, type ReactNode } from 'react'
 import { createRoutesStub } from 'react-router'
-import { expect } from 'storybook/test'
+import { expect, waitFor } from 'storybook/test'
 
 import { filterQuery } from '@/wax/utils/filter-query'
 import { Button, Table } from '@/wax/components'
@@ -132,5 +132,42 @@ export const WithAction: Story = {
       toolbar = toolbar.parentElement
     const parent = toolbar!.parentElement!
     await expect(toolbar!.getBoundingClientRect().width).toBe(parent.getBoundingClientRect().width)
+  },
+}
+
+// A changed selection can widen the picker without resizing the toolbar.
+export const PickerPlacement: Story = {
+  args: { rail: null, children: null },
+  render: function Render() {
+    const [wide, setWide] = useState(false)
+    return (
+      <div style={{ width: 540 }}>
+        <CatalogToolbar
+          picker={
+            <button
+              type="button"
+              style={{ width: wide ? 340 : 100 }}
+              onClick={() => setWide(!wide)}
+            >
+              {wide ? 'All policies' : 'Allow'}
+            </button>
+          }
+          filter={{ label: 'Filter tools', value: '', onChange: () => {} }}
+        />
+      </div>
+    )
+  },
+  play: async ({ canvas, userEvent }) => {
+    const picker = () => canvas.getByRole('button', { name: /Allow|All policies/ })
+    const below = () =>
+      picker().getBoundingClientRect().top >=
+      canvas.getByLabelText('Filter tools').getBoundingClientRect().bottom
+    await expect(below()).toBe(false)
+    await userEvent.click(picker())
+    await waitFor(() => expect(below()).toBe(true))
+    // Let the new row paint so the initial resize cannot mask a missed shrink.
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    await userEvent.click(picker())
+    await waitFor(() => expect(below()).toBe(false))
   },
 }

@@ -2,7 +2,7 @@
 
 import { screen } from '@testing-library/react'
 import { expect, it } from 'vitest'
-import { markupRoute, renderRoute } from '@/test-support/route'
+import { renderRoute } from '@/test-support/route'
 import { AuthorizationPage } from './authorization-page'
 import type { AuthorizationView } from './types'
 
@@ -20,35 +20,19 @@ const view: AuthorizationView = {
   credentialFields: [{ name: 'token', label: 'Token', description: '', sensitive: true }],
   form: { csrf: 'test', requestId: 'test-request' },
 }
-function render(changes: Partial<AuthorizationView> = {}) {
-  return markupRoute(<AuthorizationPage view={{ ...view, ...changes }} />)
-}
-
-it('names the provider while you enter credentials', () => {
-  const html = render()
-  // The breadcrumb titles the page; the content adds no heading of its own.
-  expect(html.match(/<h1[^>]*>[^<]*<\/h1>/g)).toEqual([
-    expect.stringContaining('>Connect account</h1>'),
-  ])
-  expect(html).toContain('Enter the credentials from GitHub.')
-})
-
-it.each([false, true])(
-  'keeps the validated journey target on every secret/OAuth form (OAuth: %s)',
-  (oauth) => {
-    const html = render({ oauth })
-    const actions = [...html.matchAll(/<form[^>]*action="([^"]+)"/g)].map((match) => match[1])
-    expect(actions).toEqual([view.path, view.path])
-  },
-)
 
 it.each([false, true])(
   'offers only the main action and Cancel while the connection is open (OAuth: %s)',
   (oauth) => {
     // Catches: a way back that leaves the connection open behind you.
     renderRoute(<AuthorizationPage view={{ ...view, oauth }} />)
-    screen.getByRole('button', { name: oauth ? 'Continue to sign in' : 'Connect account' })
+    if (!oauth) expect(screen.getByText('Enter the credentials from GitHub.')).toBeInTheDocument()
+    const submit = screen.getByRole<HTMLButtonElement>('button', {
+      name: oauth ? 'Continue to sign in' : 'Connect account',
+    })
     const cancel = screen.getByRole<HTMLButtonElement>('button', { name: 'Cancel' })
+    expect(submit.form).toHaveAttribute('action', view.path)
+    expect(cancel.form).toHaveAttribute('action', view.path)
     expect(new FormData(cancel.form!).get('intent')).toBe('cancel')
     expect(screen.queryByRole('link', { name: 'Check connection' })).toBeNull()
     expect(screen.queryByRole('link', { name: 'Return to run' })).toBeNull()
@@ -58,24 +42,27 @@ it.each([false, true])(
 it.each(['succeeded', 'failed', 'expired', 'canceled'] as const)(
   'offers the original Run after authorization is %s, not a new request',
   (state) => {
-    const html = render({ state })
-    expect(html).toContain('href="/workspaces/w/activity?request=original"')
-    expect(html).toContain('Return to run')
-    expect(html).not.toContain('start another connection')
-    expect(html).not.toContain('type="submit"')
+    renderRoute(<AuthorizationPage view={{ ...view, state }} />)
+    expect(screen.getByRole('link', { name: 'Return to run' })).toHaveAttribute(
+      'href',
+      view.returnTo,
+    )
+    expect(screen.queryByRole('link', { name: 'Try again' })).toBeNull()
+    expect(screen.queryByText(/start another connection/)).toBeNull()
+    expect(screen.queryByRole('button')).toBeNull()
     if (state === 'succeeded') {
-      expect(html).toContain('Account connected.')
-      expect(html).toContain('Your run may still need approval.')
+      expect(screen.getByText('Account connected.')).toBeInTheDocument()
+      expect(screen.getByText(/Your run may still need approval/)).toBeInTheDocument()
     }
   },
 )
 
 it('keeps direct account settings entry usable without inventing a Run', () => {
-  const html = render({ state: 'succeeded', returnTo: '/workspaces/w/activity' })
-  expect(html).toContain('href="/workspaces/w/activity"')
-  expect(html).toContain('Back to activity')
-  expect(html).not.toContain('Return to run')
-  expect(html).not.toContain('Your run may still need approval.')
+  const returnTo = '/workspaces/w/activity'
+  renderRoute(<AuthorizationPage view={{ ...view, state: 'succeeded', returnTo }} />)
+  expect(screen.getByRole('link', { name: 'Back to activity' })).toHaveAttribute('href', returnTo)
+  expect(screen.queryByRole('link', { name: 'Return to run' })).toBeNull()
+  expect(screen.queryByText(/Your run may still need approval/)).toBeNull()
 })
 
 // Catches: a connection started outside a run offering "Return to run".
@@ -92,9 +79,9 @@ it.each([
 it.each(['failed', 'expired', 'canceled'] as const)(
   'offers another attempt from your account page after a %s sign-in',
   (state) => {
-    const html = render({ state, retryPath: '/workspaces/w/accounts/p' })
-    expect(html).toMatch(/<a[^>]*href="\/workspaces\/w\/accounts\/p"[^>]*>.*Try again/s)
-    expect(render({ state })).not.toContain('href="/workspaces/w/accounts/p"')
+    const retryPath = '/workspaces/w/accounts/p'
+    renderRoute(<AuthorizationPage view={{ ...view, state, retryPath }} />)
+    expect(screen.getByRole('link', { name: 'Try again' })).toHaveAttribute('href', retryPath)
   },
 )
 
@@ -106,6 +93,7 @@ it.each([
   renderRoute(<AuthorizationPage view={{ ...view, oauth: true, userCode }} />)
   const button = screen.getByRole<HTMLButtonElement>('button', { name: action })
   expect(button.form!.getAttribute('target')).toBe(target)
+  expect(button.form!.getAttribute('rel')).toBe(target ? 'noopener' : null)
 })
 
 it.each([

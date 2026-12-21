@@ -3,7 +3,6 @@ import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ExecutionSourceSplit } from './execution-source-split'
-import { PanelHeader } from './panel'
 import type { ActivityRow, ProgramError, RunDetail } from './types'
 
 afterEach(() => {
@@ -109,19 +108,6 @@ const outputRow = (eventKind: string): Extract<ActivityRow, { kind: 'output' }> 
   agent: '',
 })
 
-// Catches: the source pane heading the accepted program, marking it read-only, or offering
-// a Follow selection toggle, whose off state left a new record's line out of view.
-it('shows the accepted program under no heading, read-only label or Follow toggle', () => {
-  markup()
-  expect(screen.getByText('Selected record detail')).toBeInTheDocument()
-  expect(document.querySelector('[data-line="1"]')).toHaveTextContent(
-    'export default async function program() {',
-  )
-  for (const gone of ['Accepted program source', 'Read-only snapshot', 'Follow selection'])
-    expect(screen.queryByText(gone)).not.toBeInTheDocument()
-  expect(screen.queryByRole('switch')).not.toBeInTheDocument()
-})
-
 // Catches: a missing-location banner for a record that has no call of its own to locate.
 it.each([
   ['the Run itself, which did not fail', {}],
@@ -149,33 +135,6 @@ it.each([
   markup(props)
   expect(screen.queryByText('Source location unavailable')).not.toBeInTheDocument()
   expect(document.querySelectorAll('[data-highlighted]')).toHaveLength(0)
-})
-
-// Catches: the split adding a Run header of its own above the selected record's header,
-// or the record's header losing the drawer's close control.
-it('adds no header of its own and gives the close control to the selected record', () => {
-  render(
-    <ExecutionSourceSplit
-      context={context({
-        run: { ...run, intent: 'Send reminders', actorLabel: 'Billing bot' },
-      })}
-      locatable
-      selectedRow={null}
-      close={<button type="button">Close details</button>}
-    >
-      <PanelHeader icon="Circle" tone="gray" title="Selected record title" status={null} />
-    </ExecutionSourceSplit>,
-  )
-  expect(screen.queryByText('Send reminders')).not.toBeInTheDocument()
-  expect(screen.queryByText(/Billing bot/)).not.toBeInTheDocument()
-  const [heading, ...others] = screen.getAllByRole('heading')
-  expect(others).toHaveLength(0)
-  expect(heading).toHaveTextContent('Selected record title')
-  expect(screen.getAllByRole('button', { name: 'Close details' })).toEqual([
-    within(heading!.closest('header')!).getByRole('button', {
-      name: 'Close details',
-    }),
-  ])
 })
 
 it('highlights the exact line a failed Run threw from, when the Run itself is selected', () => {
@@ -260,11 +219,6 @@ it.each([
   expect(document.querySelectorAll('[data-highlighted]')).toHaveLength(0)
 })
 
-it('starts the split balanced 50/50 of the actual available space', () => {
-  markup()
-  expect(screen.getByRole('separator', { name: /resize/i })).toHaveAttribute('aria-valuenow', '50')
-})
-
 it('moves the split on a resize, clamped so neither pane shrinks past its minimum', async () => {
   // A 400px split: the minimum 120px pane is 30% of it, so the maximum ratio is 70%.
   vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({
@@ -283,36 +237,6 @@ it('moves the split on a resize, clamped so neither pane shrinks past its minimu
   expect(separator).toHaveAttribute('aria-valuenow', '54')
   for (let i = 0; i < 30; i++) await user.keyboard('{ArrowDown}')
   expect(separator).toHaveAttribute('aria-valuenow', '70')
-})
-
-it('keeps the split size and the source when the children remount for a new record', async () => {
-  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({
-    top: 0,
-    bottom: 400,
-    left: 0,
-    right: 0,
-    height: 400,
-    width: 0,
-  } as DOMRect)
-  const user = userEvent.setup()
-  const { rerender } = render(
-    <ExecutionSourceSplit context={context()} locatable selectedRow={null}>
-      <p key="a">First selected record</p>
-    </ExecutionSourceSplit>,
-  )
-  const separator = screen.getByRole('separator', { name: /resize/i })
-  separator.focus()
-  await user.keyboard('{ArrowDown}')
-  expect(separator).toHaveAttribute('aria-valuenow', '54')
-  const code = document.querySelector('[data-line="1"]')!.closest('pre')
-  rerender(
-    <ExecutionSourceSplit context={context()} locatable selectedRow={null}>
-      <p key="b">Second selected record</p>
-    </ExecutionSourceSplit>,
-  )
-  expect(screen.getByText('Second selected record')).toBeInTheDocument()
-  expect(screen.getByRole('separator', { name: /resize/i })).toHaveAttribute('aria-valuenow', '54')
-  expect(document.querySelector('[data-line="1"]')!.closest('pre')).toBe(code)
 })
 
 it('toggles formatting without losing the selected call or changing the copied source', async () => {

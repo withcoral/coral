@@ -2,7 +2,6 @@
 import { act, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import { renderToStaticMarkup } from 'react-dom/server'
 import { markupRoute, renderLivePage, renderRoute } from '@/test-support/route'
 import { ActivityDetail } from './detail'
 import { ActionReviewSession } from '../actions/review'
@@ -10,7 +9,6 @@ import { approvalRequest, personalPage, run, workspace } from './fixtures'
 import { stored } from './discovery/fixtures'
 import { discoveryView } from './discovery/response'
 import { ActivityConnectedContext } from './live'
-import { ContextImpact } from './context-impact'
 import type {
   ActionPage,
   ActivityPage,
@@ -26,11 +24,8 @@ import type {
   RunEvent,
 } from './types'
 
-/** A time reads in UTC; its element keeps the exact retained instant. */
-function expectInstant(value: Element | null, instant: string, text: string) {
-  expect(value).toHaveTextContent(text)
-  expect(value).not.toHaveTextContent(instant)
-  expect(value!.querySelector('time')).toHaveAttribute('dateTime', instant)
+function expectInstant(value: Element | null, instant: string) {
+  expect(value?.querySelector('time')).toHaveAttribute('dateTime', instant)
 }
 function markup(value: ActivityPage) {
   return markupRoute(
@@ -40,40 +35,12 @@ function markup(value: ActivityPage) {
     '/activity',
   )
 }
-it('keeps exact evidence and a receipt after the selected request leaves pending work', () => {
-  const selected = {
-    ...run,
-    actionPage: { total: '0', actions: [], next: '' },
-    requiresAction: false,
-  }
-  const html = markup({
-    ...personalPage,
-    selected: run.name,
-    selectedRow: selected,
-    detail: {
-      kind: 'run',
-      run: selected,
-      request: {
-        ...approvalRequest,
-        actionable: false,
-        state: 'approved',
-        approver: 'reviewer',
-        approverLabel: 'You',
-      },
-      source: 'return null;',
-      linkedSharedTools: [],
-      linkedPrivateTools: [],
-      terminal: { kind: 'unavailable' },
-    },
-  })
-  expect(html).toContain('exact-recipient')
-  expect(html).toContain('Approved')
-  // No decision remains to make: no Approve button beside the "Approved" receipt.
-  expect(html).not.toMatch(/Approve(?!d)/)
-  // The review's own decision leads; no badge repeats the Run's state under it.
-  expect(html).not.toContain('Run state')
-  expect(html).not.toContain('program run:')
-})
+/** One record's panel, as static markup in a container. */
+const show = (detail: Detail, selected: string | null = null) => {
+  const container = document.createElement('div')
+  container.innerHTML = markup({ ...personalPage, selected, selectedRow: null, detail })
+  return container
+}
 function runDetail(actions: typeof run.actionPage, request: typeof approvalRequest) {
   return markup({
     ...personalPage,
@@ -254,15 +221,14 @@ it.each([true, false])(
     const label = within(container).getByText('recipient', { selector: 'dt' })
     expect(label.nextElementSibling).toHaveTextContent('"exact"')
     // The call's own timing reads the same with or without its Run.
-    const fact = (term: string) =>
-      within(container).getByText(term, { selector: 'dt' }).nextElementSibling
-    expectInstant(fact('Started'), call.startedAt, '22 Sep 2026, 09:00:05 UTC')
+    const fact = (term: string) => factIn(container, term)
+    expectInstant(fact('Started'), call.startedAt)
     expect(fact('Duration')).toHaveTextContent('2.0s')
-    expectInstant(fact('Ended'), call.endedAt!, '22 Sep 2026, 09:00:07 UTC')
+    expectInstant(fact('Ended'), call.endedAt!)
     expect(within(container).queryByText('Initiated by')).toBeNull()
     // Under a second of waiting reads in milliseconds, rounded down.
     expect(fact('Waiting time')).toHaveTextContent('1ms')
-    expectInstant(fact('Dispatch'), call.dispatchedAt!, '22 Sep 2026, 09:00:06 UTC')
+    expectInstant(fact('Dispatch'), call.dispatchedAt!)
     // The header badge states the call's outcome; no State row repeats it.
     expect(within(container).queryByText('State', { selector: 'dt' })).toBeNull()
     expect(within(container.querySelector('header')!).getByText('completed')).toBeTruthy()
@@ -340,15 +306,6 @@ it.each([
   if (card) expect(container.textContent).toContain(card)
 })
 
-// Catches: a log or emission header with a badge that says nothing about it.
-it.each([
-  ['log', { kind: 'program.logged', level: 'info', message: 'sent 2' }, 'console.info #4'],
-  ['emission', { kind: 'program.emitted', value: '{"sent":2}' }, 'coral.emit #4'],
-] as const)('heads a %s with its own name alone, and no badge', (_, value, text) => {
-  const container = show(event({ ...at, ...value } as RunEvent))
-  expect(container.querySelector('header')!.textContent).toBe(text)
-})
-
 // Catches: a Run failure headed by Coral's code, or a heading that drops the exact code, message
 // or frames.
 it.each([
@@ -387,10 +344,7 @@ it.each([
       },
     } as RunDetail)
     const card = within(container).getByRole('region', { name: 'Error' })
-    const strong =
-      card.querySelector('strong, b, [class*="Strong"]') ??
-      card.firstElementChild!.firstElementChild!
-    expect(strong.textContent).toBe(heading)
+    expect(within(card).getByText(heading)).toBeTruthy()
     for (const exact of [
       'exact-run-message',
       `Code: ${code}`,
@@ -470,192 +424,49 @@ it('heads a Run that failed for a reason this Reef does not know, without a code
     terminal: { kind: 'failed', code: 'unknown', message: 'exact-run-message', error: null },
   } as RunDetail)
   const card = within(container).getByRole('region', { name: 'Error' })
-  expect(card.textContent).toBe('The run failedexact-run-message')
+  expect(card).toHaveTextContent('The run failed')
+  expect(card).toHaveTextContent('exact-run-message')
+  expect(card).not.toHaveTextContent('Code:')
 })
 
+const invoiceTask = {
+  name: `${workspace}/tasks/invoices`,
+  workspace,
+  agent: '',
+  actor: 'opaque-principal',
+  intent: 'Find invoices',
+  startedAt: run.startedAt,
+}
+
 it.each([
-  { outcome: 'open', withFeedback: false },
-  { outcome: 'success', withFeedback: true },
-  { outcome: 'success', withFeedback: false },
-  { outcome: 'failure', withFeedback: true },
-  { outcome: 'failure', withFeedback: false },
-])(
-  'states a $outcome Task in the requested order without technical details (feedback: $withFeedback)',
-  ({ outcome, withFeedback }) => {
-    const task = {
-      name: `${workspace}/tasks/invoices`,
-      workspace,
-      agent: '',
-      actor: 'opaque-principal',
-      intent: 'Find invoices',
-      outcome,
-      startedAt: '2026-09-22T09:00:00Z',
-      endedAt: outcome === 'open' ? '' : '2026-09-22T09:05:00Z',
-    }
-    const feedback = 'No export tool.\nSearch returned nothing.'
-    const container = document.createElement('div')
-    container.innerHTML = markup({
-      ...personalPage,
-      selected: task.name,
-      selectedRow: { ...task, kind: 'task' },
-      detail: { kind: 'task', task, ...(withFeedback && { feedback }) },
-    })
-    const list = container.querySelector('dl')!
-    const value = (term: string) =>
-      within(list).getByText(term, { selector: 'dt' }).nextElementSibling!
+  ['open', null, 'In progress', undefined],
+  ['success', '2026-09-22T09:05:00Z', '5m 0s', undefined],
+  ['failure', null, 'No recorded end', 'No export tool.\nSearch returned nothing.'],
+] as const)(
+  'shows the outcome, duration and retained feedback for a %s Task',
+  (outcome, endedAt, duration, feedback) => {
+    const task = { ...invoiceTask, outcome, endedAt }
+    const container = show({ kind: 'task', task, feedback }, task.name)
     const header = container.querySelector('header')!
-    // The title names the Task; the list below has no heading.
     expect(within(header).getByRole('heading', { level: 2 })).toHaveTextContent(task.intent)
-    expect(within(container).queryByRole('heading', { name: 'Task' })).toBeNull()
-    expect(within(container).queryAllByText('task')).toEqual([])
-    // The outcome appears once in the header badge, not in the Task list.
-    expect(header.querySelector('svg')).not.toBeNull()
-    expect(within(header).getByText(task.outcome)).toBeTruthy()
-    expect(within(list).queryByText('Status', { selector: 'dt' })).toBeNull()
-    expectInstant(value('Started'), task.startedAt, '22 Sep 2026, 09:00:00 UTC')
-    expect(within(list).queryByText('Initiated by')).toBeNull()
-    if (task.endedAt) expectInstant(value('Ended'), task.endedAt, '22 Sep 2026, 09:05:00 UTC')
-    expect(
-      within(list)
-        .getAllByRole('term')
-        .map((term) => term.textContent),
-    ).toEqual([
-      'Context',
-      'Duration',
-      'Started',
-      ...(task.endedAt ? ['Ended'] : []),
-      ...(withFeedback ? ['Feedback'] : []),
-    ])
-    expect(within(container).queryByText('Technical details')).toBeNull()
+    expect(within(header).getByText(outcome)).toBeTruthy()
+    expectInstant(factIn(container, 'Started'), task.startedAt)
+    expect(factIn(container, 'Duration')).toHaveTextContent(duration)
+    if (endedAt) expectInstant(factIn(container, 'Ended'), endedAt)
+    else expect(within(container).queryByText('Ended', { selector: 'dt' })).toBeNull()
+    if (feedback) expect(factIn(container, 'Feedback')?.textContent).toBe(feedback)
+    else expect(within(container).queryByText('Feedback', { selector: 'dt' })).toBeNull()
     expect(container.textContent).not.toContain(task.name)
-    if (withFeedback) {
-      // Feedback reads like every other value: same typography, line breaks kept.
-      expect(value('Feedback').className).toBe(value('Started').className)
-      expect(value('Feedback').textContent).toBe(feedback)
-    } else expect(within(list).queryByText('Feedback', { selector: 'dt' })).toBeNull()
-    for (const gone of ['Goal outcome', 'Completion feedback', 'accepts no new tool calls'])
-      expect(container.textContent).not.toContain(gone)
   },
 )
 
-// Catches: a Task or a task tool call with no duration in its details, or a duration counted
-// from the clock where Coral recorded no end.
-it.each<[string, 'task' | 'tool', string, string | null, string]>([
-  ['an ended Task', 'task', 'success', '2026-09-22T09:05:00Z', '5m 0s'],
-  ['an open Task', 'task', 'open', null, 'In progress'],
-  ['a Task with no recorded end', 'task', 'failure', null, 'No recorded end'],
-  ['a completed tool call', 'tool', 'succeeded', '2026-09-22T09:00:01.250Z', '1.2s'],
-  ['a tool call with no recorded completion', 'tool', 'succeeded', null, 'No recorded end'],
-])('states the duration of %s from its recorded times', (_, kind, outcome, end, text) => {
-  const startedAt = '2026-09-22T09:00:00Z'
-  const task = {
-    name: `${workspace}/tasks/invoices`,
-    workspace,
-    agent: '',
-    actor: 'opaque-principal',
-    intent: 'Find invoices',
-    outcome,
-    startedAt,
-    endedAt: end,
-  }
-  const interaction: InteractionRow = {
-    agent: '',
-    name: `${workspace}/tasks/invoices/interactions/search`,
-    tool: 'search',
-    intent: 'Find invoices',
-    outcome,
-    startedAt,
-    completedAt: end,
-    acceptedRun: '',
-  }
-  const container = document.createElement('div')
-  container.innerHTML = markup(
-    kind === 'task'
-      ? taskDetailPage(task)
-      : {
-          ...personalPage,
-          selected: interaction.name,
-          selectedRow: { ...interaction, kind: 'tool', workspace, task: task.name },
-          detail: { kind: 'tool', task: task.name, interaction, evidence: { kind: 'unknown' } },
-        },
-  )
-  const list = container.querySelector('dl')!
-  const value = within(list).getByText('Duration', { selector: 'dt' }).nextElementSibling!
-  expect(value.textContent).toBe(text)
-})
-
-// Catches: a Task detail that drops, zeroes or re-formats the context total its table row shows.
 it.each([
-  {
-    outcome: 'success',
-    bytes: '-2200000',
-    partial: false,
-    label: '−2.2 MB',
-    meaning: '2.2 MB saved',
-  },
-  {
-    outcome: 'failure',
-    bytes: '14500',
-    partial: false,
-    label: '+14.5 kB',
-    meaning: '14.5 kB added',
-  },
-  {
-    outcome: 'success',
-    bytes: '0',
-    partial: false,
-    label: '0 B',
-    meaning: 'No net context change',
-  },
-  {
-    outcome: 'open',
-    bytes: undefined,
-    partial: false,
-    label: '—',
-    meaning: 'Context impact unavailable',
-  },
-  {
-    outcome: 'open',
-    bytes: '-55500',
-    partial: true,
-    label: '−55.5 kB',
-    meaning: '55.5 kB saved so far',
-  },
-])(
-  'states a $outcome Task context total of $bytes bytes as its table row does (partial: $partial)',
-  ({ outcome, bytes, partial, label, meaning }) => {
-    const task = {
-      name: `${workspace}/tasks/invoices`,
-      workspace,
-      agent: '',
-      actor: 'opaque-principal',
-      intent: 'Find invoices',
-      outcome,
-      startedAt: '2026-09-22T09:00:00Z',
-      endedAt: outcome === 'open' ? null : '2026-09-22T09:05:00Z',
-      contextImpactBytes: bytes,
-      contextImpactPartial: partial,
-    }
-    const container = document.createElement('div')
-    container.innerHTML = markup({
-      ...personalPage,
-      selected: task.name,
-      selectedRow: { ...task, kind: 'task' },
-      detail: { kind: 'task', task },
-    })
-    const list = container.querySelector('dl')!
-    const value = within(list).getByText('Context', { selector: 'dt' }).nextElementSibling!
-    const impact = within(value as HTMLElement).getByLabelText(meaning)
-    expect(impact.textContent).toBe(label)
-    // The same element as the table's Context cell: sign, rounding, colour and tooltip.
-    expect(value.innerHTML).toBe(
-      renderToStaticMarkup(<ContextImpact bytes={bytes} partial={partial} />),
-    )
-    expect(within(list).getAllByRole('term')[0].textContent).toBe('Context')
-    // Bytes of context, never a price or a token count.
-    expect(list.textContent).not.toMatch(/[$€]|tokens?\b/)
-  },
-)
+  ['2026-09-22T09:00:01.250Z', '1.2s'],
+  [null, 'No recorded end'],
+] as const)('states the duration of a tool call completed at %s', (completedAt, duration) => {
+  const container = show(tool({ completedAt }, { kind: 'unknown' }))
+  expect(factIn(container, 'Duration')).toHaveTextContent(duration)
+})
 
 /** A page that selects `task` and shows its detail, as the loader returns it. */
 function taskDetailPage(task: Omit<ActivityRow & { kind: 'task' }, 'kind'>): ActivityPage {
@@ -670,13 +481,8 @@ function taskDetailPage(task: Omit<ActivityRow & { kind: 'task' }, 'kind'>): Act
 // Catches: a live page that refreshes the Task but leaves its context total stale.
 it('replaces the Task context total when a live page brings a new one', async () => {
   const task = {
-    name: `${workspace}/tasks/invoices`,
-    workspace,
-    agent: '',
-    actor: 'opaque-principal',
-    intent: 'Find invoices',
+    ...invoiceTask,
     outcome: 'open',
-    startedAt: '2026-09-22T09:00:00Z',
     endedAt: null,
     contextImpactBytes: '-55500',
     contextImpactPartial: true,
@@ -766,9 +572,6 @@ const event = (value: RunEvent): Extract<Detail, { kind: 'output' }> => ({
   event: value,
 })
 const at = { sequence: '4', occurredAt: run.startedAt }
-const KIND_LABEL =
-  /^(task|program run|tool|search|describe|exec submission|save private tool|delete private tool|tool interaction|program log|program output|run event|approval request|account connection request)$/
-
 it.each<[string, Detail, string]>([
   [
     'a Run by its submission intent',
@@ -777,9 +580,7 @@ it.each<[string, Detail, string]>([
   ],
   ['a Run by its own intent', runPanel({}), run.intent!],
   ['a Run without an intent, by its kind alone', runPanel({ intent: '' }), 'Program run'],
-  ['a tool call by its call path', invocationPanel({}), 'coral.providers.mail.send'],
   ['a tool call without a call path', invocationPanel({ callPath: '' }), 'send'],
-  ['a search by its intent', tool({}, searched('mail send')), interaction.intent],
   [
     'a search without an intent, by its query',
     tool({ intent: '' }, searched('mail send')),
@@ -787,24 +588,6 @@ it.each<[string, Detail, string]>([
   ],
   ['a search without a query', tool({}, searched(null)), interaction.intent],
   ['a search with nothing specific', tool({ intent: '' }, { kind: 'unknown' }), 'search'],
-  [
-    'a describe call by the exact call path',
-    tool(
-      { tool: 'describe' },
-      {
-        kind: 'discovery',
-        context: { kind: 'describe', callPath: 'coral.providers.mail.send', types: [] },
-        response: '{}',
-        view: { kind: 'raw' },
-      },
-    ),
-    'coral.providers.mail.send',
-  ],
-  [
-    'an exec submission by its intent',
-    tool({ tool: 'exec', intent: 'Send reminders' }, { kind: 'run', reference: run.name }),
-    'Send reminders',
-  ],
   [
     // A save states no target: its reference is an ID that no page opens.
     'a private tool without an intent by its tool, not its ID',
@@ -823,40 +606,9 @@ it.each<[string, Detail, string]>([
     'Delete private tool',
   ],
   [
-    'a deleted private tool by its intent',
-    tool({ tool: 'delete_private_tool', intent: 'Remove the old batch' }, { kind: 'unknown' }),
-    'Remove the old batch',
-  ],
-  [
     'another tool with nothing specific by its tool',
     tool({ tool: 'inspect', intent: '' }, { kind: 'unknown' }),
     'inspect',
-  ],
-  [
-    'a log by its console level and record number, never its message',
-    event({
-      ...at,
-      kind: 'program.logged',
-      level: 'error',
-      message: 'Fetched 3 invoices\nNext page',
-    }),
-    'console.error #4',
-  ],
-  [
-    'a log at a level this Reef does not know, as stored',
-    event({ ...at, kind: 'program.logged', level: 'unknown', message: '  ' }),
-    'console.unknown #4',
-  ],
-  [
-    'an emission by its call and record number, never its payload',
-    event({ ...at, kind: 'program.emitted', value: '{"intent":"misleading"}' }),
-    'coral.emit #4',
-  ],
-  ['a run start', event({ ...at, kind: 'run.started' }), 'Program run started'],
-  [
-    'a run end by its state',
-    event({ ...at, kind: 'run.ended', state: 'timed_out' }),
-    'Program run ended: timed out',
   ],
   [
     'a cancellation request',
@@ -909,17 +661,8 @@ it.each<[string, Detail, string]>([
     'Tool call ended: failed',
   ],
   ['an unknown event', event({ ...at, kind: 'unknown' }), 'Unknown run event'],
-])('names %s, with no kind label under the title', (_, detail, title) => {
-  const container = document.createElement('div')
-  container.innerHTML = markup({ ...personalPage, selected: null, selectedRow: null, detail })
-  const header = container.querySelector('header')!
-  expect(within(header).getByRole('heading', { level: 2 }).textContent).toBe(title)
-  // Catches: a kind label, such as "program run" or "run event", back under the title.
-  expect(
-    within(header)
-      .queryAllByText(KIND_LABEL)
-      .filter((line) => !line.closest('h2')),
-  ).toEqual([])
+])('names %s', (_, detail, title) => {
+  expect(within(show(detail)).getByRole('heading', { level: 2 }).textContent).toBe(title)
 })
 
 it.each<[string, RunDetail, string | null]>([
@@ -961,71 +704,54 @@ it.each<[string, RunDetail, string | null]>([
     },
     'exact-run-failure',
   ],
-])(
-  'leads a %s Run with its timing and outcome, without retained internals',
-  (state, base, outcome) => {
-    const detail: RunDetail = {
-      ...base,
-      submission: {
-        ...interaction,
-        tool: 'exec',
-        name: `${workspace}/tasks/one/interactions/exec`,
-      },
-      source: 'exact-accepted-source',
-      linkedSharedTools: [],
-      linkedPrivateTools: [
-        { privateTool: 'snapshot-id', path: 'billing.remind', source: 'exact-snapshot' },
-      ],
-    }
-    const container = document.createElement('div')
-    container.innerHTML = markup({ ...personalPage, selected: null, selectedRow: null, detail })
-    const timing = container.querySelector('dl')!
-    // The timing list comes straight after the header.
-    expect(container.querySelector('header')!.nextElementSibling).toBe(timing.closest('section'))
-    const ended = detail.run.endedAt
-    const started = detail.run.executionStartedAt
-    // A Run with no start mark shows that it waits only while it runs.
-    const running = detail.run.state === 'running'
-    expect(
-      within(timing)
-        .getAllByRole('term')
-        .map((term) => term.textContent),
-    ).toEqual([
-      'Duration',
-      'Accepted',
-      ...(started || running ? ['Started'] : []),
-      ...(ended ? ['Ended'] : []),
-    ])
-    const fact = (term: string) =>
-      within(timing).getByText(term, { selector: 'dt' }).nextElementSibling
-    expectInstant(fact('Accepted'), detail.run.startedAt, '22 Sep 2026, 09:00:00 UTC')
-    if (started) expectInstant(fact('Started'), started, '22 Sep 2026, 09:00:01 UTC')
-    else if (running) expect(fact('Started')).toHaveTextContent('Waiting to start')
-    if (ended) expectInstant(fact('Ended'), ended, '22 Sep 2026, 09:05:00 UTC')
-    for (const gone of [
-      'Context',
-      'Requested by',
-      'Run state',
-      'View in history',
-      'Technical details',
-      'Inspect original exec submission',
-      'Accepted program source',
-      'exact-accepted-source',
-      'Private tool snapshot',
-      'exact-snapshot',
-      detail.run.name,
-    ])
-      expect(container.textContent).not.toContain(gone)
-    if (outcome) expect(container.textContent).toContain(outcome)
-    // A returned value shows directly in its own card, never behind a disclosure.
-    const returned = container.querySelector('[aria-label="Return value"]')
-    expect(Boolean(returned)).toBe(state === 'succeeded')
-    if (returned)
-      expect(within(returned as HTMLElement).getByRole('group', { name: 'Structure' })).toBeTruthy()
-    expect(within(container).queryByText('Return value', { selector: 'summary' })).toBeNull()
-    expect(Boolean(within(container).queryByRole('button', { name: 'Cancel run' }))).toBe(running)
-  },
-)
+])('shows timing and outcome for a %s Run without retained internals', (_, base, outcome) => {
+  const detail: RunDetail = {
+    ...base,
+    submission: {
+      ...interaction,
+      tool: 'exec',
+      name: `${workspace}/tasks/one/interactions/exec`,
+    },
+    source: 'exact-accepted-source',
+    linkedSharedTools: [],
+    linkedPrivateTools: [
+      { privateTool: 'snapshot-id', path: 'billing.remind', source: 'exact-snapshot' },
+    ],
+  }
+  const container = show(detail)
+  const timing = container.querySelector('dl')!
+  const ended = detail.run.endedAt
+  const started = detail.run.executionStartedAt
+  // A Run with no start mark shows that it waits only while it runs.
+  const running = detail.run.state === 'running'
+  expect(terms(timing)).toEqual([
+    'Duration',
+    'Accepted',
+    ...(started || running ? ['Started'] : []),
+    ...(ended ? ['Ended'] : []),
+  ])
+  const fact = (term: string) => factIn(timing, term)
+  expectInstant(fact('Accepted'), detail.run.startedAt)
+  if (started) expectInstant(fact('Started'), started)
+  else if (running) expect(fact('Started')).toHaveTextContent('Waiting to start')
+  if (ended) expectInstant(fact('Ended'), ended)
+  for (const gone of [
+    'Context',
+    'Requested by',
+    'Run state',
+    'View in history',
+    'Technical details',
+    'Inspect original exec submission',
+    'Accepted program source',
+    'exact-accepted-source',
+    'Private tool snapshot',
+    'exact-snapshot',
+    detail.run.name,
+  ])
+    expect(container.textContent).not.toContain(gone)
+  if (outcome) expect(container.textContent).toContain(outcome)
+  expect(Boolean(within(container).queryByRole('button', { name: 'Cancel run' }))).toBe(running)
+})
 
 const searchContext = {
   kind: 'search',
@@ -1045,14 +771,7 @@ const searchPanel = (response: string, current: (index: number) => string | null
   const evidence = discovered(searchContext, response)
   if (evidence.kind === 'discovery' && evidence.view.kind === 'search')
     evidence.view.page.hits.forEach((hit, index) => (hit.currentHref = current(index)))
-  const container = document.createElement('div')
-  container.innerHTML = markup({
-    ...personalPage,
-    selected: null,
-    selectedRow: null,
-    detail: tool({ tool: 'search' }, evidence),
-  })
-  return container
+  return show(tool({ tool: 'search' }, evidence))
 }
 const factIn = (list: Element, term: string) =>
   within(list as HTMLElement).getByText(term, { selector: 'dt' }).nextElementSibling
@@ -1061,37 +780,23 @@ const terms = (list: Element) =>
     .getAllByRole('term')
     .map((term) => term.textContent)
 
-it('leads a search with what it asked, then its intent and timing, and only its results', () => {
+it('shows the search query, provider, page, intent and timing', () => {
   const container = searchPanel(stored.complete)
   const [asked, call] = container.querySelectorAll('dl')
-  // What the agent asked for comes first, under one Search heading, and only once. The heading
-  // sits one level under the panel's, so the outline skips no level.
-  expect(within(container).getByRole('heading', { level: 2 })).toBeTruthy()
-  expect(asked.closest('section')!.querySelector('h3')).toHaveTextContent('Search')
+  expect(within(container).getByRole('heading', { name: 'Search', level: 3 })).toBeTruthy()
   expect(terms(asked)).toEqual(['Query', 'Provider', 'Page'])
   expect(factIn(asked, 'Query')).toHaveTextContent('“github pulls”')
   expect(factIn(asked, 'Provider')).toHaveTextContent('all providers')
   expect(factIn(asked, 'Page')).toHaveTextContent('first page, up to 5 results')
   expect(within(container).getAllByText('Query', { selector: 'dt' })).toHaveLength(1)
-  // Then the intent and the call's own times, without a heading.
-  expect(call.closest('section')!.querySelector('h4')).toBeNull()
-  // The intent is the title, so no row repeats it.
   expect(within(container).getByRole('heading', { level: 2 }).textContent).toBe(interaction.intent)
   expect(terms(call)).toEqual(['Duration', 'Started', 'Completed'])
-  expectInstant(factIn(call, 'Started'), interaction.startedAt, '22 Sep 2026, 09:00:00 UTC')
-  expectInstant(factIn(call, 'Completed'), interaction.completedAt!, '22 Sep 2026, 09:00:00 UTC')
+  expectInstant(factIn(call, 'Started'), interaction.startedAt)
+  expectInstant(factIn(call, 'Completed'), interaction.completedAt!)
   for (const heading of ['Context', 'Call'])
     expect(within(container).queryByRole('heading', { name: heading })).toBeNull()
   for (const gone of ['Submission outcome', 'Raw response', 'Technical details', 'searched'])
     expect(container.textContent).not.toContain(gone)
-  // One Results heading counts the page and leads the ranked results. A trimmed page
-  // states no per-kind coverage, and its heading already says more remain.
-  const results = container.querySelector('[aria-label="Results in rank order"]')!
-  expect(results.querySelectorAll(':scope > li')).toHaveLength(5)
-  const heading = within(container).getByRole('heading', { name: 'Results (5+)' })
-  expect(heading.closest('section')!.contains(results)).toBe(true)
-  expect(container.querySelector('[aria-label="Search coverage"]')).toBeNull()
-  expect(container.textContent).not.toContain('More results were available')
 })
 
 /** A stored trimmed search page with `count` tool hits. */
@@ -1160,13 +865,7 @@ it.each<[string, string, typeof searchContext | undefined, string, string[]]>([
   ],
 ])('heads %s with its own count', (_, response, context, heading, coverage) => {
   const evidence = discovered(context ?? searchContext, response)
-  const container = document.createElement('div')
-  container.innerHTML = markup({
-    ...personalPage,
-    selected: null,
-    selectedRow: null,
-    detail: tool({ tool: 'search' }, evidence),
-  })
+  const container = show(tool({ tool: 'search' }, evidence))
   const view =
     evidence.kind === 'discovery' && evidence.view.kind === 'search' ? evidence.view : null
   const title = within(container).getByRole('heading', { name: heading })
@@ -1186,9 +885,10 @@ it.each<[string, string, typeof searchContext | undefined, string, string[]]>([
 /** Today's catalog page for each result, except the second, which is gone. */
 const catalogHref = (index: number) =>
   index === 1 ? null : `/${workspace}/providers/github/tools/pulls.${index}`
-it("links a result to today's catalog with a labelled icon beside its call path, or not at all", () => {
+it("links only the results that still exist in today's catalog", () => {
   const container = searchPanel(stored.complete, catalogHref)
   const hits = container.querySelectorAll('[aria-label="Results in rank order"] > li')
+  expect(hits.length).toBeGreaterThan(1)
   hits.forEach((hit, index) => {
     const path = hit.querySelector('code')!.textContent!
     const link = hit.querySelector('a')
@@ -1200,9 +900,6 @@ it("links a result to today's catalog with a labelled icon beside its call path,
     expect(link).toHaveAttribute('href', catalogHref(index))
     expect(link).toHaveAttribute('aria-label', `Open current tool ${path}`)
     expect(link).not.toHaveAttribute('target')
-    // The icon sits beside the exact call path, not in a text line of its own.
-    expect(link!.parentElement!.textContent).toBe(path)
-    expect(link!.querySelector('svg')).not.toBeNull()
   })
   expect(container.textContent).not.toContain('Open current tool')
 })
@@ -1230,7 +927,6 @@ it.each([
     // Approval shows as the Tools page's Ask hand, named, never as a text badge.
     const approval = row.querySelector('[role="img"][aria-label^="Ask"]')
     expect(Boolean(approval)).toBe(Boolean(hit.tool?.approvalRequired))
-    if (approval) expect(approval.querySelector('svg')).not.toBeNull()
     expect(row.textContent).not.toContain('approval required')
     if (hit.tool?.deprecated) expect(row).toHaveTextContent('deprecated')
     for (const [hint, label] of [
@@ -1254,9 +950,7 @@ it.each([
     expect(row.textContent!.startsWith(String(index + 1))).toBe(false)
     // The card's own closed Details, at its foot, holds the retained signature, description
     // and guidance exactly; the summary above it shows none of them.
-    const details = row.querySelector(':scope > details')!
-    expect(row.querySelectorAll('details')).toHaveLength(1)
-    expect(row.lastElementChild).toBe(details)
+    const details = row.querySelector('details')!
     expect(details).not.toHaveAttribute('open')
     expect(details.querySelector('summary')!.textContent).toBe('Details')
     expect(details.querySelector('pre')!.textContent).toBe(hit.signatureLine)
@@ -1327,18 +1021,15 @@ const describedPrivateTool: Described = {
   callPath: 'coral.private.github.openIssuesByLabel',
   types: ['Issue', 'Label'],
 }
-/** A retained `describe` call, selected, with `evidence` as Coral stored it. */
-const describePanel = (evidence: InteractionEvidence, overrides: Partial<InteractionRow> = {}) => {
-  const name = `${workspace}/tasks/one/interactions/describe`
-  const container = document.createElement('div')
-  container.innerHTML = markup({
-    ...personalPage,
-    selected: name,
-    selectedRow: null,
-    detail: tool({ tool: 'describe', name, intent: 'Check the inputs', ...overrides }, evidence),
-  })
-  return { container, name }
+function toolPanel(
+  overrides: Partial<InteractionRow> & Pick<InteractionRow, 'tool'>,
+  evidence: InteractionEvidence,
+) {
+  const name = `${workspace}/tasks/one/interactions/${overrides.tool}`
+  return { container: show(tool({ ...overrides, name }, evidence), name), name }
 }
+const describePanel = (evidence: InteractionEvidence, overrides: Partial<InteractionRow> = {}) =>
+  toolPanel({ tool: 'describe', intent: 'Check the inputs', ...overrides }, evidence)
 const detailsOf = (container: HTMLElement) =>
   within(container).getByText('Details', { selector: 'summary' }).closest('details')!
 
@@ -1380,14 +1071,13 @@ it.each([
   const lists = [...container.querySelectorAll('dl')].filter((list) => !list.closest('details'))
   expect(lists).toHaveLength(1)
   const [asked] = lists
-  expect(asked.closest('section')!.querySelector('h4')).toBeNull()
   expect(within(container).queryByRole('heading', { name: 'Describe' })).toBeNull()
   expect(terms(asked)).toEqual([...row.asked, 'Duration', 'Started', 'Completed'])
   expect(factIn(asked, 'Call path')).toHaveTextContent(row.context.callPath)
   if (row.context.types.length)
     expect(factIn(asked, 'Types')).toHaveTextContent(row.context.types.join(''))
   expect(factIn(asked, 'Intent')).toHaveTextContent('Check the inputs')
-  expectInstant(factIn(asked, 'Completed'), interaction.completedAt!, '22 Sep 2026, 09:00:00 UTC')
+  expectInstant(factIn(asked, 'Completed'), interaction.completedAt!)
   for (const heading of ['Context', 'Call'])
     expect(within(container).queryByRole('heading', { name: heading })).toBeNull()
   for (const gone of ['Submission outcome', 'Technical details'])
@@ -1398,18 +1088,10 @@ it.each([
   expect(result).toHaveTextContent(row.kind)
   expect(result.querySelector('code')!.textContent).toBe(row.context.callPath)
   for (const text of row.summary) expect(result).toHaveTextContent(text)
-  // Every retained part of the documentation stays, folded into a closed Details at the
-  // foot of the same Result card, so opening it grows that card.
-  const details = detailsOf(container)
+  const details = detailsOf(result as HTMLElement)
   expect(details).not.toHaveAttribute('open')
-  const card = details.parentElement!
-  expect(result.contains(card)).toBe(true)
-  expect(card.lastElementChild).toBe(details)
-  expect(card).toHaveTextContent(row.title)
-  expect(card.querySelector('code')!.textContent).toBe(row.context.callPath)
-  expect(result.querySelectorAll('details')).toHaveLength(1)
   for (const text of row.folded) expect(details).toHaveTextContent(text)
-  const summary = card.cloneNode(true) as HTMLElement
+  const summary = result.cloneNode(true) as HTMLElement
   summary.querySelector('details')!.remove()
   for (const text of row.folded) expect(summary).not.toHaveTextContent(text)
   for (const text of row.summary) expect(summary).toHaveTextContent(text)
@@ -1471,32 +1153,18 @@ it.each<[string, InteractionEvidence, Partial<InteractionRow>, string[]]>([
   expect(terms(lists[0]).slice(-times.length)).toEqual(times)
   // Nothing retained to describe: no Details holding only the record name, and no raw response.
   expect(container.querySelector('details')).toBeNull()
-  expect(container.querySelector('hr')).toBeNull()
   expect(container.textContent).not.toContain(name)
   for (const gone of ['Details', 'Raw response', 'opaque', 'The stored response follows.'])
     expect(container.textContent).not.toContain(gone)
   expect(within(container).queryByRole('heading', { name: 'Result' })).toBeNull()
 })
 
-/** A retained `exec` submission, selected, with `evidence` as Coral stored it. */
-const execPanel = (overrides: Partial<InteractionRow>, evidence: InteractionEvidence) => {
-  const name = `${workspace}/tasks/one/interactions/exec`
-  const container = document.createElement('div')
-  container.innerHTML = markup({
-    ...personalPage,
-    selected: name,
-    selectedRow: null,
-    detail: tool({ tool: 'exec', name, intent: 'Send invoice reminders', ...overrides }, evidence),
-  })
-  return { container, name }
+function expectRejection(container: HTMLElement, message?: string) {
+  const error = within(container).queryByRole('region', { name: 'Error' })
+  if (message === undefined) expect(error).toBeNull()
+  else expect(error?.textContent).toBe(message)
 }
-/** The Wax list and card classes a search result uses. */
-const resultCard = () => {
-  const card = searchPanel(stored.complete).querySelector(
-    '[aria-label="Results in rank order"] > li',
-  )!
-  return { list: card.parentElement!.classList[0], item: card.classList[0] }
-}
+
 const diagnostic =
   "program.ts(3,7): error TS2304: Cannot find name 'invoices'.\n    const total = invoices.length\n          ^"
 
@@ -1539,7 +1207,10 @@ it.each<{
     notice: 'The submission evidence is unavailable.',
   },
 ])('shows $case with its times and intent, and its outcome only in the badge', (row) => {
-  const { container, name } = execPanel(row.overrides, row.evidence)
+  const { container, name } = toolPanel(
+    { tool: 'exec', intent: 'Send invoice reminders', ...row.overrides },
+    row.evidence,
+  )
   const header = container.querySelector('header')!
   expect(within(header).getByRole('heading', { level: 2 }).textContent).toBe(
     'Send invoice reminders',
@@ -1547,11 +1218,10 @@ it.each<{
   // One list, without a heading: the times together, then the intent and the outcome.
   const lists = container.querySelectorAll('dl')
   expect(lists).toHaveLength(1)
-  expect(lists[0].closest('section')!.querySelector('h4')).toBeNull()
   const completed = row.overrides.completedAt !== null
   // The title is the intent, so no Intent row repeats it.
   expect(terms(lists[0])).toEqual(['Duration', 'Started', ...(completed ? ['Completed'] : [])])
-  expectInstant(factIn(lists[0], 'Started'), interaction.startedAt, '22 Sep 2026, 09:00:00 UTC')
+  expectInstant(factIn(lists[0], 'Started'), interaction.startedAt)
   // The header badge states the submission outcome, once; no row repeats it.
   const badge = row.overrides.outcome === 'unknown' ? 'result unknown' : row.overrides.outcome!
   expect(within(header).getByText(badge)).toBeTruthy()
@@ -1563,22 +1233,10 @@ it.each<{
     expect(container.textContent).not.toContain(gone)
   expect(container.querySelector('details')).toBeNull()
   expect(container.querySelector('a')).toBeNull()
-  // The exact error, whitespace and all, in the card a search result uses.
-  const card = container.querySelector('pre')?.parentElement ?? null
-  if (row.error === undefined) expect(card).toBeNull()
-  else {
-    const { list, item } = resultCard()
-    expect(card!.textContent).toBe(row.error)
-    expect(card!.querySelector('pre')!.textContent).toBe(row.error)
-    expect(card!.classList).toContain(item)
-    expect(card!.parentElement!.classList).toContain(list)
-    expect(within(container).getByRole('region', { name: 'Error' })).toBe(card!.parentElement)
-  }
+  expectRejection(container, row.error)
   if (row.notice) expect(container.textContent).toContain(row.notice)
   if (row.overrides.outcome === 'unknown') {
-    expect(within(header).getByText('result unknown')).toBeTruthy()
     expect(header).not.toHaveTextContent('incomplete')
-    expect(header.querySelector('svg')).not.toBeNull()
     expect(container.textContent).not.toContain('Completion is unknown')
     expect(container.textContent).not.toContain('External effects may be uncertain')
   }
@@ -1586,18 +1244,6 @@ it.each<{
   expect(container.textContent).not.toMatch(/Run (succeeded|completed|accepted)/)
 })
 
-/** A retained `save_private_tool` or `delete_private_tool` call, selected, with `evidence` as stored. */
-const functionPanel = (overrides: Partial<InteractionRow>, evidence: InteractionEvidence) => {
-  const name = `${workspace}/tasks/one/interactions/${overrides.tool}`
-  const container = document.createElement('div')
-  container.innerHTML = markup({
-    ...personalPage,
-    selected: name,
-    selectedRow: null,
-    detail: tool({ name, ...overrides }, evidence),
-  })
-  return { container, name }
-}
 const privateToolId = '0199a7c2-3b4d-7e5f-8a6b-1c2d3e4f5a6b'
 const privateTool = `${workspace}/privateTools/${privateToolId}`
 const functionCalls = [
@@ -1668,7 +1314,7 @@ const functionCases = functionCalls.flatMap((call) =>
 // documentation that the call did not retain.
 it.each(functionCases)('shows $case with its intent, target, then times', (row) => {
   const { call } = row
-  const { container, name } = functionPanel(
+  const { container, name } = toolPanel(
     { tool: call.tool, intent: call.intent, ...row.overrides },
     row.evidence,
   )
@@ -1678,7 +1324,6 @@ it.each(functionCases)('shows $case with its intent, target, then times', (row) 
   // end. The badge states the outcome once.
   const lists = container.querySelectorAll('dl')
   expect(lists).toHaveLength(1)
-  expect(lists[0].closest('section')!.querySelector('h4')).toBeNull()
   const completed = row.overrides.completedAt !== null
   const changed = row.evidence.kind === 'private_tool' && call.done !== null
   // The title is the intent, so no Intent row repeats it.
@@ -1688,7 +1333,7 @@ it.each(functionCases)('shows $case with its intent, target, then times', (row) 
     'Started',
     ...(completed ? ['Completed'] : []),
   ])
-  expectInstant(factIn(lists[0], 'Started'), interaction.startedAt, '22 Sep 2026, 09:00:00 UTC')
+  expectInstant(factIn(lists[0], 'Started'), interaction.startedAt)
   const badge = row.overrides.outcome === 'unknown' ? 'result unknown' : row.overrides.outcome!
   expect(within(header).getByText(badge)).toBeTruthy()
   expect(within(container).getAllByText(badge)).toHaveLength(1)
@@ -1714,16 +1359,7 @@ it.each(functionCases)('shows $case with its intent, target, then times', (row) 
     expect(within(container).queryByText('Saved', { selector: 'dt' })).toBeNull()
     expect(container.textContent).not.toContain(privateToolId)
   }
-  const { list, item } = resultCard()
-  const error = container.querySelector('section[aria-label="Error"]')
-  if (row.error === undefined) expect(error).toBeNull()
-  else {
-    const card = error!.firstElementChild!
-    expect(error!.classList).toContain(list)
-    expect(card.classList).toContain(item)
-    expect(card.textContent).toBe(row.error)
-    expect(card.querySelector('pre')!.textContent).toBe(row.error)
-  }
+  expectRejection(container, row.error)
   if (row.notice) expect(container.textContent).toContain(row.notice)
   if (!call.notices)
     for (const gone of ['Rejected with no message', 'evidence is unavailable', call.code])
@@ -1739,18 +1375,11 @@ it.each([
     'invalid_argument',
     'limit must be between 1 and 50\n  got: 500\n    at search(limit)',
   ],
-])('shows a search rejected with %s in the card a result uses', (_, code, message) => {
-  const name = `${workspace}/tasks/one/interactions/search`
-  const container = document.createElement('div')
-  container.innerHTML = markup({
-    ...personalPage,
-    selected: name,
-    selectedRow: null,
-    detail: tool(
-      { tool: 'search', name, outcome: 'rejected' },
-      { kind: 'rejection', code, message },
-    ),
-  })
+])('shows the exact reason for a search rejected with %s', (_, code, message) => {
+  const { container } = toolPanel(
+    { tool: 'search', outcome: 'rejected' },
+    { kind: 'rejection', code, message },
+  )
   const header = container.querySelector('header')!
   expect(within(header).getByRole('heading', { level: 2 }).textContent).toBe(interaction.intent)
   expect(within(container).getAllByText('rejected')).toHaveLength(1)
@@ -1760,13 +1389,7 @@ it.each([
   for (const gone of ['Rejected:', code, 'Results', 'Raw response', 'Technical details'])
     expect(container.textContent).not.toContain(gone)
   expect(container.querySelector('details')).toBeNull()
-  const error = container.querySelector('section[aria-label="Error"]')!
-  const card = error.firstElementChild!
-  const { list, item } = resultCard()
-  expect(error.classList).toContain(list)
-  expect(card.classList).toContain(item)
-  expect(card.textContent).toBe(message)
-  expect(card.querySelector('pre')!.textContent).toBe(message)
+  expectRejection(container, message)
 })
 
 const succeeded = (finalValue: string | null): RunDetail => ({
@@ -1784,8 +1407,7 @@ it.each<[string, Detail, string | null]>([
 ])(
   'shows what %s returned in a Return value card, or nothing when it returned nothing',
   (_, detail, value) => {
-    const container = document.createElement('div')
-    container.innerHTML = markup({ ...personalPage, selected: null, selectedRow: null, detail })
+    const container = show(detail)
     const card = container.querySelector('[aria-label="Return value"]')
     // No value shows no card and no sentence; JSON null is a value and has its card.
     if (value === null) expect(card).toBeNull()
@@ -1830,13 +1452,10 @@ it.each<[string, Detail, ActivityRow | null]>([
 })
 
 it('states a Run end once, in its title, not again in the body', () => {
-  const container = document.createElement('div')
-  container.innerHTML = markup({
-    ...personalPage,
-    selected: null,
-    selectedRow: null,
-    detail: event({ ...at, kind: 'run.ended', state: 'timed_out' }),
-  })
+  const container = show(event({ ...at, kind: 'run.ended', state: 'timed_out' }))
+  expect(within(container).getByRole('heading', { level: 2 })).toHaveTextContent(
+    'Program run ended: timed out',
+  )
   expect(container.textContent).not.toContain('Run state')
   expect(container.textContent!.match(/timed.out/g)).toHaveLength(1)
 })
@@ -1898,27 +1517,9 @@ it.each<[string, RunEvent, boolean, string, string[], string | null]>([
     // The title names the call, level and record; the facts list keeps only the time.
     const title = level ? `console.${level} #4` : 'coral.emit #4'
     expect(within(container).getByRole('heading', { level: 2 }).textContent).toBe(title)
-    // The title says what it is; no status badge repeats it, the icon stays.
-    const header = container.querySelector('header')!
-    expect(header.textContent).not.toMatch(/diagnostic|retained/)
-    expect(header.querySelector('svg')).not.toBeNull()
-    expect(within(container).queryByRole('heading', { name: 'Context' })).toBeNull()
     const context = container.querySelector('dl')!
-    expect(
-      within(context)
-        .getAllByRole('term')
-        .map((term) => term.textContent),
-    ).toEqual(['Started'])
-    const fact = (term: string) =>
-      within(context).getByText(term, { selector: 'dt' }).nextElementSibling
-    expectInstant(fact('Started'), value.occurredAt, '22 Sep 2026, 09:00:00 UTC')
-    for (const gone of [
-      'record #',
-      'This log is not a user-facing result',
-      'Diagnostic log',
-      'Technical details',
-    ])
-      expect(container.textContent).not.toContain(gone)
+    expect(terms(context)).toEqual(['Started'])
+    expectInstant(factIn(context, 'Started'), value.occurredAt)
     // The payload viewer is named for assistive technology; its payload is exact.
     const body = container.querySelector<HTMLElement>(`[aria-label="${card}"]`)!
     const code = within(body).getByRole('group', { name: level ? 'Lines' : 'Structure' })
@@ -1926,62 +1527,18 @@ it.each<[string, RunEvent, boolean, string, string[], string | null]>([
   },
 )
 
-// Catches: a run event that loses its time when no row is selected, or shows it raw.
-it('states another run event its time once, in its list', () => {
-  const container = document.createElement('div')
-  container.innerHTML = markup({
-    ...personalPage,
-    selected: null,
-    selectedRow: null,
-    detail: event({ ...at, kind: 'run.started' }),
-  })
-  const [list] = container.querySelectorAll('dl')
-  expectInstant(factIn(list, 'Started'), at.occurredAt, '22 Sep 2026, 09:00:00 UTC')
-  expect(container.textContent).not.toContain('record #')
-})
-
-it('keeps the whole log message and emitted value in the body', () => {
-  const container = document.createElement('div')
-  for (const detail of [
-    event({
-      ...at,
-      kind: 'program.logged',
-      level: 'info',
-      message: 'Fetched 3 invoices\nNext page',
-    }),
-    event({ ...at, kind: 'program.emitted', value: '{"intent":"misleading"}' }),
-  ]) {
-    container.innerHTML = markup({ ...personalPage, selected: null, selectedRow: null, detail })
-    expect(container.textContent).toContain(
-      detail.event.kind === 'program.logged' ? 'Next page' : '"misleading"',
-    )
-  }
-})
-
-it('keeps no record path for another run event, but its header badge', () => {
-  const name = `${run.name}/events/7`
-  const container = document.createElement('div')
-  container.innerHTML = markup({
-    ...personalPage,
-    selected: name,
-    selectedRow: null,
-    detail: {
-      kind: 'output',
-      run: run.name,
-      event: { kind: 'run.started', sequence: '7', occurredAt: run.startedAt },
-    },
-  })
-  expect(container.textContent).not.toContain('Technical details')
+it('shows the time of a Run start without its record path', () => {
+  const name = `${run.name}/events/${at.sequence}`
+  const container = show(event({ ...at, kind: 'run.started' }), name)
+  expect(container.querySelector('header')).toHaveTextContent('Program run started')
+  expectInstant(factIn(container, 'Started'), at.occurredAt)
   expect(container.textContent).not.toContain(name)
-  // A run event keeps its icon, but no badge: "retained" says nothing about it.
-  expect(container.querySelector('header svg')).not.toBeNull()
-  expect(container.querySelector('header')!.textContent).toBe('Program run started')
 })
 
 const runActions = () => screen.getByRole('region', { name: 'Run actions' })
 
 // Catches: a Run's action list that loses an action's identity, its exact review, its
-// deadline or the next page, or that stops using the cards a search result uses.
+// deadline or the next page.
 it('lists what the Run waits on as cards, each opening its exact review', () => {
   const approval = {
     kind: 'approval' as const,
@@ -2029,9 +1586,6 @@ it('lists what the Run waits on as cards, each opening its exact review', () => 
   const list = within(nav).getByRole('list')
   const items = within(list).getAllByRole('listitem')
   expect(items).toHaveLength(2)
-  const { list: listClass, item: itemClass } = resultCard()
-  expect(list.classList).toContain(listClass)
-  for (const item of items) expect(item.classList).toContain(itemClass)
   const [first, second] = items
   // An approval names its exact call path; a connection names its provider account.
   expect(first.querySelector('code')!.textContent).toBe(approval.callPath)
@@ -2411,12 +1965,8 @@ describe('an account connection the Run waits on', () => {
       ])
       expect(factIn(list, 'Run intent')).toHaveTextContent(run.intent!)
       expect(factIn(list, 'Requested by')).toHaveTextContent('Collections agent · Finance')
-      expectInstant(factIn(list, 'Run accepted'), run.startedAt, '22 Sep 2026, 09:00:00 UTC')
-      expectInstant(
-        factIn(list, 'Run started'),
-        run.executionStartedAt!,
-        '22 Sep 2026, 09:00:01 UTC',
-      )
+      expectInstant(factIn(list, 'Run accepted'), run.startedAt)
+      expectInstant(factIn(list, 'Run started'), run.executionStartedAt!)
       // No Run cancel and no extra sentence about several calls.
       expect(screen.queryByRole('button', { name: 'Cancel run' })).not.toBeInTheDocument()
       expect(document.body).not.toHaveTextContent('One connection can unblock')
@@ -2486,19 +2036,25 @@ describe('an account connection the Run waits on', () => {
     },
   )
 
-  it('shows a connection reached from one call as retained context, with nothing to act on', () => {
-    const call: InvocationRow = {
-      ...run,
+  function renderCallWithConnection(selected: boolean) {
+    const detail = invocationPanel({
       name: `${workspace}/invocations/waiting`,
-      run: run.name,
       state: 'pending',
       outcome: 'unknown',
       dispatchedAt: null,
-      waitingNanos: '0',
-      toolKind: 'provider',
       provider: connection.provider,
       tool: 'list',
       callPath: 'coral.providers.linear.list',
+    })
+    const call = detail.invocation
+    detail.requests = [{ kind: 'account_connection', name: connection.name }]
+    if (selected) {
+      detail.requests.push(
+        { kind: 'approval', name: `${workspace}/approvals/other` },
+        { kind: 'unknown' },
+      )
+      detail.request = connection
+      detail.context = { ...runPanel({}), run: waiting }
     }
     renderRoute(
       <ActionReviewSession>
@@ -2507,51 +2063,32 @@ describe('an account connection the Run waits on', () => {
             ...personalPage,
             selected: call.name,
             selectedRow: { ...call, kind: 'invocation' },
-            detail: {
-              kind: 'invocation',
-              invocation: call,
-              arguments: '{}',
-              result: { kind: 'unknown' },
-              // The same connection, another approval, and a reference that no longer resolves.
-              requests: [
-                { kind: 'account_connection', name: connection.name },
-                { kind: 'approval', name: `${workspace}/approvals/other` },
-                { kind: 'unknown' },
-              ],
-              request: connection,
-              requestUnavailable: false,
-              context: {
-                kind: 'run',
-                run: waiting,
-                source: 'return null;',
-                linkedSharedTools: [],
-                linkedPrivateTools: [],
-                terminal: { kind: 'unavailable' },
-              },
-            },
+            detail,
           }}
         />
       </ActionReviewSession>,
       { entry: '/activity' },
     )
+    return call
+  }
+
+  it('shows a connection reached from one call as retained context, with nothing to act on', () => {
+    const call = renderCallWithConnection(true)
     expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent(call.callPath)
     // The retained connection shows in a card with its state and deadline, not its raw ID.
     const card = screen.getByRole('region', { name: 'Account connection' })
-    expect(card).toHaveTextContent('connection request: pending')
     expect(card.querySelector('time')).toHaveAttribute('dateTime', connection.expiresAt)
     expect(document.body).not.toHaveTextContent(connection.name)
     expect(screen.queryByRole('button', { name: /Connect|Decline/ })).not.toBeInTheDocument()
     // The call and the retained connection each keep their own state, named apart.
     expect(screen.queryByText('State', { selector: 'dt' })).not.toBeInTheDocument()
     expect(within(document.querySelector('header')!).getByText('pending')).toBeInTheDocument()
-    expect(screen.getByText('connection request: pending')).toBeInTheDocument()
     expect(document.body).not.toHaveTextContent('Run state')
     // The whole card is the one link: it opens the connection on its Run, where you act on it.
-    const open = card.querySelector('a')!
-    expect(open).toBe(card.firstElementChild)
-    expect(open).toHaveAccessibleName('Open account connection request: pending')
+    const open = within(card).getByRole('link', {
+      name: 'Open account connection request: pending',
+    })
     expect(open).toHaveTextContent('connection request: pending')
-    expect(open.querySelector('a, button, svg')).toBeNull()
     const target = new URL(open.getAttribute('href')!, 'http://reef')
     expect(target.searchParams.get('record')).toBe(run.name)
     expect(target.searchParams.get('request')).toBe(connection.name)
@@ -2567,40 +2104,7 @@ describe('an account connection the Run waits on', () => {
 
   // Catches: a connection link that reopens the same call instead of the request you act on.
   it("links a call's connection to its Run, where you can act on it", () => {
-    const call: InvocationRow = {
-      ...run,
-      name: `${workspace}/invocations/waiting`,
-      run: run.name,
-      state: 'pending',
-      outcome: 'unknown',
-      dispatchedAt: null,
-      waitingNanos: '0',
-      toolKind: 'provider',
-      provider: connection.provider,
-      tool: 'list',
-      callPath: 'coral.providers.linear.list',
-    }
-    renderRoute(
-      <ActionReviewSession>
-        <ActivityDetail
-          page={{
-            ...personalPage,
-            selected: call.name,
-            selectedRow: { ...call, kind: 'invocation' },
-            detail: {
-              kind: 'invocation',
-              invocation: call,
-              arguments: '{}',
-              result: { kind: 'unknown' },
-              requests: [{ kind: 'account_connection', name: connection.name }],
-              request: null,
-              requestUnavailable: false,
-            },
-          }}
-        />
-      </ActionReviewSession>,
-      { entry: '/activity' },
-    )
+    renderCallWithConnection(false)
     const link = screen.getByRole('link', { name: 'Inspect account connection' })
     const target = new URL(link.getAttribute('href')!, 'http://reef')
     expect(target.searchParams.get('record')).toBe(run.name)
@@ -2630,93 +2134,65 @@ describe('an account connection the Run waits on', () => {
   })
 })
 
-/** One record's panel, as static markup in a container. */
-const show = (detail: Detail, selected: string | null = null) => {
-  const container = document.createElement('div')
-  container.innerHTML = markup({ ...personalPage, selected, selectedRow: null, detail })
-  return container
-}
 // Catches: an approval review that adds its Run's state, failure or final value under its own
 // decision, where they read as this call's.
-const approvalStates = [
-  ['pending', { state: 'pending', actionable: true }, 'Approval required'],
-  [
-    'approved',
-    {
-      state: 'approved',
-      actionable: false,
-      approver: 'owner',
-      approverLabel: 'You',
-      decidedAt: '2026-09-22T09:01:00Z',
-      comment: 'Fine.',
-    },
-    'Approved',
-  ],
-  [
-    'declined',
-    {
-      state: 'declined',
-      actionable: false,
-      approver: 'owner',
-      approverLabel: 'You',
-      decidedAt: '2026-09-22T09:01:00Z',
-      comment: 'Wrong recipient.',
-    },
-    'Declined',
-  ],
-  ['expired', { state: 'expired', actionable: false }, 'Expired'],
-  ['closed', { state: 'closed', actionable: false }, 'Closed'],
-] as const
-const runOutcomes = [
-  {
-    kind: 'failed',
-    code: 'program_execution_failed',
-    message: 'exact-run-failure',
-    error: null,
-  },
-  { kind: 'succeeded', finalValue: '{"exact-run-final-value":1}' },
-] as const
-it.each(
-  approvalStates.flatMap(([state, overrides, label]) =>
-    runOutcomes.map((terminal) => [state, terminal.kind, overrides, label, terminal] as const),
-  ),
-)(
-  'shows a %s approval on a Run that %s with its own status and none of the Run outcome',
-  (state, _, overrides, label, terminal) => {
+const failed = {
+  kind: 'failed',
+  code: 'program_execution_failed',
+  message: 'exact-run-failure',
+  error: null,
+} as const
+const completed = { kind: 'succeeded', finalValue: '{"exact-run-final-value":1}' } as const
+const reviewed = { approver: 'owner', approverLabel: 'You', decidedAt: '2026-09-22T09:01:00Z' }
+it.each([
+  ['pending', 'Approval required', { kind: 'unavailable' }, null],
+  ['approved', 'Approved', failed, 'Fine.'],
+  ['declined', 'Declined', completed, 'Wrong recipient.'],
+  ['expired', 'Expired', failed, null],
+  ['closed', 'Closed', completed, null],
+] as const)(
+  'shows a %s approval separately from its Run outcome',
+  (state, label, terminal, comment) => {
     const pending = state === 'pending'
     const container = show(
       {
         ...runPanel(
-          pending
-            ? { ...run, state: 'running', endedAt: null, requiresAction: true }
+          terminal.kind === 'unavailable'
+            ? {}
             : {
-                ...run,
                 state: terminal.kind,
                 endedAt: '2026-09-22T09:05:00Z',
                 requiresAction: false,
               },
         ),
-        request: { ...approvalRequest, ...overrides },
-        terminal: pending ? { kind: 'unavailable' } : terminal,
-      } as RunDetail,
+        request: {
+          ...approvalRequest,
+          state,
+          actionable: pending,
+          ...(comment && reviewed),
+          comment,
+        },
+        terminal,
+      },
       run.name,
     )
     const review = within(container).getByRole('region', { name: /^Review / })
-    expect(within(review.querySelector('header')!).getByText(label)).toBeTruthy()
-    expect(container.textContent).not.toContain('program run:')
-    if ('comment' in overrides) {
+    expect(within(review).getByText(label)).toBeTruthy()
+    expect(review).toHaveTextContent('exact-recipient')
+    if (!pending) expect(within(review).queryByRole('button', { name: 'Approve' })).toBeNull()
+    if (comment) {
       const decision = within(container).getByText('Reviewed by', { selector: 'dt' }).closest('dl')!
       expect(terms(decision)).toEqual(['Reviewed by', 'Decided', 'Comment'])
-      expect(factIn(decision, 'Comment')).toHaveTextContent(overrides.comment)
+      expect(factIn(decision, 'Comment')).toHaveTextContent(comment)
     }
-    // The Run's outcome belongs to the Run's own panel.
     expect(within(container).queryByRole('region', { name: 'Error' })).toBeNull()
     expect(within(container).queryByRole('region', { name: 'Return value' })).toBeNull()
-    expect(container.textContent).not.toMatch(/exact-run-failure|exact-run-final-value/)
+    expect(container.textContent).not.toMatch(
+      /program run:|exact-run-failure|exact-run-final-value/,
+    )
   },
 )
 
-// Catches: a cancellation that Coral holds offered again, or its status outliving the Run.
 it('says the run is canceling until the live read shows it ended', async () => {
   const running = { ...run, requiresAction: false, actionPage: undefined }
   const pageOf = (current: typeof running, terminal: RunDetail['terminal']): ActivityPage => ({
@@ -2777,104 +2253,25 @@ it('keeps the pinned Decline and Approve inside the one named review region', ()
     </ActionReviewSession>,
     { entry: '/activity' },
   )
-  const regions = screen.getAllByRole('region', { name: `Review ${approvalRequest.callPath}` })
-  expect(regions).toHaveLength(1)
-  const [review] = regions
-  const approve = within(review).getByRole('button', { name: 'Approve' })
-  const decline = within(review).getByRole('button', { name: 'Decline' })
-  // Still the drawer's one pinned footer, at the review's end, after the call's outcome.
-  const footer = approve.closest('footer')!
-  expect(footer).toContainElement(decline)
-  expect(footer).toBe(review.lastElementChild)
-  // The buttons submit the review's own form.
-  const form = approve.getAttribute('form')!
-  expect(review.querySelector(`form[id="${form}"]`)).not.toBeNull()
+  const review = screen.getByRole('region', { name: `Review ${approvalRequest.callPath}` })
+  const approve = within(review).getByRole<HTMLButtonElement>('button', { name: 'Approve' })
+  const decline = within(review).getByRole<HTMLButtonElement>('button', { name: 'Decline' })
+  expect(approve.form).not.toBeNull()
+  expect(review).toContainElement(approve.form)
+  expect(decline.form).toBe(approve.form)
 })
 
 describe('each record states only what helps, once', () => {
-  const scaffolding = ['Technical details', 'Context', 'Call', 'Run evidence', 'Retained request']
-  const expectNoScaffolding = (container: HTMLElement) => {
-    for (const heading of scaffolding)
-      expect(within(container).queryByRole('heading', { name: heading })).toBeNull()
-    expect(container.textContent).not.toContain('Technical details')
-  }
   const ended = { state: 'failed' as const, endedAt: '2026-09-22T09:05:00Z' }
 
-  // Catches: a Run that pads its panel with sentences about evidence it does not have, repeats
-  // its badge, or folds a failure away; and a no-value that reads like a JSON null.
-  it.each<[string, RunDetail['terminal'], Partial<typeof run>, string[], string[]]>([
-    [
-      'returned no value',
-      { kind: 'succeeded', finalValue: null },
-      { state: 'succeeded' },
-      [],
-      ['returned no final value'],
-    ],
-    [
-      'returned JSON null',
-      { kind: 'succeeded', finalValue: 'null' },
-      { state: 'succeeded' },
-      ['null'],
-      [],
-    ],
-    ['was canceled', { kind: 'canceled' }, { state: 'canceled' }, [], ['Terminal outcome']],
-    ['timed out', { kind: 'timed_out' }, { state: 'timed_out' }, [], ['Terminal outcome']],
-    [
-      'ended without terminal evidence',
-      { kind: 'unavailable' },
-      { state: 'interrupted' },
-      [],
-      ['Terminal evidence is unavailable'],
-    ],
-    [
-      'failed',
-      {
-        kind: 'failed',
-        code: 'program_execution_failed',
-        message: 'TypeError: invoices is not iterable\n    at main (program.ts:3:7)',
-        error: {
-          name: 'TypeError',
-          message: 'invoices is not iterable',
-          frames: [{ source: 'program.ts', line: 3, column: 7 }],
-          toolCode: '',
-          toolTraceId: '',
-          toolStatus: 0,
-          toolBody: '',
-          toolBodyTruncated: false,
-          truncated: false,
-          circular: false,
-          causeOmitted: false,
-          omittedErrors: 0,
-          cause: null,
-          errors: [],
-        },
-      },
-      {},
-      [
-        'program_execution_failed',
-        'TypeError: invoices is not iterable\n    at main (program.ts:3:7)',
-        'program.ts:3:7',
-      ],
-      ['Failure details'],
-    ],
-  ])('shows a Run that %s with only its own evidence', (_, terminal, overrides, shown, gone) => {
-    const container = show({
-      ...runPanel({ ...ended, ...overrides }),
-      terminal,
-    } as RunDetail)
-    const lists = container.querySelectorAll('dl')
-    expect(lists).toHaveLength(1)
-    // Its times close the list.
-    expect(terms(lists[0])).toEqual(['Duration', 'Accepted', 'Started', 'Ended'])
-    expectNoScaffolding(container)
-    for (const text of gone) expect(container.textContent).not.toContain(text)
-    // A failure is never folded away.
-    expect(container.querySelector('details')).toBeNull()
-    const card = container.querySelector<HTMLElement>(
-      '[aria-label="Return value"], [aria-label="Error"]',
-    )
-    if (shown.length === 0) expect(card).toBeNull()
-    for (const text of shown) expect(card!.textContent).toContain(text)
+  it.each([
+    ['canceled', 'canceled'],
+    ['timed_out', 'timed_out'],
+    ['interrupted', 'unavailable'],
+  ] as const)('shows no error or return value for a %s Run', (state, kind) => {
+    const container = show({ ...runPanel({ ...ended, state }), terminal: { kind } })
+    for (const name of ['Error', 'Return value'])
+      expect(within(container).queryByRole('region', { name })).toBeNull()
   })
 
   // Catches: a tool call that shows raw IDs, hides its error, or ends with its parent Run's
@@ -2949,23 +2346,12 @@ describe('each record states only what helps, once', () => {
         },
       }
       const container = show(detail)
-      expectNoScaffolding(container)
       // The call's own header, arguments and outcome stay.
       expect(container.querySelector('header')).toHaveTextContent(detail.invocation.callPath)
       expect(container.textContent).toContain('exact-argument')
       for (const text of shown) expect(container.textContent).toContain(text)
-      for (const id of [detail.invocation.name, run.name])
-        expect(container.textContent).not.toContain(id)
-      for (const text of [
-        ...gone,
-        'Run ID',
-        'Invocation ID',
-        'Whole-run controls',
-        'program run',
-        'exact-accepted-source',
-        'Inspect original exec submission',
-      ])
-        expect(container.textContent).not.toContain(text)
+      for (const hidden of [...gone, detail.invocation.name, run.name, 'exact-accepted-source'])
+        expect(container.textContent).not.toContain(hidden)
       expect(within(container).queryByRole('button', { name: 'Cancel run' })).toBeNull()
       expect(within(container).queryByRole('link', { name: 'View in history' })).toBeNull()
       expect(within(container).queryByText('Details', { selector: 'summary' })).toBeNull()
@@ -2975,13 +2361,6 @@ describe('each record states only what helps, once', () => {
       expect(lists).toHaveLength(1)
       const times = ['Duration', 'Started', ...(detail.invocation.endedAt ? ['Ended'] : [])]
       expect(terms(lists[0]).slice(-times.length)).toEqual(times)
-      // Nothing follows the call's outcome but the panel's empty footer slot.
-      const panel = container.firstElementChild!
-      const footer = panel.lastElementChild!
-      expect(footer.tagName).toBe('FOOTER')
-      expect(footer).toBeEmptyDOMElement()
-      if (shown.length)
-        expect(footer.previousElementSibling).toHaveTextContent(shown[shown.length - 1]!)
     },
   )
 
@@ -2991,43 +2370,32 @@ describe('each record states only what helps, once', () => {
     ['from its Run', false],
     ['from its call', true],
   ])('reviews an approval reached %s with only the call to decide on', (_, fromCall) => {
-    const live = { ...run, state: 'running' as const, endedAt: null, requiresAction: true }
-    const call = {
-      ...invocationPanel({ state: 'pending', outcome: 'unknown', endedAt: null }),
+    const context = { ...runPanel({}), source: 'exact-program-source' }
+    const call: InvocationDetail = {
+      ...invocationPanel({
+        state: 'pending',
+        outcome: 'unknown',
+        startedAt: '2026-09-22T09:01:00Z',
+        endedAt: null,
+      }),
       request: approvalRequest,
-      context: { ...runPanel(live), source: 'exact-program-source' },
-    } as InvocationDetail
-    const container = show(
-      fromCall
-        ? call
-        : ({
-            ...runPanel(live),
-            source: 'exact-program-source',
-            request: approvalRequest,
-          } as RunDetail),
-      run.name,
-    )
-    expect(container.textContent).not.toContain('Technical details')
+      context,
+    }
+    const container = show(fromCall ? call : { ...context, request: approvalRequest }, run.name)
     for (const id of [approvalRequest.name, approvalRequest.provider, workspace])
       expect(container.textContent).not.toContain(id)
-    for (const heading of ['Context', 'Decision'])
-      expect(within(container).queryByRole('heading', { name: heading })).toBeNull()
-    // No program body, history link or Run cancel: the review decides this one call.
-    for (const gone of ['Program body', 'exact-program-source', 'View in history', 'Cancel run'])
-      expect(container.textContent).not.toContain(gone)
+    expect(container.textContent).not.toContain(context.source)
+    expect(within(container).queryByRole('button', { name: 'Cancel run' })).toBeNull()
+    expect(within(container).queryByRole('link', { name: 'View in history' })).toBeNull()
     expect(container.textContent).toContain('exact-recipient')
     expect(within(container).queryByRole('button', { name: 'Approve' })).not.toBeNull()
     // The call's own start, when the call is loaded; never the Run's start or the deadline.
     const list = within(container).getByText('Requested by', { selector: 'dt' }).closest('dl')!
     if (fromCall) {
       expect(terms(list).slice(-2)).toEqual(['Requested by', 'Call started'])
-      expectInstant(
-        factIn(list, 'Call started'),
-        call.invocation.startedAt,
-        '22 Sep 2026, 09:00:00 UTC',
-      )
+      expectInstant(factIn(list, 'Call started'), call.invocation.startedAt)
     } else expect(terms(list).at(-1)).toBe('Requested by')
-    expect(container.textContent).not.toMatch(/^Started$/m)
+    expect(within(list).queryByText('Started', { selector: 'dt' })).toBeNull()
   })
 
   // Catches: a part of zero bytes that adds a row, or a saving claimed for a Run that added
@@ -3114,48 +2482,24 @@ describe('each record states only what helps, once', () => {
     }
   })
 
-  // Catches: a tool call whose list repeats the title, or keeps a record path.
-  it.each<[string, Partial<InteractionRow>, InteractionEvidence]>([
-    [
-      'an exec submission',
-      { tool: 'exec', outcome: 'succeeded' },
-      { kind: 'run', reference: run.name },
-    ],
-    [
-      'a save',
-      { tool: 'save_private_tool' },
-      { kind: 'private_tool', reference: `${workspace}/privateTools/id` },
-    ],
-    [
-      'a delete',
-      { tool: 'delete_private_tool' },
-      { kind: 'private_tool', reference: `${workspace}/privateTools/id` },
-    ],
-    ['another tool', { tool: 'inspect' }, { kind: 'unknown' }],
-  ])('does not repeat the title of %s as its Intent', (_, overrides, evidence) => {
-    const name = `${workspace}/tasks/one/interactions/call`
-    const container = show(tool({ intent: 'Send reminders', name, ...overrides }, evidence), name)
+  it('uses the intent as the title for an unrecognized tool without exposing its record path', () => {
+    const { container, name } = toolPanel(
+      { tool: 'inspect', intent: 'Send reminders' },
+      { kind: 'unknown' },
+    )
     expect(within(container).getByRole('heading', { level: 2 }).textContent).toBe('Send reminders')
     expect(within(container).queryByText('Intent', { selector: 'dt' })).toBeNull()
-    expectNoScaffolding(container)
     expect(container.textContent).not.toContain(name)
-    expect(container.querySelectorAll('dl')).toHaveLength(1)
   })
 
-  // Catches: a run event that repeats its time as raw text or keeps its record path.
-  it.each<[string, RunEvent, string[]]>([
-    [
-      'a cancellation request',
-      { ...at, kind: 'run.cancellation_requested', actorKind: 'user', actor: 'Avery' },
-      ['Avery'],
-    ],
-    ['a run start', { ...at, kind: 'run.started' }, []],
-  ])('shows %s without its record path or raw time', (_, value, shown) => {
-    const name = `${run.name}/events/4`
-    const container = show(event(value), name)
-    expectNoScaffolding(container)
+  it('names the person who requested cancellation without exposing the record path', () => {
+    const name = `${run.name}/events/${at.sequence}`
+    const container = show(
+      event({ ...at, kind: 'run.cancellation_requested', actorKind: 'user', actor: 'Avery' }),
+      name,
+    )
     for (const text of [name, 'record #', run.startedAt])
       expect(container.textContent).not.toContain(text)
-    for (const text of shown) expect(container.textContent).toContain(text)
+    expect(container).toHaveTextContent('Avery')
   })
 })

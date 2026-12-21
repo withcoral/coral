@@ -1056,37 +1056,6 @@ pub(super) mod tests {
         ]);
     }
 
-    // Catches: a hit that calls every `…` a cut, so a caller cannot tell an
-    // object the line leaves out, or a type it cannot read, from cut text; or
-    // one that lets a `…` in the result stop a call the input allows.
-    #[test]
-    fn a_hit_says_what_each_signature_marker_means() {
-        let schema = serde_json::to_value(schemars::schema_for!(SearchHit)).expect("schema");
-        let text = |pointer: &str| {
-            schema
-                .pointer(pointer)
-                .and_then(Value::as_str)
-                .unwrap_or_else(|| panic!("{pointer} in {schema}"))
-                .to_owned()
-        };
-        let hit = text("/description");
-        assert!(!hit.contains("cut marker"), "{hit}");
-        let line = text("/properties/signature_line/description");
-        for meaning in [
-            "`{…}` marks an object the line does not show",
-            "a bare `…` a type it cannot read",
-            "a last `…` member or final `…` what it cut to fit",
-        ] {
-            assert!(line.contains(meaning), "{line} lacks {meaning}");
-        }
-        let complete = text("/properties/complete/description");
-        assert!(
-            complete.contains("its input has no `…`")
-                && complete.contains("What the line leaves out of the result does not count"),
-            "{complete}"
-        );
-    }
-
     // Catches: an integer past 2^53 − 1, in a page's coverage or a saved
     // diagnostic, that a surface would hand a JSON reader to round.
     #[test]

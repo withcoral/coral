@@ -101,14 +101,6 @@ it('has no location for a failed Run with no retained error frame', () => {
   ).toBeNull()
 })
 
-it('maps the topmost Program frame to the accepted program document', () => {
-  expect(sourceLocationFor(failed({ source: 'Program', line: 2, column: 3 }))).toEqual({
-    documentId: ACCEPTED_PROGRAM_DOCUMENT_ID,
-    line: 2,
-    column: 3,
-  })
-})
-
 // Catches: a failure inside a Shared Tool shown with no highlighted line, or a
 // Shared Tool snapshot missing from the documents the source pane offers.
 it('maps a Shared Tool frame to the linked revision, and lists it as its own document', () => {
@@ -198,11 +190,11 @@ it.each<[string, { source: string; line: number; column: number }]>([
   expect(sourceLocationFor(failed(frame))).toBeNull()
 })
 
-it('accepts a frame on the document’s exact last line', () => {
-  expect(sourceLocationFor(failed({ source: 'Program', line: 3, column: 1 }))).toEqual({
+it('maps a Program frame on the last line to the accepted program', () => {
+  expect(sourceLocationFor(failed({ source: 'Program', line: 3, column: 2 }))).toEqual({
     documentId: ACCEPTED_PROGRAM_DOCUMENT_ID,
     line: 3,
-    column: 1,
+    column: 2,
   })
 })
 

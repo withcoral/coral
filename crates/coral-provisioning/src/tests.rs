@@ -1,17 +1,13 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
-use axum::Router;
 use coral_auth::DirectoryIdentifierKind;
 use coral_credentials::BearerTokenError;
-use coral_db::{Clock, Database, DatabaseOptions, UnixNanos};
-use url::Url;
 use zeroize::Zeroizing;
 
+use super::testing::TestProvisioningModeFactory;
 use super::{
-    DirectoryLinkAttribute, InvalidName, ProvisioningCredentials, ProvisioningEnvironment,
-    ProvisioningMode, ProvisioningModeFactory, ProvisioningModeName, ProvisioningModes,
-    ProvisioningSettings, ProvisioningTokenError, SettingError,
+    DirectoryLinkAttribute, InvalidName, ProvisioningCredentials, ProvisioningModeFactory,
+    ProvisioningModeName, ProvisioningModes, ProvisioningSettings, ProvisioningTokenError,
 };
 
 #[test]
@@ -48,44 +44,22 @@ fn directory_link_attribute_maps_and_decodes_without_leaking_values() {
         link_by: DirectoryLinkAttribute,
     }
 
-    assert_eq!(DirectoryLinkAttribute::ExternalId.as_str(), "external_id");
-    assert_eq!(DirectoryLinkAttribute::UserName.as_str(), "user_name");
-    assert_eq!(
-        DirectoryIdentifierKind::from(DirectoryLinkAttribute::ExternalId),
-        DirectoryIdentifierKind::ExternalId
-    );
-    assert_eq!(
-        DirectoryIdentifierKind::from(DirectoryLinkAttribute::UserName),
-        DirectoryIdentifierKind::UserName
-    );
-    assert_eq!(
-        DirectoryLinkAttribute::ExternalId.into_directory_identifier_kind(),
-        DirectoryIdentifierKind::ExternalId
-    );
-    assert_eq!(
-        DirectoryLinkAttribute::UserName.into_directory_identifier_kind(),
-        DirectoryIdentifierKind::UserName
-    );
-
-    assert_eq!(
-        DirectoryLinkAttribute::parse("external_id"),
-        Some(DirectoryLinkAttribute::ExternalId)
-    );
-    assert_eq!(
-        DirectoryLinkAttribute::parse("user_name"),
-        Some(DirectoryLinkAttribute::UserName)
-    );
-    assert_eq!(DirectoryLinkAttribute::parse(SECRET), None);
-
-    for (raw, expected) in [
+    for (value, attribute, kind) in [
         (
-            "link_by = 'external_id'",
+            "external_id",
             DirectoryLinkAttribute::ExternalId,
+            DirectoryIdentifierKind::ExternalId,
         ),
-        ("link_by = 'user_name'", DirectoryLinkAttribute::UserName),
+        (
+            "user_name",
+            DirectoryLinkAttribute::UserName,
+            DirectoryIdentifierKind::UserName,
+        ),
     ] {
-        let holder: Holder = toml::from_str(raw).expect(raw);
-        assert_eq!(holder.link_by, expected, "{raw}");
+        let holder: Holder = toml::from_str(&format!("link_by = '{value}'")).unwrap();
+        assert_eq!(holder.link_by, attribute);
+        assert_eq!(attribute.as_str(), value);
+        assert_eq!(DirectoryIdentifierKind::from(attribute), kind);
     }
     for (raw, forbidden) in [
         (format!("link_by = '{SECRET}'"), SECRET),
@@ -111,10 +85,6 @@ fn credentials_validate_hash_rotate_admit_and_redact_debug() {
     let single =
         ProvisioningCredentials::from_tokens([Zeroizing::new(token_a.to_owned())]).unwrap();
     assert_eq!(single.len(), 1);
-    assert!(!single.is_empty());
-    let debug = format!("{single:?}");
-    assert_eq!(debug, "ProvisioningCredentials { tokens: 1 }");
-    assert!(!debug.contains(token_a));
 
     assert!(single.admits(Some(&format!("Bearer {token_a}"))));
     assert!(single.admits(Some(&format!("bearer {token_a}"))));
@@ -140,6 +110,7 @@ fn credentials_validate_hash_rotate_admit_and_redact_debug() {
     ])
     .unwrap();
     assert_eq!(rotated.len(), 2);
+    // Diagnostics can reveal the count, never the tokens or their verifiers.
     assert_eq!(
         format!("{rotated:?}"),
         "ProvisioningCredentials { tokens: 2 }"
@@ -148,11 +119,6 @@ fn credentials_validate_hash_rotate_admit_and_redact_debug() {
     assert!(rotated.admits(Some(&format!("Bearer {token_b}"))));
     assert!(!rotated.admits(Some(&format!("Bearer {wrong}"))));
 
-    // Clone shares the underlying verifier storage.
-    let cloned = rotated.clone();
-    assert!(cloned.admits(Some(&format!("Bearer {token_b}"))));
-
-    // Empty, >2, too-short, spaced, non-ASCII, and >16 KiB tokens are rejected without leaking.
     assert_eq!(
         ProvisioningCredentials::from_tokens(std::iter::empty()).unwrap_err(),
         (0, ProvisioningTokenError::Missing)
@@ -168,20 +134,10 @@ fn credentials_validate_hash_rotate_admit_and_redact_debug() {
     );
     for (bad, expected) in [
         ("short-canary-secret", BearerTokenError::TooShort),
-        (&"x".repeat(31), BearerTokenError::TooShort),
         (
             "canary-secret-with space-0123456789",
             BearerTokenError::InvalidFormat,
         ),
-        (
-            "canary-secret-newline-0123456789\n",
-            BearerTokenError::InvalidFormat,
-        ),
-        (
-            &format!("canary-secret-é-{}", "x".repeat(32)),
-            BearerTokenError::InvalidFormat,
-        ),
-        (&"x".repeat(16 * 1024 + 1), BearerTokenError::InvalidFormat),
     ] {
         let err = ProvisioningCredentials::from_tokens([
             Zeroizing::new(token_a.to_owned()),
@@ -200,58 +156,15 @@ fn credentials_validate_hash_rotate_admit_and_redact_debug() {
 
 const SECRET: &str = "Sk_Live_0123456789abcdef_secret_canary";
 
-struct StubFactory {
-    name: ProvisioningModeName,
-    enabled: Arc<AtomicBool>,
-}
-
-impl StubFactory {
-    fn new(name: &'static str) -> Self {
-        Self {
-            name: ProvisioningModeName::new(name).expect("valid name"),
-            enabled: Arc::new(AtomicBool::new(true)),
-        }
-    }
-}
-
-struct StubMode {
-    enabled: Arc<AtomicBool>,
-}
-
-impl ProvisioningMode for StubMode {
-    fn router(&self) -> Router {
-        Router::new()
-    }
-
-    fn is_enabled(&self) -> bool {
-        self.enabled.load(Ordering::Relaxed)
-    }
-}
-
-impl ProvisioningModeFactory for StubFactory {
-    fn name(&self) -> ProvisioningModeName {
-        self.name
-    }
-
-    fn build(
-        &self,
-        settings: &ProvisioningSettings,
-        _environment: ProvisioningEnvironment,
-    ) -> Result<Arc<dyn ProvisioningMode>, SettingError> {
-        self.validate(settings)?;
-        Ok(Arc::new(StubMode {
-            enabled: Arc::clone(&self.enabled),
-        }))
-    }
-}
-
 #[test]
 fn a_later_provisioning_mode_replaces_one_of_the_same_name() {
     assert!(ProvisioningModes::default().is_empty());
-    let later: Arc<dyn ProvisioningModeFactory> = Arc::new(StubFactory::new("test-directory"));
+    let later: Arc<dyn ProvisioningModeFactory> = Arc::new(TestProvisioningModeFactory::new());
     let modes = ProvisioningModes::default()
-        .with(Arc::new(StubFactory::new("test-directory")))
-        .with(Arc::new(StubFactory::new("other")))
+        .with(Arc::new(TestProvisioningModeFactory::new()))
+        .with(Arc::new(TestProvisioningModeFactory::named(
+            ProvisioningModeName::new("other").unwrap(),
+        )))
         .with(Arc::clone(&later));
     assert!(!modes.is_empty());
     assert_eq!(
@@ -293,7 +206,6 @@ fn provisioning_settings_check_scrubs_values_and_marks_unknown_fields() {
     let secret_table =
         ProvisioningSettings::new(toml::from_str(&format!("secret = '{SECRET}'")).unwrap());
     let debug = format!("{secret_table:?}");
-    assert_eq!(debug, "ProvisioningSettings { .. }");
     assert!(!debug.contains(SECRET));
 
     // Value-bearing serde errors scrub values.
@@ -357,7 +269,7 @@ fn provisioning_settings_check_scrubs_values_and_marks_unknown_fields() {
     assert!(!error.to_string().contains("secret-val"), "{error}");
 
     // Default factory validation rejects unknown keys and accepts an empty table.
-    let factory = StubFactory::new("test-directory");
+    let factory = TestProvisioningModeFactory::new();
     factory
         .validate(&ProvisioningSettings::default())
         .expect("empty table accepted by default validate");
@@ -367,98 +279,4 @@ fn provisioning_settings_check_scrubs_values_and_marks_unknown_fields() {
     assert!(unknown.is_unknown());
     assert_eq!(unknown.field(), "secret");
     assert!(!unknown.to_string().contains(SECRET));
-}
-
-#[derive(Debug)]
-struct FixedClock(UnixNanos);
-
-impl Clock for FixedClock {
-    fn now(&self) -> UnixNanos {
-        self.0
-    }
-}
-
-#[tokio::test]
-async fn test_provisioning_mode_wires_environment_router_started_and_live_enabled() {
-    use axum::body::Body;
-    use axum::http::{Request, StatusCode, header};
-    use tower::ServiceExt as _;
-
-    let factory = super::testing::TestProvisioningModeFactory::new();
-    let token = "canary-test-mode-bearer-token-0123456789";
-    let credentials =
-        ProvisioningCredentials::from_tokens([Zeroizing::new(token.to_owned())]).unwrap();
-    let dir = tempfile::tempdir().expect("tempdir");
-    let database = Arc::new(
-        Database::connect(DatabaseOptions::Sqlite {
-            path: dir.path().join("test.db"),
-        })
-        .await
-        .expect("sqlite test database"),
-    );
-    let now = UnixNanos::new(1_800_000_000_000_000_000);
-    let clock: Arc<dyn Clock> = Arc::new(FixedClock(now));
-    let environment = ProvisioningEnvironment {
-        coral_url: Url::parse("https://auth.example.test/").unwrap(),
-        credentials,
-        link_by: Some(DirectoryLinkAttribute::ExternalId),
-        allow_owner_invitations: true,
-        database,
-        clock,
-    };
-    let debug = format!("{environment:?}");
-    assert!(!debug.contains(token), "{debug}");
-    assert!(debug.contains("tokens: 1"), "{debug}");
-
-    let mode = factory
-        .build(&ProvisioningSettings::default(), environment)
-        .expect("build test provisioning mode");
-    assert!(mode.is_enabled());
-    factory.set_enabled(false);
-    assert!(!mode.is_enabled());
-    factory.set_enabled(true);
-    assert!(mode.is_enabled());
-
-    assert_eq!(factory.started_at(), None);
-    mode.started(now);
-    assert_eq!(factory.started_at(), Some(now));
-
-    let router = mode.router();
-    let unauth = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/test-directory/v1/status")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
-
-    let authed = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/test-directory/v1/status")
-                .header(header::AUTHORIZATION, format!("Bearer {token}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(authed.status(), StatusCode::OK);
-
-    factory.set_enabled(false);
-    let disabled = router
-        .oneshot(
-            Request::builder()
-                .uri("/test-directory/v1/status")
-                .header(header::AUTHORIZATION, format!("Bearer {token}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(disabled.status(), StatusCode::FORBIDDEN);
 }

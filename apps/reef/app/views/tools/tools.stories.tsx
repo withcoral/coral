@@ -962,6 +962,7 @@ export const TreeManyToolGroups: Story = {
       ...table.querySelectorAll<HTMLElement>('[data-pinned-heading][aria-level="2"]'),
     ]
     const height = table.scrollHeight
+    await expect(headings().length).toBeLessThan(300)
     for (const top of [4000, 12000, 2000]) {
       table.scrollTop = top
       await waitFor(() => {
