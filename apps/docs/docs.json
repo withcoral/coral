@@ -45,11 +45,6 @@
   "navbar": {
     "links": [
       {
-        "label": "Download",
-        "href": "/quick-starts/desktop-app",
-        "icon": "download"
-      },
-      {
         "type": "github",
         "href": "https://github.com/withcoral/coral"
       }
