@@ -95,8 +95,8 @@
         "group": "Quick starts",
         "pages": [
           "index",
-          "quick-starts/desktop-app",
-          "quick-starts/shared-server"
+          "quick-starts/shared-server",
+          "quick-starts/desktop-app"
         ]
       },
       {
