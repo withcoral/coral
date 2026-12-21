@@ -2,13 +2,13 @@
 
 //! The released Coral binary. Without a License, an AWS Marketplace
 //! Agreement or `[cloud]` it runs like the `coral` binary, apart from the
-//! Secret Store kinds, the sign-in mode `saml`, and the provisioning mode
-//! `scim` it can build: each fails closed unless a License or an agreement
-//! (enabling all of them) or `[cloud]` (enabling the granted subset) enables
-//! its `EnterpriseFeatureId`. A configured License or `[cloud]` origin that
-//! fails its check refuses the start. An agreement whose check fails starts on
-//! the end a check saved when that end covers the build, and otherwise refuses.
-//! An Evaluation License stops Coral when it ends (ADRs 0038 and 0050).
+//! Secret Store kinds and the sign-in mode `saml` it can build: each fails
+//! closed unless a License or an agreement (enabling all of them) or
+//! `[cloud]` (enabling the granted subset) enables its `EnterpriseFeatureId`.
+//! A configured License or `[cloud]` origin that fails its check refuses the
+//! start. An agreement whose check fails starts on the end a check saved
+//! when that end covers the build, and otherwise refuses. An Evaluation
+//! License stops Coral when it ends (ADRs 0038 and 0050).
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -32,19 +32,15 @@ fn extensions(edition: coral_edition::EditionCheck) -> coral_app::Extensions {
     let sign_in_modes = coral_sign_in::SignInModes::default().with(Arc::new(
         coral_ee_saml::SamlModeFactory::new(edition.clone()),
     ));
-    let provisioning_modes = coral_provisioning::ProvisioningModes::default().with(Arc::new(
-        coral_ee_scim::ScimProvisioningFactory::new(edition.clone()),
-    ));
     let enterprise_features = coral_edition::EnterpriseFeatures::default()
         .with(coral_ee_secret_stores::EXTERNAL_SECRET_STORES)
-        .with(coral_ee_saml::SAML_SIGN_IN)
-        .with(coral_ee_scim::SCIM_PROVISIONING);
+        .with(coral_ee_saml::SAML_SIGN_IN);
     coral_app::Extensions {
         edition,
         secret_store_kinds,
         sign_in_modes,
-        provisioning_modes,
         enterprise_features,
+        ..coral_app::Extensions::default()
     }
 }
 
@@ -70,13 +66,6 @@ mod tests {
         assert!(extensions.sign_in_modes.get("saml").is_some());
     }
 
-    /// `mode = "scim"` in `[auth.provisioning]` names the mode of SCIM Provisioning.
-    #[test]
-    fn registers_scim_provisioning() {
-        let extensions = extensions(EditionCheck::new(Arc::new(Edition::Community)));
-        assert!(extensions.provisioning_modes.get("scim").is_some());
-    }
-
     /// Coral reports each Enterprise Feature only because this binary
     /// registers it.
     #[test]
@@ -92,10 +81,6 @@ mod tests {
                     FeatureState::NeedsEnterprise
                 ),
                 (coral_ee_saml::SAML_SIGN_IN, FeatureState::NeedsEnterprise),
-                (
-                    coral_ee_scim::SCIM_PROVISIONING,
-                    FeatureState::NeedsEnterprise
-                ),
             ]
         );
     }

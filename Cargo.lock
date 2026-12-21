@@ -1478,9 +1478,7 @@ dependencies = [
  "coral-edition",
  "coral-ee-license",
  "coral-ee-saml",
- "coral-ee-scim",
  "coral-ee-secret-stores",
- "coral-provisioning",
  "coral-secret-store",
  "coral-sign-in",
 ]
