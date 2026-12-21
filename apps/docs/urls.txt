@@ -125,7 +125,6 @@
 /learn/access-control#user-roles
 /learn/access-control#workspace-roles
 /learn/architecture
-/learn/architecture#editions
 /learn/architecture#next-steps
 /learn/architecture#outbound-policy
 /learn/architecture#run-executors

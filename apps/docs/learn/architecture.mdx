@@ -1,9 +1,9 @@
 ---
-title: "Sign-in, architecture, and editions"
-description: "How shared Coral servers authenticate people, isolate program execution in Run Executors, restrict outbound networks, and separate editions."
+title: "Sign-in and architecture"
+description: "How shared Coral servers authenticate people, isolate program execution in Run Executors, and restrict outbound networks."
 ---
 
-Running Coral for a team adds operator concerns that a single-user desktop install never faces: how people sign in, how untrusted TypeScript runs safely at scale, what networks Coral may reach, and which features require a License.
+Running Coral for a team adds operator concerns that a single-user desktop install never faces: how people sign in, how untrusted TypeScript runs safely at scale, and what networks Coral may reach.
 
 ## Sign-in modes {#sign-in}
 
@@ -41,18 +41,7 @@ Official release builds (the desktop app and `ghcr.io/withcoral/coral`) send one
 
 A report holds a random install ID, build metadata, and activity counts. It never holds programs, tool arguments, tool results, credentials, names, emails, or URLs. Organization owners can inspect the exact report and turn sharing off in **Settings → Usage data**. Operators can also disable reporting per process using the environment variables under [Usage data](/reference/configuration#usage-data).
 
-## Editions {#editions}
-
-Teams need an open-source core they can self-host freely alongside a clean path to enable Enterprise Features without changing container images.
-
-Coral ships two editions in the same official container image:
-
-- **Community Edition**: the Apache 2.0 edition with no Enterprise Features enabled. The desktop app always runs as the Community Edition.
-- **Enterprise Edition**: enables Enterprise Features on a self-hosted server using a signed **License** ([`[license]`](/reference/configuration#license)) or an **AWS Marketplace Agreement** ([`[license.aws_marketplace]`](/reference/configuration#license-aws_marketplace)).
-
-See the [Editions reference](/reference/editions) for the full feature comparison, License kinds, and source-build behavior.
-
 ## Next steps
 
 - Deploy a shared server with [Docker Compose](/guides/deploy-with-docker-compose), [Kubernetes](/guides/deploy-on-kubernetes), or [AWS Marketplace](/guides/install-from-aws-marketplace).
-- Look up settings and signals in the [Configuration reference](/reference/configuration), [CLI reference](/reference/cli), and [Metrics reference](/reference/metrics).
+- Look up settings, signals, and licensing in the [Configuration](/reference/configuration), [CLI](/reference/cli), [Metrics](/reference/metrics), and [Editions](/reference/editions) references.

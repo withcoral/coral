@@ -7,7 +7,7 @@ import { EnterpriseBadge } from "/snippets/enterprise-badge.jsx";
 
 Configure [`[auth.provider]`](/reference/configuration#auth-provider) to sign users in through OIDC (Community and Enterprise) or SAML 2.0 (Enterprise Edition). When migrating from Built-in Sign-in, existing users keep their roles, workspace memberships, accounts, and history.
 
-**What this assumes:** You have a running shared server ([Docker Compose](/guides/deploy-with-docker-compose) or [Kubernetes](/guides/deploy-on-kubernetes)) and understand [sign-in modes](/learn/architecture#sign-in) and [editions](/learn/architecture#editions).
+**What this assumes:** You have a running shared server ([Docker Compose](/guides/deploy-with-docker-compose) or [Kubernetes](/guides/deploy-on-kubernetes)) and understand [sign-in modes](/learn/architecture#sign-in) and [editions](/reference/editions).
 
 <Warning>
   There is no way back after the first user joins. Once any user holds an identity provider identifier, Coral refuses to start with `mode = "built-in"`. Do not switch an existing OIDC deployment to SAML: OIDC `sub` and SAML `NameID` are stored separately and do not merge.

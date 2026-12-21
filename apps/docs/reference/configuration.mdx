@@ -147,7 +147,7 @@ Controls GitHub release checks shown to [organization owners](/learn/access-cont
 
 ### `[license]` {#license}
 
-Enables the [Enterprise Edition](/learn/architecture#editions) with a signed License. See the [Editions reference](/reference/editions).
+Enables the [Enterprise Edition](/reference/editions) with a signed License.
 
 ```toml
 [license]
@@ -163,7 +163,7 @@ key_env = "CORAL_LICENSE"
 
 <div id="license-awsmarketplace" />
 
-Enables the [Enterprise Edition](/learn/architecture#editions) from an AWS Marketplace Agreement. See [Editions](/reference/editions#aws-marketplace) and [Install from AWS Marketplace](/guides/install-from-aws-marketplace).
+Enables the [Enterprise Edition](/reference/editions#aws-marketplace) from an AWS Marketplace Agreement. See [Install from AWS Marketplace](/guides/install-from-aws-marketplace).
 
 ```toml
 [license.aws_marketplace]
@@ -265,7 +265,7 @@ role_arn = "arn:aws:iam::111122223333:role/coral-prod-secrets"
 <div id="metrics" />
 <div id="concurrency-bottlenecks" />
 
-Configures OpenTelemetry export for traces, logs, and [metrics](/reference/metrics). See [Sign-in, architecture, and editions](/learn/architecture).
+Configures OpenTelemetry export for traces, logs, and [metrics](/reference/metrics). See [Sign-in and architecture](/learn/architecture).
 
 | Key | Description | Required | Default |
 | --- | --- | --- | --- |
@@ -383,7 +383,7 @@ Optional OIDC-only section requiring claims on the upstream OIDC access token. S
 
 ### `[database]` {#database}
 
-Selects Coral's storage backend. See [Sign-in, architecture, and editions](/learn/architecture).
+Selects Coral's storage backend. See [Sign-in and architecture](/learn/architecture).
 
 | Key | Description | Required | Default |
 | --- | --- | --- | --- |

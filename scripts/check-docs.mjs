@@ -1154,7 +1154,13 @@ export function checkCrossLinks(repoRoot, pages, surface) {
         const end =
           i + 1 < entryHeadings.length ? entryHeadings[i + 1].lineNo - 1 : lines.length;
         const slice = lines.slice(start, end).join('\n');
-        if (!/\]\(\/learn\//.test(slice)) {
+        const isLicenseSection =
+          page.route === '/reference/configuration' &&
+          (h.id === 'license' || h.id === 'license-aws_marketplace');
+        const hasHomeLink = isLicenseSection
+          ? /\]\(\/(?:learn\/|reference\/editions)/.test(slice)
+          : /\]\(\/learn\//.test(slice);
+        if (!hasHomeLink) {
           errors.push(
             `cross-links (${rel}:${h.lineNo}): Reference entry "${h.id}" has no link to /learn/`,
           );
