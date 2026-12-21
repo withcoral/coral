@@ -38,7 +38,7 @@ Streamable HTTP server exposing Coral's [MCP endpoints](/learn/programs-and-runs
 
 ### `[listeners.auth]` {#listeners-auth}
 
-OAuth authorization and [sign-in](/learn/architecture#sign-in) listener for the Coral UI and MCP clients.
+OAuth authorization and [sign-in](/learn/access-control#sign-in) listener for the Coral UI and MCP clients.
 
 | Key | Description | Required | Default |
 | --- | --- | --- | --- |
@@ -265,7 +265,7 @@ role_arn = "arn:aws:iam::111122223333:role/coral-prod-secrets"
 <div id="metrics" />
 <div id="concurrency-bottlenecks" />
 
-Configures OpenTelemetry export for traces, logs, and [metrics](/reference/metrics). See [Sign-in and architecture](/learn/architecture).
+Configures OpenTelemetry export for traces, logs, and [metrics](/reference/metrics). See [Architecture](/learn/architecture).
 
 | Key | Description | Required | Default |
 | --- | --- | --- | --- |
@@ -282,7 +282,7 @@ Invalid `log_filter` or `trace_filter` values log a warning and fall back to def
 
 ### `[auth]` {#auth}
 
-Enables multi-user [sign-in](/learn/architecture#sign-in) and OAuth authorization server settings.
+Enables multi-user [sign-in](/learn/access-control#sign-in) and OAuth authorization server settings.
 
 | Key | Description | Required | Default |
 | --- | --- | --- | --- |
@@ -294,7 +294,7 @@ Enables multi-user [sign-in](/learn/architecture#sign-in) and OAuth authorizatio
 <div id="refresh-tokens" />
 <div id="web-sessions" />
 
-Controls JWT signing and token lifetimes for [sign-in](/learn/architecture#sign-in).
+Controls JWT signing and token lifetimes for [sign-in](/learn/access-control#sign-in).
 
 | Key | Description | Required | Default |
 | --- | --- | --- | --- |
@@ -305,7 +305,7 @@ Controls JWT signing and token lifetimes for [sign-in](/learn/architecture#sign-
 
 ### `[auth.provider]` {#auth-provider}
 
-Selects the deployment's single [sign-in mode](/learn/architecture#sign-in). Each mode accepts only its own keys; Coral refuses to start if another mode's key is present.
+Selects the deployment's single [sign-in mode](/learn/access-control#sign-in). Each mode accepts only its own keys; Coral refuses to start if another mode's key is present.
 
 #### `mode = "built-in"` {#built-in-sign-in}
 
@@ -372,7 +372,7 @@ bootstrap_owner_name_id = "00u1abcd"
 
 <div id="auth-provider-accesstoken" />
 
-Optional OIDC-only section requiring claims on the upstream OIDC access token. See [Sign-in modes](/learn/architecture#sign-in).
+Optional OIDC-only section requiring claims on the upstream OIDC access token. See [Sign-in modes](/learn/access-control#sign-in).
 
 | Key | Description | Required | Default |
 | --- | --- | --- | --- |
@@ -383,7 +383,7 @@ Optional OIDC-only section requiring claims on the upstream OIDC access token. S
 
 ### `[database]` {#database}
 
-Selects Coral's storage backend. See [Sign-in and architecture](/learn/architecture).
+Selects Coral's storage backend. See [Architecture](/learn/architecture).
 
 | Key | Description | Required | Default |
 | --- | --- | --- | --- |
@@ -395,7 +395,9 @@ Selects Coral's storage backend. See [Sign-in and architecture](/learn/architect
 
 <div id="turn-off-sharing" />
 
-See [Usage reports](/learn/architecture#usage-reports) for what a report contains and how to disable sharing in the Coral UI. To disable sharing for one Coral process, set `CORAL_DISABLE_USAGE_DATA` or `DO_NOT_TRACK` in the [process environment variables](#container-image) below (any non-empty value other than `0` or `false`, case-insensitive).
+Official release builds (the desktop app and `ghcr.io/withcoral/coral`) send one anonymous **usage report** per UTC day to `https://telemetry.withcoral.com/v1/report` while sharing is on. A report holds a random install ID, build metadata, and activity counts—never programs, tool arguments, tool results, credentials, names, emails, or URLs.
+
+[Organization owners](/learn/access-control#user-roles) can inspect the exact report and turn sharing off in **Settings → Usage data**. Operators can also disable sharing for one Coral process by setting `CORAL_DISABLE_USAGE_DATA` or `DO_NOT_TRACK` in the [process environment variables](#container-image) below (any non-empty value other than `0` or `false`, case-insensitive).
 
 ## Container image and process variables {#container-image}
 

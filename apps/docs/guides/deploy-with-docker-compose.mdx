@@ -6,7 +6,7 @@ description: "Deploy a shared Coral server with Docker Compose, SQLite or Postgr
 
 Run Coral for your team with Docker Compose using SQLite or Postgres and your own reverse proxy for TLS.
 
-**What this assumes:** You understand [sign-in modes](/learn/architecture#sign-in), [semantic search](/learn/workspaces-and-providers#semantic-search), and [outbound network policy](/learn/architecture#outbound-policy). For the minimal single-host starter, see [Quick start: Shared server](/quick-starts/shared-server).
+**What this assumes:** You understand [sign-in modes](/learn/access-control#sign-in), [semantic search](/learn/workspaces-and-providers#semantic-search), and [outbound network policy](/learn/architecture#outbound-policy). For the minimal single-host starter, see [Quick start: Shared server](/quick-starts/shared-server).
 
 `<coral-host>` is your root domain, such as `coral.example.com`.
 
@@ -259,7 +259,7 @@ Run Coral for your team with Docker Compose using SQLite or Postgres and your ow
 
 ## Managing people with Built-in Sign-in {#managing-people-with-built-in-sign-in}
 
-- **Invite teammates:** Open **Settings → Members** and select **Invite**. Coral creates the member and displays a [credential link](/learn/architecture#sign-in) to share with them.
+- **Invite teammates:** Open **Settings → Members** and select **Invite**. Coral creates the member and displays a [credential link](/learn/access-control#sign-in) to share with them.
 - **Reset a password:** Change your own password under **Profile**. An organization owner resets another user's password from **Settings → Members → Reset password → Create one-time link**.
 - **Recover an organization owner:** When no owner can sign in, run [`coral recover-owner`](/reference/cli#coral-recover-owner) inside the running container:
 

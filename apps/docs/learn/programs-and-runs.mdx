@@ -74,7 +74,7 @@ Agents connect to Coral over stateless Streamable HTTP MCP. Coral keeps no MCP s
 Coral exposes two MCP endpoints:
 
 - **Workspace endpoint** (`/workspaces/<workspace-id>/mcp`): fixes the workspace in the URL. Use this in local mode, or when one client connects to several workspaces at once.
-- **Organization endpoint** (`/mcp`): names no workspace in the URL. A user picks an active workspace at [sign-in](/learn/architecture#sign-in), and the issued token fixes that workspace until expiry. An [agent API key](/learn/access-control#agent-identities) fixes its workspace at both endpoints.
+- **Organization endpoint** (`/mcp`): names no workspace in the URL. A user picks an active workspace at [sign-in](/learn/access-control#sign-in), and the issued token fixes that workspace until expiry. An [agent API key](/learn/access-control#agent-identities) fixes its workspace at both endpoints.
 
 See the [MCP tools reference](/reference/mcp-tools) for all five tools ([`exec`](/reference/mcp-tools#exec), [`wait`](/reference/mcp-tools#wait), [`show_required_actions`](/reference/mcp-tools#show_required_actions), [`cancel`](/reference/mcp-tools#cancel), and [`end_task`](/reference/mcp-tools#end_task)).
 

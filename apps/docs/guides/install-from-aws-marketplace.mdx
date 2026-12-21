@@ -157,7 +157,7 @@ kubectl -n coral logs deployment/coral | grep "AWS Marketplace Agreement"
 The AWS Marketplace Agreement agmt-4vtgkb0rpmczw9mxd9nfg8xwm sets the Enterprise Edition. It ends on 2027-12-31: updates are covered until 2027-12-31.
 ```
 
-Both AWS Marketplace listings disable [Usage Reports](/learn/architecture#usage-reports) by default; set `usageReports.enabled: true` in `values.yaml` to enable them. See [Editions: AWS Marketplace](/reference/editions#aws-marketplace) for hourly checks and renewal behavior.
+Both AWS Marketplace listings disable [usage reports](/reference/configuration#usage-data) by default; set `usageReports.enabled: true` in `values.yaml` to enable them. See [Editions: AWS Marketplace](/reference/editions#aws-marketplace) for periodic checks and renewal behavior.
 
 ## Troubleshooting {#if-coral-does-not-start}
 

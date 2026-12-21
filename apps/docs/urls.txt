@@ -120,6 +120,7 @@
 /learn/access-control#provider-accounts
 /learn/access-control#required-actions
 /learn/access-control#secret-stores
+/learn/access-control#sign-in
 /learn/access-control#tool-policy
 /learn/access-control#user-roles
 /learn/access-control#workspace-roles
@@ -127,8 +128,6 @@
 /learn/architecture#next-steps
 /learn/architecture#outbound-policy
 /learn/architecture#run-executors
-/learn/architecture#sign-in
-/learn/architecture#usage-reports
 /learn/custom-tools
 /learn/custom-tools#custom-tool-rules
 /learn/custom-tools#custom-tools

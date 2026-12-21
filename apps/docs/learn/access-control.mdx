@@ -1,6 +1,6 @@
 ---
 title: "Principals, roles, and access control"
-description: "How Coral attributes work to users and agents, isolates credentials through accounts and secret stores, and enforces tool policy and approvals."
+description: "How Coral signs users in, attributes work to users and agents, isolates credentials through accounts and secret stores, and enforces tool policy and approvals."
 ---
 
 Giving both humans and autonomous agents access to shared [providers](/learn/workspaces-and-providers#providers) requires clear answers to four questions: who is acting, what they may manage, whose credentials are sent upstream, and which tool calls require human sign-off.
@@ -15,6 +15,16 @@ A **principal** is an authenticated actor to whom Coral attributes [runs](/learn
 - An **agent** belongs immutably to one workspace and always acts as itself.
 
 Coral attributes every run to its invoking principal, even when a workspace owner approves a call or a provider uses a shared account.
+
+### Sign-in modes {#sign-in}
+
+A shared Coral server runs one sign-in mode at a time, configured under [`[auth.provider]`](/reference/configuration#auth-provider):
+
+- **Built-in Sign-in (`mode = "built-in"`)**: Coral verifies passwords itself using one-way hashes, with no external identity provider. On first boot, Coral logs a one-time claim link for the first organization owner. Owners invite teammates or reset passwords by generating a single-use **credential link** (Coral sends no email). If no owner can sign in, an operator runs [`coral recover-owner`](/reference/cli#coral-recover-owner) on the host.
+- **OIDC (`mode = "oidc"`)**: signs users in through any OIDC identity provider (such as Okta, Google Workspace, or WorkOS) in every edition.
+- **SAML 2.0 (`mode = "saml"`)**: signs users in through SAML 2.0 in the Enterprise Edition.
+
+You can start with Built-in Sign-in and later [connect an identity provider](/guides/connect-an-identity-provider) without losing users, memberships, accounts, or history. Once the first user joins through an identity provider, Coral refuses to return to `mode = "built-in"`.
 
 ### Agents {#agent-identities}
 

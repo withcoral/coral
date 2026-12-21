@@ -15,7 +15,7 @@ Coral ships two editions in the same official container image: the open-source *
 | [Programs](/learn/programs-and-runs#programs) and [custom tools](/learn/custom-tools#custom-tools) over MCP | Yes | Yes |
 | [Workspaces](/learn/workspaces-and-providers#workspaces), [roles](/learn/access-control#user-roles), [tool policy](/learn/access-control#tool-policy), and [approvals](/learn/access-control#approvals) | Yes | Yes |
 | [Universal Search](/learn/workspaces-and-providers#search), including [semantic search](/learn/workspaces-and-providers#semantic-search) | Yes | Yes |
-| [Built-in Sign-in and OIDC](/learn/architecture#sign-in) | Yes | Yes |
+| [Built-in Sign-in and OIDC](/learn/access-control#sign-in) | Yes | Yes |
 | Browser Web Push [notifications](/learn/access-control#notifications) | Yes | Yes |
 | Environment variable [secret store](/reference/configuration#read-from-environment-variables) (`env`) | Yes | Yes |
 | External [secret stores](/reference/configuration#secret_stores): HashiCorp Vault / OpenBao (`kv-v2`) and AWS Secrets Manager (`aws-secrets-manager`) | No | Yes |
@@ -65,7 +65,7 @@ Every license is either a commercial license or an evaluation license.
 Without a license or marketplace agreement, official builds run as the Community Edition and delete no configuration or data:
 
 - **[Secret stores](/learn/access-control#secret-stores):** `kv-v2` and `aws-secrets-manager` stores appear as **Needs Enterprise** and fail reads while preserving grants and references.
-- **[SAML sign-in](/learn/architecture#sign-in):** `mode = "saml"` starts with a warning, returns `404` on `/auth/saml/metadata`, and refuses sign-ins with `saml_needs_enterprise`.
+- **[SAML sign-in](/learn/access-control#sign-in):** `mode = "saml"` starts with a warning, returns `404` on `/auth/saml/metadata`, and refuses sign-ins with `saml_needs_enterprise`.
 
 Adding a valid license and restarting restores both features.
 

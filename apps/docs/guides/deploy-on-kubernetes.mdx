@@ -6,7 +6,7 @@ description: "Deploy Coral on Kubernetes with the official Helm chart, Postgres,
 
 Install Coral in a Kubernetes cluster with Coral's Helm chart (`coral`, `coral-web` with Envoy sidecar, and standalone [Run Executors](/learn/architecture#run-executors) by default). The chart never creates a database or Secret. You supply both.
 
-**What this assumes:** You understand [sign-in modes](/learn/architecture#sign-in), [Run Executors](/learn/architecture#run-executors), [semantic search](/learn/workspaces-and-providers#semantic-search), and [outbound network policy](/learn/architecture#outbound-policy). For a single-host install without Postgres, see [Quick start: Shared server](/quick-starts/shared-server).
+**What this assumes:** You understand [sign-in modes](/learn/access-control#sign-in), [Run Executors](/learn/architecture#run-executors), [semantic search](/learn/workspaces-and-providers#semantic-search), and [outbound network policy](/learn/architecture#outbound-policy). For a single-host install without Postgres, see [Quick start: Shared server](/quick-starts/shared-server).
 
 `<coral-host>` is your root domain; `<version>` is the Coral release version (for example `1.12.0`).
 
@@ -239,7 +239,7 @@ tls:
 - **Rotate secrets:** Restart deployments after modifying the Secret (`kubectl -n coral rollout restart deployment/coral deployment/coral-web deployment/coral-run-executor`), or annotate deployments for [Reloader](https://github.com/stakater/Reloader). Never rotate `CORAL_CREDENTIALS_KEY`.
 - **External Secrets Operator:** Target a Secret named after the release (`coral`) using `mergePolicy: Merge` to combine RDS credentials into `CORAL_DATABASE_URL` alongside your Coral keys.
 - **EKS Pod Identity / IRSA for AWS Secrets Manager:** Associate your IAM role with the `coral` ServiceAccount (`aws eks create-pod-identity-association --cluster-name <cluster> --namespace coral --service-account coral --role-arn <role-arn>`) or set `coral.serviceAccount.annotations` for IRSA, then add the store under `config.secret_stores`. See [Configure secret stores](/guides/configure-secret-stores#aws-secrets-manager).
-- **Usage reports:** Set `usageReports.enabled: false` to stop daily anonymous [usage reports](/learn/architecture#usage-reports).
+- **Usage reports:** Set `usageReports.enabled: false` to stop daily anonymous [usage reports](/reference/configuration#usage-data).
 
 ## Run Executors {#run-executors}
 

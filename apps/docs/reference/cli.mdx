@@ -4,7 +4,7 @@ sidebarTitle: "CLI"
 description: "Reference for the coral binary: server startup, coral run-executor, and coral recover-owner."
 ---
 
-The `coral` binary runs the Coral server, standalone [Run Executors](/learn/architecture#run-executors), and owner recovery for [Built-in Sign-in](/learn/architecture#sign-in).
+The `coral` binary runs the Coral server, standalone [Run Executors](/learn/architecture#run-executors), and owner recovery for [Built-in Sign-in](/learn/access-control#sign-in).
 
 ## `coral` {#coral}
 
@@ -50,7 +50,7 @@ Learn more: [Run Executors](/learn/architecture#run-executors).
 
 ## `coral recover-owner` {#coral-recover-owner}
 
-Issues a single-use credential link for an enabled [organization owner](/learn/access-control#user-roles) on a [Built-in Sign-in](/learn/architecture#sign-in) deployment (`mode = "built-in"`), without starting the server or running migrations.
+Issues a single-use credential link for an enabled [organization owner](/learn/access-control#user-roles) on a [Built-in Sign-in](/learn/access-control#sign-in) deployment (`mode = "built-in"`), without starting the server or running migrations.
 
 ```shell
 coral recover-owner <email>
@@ -59,4 +59,4 @@ coral recover-owner <email>
 - **`<email>`** (required): Email address of an enabled organization owner.
 - Reads `CORAL_CONFIG_DIR` (or the default configuration folder) and database environment variables from `config.toml`, then prints the one-time link to stdout.
 
-Learn more: [Sign-in modes](/learn/architecture#sign-in), [User roles](/learn/access-control#user-roles).
+Learn more: [Sign-in modes](/learn/access-control#sign-in), [User roles](/learn/access-control#user-roles).
