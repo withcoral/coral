@@ -133,16 +133,16 @@ impl SubAgents {
         let model = self.models.current(workspace_id).await;
         let model = model.inspect_err(log_unreadable)?;
         let mut transaction = self.database.begin().await?;
-        let (task, authority) = self
-            .tasks
-            .hold_open_in_transaction(&mut transaction, actor, workspace_id, task_id)
-            .await?;
         let now = self.clock.now();
-        authority
-            .require_current_at(now)
-            .map_err(coral_task::Error::from)?;
-        self.tasks
-            .record_activity_in_transaction(&mut transaction, workspace_id, task_id, now)
+        let task = self
+            .tasks
+            .record_open_activity_in_transaction(
+                &mut transaction,
+                actor,
+                workspace_id,
+                task_id,
+                now,
+            )
             .await?;
         let sub_agent_id = insert_sub_agent(&mut transaction, actor, workspace_id, task_id).await?;
         let turn_number = NonZeroU32::MIN;

@@ -463,8 +463,10 @@ export function rootOf(row: ActivityRow): string {
  */
 export function openRoot(page: ActivityPage): string | null {
   if (page.selectedRow) return rootOf(page.selectedRow)
-  if (page.unavailable && page.selected && /\/tasks\/[^/]+$/.test(page.selected)) {
-    return page.expanded.includes(page.selected) ? page.selected : null
+  if (page.unavailable && page.selected) {
+    return /\/tasks\/[^/]+$/.test(page.selected) && page.expanded.includes(page.selected)
+      ? page.selected
+      : null
   }
   const listed = new Set(page.rows.map((row) => row.name))
   const children = new Set(

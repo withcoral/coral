@@ -1297,10 +1297,7 @@ pub(super) async fn all_workspace_ids(
         )
         .await?;
     rows.into_iter()
-        .map(|(id,)| {
-            WorkspaceId::parse(&id)
-                .map_err(|_error| Error::CorruptData("invalid Workspace id".into()))
-        })
+        .map(|(id,)| WorkspaceId::parse(&id))
         .collect()
 }
 

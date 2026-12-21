@@ -1129,6 +1129,29 @@ it.each([
     `/activity?record=${encodeURIComponent(`${workspace}/runs/expired`)}`,
     { selected: `${workspace}/runs/expired`, unavailable: true },
   ],
+  [
+    'a direct link to an expired standalone Run beside an expanded Task',
+    `/activity?expand=${encodeURIComponent(goal.name)}&record=${encodeURIComponent(`${workspace}/runs/expired`)}`,
+    { expanded: [goal.name], selected: `${workspace}/runs/expired`, unavailable: true },
+  ],
+  [
+    'an expanded link to an expired standalone Run beside an expanded Task',
+    `/activity?expand=${encodeURIComponent(`${workspace}/runs/expired`)}&expand=${encodeURIComponent(goal.name)}&record=${encodeURIComponent(`${workspace}/runs/expired`)}`,
+    {
+      expanded: [`${workspace}/runs/expired`, goal.name],
+      selected: `${workspace}/runs/expired`,
+      unavailable: true,
+    },
+  ],
+  [
+    'a direct link to an expired Invocation beside an expanded Task',
+    `/activity?expand=${encodeURIComponent(goal.name)}&record=${encodeURIComponent(`${workspace}/runs/expired/invocations/1`)}`,
+    {
+      expanded: [goal.name],
+      selected: `${workspace}/runs/expired/invocations/1`,
+      unavailable: true,
+    },
+  ],
 ] satisfies [string, string, Partial<ActivityPage>][])(
   'answers %s as unavailable without substituting current history',
   (_, entry, patch) => {
@@ -1181,5 +1204,5 @@ it('clears an open Task and its feedback once a merged snapshot reports it unava
   const drawer = screen.getByRole('dialog', { name: 'Task activity' })
   expect(within(drawer).getAllByText('This history is unavailable.')).toHaveLength(1)
   expect(within(drawer).queryByText(feedback)).toBeNull()
-  expect(within(drawer).queryByText(goal.intent)).toBeNull()
+  expect(screen.queryByText(goal.intent)).toBeNull()
 })

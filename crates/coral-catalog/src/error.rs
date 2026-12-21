@@ -33,20 +33,6 @@ impl Error {
             | Self::CorruptData(_) => None,
         }
     }
-
-    /// Whether a persisted row failed to decode to the catalog model. A module
-    /// that wraps this error asks here, so it never lists another module's
-    /// variants.
-    #[must_use]
-    pub const fn is_corrupt(&self) -> bool {
-        match self {
-            Self::CorruptData(_) => true,
-            Self::OpenApiDocumentTooLarge
-            | Self::OpenApiDocumentNotText
-            | Self::InvalidInput(_)
-            | Self::Database(_) => false,
-        }
-    }
 }
 
 impl Error {

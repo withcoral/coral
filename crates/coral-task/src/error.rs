@@ -63,29 +63,6 @@ impl Error {
         }
     }
 
-    /// Whether a persisted row failed to decode, directly or through a wrapped
-    /// domain module.
-    #[must_use]
-    pub const fn is_corrupt(&self) -> bool {
-        match self {
-            Self::CorruptData(_) => true,
-            Self::Workspace(error) => error.is_corrupt(),
-            Self::Search(error) => error.is_corrupt(),
-            Self::Tools(error) => error.is_corrupt(),
-            Self::Run(error) => error.is_corrupt(),
-            // Name every variant so a new one that reports corrupt persisted
-            // state is found here.
-            Self::InvalidInput(_)
-            | Self::TaskNotFound
-            | Self::TaskClosed
-            | Self::InteractionNotFound
-            | Self::SnapshotTooLarge
-            | Self::IdentifierIssuance(_)
-            | Self::PermissionDenied(_)
-            | Self::Database(_) => false,
-        }
-    }
-
     /// The database error behind this one, directly or through the module
     /// error that wraps it.
     #[must_use]
@@ -150,6 +127,17 @@ impl Error {
             | Self::PermissionDenied(_)
             | Self::CorruptData(_)
             | Self::Database(_) => None,
+        }
+    }
+}
+
+impl From<coral_run::retention::RetentionError> for Error {
+    fn from(error: coral_run::retention::RetentionError) -> Self {
+        use coral_run::retention::RetentionError;
+        match error {
+            RetentionError::RunNotFound => Self::Run(coral_run::Error::RunNotFound),
+            RetentionError::CorruptData(reason) => Self::CorruptData(reason),
+            RetentionError::Database(error) => Self::Database(error),
         }
     }
 }
@@ -257,31 +245,24 @@ mod tests {
         }
     }
 
-    // Catches: a corrupt persisted row wrapped inside a nested domain error
-    // being mistaken for an operational failure instead of corrupt data.
+    // Catches: `RetentionError` losing its `CorruptData` vs `Database`
+    // distinction when converted into `coral_task::Error`.
     #[test]
-    fn a_task_error_states_whether_persisted_data_is_corrupt() {
-        for corrupt in [
-            Error::CorruptData("row".into()),
-            Error::Workspace(coral_workspace::Error::CorruptData("row".into())),
-            Error::Run(coral_run::Error::CorruptData("row".into())),
-            Error::Run(coral_run::Error::Provider(coral_provider::Error::Catalog(
-                coral_catalog::Error::CorruptData("row".into()),
-            ))),
-            Error::Search(coral_search::Error::Policy(
-                coral_policy::Error::CorruptData("row".into()),
-            )),
-            Error::Tools(coral_tools::Error::CorruptData("row".into())),
-        ] {
-            assert!(corrupt.is_corrupt(), "{corrupt:?}");
-        }
-        for non_corrupt in [
-            Error::TaskNotFound,
-            Error::Database(coral_db::Error::WriterBusy),
-            Error::Run(coral_run::Error::RunNotFound),
-            Error::Workspace(coral_workspace::Error::WorkspaceNotFound),
-        ] {
-            assert!(!non_corrupt.is_corrupt(), "{non_corrupt:?}");
-        }
+    fn retention_error_maps_corrupt_and_database_outcomes_into_task_error() {
+        use coral_run::retention::RetentionError;
+
+        assert!(matches!(
+            Error::from(RetentionError::CorruptData("row".into())),
+            Error::CorruptData(_)
+        ));
+        assert!(matches!(
+            Error::from(RetentionError::RunNotFound),
+            Error::Run(coral_run::Error::RunNotFound)
+        ));
+        let db = Error::from(RetentionError::Database(coral_db::Error::WriterBusy));
+        assert!(matches!(
+            db.database_error(),
+            Some(coral_db::Error::WriterBusy)
+        ));
     }
 }

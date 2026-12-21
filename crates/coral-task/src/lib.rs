@@ -228,21 +228,28 @@ impl TaskModule {
             .await
     }
 
-    /// Advances `task_id`'s qualifying activity timestamp to at least `now` in
-    /// the caller's write transaction, which must already hold or scope the
-    /// Task.
+    /// Holds the open Task that `actor` started, verifies that `actor`'s
+    /// Workspace authority is still current at `now`, and advances the Task's
+    /// qualifying activity timestamp to at least `now`.
     ///
     /// # Errors
     ///
-    /// Returns persistence failure.
-    pub async fn record_activity_in_transaction(
+    /// Returns the refusals of [`Self::hold_open_in_transaction`] or
+    /// persistence failure.
+    pub async fn record_open_activity_in_transaction(
         &self,
         transaction: &mut coral_db::Transaction<'_>,
+        actor: &AuthenticatedPrincipal,
         workspace_id: &WorkspaceId,
         task_id: &TaskId,
         now: UnixNanos,
-    ) -> Result<(), Error> {
-        repository::touch(transaction, workspace_id, task_id, now).await
+    ) -> Result<Task, Error> {
+        let (task, authority) = self
+            .hold_open_in_transaction(transaction, actor, workspace_id, task_id)
+            .await?;
+        authority.require_current_at(now)?;
+        repository::touch(transaction, workspace_id, task_id, now).await?;
+        Ok(task)
     }
 
     /// Checks that `actor` can still use the open Task it started, as

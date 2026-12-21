@@ -650,47 +650,6 @@ impl Error {
         }
     }
 
-    /// Whether a persisted row failed to decode, directly or through a wrapped
-    /// domain module.
-    #[must_use]
-    pub const fn is_corrupt(&self) -> bool {
-        match self {
-            Self::CorruptData(_) => true,
-            Self::Workspace(error) => error.is_corrupt(),
-            Self::Provider(error) => error.is_corrupt(),
-            Self::Policy(error) => error.is_corrupt(),
-            Self::Tools(error) => error.is_corrupt(),
-            Self::InvalidInput(_)
-            | Self::RunNotFound
-            | Self::ApprovalNotFound
-            | Self::ProgramAdmission(_)
-            | Self::PermissionDenied(_)
-            | Self::CompilationTimedOut
-            | Self::CompilerBusy
-            | Self::CompilerUnavailable
-            | Self::PackageTooLarge { .. }
-            | Self::ProgramRuntimeUnavailable(_)
-            | Self::ProgramWorkerStopped
-            | Self::IdentifierIssuance(_)
-            | Self::ProgramValueTooLarge
-            | Self::InvalidProgramValue
-            | Self::ProgramValueJson(_)
-            | Self::InvocationRejected(_)
-            | Self::InvocationPersistence(_)
-            | Self::RunEventPersistence(_)
-            | Self::ClaimMismatch
-            | Self::HeadMismatch
-            | Self::RunEnded
-            | Self::OwnerLost
-            | Self::RunRequestNotYetRecorded
-            | Self::ShuttingDown
-            | Self::ExecutionsPaused { .. }
-            | Self::ProgramHostTerminated
-            | Self::Upstream(_)
-            | Self::Database(_) => false,
-        }
-    }
-
     /// The database error behind this one, by value, or this error back
     /// when it holds none. [`Self::database_error`] says which it is.
     ///

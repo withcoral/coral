@@ -237,6 +237,25 @@ describe('merging', () => {
     expect(names(merged)).toEqual(['r29', 'r30', 'r31', 'r32'])
     expect(merged).toMatchObject({ hasNewer: true, hasOlder: true })
   })
+  it('evicts a loaded root that Coral explicitly reports unavailable without dropping unwatched ones', () => {
+    const selectedGone = mergeActivityPage(
+      opened,
+      page({ rows: [], selected: run(2).name, unavailable: true }),
+      { retained: true },
+    )!
+    expect(names(selectedGone)).toEqual(['r1', 'r3'])
+
+    const branchGone = mergeActivityPage(
+      opened,
+      page({
+        rows: [run(1)],
+        expanded: [run(2).name],
+        branches: { [run(2).name]: { rows: [], next: '', unavailable: true } },
+      }),
+      { retained: true },
+    )!
+    expect(names(branchGone)).toEqual(['r1', 'r3'])
+  })
 })
 
 describe('days', () => {

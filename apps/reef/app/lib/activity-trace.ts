@@ -496,6 +496,12 @@ function settle(store: ActivityTraceStore): ActivityTraceStore {
  * trace never reads again what the list already holds. Returns the same store when the
  * page adds nothing.
  */
+const selectedRootWithheld = (
+  store: ActivityTraceStore,
+  page: ActivityPage,
+  asked?: ReadonlyMap<string, number>,
+) => !asked && page.selected === store.root && page.unavailable
+
 export function absorbPage(
   store: ActivityTraceStore,
   page: ActivityPage,
@@ -506,8 +512,7 @@ export function absorbPage(
   const told = asked
     ? []
     : Object.keys(page.branches).filter((parent) => page.branches[parent]!.unavailable)
-  const rootTold = !asked && page.selected === store.root && Boolean(page.unavailable)
-  return learn(store, joinPage(store, page, asked), told, rootTold)
+  return learn(store, joinPage(store, page, asked), told, selectedRootWithheld(store, page, asked))
 }
 
 /**
@@ -555,7 +560,7 @@ function joinPage(
 ): ActivityTraceStore {
   // A page that selected the root and got no history back already asked Coral for it: what an
   // earlier list merge retained of the root goes too.
-  if (!asked && page.selected === store.root && page.unavailable) {
+  if (selectedRootWithheld(store, page, asked)) {
     return store.unavailable &&
       !store.rootRow &&
       !store.taskDetail &&

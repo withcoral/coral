@@ -2,85 +2,72 @@
 //! Retention holds and deletes terminal Runs only; a nonterminal Run's rows are its
 //! writers': its loop, the receiver of an outside request, and the sweeper.
 use crate::types::HeldRunId;
-use crate::{Error, RunId, RunState, run_repository};
-use coral_db::{Page, PageRequest, Transaction, UnixNanos};
+use crate::{RunId, RunState, run_repository};
+use coral_db::{DatabaseSystem, Transaction, UnixNanos};
 use coral_workspace::{Principal, WorkspaceId};
 
-/// One terminal Run row at or before a retention cutoff, carrying its raw
-/// keyset cursor even when its stored identifiers do not decode.
-pub struct TerminalRunCandidate {
-    terminal_at: UnixNanos,
-    cursor_id: String,
-    telemetry_id: Option<HeldRunId>,
-    run: Result<(WorkspaceId, RunId), Error>,
+/// Failure while selecting, holding, or deleting retained Run history.
+#[derive(Debug, thiserror::Error)]
+pub enum RetentionError {
+    /// The Run is absent, active, or attributed to another Principal.
+    #[error("Run was not found")]
+    RunNotFound,
+    /// A persisted Run row does not decode to the domain model.
+    #[error("database contains corrupt Run data: {0}")]
+    CorruptData(String),
+    /// The persistence Adapter rejected the operation.
+    #[error(transparent)]
+    Database(#[from] coral_db::Error),
 }
 
-impl TerminalRunCandidate {
-    pub(crate) const fn new(
-        terminal_at: UnixNanos,
-        cursor_id: String,
-        telemetry_id: Option<HeldRunId>,
-        run: Result<(WorkspaceId, RunId), Error>,
-    ) -> Self {
-        Self {
-            terminal_at,
-            cursor_id,
-            telemetry_id,
-            run,
+impl RetentionError {
+    /// The database error behind this one, if any.
+    #[must_use]
+    pub const fn database_error(&self) -> Option<&coral_db::Error> {
+        match self {
+            Self::Database(error) => Some(error),
+            Self::RunNotFound | Self::CorruptData(_) => None,
         }
     }
 
-    /// When the Run became terminal.
-    #[must_use]
-    pub const fn terminal_at(&self) -> UnixNanos {
-        self.terminal_at
-    }
-
-    /// Raw stored Run identifier, used only to advance the keyset cursor past
-    /// this row (including when decoding failed).
-    #[must_use]
-    pub fn cursor_id(&self) -> &str {
-        &self.cursor_id
-    }
-
-    /// Borrowed `(WorkspaceId, RunId)` when both decoded cleanly.
+    /// The database error behind this one, by value, or this error back.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::CorruptData`] when stored identity text is invalid.
-    pub fn run(&self) -> Result<(&WorkspaceId, &RunId), &Error> {
-        self.run.as_ref().map(|(workspace, run)| (workspace, run))
+    /// Returns the error itself when no database error is behind it.
+    pub fn into_database_error(self) -> Result<coral_db::Error, Self> {
+        match self {
+            Self::Database(error) => Ok(error),
+            Self::RunNotFound | Self::CorruptData(_) => Err(self),
+        }
     }
 
-    /// Consumes the candidate into its decoded `(WorkspaceId, RunId)` and
-    /// telemetry identifier.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::CorruptData`] alongside any decoded [`HeldRunId`] when
-    /// stored identity text is invalid.
-    pub fn into_parts(self) -> (Option<HeldRunId>, Result<(WorkspaceId, RunId), Error>) {
-        (self.telemetry_id, self.run)
+    pub(crate) fn from_row_error(error: crate::Error) -> Self {
+        match error {
+            crate::Error::CorruptData(reason) => Self::CorruptData(reason),
+            crate::Error::Database(error) => Self::Database(error),
+            other => Self::CorruptData(other.to_string()),
+        }
     }
 }
 
-/// Lists one forward page of terminal Runs with `terminal_at_unix_nanos <= cutoff`,
-/// oldest first across Workspaces, ordered by `(terminal_at, id)` in bytewise ID
-/// order.
-///
-/// This is a selection filter only: callers still hold and recheck each unit
-/// before deletion. Each row decodes on its own so one corrupt row does not
-/// block later Runs.
-///
-/// # Errors
-///
-/// Returns persistence failure.
-pub async fn terminal_before_in_transaction(
-    transaction: &mut Transaction<'_>,
+/// Bounded projection of `(workspace_id, id, due_at)` for terminal Runs with
+/// `terminal_at_unix_nanos <= cutoff`, ordered oldest first by `(due_at, id)`
+/// in bytewise ID order, for composition with Task-owned candidate selection.
+#[must_use]
+pub fn due_terminal_runs(
+    system: DatabaseSystem,
     cutoff: UnixNanos,
-    page: &PageRequest<(UnixNanos, String)>,
-) -> Result<Page<TerminalRunCandidate, (UnixNanos, String)>, Error> {
-    run_repository::terminal_before(transaction, cutoff, page).await
+    after: Option<(UnixNanos, Option<&str>)>,
+    limit: u64,
+) -> sea_query::SelectStatement {
+    run_repository::due_terminal_runs(system, cutoff, after, limit)
+}
+
+/// Safe telemetry identifier for a persisted Run row whose `RunId` parsed.
+#[must_use]
+pub fn telemetry_run_id(id: RunId) -> HeldRunId {
+    HeldRunId::of_held_row(id)
 }
 
 /// Scope-bound retained Run evidence: a terminal Run's read while holding its
@@ -124,11 +111,13 @@ pub async fn hold_in_transaction(
     transaction: &mut Transaction<'_>,
     workspace: &WorkspaceId,
     run: &RunId,
-) -> Result<Option<RunRetentionEvidence>, Error> {
+) -> Result<Option<RunRetentionEvidence>, RetentionError> {
     let held = run_repository::hold_terminal_run(transaction, workspace, run).await?;
     let row = match held {
         Some(held) => held,
-        None => match run_repository::find_exact_in_transaction(transaction, workspace, run).await?
+        None => match run_repository::find_exact_in_transaction(transaction, workspace, run)
+            .await
+            .map_err(RetentionError::from_row_error)?
         {
             // It ended between the hold and the read, for good: hold it now.
             Some(ended) if ended.state.is_terminal() => {
@@ -166,12 +155,12 @@ pub async fn delete_in_transaction(
     workspace: &WorkspaceId,
     run: &RunId,
     principal: &Principal,
-) -> Result<(), Error> {
+) -> Result<(), RetentionError> {
     let evidence = hold_in_transaction(transaction, workspace, run)
         .await?
-        .ok_or(Error::RunNotFound)?;
+        .ok_or(RetentionError::RunNotFound)?;
     if !evidence.is_terminal() || evidence.principal() != principal {
-        return Err(Error::RunNotFound);
+        return Err(RetentionError::RunNotFound);
     }
     run_repository::delete_retained_history(transaction, workspace, run).await
 }

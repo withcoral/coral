@@ -102,25 +102,6 @@ impl Error {
         }
     }
 
-    /// Whether a persisted row failed to decode in any wrapped domain module.
-    #[must_use]
-    pub const fn is_corrupt(&self) -> bool {
-        match self {
-            Self::Workspace(error) => error.is_corrupt(),
-            Self::Provider(error) => error.is_corrupt(),
-            Self::Policy(error) => error.is_corrupt(),
-            Self::Tools(error) => error.is_corrupt(),
-            Self::InvalidInput(_)
-            | Self::UnknownProviderCallRoot { .. }
-            | Self::ServiceUnavailable
-            | Self::AuthoringDescriptionNotFound
-            | Self::TypesLimit
-            | Self::UndeclaredTypes { .. }
-            | Self::PermissionDenied(_)
-            | Self::Database(_) => false,
-        }
-    }
-
     /// The database error behind this one, by value, or this error back
     /// when it holds none. [`Self::database_error`] says which it is.
     ///

@@ -178,35 +178,6 @@ impl Error {
         }
     }
 
-    /// Whether a persisted row failed to decode, directly or through the
-    /// Workspace error this wraps.
-    #[must_use]
-    pub const fn is_corrupt(&self) -> bool {
-        match self {
-            Self::CorruptData(_) => true,
-            Self::Workspace(error) => error.is_corrupt(),
-            Self::InvalidInput(_)
-            | Self::NotFound(_)
-            | Self::PrivateToolExists
-            | Self::RevisionConflict { .. }
-            | Self::Admission(..)
-            | Self::SharedToolSourceUnreadable
-            | Self::SharedToolRestoreDiffers
-            | Self::SharedToolDeclarationChanged
-            | Self::SharedToolHasDependents { .. }
-            | Self::PathConflict(_)
-            | Self::NotData(..)
-            | Self::CompilationTimedOut(_)
-            | Self::CompilerBusy
-            | Self::NoCompiler
-            | Self::PermissionDenied(_)
-            | Self::CompilerUnavailable(_)
-            | Self::CompilerWorkerStopped
-            | Self::Json(_)
-            | Self::Database(_) => false,
-        }
-    }
-
     /// The database error behind this one, by value, or this error back
     /// when it holds none. [`Self::database_error`] says which it is.
     ///

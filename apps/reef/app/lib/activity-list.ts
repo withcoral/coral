@@ -114,13 +114,18 @@ export function receivePage(
  * the list joins only as arrivals at the newest edge; otherwise this returns null,
  * because the page belongs to another part of the history.
  *
- * A merge never removes or reorders loaded records.
+ * A merge never reorders loaded records, and drops a loaded record only when
+ * Coral explicitly reports it unavailable.
  */
 export function mergeActivityPage(
   list: ActivityList,
   page: ActivityPage,
   { retained }: { retained: boolean },
 ): ActivityList | null {
+  const fresh = new Set(page.rows.map((row) => row.name))
+  const unavailableRoot = (name: string) =>
+    !fresh.has(name) &&
+    ((page.unavailable && page.selected === name) || Boolean(page.branches[name]?.unavailable))
   let rows = refreshed(list.rows, page)
   let { hasNewer, hasOlder } = list
   if (!retained && page.rows.length) {
@@ -152,6 +157,7 @@ export function mergeActivityPage(
     if (rows[0]?.name === page.rows[0]!.name) hasNewer = page.hasBefore
     if (rows.at(-1)?.name === page.rows.at(-1)!.name) hasOlder = page.hasAfter
   }
+  rows = rows.filter((row) => !unavailableRoot(row.name))
   const expanded = new Set(page.expanded)
   const branches = Object.fromEntries(
     Object.entries({ ...list.branches, ...page.branches }).filter(([name]) => expanded.has(name)),

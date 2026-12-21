@@ -710,6 +710,55 @@ async fn sub_agent_turns_protect_while_running_and_extend_group_clock_until_laps
     assert!(!task_exists(&fixture, &fixture.workspace, active_task.id()).await);
 }
 
+// Catches: `expire_group` treating an unknown `sub_agent_turns.state` as ended
+// and cascade-deleting a corrupt Task group instead of failing closed.
+#[tokio::test]
+async fn corrupt_sub_agent_turn_state_fails_closed_and_skips_task_group() {
+    let clock = ManualClock::starting_at(START);
+    let fixture = Fixture::at(Arc::new(clock.clone())).await;
+
+    let corrupt_task =
+        start_task_at(&fixture, &clock, &fixture.workspace, "Corrupt Turn", START).await;
+    let valid_at = START.checked_add(Duration::from_secs(1)).unwrap();
+    let valid_task =
+        start_task_at(&fixture, &clock, &fixture.workspace, "Valid Task", valid_at).await;
+
+    let lapsed_lease = START.checked_add(Duration::from_secs(30)).unwrap();
+    seed_running_sub_agent_turn(
+        &fixture,
+        "sa-corrupt",
+        "turn-corrupt",
+        corrupt_task.id(),
+        START,
+        lapsed_lease,
+    )
+    .await;
+    fixture
+        .test_database
+        .execute_fixture_sql("UPDATE sub_agent_turns SET state = 'bogus' WHERE id = 'turn-corrupt'")
+        .await
+        .unwrap();
+
+    let pass_time = lapsed_lease.checked_add(HISTORY_RETENTION).unwrap();
+    assert!(matches!(
+        fixture
+            .tasks
+            .expire_group(&fixture.workspace, corrupt_task.id(), pass_time)
+            .await,
+        Err(Error::CorruptData(_))
+    ));
+    assert_eq!(
+        fixture.tasks.expire_history(pass_time, 500).await.unwrap(),
+        ExpiredHistory {
+            groups: 1,
+            standalone_runs: 0,
+            reached_bound: false,
+        }
+    );
+    assert!(task_exists(&fixture, &fixture.workspace, corrupt_task.id()).await);
+    assert!(!task_exists(&fixture, &fixture.workspace, valid_task.id()).await);
+}
+
 #[tokio::test]
 async fn backlog_drains_oldest_first_across_workspaces_in_consecutive_bounded_passes() {
     let clock = ManualClock::starting_at(START);
@@ -880,6 +929,11 @@ async fn measure_single_pass_statements(
             .unwrap();
     }
 
+    let older_run_at = START.checked_add(Duration::from_hours(2)).unwrap();
+    clock.set(older_run_at);
+    let valid_run = submit_standalone(&fixture, &fixture.workspace, "return 42;").await;
+    fixture.wait_for_terminal(&valid_run).await;
+
     let tail_at = START.checked_add(DAY).unwrap();
     let valid_task = start_task_at(
         &fixture,
@@ -889,8 +943,6 @@ async fn measure_single_pass_statements(
         tail_at,
     )
     .await;
-    let valid_run = submit_standalone(&fixture, &fixture.workspace, "return 42;").await;
-    fixture.wait_for_terminal(&valid_run).await;
     let pass_time = tail_at.checked_add(HISTORY_RETENTION).unwrap();
 
     let before = fixture.test_database.statements_sent();
@@ -947,7 +999,7 @@ async fn bounded_pass_caps_statements_resumes_past_skipped_rows_and_orders_ids_b
     );
 
     // Consecutive bounded passes resume past all 30 corrupt Tasks and 30 associated Runs
-    // and expire both valid units behind them.
+    // and expire the older standalone Run before the newer Task.
     let mut deleted_groups = 0;
     let mut deleted_runs = 0;
     let mut passes = 0_usize;
@@ -959,6 +1011,13 @@ async fn bounded_pass_caps_statements_resumes_past_skipped_rows_and_orders_ids_b
             .expire_history(pass_time, 4)
             .await
             .unwrap();
+        if outcome.groups > 0 {
+            assert_eq!(
+                deleted_runs + outcome.standalone_runs,
+                1,
+                "older standalone Run behind associated Runs must expire before newer Task"
+            );
+        }
         deleted_groups += outcome.groups;
         deleted_runs += outcome.standalone_runs;
         if !outcome.reached_bound {

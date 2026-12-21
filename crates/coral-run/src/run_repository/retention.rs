@@ -1,82 +1,59 @@
 //! Retention activity and deletion across Run-owned execution history.
 
-use coral_db::{Page, PageRequest, RowLock, Transaction, UnixNanos, keyset_after, text_key_order};
+use coral_db::{DatabaseSystem, RowLock, Transaction, UnixNanos, keyset_after, text_key_order};
 use coral_workspace::WorkspaceId;
-use sea_query::{Expr, ExprTrait as _, Order, Query};
+use sea_query::{Alias, Expr, ExprTrait as _, Order, Query, SelectStatement};
 
 use super::run_row::RunRow;
 use super::{ProgramRunRecords, RUN_COLUMNS};
 use crate::lifecycle::RunRecord;
-use crate::retention::TerminalRunCandidate;
-use crate::types::HeldRunId;
-use crate::{Error, RunId, RunState};
+use crate::retention::RetentionError;
+use crate::{RunId, RunState};
 
-#[derive(sqlx::FromRow)]
-struct TerminalRunRow {
-    workspace_id: String,
-    id: String,
-    terminal_at_unix_nanos: UnixNanos,
-}
-
-/// Lists one forward page of terminal Runs with `terminal_at_unix_nanos <= cutoff`,
-/// oldest first, ordered by `(terminal_at_unix_nanos, id)` with bytewise ID order
-/// on both databases. Each row's identities parse on their own so a malformed ID
-/// does not block later Runs.
-pub(crate) async fn terminal_before(
-    transaction: &mut Transaction<'_>,
+/// Bounded projection of `(workspace_id, id, due_at)` for terminal Runs with
+/// `terminal_at_unix_nanos <= cutoff`, oldest first, ordered by
+/// `(terminal_at_unix_nanos, id)` in bytewise ID order on both databases.
+pub(crate) fn due_terminal_runs(
+    system: DatabaseSystem,
     cutoff: UnixNanos,
-    page: &PageRequest<(UnixNanos, String)>,
-) -> Result<Page<TerminalRunCandidate, (UnixNanos, String)>, Error> {
-    let id_order = text_key_order(transaction.system(), ProgramRunRecords::Id);
+    after: Option<(UnixNanos, Option<&str>)>,
+    limit: u64,
+) -> SelectStatement {
+    let id_order = text_key_order(system, ProgramRunRecords::Id);
     let mut query = Query::select();
     query
-        .columns([
-            ProgramRunRecords::WorkspaceId,
-            ProgramRunRecords::Id,
-            ProgramRunRecords::TerminalAtUnixNanos,
-        ])
+        .column(ProgramRunRecords::WorkspaceId)
+        .column(ProgramRunRecords::Id)
+        .expr_as(
+            Expr::col(ProgramRunRecords::TerminalAtUnixNanos),
+            Alias::new("due_at"),
+        )
         .from(ProgramRunRecords::Table)
         .and_where(Expr::col(ProgramRunRecords::TerminalAtUnixNanos).is_not_null())
         .and_where(Expr::col(ProgramRunRecords::TerminalAtUnixNanos).lte(cutoff));
-    if let Some((after_at, after_id)) = &page.after {
-        query.and_where(keyset_after(&[
-            (
-                Expr::col(ProgramRunRecords::TerminalAtUnixNanos),
-                (*after_at).into(),
-                Order::Asc,
-            ),
-            (id_order.clone(), after_id.as_str().into(), Order::Asc),
-        ]));
+    match after {
+        Some((after_at, None)) => {
+            query.and_where(Expr::col(ProgramRunRecords::TerminalAtUnixNanos).gte(after_at));
+        }
+        Some((after_at, Some(after_id))) => {
+            query
+                .and_where(Expr::col(ProgramRunRecords::TerminalAtUnixNanos).gte(after_at))
+                .and_where(keyset_after(&[
+                    (
+                        Expr::col(ProgramRunRecords::TerminalAtUnixNanos),
+                        after_at.into(),
+                        Order::Asc,
+                    ),
+                    (id_order.clone(), after_id.into(), Order::Asc),
+                ]));
+        }
+        None => {}
     }
     query
         .order_by(ProgramRunRecords::TerminalAtUnixNanos, Order::Asc)
         .order_by_expr(id_order, Order::Asc)
-        .limit(page.size.lookahead_limit());
-    let rows: Vec<TerminalRunRow> = transaction.fetch_all(query).await?;
-    let candidates = rows
-        .into_iter()
-        .map(
-            |TerminalRunRow {
-                 workspace_id,
-                 id,
-                 terminal_at_unix_nanos,
-             }| {
-                let parsed_id = RunId::parse(&id).ok();
-                let telemetry_id = parsed_id.clone().map(HeldRunId::of_held_row);
-                let run = match (WorkspaceId::parse(&workspace_id), parsed_id) {
-                    (Ok(workspace), Some(run)) => Ok((workspace, run)),
-                    (Err(_), _) => Err(Error::CorruptData(
-                        "Run has invalid Workspace identity".into(),
-                    )),
-                    (_, None) => Err(Error::CorruptData("Run has invalid identity".into())),
-                };
-                TerminalRunCandidate::new(terminal_at_unix_nanos, id, telemetry_id, run)
-            },
-        )
-        .collect();
-    Ok(Page::from_lookahead(candidates, page.size, |candidate| {
-        (candidate.terminal_at(), candidate.cursor_id().to_owned())
-    }))
+        .limit(limit);
+    query
 }
 
 /// Holds a terminal Run's row exclusively for the rest of `transaction` and
@@ -90,7 +67,7 @@ pub(crate) async fn hold_terminal_run(
     transaction: &mut Transaction<'_>,
     workspace: &WorkspaceId,
     run: &RunId,
-) -> Result<Option<RunRecord>, Error> {
+) -> Result<Option<RunRecord>, RetentionError> {
     let statement = Query::select()
         .columns(RUN_COLUMNS)
         .from(ProgramRunRecords::Table)
@@ -101,14 +78,16 @@ pub(crate) async fn hold_terminal_run(
     let row: Option<RunRow> = transaction
         .fetch_optional_locked(statement, RowLock::Exclusive)
         .await?;
-    row.map(RunRow::decode).transpose()
+    row.map(RunRow::decode)
+        .transpose()
+        .map_err(RetentionError::from_row_error)
 }
 
 pub(crate) async fn retention_activity(
     transaction: &mut Transaction<'_>,
     workspace: &WorkspaceId,
     run: &RunId,
-) -> Result<i64, Error> {
+) -> Result<i64, RetentionError> {
     use sea_query::Alias;
     let latest = |table: &str, column: &str| {
         Query::select()
@@ -146,7 +125,7 @@ pub(crate) async fn delete_retained_history(
     transaction: &mut Transaction<'_>,
     workspace: &WorkspaceId,
     run: &RunId,
-) -> Result<(), Error> {
+) -> Result<(), RetentionError> {
     // These tables are all execution-dependent and Run-owned. Account connection requests
     // and administrative events deliberately have no place in this deletion set.
     for table in [
