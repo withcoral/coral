@@ -440,7 +440,12 @@ async fn arrange_directory_combinations(
     ]
 }
 
-async fn assert_member_workspace_invite_mode(f: &Fixture, member_token: &str, expected_mode: i32) {
+async fn assert_member_workspace_invite_capabilities(
+    f: &Fixture,
+    member_token: &str,
+    expected_mode: i32,
+    expected_can_resend: bool,
+) {
     let mut ws = f.workspace_service();
     let got = ws
         .get_workspace(request(
@@ -454,6 +459,7 @@ async fn assert_member_workspace_invite_mode(f: &Fixture, member_token: &str, ex
         .unwrap()
         .into_inner();
     assert_eq!(got.invite_mode, expected_mode);
+    assert_eq!(got.can_resend_invitation, Some(expected_can_resend));
 
     let member_workspaces = ws
         .list_workspaces(request(
@@ -464,10 +470,9 @@ async fn assert_member_workspace_invite_mode(f: &Fixture, member_token: &str, ex
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(
-        member_workspaces.workspaces.first().unwrap().invite_mode,
-        expected_mode
-    );
+    let listed = member_workspaces.workspaces.first().unwrap();
+    assert_eq!(listed.invite_mode, expected_mode);
+    assert_eq!(listed.can_resend_invitation, Some(expected_can_resend));
 }
 
 async fn assert_zero_workspace_member_invite_mode(
@@ -609,7 +614,7 @@ async fn people_management_capabilities_and_member_flags_project_across_invite_m
             );
         }
 
-        assert_member_workspace_invite_mode(&f, &member, expected_mode).await;
+        assert_member_workspace_invite_capabilities(&f, &member, expected_mode, false).await;
     }
 }
 
@@ -975,9 +980,82 @@ async fn resend_call(
 /// the gRPC adapter contract: `can_resend_invitation` projection, wire-field
 /// validation on `ResendOrganizationMemberInvitation`, and `PeopleError` status
 /// mapping without echoing untrusted response text.
+async fn assert_can_resend_invitation(
+    f: &Fixture,
+    owner_token: &str,
+    member_token: &str,
+    expected: bool,
+) {
+    let mut org = f.organization_memberships();
+    let listed = org
+        .list_organization_memberships(request(
+            management::ListOrganizationMembershipsRequest::default(),
+            owner_token,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(listed.can_resend_invitation, expected);
+    assert_member_workspace_invite_capabilities(
+        f,
+        member_token,
+        management::InviteMode::IdentityProvider as i32,
+        expected,
+    )
+    .await;
+}
+
+async fn assert_unjoined_state_filter(
+    org: &mut MembershipClient,
+    owner_token: &str,
+    member_name: &str,
+    expected: management::OrganizationMemberState,
+    empty: management::OrganizationMemberState,
+) {
+    let matching = org
+        .list_organization_memberships(request(
+            management::ListOrganizationMembershipsRequest {
+                order_by: management::OrganizationMembershipOrder::StateAsc as i32,
+                state: expected as i32,
+                ..Default::default()
+            },
+            owner_token,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner()
+        .memberships;
+    assert!(
+        matching.iter().any(|m| m.name == member_name),
+        "expected {member_name} under {expected:?}"
+    );
+    let non_matching = org
+        .list_organization_memberships(request(
+            management::ListOrganizationMembershipsRequest {
+                order_by: management::OrganizationMembershipOrder::StateAsc as i32,
+                state: empty as i32,
+                ..Default::default()
+            },
+            owner_token,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner()
+        .memberships;
+    assert!(
+        non_matching.is_empty(),
+        "expected no members under {empty:?}, got {non_matching:?}"
+    );
+}
+
 // Catches: `can_resend_invitation` misprojecting whether `[auth.directory]` is
-// configured, or `ResendOrganizationMemberInvitation` accepting malformed wire
-// `name` or `request_id` values.
+// configured on Organization or Workspace views, `ListOrganizationMemberships`
+// filtering plain identity-provider unjoined Members as `Invited` instead of
+// `NotJoined`, or `ResendOrganizationMemberInvitation` accepting malformed
+// wire `name` or `request_id` values.
 #[tokio::test]
 async fn resend_organization_member_invitation_validates_wire_inputs_and_projects_capability() {
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
@@ -986,17 +1064,8 @@ async fn resend_organization_member_invitation_validates_wire_inputs_and_project
         Fixture::with_invite_mode(coral_workspace::InviteMode::IdentityProvider).await;
     let owner_no_hook = without_hook.token(&without_hook.owner, "reef");
     let member_no_hook = without_hook.token(&without_hook.member, "reef");
+    assert_can_resend_invitation(&without_hook, &owner_no_hook, &member_no_hook, false).await;
     let mut org_no_hook = without_hook.organization_memberships();
-    let listed_no_hook = org_no_hook
-        .list_organization_memberships(request(
-            management::ListOrganizationMembershipsRequest::default(),
-            &owner_no_hook,
-            "reef",
-        ))
-        .await
-        .unwrap()
-        .into_inner();
-    assert!(!listed_no_hook.can_resend_invitation);
     let invited_no_hook = invite_call(
         &mut org_no_hook,
         &owner_no_hook,
@@ -1005,6 +1074,14 @@ async fn resend_organization_member_invitation_validates_wire_inputs_and_project
     )
     .await
     .unwrap();
+    assert_unjoined_state_filter(
+        &mut org_no_hook,
+        &owner_no_hook,
+        &invited_no_hook.name,
+        management::OrganizationMemberState::NotJoined,
+        management::OrganizationMemberState::Invited,
+    )
+    .await;
     for (token, expected) in [
         (member_no_hook.as_str(), DENIED),
         (
@@ -1030,18 +1107,9 @@ async fn resend_organization_member_invitation_validates_wire_inputs_and_project
     )))
     .await;
     let owner = f.token(&f.owner, "reef");
+    let member = f.token(&f.member, "reef");
+    assert_can_resend_invitation(&f, &owner, &member, true).await;
     let mut org = f.organization_memberships();
-    assert!(
-        org.list_organization_memberships(request(
-            management::ListOrganizationMembershipsRequest::default(),
-            &owner,
-            "reef",
-        ))
-        .await
-        .unwrap()
-        .into_inner()
-        .can_resend_invitation
-    );
 
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(200))
@@ -1056,6 +1124,14 @@ async fn resend_organization_member_invitation_validates_wire_inputs_and_project
     )
     .await
     .unwrap();
+    assert_unjoined_state_filter(
+        &mut org,
+        &owner,
+        &invited.name,
+        management::OrganizationMemberState::Invited,
+        management::OrganizationMemberState::NotJoined,
+    )
+    .await;
     let valid_req = uuid::Uuid::new_v4().to_string();
     for (name, req_id) in [
         ("users/pending", valid_req.as_str()),

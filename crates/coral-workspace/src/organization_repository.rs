@@ -398,7 +398,8 @@ pub async fn current_memberships_query(
                 serde_json::to_string(&query.active_directory_emails)?,
             ));
         }
-        Some(member_state_rank(invite_mode, joined))
+        let unjoined = OrganizationMemberState::unjoined(invite_mode, query.can_resend_invitation);
+        Some(member_state_rank(unjoined, joined))
     } else {
         None
     };
@@ -447,8 +448,7 @@ fn directory_match(system: DatabaseSystem, email: Expr, emails_json: String) -> 
     Expr::cust_with_exprs(sql, [email, Expr::val(emails_json)])
 }
 
-fn member_state_rank(invite_mode: InviteMode, joined: Expr) -> Expr {
-    let unjoined_rank = i64::from(OrganizationMemberState::unjoined_rank(invite_mode));
+fn member_state_rank(unjoined: OrganizationMemberState, joined: Expr) -> Expr {
     CaseStatement::new()
         .case(
             Expr::col((
@@ -458,7 +458,7 @@ fn member_state_rank(invite_mode: InviteMode, joined: Expr) -> Expr {
             .ne(0_i64),
             i64::from(OrganizationMemberState::Disabled.rank()),
         )
-        .case(joined.not(), unjoined_rank)
+        .case(joined.not(), i64::from(unjoined.rank()))
         .finally(i64::from(OrganizationMemberState::Enabled.rank()))
         .into()
 }

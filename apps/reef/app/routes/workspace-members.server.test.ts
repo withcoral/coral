@@ -37,6 +37,7 @@ let workspaceGone: boolean
 // People Coral cannot find in the organization.
 let unknown: Set<string>
 let inviteMode: InviteMode
+let canResendInvitation: boolean | undefined
 let currentRole: OrganizationRole
 let listOrganization: () => { memberships: ReturnType<typeof person>[] }
 let lastMembersRequest: {
@@ -57,6 +58,7 @@ beforeEach(() => {
   workspaceGone = false
   unknown = new Set()
   inviteMode = InviteMode.UNSPECIFIED
+  canResendInvitation = undefined
   currentRole = OrganizationRole.MEMBER
   lastMembersRequest = null
   appliedMembersOrder = WorkspaceMembershipOrder.NAME_ASC
@@ -78,6 +80,7 @@ beforeEach(() => {
           effectiveRole: WorkspaceRole.OWNER,
           state: WorkspaceState.ACTIVE,
           inviteMode,
+          canResendInvitation,
         }
       },
     },
@@ -141,11 +144,12 @@ beforeEach(() => {
 // A signed-in deployment: a local one has no members page.
 const load = () => loader(authRouteTestArgs(new Request(url), { workspace }))
 const add = (...emails: string[]) => addAndInvite(emails, [])
-const addAndInvite = (emails: string[], invites: string[]) => {
+const addAndInvite = (emails: string[], invites: string[], mode?: 'add') => {
   const form = new FormData()
   form.set('intent', 'addMember')
   form.set('role', 'member')
   form.set('requestId', requestId)
+  if (mode) form.set('mode', mode)
   for (const email of emails) form.append('email', email)
   for (const email of invites) form.append('invite', email)
   return action(
@@ -201,15 +205,33 @@ it('offers enabled organization members with an email who are not members yet', 
 })
 
 // Catches: a workspace owner who cannot list the organization losing the page,
-// or losing invite_mode needed for the Add members dialog hint.
+// or losing invite_mode / optional can_resend_invitation needed for the Add members dialog hint.
 it.each([
-  ['none (unspecified)', InviteMode.UNSPECIFIED, 'none'],
-  ['credential_link', InviteMode.CREDENTIAL_LINK, 'credential_link'],
-  ['identity_provider', InviteMode.IDENTITY_PROVIDER, 'identity_provider'],
+  ['none (unspecified)', InviteMode.UNSPECIFIED, undefined, 'none'],
+  ['credential_link', InviteMode.CREDENTIAL_LINK, false, 'credential_link'],
+  [
+    'identity_provider (older Coral, field unset)',
+    InviteMode.IDENTITY_PROVIDER,
+    undefined,
+    'identity_provider',
+  ],
+  [
+    'identity_provider (without directory hook)',
+    InviteMode.IDENTITY_PROVIDER,
+    false,
+    'identity_provider',
+  ],
+  [
+    'identity_provider (with directory hook)',
+    InviteMode.IDENTITY_PROVIDER,
+    true,
+    'identity_provider',
+  ],
 ] as const)(
-  'falls back to typed emails and projects invite_mode %s when you cannot list the organization',
-  async (_, mode, expectedMode) => {
+  'falls back to typed emails and projects invite capabilities for %s when you cannot list the organization',
+  async (_, mode, canResend, expectedMode) => {
     inviteMode = mode
+    canResendInvitation = canResend
     listOrganization = () => {
       throw new ConnectError('denied', Code.PermissionDenied)
     }
@@ -218,6 +240,7 @@ it.each([
     expect(result.data.organizationEmails).toBeNull()
     expect(result.data.disabledEmails).toBeNull()
     expect(result.data.inviteMode).toBe(expectedMode)
+    expect(result.data.canResendInvitation).toBe(canResend)
   },
 )
 
@@ -268,14 +291,26 @@ it('refuses to invite someone the form does not add', async () => {
   expect(calls).toEqual([])
 })
 
-// Catches: an add tried after its invite failed, or a failed invite reported as an add.
-it('does not add someone whose invite fails', async () => {
+// Catches: an add tried after its invite failed, or a failed invite/pre-add
+// reported with the wrong verb.
+it.each([
+  ['invite', undefined, /^Coral added ben\. new@example\.com: Coral could not invite/],
+  [
+    'plain identity provider pre-add',
+    'add',
+    /^Coral added ben\. new@example\.com: Coral could not add/,
+  ],
+] as const)('does not add someone whose %s fails', async (_, mode, expectedError) => {
   refuseInvite = new Set(['new@example.com'])
-  const result = await addAndInvite(['ben@example.com', 'new@example.com'], ['new@example.com'])
+  const result = await addAndInvite(
+    ['ben@example.com', 'new@example.com'],
+    ['new@example.com'],
+    mode,
+  )
   expect(calls).toEqual(['add ben@example.com'])
   expect(result).toMatchObject({
     data: {
-      error: expect.stringMatching(/^Coral added ben\. new@example\.com: Coral could not invite/),
+      error: expect.stringMatching(expectedError),
       refused: ['new@example.com'],
       notFound: [],
     },
@@ -324,26 +359,51 @@ it('reports a workspace you can no longer reach as an error, not as missing peop
 // to do what their organization role or invite mode does not allow.
 it.each([
   [
-    'a member, where an identity provider invites',
+    'a member, where an identity provider invites (directory hook)',
     OrganizationRole.MEMBER,
     InviteMode.IDENTITY_PROVIDER,
+    true,
     'To add someone new, ask an organization owner to invite them.',
   ],
   [
-    'an owner, where an identity provider invites',
+    'an owner, where an identity provider invites (directory hook)',
     OrganizationRole.OWNER,
     InviteMode.IDENTITY_PROVIDER,
+    true,
     'To add someone new, invite them to your organization first.',
+  ],
+  [
+    'a member, where a plain identity provider pre-adds',
+    OrganizationRole.MEMBER,
+    InviteMode.IDENTITY_PROVIDER,
+    false,
+    'To add someone new, ask an organization owner to add them.',
+  ],
+  [
+    'an owner, where a plain identity provider pre-adds',
+    OrganizationRole.OWNER,
+    InviteMode.IDENTITY_PROVIDER,
+    false,
+    'To add someone new, add them to your organization first.',
+  ],
+  [
+    'a member, against an older Coral Instance leaving canResendInvitation unset',
+    OrganizationRole.MEMBER,
+    InviteMode.IDENTITY_PROVIDER,
+    undefined,
+    'To add someone new, ask an organization owner to invite them.',
   ],
   [
     'anyone, where nobody invites',
     OrganizationRole.OWNER,
     InviteMode.UNSPECIFIED,
+    false,
     'To add someone new, ask them to sign in to Coral first.',
   ],
-] as const)('warns %s about people Coral cannot find', async (_, role, mode, hint) => {
+] as const)('warns %s about people Coral cannot find', async (_, role, mode, canResend, hint) => {
   currentRole = role
   inviteMode = mode
+  canResendInvitation = canResend
   unknown = new Set(['ana@example.com', 'bo@example.com'])
   const result = await add('ben@example.com', 'ana@example.com', 'bo@example.com')
   // Nothing failed, so the answer is not an error status.

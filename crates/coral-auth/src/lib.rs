@@ -1816,14 +1816,22 @@ impl UserDirectory {
                 }
             })
             .collect();
+        let unjoined = coral_workspace::OrganizationMemberState::unjoined(
+            invite_mode,
+            query.can_resend_invitation,
+        );
         let next_after = items.last().filter(|_| has_more).map(|item| {
+            let joined = match invite_mode {
+                coral_workspace::InviteMode::CredentialLink => item.has_sign_in_credential,
+                coral_workspace::InviteMode::IdentityProvider => {
+                    item.has_user_identifier || query.active_in_directory(&item.profile)
+                }
+                coral_workspace::InviteMode::None => item.has_user_identifier,
+            };
             let state = coral_workspace::OrganizationMemberState::classify(
                 !item.membership.enabled(),
-                invite_mode,
-                item.has_sign_in_credential,
-                item.has_user_identifier
-                    || (invite_mode == coral_workspace::InviteMode::IdentityProvider
-                        && query.active_in_directory(&item.profile)),
+                joined,
+                unjoined,
             );
             coral_workspace::MemberCursor::for_organization_member(
                 query.order,
