@@ -1302,17 +1302,32 @@ fn resolve_tool_promise(
     let _settled = resolver.resolve(scope, value);
 }
 
-/// Parses an encoded Tool Result within the Run's value limits.
+/// Validates an encoded Tool Result within the Run's value limits and parses
+/// it into a V8 value.
 fn parse_tool_result<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     result_json: &str,
 ) -> Option<v8::Local<'s, v8::Value>> {
+    validate_tool_result(scope, result_json)?;
+    parse_validated_tool_result(scope, result_json)
+}
+
+fn validate_tool_result(
+    scope: &v8::PinScope<'_, '_>,
+    result_json: &str,
+) -> Option<serde_json::Value> {
     let limits = scope
         .get_slot::<ProgramHostSlot>()
         .map_or_else(coral_value::ValueLimits::default, |slot| {
             slot.host.value_limits()
         });
-    limits.validate_json(result_json).ok()?;
+    limits.validate_json(result_json).ok()
+}
+
+fn parse_validated_tool_result<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    result_json: &str,
+) -> Option<v8::Local<'s, v8::Value>> {
     let encoded = v8::String::new(scope, result_json)?;
     v8::json::parse(scope, encoded)
 }
@@ -1337,11 +1352,18 @@ fn reject_tool_error(
             .tool_error_factory
             .clone()?;
         let factory = v8::Local::new(scope, factory);
-        let summary = match outcome_json {
+        let (summary, outcome): (_, v8::Local<v8::Value>) = match outcome_json {
             Some(outcome_json) => {
-                crate::program_error::upstream_tool_summary(code, message, outcome_json)
+                let validated = validate_tool_result(scope, outcome_json)?;
+                let summary =
+                    crate::program_error::upstream_tool_summary(code, message, &validated);
+                drop(validated);
+                (summary, parse_validated_tool_result(scope, outcome_json)?)
             }
-            None => crate::program_error::UpstreamToolSummary::from_base(message),
+            None => (
+                crate::program_error::UpstreamToolSummary::from_base(message),
+                v8::undefined(scope).into(),
+            ),
         };
         let code = v8::String::new(scope, code)?;
         let message_value = v8::String::new(scope, &summary.message)?;
@@ -1353,10 +1375,6 @@ fn reject_tool_error(
             scope,
             &format!("ToolError: {}\n{call_stack}", summary.message),
         )?;
-        let outcome: v8::Local<v8::Value> = match outcome_json {
-            Some(outcome_json) => parse_tool_result(scope, outcome_json)?,
-            None => v8::undefined(scope).into(),
-        };
         let suggested: v8::Local<v8::Value> = if suggestions.is_empty() {
             v8::undefined(scope).into()
         } else {

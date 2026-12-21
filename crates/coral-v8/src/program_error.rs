@@ -78,28 +78,23 @@ impl<'a> UpstreamToolSummary<'a> {
 }
 
 /// Formats the display message and extracts the trusted status and bounded
-/// encoded `data` excerpt from one rejected Upstream Outcome.
+/// encoded `data` excerpt from one validated rejected Upstream Outcome.
 pub(crate) fn upstream_tool_summary<'a>(
     code: &str,
     base_message: &'a str,
-    outcome_json: &str,
+    outcome: &serde_json::Value,
 ) -> UpstreamToolSummary<'a> {
-    let Ok(outcome) = serde_json::from_str::<serde_json::Value>(outcome_json) else {
-        return UpstreamToolSummary::from_base(base_message);
-    };
     let status = outcome
         .get("status")
         .and_then(serde_json::Value::as_u64)
         .and_then(|status| u16::try_from(status).ok());
-    let raw_data_json = outcome.get("data").map(serde_json::Value::to_string);
-    let (body, body_truncated) = match &raw_data_json {
-        Some(raw) => {
-            let excerpt = prefix(raw, TOOL_BODY_BYTES);
-            (Some(excerpt.to_string()), excerpt.len() < raw.len())
-        }
-        None => (None, false),
-    };
-    let preview = extract_upstream_preview(code, &outcome, raw_data_json.as_deref());
+    let data = outcome.get("data");
+    let (body, body_truncated) = data.map_or((None, false), |data| {
+        let (excerpt, truncated) = bounded_json(data, TOOL_BODY_BYTES);
+        (Some(excerpt), truncated)
+    });
+    let complete_data_json = (!body_truncated).then_some(body.as_deref()).flatten();
+    let preview = extract_upstream_preview(code, outcome, data, complete_data_json);
     let message = if status.is_none() && preview.is_empty() {
         Cow::Borrowed(base_message)
     } else {
@@ -122,45 +117,73 @@ pub(crate) fn upstream_tool_summary<'a>(
     }
 }
 
+/// Serializes at most `max_bytes` valid UTF-8 bytes of compact JSON without
+/// allocating for the remainder of a large value.
+fn bounded_json(value: &serde_json::Value, max_bytes: usize) -> (String, bool) {
+    struct BoundedWriter {
+        bytes: Vec<u8>,
+        limit: usize,
+        truncated: bool,
+    }
+
+    impl std::io::Write for BoundedWriter {
+        fn write(&mut self, input: &[u8]) -> std::io::Result<usize> {
+            let remaining = self.limit.saturating_sub(self.bytes.len());
+            if input.len() > remaining {
+                self.bytes
+                    .extend_from_slice(input.get(..remaining).unwrap_or_default());
+                self.truncated = true;
+                return Err(std::io::Error::other("limit"));
+            }
+            self.bytes.extend_from_slice(input);
+            Ok(input.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut writer = BoundedWriter {
+        bytes: Vec::with_capacity(max_bytes.min(256)),
+        limit: max_bytes,
+        truncated: false,
+    };
+    let _result = serde_json::to_writer(&mut writer, value);
+    let valid_len = std::str::from_utf8(&writer.bytes)
+        .err()
+        .map_or(writer.bytes.len(), |error| error.valid_up_to());
+    writer.bytes.truncate(valid_len);
+    let text = String::from_utf8(writer.bytes).unwrap_or_default();
+    (text, writer.truncated)
+}
+
 fn extract_upstream_preview(
     code: &str,
     outcome: &serde_json::Value,
-    raw_data_json: Option<&str>,
+    data: Option<&serde_json::Value>,
+    complete_data_json: Option<&str>,
 ) -> String {
-    let preview = match outcome.get("data") {
-        Some(data) => match data {
-            serde_json::Value::Object(fields)
-                if fields.get("_tag").and_then(serde_json::Value::as_str)
-                    == Some("BinaryValue") =>
-            {
-                let summary = match (
-                    fields.get("mimeType").and_then(serde_json::Value::as_str),
-                    fields.get("byteLength").and_then(serde_json::Value::as_u64),
-                ) {
-                    (Some(mime_type), Some(byte_length)) => {
-                        format!("[binary {mime_type}, {byte_length} bytes]")
-                    }
-                    (Some(mime_type), None) => format!("[binary {mime_type}]"),
-                    (None, Some(byte_length)) => format!("[binary, {byte_length} bytes]"),
-                    (None, None) => "[binary]".to_string(),
-                };
-                bound_preview(&summary)
-            }
-            _ if outcome
+    let preview = match data {
+        None | Some(serde_json::Value::Null) => String::new(),
+        Some(serde_json::Value::Object(fields))
+            if fields.get("_tag").and_then(serde_json::Value::as_str) == Some("BinaryValue") =>
+        {
+            extract_binary_preview(fields)
+        }
+        Some(data)
+            if outcome
                 .pointer("/metadata/kind")
                 .and_then(serde_json::Value::as_str)
                 == Some("mcp") =>
-            {
-                extract_mcp_preview(data)
-            }
-            serde_json::Value::String(text) => bound_preview(text),
-            serde_json::Value::Null => String::new(),
-            serde_json::Value::Bool(_)
-            | serde_json::Value::Number(_)
-            | serde_json::Value::Array(_)
-            | serde_json::Value::Object(_) => raw_data_json.map_or_default(bound_preview),
+        {
+            extract_mcp_preview(data)
+        }
+        Some(serde_json::Value::String(text)) => bound_preview(text),
+        Some(data) => match complete_data_json {
+            Some(encoded) => bound_preview(encoded),
+            None => bound_preview(&data.to_string()),
         },
-        None => String::new(),
     };
     if !preview.is_empty() {
         return preview;
@@ -169,6 +192,21 @@ fn extract_upstream_preview(
         return extract_decode_diagnostics_preview(outcome);
     }
     String::new()
+}
+
+fn extract_binary_preview(fields: &serde_json::Map<String, serde_json::Value>) -> String {
+    let summary = match (
+        fields.get("mimeType").and_then(serde_json::Value::as_str),
+        fields.get("byteLength").and_then(serde_json::Value::as_u64),
+    ) {
+        (Some(mime_type), Some(byte_length)) => {
+            format!("[binary {mime_type}, {byte_length} bytes]")
+        }
+        (Some(mime_type), None) => format!("[binary {mime_type}]"),
+        (None, Some(byte_length)) => format!("[binary, {byte_length} bytes]"),
+        (None, None) => "[binary]".to_string(),
+    };
+    bound_preview(&summary)
 }
 
 fn extract_mcp_preview(data: &serde_json::Value) -> String {
@@ -185,6 +223,9 @@ fn extract_mcp_preview(data: &serde_json::Value) -> String {
             };
             if let Some(text) = text {
                 preview.push_segment(text, " ");
+                if preview.truncated {
+                    break;
+                }
             }
         }
         if !preview.is_empty() {
@@ -214,6 +255,9 @@ fn extract_decode_diagnostics_preview(outcome: &serde_json::Value) -> String {
             .and_then(serde_json::Value::as_str)
         {
             preview.push_segment(message, "; ");
+            if preview.truncated {
+                break;
+            }
         }
     }
     preview.finish()
@@ -245,47 +289,28 @@ impl PreviewBuilder {
         if self.truncated {
             return;
         }
-        let mut chars = raw.chars().peekable();
-        while chars
-            .peek()
-            .is_some_and(|&character| is_preview_control(character) || character.is_whitespace())
-        {
-            chars.next();
-        }
-        if chars.peek().is_none() {
+        let trimmed = raw.trim_matches(|character: char| {
+            is_preview_control(character) || character.is_whitespace()
+        });
+        if trimmed.is_empty() {
             return;
         }
-
-        if !self.out.is_empty() && !separator.is_empty() {
-            self.push_bounded(separator);
-            if self.truncated {
+        if !self.out.is_empty() && !self.push_str(separator) {
+            return;
+        }
+        let mut in_control = false;
+        for character in trimmed.chars() {
+            if self.out.len() == UPSTREAM_PREVIEW_BYTES {
+                self.truncated = true;
                 return;
             }
-        }
-
-        let mut in_control = false;
-        let mut pending_whitespace = String::new();
-        for character in chars {
             if is_preview_control(character) {
                 in_control = true;
                 continue;
             }
             if in_control {
-                if self.out.len() + pending_whitespace.len() <= UPSTREAM_PREVIEW_BYTES {
-                    pending_whitespace.push(' ');
-                }
                 in_control = false;
-            }
-            if character.is_whitespace() {
-                if self.out.len() + pending_whitespace.len() <= UPSTREAM_PREVIEW_BYTES {
-                    pending_whitespace.push(character);
-                }
-                continue;
-            }
-            if !pending_whitespace.is_empty() {
-                self.push_bounded(&pending_whitespace);
-                pending_whitespace.clear();
-                if self.truncated {
+                if !self.push_char(' ') {
                     return;
                 }
             }
@@ -295,12 +320,13 @@ impl PreviewBuilder {
         }
     }
 
-    fn push_bounded(&mut self, text: &str) {
+    fn push_str(&mut self, text: &str) -> bool {
         for character in text.chars() {
             if !self.push_char(character) {
-                return;
+                return false;
             }
         }
+        true
     }
 
     fn push_char(&mut self, character: char) -> bool {

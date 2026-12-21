@@ -28,6 +28,10 @@ fn compilation_deadline() -> std::time::Instant {
     std::time::Instant::now() + coral_test_support::TEST_COMPILATION_TIMEOUT
 }
 
+fn final_value(output: &coral_v8::ExecutionOutput) -> serde_json::Value {
+    serde_json::from_str(output.final_value_json().expect("value")).expect("JSON")
+}
+
 fn linked_source(path: &[&str], source: &str) -> LinkedToolSource {
     LinkedToolSource::private(
         path.iter().map(|segment| (*segment).to_string()).collect(),
@@ -1585,8 +1589,7 @@ fn an_upstream_tool_error_carries_its_outcome_read_only() {
         )
         .expect("a caught upstream error lets the Program finish");
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(output.final_value_json().expect("value"))
-            .expect("JSON"),
+        final_value(&output),
         serde_json::json!({
             "isToolError": true,
             "code": "error_response",
@@ -1713,89 +1716,82 @@ fn upstream_tool_error_message_formats_status_and_bounded_preview() {
     let mcp_first_long = format!("{}😀😀", "a".repeat(250));
     let mcp_first_long_expected = format!("{}…", "a".repeat(250));
 
-    let cases: Vec<(&str, &str, &str, serde_json::Value, String)> = vec![
+    let upstream_error = "The upstream service returned an error";
+    let error_case = |label, outcome, suffix: &str| {
         (
-            "http json error",
+            label,
             "error_response",
-            "The upstream service returned an error",
+            upstream_error,
+            outcome,
+            format!("{upstream_error}{suffix}"),
+        )
+    };
+    let cases = vec![
+        error_case(
+            "http json error",
             serde_json::json!({
                 "status": 400,
                 "data": {"error": "bad query"},
                 "metadata": {"kind": "http", "mediaType": "application/json"},
             }),
-            r#"The upstream service returned an error (HTTP 400): {"error":"bad query"}"#.to_string(),
+            r#" (HTTP 400): {"error":"bad query"}"#,
         ),
-        (
+        error_case(
             "http json array with number and boolean",
-            "error_response",
-            "The upstream service returned an error",
             serde_json::json!({
                 "status": 422,
                 "data": [1, false, "invalid"],
                 "metadata": {"kind": "http", "mediaType": "application/json"},
             }),
-            r#"The upstream service returned an error (HTTP 422): [1,false,"invalid"]"#.to_string(),
+            r#" (HTTP 422): [1,false,"invalid"]"#,
         ),
-        (
+        error_case(
             "http trailing alternating control and space trims without truncating",
-            "error_response",
-            "The upstream service returned an error",
             serde_json::json!({
                 "status": 400,
-                "data": format!("{}{}", "a".repeat(256), "\n ".repeat(512)),
+                "data": format!("{exact_256}{}", "\n ".repeat(512)),
                 "metadata": {"kind": "http", "mediaType": "text/plain"},
             }),
-            format!("The upstream service returned an error (HTTP 400): {}", "a".repeat(256)),
+            &format!(" (HTTP 400): {exact_256}"),
         ),
-        (
+        error_case(
             "http null body omits preview",
-            "error_response",
-            "The upstream service returned an error",
             serde_json::json!({
                 "status": 404,
                 "data": null,
                 "metadata": {"kind": "http"},
             }),
-            "The upstream service returned an error (HTTP 404)".to_string(),
+            " (HTTP 404)",
         ),
-        (
+        error_case(
             "http plain text collapses control chars and line separators",
-            "error_response",
-            "The upstream service returned an error",
             serde_json::json!({
                 "status": 500,
                 "data": "  line1\r\n\0\tline2\u{2028}line3\u{2029}  ",
                 "metadata": {"kind": "http", "mediaType": "text/plain"},
             }),
-            "The upstream service returned an error (HTTP 500): line1 line2 line3".to_string(),
+            " (HTTP 500): line1 line2 line3",
         ),
-        (
+        error_case(
             "http whitespace and control only plain text omits preview",
-            "error_response",
-            "The upstream service returned an error",
             serde_json::json!({
                 "status": 400,
                 "data": " \t\r\n\0 ",
                 "metadata": {"kind": "http", "mediaType": "text/plain"},
             }),
-            "The upstream service returned an error (HTTP 400)".to_string(),
+            " (HTTP 400)",
         ),
-        (
+        error_case(
             "http binary body summarizes metadata without base64",
-            "error_response",
-            "The upstream service returned an error",
             serde_json::json!({
                 "status": 415,
                 "data": binary,
                 "metadata": {"kind": "http", "mediaType": "image/png"},
             }),
-            "The upstream service returned an error (HTTP 415): [binary image/png, 19 bytes]"
-                .to_string(),
+            " (HTTP 415): [binary image/png, 19 bytes]",
         ),
-        (
+        error_case(
             "mcp content joins text and embedded resource text and skips binary blocks",
-            "error_response",
-            "The upstream service returned an error",
             serde_json::json!({
                 "data": {
                     "isError": true,
@@ -1810,12 +1806,10 @@ fn upstream_tool_error_message_formats_status_and_bounded_preview() {
                 },
                 "metadata": {"kind": "mcp"},
             }),
-            "The upstream service returned an error: first part second part".to_string(),
+            ": first part second part",
         ),
-        (
+        error_case(
             "mcp falls back to structuredContent when content has no text",
-            "error_response",
-            "The upstream service returned an error",
             serde_json::json!({
                 "data": {
                     "isError": true,
@@ -1827,17 +1821,15 @@ fn upstream_tool_error_message_formats_status_and_bounded_preview() {
                 },
                 "metadata": {"kind": "mcp"},
             }),
-            r#"The upstream service returned an error: {"reason":"quota","limit":5}"#.to_string(),
+            r#": {"reason":"quota","limit":5}"#,
         ),
-        (
+        error_case(
             "mcp empty content and null structuredContent omits preview",
-            "error_response",
-            "The upstream service returned an error",
             serde_json::json!({
                 "data": {"isError": true, "content": [], "structuredContent": null},
                 "metadata": {"kind": "mcp"},
             }),
-            "The upstream service returned an error".to_string(),
+            "",
         ),
         (
             "undeclared response falls back to decodeDiagnostics when data is empty",
@@ -1891,10 +1883,8 @@ fn upstream_tool_error_message_formats_status_and_bounded_preview() {
             "The upstream response body could not be decoded (HTTP 200): <html>oops</html>"
                 .to_string(),
         ),
-        (
+        error_case(
             "error_response does not fall back to decodeDiagnostics",
-            "error_response",
-            "The upstream service returned an error",
             serde_json::json!({
                 "status": 404,
                 "data": null,
@@ -1905,40 +1895,30 @@ fn upstream_tool_error_message_formats_status_and_bounded_preview() {
                     ],
                 },
             }),
-            "The upstream service returned an error (HTTP 404)".to_string(),
+            " (HTTP 404)",
         ),
-        (
+        error_case(
             "exact 256-byte preview is not truncated",
-            "error_response",
-            "The upstream service returned an error",
             serde_json::json!({"status": 400, "data": exact_256, "metadata": {"kind": "http"}}),
-            format!("The upstream service returned an error (HTTP 400): {exact_256}"),
+            &format!(" (HTTP 400): {exact_256}"),
         ),
-        (
+        error_case(
             "257-byte preview truncates to 256 UTF-8 bytes with ellipsis",
-            "error_response",
-            "The upstream service returned an error",
             serde_json::json!({"status": 400, "data": over_256, "metadata": {"kind": "http"}}),
-            format!("The upstream service returned an error (HTTP 400): {over_256_expected}"),
+            &format!(" (HTTP 400): {over_256_expected}"),
         ),
-        (
+        error_case(
             "2-byte UTF-8 preview truncates on character boundary",
-            "error_response",
-            "The upstream service returned an error",
             serde_json::json!({"status": 400, "data": multibyte_2, "metadata": {"kind": "http"}}),
-            format!("The upstream service returned an error (HTTP 400): {multibyte_2_expected}"),
+            &format!(" (HTTP 400): {multibyte_2_expected}"),
         ),
-        (
+        error_case(
             "4-byte UTF-8 preview truncates before split scalar",
-            "error_response",
-            "The upstream service returned an error",
             serde_json::json!({"status": 400, "data": multibyte_4, "metadata": {"kind": "http"}}),
-            format!("The upstream service returned an error (HTTP 400): {multibyte_4_expected}"),
+            &format!(" (HTTP 400): {multibyte_4_expected}"),
         ),
-        (
+        error_case(
             "multi-block mcp truncation stops after first overflow without middle ellipsis",
-            "error_response",
-            "The upstream service returned an error",
             serde_json::json!({
                 "data": {
                     "isError": true,
@@ -1949,19 +1929,19 @@ fn upstream_tool_error_message_formats_status_and_bounded_preview() {
                 },
                 "metadata": {"kind": "mcp"},
             }),
-            format!("The upstream service returned an error: {mcp_first_long_expected}"),
+            &format!(": {mcp_first_long_expected}"),
         ),
     ];
 
+    let executor = ProgramExecutor::new(IsolateLimits::default());
     for (label, code, base_message, outcome, expected_message) in cases {
-        let output = ProgramExecutor::new(IsolateLimits::default())
+        let output = executor
             .execute_with_host(
                 &program,
                 UpstreamRejectingHost::with_rejection(code, base_message, &outcome),
             )
             .unwrap_or_else(|error| panic!("{label}: expected handled error, got {error}"));
-        let value: serde_json::Value =
-            serde_json::from_str(output.final_value_json().expect("value")).expect("JSON");
+        let value = final_value(&output);
         let actual_message = value
             .get("message")
             .and_then(serde_json::Value::as_str)
@@ -2222,8 +2202,7 @@ fn rejected_tool_host_failure_is_catchable() {
         .expect("durable host rejection remains catchable");
 
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(output.final_value_json().expect("value"))
-            .expect("JSON"),
+        final_value(&output),
         serde_json::json!({
             "isError": true,
             "isToolError": true,
@@ -2267,8 +2246,7 @@ fn tool_error_preserves_optional_trace_and_resists_program_replacement() {
         .execute_with_host(&program, Arc::new(RejectingToolHost))
         .expect("handled");
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(output.final_value_json().expect("value"))
-            .expect("JSON"),
+        final_value(&output),
         serde_json::json!({
             "name": "ToolError", "isToolError": true, "code": "upstream_incomplete",
             "traceId": "0123456789abcdef0123456789abcdef",
@@ -2332,6 +2310,41 @@ fn tool_error_enumerable_fields_and_to_json_serialize_across_all_channels() {
         )
         .expect("compile return error");
 
+    let executor = ProgramExecutor::new(IsolateLimits::default());
+    let inspect = |outcome: &serde_json::Value,
+                   expected_keys: &[&str],
+                   expected_own_names: &[&str],
+                   expected_json_keys: &[&str],
+                   expected_json: &str| {
+        let host = UpstreamRejectingHost::new(outcome);
+        let output = executor
+            .execute_with_host(&inspect_program, host.clone())
+            .expect("handled upstream error");
+        let value = final_value(&output);
+        assert_eq!(value.get("keys"), Some(&serde_json::json!(expected_keys)));
+        assert_eq!(
+            value.get("ownNames"),
+            Some(&serde_json::json!(expected_own_names))
+        );
+        assert_eq!(
+            value.get("stringified").and_then(serde_json::Value::as_str),
+            Some(expected_json)
+        );
+        assert_eq!(
+            value.get("jsonKeys"),
+            Some(&serde_json::json!(expected_json_keys))
+        );
+        assert_eq!(
+            value.get("echoed"),
+            Some(&serde_json::from_str::<serde_json::Value>(expected_json).expect("expected JSON"))
+        );
+        assert_eq!(
+            *host.emissions.lock().expect("emissions"),
+            vec![expected_json.to_string()]
+        );
+        value
+    };
+
     let http_outcome = serde_json::json!({
         "status": 400,
         "data": {"error": "bad query"},
@@ -2339,21 +2352,12 @@ fn tool_error_enumerable_fields_and_to_json_serialize_across_all_channels() {
     });
     let expected_http_json = r#"{"name":"ToolError","message":"The upstream service returned an error (HTTP 400): {\"error\":\"bad query\"}","code":"error_response","status":400,"data":{"error":"bad query"},"metadata":{"kind":"http","mediaType":"application/json"}}"#;
 
-    let host = UpstreamRejectingHost::new(&http_outcome);
-    let output = ProgramExecutor::new(IsolateLimits::default())
-        .execute_with_host(&inspect_program, host.clone())
-        .expect("handled HTTP error");
-    let value: serde_json::Value =
-        serde_json::from_str(output.final_value_json().expect("value")).expect("JSON");
-    assert_eq!(
-        value.get("keys"),
-        Some(&serde_json::json!(["code", "status", "data", "metadata"]))
-    );
-    assert_eq!(
-        value.get("ownNames"),
-        Some(&serde_json::json!([
-            "code", "data", "message", "metadata", "stack", "status"
-        ]))
+    let value = inspect(
+        &http_outcome,
+        &["code", "status", "data", "metadata"],
+        &["code", "data", "message", "metadata", "stack", "status"],
+        &["name", "message", "code", "status", "data", "metadata"],
+        expected_http_json,
     );
     let descriptors = value.get("descriptors").expect("descriptors");
     for field in ["code", "status", "data", "metadata"] {
@@ -2379,29 +2383,9 @@ fn tool_error_enumerable_fields_and_to_json_serialize_across_all_channels() {
             .and_then(|field| field.get("enumerable")),
         Some(&serde_json::json!(false))
     );
-    assert_eq!(
-        value.get("stringified").and_then(serde_json::Value::as_str),
-        Some(expected_http_json)
-    );
-    assert_eq!(
-        value.get("jsonKeys"),
-        Some(&serde_json::json!([
-            "name", "message", "code", "status", "data", "metadata"
-        ]))
-    );
-    assert_eq!(
-        value.get("echoed"),
-        Some(
-            &serde_json::from_str::<serde_json::Value>(expected_http_json).expect("expected JSON")
-        )
-    );
-    assert_eq!(
-        *host.emissions.lock().expect("emissions"),
-        vec![expected_http_json.to_string()]
-    );
 
     // Top-level `return error` serializes through `JSON.stringify` as the Final Value.
-    let returned = ProgramExecutor::new(IsolateLimits::default())
+    let returned = executor
         .execute_with_host(
             &return_error_program,
             UpstreamRejectingHost::new(&http_outcome),
@@ -2415,29 +2399,12 @@ fn tool_error_enumerable_fields_and_to_json_serialize_across_all_channels() {
         "metadata": {"kind": "mcp"},
     });
     let expected_mcp_json = r#"{"name":"ToolError","message":"The upstream service returned an error: invalid query","code":"error_response","data":{"isError":true,"content":[{"type":"text","text":"invalid query"}]},"metadata":{"kind":"mcp"}}"#;
-    let host = UpstreamRejectingHost::new(&mcp_outcome);
-    let output = ProgramExecutor::new(IsolateLimits::default())
-        .execute_with_host(&inspect_program, host.clone())
-        .expect("handled MCP error");
-    let value: serde_json::Value =
-        serde_json::from_str(output.final_value_json().expect("value")).expect("JSON");
-    assert_eq!(
-        value.get("keys"),
-        Some(&serde_json::json!(["code", "data", "metadata"]))
-    );
-    assert_eq!(
-        value.get("ownNames"),
-        Some(&serde_json::json!([
-            "code", "data", "message", "metadata", "stack"
-        ]))
-    );
-    assert_eq!(
-        value.get("stringified").and_then(serde_json::Value::as_str),
-        Some(expected_mcp_json)
-    );
-    assert_eq!(
-        *host.emissions.lock().expect("emissions"),
-        vec![expected_mcp_json.to_string()]
+    inspect(
+        &mcp_outcome,
+        &["code", "data", "metadata"],
+        &["code", "data", "message", "metadata", "stack"],
+        &["name", "message", "code", "data", "metadata"],
+        expected_mcp_json,
     );
 
     // `tool_not_found` exposes enumerable `suggestions` and includes them in `toJSON()`.
@@ -2456,11 +2423,10 @@ fn tool_error_enumerable_fields_and_to_json_serialize_across_all_channels() {
             ",
         )
         .expect("compile not_found");
-    let output = ProgramExecutor::new(IsolateLimits::default())
+    let output = executor
         .execute_with_host(&not_found_program, Arc::new(RejectingToolHost))
         .expect("handled not_found");
-    let value: serde_json::Value =
-        serde_json::from_str(output.final_value_json().expect("value")).expect("JSON");
+    let value = final_value(&output);
     assert_eq!(
         value.get("keys"),
         Some(&serde_json::json!(["code", "suggestions"]))
@@ -2537,8 +2503,7 @@ fn tool_error_to_json_rejects_foreign_receivers_and_resists_prototype_pollution(
         .execute_with_host(&program, UpstreamRejectingHost::new(&mcp_outcome))
         .expect("tamper probe runs cleanly");
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(output.final_value_json().expect("value"))
-            .expect("JSON"),
+        final_value(&output),
         serde_json::json!({
             "protoFrozen": true,
             "methodFrozen": true,
@@ -2594,8 +2559,7 @@ fn a_tool_not_found_error_carries_the_suggested_paths() {
         .execute_with_host(&program, Arc::new(RejectingToolHost))
         .expect("handled");
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(output.final_value_json().expect("value"))
-            .expect("JSON"),
+        final_value(&output),
         serde_json::json!({
             "code": "tool_not_found",
             "suggestions": [

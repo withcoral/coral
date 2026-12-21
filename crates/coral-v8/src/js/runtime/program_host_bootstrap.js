@@ -47,6 +47,7 @@
     'data',
     'metadata',
   ]);
+  const TOOL_ERROR_OUTCOME_FIELDS = freeze(['status', 'data', 'metadata']);
 
   class ToolError extends NativeError {
     // oxlint-disable-next-line constructor-super -- Programs must not construct a ToolError.
@@ -462,12 +463,14 @@
     if (suggestions !== undefined) {
       setReadOnly('suggestions', freeze(suggestions));
     }
-    if (outcome !== undefined) {
-      if (hasOwn(outcome, 'status') && outcome.status !== undefined) {
-        setReadOnly('status', outcome.status);
+    if (outcome !== undefined && outcome !== null && typeof outcome === 'object') {
+      for (let index = 0; index < TOOL_ERROR_OUTCOME_FIELDS.length; index += 1) {
+        const key = TOOL_ERROR_OUTCOME_FIELDS[index];
+        if (hasOwn(outcome, key)) {
+          const value = outcome[key];
+          if (value !== undefined) setReadOnly(key, value);
+        }
       }
-      setReadOnly('data', outcome.data);
-      setReadOnly('metadata', outcome.metadata);
     }
     defineProperties(error, fields);
     reflectApply(weakSetAdd, toolErrors, [error]);
