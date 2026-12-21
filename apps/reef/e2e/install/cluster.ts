@@ -56,7 +56,7 @@ const REGISTRY_IMAGE =
   'registry:3.1.2@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c'
 // The docs page whose mirroring loop the rehearsal runs, and the example
 // values it installs with.
-const KUBERNETES_DOCS = join(repoRoot, 'apps/docs/getting-started/self-host/kubernetes.mdx')
+const KUBERNETES_DOCS = join(repoRoot, 'apps/docs/guides/deploy-on-kubernetes.mdx')
 const AIR_GAPPED_VALUES = join(repoRoot, 'charts/coral/examples/values-airgapped.yaml')
 // kind's defaults, set in its config so that the egress block can name them.
 const POD_SUBNET = '10.244.0.0/16'

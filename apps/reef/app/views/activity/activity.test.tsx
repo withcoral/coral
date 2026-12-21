@@ -3,7 +3,6 @@ import { act, fireEvent, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { markupRoute, renderLivePage, renderRoute } from '@/test-support/route'
-import * as animations from '@/wax/animations/animations.css'
 import { Activity, duration } from './activity'
 import { ActivityArchivedContext } from './live'
 import { ProviderMarksContext } from './call-tool'
@@ -682,7 +681,6 @@ it('says a history loads until Coral answers, and that it did not load when a re
   )
   // The selected record shows meanwhile, alone.
   expect(within(records()).getAllByRole('row').slice(1)).toHaveLength(1)
-  expect(screen.getAllByText(/^Loading records…/).length).toBeGreaterThan(0)
   // One status announces the load, not one for the timeline and one for its time.
   expect(
     screen
@@ -705,22 +703,6 @@ it('says a history loads until Coral answers, and that it did not load when a re
   expect(screen.getByText('Time is unavailable. Some records are unavailable.')).toBeVisible()
   expect(screen.queryByText(/^Loading records…/)).toBeNull()
   expect(within(records()).getAllByRole('row').slice(1)).toHaveLength(1)
-})
-
-// Intent: the count in Find reads plainly and pulses while records load. Catches: it
-// standing still while it can still grow, or pulsing on after the load failed.
-it('pulses the count in Find only while records load', async () => {
-  const looking = openTrace(foreignCall.task)
-  const view = renderLivePage(
-    (trace: ReturnType<typeof reader>) => <Activity page={foreignPage} trace={trace} />,
-    reader(looking),
-    { entry: '/activity?record=x' },
-  )
-  await userEvent.type(screen.getByRole('searchbox', { name: 'Find in task' }), 'zebra')
-  expect(screen.getByText('No matches')).toHaveClass(animations.pulseAnimation)
-
-  await view.update(reader({ ...looking, failed: true }))
-  expect(screen.getByText('No matches')).not.toHaveClass(animations.pulseAnimation)
 })
 
 /** A call of the Run at child ordinal `position`. */

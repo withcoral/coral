@@ -28,8 +28,3 @@ thiserror.workspace = true
 toml.workspace = true
 url.workspace = true
 zeroize.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt"] }
-tower = { workspace = true, features = ["util"] }

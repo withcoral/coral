@@ -541,7 +541,14 @@ pub async fn delete_in_transaction(
     tx: &mut Transaction<'_>,
     user: &UserId,
 ) -> Result<bool, SignInCredentialError> {
-    Ok(repository::delete(tx, user).await?)
+    Ok(delete_raw_in_transaction(tx, user).await?)
+}
+
+pub(crate) async fn delete_raw_in_transaction(
+    tx: &mut Transaction<'_>,
+    user: &UserId,
+) -> Result<bool, coral_db::Error> {
+    repository::delete(tx, user).await
 }
 
 pub(crate) async fn exists(

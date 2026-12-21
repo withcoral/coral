@@ -1534,6 +1534,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "coral-ee-scim"
+version = "1.19.0"
+dependencies = [
+ "axum",
+ "coral-db",
+ "coral-edition",
+ "coral-provisioning",
+ "coral-telemetry",
+ "coral-test-support",
+ "http-body",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "zeroize",
+]
+
+[[package]]
 name = "coral-ee-secret-stores"
 version = "1.19.0"
 dependencies = [
@@ -1778,11 +1800,8 @@ dependencies = [
  "serde_path_to_error",
  "sha2",
  "subtle",
- "tempfile",
  "thiserror",
- "tokio",
  "toml",
- "tower",
  "url",
  "zeroize",
 ]
@@ -1949,7 +1968,6 @@ dependencies = [
  "serde",
  "serde_path_to_error",
  "thiserror",
- "tokio",
  "toml",
  "tracing",
  "url",

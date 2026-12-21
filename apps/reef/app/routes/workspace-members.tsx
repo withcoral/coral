@@ -27,6 +27,7 @@ import { inviteModeView, membershipView, ownerView } from '@/lib/management-view
 import { enabledPeople, organizationMemberships } from '@/lib/organization.server'
 import { authorizedWorkspace } from '@/lib/workspace-route.server'
 import { WorkspaceMembersPage } from '@/views/management/workspace-members-page'
+import { sendsOrganizationInvitation } from '@/views/management/types'
 
 export { ManagementErrorBoundary as ErrorBoundary } from '@/views/management/management-error'
 
@@ -37,7 +38,12 @@ export function shouldRevalidate() {
 export async function loader({ request, context, params }: Route.LoaderArgs) {
   assertPeopleManagement(context)
   try {
-    const { api, workspace: w, inviteMode } = await authorizedWorkspace(context, params.workspace)
+    const {
+      api,
+      workspace: w,
+      inviteMode,
+      canResendInvitation,
+    } = await authorizedWorkspace(context, params.workspace)
     const owner = w.effectiveRole === 'owner'
     const listParams = parseWorkspaceMembersListParams(new URL(request.url))
     const [members, owners, own, directory] = await Promise.all([
@@ -67,6 +73,7 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
     return data({
       workspace: w,
       inviteMode,
+      canResendInvitation,
       memberships: members?.memberships.map(membershipView) ?? [],
       owners: owners.owners.map(ownerView),
       ownMembership: own ? membershipView(own) : null,
@@ -115,6 +122,7 @@ export async function action({ request, context, params }: Route.ActionArgs) {
         const invites = new Set((inviteFields as string[]).map((e) => e.toLowerCase()))
         if ([...invites].some((i) => !emails.some((e) => sameEmail(e, i))))
           throw new Response('Invalid form', { status: 400 })
+        const addMember = form.get('mode') === 'add'
         const added: string[] = []
         const refused: { email: string; status: number; message: string; notFound: boolean }[] = []
         for (const email of emails) {
@@ -128,7 +136,10 @@ export async function action({ request, context, params }: Route.ActionArgs) {
             } catch (error) {
               // Someone else invited them meanwhile, or this invite already ran: add them.
               if (!alreadyInvited(error)) {
-                const [status, message] = failureReason(error, INVITE_FAILED)
+                const [status, message] = failureReason(
+                  error,
+                  addMember ? ADD_FAILED : INVITE_FAILED,
+                )
                 refused.push({ email, status, message, notFound: false })
                 continue
               }
@@ -151,15 +162,22 @@ export async function action({ request, context, params }: Route.ActionArgs) {
         // Coral says NotFound both for a person it cannot find and for a
         // workspace you can no longer reach, so only a workspace you still
         // reach makes NotFound a missing person.
-        const missing =
-          refused.some((r) => r.notFound) && (await reachable(api, name))
-            ? refused.filter((r) => r.notFound).map((r) => r.email)
-            : []
+        const currentWorkspace = refused.some((r) => r.notFound)
+          ? await reachableWorkspace(api, name)
+          : null
+        const missing = currentWorkspace
+          ? refused.filter((r) => r.notFound).map((r) => r.email)
+          : []
         // People Coral cannot find are a warning: nothing failed, and the dialog
         // marks them for you to fix or remove.
         if (refused.length > 0 && missing.length === refused.length)
           return data({
-            error: await notFoundWarning(api, added, missing),
+            error: await notFoundWarning(
+              api,
+              added,
+              missing,
+              currentWorkspace?.canResendInvitation,
+            ),
             warning: true,
             refused: missing,
             notFound: missing,
@@ -288,15 +306,14 @@ function alreadyInvited(error: unknown) {
 }
 
 /**
- * Whether you can still reach the workspace. When Coral cannot say, the
- * refusals stay errors, which keep the people for a retry.
+ * Returns the workspace while you can still reach it, or null. When Coral cannot
+ * say, the refusals stay errors, which keep the people for a retry.
  */
-async function reachable(api: ManagementApi, workspace: string) {
+async function reachableWorkspace(api: ManagementApi, workspace: string) {
   try {
-    await api.workspaces.getWorkspace({ name: workspace })
-    return true
+    return await api.workspaces.getWorkspace({ name: workspace })
   } catch (error) {
-    if (error instanceof ConnectError) return false
+    if (error instanceof ConnectError) return null
     throw error
   }
 }
@@ -307,7 +324,12 @@ async function reachable(api: ManagementApi, workspace: string) {
  * organization invites people. An organization owner also learns which of
  * them an external directory disabled, as inviting them does not help.
  */
-async function notFoundWarning(api: ManagementApi, added: string[], missing: string[]) {
+async function notFoundWarning(
+  api: ManagementApi,
+  added: string[],
+  missing: string[],
+  canResendInvitation: boolean | undefined,
+) {
   const current = await optionalRead(() =>
     api.organizationMemberships.getCurrentOrganizationMembership({}),
   )
@@ -328,7 +350,7 @@ async function notFoundWarning(api: ManagementApi, added: string[], missing: str
       (outside.length === 1
         ? `${outside[0]} is not in your organization. Check the email.`
         : `${outside.length} people are not in your organization. Check their emails.`),
-    outside.length > 0 && current && disabled && addSomeoneNew(current),
+    outside.length > 0 && current && disabled && addSomeoneNew(current, canResendInvitation),
   ]
     .filter(Boolean)
     .join(' ')
@@ -356,12 +378,17 @@ async function disabledAmong(api: ManagementApi, emails: string[]) {
   )
 }
 
-function addSomeoneNew(current: OrganizationMembership) {
-  if (inviteModeView(current.inviteMode) === 'none')
-    return 'To add someone new, ask them to sign in to Coral first.'
+function addSomeoneNew(current: OrganizationMembership, canResendInvitation: boolean | undefined) {
+  const inviteMode = inviteModeView(current.inviteMode)
+  if (inviteMode === 'none') return 'To add someone new, ask them to sign in to Coral first.'
+  // An older Coral Instance leaves `canResendInvitation` unset (`undefined`), keeping
+  // the previous release's invite wording during a rolling upgrade (ADR 0046).
+  const verb = sendsOrganizationInvitation(inviteMode, canResendInvitation ?? true)
+    ? 'invite'
+    : 'add'
   if (current.role === OrganizationRole.OWNER)
-    return 'To add someone new, invite them to your organization first.'
-  return 'To add someone new, ask an organization owner to invite them.'
+    return `To add someone new, ${verb} them to your organization first.`
+  return `To add someone new, ask an organization owner to ${verb} them.`
 }
 
 const sameEmail = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()

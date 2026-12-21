@@ -25,9 +25,11 @@ Owner can still give an eligible Member a Credential Link. With an Identity Prov
 separately whether an unknown person can become a Member by signing in.
 
 Coral acts on the Directory's instruction. A change names the affected User and its source so that an operator can
-distinguish it from an Owner's action. The Directory holds no Organization role. SCIM Provisioning is an Enterprise
-Feature. Core owns the rules shared with sign-in and the lifecycle listener, so those rules also hold when no SCIM
-request is in progress.
+distinguish it from an Owner's action. The Directory holds no Organization role. Directory user listing pages by 0-based
+offset and limit in `UserId` byte order and returns total counts to satisfy RFC 7644 section 3.4.2.4, an explicit
+exception to [ADR 0037](0037-lists-page-by-a-plain-key.md); the protocol adapter translates 1-based wire indices at its
+edge. SCIM Provisioning is an Enterprise Feature. Core owns the rules shared with sign-in and the lifecycle listener, so
+those rules also hold when no SCIM request is in progress.
 
 ## How two arrivals reach one User
 

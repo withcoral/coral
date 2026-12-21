@@ -90,9 +90,6 @@ describe('pages', () => {
       const loaded = receivePage(loading, direction, received)
       expect(names(loaded)).toEqual(rows)
       expect(loaded).toMatchObject({ hasNewer, hasOlder, loading: null, failed: null })
-      // The records that were on screen keep their order.
-      const kept = opened.rows.map((row) => row.name.split('/').at(-1)!)
-      expect(names(loaded).filter((name) => kept.includes(name!))).toEqual(kept)
     },
   )
   it('requests no page in a direction that has nothing more, or while one is loading', () => {

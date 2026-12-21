@@ -1,61 +1,50 @@
 ---
-title: "Introduction to Coral"
-description: "Coral gives your agents one MCP server. It holds your credentials, checks each call against your policies, and saves programs as custom tools."
+title: "Coral documentation"
+sidebarTitle: "Overview"
+description: "Give agents safe, governed access to your tools and APIs over one MCP endpoint."
 ---
 
 ![Coral, with engraved orange corals](/images/cover.webp)
 
-Coral is the trusted execution layer for agents. Connect your agents to one MCP
-server, and they can call every <Tooltip tip="GitHub, Slack, Notion, and anything else behind an OpenAPI document or an MCP server.">provider</Tooltip> in your workspace.
+Coral is a self-hosted execution gateway for agents. Your agents connect to one [MCP endpoint](/learn/programs-and-runs#mcp-endpoints), run short TypeScript [programs](/learn/programs-and-runs#programs) against your [providers](/learn/workspaces-and-providers#providers), and save working programs as [custom tools](/learn/custom-tools#custom-tools).
 
-Coral stores your credentials and adds them to each call, so your agents never
-hold them. It checks every call against the policies you set. When a program
-works, your agent can save it as a custom tool and reuse it next time.
+<div id="get-started" />
 
-You run Coral yourself. Your data, credentials and usage history stay on your
-machine or your own server.
+## Quick starts
 
-## Get started
-
-<Steps titleSize="h3">
-  <Step title="Install Coral">
-    <Tabs>
-      <Tab title="Desktop app">
-        Run Coral on your own machine, for yourself. Download the desktop app
-        for macOS, Windows, or Linux from the
-        [releases page](https://github.com/withcoral/coral-releases/releases).
-
-        [Install the desktop app](/getting-started/install-locally)
-      </Tab>
-
-      <Tab title="Shared server">
-        Run Coral as a server that your team signs in to. Use Coral's official container images.
-
-        [Run a shared server](/getting-started/self-host)
-      </Tab>
-    </Tabs>
-
-  </Step>
-
-<Step title="Add your providers">
-  Add GitHub, Slack, Datadog, and other providers to your workspace. Your agents
-  can call tools only from the providers that you add.
-
-  [Add a provider](/getting-started/quickstart#add-a-provider)
-</Step>
-
-  <Step title="Connect your agents to Coral through MCP">
-    Configure your MCP clients, such as Claude Code or Codex, to use the [Coral MCP server](/getting-started/quickstart#connect-an-mcp-client).
-  </Step>
-</Steps>
-
-## Quick links
+Pick the mode that matches how you run Coral.
 
 <CardGroup cols={2}>
-  <Card title="Quickstart" icon="rocket" href="/getting-started/quickstart">
-    Add a provider, connect your agent, and ask your first question
+  <Card title="Shared server" icon="server" href="/quick-starts/shared-server">
+    Self-host Coral for your team with sign-in, shared workspaces, agents, and approvals.
   </Card>
-  <Card title="Concepts" icon="book-open" href="/guides/concepts">
-    Build the right mental model for Coral
+  <Card title="Desktop app" icon="laptop" href="/quick-starts/desktop-app">
+    Run Coral locally for personal use on macOS, Linux, or Windows.
+  </Card>
+</CardGroup>
+
+## Learn Coral
+
+Read the concepts in order, from workspaces and providers to access control, custom tools, and architecture.
+
+<CardGroup cols={2}>
+  <Card title="Why Coral" icon="compass" href="/learn/why-coral">
+    See the problems Coral solves and how its pieces fit together.
+  </Card>
+  <Card title="Workspaces, providers, and tools" icon="layers" href="/learn/workspaces-and-providers">
+    Start with workspaces, providers, tools, and search.
+  </Card>
+</CardGroup>
+
+<div id="quick-links" />
+
+## Guides and reference
+
+<CardGroup cols={2}>
+  <Card title="Add a provider" icon="plug" href="/guides/add-a-provider">
+    Connect services from Coral's catalog, an OpenAPI document, or an MCP server.
+  </Card>
+  <Card title="Reference" icon="book-marked" href="/reference/mcp-tools">
+    Look up MCP tools, the program runtime, configuration keys, metrics, and editions.
   </Card>
 </CardGroup>

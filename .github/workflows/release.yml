@@ -133,7 +133,10 @@ jobs:
     name: Package, sign and notarize for macOS
     needs: validate
     runs-on: blacksmith-6vcpu-macos-26
-    environment: release
+    # Only for its secrets: a deployment would post to Slack.
+    environment:
+      name: release
+      deployment: false
     timeout-minutes: 120
     env:
       TAG_NAME: ${{ needs.validate.outputs.tag-name }}
@@ -196,7 +199,10 @@ jobs:
     name: Package and sign for Windows
     needs: validate
     runs-on: blacksmith-4vcpu-windows-2025
-    environment: release
+    # Only for its secrets: a deployment would post to Slack.
+    environment:
+      name: release
+      deployment: false
     timeout-minutes: 150
     env:
       TAG_NAME: ${{ needs.validate.outputs.tag-name }}
@@ -302,7 +308,10 @@ jobs:
     name: Draft the release in the feed
     needs: [validate, package-macos, package-windows, package-linux, images, chart]
     runs-on: blacksmith-4vcpu-ubuntu-2404
-    environment: release
+    # Only for its secrets: a deployment would post to Slack.
+    environment:
+      name: release
+      deployment: false
     timeout-minutes: 30
     env:
       TAG_NAME: ${{ needs.validate.outputs.tag-name }}
@@ -389,6 +398,7 @@ jobs:
         || (needs.chart-upgrade.result == 'skipped'
           && needs.chart-upgrade-from.outputs.version == '')) }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
+    # Publishing the release is the deployment, so it posts to Slack.
     environment: release
     timeout-minutes: 30
     permissions:
@@ -581,6 +591,7 @@ jobs:
       && needs.validate.result == 'success'
       && (needs.promote.result == 'success' || needs.promote.result == 'skipped') }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
+    # Moving the public docs site is a deployment, so it posts to Slack.
     environment: release
     timeout-minutes: 10
     # Release runs are grouped per tag, so two tags can reach this job at
@@ -854,7 +865,6 @@ jobs:
     name: Build, test and sign the runtime, Run Executor and coral-web images
     needs: validate
     runs-on: blacksmith-8vcpu-ubuntu-2404
-    environment: release
     timeout-minutes: 90
     permissions:
       contents: read

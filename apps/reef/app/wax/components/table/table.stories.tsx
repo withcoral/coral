@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { useEffect, useRef, useState } from 'react'
-import { expect, userEvent, waitFor, within } from 'storybook/test'
+import { expect, fn, userEvent, waitFor, within } from 'storybook/test'
 import * as Button from '@/wax/components/button'
 import { TextInput } from '@/wax/components/inputs/text/text-input'
 import { darkTheme } from '@/wax/theme/theme-dark.css'
@@ -808,7 +808,8 @@ export const CollapsibleGroup: Story = {
  * above the table follows it. The empty provider shows a group-scoped status.
  */
 export const PinnedGroupReadout: Story = {
-  render: function Render() {
+  args: { onPinnedGroupChange: fn() },
+  render: function Render({ onPinnedGroupChange }) {
     const [pinned, setPinned] = useState<string | null>(null)
     return (
       <div style={{ height: 300, display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -820,7 +821,10 @@ export const PinnedGroupReadout: Story = {
             { label: 'Record', width: 'minmax(340px, 1fr)' },
             { label: 'Requests', width: 120, align: 'right' },
           ]}
-          onPinnedGroupChange={setPinned}
+          onPinnedGroupChange={(id) => {
+            setPinned(id)
+            onPinnedGroupChange?.(id)
+          }}
         >
           <Head />
           {PROVIDERS.map((provider, providerIndex) => (
@@ -843,10 +847,14 @@ export const PinnedGroupReadout: Story = {
       </div>
     )
   },
-  play: async ({ canvasElement }) => {
+  play: async ({ canvasElement, args }) => {
     const canvas = within(canvasElement)
     await expect(canvas.getByTestId('pinned')).toHaveTextContent('Pinned: provider-Linear')
     const table = canvas.getByRole('table', { name: 'Records' })
+    // Scrolling within the first group must not report it again.
+    table.scrollTop = 10
+    table.dispatchEvent(new Event('scroll'))
+    await expect(args.onPinnedGroupChange).toHaveBeenCalledTimes(1)
     table.scrollTop = table.scrollHeight
     table.dispatchEvent(new Event('scroll'))
     await waitFor(() =>
@@ -969,6 +977,8 @@ export const StickyHeadingOnAncestorScroll: Story = {
 
 // Every provider and tool-group heading mounts, so the sticky groups pin
 // as usual; only the tool rows near the viewport mount.
+const virtualCatalogSize = PROVIDERS.length * (1 + TOOL_GROUPS.length * 61)
+
 function VirtualCatalog() {
   const scrollRef = useRef<HTMLDivElement>(null)
   const providers = PROVIDERS.map((provider, p) => ({
@@ -981,14 +991,13 @@ function VirtualCatalog() {
       })),
     })),
   }))
-  const count = PROVIDERS.length * (1 + TOOL_GROUPS.length * 61)
   const headings = new Set<number>()
   for (const { groups } of providers) {
     for (const { rows } of groups) headings.add(rows[0]!.index - 1)
   }
   for (let p = 0; p < PROVIDERS.length; p++) headings.add(p * (1 + TOOL_GROUPS.length * 61))
   const virtual = useVirtualRows({
-    count,
+    count: virtualCatalogSize,
     estimateSize: (index) =>
       headings.has(index) ? GROUP_HEADING_HEIGHT_PX.default : CELL_HEIGHT_PX.default,
     scrollRef,
@@ -1020,6 +1029,17 @@ function VirtualCatalog() {
 
 export const VirtualRowsInNestedGroups: Story = {
   render: () => <VirtualCatalog />,
+  play: async ({ canvas }) => {
+    const table = canvas.getByRole('table')
+    const height = table.scrollHeight
+    const first = canvas.getByRole('cell', { name: '2' })
+    const last = String(virtualCatalogSize - 1)
+    await expect(canvas.queryByRole('cell', { name: last })).toBeNull()
+    table.scrollTop = height
+    await canvas.findByRole('cell', { name: last })
+    await expect(first).not.toBeInTheDocument()
+    await expect(table.scrollHeight).toBe(height)
+  },
 }
 
 const FEATURE_COLUMNS: Column[] = [

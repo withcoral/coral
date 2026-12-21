@@ -419,7 +419,7 @@ It runs in the container only, with Docker. Before the container starts,
 `REEL_INSTALL_IMAGES_TXT` names a release's `images.txt` and turns the run into
 an air-gap rehearsal, as the Kubernetes docs describe it. A registry starts on
 kind's network, and the host runs the docs' own `crane copy` loop, read from
-`apps/docs/getting-started/self-host/kubernetes.mdx`, to fill it. Reel loads
+`apps/docs/guides/deploy-on-kubernetes.mdx`, to fill it. Reel loads
 no image into the cluster. Once Envoy Gateway and Postgres run, the node's iptables let
 it and its pods reach only kind's network, the cluster's subnets and loopback;
 setup checks that the node can't reach `ghcr.io` and a pod can't reach

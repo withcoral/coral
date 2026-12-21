@@ -664,7 +664,7 @@ mod tests {
         let switch = Arc::new(SwitchedEdition::default());
         let check = EditionCheck::new(Arc::clone(&switch) as Arc<dyn EditionSource>);
         let inspection = EditionInspection::new(
-            check,
+            check.clone(),
             EnterpriseFeatures::default()
                 .with(EnterpriseFeature::new(id("one"), "One"))
                 .with(EnterpriseFeature::new(id("two"), "Two"))
@@ -678,6 +678,7 @@ mod tests {
             (Edition::Community, FeatureState::NeedsEnterprise),
         ] {
             switch.set(edition);
+            assert_eq!(check.is_enabled(id("one")), state == FeatureState::Enabled);
             let report = inspection.report();
             assert_eq!(report.edition, edition);
             assert_eq!(
@@ -696,19 +697,6 @@ mod tests {
         let report = EditionInspection::default().report();
         assert_eq!(report.edition, Edition::Community);
         assert_eq!(report.features, []);
-    }
-
-    #[test]
-    fn check_follows_a_source_that_changes() {
-        let switch = Arc::new(SwitchedEdition::default());
-        let check = EditionCheck::new(Arc::clone(&switch) as Arc<dyn EditionSource>);
-        assert!(!check.is_enabled(id("one")));
-
-        switch.set(Edition::Enterprise);
-        assert!(check.is_enabled(id("one")));
-
-        switch.set(Edition::Community);
-        assert!(!check.is_enabled(id("one")));
     }
 
     #[test]

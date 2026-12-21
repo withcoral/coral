@@ -512,6 +512,12 @@ pub(super) fn left_join(statement: &mut SelectStatement, user_id_col: impl IntoC
     );
 }
 
+/// SQL predicate matching `user_profiles.email_key = email_key` on an already
+/// joined `user_profiles` table.
+pub(super) fn email_key_eq_expr(email_key: &str) -> Expr {
+    Expr::col((UserProfiles::Table, UserProfiles::EmailKey)).eq(email_key)
+}
+
 fn is_local_user_expr(user_id_col: impl IntoColumnRef) -> Expr {
     Expr::col(user_id_col).eq(crate::local_organization_owner().user_id().as_str())
 }

@@ -808,3 +808,172 @@ async fn concurrent_same_user_directory_identifier_writes_replace_without_false_
         );
     }
 }
+
+/// Case-insensitive sign-in candidate lookup finds ASCII and non-ASCII Unicode
+/// case variants identically on SQLite and Postgres, includes legacy unlinked
+/// `users.subject` rows for `Subject`, deduplicates linked `Subject` rows, and
+/// keeps `Subject` and `NameId` isolated.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "covers Unicode, Kelvin-sign, legacy users.subject, and ambiguous candidate lookups"
+)]
+async fn find_sign_in_identifier_candidates_handles_unicode_legacy_subjects_and_ambiguity() {
+    use crate::{SignInIdentifierMatch, UserDirectory};
+
+    async fn provision(directory: &UserDirectory, login: VerifiedLogin<'_>) -> UserId {
+        match directory.provision_login(login).await.unwrap() {
+            LoginProvisioning::Provisioned(id) => id,
+            other => panic!("expected provisioned user, got {other:?}"),
+        }
+    }
+
+    let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let db = fixture.database();
+    let directory = UserDirectory::new(db.clone());
+
+    let oidc_lower = provision(
+        &directory,
+        VerifiedLogin::oidc(ISSUER, "müller@example.test", None, UnixNanos::new(1)),
+    )
+    .await;
+    let legacy_upper = insert_user_as_the_release_before(&fixture, "MÜLLER@Example.test").await;
+    let ascii_kelvin_subject = provision(
+        &directory,
+        VerifiedLogin::oidc(ISSUER, "k@example.test", None, UnixNanos::new(5)),
+    )
+    .await;
+    let legacy_ascii_kelvin =
+        insert_user_as_the_release_before(&fixture, "kelvin@example.test").await;
+    let name_id_user = provision(
+        &directory,
+        VerifiedLogin::name_id("Åsa@Example.test", None, UnixNanos::new(2)),
+    )
+    .await;
+    let ascii_a = provision(
+        &directory,
+        VerifiedLogin::name_id("alice@example.test", None, UnixNanos::new(3)),
+    )
+    .await;
+    let ascii_b = provision(
+        &directory,
+        VerifiedLogin::name_id("Alice@Example.test", None, UnixNanos::new(4)),
+    )
+    .await;
+
+    let mut snap = db.begin_read_snapshot().await.unwrap();
+
+    // Unicode Subject finds both the stored `user_identifiers` row and the
+    // unlinked legacy `users.subject` row without duplicating `oidc_lower`.
+    let mut expected_subjects = vec![
+        SignInIdentifierMatch {
+            user_id: oidc_lower,
+            value: "müller@example.test".into(),
+        },
+        SignInIdentifierMatch {
+            user_id: legacy_upper,
+            value: "MÜLLER@Example.test".into(),
+        },
+    ];
+    expected_subjects.sort_by(|a, b| a.user_id.as_str().cmp(b.user_id.as_str()));
+    assert_eq!(
+        UserDirectory::find_sign_in_identifier_candidates_in_transaction(
+            &mut snap,
+            UserIdentifierKind::Subject,
+            "Müller@example.test",
+        )
+        .await
+        .unwrap(),
+        expected_subjects
+    );
+
+    // Non-ASCII inputs whose Unicode lowercase is ASCII (e.g. Kelvin sign
+    // `\u{212A}` -> `k`) still find pure-ASCII stored rows in both
+    // `user_identifiers` and unlinked legacy `users.subject`.
+    assert_eq!(
+        UserDirectory::find_sign_in_identifier_candidates_in_transaction(
+            &mut snap,
+            UserIdentifierKind::Subject,
+            "\u{212A}@example.test",
+        )
+        .await
+        .unwrap(),
+        vec![SignInIdentifierMatch {
+            user_id: ascii_kelvin_subject,
+            value: "k@example.test".into(),
+        }]
+    );
+    assert_eq!(
+        UserDirectory::find_sign_in_identifier_candidates_in_transaction(
+            &mut snap,
+            UserIdentifierKind::Subject,
+            "\u{212A}elvin@example.test",
+        )
+        .await
+        .unwrap(),
+        vec![SignInIdentifierMatch {
+            user_id: legacy_ascii_kelvin,
+            value: "kelvin@example.test".into(),
+        }]
+    );
+
+    // NameId lookup does not see Subject rows, and matches non-ASCII Unicode.
+    assert_eq!(
+        UserDirectory::find_sign_in_identifier_candidates_in_transaction(
+            &mut snap,
+            UserIdentifierKind::NameId,
+            "müller@example.test",
+        )
+        .await
+        .unwrap(),
+        Vec::new()
+    );
+    assert_eq!(
+        UserDirectory::find_sign_in_identifier_candidates_in_transaction(
+            &mut snap,
+            UserIdentifierKind::NameId,
+            "åsa@example.test",
+        )
+        .await
+        .unwrap(),
+        vec![SignInIdentifierMatch {
+            user_id: name_id_user,
+            value: "Åsa@Example.test".into(),
+        }]
+    );
+
+    // Multiple ASCII case-equivalent NameId holders are both returned.
+    let mut expected_ascii = vec![
+        SignInIdentifierMatch {
+            user_id: ascii_a,
+            value: "alice@example.test".into(),
+        },
+        SignInIdentifierMatch {
+            user_id: ascii_b,
+            value: "Alice@Example.test".into(),
+        },
+    ];
+    expected_ascii.sort_by(|a, b| a.user_id.as_str().cmp(b.user_id.as_str()));
+    assert_eq!(
+        UserDirectory::find_sign_in_identifier_candidates_in_transaction(
+            &mut snap,
+            UserIdentifierKind::NameId,
+            "alice@example.test",
+        )
+        .await
+        .unwrap(),
+        expected_ascii
+    );
+    assert_eq!(
+        UserDirectory::find_sign_in_identifier_candidates_in_transaction(
+            &mut snap,
+            UserIdentifierKind::DirectoryUserName,
+            "alice@example.test",
+        )
+        .await
+        .unwrap(),
+        Vec::new()
+    );
+
+    snap.commit().await.unwrap();
+}

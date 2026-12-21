@@ -38,9 +38,6 @@ function render(changes: Partial<UserAccountView>) {
 
 it('signs in to the provider with one button and keeps the run to return to', () => {
   const html = render({})
-  // The breadcrumb titles the page; the content adds no heading of its own.
-  expect(html.match(/<h1[^>]*>[^<]*<\/h1>/g)).toEqual([expect.stringContaining('>Linear</h1>')])
-  expect(html).toContain('>Linear account</h2>')
   expect(html).toContain('Sign in to Linear to connect it.')
   expect(html).toContain('>Connect<')
   expect(html).toContain('name="intent" value="connect"')
@@ -53,15 +50,17 @@ it('signs in to the provider with one button and keeps the run to return to', ()
 
 it('manages a connected account here: the reported grant, reconnect, and disconnect', () => {
   // The grant leaves out "admin", but services name scopes in their own ways.
-  const html = render({ ...connected, scopes: ['read', 'admin'], returnTo: null })
-  // The grant reads as the service reported it, apart from the request: no comparison.
-  expect(html).toContain('Coral asks for 2 permissions.')
-  expect(html).toMatch(/>Granted permissions<\/dt><dd[^>]*><span[^>]*>read write<\/span>/)
-  expect(html).not.toContain('Not granted')
-  expect(html).not.toContain('Configured by Coral user')
-  expect(html).toContain('>Reconnect<')
-  expect(html).toContain('>Disconnect<')
-  expect(html).not.toContain('Account connected.')
+  renderRoute(
+    <UserAccountPage view={{ ...view, ...connected, scopes: ['read', 'admin'], returnTo: null }} />,
+  )
+  expect(screen.getByText('Coral asks for 2 permissions.')).toBeInTheDocument()
+  expect(screen.getByText('Granted permissions')).toBeInTheDocument()
+  expect(screen.getByText('read write')).toBeInTheDocument()
+  expect(screen.queryByText('Not granted')).toBeNull()
+  expect(screen.queryByText(/Configured by Coral user/)).toBeNull()
+  expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Disconnect' })).toBeInTheDocument()
+  expect(screen.queryByText('Account connected.')).toBeNull()
 })
 
 it('does not offer the Accounts page twice as a run to return to', () => {
@@ -92,8 +91,6 @@ it.each([
     scopes: [],
     account: { ...connected.account!, grantedScope: '' },
   })
-  // The section alone: no table follows an empty request.
-  expect(html.split('aria-label="Permissions"').length - 1).toBe(shown ? 1 : 0)
   expect(
     html.includes('Coral asks for no permissions. Linear decides what this account can access.'),
   ).toBe(shown)

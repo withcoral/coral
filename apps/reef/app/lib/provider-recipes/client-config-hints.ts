@@ -1,5 +1,5 @@
 // The helpers a recipe's client_config_hint_generator names. Each writes the
-// Markdown hint below the client ID field from facts only this instance knows.
+// Markdown hint below the client ID field during OAuth setup.
 
 import type { ClientConfigHintGenerator } from './recipe-format'
 import { slackAppCreateLink } from './slack-app-manifest'
@@ -24,6 +24,9 @@ function datadogMcpSettingsLink(signInUrl: string | undefined) {
   }
 }
 
+const GOOGLE_WORKSPACE_MCP_AGENT_HINT =
+  'Open your OAuth client in [Google Auth Platform](https://console.cloud.google.com/auth/clients). Select **Use this client for an AI-powered agent**. See the [Google Workspace MCP setup guide](https://developers.google.com/workspace/guides/configure-mcp-servers) for the required APIs.'
+
 export const CLIENT_CONFIG_HINT_GENERATORS: Record<
   ClientConfigHintGenerator,
   (context: ClientConfigHintContext) => string
@@ -34,4 +37,7 @@ export const CLIENT_CONFIG_HINT_GENERATORS: Record<
     `Before you sign in, ask a Datadog admin to add the callback URL in ${datadogMcpSettingsLink(signInUrl)}.`,
   github_app_install_link: () =>
     "[Install Coral's GitHub App](https://github.com/apps/coral) on your GitHub account or organization to grant repository access. Or enter your own GitHub App client ID.",
+  google_workspace_mcp_agent: () => GOOGLE_WORKSPACE_MCP_AGENT_HINT,
+  google_chat_mcp_agent: () =>
+    `${GOOGLE_WORKSPACE_MCP_AGENT_HINT} To send messages or make other changes, configure a Chat app in the Chat API's settings.`,
 }

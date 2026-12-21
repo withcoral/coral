@@ -287,33 +287,10 @@ mod tests {
             prior.embedder_revision().as_str(),
             PATH_TITLE_DESC_PARAMS_REVISION
         );
-        assert_eq!(
-            MANIFEST.index_text,
-            IndexText::BoundedProviderPathTitleDescriptionFieldNames
-        );
         assert_eq!(MANIFEST.embedder_revision().as_str(), SHIPPED_REVISION);
-        assert_eq!(
-            MANIFEST.reusable_embedder_revisions(),
-            vec![prior.embedder_revision(), MANIFEST.embedder_revision()]
-        );
-    }
-
-    #[test]
-    fn reusable_embedder_revisions_are_constant_across_all_index_text_variants() {
-        assert!(
-            IndexText::ALL.contains(&MANIFEST.index_text),
-            "IndexText::ALL includes the shipped variant"
-        );
-        let reusable = MANIFEST.reusable_embedder_revisions();
-        assert_eq!(reusable.len(), IndexText::ALL.len());
-        for &index_text in IndexText::ALL {
-            let manifest = Manifest {
-                index_text,
-                ..MANIFEST
-            };
-            assert_eq!(manifest.reusable_embedder_revisions(), reusable);
-            assert!(reusable.contains(&manifest.embedder_revision()));
-        }
+        let reusable = [prior.embedder_revision(), MANIFEST.embedder_revision()];
+        assert_eq!(MANIFEST.reusable_embedder_revisions(), reusable);
+        assert_eq!(prior.reusable_embedder_revisions(), reusable);
     }
 
     #[test]

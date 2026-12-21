@@ -101,10 +101,12 @@ enum OrganizationMemberState {
   // Enabled and joined. Includes accepted invitations before sign-in when
   // include_directory_status is true and the directory confirms membership.
   ORGANIZATION_MEMBER_STATE_ENABLED = 1;
-  // Enabled but awaiting first sign-in. Excludes confirmed acceptances when
-  // include_directory_status is true and directory status is available.
+  // Enabled and awaiting an invitation to be accepted. Excludes confirmed
+  // acceptances when include_directory_status is true and directory status
+  // is available.
   ORGANIZATION_MEMBER_STATE_INVITED = 2;
-  // Enabled with no external identifier while invites are off.
+  // Enabled with no external identifier when Coral does not send an
+  // invitation.
   ORGANIZATION_MEMBER_STATE_NOT_JOINED = 3;
   // Suspended by an upstream identity directory.
   ORGANIZATION_MEMBER_STATE_DISABLED = 4;

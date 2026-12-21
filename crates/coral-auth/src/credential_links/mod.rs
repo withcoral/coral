@@ -673,6 +673,18 @@ async fn is_eligible(
     }
 }
 
+/// Deletes any unused Credential Link held by `user` inside `tx`.
+///
+/// # Errors
+///
+/// Returns a database failure.
+pub async fn delete_in_transaction(
+    tx: &mut Transaction<'_>,
+    user: &UserId,
+) -> Result<(), coral_db::Error> {
+    repository::delete(tx, user).await
+}
+
 /// Deletes the Credential Link of the User whose Organization Membership the
 /// removal ends, in the removal's transaction. A removal of a Workspace
 /// Membership or of an Agent deletes nothing.

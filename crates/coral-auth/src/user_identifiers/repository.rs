@@ -6,10 +6,13 @@
 
 use std::collections::HashSet;
 
-use coral_db::{QueryExecutor, Transaction, UnixNanos};
+use coral_db::{DatabaseSystem, QueryExecutor, Transaction, UnixNanos};
 use sea_query::{Expr, ExprTrait as _, Iden, OnConflict, Query};
 
-use super::{DirectoryUserNameMatch, UserIdentifier, UserIdentifierKind};
+use super::{
+    DirectoryExternalIdMatch, DirectoryUserNameMatch, SignInIdentifierMatch, UserIdentifier,
+    UserIdentifierKind,
+};
 use crate::{Error, UserId};
 
 pub(crate) const SIGN_IN_KIND_NAMES: [&str; 2] = [
@@ -168,6 +171,102 @@ pub(super) async fn find_directory_user_name(
             "multiple Users hold case-equivalent directory_user_name identifiers".to_string(),
         )),
     }
+}
+
+/// SQL predicate admitting every row whose UTF-8 `column` can match a target
+/// with Unicode lowercase form `target_lower` under Rust `str::to_lowercase()`:
+/// pure-ASCII rows match `ascii_lowercase_key(column) = target_lower` (so
+/// non-ASCII inputs that lowercase to ASCII, such as Kelvin sign `K` -> `k`,
+/// still match stored ASCII rows), and any non-ASCII row (`byte_len !=
+/// char_len`) is returned for exact Rust `str::to_lowercase()` filtering so
+/// `SQLite` and Postgres never diverge on Unicode case folding.
+pub(crate) fn unicode_case_insensitive_candidate_expr(
+    system: DatabaseSystem,
+    column: Expr,
+    target_lower: &str,
+) -> Expr {
+    let ascii_match = coral_db::ascii_lowercase_key(system, column.clone()).eq(target_lower);
+    let non_ascii = match system {
+        DatabaseSystem::Sqlite => Expr::cust_with_exprs(
+            "LENGTH(CAST(? AS BLOB)) != LENGTH(?)",
+            [column.clone(), column],
+        ),
+        DatabaseSystem::Postgres => Expr::cust_with_exprs(
+            "octet_length($1) != char_length($2)",
+            [column.clone(), column],
+        ),
+    };
+    ascii_match.or(non_ascii)
+}
+
+/// Case-insensitively finds every stored `user_identifiers` row of `kind`
+/// whose stored value has the same Unicode lowercase form as the requested
+/// `value`.
+async fn find_candidates_by_kind(
+    tx: &mut Transaction<'_>,
+    kind: UserIdentifierKind,
+    value: &str,
+) -> Result<Vec<(UserId, String)>, Error> {
+    let target_lower = value.to_lowercase();
+    let system = tx.system();
+    let rows: Vec<HolderValueRow> = tx
+        .fetch_all(
+            Query::select()
+                .columns([UserIdentifiers::UserId, UserIdentifiers::Value])
+                .from(UserIdentifiers::Table)
+                .and_where(Expr::col(UserIdentifiers::Kind).eq(kind.as_str()))
+                .and_where(unicode_case_insensitive_candidate_expr(
+                    system,
+                    Expr::col(UserIdentifiers::Value),
+                    &target_lower,
+                ))
+                .order_by_expr(
+                    coral_db::text_key_order(system, UserIdentifiers::UserId),
+                    sea_query::Order::Asc,
+                )
+                .to_owned(),
+        )
+        .await?;
+    let mut matches = Vec::new();
+    for row in rows {
+        if row.value.to_lowercase() == target_lower {
+            matches.push((parse_user_id(&row.user_id)?, row.value));
+        }
+    }
+    Ok(matches)
+}
+
+/// Case-insensitively finds every stored `directory_external_id` row whose
+/// value has the same Unicode lowercase form as `value`.
+pub(super) async fn find_directory_external_id_candidates(
+    tx: &mut Transaction<'_>,
+    value: &str,
+) -> Result<Vec<DirectoryExternalIdMatch>, Error> {
+    Ok(
+        find_candidates_by_kind(tx, UserIdentifierKind::DirectoryExternalId, value)
+            .await?
+            .into_iter()
+            .map(|(user_id, value)| DirectoryExternalIdMatch { user_id, value })
+            .collect(),
+    )
+}
+
+/// Case-insensitively finds every stored `user_identifiers` row of sign-in
+/// `kind` (`Subject` or `NameId`) whose stored value has the same Unicode
+/// lowercase form as the requested `value`. Non-sign-in kinds return empty.
+pub(super) async fn find_sign_in_candidates(
+    tx: &mut Transaction<'_>,
+    kind: UserIdentifierKind,
+    value: &str,
+) -> Result<Vec<SignInIdentifierMatch>, Error> {
+    if !kind.is_sign_in_identifier() {
+        return Ok(Vec::new());
+    }
+    Ok(find_candidates_by_kind(tx, kind, value)
+        .await?
+        .into_iter()
+        .map(|(user_id, value)| SignInIdentifierMatch { user_id, value })
+        .collect())
 }
 
 /// Whether any User holds an identifier whose `kind` is in `kinds`.

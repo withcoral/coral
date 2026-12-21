@@ -152,7 +152,11 @@ has the reasons; `ee/AGENTS.md` has the rules for work inside `ee/`.
   behind every other writer.
 - A list that can grow without limit pages by a plain key in its owner, with
   `coral_db::PageRequest` and `Page`; its cursor binds nothing
-  ([ADR 0037](docs/adr/0037-lists-page-by-a-plain-key.md)).
+  ([ADR 0037](docs/adr/0037-lists-page-by-a-plain-key.md)). Directory user
+  listing is an explicit exception: it pages by 0-based offset and limit in
+  `UserId` byte order and returns `total_results`
+  ([ADR 0037](docs/adr/0037-lists-page-by-a-plain-key.md),
+  [ADR 0049](docs/adr/0049-a-directory-manages-people-through-stable-coral-user-ids.md)).
 - The Policy Enforcement Point and the held rechecks before it read the fact
   rows they never write (a Workspace, a Provider, a policy rule, an Account)
   with `RowLock::Shared`
@@ -486,6 +490,7 @@ required gates below after the change stabilizes, then report what ran:
 | Change                   | Required gate                                                                                                                                                                                |
 | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Dev scripts              | `./dev test`, `make script-tests`                                                                                                                                                            |
+| Public docs (`apps/docs`) | `make docs-checks`                                                                                                                                                                          |
 | Rust                     | `make rust-checks`                                                                                                                                                                           |
 | coral-v8 embedded JS     | `npm run check --prefix crates/coral-v8`                                                                                                                                                     |
 | Postgres-backed behavior | `make postgres-tests`                                                                                                                                                                        |

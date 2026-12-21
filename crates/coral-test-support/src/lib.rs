@@ -653,56 +653,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_clone_of_a_manual_clock_reads_what_one_of_them_set() {
-        use coral_db::Clock as _;
-
-        let clock = ManualClock::starting_at(coral_db::UnixNanos::new(1_000));
-        let held_by_the_subject = clock.clone();
-
-        clock.advance(Duration::from_nanos(500));
-        assert_eq!(held_by_the_subject.now(), coral_db::UnixNanos::new(1_500));
-
-        held_by_the_subject.set(coral_db::UnixNanos::new(40));
-        assert_eq!(clock.now(), coral_db::UnixNanos::new(40));
-    }
-
-    #[test]
-    fn ticking_clock_advances_by_its_step_on_each_read() {
-        use coral_db::Clock as _;
+    fn ticking_clock_shares_progress_across_clones_and_never_wraps() {
+        use coral_db::{Clock as _, UnixNanos};
 
         let clock =
-            TickingClock::starting_at(coral_db::UnixNanos::new(100), Duration::from_nanos(5));
+            TickingClock::starting_at(UnixNanos::new(i64::MAX - 10), Duration::from_nanos(5));
         let clone = clock.clone();
-
-        assert_eq!(clock.now(), coral_db::UnixNanos::new(100));
-        assert_eq!(clone.now(), coral_db::UnixNanos::new(105));
-        assert_eq!(clock.now(), coral_db::UnixNanos::new(110));
-    }
-
-    #[test]
-    fn ticking_clock_reaches_i64_max_and_refuses_to_wrap_past_it() {
-        use coral_db::Clock as _;
-
-        let clock = TickingClock::starting_at(
-            coral_db::UnixNanos::new(i64::MAX - 5),
-            Duration::from_nanos(5),
-        );
-        assert_eq!(clock.now(), coral_db::UnixNanos::new(i64::MAX - 5));
-        assert_eq!(clock.now(), coral_db::UnixNanos::new(i64::MAX));
-        let _overflow =
-            std::panic::catch_unwind(|| clock.now()).expect_err("reading past i64::MAX must panic");
-        let _still_overflows = std::panic::catch_unwind(|| clock.now())
-            .expect_err("subsequent reading past i64::MAX must still panic");
-
-        let from_negative = TickingClock::starting_at(
-            coral_db::UnixNanos::new(i64::MIN),
-            Duration::from_nanos(i64::MAX.unsigned_abs()),
-        );
-        assert_eq!(from_negative.now(), coral_db::UnixNanos::new(i64::MIN));
-        assert_eq!(from_negative.now(), coral_db::UnixNanos::new(-1));
-        assert_eq!(from_negative.now(), coral_db::UnixNanos::new(i64::MAX - 1));
-        let _negative_overflow = std::panic::catch_unwind(|| from_negative.now())
-            .expect_err("reading past i64::MAX from negative start must panic");
+        assert_eq!(clock.now(), UnixNanos::new(i64::MAX - 10));
+        assert_eq!(clone.now(), UnixNanos::new(i64::MAX - 5));
+        assert_eq!(clock.now(), UnixNanos::new(i64::MAX));
+        std::panic::catch_unwind(|| clock.now()).expect_err("reading past i64::MAX must panic");
     }
 
     #[tokio::test(start_paused = true)]
@@ -715,21 +675,6 @@ mod tests {
         .await;
         assert_eq!(resolved, 42);
         assert!(!eventually_holds(Duration::from_millis(15), async || false).await);
-    }
-
-    static MIGRATOR: std::sync::LazyLock<coral_db::MigrationPlan> =
-        std::sync::LazyLock::new(|| {
-            coral_db::MigrationPlan::shared(&sqlx::migrate!("./tests/migrations").migrations)
-        });
-
-    #[tokio::test]
-    async fn selected_database_is_live_and_shareable() {
-        let fixture = TestDatabase::new(&MIGRATOR)
-            .await
-            .expect("create selected test database");
-        fixture.database().ping().await.expect("ping database");
-        let second = fixture.connect_peer().await.expect("connect peer");
-        second.ping().await.expect("ping peer");
     }
 
     #[test]

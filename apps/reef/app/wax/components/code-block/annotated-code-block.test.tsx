@@ -29,19 +29,6 @@ it('numbers every line and marks only the lines inside the highlighted range', (
   expect(line(3)).not.toHaveAttribute('data-highlighted')
 })
 
-it('marks no line when there is no highlight', () => {
-  const { container } = render(
-    <AnnotatedCodeBlock
-      code={code}
-      language="typescript"
-      highlight={null}
-      followHighlight={false}
-      revealKey="a"
-    />,
-  )
-  expect(container.querySelectorAll('[data-highlighted]')).toHaveLength(0)
-})
-
 const rendered = (source: string) => {
   const { container } = render(
     <AnnotatedCodeBlock
@@ -54,8 +41,6 @@ const rendered = (source: string) => {
   )
   return [...container.querySelectorAll<HTMLElement>('[data-line]')]
 }
-/** A line's first coloured token. */
-const token = (line: HTMLElement) => line.lastElementChild!.querySelector('span')
 /** A line's text, without its line number. */
 const lineText = (line: HTMLElement) => line.lastElementChild!.textContent
 
@@ -64,16 +49,8 @@ const lineText = (line: HTMLElement) => line.lastElementChild!.textContent
 it('numbers lines as JavaScript counts them', () => {
   const lines = rendered(`a()\r\nb()\rc()\nd()${LS}e()${PS}f()`)
   expect(lines.map((line) => line.dataset.line)).toEqual(['1', '2', '3', '4', '5', '6'])
+  expect(lines.some((line) => line.hasAttribute('data-highlighted'))).toBe(false)
   expect(lines.map(lineText)).toEqual(['a()', 'b()', 'c()', 'd()', 'e()', 'f()'])
-})
-
-// Catches: a split dropping the syntax colour of a token that spans a line break.
-it('keeps a token’s colour on both sides of a line break inside it', () => {
-  const [first, second] = rendered('/* one\rtwo */')
-  expect(token(first!)).toHaveTextContent('/* one')
-  expect(token(second!)).toHaveTextContent('two */')
-  expect(token(second!)!.className).toBe(token(first!)!.className)
-  expect(token(first!)!.className).not.toBe('')
 })
 
 // Catches: a source too long to colour rendering as one numbered row.

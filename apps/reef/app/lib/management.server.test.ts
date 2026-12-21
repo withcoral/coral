@@ -232,12 +232,13 @@ describe('managementFailure', () => {
 })
 
 describe('actionFailure', () => {
-  it.each(coralFailures)('turns Coral code %s into %s', (code, status, message) => {
-    const result = actionFailure(new ConnectError('detail', code), 'Coral could not add it. ')
-    expect(result.init?.status).toBe(status)
-    expect(result.data).toEqual({
-      error: `Coral could not add it. ${message}`,
-    })
+  it('prefixes a generic failure with the action that failed', () => {
+    const result = actionFailure(
+      new ConnectError('detail', Code.PermissionDenied),
+      'Cannot add it. ',
+    )
+    expect(result.init?.status).toBe(403)
+    expect(result.data.error).toBe('Cannot add it. You do not have permission for this action.')
   })
 
   it('reports a failure that is not from Coral as unavailable, and logs it', () => {
@@ -250,6 +251,7 @@ describe('actionFailure', () => {
   })
 
   it.each([
+    ['NOT_ALLOWED_BY_SIGN_IN', 'Your sign-in settings do not allow this action. Reload the page.'],
     ['AMBIGUOUS_EMAIL', 'More than one person matches this email. Coral granted no access.'],
     ['WORKSPACE_ARCHIVED', 'This workspace is archived. Restore it before you make changes.'],
     ['LAST_WORKSPACE_OWNER', 'This workspace must keep one owner. Assign another owner first.'],

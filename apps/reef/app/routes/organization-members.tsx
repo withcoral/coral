@@ -62,7 +62,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
           etag: m.etag,
           profile,
           role: organizationRoleLabel(m.role),
-          state: organizationMemberState(m, inviteMode),
+          state: organizationMemberState(m, inviteMode, result.canResendInvitation),
           upstreamDisabled: m.upstreamDisabled ?? false,
           canMakeCredentialLink: canMakeCredentialLink(m, inviteMode),
           hasSignInCredential: m.hasSignInCredential,
@@ -93,6 +93,7 @@ function organizationRoleLabel(role: OrganizationRole): 'Owner' | 'Member' | 'Un
 function organizationMemberState(
   membership: OrganizationMembership,
   inviteMode: InviteModeView,
+  canResendInvitation: boolean,
 ): MemberState {
   if (!membership.enabled) return 'Disabled'
   if (inviteMode === 'credential_link' && membership.hasSignInCredential === false) return 'Invited'
@@ -101,7 +102,7 @@ function organizationMemberState(
     membership.hasUserIdentifier === false &&
     !membership.activeInDirectory
   )
-    return 'Invited'
+    return canResendInvitation ? 'Invited' : 'Not joined'
   if (inviteMode === 'none' && membership.hasUserIdentifier === false) return 'Not joined'
   return 'Enabled'
 }
@@ -147,6 +148,7 @@ export async function action({ request, context }: Route.ActionArgs) {
   const form = await mutationForm(request, context)
   const intent = field(form, 'intent')
   if (!Object.hasOwn(failurePrefix, intent)) throw new Response('Invalid action', { status: 400 })
+  const addMember = intent === 'inviteOrganizationMember' && form.get('mode') === 'add'
   const all = management(context)
   const api = all.organizationMemberships
   try {
@@ -158,7 +160,7 @@ export async function action({ request, context }: Route.ActionArgs) {
       return data({
         error: null,
         credential: created.credentialLink ?? null,
-        message: 'Member invited.',
+        message: addMember ? 'Member added.' : 'Member invited.',
       })
     }
     const name = field(form, 'name')
@@ -226,7 +228,10 @@ export async function action({ request, context }: Route.ActionArgs) {
         { status: 409 },
       )
     }
-    return actionFailure(error, failurePrefix[intent])
+    return actionFailure(
+      error,
+      addMember ? 'Coral could not add this person. ' : failurePrefix[intent],
+    )
   }
 }
 
