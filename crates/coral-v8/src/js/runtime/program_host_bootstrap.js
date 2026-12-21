@@ -463,7 +463,7 @@
     if (suggestions !== undefined) {
       setReadOnly('suggestions', freeze(suggestions));
     }
-    if (outcome !== undefined && outcome !== null && typeof outcome === 'object') {
+    if (outcome !== undefined) {
       for (let index = 0; index < TOOL_ERROR_OUTCOME_FIELDS.length; index += 1) {
         const key = TOOL_ERROR_OUTCOME_FIELDS[index];
         if (hasOwn(outcome, key)) {

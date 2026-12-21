@@ -59,14 +59,14 @@ pub struct ProgramToolError {
 }
 
 /// Display message and trusted private fields derived from a Tool rejection.
-pub(crate) struct UpstreamToolSummary<'a> {
+pub(crate) struct ToolErrorSummary<'a> {
     pub(crate) message: Cow<'a, str>,
     pub(crate) status: Option<u16>,
     pub(crate) body: Option<String>,
     pub(crate) body_truncated: bool,
 }
 
-impl<'a> UpstreamToolSummary<'a> {
+impl<'a> ToolErrorSummary<'a> {
     pub(crate) const fn from_base(base_message: &'a str) -> Self {
         Self {
             message: Cow::Borrowed(base_message),
@@ -83,18 +83,21 @@ pub(crate) fn upstream_tool_summary<'a>(
     code: &str,
     base_message: &'a str,
     outcome: &serde_json::Value,
-) -> UpstreamToolSummary<'a> {
+) -> ToolErrorSummary<'a> {
     let status = outcome
         .get("status")
         .and_then(serde_json::Value::as_u64)
         .and_then(|status| u16::try_from(status).ok());
     let data = outcome.get("data");
-    let (body, body_truncated) = data.map_or((None, false), |data| {
-        let (excerpt, truncated) = bounded_json(data, TOOL_BODY_BYTES);
-        (Some(excerpt), truncated)
-    });
-    let complete_data_json = (!body_truncated).then_some(body.as_deref()).flatten();
-    let preview = extract_upstream_preview(code, outcome, data, complete_data_json);
+    let raw_data_json = data.map(serde_json::Value::to_string);
+    let (body, body_truncated) = match &raw_data_json {
+        Some(raw) => {
+            let excerpt = prefix(raw, TOOL_BODY_BYTES);
+            (Some(excerpt.to_string()), excerpt.len() < raw.len())
+        }
+        None => (None, false),
+    };
+    let preview = extract_upstream_preview(code, outcome, data.zip(raw_data_json.as_deref()));
     let message = if status.is_none() && preview.is_empty() {
         Cow::Borrowed(base_message)
     } else {
@@ -109,7 +112,7 @@ pub(crate) fn upstream_tool_summary<'a>(
         }
         Cow::Owned(formatted)
     };
-    UpstreamToolSummary {
+    ToolErrorSummary {
         message,
         status,
         body,
@@ -117,61 +120,19 @@ pub(crate) fn upstream_tool_summary<'a>(
     }
 }
 
-/// Serializes at most `max_bytes` valid UTF-8 bytes of compact JSON without
-/// allocating for the remainder of a large value.
-fn bounded_json(value: &serde_json::Value, max_bytes: usize) -> (String, bool) {
-    struct BoundedWriter {
-        bytes: Vec<u8>,
-        limit: usize,
-        truncated: bool,
-    }
-
-    impl std::io::Write for BoundedWriter {
-        fn write(&mut self, input: &[u8]) -> std::io::Result<usize> {
-            let remaining = self.limit.saturating_sub(self.bytes.len());
-            if input.len() > remaining {
-                self.bytes
-                    .extend_from_slice(input.get(..remaining).unwrap_or_default());
-                self.truncated = true;
-                return Err(std::io::Error::other("limit"));
-            }
-            self.bytes.extend_from_slice(input);
-            Ok(input.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    let mut writer = BoundedWriter {
-        bytes: Vec::with_capacity(max_bytes.min(256)),
-        limit: max_bytes,
-        truncated: false,
-    };
-    let _result = serde_json::to_writer(&mut writer, value);
-    let valid_len = std::str::from_utf8(&writer.bytes)
-        .err()
-        .map_or(writer.bytes.len(), |error| error.valid_up_to());
-    writer.bytes.truncate(valid_len);
-    let text = String::from_utf8(writer.bytes).unwrap_or_default();
-    (text, writer.truncated)
-}
-
 fn extract_upstream_preview(
     code: &str,
     outcome: &serde_json::Value,
-    data: Option<&serde_json::Value>,
-    complete_data_json: Option<&str>,
+    data: Option<(&serde_json::Value, &str)>,
 ) -> String {
     let preview = match data {
-        None | Some(serde_json::Value::Null) => String::new(),
-        Some(serde_json::Value::Object(fields))
+        None | Some((serde_json::Value::Null, _)) => String::new(),
+        Some((serde_json::Value::Object(fields), _))
             if fields.get("_tag").and_then(serde_json::Value::as_str) == Some("BinaryValue") =>
         {
             extract_binary_preview(fields)
         }
-        Some(data)
+        Some((data, _))
             if outcome
                 .pointer("/metadata/kind")
                 .and_then(serde_json::Value::as_str)
@@ -179,11 +140,8 @@ fn extract_upstream_preview(
         {
             extract_mcp_preview(data)
         }
-        Some(serde_json::Value::String(text)) => bound_preview(text),
-        Some(data) => match complete_data_json {
-            Some(encoded) => bound_preview(encoded),
-            None => bound_preview(&data.to_string()),
-        },
+        Some((serde_json::Value::String(text), _)) => bound_preview(text),
+        Some((_, encoded)) => bound_preview(encoded),
     };
     if !preview.is_empty() {
         return preview;
@@ -195,18 +153,15 @@ fn extract_upstream_preview(
 }
 
 fn extract_binary_preview(fields: &serde_json::Map<String, serde_json::Value>) -> String {
-    let summary = match (
+    match (
         fields.get("mimeType").and_then(serde_json::Value::as_str),
         fields.get("byteLength").and_then(serde_json::Value::as_u64),
     ) {
         (Some(mime_type), Some(byte_length)) => {
-            format!("[binary {mime_type}, {byte_length} bytes]")
+            bound_preview(&format!("[binary {mime_type}, {byte_length} bytes]"))
         }
-        (Some(mime_type), None) => format!("[binary {mime_type}]"),
-        (None, Some(byte_length)) => format!("[binary, {byte_length} bytes]"),
-        (None, None) => "[binary]".to_string(),
-    };
-    bound_preview(&summary)
+        _ => String::new(),
+    }
 }
 
 fn extract_mcp_preview(data: &serde_json::Value) -> String {
@@ -269,9 +224,8 @@ fn bound_preview(raw: &str) -> String {
     preview.finish()
 }
 
-/// Normalizes and bounds upstream preview text to at most
-/// `UPSTREAM_PREVIEW_BYTES` UTF-8 bytes without allocating proportional to a
-/// large upstream response body.
+/// Normalizes and bounds preview text to at most `UPSTREAM_PREVIEW_BYTES`
+/// UTF-8 bytes.
 struct PreviewBuilder {
     out: String,
     truncated: bool,

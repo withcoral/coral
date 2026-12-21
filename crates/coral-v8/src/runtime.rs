@@ -1361,7 +1361,7 @@ fn reject_tool_error(
                 (summary, parse_validated_tool_result(scope, outcome_json)?)
             }
             None => (
-                crate::program_error::UpstreamToolSummary::from_base(message),
+                crate::program_error::ToolErrorSummary::from_base(message),
                 v8::undefined(scope).into(),
             ),
         };
