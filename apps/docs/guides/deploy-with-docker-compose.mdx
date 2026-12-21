@@ -261,7 +261,7 @@ Run Coral for your team with Docker Compose using SQLite or Postgres and your ow
 
 - **Invite teammates:** Open **Settings → Members** and select **Invite**. Coral creates the member and displays a [credential link](/learn/access-control#sign-in) to share with them.
 - **Reset a password:** Change your own password under **Profile**. An organization owner resets another user's password from **Settings → Members → Reset password → Create one-time link**.
-- **Recover an organization owner:** When no owner can sign in, run [`coral recover-owner`](/reference/cli#coral-recover-owner) inside the running container:
+- **Recover an organization owner:** When no owner can sign in, run `coral recover-owner` inside the running container:
 
   ```shell
   docker compose exec coral coral recover-owner <owner-email>

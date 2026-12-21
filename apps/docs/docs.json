@@ -142,7 +142,6 @@
           "reference/mcp-tools",
           "reference/program-runtime",
           "reference/configuration",
-          "reference/cli",
           "reference/metrics",
           "reference/editions"
         ]

@@ -61,7 +61,7 @@ Measures [run](/learn/programs-and-runs#runs) queueing, lifecycle, and [Run Exec
 | `coral.run_executor.room.free` | Gauge | `run_executor.kind` |
 | `coral.run_executor.room.limit` | Gauge | `run_executor.kind` |
 
-- `run_executor.kind` is `local` (child process) or `dialed` (standalone [`coral run-executor`](/reference/cli#coral-run-executor)).
+- `run_executor.kind` is `local` (child process) or `dialed` (standalone [Run Executor](/reference/configuration#run-executors)).
 - Take the **maximum** across Coral instances (not the sum) for `coral.run.waiting`, `coral.run.waiting.age`, and `coral.run.held`.
 - Sum `coral.run_executor.room.limit` and `coral.run_executor.room.free` across Run Executors to get fleet capacity.
 

@@ -7,10 +7,10 @@ Coral separates untrusted agent code from your credentials, database, and intern
 
 ## Run Executors {#run-executors}
 
-Coral never runs V8 inside the `coral` server process. Every TypeScript compile and [program](/learn/programs-and-runs#programs) runs in a separate **Run Executor** ([`coral run-executor`](/reference/cli#coral-run-executor)):
+Coral never runs V8 inside the `coral` server process. Every TypeScript compile and [program](/learn/programs-and-runs#programs) runs in a separate **Run Executor**:
 
 - **Isolated process and sandbox.** Run Executors have no database access and no provider credentials—only a link token back to Coral. Each run gets a fresh V8 isolate with no filesystem, network, Node/DOM APIs, or `eval`, bounded by heap, output, and optional CPU limits. Compiles run in a separate compiler-only isolate.
-- **Local or standalone.** By default (`local_run_executors = true` in [`[runtime]`](/reference/configuration#runtime)), Coral spawns Run Executors as local child processes. On Kubernetes or hardened servers, set `local_run_executors = false` and run [`coral run-executor`](/reference/cli#coral-run-executor) in separate non-root, read-only-rootfs pods dialing [`[listeners.run_executor]`](/reference/configuration#listeners-run_executor), with an optional egress `NetworkPolicy` limited to Coral and DNS.
+- **Local or standalone.** By default (`local_run_executors = true` in [`[runtime]`](/reference/configuration#runtime)), Coral spawns Run Executors as local child processes. On Kubernetes or hardened servers, set `local_run_executors = false` and run [standalone Run Executors](/reference/configuration#run-executors) in separate non-root, read-only-rootfs pods dialing [`[listeners.run_executor]`](/reference/configuration#listeners-run_executor), with an optional egress `NetworkPolicy` limited to Coral and DNS.
 - **Failover.** Any Coral instance can serve MCP requests and admit Run Executors. If a Run Executor loses its connection to one Coral instance, it reconnects to another without ending running programs.
 
 ## Credentials {#credential-isolation}
@@ -42,4 +42,4 @@ Coral never runs V8 inside the `coral` server process. Every TypeScript compile 
 ## Next steps
 
 - Deploy a shared server with [Docker Compose](/guides/deploy-with-docker-compose), [Kubernetes](/guides/deploy-on-kubernetes), or [AWS Marketplace](/guides/install-from-aws-marketplace).
-- Look up settings, signals, and licensing in the [Configuration](/reference/configuration), [CLI](/reference/cli), [Metrics](/reference/metrics), and [Editions](/reference/editions) references.
+- Look up settings, signals, and licensing in the [Configuration](/reference/configuration), [Metrics](/reference/metrics), and [Editions](/reference/editions) references.

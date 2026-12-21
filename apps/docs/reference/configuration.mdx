@@ -117,11 +117,11 @@ Controls [program](/learn/programs-and-runs#programs), [run](/learn/programs-and
 | `fan_out_limit` | Max concurrent dispatching provider calls per run. | No | `32` |
 | `applied_output_cap_bytes` | Max buffered unrecorded program output bytes before backpressure (min 2 MiB). | No | 8 MiB |
 | `shutdown_drain_seconds` | Seconds a stopping Coral instance lets active runs drain before detaching streams (or interrupting local child runs); `0` skips draining. | No | `30` |
-| `local_run_executors` | Spawns Run Executors as child processes. Set `false` for standalone [`coral run-executor`](/reference/cli#coral-run-executor) processes (requires `[listeners.run_executor].token_env`). | No | `true` |
+| `local_run_executors` | Spawns Run Executors as child processes. Set `false` for standalone [Run Executors](#run-executors) (requires `[listeners.run_executor].token_env`). | No | `true` |
 | `local_run_executor_limit` | Max local Run Executor child processes. | No | `4` |
 | `run_executor_max_runs_held` | Max concurrent runs per local Run Executor. | No | `128` |
 
-`execution_heap_bytes`, `compiler_heap_bytes`, and `run_executor_max_runs_held` apply only to local Run Executors; standalone Run Executors use [`coral run-executor`](/reference/cli#coral-run-executor) flags.
+`execution_heap_bytes`, `compiler_heap_bytes`, and `run_executor_max_runs_held` apply only to local Run Executors; standalone Run Executors use [Run Executor environment variables](#run-executors).
 
 ### `[search]` {#search}
 
@@ -401,9 +401,7 @@ Official release builds (the desktop app and `ghcr.io/withcoral/coral`) send one
 
 ## Container image and process variables {#container-image}
 
-<div id="run-executors" />
-
-Process environment variables read directly by `coral` (and the `ghcr.io/withcoral/coral` container entrypoint). See [CLI reference](/reference/cli) for [`coral run-executor`](/reference/cli#coral-run-executor) flags and variables.
+Process environment variables read directly by `coral` (and the `ghcr.io/withcoral/coral` container entrypoint).
 
 | Variable | Description | Default |
 | --- | --- | --- |
@@ -413,6 +411,25 @@ Process environment variables read directly by `coral` (and the `ghcr.io/withcor
 | `CORAL_HEALTHCHECK_ADDR` | `host:port` checked by the Docker container health check. | `127.0.0.1:14555` |
 | `CORAL_DISABLE_USAGE_DATA` | Disables anonymous usage reports for this process when set to any non-empty value other than `0` or `false`. | Unset |
 | `DO_NOT_TRACK` | Disables anonymous usage reports for this process when set to any non-empty value other than `0` or `false`. | Unset |
+
+### Standalone Run Executor variables {#run-executors}
+
+Environment variables read by standalone [Run Executor](/learn/architecture#run-executors) containers (`ghcr.io/withcoral/coral-run-executor`) when [`[runtime]`](#runtime) sets `local_run_executors = false`.
+
+| Variable | Description | Default |
+| --- | --- | --- |
+| `CORAL_RUN_EXECUTOR_CORAL_ADDRESS` | Address of Coral's Run Executor listener, such as `http://coral:14557`. Required. | N/A |
+| `CORAL_RUN_EXECUTOR_TOKEN` | Shared bearer token matching `[listeners.run_executor].token_env`. Required. | N/A |
+| `CORAL_RUN_EXECUTOR_MAX_RUNS_HELD` | Maximum concurrent runs held by this executor. | `128` |
+| `CORAL_RUN_EXECUTOR_EXECUTION_HEAP_BYTES` | Maximum V8 heap bytes per running program (min 8 MiB). | 128 MiB |
+| `CORAL_RUN_EXECUTOR_COMPILER_HEAP_BYTES` | Maximum V8 heap bytes per TypeScript compilation (min 8 MiB). | 512 MiB |
+| `CORAL_RUN_EXECUTOR_HEALTH_LISTEN` | `host:port` for the gRPC readiness health service. | Disabled |
+
+Standalone Run Executors also read standard OpenTelemetry variables (`OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_SERVICE_NAME`, `OTEL_TRACES_SAMPLER_ARG`, `OTEL_RESOURCE_ATTRIBUTES`). Size each Run Executor container's memory limit to at least:
+
+```text
+max runs held × (execution heap + 64 MiB) + compiler heap + 64 MiB + 512 MiB
+```
 
 ## Web interface (`coral-web`) {#web-interface}
 

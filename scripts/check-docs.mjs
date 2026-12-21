@@ -6,7 +6,7 @@
 //                   YAML) against Coral's config.toml schema.
 //   2. Coverage:    compares Reference entries BOTH ways against Rust/TS source
 //                   (MCP tools, Program runtime & Built-in tools, table-scoped
-//                   config.toml keys, coral-web env vars, CLI subcommands/flags,
+//                   config.toml keys, Run Executor & coral-web env vars,
 //                   coral.* metrics, and Enterprise Features).
 //   3. Cross-links: checks that every inline-code export mention (including
 //                   coral.* metrics) in Learn, Quick starts, and Guides links to
@@ -41,8 +41,7 @@ const EXCLUDED_CONFIG_TABLES = new Set([
   'auth.directory',
   'auth.provisioning',
 ]);
-const EXCLUDED_CLI_SUBCOMMANDS = new Set(['embed-check', 'health-check']);
-const EXCLUDED_CLI_FLAGS = new Set(['--token-stdin']);
+const EXCLUDED_RUN_EXECUTOR_ENVS = new Set(['CORAL_RUN_EXECUTOR_TOKEN_STDIN']);
 const EXCLUDED_WEB_ENVS = new Set([
   'NODE_ENV',
   'CORAL_WEB_CONSOLE_URL',
@@ -500,34 +499,17 @@ export function extractSourceSurface(repoRoot) {
     .map((k) => `coral.${k}`)
     .sort();
 
-  // 3. CLI subcommands & flags from crates/coral/src/lib.rs
+  // 3. Standalone Run Executor env vars from crates/coral/src/lib.rs
   const cliSrc = read('crates/coral/src/lib.rs');
-  const cmdEnumMatch = /enum Command\s*\{([\s\S]*?)\n\}/.exec(cliSrc);
-  if (!cmdEnumMatch) throw new Error('Could not find enum Command');
-  const cliSubcommands = ['coral'];
-  let hideNext = false;
-  for (const rawLine of cmdEnumMatch[1].split('\n')) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith('//')) continue;
-    if (line.includes('hide = true')) {
-      hideNext = true;
-      continue;
-    }
-    if (line.startsWith('#[')) continue;
-    const variant = /^([A-Z][a-zA-Z0-9]*)\(/.exec(line);
-    if (variant) {
-      const kebab = variant[1].replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase();
-      if (!hideNext && !EXCLUDED_CLI_SUBCOMMANDS.has(kebab)) {
-        cliSubcommands.push(`coral ${kebab}`);
-      }
-      hideNext = false;
-    }
+  const runExecutorEnvSet = new Set();
+  const reArgsMatch = /struct\s+RunExecutorArgs\s*\{([\s\S]*?)\n\}/.exec(cliSrc);
+  if (!reArgsMatch) throw new Error('Could not find struct RunExecutorArgs');
+  for (const m of reArgsMatch[1].matchAll(/env\s*=\s*"(CORAL_RUN_EXECUTOR_[A-Z0-9_]+)"/g)) {
+    if (!EXCLUDED_RUN_EXECUTOR_ENVS.has(m[1])) runExecutorEnvSet.add(m[1]);
   }
-  const cliFlags = [];
-  for (const field of extractRustStructFields(cliSrc, 'RunExecutorArgs')) {
-    const flag = '--' + field.replaceAll('_', '-');
-    if (!EXCLUDED_CLI_FLAGS.has(flag)) cliFlags.push(flag);
-  }
+  const tokenEnvMatch = /const\s+RUN_EXECUTOR_TOKEN_ENV\s*:\s*&str\s*=\s*"([^"]+)"/.exec(cliSrc);
+  if (tokenEnvMatch) runExecutorEnvSet.add(tokenEnvMatch[1]);
+  const runExecutorEnvVars = [...runExecutorEnvSet].sort();
 
   // 4. config.toml tables & keys
   const serverCfg = read('crates/coral-app/src/bootstrap/server_config.rs');
@@ -634,8 +616,7 @@ export function extractSourceSurface(repoRoot) {
     mcpTools,
     hostGlobals,
     builtinTools,
-    cliSubcommands,
-    cliFlags: [...new Set(cliFlags)].sort(),
+    runExecutorEnvVars,
     serverTopTables,
     listenerTables,
     configKeysByTable,
@@ -878,38 +859,7 @@ export function checkCoverage(repoRoot, pagesByRoute, surface) {
     }
   }
 
-  // 2c. CLI subcommands & flags (both ways)
-  const cliPage = requirePage('/reference/cli');
-  if (cliPage) {
-    const entryAnchors = new Set(
-      cliPage.parsed.headings.filter((h) => h.level === 2).map((h) => h.id),
-    );
-    const expectedAnchors = new Set(surface.cliSubcommands.map((c) => c.replaceAll(' ', '-')));
-    for (const anchor of expectedAnchors) {
-      if (!entryAnchors.has(anchor)) {
-        errors.push(`coverage (/reference/cli): missing entry for CLI command "${anchor}"`);
-      }
-    }
-    for (const entry of entryAnchors) {
-      if (!expectedAnchors.has(entry)) {
-        errors.push(`coverage (/reference/cli): stale CLI entry "${entry}"`);
-      }
-    }
-    const docFlags = new Set(extractTableKeys(cliPage.content).filter((k) => k.startsWith('--')));
-    const srcFlags = new Set(surface.cliFlags);
-    for (const flag of srcFlags) {
-      if (!docFlags.has(flag)) {
-        errors.push(`coverage (/reference/cli): missing CLI flag "${flag}"`);
-      }
-    }
-    for (const flag of docFlags) {
-      if (!srcFlags.has(flag)) {
-        errors.push(`coverage (/reference/cli): stale CLI flag "${flag}" not found in coral`);
-      }
-    }
-  }
-
-  // 2d. config.toml tables & keys (table-scoped, both ways) + coral-web env vars (both ways)
+  // 2c. config.toml tables & keys (table-scoped, both ways) + Run Executor & coral-web env vars (both ways)
   const cfgPage = requirePage('/reference/configuration');
   if (cfgPage) {
     const sections = sliceByHeadings(cfgPage);
@@ -975,6 +925,25 @@ export function checkCoverage(repoRoot, pagesByRoute, surface) {
             `coverage (/reference/configuration): stale key "${k}" in section #${sectionId} ([${table}])`,
           );
         }
+      }
+    }
+
+    // Standalone Run Executor env vars (both ways)
+    const reSlice = sections.get('run-executors') ?? '';
+    const docReEnvs = new Set(extractTableKeys(reSlice));
+    const srcReEnvs = new Set(surface.runExecutorEnvVars);
+    for (const envVar of srcReEnvs) {
+      if (!docReEnvs.has(envVar)) {
+        errors.push(
+          `coverage (/reference/configuration): missing Run Executor env var "${envVar}"`,
+        );
+      }
+    }
+    for (const envVar of docReEnvs) {
+      if (!srcReEnvs.has(envVar)) {
+        errors.push(
+          `coverage (/reference/configuration): stale Run Executor env var "${envVar}" not found in coral`,
+        );
       }
     }
 
@@ -1051,9 +1020,6 @@ export function checkCrossLinks(repoRoot, pages, surface) {
   }
   for (const sym of [...surface.hostGlobals, ...surface.builtinTools]) {
     exportToRefPage.set(sym, '/reference/program-runtime');
-  }
-  for (const cmd of surface.cliSubcommands.filter((c) => c !== 'coral')) {
-    exportToRefPage.set(cmd, '/reference/cli');
   }
   for (const metric of surface.metrics) {
     exportToRefPage.set(metric, '/reference/metrics');

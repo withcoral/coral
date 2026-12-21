@@ -174,10 +174,6 @@
 /quick-starts/shared-server#semantic-search
 /quick-starts/shared-server#upgrade-coral
 /quick-starts/shared-server#upgrade-from-coral-0-x
-/reference/cli
-/reference/cli#coral
-/reference/cli#coral-recover-owner
-/reference/cli#coral-run-executor
 /reference/configuration
 /reference/configuration#allow-coral-to-reach-the-store
 /reference/configuration#attribution-headers

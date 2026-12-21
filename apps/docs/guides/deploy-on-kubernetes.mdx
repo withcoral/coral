@@ -86,7 +86,7 @@ Each release is tested on Amazon EKS (with RDS and AWS Load Balancer Controller)
 
 ### Managing people with Built-in Sign-in {#managing-people-with-built-in-sign-in}
 
-Invite teammates and reset passwords from **Settings → Members** in the Coral UI. If no organization owner can sign in, run [`coral recover-owner`](/reference/cli#coral-recover-owner) inside a `coral` pod:
+Invite teammates and reset passwords from **Settings → Members** in the Coral UI. If no organization owner can sign in, run `coral recover-owner` inside a `coral` pod:
 
 ```shell
 kubectl exec -n coral deploy/coral -- coral recover-owner <owner-email>
@@ -251,7 +251,7 @@ By default (`runExecutors.enabled: true`), Run Executors run as locked-down non-
 
 - **Scaling:** Set `runExecutors.replicas` (default `2`), or enable `runExecutors.autoscaling.enabled: true` (`minReplicas: 2`, `maxReplicas: 8`, `targetCPUUtilizationPercentage: 70`; requires `metrics-server`).
 - **Drain grace:** `runExecutors.terminationGracePeriodSeconds` defaults to `960` (covers the 15-minute max run timeout plus 1 minute).
-- **Heaps and concurrency:** `runExecutors.maxRunsHeld` defaults to `8`. Override default heaps via `CORAL_RUN_EXECUTOR_EXECUTION_HEAP_BYTES` and `CORAL_RUN_EXECUTOR_COMPILER_HEAP_BYTES` in `runExecutors.extraEnv` (see [`coral run-executor`](/reference/cli#coral-run-executor)).
+- **Heaps and concurrency:** `runExecutors.maxRunsHeld` defaults to `8`. Override default heaps via `CORAL_RUN_EXECUTOR_EXECUTION_HEAP_BYTES` and `CORAL_RUN_EXECUTOR_COMPILER_HEAP_BYTES` in `runExecutors.extraEnv` (see [Run Executor variables](/reference/configuration#run-executors)).
 - **Egress NetworkPolicy:** Set `runExecutors.networkPolicy.enabled: true` to restrict Run Executor pods to `coral` port `14557` and DNS port `53` (requires a CNI enforcing NetworkPolicy). Customize DNS labels under `runExecutors.networkPolicy.dns`, and add `extraEgress` for NodeLocal DNSCache (`169.254.20.10/32` + `kube-dns` cluster IP) and your OpenTelemetry Collector (`4318/TCP`).
 - **Zero-downtime token rotation:** Add the new token key to the Secret → set `runExecutors.previousToken.key` to the new key and `helm upgrade --wait` → swap `runExecutors.token.key` and `runExecutors.previousToken.key` and `helm upgrade --wait` → wait for terminating Run Executor pods to finish → clear `runExecutors.previousToken.key: ""`, `helm upgrade`, and delete the old Secret key.
 
@@ -268,7 +268,7 @@ Default replicas (`2` each): `coral` (`500m` CPU, `2Gi` memory), `coral-web` (`2
 | M | 3 | 3 | 4 | 32 | 4 vCPU, 8 GiB | ~55 |
 | L | 4 | 4 | 8 | 64 | 8 vCPU, 16 GiB | ~70 |
 
-- **Run Executor memory:** The default `3Gi` limit covers `maxRunsHeld: 8` with default heaps (`128 MiB` program, `512 MiB` compiler); see [`coral run-executor`](/reference/cli#coral-run-executor) for the sizing formula. Add replicas before raising `maxRunsHeld`.
+- **Run Executor memory:** The default `3Gi` limit covers `maxRunsHeld: 8` with default heaps (`128 MiB` program, `512 MiB` compiler); see [Run Executor variables](/reference/configuration#run-executors) for the sizing formula. Add replicas before raising `maxRunsHeld`.
 - **Postgres connections:** allow `(coral replicas + 1) × 11` connections plus headroom; start with 20 GiB auto-growing storage.
 - **Envoy sidecar:** Round-robins `coral-web` gRPC calls across `coral` pods via `coral-headless`. Disable with `web.envoy.enabled: false` if your service mesh load-balances gRPC.
 - **Availability:** PodDisruptionBudgets and topology spread constraints are enabled by default; `nodeSelector` pins `kubernetes.io/arch: amd64`.
