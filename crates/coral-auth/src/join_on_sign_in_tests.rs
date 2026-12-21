@@ -18,10 +18,10 @@ use crate::{
     VerifiedLogin,
 };
 
-const ISSUER: &str = "https://idp.example.test";
-const PASSWORD: &str = "correct horse battery";
+pub(super) const ISSUER: &str = "https://idp.example.test";
+pub(super) const PASSWORD: &str = "correct horse battery";
 
-fn oidc_login<'a>(
+pub(super) fn oidc_login<'a>(
     subject: &'a str,
     name: Option<&'a str>,
     email: Option<&'a str>,
@@ -32,7 +32,7 @@ fn oidc_login<'a>(
         .with_profile(VerifiedUserProfile::new(name, email, email_verified, None))
 }
 
-fn name_id_login<'a>(
+pub(super) fn name_id_login<'a>(
     name_id: &'a str,
     name: Option<&'a str>,
     email: Option<&'a str>,
@@ -48,15 +48,15 @@ enum Protocol {
     NameId,
 }
 
-struct Harness {
-    fixture: TestDatabase,
-    owner: AuthenticatedUser,
-    workspace_id: coral_workspace::WorkspaceId,
-    hash: PasswordHash,
+pub(super) struct Harness {
+    pub(super) fixture: TestDatabase,
+    pub(super) owner: AuthenticatedUser,
+    pub(super) workspace_id: coral_workspace::WorkspaceId,
+    pub(super) hash: PasswordHash,
 }
 
 impl Harness {
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
         let db = fixture.database();
         let owner_sub = UserIdentifier::new(UserIdentifierKind::Subject, "owner-sub");
@@ -644,15 +644,16 @@ type ProfileRowSnapshot = (
 );
 
 #[derive(Debug, PartialEq, Eq)]
-struct DbSnapshot {
+pub(super) struct DbSnapshot {
     users: Vec<UserRowSnapshot>,
     identifiers: Vec<(String, String, String, i64)>,
     profiles: Vec<ProfileRowSnapshot>,
     memberships: Vec<(String, i64, String, i64, i64)>,
     credentials: Vec<(String, String, i64, i64, Option<i64>)>,
+    credential_links: Vec<(String, i64)>,
 }
 
-async fn db_snapshot(fixture: &TestDatabase) -> DbSnapshot {
+pub(super) async fn db_snapshot(fixture: &TestDatabase) -> DbSnapshot {
     let db = fixture.database();
     let mut snap = db.begin_read_snapshot().await.unwrap();
     let empty = || sea_query::Values(Vec::new());
@@ -696,6 +697,13 @@ async fn db_snapshot(fixture: &TestDatabase) -> DbSnapshot {
         )
         .await
         .unwrap();
+    let credential_links = snap
+        .fetch_all_sql(
+            "SELECT user_id, expires_at_unix_nanos FROM credential_links ORDER BY user_id",
+            empty(),
+        )
+        .await
+        .unwrap();
     snap.rollback().await.unwrap();
     DbSnapshot {
         users,
@@ -703,6 +711,7 @@ async fn db_snapshot(fixture: &TestDatabase) -> DbSnapshot {
         profiles,
         memberships,
         credentials,
+        credential_links,
     }
 }
 

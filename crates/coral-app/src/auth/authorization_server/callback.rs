@@ -14,7 +14,7 @@ use super::response::{TrustedRedirect, body_too_large, direct_error, direct_refu
 use super::{AuthorizationServerHttpState, sign_in_cookie};
 use coral_administration::LoginWorkflow;
 use coral_auth::authorization_codes::{AuthorizationGrant, CodeIssue};
-use coral_auth::{LoginProvisioning, LoginResolution, VerifiedLogin};
+use coral_auth::{DirectoryJoinConflict, LoginProvisioning, LoginResolution, VerifiedLogin};
 use coral_db::UnixNanos;
 use coral_sign_in::{
     Checked, ModeRequest, Named, PersonIdentifier, ProvenPerson, Refusal, RefusalCode,
@@ -269,12 +269,17 @@ pub(super) async fn issue_code(
 const ISSUER_MISMATCH_DESCRIPTION: &str = "this account is already registered under a different \
      identity provider; ask your Coral operator to reconcile the user directory";
 
+const DIRECTORY_JOIN_CONFLICT_DESCRIPTION: &str = "this sign-in could not be matched cleanly \
+     to a provisioned directory user; ask your Coral operator to reconcile the directory mapping";
+
 const NOT_INVITED: RefusalCode = refusal_code!("not_invited");
 
 /// Why a verified login could not be turned into an internal `user_id`.
 pub(super) enum ProvisioningFailure {
     /// The subject is already bound to a different issuer.
     IssuerMismatch,
+    /// Directory-first sign-in matching stopped on a case mismatch or identifier conflict.
+    DirectoryJoinConflict,
     /// Coral-side disablement cannot be undone by upstream sign-in.
     Disabled,
     /// Invite-only admission refused an uninvited first sign-in.
@@ -287,6 +292,9 @@ impl ProvisioningFailure {
     pub(super) fn into_error(self, trusted: &TrustedRedirect<'_>) -> Response {
         match self {
             Self::IssuerMismatch => trusted.error("access_denied", ISSUER_MISMATCH_DESCRIPTION),
+            Self::DirectoryJoinConflict => {
+                trusted.error("access_denied", DIRECTORY_JOIN_CONFLICT_DESCRIPTION)
+            }
             Self::Unavailable => trusted.error("server_error", "authorization failed"),
             Self::Disabled => trusted.error("access_denied", "access is disabled"),
             Self::NotInvited(now) => trusted.refused(&Refusal::new(NOT_INVITED, now)),
@@ -356,6 +364,10 @@ pub(super) fn map_provisioning(
             );
             Err(ProvisioningFailure::IssuerMismatch)
         }
+        Ok(LoginProvisioning::DirectoryJoinConflict(conflict)) => {
+            log_directory_join_conflict(&conflict);
+            Err(ProvisioningFailure::DirectoryJoinConflict)
+        }
         Err(error) => {
             tracing::warn!(
                 error.type = safe::kind(provisioning_error_code(&error)),
@@ -363,6 +375,45 @@ pub(super) fn map_provisioning(
             );
             Err(ProvisioningFailure::Unavailable)
         }
+    }
+}
+
+fn log_directory_join_conflict(conflict: &DirectoryJoinConflict) {
+    match conflict {
+        DirectoryJoinConflict::UserNameCaseMismatch(user_id) => tracing::warn!(
+            error.type = safe::kind(conflict.code()),
+            coral.local.user_id = %user_id,
+            "Sign-in refused a login whose identifier differed only in case from a \
+             Directory-managed user's directory_user_name; reconcile the Directory \
+             identifier mapping before this login can succeed"
+        ),
+        DirectoryJoinConflict::ExternalIdCaseMismatch(user_id) => tracing::warn!(
+            error.type = safe::kind(conflict.code()),
+            coral.local.user_id = %user_id,
+            "Sign-in refused a login whose identifier differed only in case from a \
+             Directory-managed user's directory_external_id; reconcile the Directory \
+             identifier mapping before this login can succeed"
+        ),
+        DirectoryJoinConflict::AmbiguousExternalId => tracing::warn!(
+            error.type = safe::kind(conflict.code()),
+            "Sign-in refused a login because multiple Directory-managed users hold \
+             case-equivalent directory_external_id values; reconcile the Directory \
+             identifier mapping before this login can succeed"
+        ),
+        DirectoryJoinConflict::ExistingSignInIdentifier(user_id) => tracing::warn!(
+            error.type = safe::kind(conflict.code()),
+            coral.local.user_id = %user_id,
+            "Sign-in refused a login because the matched Directory-managed user \
+             already holds another sign-in identifier of this kind; reconcile the \
+             Directory identifier mapping before this login can succeed"
+        ),
+        DirectoryJoinConflict::ConflictingUpstreamSubject(user_id) => tracing::warn!(
+            error.type = safe::kind(conflict.code()),
+            coral.local.user_id = %user_id,
+            "Sign-in refused a login because the matched Directory-managed user \
+             already holds a different upstream subject; reconcile the Directory \
+             identifier mapping before this login can succeed"
+        ),
     }
 }
 
@@ -1095,6 +1146,130 @@ mod tests {
             assert!(
                 !captured.contains(upstream),
                 "upstream identity must stay below info level: {captured}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn directory_join_conflict_fails_login_without_logging_upstream_identity() {
+        let server = MockServer::start().await;
+        mount_provider(&server, 200, 200, &nonce()).await;
+        let fixture = database().await;
+        let db = fixture.database();
+        let user_id = {
+            let mut tx = db.begin().await.unwrap();
+            let user_id = UserDirectory::create_preprovisioned_user_in_transaction(
+                &mut tx,
+                Some("Dir User"),
+                UnixNanos::new(1),
+            )
+            .await
+            .unwrap();
+            UserDirectory::set_directory_identifier_in_transaction(
+                &mut tx,
+                &user_id,
+                coral_auth::DirectoryIdentifierKind::UserName,
+                &UPSTREAM_SUBJECT.to_ascii_uppercase(),
+                UnixNanos::new(1),
+            )
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+            user_id
+        };
+        let mut app = state(&fixture, &server.uri());
+        let dir = UserDirectory::new(db.clone()).with_directory_join(
+            coral_auth::DirectoryIdentifierKind::UserName,
+            Arc::new(|| true),
+        );
+        app.login_workflow = coral_administration::LoginWorkflow::new(
+            db.clone(),
+            dir,
+            super::super::test_workspace_workflow(&db),
+        );
+        let rows_before = sign_in_rows(&fixture).await;
+
+        let (response, captured) =
+            callback_with_logs(app, &[("state", OIDC_STATE), ("code", PROVIDER_CODE)]).await;
+
+        let values = redirect_query(&response);
+        assert!(values.contains(&("error".into(), "access_denied".into())));
+        assert!(values.contains(&(
+            "error_description".into(),
+            DIRECTORY_JOIN_CONFLICT_DESCRIPTION.into()
+        )));
+        assert!(!values.iter().any(|(key, _value)| key == "code"));
+        assert_security(&response);
+        assert_eq!(sign_in_rows(&fixture).await, rows_before);
+        assert_logged_only_the_code(
+            &captured,
+            "directory_user_name_case_mismatch",
+            &[UPSTREAM_SUBJECT, server.uri().as_str()],
+        );
+        assert!(
+            captured.contains(&format!(" coral.local.user_id={user_id}")),
+            "operator log must name the conflicting Coral User ID locally: {captured}"
+        );
+        assert!(
+            captured.contains("reconcile"),
+            "an operator must be told how to resolve the Directory mapping: {captured}"
+        );
+    }
+
+    #[test]
+    fn map_provisioning_logs_each_directory_join_conflict_scenario() {
+        let uid = UserId::parse("11111111-1111-4111-8111-111111111111").unwrap();
+        let cases = [
+            (
+                DirectoryJoinConflict::UserNameCaseMismatch(uid.clone()),
+                "directory_user_name_case_mismatch",
+                "directory_user_name",
+                true,
+            ),
+            (
+                DirectoryJoinConflict::ExternalIdCaseMismatch(uid.clone()),
+                "directory_external_id_case_mismatch",
+                "directory_external_id",
+                true,
+            ),
+            (
+                DirectoryJoinConflict::AmbiguousExternalId,
+                "directory_external_id_ambiguous",
+                "multiple Directory-managed users",
+                false,
+            ),
+            (
+                DirectoryJoinConflict::ExistingSignInIdentifier(uid.clone()),
+                "directory_existing_sign_in_identifier",
+                "another sign-in identifier",
+                true,
+            ),
+            (
+                DirectoryJoinConflict::ConflictingUpstreamSubject(uid.clone()),
+                "directory_conflicting_upstream_subject",
+                "different upstream subject",
+                true,
+            ),
+        ];
+        for (conflict, expected_code, expected_phrase, expects_user_id) in cases {
+            let logs = CapturedLogs::default();
+            let _guard = tracing::subscriber::set_default(
+                tracing_subscriber::Registry::default().with(logs.clone()),
+            );
+            assert!(matches!(
+                map_provisioning(
+                    Ok(LoginProvisioning::DirectoryJoinConflict(conflict)),
+                    UnixNanos::new(1)
+                ),
+                Err(ProvisioningFailure::DirectoryJoinConflict)
+            ));
+            let captured = logs.captured();
+            assert_logged_only_the_code(&captured, expected_code, &[]);
+            assert!(captured.contains(expected_phrase), "{captured}");
+            assert_eq!(
+                captured.contains(&format!(" coral.local.user_id={uid}")),
+                expects_user_id,
+                "{captured}"
             );
         }
     }
