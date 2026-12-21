@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -8,6 +9,7 @@ const NAME_BYTES: usize = 64;
 const STACK_BYTES: usize = 16 * 1024;
 const ERROR_JSON_BYTES: usize = 8 * 1024;
 const TOOL_BODY_BYTES: usize = 1024;
+const UPSTREAM_PREVIEW_BYTES: usize = 256;
 
 /// An authored location in the existing Program error's stack.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,21 +58,251 @@ pub struct ProgramToolError {
     pub body_truncated: bool,
 }
 
-/// The status and bounded encoded `data` of one Tool Result.
-pub(crate) fn tool_outcome_excerpt(outcome_json: &str) -> (Option<u16>, Option<String>, bool) {
+/// Formats the display message and extracts the trusted status and bounded
+/// encoded `data` excerpt from one rejected Upstream Outcome.
+pub(crate) fn upstream_tool_summary<'a>(
+    code: &str,
+    base_message: &'a str,
+    outcome_json: &str,
+) -> (Cow<'a, str>, Option<u16>, Option<String>, bool) {
     let Ok(outcome) = serde_json::from_str::<serde_json::Value>(outcome_json) else {
-        return (None, None, false);
+        return (Cow::Borrowed(base_message), None, None, false);
     };
     let status = outcome
         .get("status")
         .and_then(serde_json::Value::as_u64)
         .and_then(|status| u16::try_from(status).ok());
-    let Some(body) = outcome.get("data").map(serde_json::Value::to_string) else {
-        return (status, None, false);
+    let raw_data_json = outcome.get("data").map(serde_json::Value::to_string);
+    let (body, body_truncated) = match &raw_data_json {
+        Some(raw) => {
+            let excerpt = prefix(raw, TOOL_BODY_BYTES);
+            (Some(excerpt.to_string()), excerpt.len() < raw.len())
+        }
+        None => (None, false),
     };
-    let excerpt = prefix(&body, TOOL_BODY_BYTES);
-    let truncated = excerpt.len() < body.len();
-    (status, Some(excerpt.to_string()), truncated)
+    let preview = extract_upstream_preview(code, &outcome, raw_data_json.as_deref());
+    let message = if status.is_none() && preview.is_empty() {
+        Cow::Borrowed(base_message)
+    } else {
+        let mut formatted = String::from(base_message);
+        if let Some(status) = status {
+            use std::fmt::Write as _;
+            let _written = write!(formatted, " (HTTP {status})");
+        }
+        if !preview.is_empty() {
+            formatted.push_str(": ");
+            formatted.push_str(&preview);
+        }
+        Cow::Owned(formatted)
+    };
+    (message, status, body, body_truncated)
+}
+
+fn extract_upstream_preview(
+    code: &str,
+    outcome: &serde_json::Value,
+    raw_data_json: Option<&str>,
+) -> String {
+    let preview = match outcome.get("data") {
+        Some(data) => match data {
+            serde_json::Value::Object(fields)
+                if fields.get("_tag").and_then(serde_json::Value::as_str)
+                    == Some("BinaryValue") =>
+            {
+                let summary = match (
+                    fields.get("mimeType").and_then(serde_json::Value::as_str),
+                    fields.get("byteLength").and_then(serde_json::Value::as_u64),
+                ) {
+                    (Some(mime_type), Some(byte_length)) => {
+                        format!("[binary {mime_type}, {byte_length} bytes]")
+                    }
+                    (Some(mime_type), None) => format!("[binary {mime_type}]"),
+                    (None, Some(byte_length)) => format!("[binary, {byte_length} bytes]"),
+                    (None, None) => "[binary]".to_string(),
+                };
+                bound_preview(&summary)
+            }
+            _ if outcome
+                .pointer("/metadata/kind")
+                .and_then(serde_json::Value::as_str)
+                == Some("mcp") =>
+            {
+                extract_mcp_preview(data)
+            }
+            serde_json::Value::String(text) => bound_preview(text),
+            serde_json::Value::Null => String::new(),
+            serde_json::Value::Bool(_)
+            | serde_json::Value::Number(_)
+            | serde_json::Value::Array(_)
+            | serde_json::Value::Object(_) => raw_data_json.map_or_default(bound_preview),
+        },
+        None => String::new(),
+    };
+    if !preview.is_empty() {
+        return preview;
+    }
+    if matches!(code, "undeclared_response" | "undecodable_response") {
+        return extract_decode_diagnostics_preview(outcome);
+    }
+    String::new()
+}
+
+fn extract_mcp_preview(data: &serde_json::Value) -> String {
+    if let Some(blocks) = data.get("content").and_then(serde_json::Value::as_array) {
+        let mut preview = PreviewBuilder::new();
+        for block in blocks {
+            let text = match block.get("type").and_then(serde_json::Value::as_str) {
+                Some("text") => block.get("text").and_then(serde_json::Value::as_str),
+                Some("resource") => block
+                    .get("resource")
+                    .and_then(|resource| resource.get("text"))
+                    .and_then(serde_json::Value::as_str),
+                _ => None,
+            };
+            if let Some(text) = text {
+                preview.push_segment(text, " ");
+            }
+        }
+        if !preview.is_empty() {
+            return preview.finish();
+        }
+    }
+    if let Some(structured) = data
+        .get("structuredContent")
+        .filter(|value| !value.is_null())
+    {
+        return bound_preview(&structured.to_string());
+    }
+    String::new()
+}
+
+fn extract_decode_diagnostics_preview(outcome: &serde_json::Value) -> String {
+    let Some(diagnostics) = outcome
+        .pointer("/metadata/decodeDiagnostics")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return String::new();
+    };
+    let mut preview = PreviewBuilder::new();
+    for diagnostic in diagnostics {
+        if let Some(message) = diagnostic
+            .get("message")
+            .and_then(serde_json::Value::as_str)
+        {
+            preview.push_segment(message, "; ");
+        }
+    }
+    preview.finish()
+}
+
+fn bound_preview(raw: &str) -> String {
+    let mut preview = PreviewBuilder::new();
+    preview.push_segment(raw, "");
+    preview.finish()
+}
+
+/// Normalizes and bounds upstream preview text to at most
+/// `UPSTREAM_PREVIEW_BYTES` UTF-8 bytes without allocating proportional to a
+/// large upstream response body.
+struct PreviewBuilder {
+    out: String,
+    truncated: bool,
+}
+
+impl PreviewBuilder {
+    const fn new() -> Self {
+        Self {
+            out: String::new(),
+            truncated: false,
+        }
+    }
+
+    fn push_segment(&mut self, raw: &str, separator: &str) {
+        if self.truncated {
+            return;
+        }
+        let mut chars = raw.chars().peekable();
+        while chars
+            .peek()
+            .is_some_and(|&character| is_preview_control(character) || character.is_whitespace())
+        {
+            chars.next();
+        }
+        if chars.peek().is_none() {
+            return;
+        }
+
+        if !self.out.is_empty() && !separator.is_empty() {
+            self.push_bounded(separator);
+            if self.truncated {
+                return;
+            }
+        }
+
+        let mut in_control = false;
+        let mut trailing_spaces = String::new();
+        for character in chars {
+            if is_preview_control(character) {
+                in_control = true;
+                continue;
+            }
+            if character.is_whitespace() {
+                if in_control {
+                    trailing_spaces.push(' ');
+                    in_control = false;
+                }
+                if self.out.len() + trailing_spaces.len() <= UPSTREAM_PREVIEW_BYTES {
+                    trailing_spaces.push(character);
+                }
+                continue;
+            }
+            if in_control {
+                trailing_spaces.push(' ');
+                in_control = false;
+            }
+            if !trailing_spaces.is_empty() {
+                self.push_bounded(&trailing_spaces);
+                trailing_spaces.clear();
+                if self.truncated {
+                    return;
+                }
+            }
+            if self.out.len() + character.len_utf8() > UPSTREAM_PREVIEW_BYTES {
+                self.truncated = true;
+                return;
+            }
+            self.out.push(character);
+        }
+    }
+
+    fn push_bounded(&mut self, text: &str) {
+        for character in text.chars() {
+            if self.out.len() + character.len_utf8() > UPSTREAM_PREVIEW_BYTES {
+                self.truncated = true;
+                return;
+            }
+            self.out.push(character);
+        }
+    }
+
+    const fn is_empty(&self) -> bool {
+        self.out.is_empty()
+    }
+
+    fn finish(mut self) -> String {
+        if self.truncated {
+            self.out.truncate(
+                self.out
+                    .floor_char_boundary(UPSTREAM_PREVIEW_BYTES - '…'.len_utf8()),
+            );
+            self.out.push('…');
+        }
+        self.out
+    }
+}
+
+const fn is_preview_control(character: char) -> bool {
+    character.is_control() || matches!(character, '\u{2028}' | '\u{2029}')
 }
 
 /// Bounded isolate-visible error retained for authorized Run readers, never telemetry.

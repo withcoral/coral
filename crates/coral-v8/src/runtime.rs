@@ -1337,13 +1337,22 @@ fn reject_tool_error(
             .tool_error_factory
             .clone()?;
         let factory = v8::Local::new(scope, factory);
+        let (display_message, status, body, body_truncated) = match outcome_json {
+            Some(outcome_json) => {
+                crate::program_error::upstream_tool_summary(code, message, outcome_json)
+            }
+            None => (std::borrow::Cow::Borrowed(message), None, None, false),
+        };
         let code = v8::String::new(scope, code)?;
-        let message_value = v8::String::new(scope, message)?;
+        let message_value = v8::String::new(scope, &display_message)?;
         let trace: v8::Local<v8::Value> = match trace_id {
             Some(trace_id) => v8::String::new(scope, trace_id)?.into(),
             None => v8::undefined(scope).into(),
         };
-        let stack = v8::String::new(scope, &format!("ToolError: {message}\n{call_stack}"))?;
+        let stack = v8::String::new(
+            scope,
+            &format!("ToolError: {display_message}\n{call_stack}"),
+        )?;
         let outcome: v8::Local<v8::Value> = match outcome_json {
             Some(outcome_json) => parse_tool_result(scope, outcome_json)?,
             None => v8::undefined(scope).into(),
@@ -1372,10 +1381,6 @@ fn reject_tool_error(
         )?;
         let object = v8::Local::<v8::Object>::try_from(exception).ok()?;
         let key = tool_fields_key(scope)?;
-        let (status, body, body_truncated) = outcome_json.map_or(
-            (None, None, false),
-            crate::program_error::tool_outcome_excerpt,
-        );
         let status: v8::Local<v8::Value> = match status {
             Some(status) => v8::Integer::new_from_unsigned(scope, u32::from(status)).into(),
             None => v8::undefined(scope).into(),

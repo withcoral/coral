@@ -32,10 +32,15 @@ struct BodyScope {
 
 impl BodyScope {
     async fn new(user: &str) -> Self {
-        let upstream = Arc::new(BlockingUpstream::new(HttpOutcome::new(
-            200,
-            serde_json::json!({ "temperature": 21 }),
-        )));
+        Self::with_outcome(
+            user,
+            HttpOutcome::new(200, serde_json::json!({ "temperature": 21 })),
+        )
+        .await
+    }
+
+    async fn with_outcome(user: &str, outcome: HttpOutcome) -> Self {
+        let upstream = Arc::new(BlockingUpstream::new(outcome));
         let mut fixture = TestModules::with_upstream(
             Arc::new(
                 crate::engine::V8ProgramEngine::new(crate::IsolateLimits::default())
@@ -949,4 +954,100 @@ async fn a_run_that_ends_while_a_call_waits_for_its_children_ends_it_as_run_term
     );
     let canceled = cancel.await.expect("join").expect("cancel the Run");
     assert_eq!(canceled.state(), RunState::Canceled);
+}
+
+// Catches: raw NUL bytes from a plain-text upstream error leaking into
+// `ToolError.message`, which would break PostgreSQL `TEXT` inserts for
+// `program_run_events.log_message` (`console.log(error)`) and
+// `tool_invocations.failure_message` (an uncaught throw from a Private Tool).
+#[tokio::test]
+async fn upstream_error_with_nul_bytes_persists_in_logs_and_private_tool_failures() {
+    let scope = BodyScope::with_outcome(
+        "user:nul-tool-error",
+        HttpOutcome::new(400, serde_json::json!("bad\0query\r\nline2")),
+    )
+    .await;
+    scope.upstream.release();
+    scope
+        .save(
+            "weather.forward",
+            "async () => {
+                try { return await coral.providers.weather.getForecast(); }
+                catch (error) { console.log(error); throw error; }
+            }",
+        )
+        .await;
+
+    let run = scope
+        .start(
+            &scope.fixture.runs,
+            submission(
+                "try { await coral.private.weather.forward(); return 'unexpected'; } catch (error) { return error; }",
+            ),
+        )
+        .await;
+    let terminal = scope.terminal(&run).await;
+
+    let expected_message = "The upstream service returned an error (HTTP 400): bad query line2";
+    let RunTerminalOutcome::Succeeded {
+        final_value: FinalValue::Present(final_value),
+    } = terminal.terminal_outcome().expect("terminal outcome")
+    else {
+        panic!("expected caught ToolError to serialize as Final Value: {terminal:?}");
+    };
+    assert_eq!(
+        final_value.as_json().get("name"),
+        Some(&serde_json::json!("ToolError"))
+    );
+    assert_eq!(
+        final_value.as_json().get("code"),
+        Some(&serde_json::json!("error_response"))
+    );
+    assert_eq!(
+        final_value.as_json().get("status"),
+        Some(&serde_json::json!(400))
+    );
+    assert_eq!(
+        final_value.as_json().get("message"),
+        Some(&serde_json::json!(expected_message))
+    );
+    assert_eq!(
+        final_value.as_json().get("data"),
+        Some(&serde_json::json!("bad\0query\r\nline2"))
+    );
+
+    let events = retained_events(
+        &scope.fixture.runs,
+        &scope.tool.principal,
+        &scope.tool.workspace_id,
+        terminal.run_id(),
+    )
+    .await;
+    assert!(
+        events.iter().any(|event| matches!(
+            event.kind(),
+            RunEventKind::ProgramLogged { message, .. }
+                if message == &format!("ToolError: {expected_message}")
+        )),
+        "expected sanitized ProgramLogged event: {events:?}"
+    );
+
+    let rows = scope.rows(&run).await;
+    let forward = rows
+        .iter()
+        .find(|row| row.call_path == "coral.private.weather.forward")
+        .expect("Private Tool invocation row");
+    let detail = scope
+        .fixture
+        .runs
+        .inspect_invocation(&scope.tool.principal, &scope.tool.workspace_id, &forward.id)
+        .await
+        .expect("inspect Private Tool invocation");
+    assert_eq!(
+        detail.outcome,
+        Some(crate::InvocationOutcome::CoralFailure {
+            code: "tool_failed".to_string(),
+            message: expected_message.to_string(),
+        })
+    );
 }

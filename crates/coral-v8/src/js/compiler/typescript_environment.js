@@ -48,6 +48,16 @@ declare namespace coral {
     readonly metadata?: unknown;
     /** For \`tool_not_found\`, up to 3 Call Paths you can call, nearest first. */
     readonly suggestions?: readonly string[];
+    toJSON(): {
+      name: string;
+      message: string;
+      code: string;
+      traceId?: string;
+      status?: number;
+      data?: unknown;
+      metadata?: unknown;
+      suggestions?: readonly string[];
+    };
   }
 }
 
