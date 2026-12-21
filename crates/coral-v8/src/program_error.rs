@@ -58,15 +58,34 @@ pub struct ProgramToolError {
     pub body_truncated: bool,
 }
 
+/// Display message and trusted private fields derived from a Tool rejection.
+pub(crate) struct UpstreamToolSummary<'a> {
+    pub(crate) message: Cow<'a, str>,
+    pub(crate) status: Option<u16>,
+    pub(crate) body: Option<String>,
+    pub(crate) body_truncated: bool,
+}
+
+impl<'a> UpstreamToolSummary<'a> {
+    pub(crate) const fn from_base(base_message: &'a str) -> Self {
+        Self {
+            message: Cow::Borrowed(base_message),
+            status: None,
+            body: None,
+            body_truncated: false,
+        }
+    }
+}
+
 /// Formats the display message and extracts the trusted status and bounded
 /// encoded `data` excerpt from one rejected Upstream Outcome.
 pub(crate) fn upstream_tool_summary<'a>(
     code: &str,
     base_message: &'a str,
     outcome_json: &str,
-) -> (Cow<'a, str>, Option<u16>, Option<String>, bool) {
+) -> UpstreamToolSummary<'a> {
     let Ok(outcome) = serde_json::from_str::<serde_json::Value>(outcome_json) else {
-        return (Cow::Borrowed(base_message), None, None, false);
+        return UpstreamToolSummary::from_base(base_message);
     };
     let status = outcome
         .get("status")
@@ -95,7 +114,12 @@ pub(crate) fn upstream_tool_summary<'a>(
         }
         Cow::Owned(formatted)
     };
-    (message, status, body, body_truncated)
+    UpstreamToolSummary {
+        message,
+        status,
+        body,
+        body_truncated,
+    }
 }
 
 fn extract_upstream_preview(
@@ -240,49 +264,52 @@ impl PreviewBuilder {
         }
 
         let mut in_control = false;
-        let mut trailing_spaces = String::new();
+        let mut pending_whitespace = String::new();
         for character in chars {
             if is_preview_control(character) {
                 in_control = true;
                 continue;
             }
-            if character.is_whitespace() {
-                if in_control {
-                    trailing_spaces.push(' ');
-                    in_control = false;
+            if in_control {
+                if self.out.len() + pending_whitespace.len() <= UPSTREAM_PREVIEW_BYTES {
+                    pending_whitespace.push(' ');
                 }
-                if self.out.len() + trailing_spaces.len() <= UPSTREAM_PREVIEW_BYTES {
-                    trailing_spaces.push(character);
+                in_control = false;
+            }
+            if character.is_whitespace() {
+                if self.out.len() + pending_whitespace.len() <= UPSTREAM_PREVIEW_BYTES {
+                    pending_whitespace.push(character);
                 }
                 continue;
             }
-            if in_control {
-                trailing_spaces.push(' ');
-                in_control = false;
-            }
-            if !trailing_spaces.is_empty() {
-                self.push_bounded(&trailing_spaces);
-                trailing_spaces.clear();
+            if !pending_whitespace.is_empty() {
+                self.push_bounded(&pending_whitespace);
+                pending_whitespace.clear();
                 if self.truncated {
                     return;
                 }
             }
-            if self.out.len() + character.len_utf8() > UPSTREAM_PREVIEW_BYTES {
-                self.truncated = true;
+            if !self.push_char(character) {
                 return;
             }
-            self.out.push(character);
         }
     }
 
     fn push_bounded(&mut self, text: &str) {
         for character in text.chars() {
-            if self.out.len() + character.len_utf8() > UPSTREAM_PREVIEW_BYTES {
-                self.truncated = true;
+            if !self.push_char(character) {
                 return;
             }
-            self.out.push(character);
         }
+    }
+
+    fn push_char(&mut self, character: char) -> bool {
+        if self.out.len() + character.len_utf8() > UPSTREAM_PREVIEW_BYTES {
+            self.truncated = true;
+            return false;
+        }
+        self.out.push(character);
+        true
     }
 
     const fn is_empty(&self) -> bool {

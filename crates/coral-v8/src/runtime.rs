@@ -1337,21 +1337,21 @@ fn reject_tool_error(
             .tool_error_factory
             .clone()?;
         let factory = v8::Local::new(scope, factory);
-        let (display_message, status, body, body_truncated) = match outcome_json {
+        let summary = match outcome_json {
             Some(outcome_json) => {
                 crate::program_error::upstream_tool_summary(code, message, outcome_json)
             }
-            None => (std::borrow::Cow::Borrowed(message), None, None, false),
+            None => crate::program_error::UpstreamToolSummary::from_base(message),
         };
         let code = v8::String::new(scope, code)?;
-        let message_value = v8::String::new(scope, &display_message)?;
+        let message_value = v8::String::new(scope, &summary.message)?;
         let trace: v8::Local<v8::Value> = match trace_id {
             Some(trace_id) => v8::String::new(scope, trace_id)?.into(),
             None => v8::undefined(scope).into(),
         };
         let stack = v8::String::new(
             scope,
-            &format!("ToolError: {display_message}\n{call_stack}"),
+            &format!("ToolError: {}\n{call_stack}", summary.message),
         )?;
         let outcome: v8::Local<v8::Value> = match outcome_json {
             Some(outcome_json) => parse_tool_result(scope, outcome_json)?,
@@ -1381,15 +1381,15 @@ fn reject_tool_error(
         )?;
         let object = v8::Local::<v8::Object>::try_from(exception).ok()?;
         let key = tool_fields_key(scope)?;
-        let status: v8::Local<v8::Value> = match status {
+        let status: v8::Local<v8::Value> = match summary.status {
             Some(status) => v8::Integer::new_from_unsigned(scope, u32::from(status)).into(),
             None => v8::undefined(scope).into(),
         };
-        let body: v8::Local<v8::Value> = match body {
+        let body: v8::Local<v8::Value> = match summary.body {
             Some(body) => v8::String::new(scope, &body)?.into(),
             None => v8::undefined(scope).into(),
         };
-        let body_truncated = v8::Boolean::new(scope, body_truncated).into();
+        let body_truncated = v8::Boolean::new(scope, summary.body_truncated).into();
         let fields = v8::Array::new_with_elements(
             scope,
             &[code.into(), trace, status, body, body_truncated],

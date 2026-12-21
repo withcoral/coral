@@ -1726,6 +1726,28 @@ fn upstream_tool_error_message_formats_status_and_bounded_preview() {
             r#"The upstream service returned an error (HTTP 400): {"error":"bad query"}"#.to_string(),
         ),
         (
+            "http json array with number and boolean",
+            "error_response",
+            "The upstream service returned an error",
+            serde_json::json!({
+                "status": 422,
+                "data": [1, false, "invalid"],
+                "metadata": {"kind": "http", "mediaType": "application/json"},
+            }),
+            r#"The upstream service returned an error (HTTP 422): [1,false,"invalid"]"#.to_string(),
+        ),
+        (
+            "http trailing alternating control and space trims without truncating",
+            "error_response",
+            "The upstream service returned an error",
+            serde_json::json!({
+                "status": 400,
+                "data": format!("{}{}", "a".repeat(256), "\n ".repeat(512)),
+                "metadata": {"kind": "http", "mediaType": "text/plain"},
+            }),
+            format!("The upstream service returned an error (HTTP 400): {}", "a".repeat(256)),
+        ),
+        (
             "http null body omits preview",
             "error_response",
             "The upstream service returned an error",
