@@ -86,6 +86,18 @@ impl From<DirectoryIdentifierKind> for UserIdentifierKind {
     }
 }
 
+/// A case-insensitive sign-in identifier lookup hit, carrying the exact
+/// stored bytes so callers can distinguish exact byte-for-byte matches from
+/// case mismatches or ambiguous candidates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignInIdentifierMatch {
+    /// Stable Coral User ID holding the sign-in identifier.
+    pub user_id: UserId,
+    /// Exact sign-in identifier bytes stored in `user_identifiers` (or legacy
+    /// `users.subject`).
+    pub value: String,
+}
+
 /// A case-insensitive `directory_user_name` lookup hit, carrying the exact
 /// stored bytes so callers can distinguish exact matches from case mismatches.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -212,6 +224,18 @@ pub(crate) async fn find_directory_user_name(
     value: &str,
 ) -> Result<Option<DirectoryUserNameMatch>, Error> {
     repository::find_directory_user_name(executor, value).await
+}
+
+/// Case-insensitively finds every User holding a stored sign-in identifier of
+/// `kind` (`Subject` or `NameId`) matching `value` under Rust Unicode
+/// `str::to_lowercase()`, returning each holder's `UserId` and stored exact
+/// bytes. Non-sign-in kinds return an empty list.
+pub(crate) async fn find_sign_in_candidates(
+    tx: &mut Transaction<'_>,
+    kind: UserIdentifierKind,
+    value: &str,
+) -> Result<Vec<SignInIdentifierMatch>, Error> {
+    repository::find_sign_in_candidates(tx, kind, value).await
 }
 
 /// Whether `user_id` holds any User Identifier in the store (sign-in or Directory).
