@@ -1,11 +1,11 @@
 ---
 title: "Editions"
-description: "Reference comparing Community Edition and Enterprise Edition, License kinds, AWS Marketplace Agreements, and source builds."
+description: "Reference comparing Community Edition and Enterprise Edition, license kinds, AWS Marketplace agreements, and source builds."
 ---
 
 import { EnterpriseBadge } from "/snippets/enterprise-badge.jsx";
 
-Coral ships two editions in the same official container image: the open-source **Community Edition** (Apache 2.0, also used by Coral Desktop) and the **Enterprise Edition**, enabled on a self-hosted server with a signed **License** ([`[license]`](/reference/configuration#license)) or an **AWS Marketplace Agreement** ([`[license.aws_marketplace]`](/reference/configuration#license-aws_marketplace)). The <EnterpriseBadge /> badge marks features and configuration keys that require the Enterprise Edition.
+Coral ships two editions in the same official container image: the open-source **Community Edition** (Apache 2.0, also used by Coral Desktop) and the **Enterprise Edition**, enabled on a self-hosted server with a signed **license** ([`[license]`](/reference/configuration#license)) or an **AWS Marketplace agreement** ([`[license.aws_marketplace]`](/reference/configuration#license-aws_marketplace)). The <EnterpriseBadge /> badge marks features and configuration keys that require the Enterprise Edition.
 
 ## Compare editions {#compare-the-editions}
 
@@ -21,58 +21,58 @@ Coral ships two editions in the same official container image: the open-source *
 | External [secret stores](/reference/configuration#secret_stores): HashiCorp Vault / OpenBao (`kv-v2`) and AWS Secrets Manager (`aws-secrets-manager`) | No | Yes |
 | [SAML 2.0 sign-in](/reference/configuration#sign-in-with-saml) (`mode = "saml"`) | No | Yes |
 
-To buy a License or request an evaluation, [contact us](https://withcoral.com/contact).
+To buy a license or request an evaluation, [contact us](https://withcoral.com/contact).
 
-## Enable with a License {#turn-on-the-enterprise-edition}
+## Enable with a license {#turn-on-the-enterprise-edition}
 
-A signed License works completely offline and checks nothing over the network. Store your single-line License in an environment variable such as `CORAL_LICENSE`, configure [`[license]`](/reference/configuration#license) in `config.toml`, and restart Coral:
+A signed license works completely offline and checks nothing over the network. Store your single-line license in an environment variable such as `CORAL_LICENSE`, configure [`[license]`](/reference/configuration#license) in `config.toml`, and restart Coral:
 
 ```toml
 [license]
 key_env = "CORAL_LICENSE"
 ```
 
-At startup, Coral logs the customer name and expiry date. If the License is invalid, Coral refuses to start and names `license` in the error.
+At startup, Coral logs the customer name and expiry date. If the license is invalid, Coral refuses to start and names `license` in the error.
 
 ## Enable with AWS Marketplace {#aws-marketplace}
 
-An AWS Marketplace Agreement from the Coral Enterprise Edition listing enables the Enterprise Edition without a License via [`[license.aws_marketplace]`](/reference/configuration#license-aws_marketplace).
+An AWS Marketplace agreement from the Coral Enterprise Edition listing enables the Enterprise Edition without a license via [`[license.aws_marketplace]`](/reference/configuration#license-aws_marketplace).
 
 - At startup and periodically afterward, one Coral instance checks your agreement with AWS License Manager and stores the agreement end date in Coral's database.
 - See [Install from AWS Marketplace](/guides/install-from-aws-marketplace) for IAM and network prerequisites.
-- Covers every Coral build released on or before the agreement's end date, like a Commercial License.
+- Covers every Coral build released on or before the agreement's end date, like a commercial license.
 - Renewals take effect automatically without restarting. As the end date approaches, Coral logs a warning at startup and on each check.
-- If a startup check fails, Coral starts using the last saved end date if it covers the build. Otherwise Coral refuses to start. A refused Marketplace setting (such as a wrong product ID) stops startup even when a saved end date or a License covers the build.
+- If a startup check fails, Coral starts using the last saved end date if it covers the build. Otherwise Coral refuses to start. A refused Marketplace setting (such as a wrong product ID) stops startup even when a saved end date or a license covers the build.
 
-## Kinds of License {#kinds-of-license}
+## Kinds of license {#kinds-of-license}
 
-Every License is either a Commercial License or an Evaluation License.
+Every license is either a commercial license or an evaluation license.
 
-### Commercial License {#commercial-license}
+### Commercial license {#commercial-license}
 
-- Covers every Coral build whose release date is on or before the License's expiry date, regardless of the current clock.
+- Covers every Coral build whose release date is on or before the license's expiry date, regardless of the current clock.
 - Covered builds continue running as Enterprise Edition after expiry; newer builds refuse to start until you renew.
 - Logs a warning at startup as expiry approaches.
 
-### Evaluation License {#evaluation-license}
+### Evaluation license {#evaluation-license}
 
 - Enables the Enterprise Edition only until the end of its expiry date (UTC) on the clock and only for builds released on or before that date.
-- When the expiry passes on the clock, every running Coral instance stops and refuses to restart with that License.
+- When the expiry passes on the clock, every running Coral instance stops and refuses to restart with that license.
 - Logs the expiry date as a warning at every startup.
 
-## Running without a License {#run-without-a-license}
+## Running without a license {#run-without-a-license}
 
-Without a License or Marketplace Agreement, official builds run as the Community Edition and delete no configuration or data:
+Without a license or marketplace agreement, official builds run as the Community Edition and delete no configuration or data:
 
 - **[Secret stores](/learn/access-control#secret-stores):** `kv-v2` and `aws-secrets-manager` stores appear as **Needs Enterprise** and fail reads while preserving grants and references.
 - **[SAML sign-in](/learn/architecture#sign-in):** `mode = "saml"` starts with a warning, returns `404` on `/auth/saml/metadata`, and refuses sign-ins with `saml_needs_enterprise`.
 
-Adding a valid License and restarting restores both features.
+Adding a valid license and restarting restores both features.
 
 ## Building from source {#build-coral-from-source}
 
-A plain `cargo build` builds the Apache 2.0 `coral` binary without Enterprise Features:
+A plain `cargo build` builds the Apache 2.0 `coral` binary without enterprise features:
 
 - External secret store kinds appear as **Not in this build**.
 - `mode = "saml"` is not compiled in, so Coral refuses to start with it.
-- Source builds do not accept Coral-signed Licenses. Use an official released build for the Enterprise Edition.
+- Source builds do not accept Coral-signed licenses. Use an official released build for the Enterprise Edition.

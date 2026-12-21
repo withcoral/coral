@@ -18,7 +18,7 @@ Configure [`[auth.provider]`](/reference/configuration#auth-provider) to sign us
 Skip this section on a brand-new deployment. While `mode = "built-in"` is still active:
 
 1. **Verify every email in Settings → Members.** Fix wrong addresses with **Change email** so invited members who never set a password match by verified email.
-2. **Confirm every organization owner can sign in.** Test email + password sign-in in a private window. Issue a Credential Link from **Settings → Members** or run [`coral recover-owner`](/reference/cli#coral-recover-owner) while `mode = "built-in"` is still active.
+2. **Confirm every organization owner can sign in.** Test email + password sign-in in a private window. Issue a credential link from **Settings → Members** or run [`coral recover-owner`](/reference/cli#coral-recover-owner) while `mode = "built-in"` is still active.
 
 ## Sign in with OIDC {#sign-in-with-oidc}
 
@@ -172,7 +172,7 @@ Requires the [Enterprise Edition](/reference/editions) on Coral 1.14.0+, shared 
 
 ## First sign-in after migrating {#first-sign-in-after-the-move}
 
-- **Users with a password** see **Link your existing account** once and enter their previous Coral email and password to join their existing user, retiring the password and any unused Credential Link.
+- **Users with a password** see **Link your existing account** once and enter their previous Coral email and password to join their existing user, retiring the password and any unused credential link.
 - **New users** select **Continue as a new user** (never choose this if you have an existing Coral user; users cannot be merged).
 - **Invited users without a password** join automatically when their verified email matches.
 - **Signed-in users** stay signed in until their [sign-in](/learn/architecture#sign-in) expires.
@@ -197,7 +197,7 @@ Coral logs every refusal at `warn` with `error.type` set to the code and shows t
 
 | Code | Cause | Fix |
 | --- | --- | --- |
-| `saml_needs_enterprise` | Running Community Edition without a License. | Configure [`[license]`](/reference/configuration#license) and restart. |
+| `saml_needs_enterprise` | Running Community Edition without a license. | Configure [`[license]`](/reference/configuration#license) and restart. |
 | `saml_no_sign_in` | Expired, replayed, cross-browser, or cookie-blocked sign-in. | Restart sign-in in the same browser; confirm HTTPS and shared [`[auth.session]`](/reference/configuration#auth-session) signing key across Coral instances. |
 | `saml_not_requested` | Identity-provider-initiated POST without [`[listeners.web]`](/reference/configuration#listeners-web). | Set `[listeners.web].public_url` or start sign-in from Coral. |
 | `saml_malformed` | Invalid HTTP-POST `SAMLResponse`, XML, or missing `AuthnStatement`. | Use SAML 2.0 HTTP-POST with one unencrypted assertion. |

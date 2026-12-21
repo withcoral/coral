@@ -36,7 +36,7 @@ Each release is tested on Amazon EKS (with RDS and AWS Load Balancer Controller)
     | `CORAL_OIDC_CLIENT_SECRET` | Optional; omit for `built-in` or `saml` |
     | `CORAL_WEB_SESSION_SECRET` | `openssl rand -hex 32` |
     | `CORAL_RUN_EXECUTOR_TOKEN` | `openssl rand -hex 32` (≥ 32 chars; omit when `runExecutors.enabled: false`) |
-    | `CORAL_LICENSE` | Optional [Enterprise Edition](/reference/editions) License (`secrets.license.enabled: true`) |
+    | `CORAL_LICENSE` | Optional [Enterprise Edition](/reference/editions) license (`secrets.license.enabled: true`) |
 
     ```shell
     kubectl -n coral create secret generic coral \

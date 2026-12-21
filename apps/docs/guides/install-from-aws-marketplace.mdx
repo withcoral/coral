@@ -175,4 +175,4 @@ If Enterprise Coral fails to start, inspect `kubectl -n coral logs deployment/co
 | `license.aws_marketplace.region` is missing or invalid. | Set `config.license.aws_marketplace.region` (or pod `AWS_REGION`) to a commercial, China, or GovCloud region name. |
 | Agreement ended before this build's release date. | Renew the agreement or roll back to a build released on or before the end date. |
 
-If policy forbids calling AWS License Manager, [contact us](https://withcoral.com/contact) for an offline License ([`[license]`](/reference/configuration#license)). To switch back to the Community Edition, upgrade with the Community chart, remove `config.license.aws_marketplace`, and set `coral.serviceAccount.create: false` with `coral.serviceAccount.name: coral`.
+If policy forbids calling AWS License Manager, [contact us](https://withcoral.com/contact) for an offline license ([`[license]`](/reference/configuration#license)). To switch back to the Community Edition, upgrade with the Community chart, remove `config.license.aws_marketplace`, and set `coral.serviceAccount.create: false` with `coral.serviceAccount.name: coral`.

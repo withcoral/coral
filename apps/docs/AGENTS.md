@@ -5,7 +5,7 @@
 - Document public behavior and the minimum operational knowledge that readers
   need. Prefer the best existing page over a new page, and do not publish
   internal agent process.
-- The site is organized into **Quick starts** (Desktop app and Shared server),
+- The site is organized into **Quick starts** (Shared server and Desktop app),
   **Learn** (concepts in learning-graph order with one home per fact),
   **Guides** (single-task instructions), and **Reference** (hand-written entries
   checked against source).
@@ -19,11 +19,11 @@
 - Public terminology conventions (faithful to `GLOSSARY.md` senses):
   - Lowercase core nouns: `workspace`, `provider`, `tool`, `program`, `run`,
     `task`, `account`, `account setting`, `secret store`, `custom tool`,
-    `private tool`, `shared tool`, `agent`, `agent API key`, `usage reports`.
+    `private tool`, `shared tool`, `agent`, `agent API key`, `usage reports`,
+    `credential link`, `license`, `enterprise features`, `marketplace agreement`.
   - Capitalized proper product names and UI labels: `Coral UI`, `Allow`, `Ask`,
-    `Block`, `Built-in Sign-in`, `Credential Link`, `Run Executor`,
-    `Universal Search`, `Community Edition`, `Enterprise Edition`,
-    `Enterprise Features`, `License`, `Marketplace Agreement`.
+    `Block`, `Built-in Sign-in`, `Run Executor`, `Universal Search`,
+    `Community Edition`, `Enterprise Edition`.
 - Run `make docs-checks` after editing docs or public config/CLI/MCP/metric
   surfaces. When adding, renaming, or moving pages or headings, run
   `node scripts/check-docs.mjs --write-urls` to update `apps/docs/urls.txt`, and

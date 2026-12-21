@@ -147,7 +147,7 @@ Controls GitHub release checks shown to [organization owners](/learn/access-cont
 
 ### `[license]` {#license}
 
-Enables the [Enterprise Edition](/reference/editions) with a signed License.
+Enables the [Enterprise Edition](/reference/editions) with a signed license.
 
 ```toml
 [license]
@@ -156,14 +156,14 @@ key_env = "CORAL_LICENSE"
 
 | Key | Description | Required | Default |
 | --- | --- | --- | --- |
-| `key` | Inline single-line License string. Mutually exclusive with `key_env`. | Yes, if `key_env` unset | N/A |
-| `key_env` | Env var holding the License string. Prefer over `key`. Mutually exclusive with `key`. | Yes, if `key` unset | N/A |
+| `key` | Inline single-line license string. Mutually exclusive with `key_env`. | Yes, if `key_env` unset | N/A |
+| `key_env` | Env var holding the license string. Prefer over `key`. Mutually exclusive with `key`. | Yes, if `key` unset | N/A |
 
 ### `[license.aws_marketplace]` {#license-aws_marketplace}
 
 <div id="license-awsmarketplace" />
 
-Enables the [Enterprise Edition](/reference/editions#aws-marketplace) from an AWS Marketplace Agreement. See [Install from AWS Marketplace](/guides/install-from-aws-marketplace).
+Enables the [Enterprise Edition](/reference/editions#aws-marketplace) from an AWS Marketplace agreement. See [Install from AWS Marketplace](/guides/install-from-aws-marketplace).
 
 ```toml
 [license.aws_marketplace]

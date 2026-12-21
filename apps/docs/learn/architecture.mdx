@@ -11,7 +11,7 @@ A shared deployment needs to authenticate people on day one without requiring an
 
 A shared Coral server runs exactly one sign-in mode at a time, configured under [`[auth.provider]`](/reference/configuration#auth-provider):
 
-- **Built-in Sign-in (`mode = "built-in"`)**: Coral verifies passwords itself using one-way hashes, with no external identity provider. On first boot, Coral logs a one-time claim link for the first organization owner. Owners invite teammates or reset passwords by generating a single-use **Credential Link** (Coral sends no email). If no owner can sign in, an operator runs [`coral recover-owner`](/reference/cli#coral-recover-owner) on the host.
+- **Built-in Sign-in (`mode = "built-in"`)**: Coral verifies passwords itself using one-way hashes, with no external identity provider. On first boot, Coral logs a one-time claim link for the first organization owner. Owners invite teammates or reset passwords by generating a single-use **credential link** (Coral sends no email). If no owner can sign in, an operator runs [`coral recover-owner`](/reference/cli#coral-recover-owner) on the host.
 - **OIDC (`mode = "oidc"`)**: signs users in through any OIDC identity provider (such as Okta, Google Workspace, or WorkOS) in every edition.
 - **SAML 2.0 (`mode = "saml"`)**: signs users in through SAML 2.0 in the Enterprise Edition.
 
