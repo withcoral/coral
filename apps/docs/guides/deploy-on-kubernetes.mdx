@@ -13,7 +13,7 @@ Install Coral in a Kubernetes cluster with Coral's Helm chart (`coral`, `coral-w
 ## Prerequisites {#prerequisites}
 
 - **Kubernetes 1.35+** and **Helm 3.8+** (`amd64` nodes).
-- **Postgres** with `pg_trgm` and, when semantic search is enabled, `pgvector` 0.7+. Coral creates the `vector` extension if its database role has permission; otherwise create it first or set `config.search.semantic_search_enabled: false`. Coral requires `sslmode=verify-full`; for a private CA see [Postgres with a private CA](#postgres-with-a-private-ca).
+- **Postgres** with `pg_trgm` and, when semantic search is enabled, `pgvector` 0.7+. Coral creates missing `pg_trgm` and `vector` extensions at startup if its database role has permission; otherwise create them first or set `config.search.semantic_search_enabled: false`. On Azure Database for PostgreSQL Flexible Server, allowlist `PG_TRGM` (and `VECTOR`, unless `config.search.semantic_search_enabled` is `false`) in `azure.extensions` before a member of `azure_pg_admin` runs `CREATE EXTENSION` or Coral starts with a role in `azure_pg_admin` (see [Semantic search](/learn/workspaces-and-providers#semantic-search)). Coral requires `sslmode=verify-full`; for a private CA see [Postgres with a private CA](#postgres-with-a-private-ca).
 - **Routing and TLS** for `<coral-host>`, `auth.<coral-host>`, and `mcp.<coral-host>` (see [Routing](#routing)).
 
 Each release is tested on Amazon EKS (with RDS and AWS Load Balancer Controller) and on `kind`. GKE and AKS are not release-tested.
