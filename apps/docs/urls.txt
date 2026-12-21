@@ -125,6 +125,10 @@
 /learn/access-control#user-roles
 /learn/access-control#workspace-roles
 /learn/architecture
+/learn/architecture#credential-isolation
+/learn/architecture#data-residency
+/learn/architecture#deployment-integrity
+/learn/architecture#enforcement-and-isolation
 /learn/architecture#next-steps
 /learn/architecture#outbound-policy
 /learn/architecture#run-executors

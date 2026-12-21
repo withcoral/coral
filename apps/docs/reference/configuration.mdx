@@ -265,7 +265,7 @@ role_arn = "arn:aws:iam::111122223333:role/coral-prod-secrets"
 <div id="metrics" />
 <div id="concurrency-bottlenecks" />
 
-Configures OpenTelemetry export for traces, logs, and [metrics](/reference/metrics). See [Architecture](/learn/architecture).
+Configures OpenTelemetry export for traces, logs, and [metrics](/reference/metrics). See [Security and architecture](/learn/architecture#data-residency).
 
 | Key | Description | Required | Default |
 | --- | --- | --- | --- |
@@ -383,7 +383,7 @@ Optional OIDC-only section requiring claims on the upstream OIDC access token. S
 
 ### `[database]` {#database}
 
-Selects Coral's storage backend. See [Architecture](/learn/architecture).
+Selects Coral's storage backend. See [Security and architecture](/learn/architecture#deployment-integrity).
 
 | Key | Description | Required | Default |
 | --- | --- | --- | --- |

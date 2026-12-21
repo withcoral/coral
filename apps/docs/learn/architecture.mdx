@@ -1,25 +1,53 @@
 ---
-title: "Architecture"
-description: "How Coral isolates untrusted program execution in Run Executors and restricts outbound network access."
+title: "Security and architecture"
+description: "How Coral isolates untrusted program execution, protects credentials, enforces policy at dispatch, blocks SSRF, and preserves data residency."
 ---
 
-Running Coral for a team adds two core isolation concerns: how untrusted TypeScript runs safely at scale, and what networks Coral may reach.
+Giving AI agents access to internal APIs and production tools introduces a specific threat model: prompt injection, untrusted code execution, credential leakage, and SSRF. Coral's architecture isolates each layer so a compromised prompt or agent cannot reach secrets, bypass approvals, or probe private networks.
 
-## Run Executors {#run-executors}
+## Execution isolation and Run Executors {#run-executors}
 
 Executing user- and agent-authored TypeScript inside the same process that holds database connections and provider credentials expands the blast radius of a V8 bug or runaway script.
 
-Coral never starts a V8 isolate inside the `coral` server process. Every compilation and [program](/learn/programs-and-runs#programs) execution happens inside a **Run Executor** ([`coral run-executor`](/reference/cli#coral-run-executor)):
+Coral never starts a V8 isolate inside the `coral` server process. Every compilation and [program](/learn/programs-and-runs#programs) execution runs inside a **Run Executor** ([`coral run-executor`](/reference/cli#coral-run-executor)):
 
-- **Isolation.** A Run Executor holds no database connection and no provider credentials. It holds only its link token back to Coral. Each run executes in a fresh V8 isolate bounded by heap, output, and optional CPU-time limits. Compilation runs in a separate compiler-only isolate.
-- **Local vs. standalone.** By default (`local_run_executors = true` in [`[runtime]`](/reference/configuration#runtime)), Coral spawns Run Executors as local child processes. On Kubernetes or hardened servers, set `local_run_executors = false` and run [`coral run-executor`](/reference/cli#coral-run-executor) in separate pods or containers dialing [`[listeners.run_executor]`](/reference/configuration#listeners-run_executor).
-- **Resilience.** Any Coral instance can admit Run Executors and serve MCP requests. If a Run Executor loses its link to one Coral instance, it reconnects to another instance without ending the running program.
+- **Process and isolate boundaries.** A Run Executor holds no database connection and no provider credentials—only its link token back to Coral. Each run executes in a fresh V8 isolate with no filesystem, direct network, Node/DOM APIs, or dynamic code evaluation, bounded by heap, output, and optional CPU-time limits. Compilation runs in a separate compiler-only isolate.
+- **Local vs. standalone.** By default (`local_run_executors = true` in [`[runtime]`](/reference/configuration#runtime)), Coral spawns Run Executors as local child processes. On Kubernetes or hardened servers, set `local_run_executors = false` and run [`coral run-executor`](/reference/cli#coral-run-executor) in separate non-root, read-only-rootfs pods dialing [`[listeners.run_executor]`](/reference/configuration#listeners-run_executor), with an optional egress `NetworkPolicy` restricting them to Coral and DNS.
+- **Resilience.** Any Coral instance can admit Run Executors and serve MCP requests. If a Run Executor loses its link to one Coral instance, it reconnects to another without ending the running program.
+
+## Credential isolation and encryption {#credential-isolation}
+
+Storing API tokens in local MCP configs or agent environments exposes secrets to prompts, logs, and every process on the host.
+
+- **Zero secret exposure to agents.** Programs and MCP clients never receive upstream tokens or API keys. Coral injects credentials only when dispatching an upstream call from the server process.
+- **Encryption at rest and external secret stores.** Stored [provider accounts](/learn/access-control#account-setting) are encrypted at rest with a customer-managed key configured in [`[credentials]`](/reference/configuration#credentials). With external [secret stores](/learn/access-control#secret-stores) (environment variables, HashiCorp Vault / OpenBao, or AWS Secrets Manager in [`[[secret_stores]]`](/reference/configuration#secret_stores)), Coral reads secrets at call time and never stores a copy in its database.
+
+## Dispatch-time enforcement and tenant boundaries {#enforcement-and-isolation}
+
+Gateways that check permissions once at session start or rely on cached rules fail open when access is revoked mid-flight.
+
+- **Live policy enforcement.** Immediately before every upstream call, Coral's [policy enforcement point](/learn/access-control#policy-enforcement-point) rechecks live database state—membership, workspace state, principal status, provider lifecycle, [tool policy](/learn/access-control#tool-policy), account compatibility, and approval decision. A revocation that commits before dispatch always wins, even after an approval was granted.
+- **Human-only approvals.** Tools set to **Ask** pause for a human decision in the [Coral UI](/learn/programs-and-runs#coral-ui). Agents and assistants can never self-approve, and each approval authorizes only that exact invocation and its arguments.
+- **Tenant and user isolation.** Every run is attributed to one authenticated [principal](/learn/access-control#principals) inside one [workspace](/learn/workspaces-and-providers#workspaces). Users cannot inspect another user's private runs, accounts, or private tools, and organization ownership grants no implicit access inside any workspace.
 
 ## Outbound network policy {#outbound-policy}
 
 A workspace owner on a shared server can add a custom provider by URL. Without network controls, a provider URL could probe internal services or cloud metadata endpoints.
 
-[`[outbound]`](/reference/configuration#outbound) controls whether Coral may reach loopback addresses (`loopback`) and non-public networks (`private_networks`). On shared servers (with [`[auth]`](/reference/configuration#auth) enabled), both default to `deny`. On desktop and local installs (without [`[auth]`](/reference/configuration#auth)), both default to `http-and-https`. See [`[outbound]`](/reference/configuration#outbound) for all policy values and proxy behavior.
+[`[outbound]`](/reference/configuration#outbound) controls whether Coral may reach loopback addresses (`loopback`) and non-public networks (`private_networks`). On shared servers (with [`[auth]`](/reference/configuration#auth) enabled), both default to `deny`, public destinations always require HTTPS, and Coral ignores proxy environment variables for provider and secret-store reads. On desktop and local installs (without [`[auth]`](/reference/configuration#auth)), both default to `http-and-https`. See [`[outbound]`](/reference/configuration#outbound) for all policy values.
+
+## Data residency, auditability, and safe telemetry {#data-residency}
+
+Security teams need a complete record of agent actions and clear guarantees on what leaves their network.
+
+- **Self-hosted data residency.** Programs, tool arguments, tool results, credentials, and run history stay on your infrastructure. Even [semantic search](/learn/workspaces-and-providers#semantic-search) embeds tool metadata locally inside Coral—no tool schemas or queries are sent to external embedding APIs.
+- **Durable audit trail.** Coral records every run, tool invocation, principal, and approval decision in your database. Enable `attribution_headers` under [`[outbound]`](/reference/configuration#outbound) to attach `Coral-Run-Id` and `Coral-Invocation-Id` headers on same-origin upstream calls.
+- **Safe signals.** OpenTelemetry [metrics](/reference/metrics) exported via [`[otel]`](/reference/configuration#otel) omit identifiers, provider names, call paths, and URLs, and Web Push [notifications](/learn/access-control#notifications) carry only safe labels and a link—never tool arguments or credentials. Anonymous usage reporting can be inspected or disabled under [Usage data](/reference/configuration#usage-data).
+
+## Deployment and supply-chain integrity {#deployment-integrity}
+
+- **Signed artifacts and air-gapped deploys.** Official container images (`coral`, `coral-web`, `coral-run-executor`) and the Helm chart are signed with keyless `cosign` and published with pinned digests for offline mirroring (see [Deploy on Kubernetes](/guides/deploy-on-kubernetes#verify-the-chart-and-images)).
+- **Transport and session security.** Coral exposes stateless Streamable HTTP MCP with no server-side MCP session state, requires HTTPS for public auth, web, and MCP origins, signs auth tokens with a customer-managed P-256 key, and requires `sslmode=verify-full` for network Postgres connections.
 
 ## Next steps
 
