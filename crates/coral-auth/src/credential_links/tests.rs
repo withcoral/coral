@@ -1458,3 +1458,29 @@ async fn directory_identifier_users_remain_credential_link_eligible_and_keep_pro
             .await;
     }
 }
+
+// Catches: `credential_links::delete_in_transaction` leaving a live link usable
+// or failing when called with no link present.
+#[tokio::test]
+async fn delete_in_transaction_retires_live_link_and_is_idempotent() {
+    let fixture = Fixture::new().await;
+    let db = fixture.database.database();
+    let user = fixture.invite("delete.link@example.test").await;
+    let link = fixture.create(&user).await;
+
+    let mut tx = db.begin().await.unwrap();
+    super::delete_in_transaction(&mut tx, &user).await.unwrap();
+    super::delete_in_transaction(&mut tx, &user).await.unwrap();
+    tx.commit().await.unwrap();
+
+    assert!(matches!(
+        super::inspect(
+            &db,
+            link.value.expose(),
+            CredentialLinkEligibility::AnyMember,
+            fixture.clock.now(),
+        )
+        .await,
+        Err(CredentialLinkError::InvalidLink)
+    ));
+}

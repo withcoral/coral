@@ -57,12 +57,14 @@ mod user_identifiers;
 pub mod user_tokens;
 
 pub use authentication::{AuthenticationError, PrincipalAuthentication, WorkspaceFixedBy};
+pub use repository::DirectoryUserMetadata;
 pub use session::{IssuedAccessToken, SessionTokenError, SessionTokenIssuer};
 pub use user_identifiers::{
     DirectoryIdentifierError, DirectoryIdentifierKind, DirectoryUserNameMatch,
-    StoredDirectoryIdentifiers, UserIdentifier, UserIdentifierKind,
+    SignInIdentifierMatch, StoredDirectoryIdentifiers, UserIdentifier, UserIdentifierKind,
 };
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use coral_db::{Database, Transaction, UnixNanos};
@@ -603,6 +605,24 @@ impl Error {
             Self::Database(_) | Self::CorruptData(_) => None,
         }
     }
+}
+
+/// Composable `eq` predicates combined with `AND` for listing visible
+/// Directory-managed Users.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DirectoryUserFilter {
+    /// Case-insensitive `directory_user_name` filter.
+    pub user_name: Option<String>,
+    /// Case-insensitive primary-email filter (`user_profiles.email_key`).
+    pub email: Option<String>,
+    /// Byte-exact `directory_external_id` filter.
+    pub external_id: Option<String>,
+    /// Exact Coral `UserId` filter. Kept as a raw string rather than
+    /// [`UserId`] so an inbound filter carrying a non-UUID value matches zero
+    /// Users instead of failing parse.
+    pub user_id: Option<String>,
+    /// Active (`!upstream_disabled`) state filter.
+    pub active: Option<bool>,
 }
 
 /// One current Organization Membership alongside its safe profile and
@@ -1304,6 +1324,143 @@ impl UserDirectory {
         })
     }
 
+    /// Reads the active Identity Provider sign-in identifier of `kind` for
+    /// `user_id` inside `tx`, obeying ADR 0047: checks `user_identifiers`
+    /// first, falling back on a missing OIDC `Subject` to an unlinked
+    /// `users.subject` row only when `user_id` holds no stored sign-in
+    /// identifier yet. Non-sign-in kinds (`DirectoryUserName`,
+    /// `DirectoryExternalId`) return `Ok(None)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a persistence or corrupt-data error.
+    pub async fn active_sign_in_identifier_in_transaction(
+        tx: &mut Transaction<'_>,
+        user_id: &UserId,
+        kind: UserIdentifierKind,
+    ) -> Result<Option<String>, Error> {
+        if !kind.is_sign_in_identifier() {
+            return Ok(None);
+        }
+        let mut subject = None;
+        let mut name_id = None;
+        for (stored_kind, value) in user_identifiers::list_for_user(&mut *tx, user_id).await? {
+            match stored_kind {
+                UserIdentifierKind::Subject => subject = Some(value),
+                UserIdentifierKind::NameId => name_id = Some(value),
+                UserIdentifierKind::DirectoryUserName | UserIdentifierKind::DirectoryExternalId => {
+                }
+            }
+        }
+        match kind {
+            UserIdentifierKind::NameId => Ok(name_id),
+            UserIdentifierKind::Subject => {
+                if subject.is_some() || name_id.is_some() {
+                    return Ok(subject);
+                }
+                match repository::upstream_subject(&mut *tx, user_id).await? {
+                    repository::StoredUpstreamSubject::Present(upstream) => {
+                        Ok(Some(upstream.subject))
+                    }
+                    repository::StoredUpstreamSubject::Absent
+                    | repository::StoredUpstreamSubject::MissingRow => Ok(None),
+                    repository::StoredUpstreamSubject::Corrupt => Err(Error::CorruptData(
+                        "authentication directory row holds only one of issuer or subject"
+                            .to_string(),
+                    )),
+                }
+            }
+            UserIdentifierKind::DirectoryUserName | UserIdentifierKind::DirectoryExternalId => {
+                Ok(None)
+            }
+        }
+    }
+
+    /// Reads the OIDC issuer (`users.issuer`) stored for `user_id` inside `tx`,
+    /// returning `None` for non-OIDC Users (ADR 0047).
+    ///
+    /// # Errors
+    ///
+    /// Returns a persistence or corrupt-data error.
+    pub async fn oidc_issuer_in_transaction(
+        tx: &mut Transaction<'_>,
+        user_id: &UserId,
+    ) -> Result<Option<String>, Error> {
+        match repository::upstream_subject(&mut *tx, user_id).await? {
+            repository::StoredUpstreamSubject::Present(upstream) => Ok(Some(upstream.issuer)),
+            repository::StoredUpstreamSubject::Absent
+            | repository::StoredUpstreamSubject::MissingRow => Ok(None),
+            repository::StoredUpstreamSubject::Corrupt => Err(Error::CorruptData(
+                "authentication directory row holds only one of issuer or subject".to_string(),
+            )),
+        }
+    }
+
+    /// Links `user_id`'s legacy `users.subject` into `user_identifiers` when
+    /// `user_id` holds no stored sign-in identifier yet (ADR 0047), returning
+    /// `true` when a new `subject` row was linked.
+    ///
+    /// # Errors
+    ///
+    /// Returns a persistence or corrupt-data error.
+    pub async fn ensure_legacy_subject_linked_in_transaction(
+        tx: &mut Transaction<'_>,
+        user_id: &UserId,
+        linked_at: UnixNanos,
+    ) -> Result<bool, Error> {
+        if user_identifiers::has_any_sign_in(&mut *tx, user_id).await? {
+            return Ok(false);
+        }
+        let upstream = match repository::upstream_subject(&mut *tx, user_id).await? {
+            repository::StoredUpstreamSubject::Present(upstream) => upstream,
+            repository::StoredUpstreamSubject::Absent
+            | repository::StoredUpstreamSubject::MissingRow => return Ok(false),
+            repository::StoredUpstreamSubject::Corrupt => {
+                return Err(Error::CorruptData(
+                    "authentication directory row holds only one of issuer or subject".to_string(),
+                ));
+            }
+        };
+        let identifier = UserIdentifier::new(UserIdentifierKind::Subject, &upstream.subject);
+        match user_identifiers::link(tx, identifier, user_id, linked_at).await? {
+            user_identifiers::LinkOutcome::Linked => Ok(true),
+            user_identifiers::LinkOutcome::AlreadyLinked => Ok(false),
+            user_identifiers::LinkOutcome::HeldBy(_)
+            | user_identifiers::LinkOutcome::UserHoldsAnother => Err(Error::CorruptData(
+                "legacy users.subject conflicts with an existing user_identifiers row".to_string(),
+            )),
+        }
+    }
+
+    /// Counts and reads one offset/limit page of visible Directory-managed
+    /// current (`removed = 0`) Organization Memberships matching `filter` in
+    /// deterministic `UserId` byte order inside `tx`.
+    ///
+    /// # Errors
+    ///
+    /// Returns persistence or corrupt-data failures.
+    pub async fn list_visible_directory_memberships_in_transaction(
+        tx: &mut Transaction<'_>,
+        filter: &DirectoryUserFilter,
+        offset: u64,
+        limit: u64,
+    ) -> Result<(u64, Vec<OrganizationMembership>), Error> {
+        repository::list_visible_directory_memberships_query(tx, filter, offset, limit).await
+    }
+
+    /// Reads auth-owned creation timestamps and stored Directory identifiers
+    /// for `users` in one statement inside `tx`.
+    ///
+    /// # Errors
+    ///
+    /// Returns persistence or corrupt-data failures.
+    pub async fn directory_user_metadata_among_in_transaction(
+        tx: &mut Transaction<'_>,
+        users: &[&UserId],
+    ) -> Result<HashMap<UserId, DirectoryUserMetadata>, Error> {
+        repository::directory_user_metadata_among(tx, users).await
+    }
+
     /// Reads the Directory identifiers (`directory_user_name`,
     /// `directory_external_id`) stored for `user_id` inside `tx`.
     ///
@@ -1381,6 +1538,40 @@ impl UserDirectory {
         value: &str,
     ) -> Result<Option<DirectoryUserNameMatch>, Error> {
         user_identifiers::find_directory_user_name(&mut *tx, value).await
+    }
+
+    /// Case-insensitively finds every Coral User holding a sign-in identifier
+    /// of `kind` (`Subject`, including unlinked legacy `users.subject` rows,
+    /// or `NameId`) matching `value` under Unicode `str::to_lowercase()`,
+    /// returning each holder's `UserId` and stored exact bytes so Directory
+    /// adoption can require one unambiguous byte-for-byte match (ADR 0049).
+    /// Non-sign-in kinds (`DirectoryUserName`, `DirectoryExternalId`) return
+    /// an empty list.
+    ///
+    /// # Errors
+    ///
+    /// Returns a persistence or corrupt-data error.
+    pub async fn find_sign_in_identifier_candidates_in_transaction(
+        tx: &mut Transaction<'_>,
+        kind: UserIdentifierKind,
+        value: &str,
+    ) -> Result<Vec<SignInIdentifierMatch>, Error> {
+        if !kind.is_sign_in_identifier() {
+            return Ok(Vec::new());
+        }
+        let mut matches = user_identifiers::find_sign_in_candidates(tx, kind, value).await?;
+        if kind == UserIdentifierKind::Subject {
+            let legacy = repository::find_unlinked_subject_candidates(tx, value).await?;
+            matches.extend(legacy);
+        }
+        matches.sort_by(|left, right| {
+            left.user_id
+                .as_str()
+                .cmp(right.user_id.as_str())
+                .then_with(|| left.value.cmp(&right.value))
+        });
+        matches.dedup();
+        Ok(matches)
     }
 
     /// Whether `user_id` holds any Directory identifier (`directory_user_name`
