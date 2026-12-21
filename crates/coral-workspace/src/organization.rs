@@ -17,7 +17,10 @@ pub use member_email::{
     EmailAdmission, EmailChanges, FirstOwnerProfile, InviteMode, ProfileNameChanges,
 };
 
-pub use repository::{current_memberships_query, restrict_current_members};
+pub use repository::{
+    DirectoryMembershipFilter, current_memberships_query, directory_memberships_page_query,
+    restrict_current_members,
+};
 
 pub(crate) use repository::{
     current_member_ids, enabled_member_total, removed_member_ids, user_enabled_expr,
@@ -308,6 +311,22 @@ pub struct OrganizationLifecycleEvent {
     pub trace_id: crate::TraceId,
 }
 
+/// State of a User's Organization Membership, read while holding its row
+/// exclusively in the caller's transaction via
+/// [`OrganizationModule::hold_membership_state_in_transaction`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OrganizationMembershipState {
+    /// The User holds a current (`removed = 0`) Organization Membership.
+    Current(OrganizationMembership),
+    /// The User's Organization Membership was removed (`removed = 1`).
+    Removed {
+        /// Whether the upstream directory suspended the User.
+        upstream_disabled: bool,
+    },
+    /// No Organization Membership record exists for the User.
+    Absent,
+}
+
 /// Whether a Directory provisioning mode is configured in this deployment.
 ///
 /// While [`Self::Configured`], the Directory alone controls the profile of each
@@ -514,6 +533,83 @@ impl OrganizationModule {
         user_id: &UserId,
     ) -> Result<(), Error> {
         hold_user(tx, user_id).await.map(|_held| ())
+    }
+
+    /// Holds `user_id`'s Organization Membership record (current or removed)
+    /// exclusively through the caller's commit and reports its state.
+    ///
+    /// The caller must hold [`Self::hold_profile_updates_in_transaction`]
+    /// before taking User row holds when combining with Organization
+    /// administration or sign-in provisioning; never commits independently.
+    ///
+    /// # Errors
+    ///
+    /// Returns persistence or corrupt-data failures.
+    pub async fn hold_membership_state_in_transaction(
+        tx: &mut Transaction<'_>,
+        user_id: &UserId,
+    ) -> Result<OrganizationMembershipState, Error> {
+        Ok(match repository::hold_authority(tx, user_id).await? {
+            Some(repository::HeldAuthority::Current(membership)) => {
+                OrganizationMembershipState::Current(membership)
+            }
+            Some(repository::HeldAuthority::Removed {
+                upstream_disabled, ..
+            }) => OrganizationMembershipState::Removed { upstream_disabled },
+            None => OrganizationMembershipState::Absent,
+        })
+    }
+
+    /// Creates a fresh `Member` Organization Membership for a new Directory
+    /// User or re-adds an Owner-removed (`removed = 1`) User onto their
+    /// preserved `user_id` as a fresh `Member` (`removed = 0`,
+    /// `upstream_disabled = !active`), bumping `revision` on re-add and
+    /// recording an `organization_membership.created` lifecycle event
+    /// attributed to Coral's internal lifecycle actor (`coral:lifecycle`).
+    ///
+    /// The caller must hold [`Self::hold_profile_updates_in_transaction`]
+    /// first; never commits independently.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::MembershipAlreadyExists`] when `user_id` already holds
+    /// a current (`removed = 0`) Organization Membership,
+    /// [`Error::OrganizationAuthorityConflict`] when the authority row changes
+    /// concurrently, or a persistence or corrupt-data failure.
+    pub async fn create_or_readd_directory_member_in_transaction(
+        tx: &mut Transaction<'_>,
+        user_id: &UserId,
+        active: bool,
+        occurred_at: UnixNanos,
+        trace_id: &TraceId,
+    ) -> Result<OrganizationMembership, Error> {
+        let upstream_disabled = !active;
+        let context = upstream_lifecycle_context(occurred_at, trace_id.clone());
+        match repository::hold_authority(tx, user_id).await? {
+            None => {
+                if !repository::insert_membership_with_state_if_absent(
+                    tx,
+                    user_id,
+                    OrganizationRole::Member,
+                    upstream_disabled,
+                )
+                .await?
+                {
+                    return Err(Error::OrganizationAuthorityConflict);
+                }
+            }
+            Some(repository::HeldAuthority::Removed { revision, .. }) => {
+                let next = next_version(revision)?;
+                repository::readd_directory_member(tx, user_id, upstream_disabled, next.get())
+                    .await?;
+            }
+            Some(repository::HeldAuthority::Current(_)) => {
+                return Err(Error::MembershipAlreadyExists);
+            }
+        }
+        repository::record_event(tx, &context, user_id, &OrganizationLifecycleAction::Created)
+            .await?;
+        read_membership(tx, user_id).await
     }
 
     /// Authorizes `actor` as a current enabled Organization Owner and holds
@@ -887,6 +983,20 @@ impl OrganizationModule {
                 (membership, profile)
             })
             .collect())
+    }
+
+    /// Reads the latest `organization_lifecycle_events.occurred_at_unix_nanos`
+    /// for each User among `users` that has at least one event, in one
+    /// statement inside `tx`.
+    ///
+    /// # Errors
+    ///
+    /// Returns persistence or corrupt-data failures.
+    pub async fn latest_lifecycle_event_times_in_transaction(
+        tx: &mut Transaction<'_>,
+        users: &[&UserId],
+    ) -> Result<std::collections::HashMap<UserId, UnixNanos>, Error> {
+        repository::latest_lifecycle_event_times(tx, users).await
     }
 
     /// Lists safe Organization administration evidence for a current Owner.

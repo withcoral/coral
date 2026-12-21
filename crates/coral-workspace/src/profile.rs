@@ -81,32 +81,57 @@ pub struct DirectoryUserProfile {
 }
 
 impl DirectoryUserProfile {
+    /// Derives the fallback display name from structured `given_name` and
+    /// `family_name` by trimming each and joining non-empty parts with a single
+    /// space.
+    #[must_use]
+    pub fn derived_display_name(
+        given_name: Option<&str>,
+        family_name: Option<&str>,
+    ) -> Option<String> {
+        let given = given_name.map(str::trim).filter(|value| !value.is_empty());
+        let family = family_name.map(str::trim).filter(|value| !value.is_empty());
+        match (given, family) {
+            (Some(given), Some(family)) => Some(format!("{given} {family}")),
+            (Some(given), None) => Some(given.to_owned()),
+            (None, Some(family)) => Some(family.to_owned()),
+            (None, None) => None,
+        }
+    }
+
     /// Trims and validates structured Directory profile fields.
     ///
     /// Display `name` uses `display_name` when non-empty after trimming,
     /// falling back to joining non-empty `given_name` and `family_name` with a
-    /// single space (or `None` when all name fields are absent).
+    /// single space (or `None` when all name fields are absent). A supplied
+    /// `display_name` that matches the derived `"given_name family_name"`
+    /// round-trips cleanly even when the combined form exceeds
+    /// [`MAX_PROFILE_NAME_CHARS`].
     ///
     /// # Errors
     ///
     /// Returns [`Error::InvalidInput`] if any name field contains control
-    /// characters or exceeds [`MAX_PROFILE_NAME_CHARS`] Unicode scalar values,
-    /// or if a supplied `email` is not a valid email address.
+    /// characters or exceeds [`MAX_PROFILE_NAME_CHARS`] Unicode scalar values
+    /// (unless `display_name` equals the derived structured name), or if a
+    /// supplied `email` is not a valid email address.
     pub fn parse(
         display_name: Option<&str>,
         given_name: Option<&str>,
         family_name: Option<&str>,
         email: Option<&str>,
     ) -> Result<Self, Error> {
-        let display_name = parse_optional_name(display_name, "name")?;
         let given_name = parse_optional_name(given_name, "given name")?;
         let family_name = parse_optional_name(family_name, "family name")?;
-        let name = display_name.or_else(|| match (given_name.as_deref(), family_name.as_deref()) {
-            (Some(given), Some(family)) => Some(format!("{given} {family}")),
-            (Some(given), None) => Some(given.to_owned()),
-            (None, Some(family)) => Some(family.to_owned()),
-            (None, None) => None,
-        });
+        let derived = Self::derived_display_name(given_name.as_deref(), family_name.as_deref());
+        let display_name = match display_name {
+            Some(raw)
+                if !raw.chars().any(char::is_control) && derived.as_deref() == Some(raw.trim()) =>
+            {
+                derived.clone()
+            }
+            other => parse_optional_name(other, "name")?,
+        };
+        let name = display_name.or(derived);
         let (email, email_key) = match email {
             Some(written) => {
                 let (text, key) = parse_email(written)?;

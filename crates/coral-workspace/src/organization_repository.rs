@@ -1,8 +1,12 @@
 //! Organization persistence mechanics. All operations join the caller's transaction;
 //! authority policy, sequencing, and commit/rollback belong to `OrganizationModule`.
 
+use std::collections::HashMap;
+
 use coral_db::{DatabaseSystem, Transaction, UnixNanos, Version};
-use sea_query::{CaseStatement, Expr, ExprTrait as _, Iden, IntoColumnRef, OnConflict, Query};
+use sea_query::{
+    Alias, CaseStatement, Expr, ExprTrait as _, Iden, IntoColumnRef, OnConflict, Order, Query,
+};
 
 use super::{
     DirectoryUserChange, InviteMode, OrganizationLifecycleAction, OrganizationLifecycleEvent,
@@ -44,6 +48,15 @@ pub(super) async fn insert_membership_if_absent(
     user_id: &UserId,
     role: OrganizationRole,
 ) -> Result<bool, Error> {
+    insert_membership_with_state_if_absent(tx, user_id, role, false).await
+}
+
+pub(super) async fn insert_membership_with_state_if_absent(
+    tx: &mut Transaction<'_>,
+    user_id: &UserId,
+    role: OrganizationRole,
+    upstream_disabled: bool,
+) -> Result<bool, Error> {
     let inserted = tx
         .execute(
             Query::insert()
@@ -52,8 +65,14 @@ pub(super) async fn insert_membership_if_absent(
                     OrganizationAuthorityRecords::UserId,
                     OrganizationAuthorityRecords::Revision,
                     OrganizationAuthorityRecords::Role,
+                    OrganizationAuthorityRecords::UpstreamDisabled,
                 ])
-                .values_panic([user_id.as_str().into(), 1_i64.into(), role_str(role).into()])
+                .values_panic([
+                    user_id.as_str().into(),
+                    1_i64.into(),
+                    role_str(role).into(),
+                    i64::from(upstream_disabled).into(),
+                ])
                 .on_conflict(
                     OnConflict::column(OrganizationAuthorityRecords::UserId)
                         .do_nothing()
@@ -655,20 +674,22 @@ pub(super) async fn designate_owner_membership(
     Ok(())
 }
 
-pub(super) async fn rejoin_owner_membership(
+async fn rejoin_membership_with_state(
     tx: &mut Transaction<'_>,
     user_id: &UserId,
+    role: OrganizationRole,
+    upstream_disabled: bool,
     revision: i64,
 ) -> Result<(), Error> {
     let updated = tx
         .execute(
             Query::update()
                 .table(OrganizationAuthorityRecords::Table)
+                .value(OrganizationAuthorityRecords::Role, role_str(role))
                 .value(
-                    OrganizationAuthorityRecords::Role,
-                    role_str(OrganizationRole::Owner),
+                    OrganizationAuthorityRecords::UpstreamDisabled,
+                    i64::from(upstream_disabled),
                 )
-                .value(OrganizationAuthorityRecords::UpstreamDisabled, 0_i64)
                 .value(OrganizationAuthorityRecords::Removed, 0_i64)
                 .value(OrganizationAuthorityRecords::Revision, revision)
                 .and_where(Expr::col(OrganizationAuthorityRecords::UserId).eq(user_id.as_str()))
@@ -681,6 +702,30 @@ pub(super) async fn rejoin_owner_membership(
         return Err(Error::OrganizationAuthorityConflict);
     }
     Ok(())
+}
+
+pub(super) async fn rejoin_owner_membership(
+    tx: &mut Transaction<'_>,
+    user_id: &UserId,
+    revision: i64,
+) -> Result<(), Error> {
+    rejoin_membership_with_state(tx, user_id, OrganizationRole::Owner, false, revision).await
+}
+
+pub(super) async fn readd_directory_member(
+    tx: &mut Transaction<'_>,
+    user_id: &UserId,
+    upstream_disabled: bool,
+    revision: i64,
+) -> Result<(), Error> {
+    rejoin_membership_with_state(
+        tx,
+        user_id,
+        OrganizationRole::Member,
+        upstream_disabled,
+        revision,
+    )
+    .await
 }
 
 pub(super) async fn record_event(
@@ -869,6 +914,150 @@ pub(super) async fn remove_membership(
         return Err(Error::OrganizationAuthorityConflict);
     }
     Ok(())
+}
+
+/// Workspace-owned filter predicates for visible Directory-managed Memberships.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DirectoryMembershipFilter<'a> {
+    /// Exact Coral User ID filter, when present. Kept as a raw string rather
+    /// than [`UserId`] so an inbound filter carrying a non-UUID value matches
+    /// zero rows instead of failing query parsing.
+    pub user_id: Option<&'a str>,
+    /// Case-insensitive primary-email filter (normalized via `email_key`), when
+    /// present.
+    pub email: Option<&'a str>,
+    /// Active (`!upstream_disabled`) filter, when present.
+    pub active: Option<bool>,
+}
+
+/// Counts and reads one offset/limit page of current (`removed = 0`)
+/// Organization Memberships matching `filter` and the caller-supplied
+/// `directory_predicate` (e.g. holding a Directory identifier and optional
+/// `userName` / `externalId` matches), ordered by `UserId` in byte order.
+///
+/// Only owning repositories compose SQL with this facet; domain callers
+/// receive typed records.
+///
+/// # Errors
+///
+/// Returns persistence or corrupt-data failures.
+pub async fn directory_memberships_page_query(
+    tx: &mut Transaction<'_>,
+    filter: &DirectoryMembershipFilter<'_>,
+    directory_predicate: impl Fn(Expr) -> Expr,
+    offset: u64,
+    limit: u64,
+) -> Result<(u64, Vec<OrganizationMembership>), Error> {
+    let system = tx.system();
+    let email_key = match filter.email {
+        Some(email) => {
+            let key = crate::profile::email_key(email);
+            if key.is_empty() || key.len() > crate::profile::MAX_EMAIL_BYTES {
+                return Ok((0, Vec::new()));
+            }
+            Some(key)
+        }
+        None => None,
+    };
+    let user_col = (
+        OrganizationAuthorityRecords::Table,
+        OrganizationAuthorityRecords::UserId,
+    );
+    let apply_filters = |statement: &mut sea_query::SelectStatement| {
+        statement
+            .from(OrganizationAuthorityRecords::Table)
+            .and_where(
+                Expr::col((
+                    OrganizationAuthorityRecords::Table,
+                    OrganizationAuthorityRecords::Removed,
+                ))
+                .eq(0_i64),
+            );
+        if let Some(email_key) = email_key.as_deref() {
+            crate::profile_repository::left_join(statement, user_col);
+            statement.and_where(crate::profile_repository::email_key_eq_expr(email_key));
+        }
+        if let Some(user_id) = filter.user_id {
+            statement.and_where(Expr::col(user_col).eq(user_id));
+        }
+        if let Some(active) = filter.active {
+            statement.and_where(
+                Expr::col((
+                    OrganizationAuthorityRecords::Table,
+                    OrganizationAuthorityRecords::UpstreamDisabled,
+                ))
+                .eq(i64::from(!active)),
+            );
+        }
+        statement.and_where(directory_predicate(Expr::col(user_col)));
+    };
+
+    let mut count_stmt = Query::select();
+    count_stmt.expr(Expr::col(user_col).count());
+    apply_filters(&mut count_stmt);
+    let total: Option<(i64,)> = tx.fetch_optional(count_stmt).await?;
+    let total_results = total.map_or(0, |(count,)| u64::try_from(count).unwrap_or_default());
+
+    let max_sql_int = u64::try_from(i64::MAX).unwrap_or(u64::MAX);
+    if limit == 0 || offset > max_sql_int {
+        return Ok((total_results, Vec::new()));
+    }
+    let clamped_limit = Ord::min(limit, max_sql_int);
+
+    let mut page_stmt = Query::select();
+    page_stmt.columns([
+        user_col,
+        (
+            OrganizationAuthorityRecords::Table,
+            OrganizationAuthorityRecords::Revision,
+        ),
+        (
+            OrganizationAuthorityRecords::Table,
+            OrganizationAuthorityRecords::Role,
+        ),
+        (
+            OrganizationAuthorityRecords::Table,
+            OrganizationAuthorityRecords::UpstreamDisabled,
+        ),
+    ]);
+    apply_filters(&mut page_stmt);
+    page_stmt
+        .order_by_expr(coral_db::text_key_order(system, user_col), Order::Asc)
+        .limit(clamped_limit)
+        .offset(offset);
+    let memberships = fetch_memberships(tx, page_stmt).await?;
+    Ok((total_results, memberships))
+}
+
+/// Reads the latest `organization_lifecycle_events.occurred_at_unix_nanos` for
+/// each User among `users` that has at least one event, in one statement.
+pub(super) async fn latest_lifecycle_event_times(
+    tx: &mut Transaction<'_>,
+    users: &[&UserId],
+) -> Result<HashMap<UserId, UnixNanos>, Error> {
+    if users.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows: Vec<(String, UnixNanos)> = tx
+        .fetch_all(
+            Query::select()
+                .column(OrganizationLifecycleEvents::TargetUserId)
+                .expr_as(
+                    Expr::col(OrganizationLifecycleEvents::OccurredAtUnixNanos).max(),
+                    Alias::new("latest_occurred_at"),
+                )
+                .from(OrganizationLifecycleEvents::Table)
+                .and_where(
+                    Expr::col(OrganizationLifecycleEvents::TargetUserId)
+                        .is_in(users.iter().map(|user| user.as_str())),
+                )
+                .group_by_col(OrganizationLifecycleEvents::TargetUserId)
+                .to_owned(),
+        )
+        .await?;
+    rows.into_iter()
+        .map(|(user_id, latest)| Ok((UserId::parse(&user_id)?, latest)))
+        .collect()
 }
 
 /// Counts the Organization Members whose membership is enabled.

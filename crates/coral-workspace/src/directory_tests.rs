@@ -121,6 +121,39 @@ fn directory_user_profile_validation_rejects_control_chars_overlong_names_and_ba
     .unwrap();
     assert_eq!(valid.name(), Some(max_unicode.as_str()));
 
+    // A derived `"given_name family_name"` longer than MAX_PROFILE_NAME_CHARS
+    // round-trips cleanly when echoed back as `display_name`, while any
+    // non-derived overlong `display_name` is still rejected.
+    let long_given = "A".repeat(200);
+    let long_family = "B".repeat(200);
+    let derived = DirectoryUserProfile::parse(
+        None,
+        Some(&long_given),
+        Some(&long_family),
+        Some("long@example.test"),
+    )
+    .unwrap();
+    let expected_derived = format!("{long_given} {long_family}");
+    assert_eq!(derived.name(), Some(expected_derived.as_str()));
+    let round_tripped = DirectoryUserProfile::parse(
+        derived.name(),
+        derived.given_name(),
+        derived.family_name(),
+        derived.email(),
+    )
+    .unwrap();
+    assert_eq!(round_tripped.name(), Some(expected_derived.as_str()));
+    let non_derived_overlong = format!("{long_given}-{long_family}");
+    assert!(matches!(
+        DirectoryUserProfile::parse(
+            Some(&non_derived_overlong),
+            Some(&long_given),
+            Some(&long_family),
+            Some("long@example.test"),
+        ),
+        Err(Error::InvalidInput(_))
+    ));
+
     for (display, given, family, email) in [
         (Some("Ada\nByron"), None, None, None),
         (Some("\n"), None, None, None),
@@ -1273,4 +1306,251 @@ async fn organization_removal_refuses_active_directory_managed_users_until_suspe
     )
     .await
     .unwrap();
+}
+
+// Catches: `create_or_readd_directory_member_in_transaction` failing to reset
+// role/revision on re-add or mutating on `MembershipAlreadyExists`,
+// `latest_lifecycle_event_times_in_transaction` issuing N+1 queries, or
+// `directory_memberships_page_query` failing on unclamped `limit = u64::MAX`
+// or empty/overlong email filters.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "covers Workspace-owned Directory membership, authority hold, batched timestamp, and paging primitives"
+)]
+async fn directory_member_primitives_holds_batched_timestamps_and_page_clamps() {
+    use crate::OrganizationMembershipState;
+    use crate::organization_member_repository::{
+        DirectoryMembershipFilter, directory_memberships_page_query,
+    };
+    use coral_db::Version;
+    use sea_query::Expr;
+
+    let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let db = fixture.database();
+    let org = OrganizationModule::new(db.clone());
+    let workspaces = WorkspaceModule::new(db.clone());
+    let trace_id = TraceId::parse(&"e".repeat(32)).unwrap();
+
+    let owner = context(
+        "00000000-0000-0000-0000-000000000001",
+        OrganizationRole::Owner,
+    );
+    let removed_owner_ctx = context(
+        "00000000-0000-0000-0000-000000000004",
+        OrganizationRole::Owner,
+    );
+    let active_id = user("00000000-0000-0000-0000-000000000002");
+    let suspended_id = user("00000000-0000-0000-0000-000000000003");
+    let removed_owner = removed_owner_ctx.actor().user_id().clone();
+    let empty_email_id = user("00000000-0000-0000-0000-000000000005");
+
+    // Seed two Owners so one can be removed and later re-added as Member.
+    org.provision_login(&owner).await.unwrap();
+    org.provision_login(&removed_owner_ctx).await.unwrap();
+
+    // Absent hold, active create, suspended create, and duplicate denial with zero writes.
+    {
+        let mut tx = db.begin().await.unwrap();
+        assert_eq!(
+            OrganizationModule::hold_membership_state_in_transaction(&mut tx, &active_id)
+                .await
+                .unwrap(),
+            OrganizationMembershipState::Absent
+        );
+        let active = OrganizationModule::create_or_readd_directory_member_in_transaction(
+            &mut tx,
+            &active_id,
+            true,
+            UnixNanos::new(100),
+            &trace_id,
+        )
+        .await
+        .unwrap();
+        assert_eq!(active.role(), OrganizationRole::Member);
+        assert!(active.enabled());
+        let suspended = OrganizationModule::create_or_readd_directory_member_in_transaction(
+            &mut tx,
+            &suspended_id,
+            false,
+            UnixNanos::new(101),
+            &trace_id,
+        )
+        .await
+        .unwrap();
+        assert_eq!(suspended.role(), OrganizationRole::Member);
+        assert!(suspended.upstream_disabled());
+        let OrganizationMembershipState::Current(held) =
+            OrganizationModule::hold_membership_state_in_transaction(&mut tx, &active_id)
+                .await
+                .unwrap()
+        else {
+            panic!("expected Current membership");
+        };
+        assert_eq!(held, active);
+        tx.commit().await.unwrap();
+    }
+
+    let events_before = org.list_lifecycle_events(owner.actor()).await.unwrap();
+    assert!(events_before.iter().any(|e| {
+        e.target_user_id == active_id
+            && e.actor_user_id.as_str() == "coral:lifecycle"
+            && e.action == OrganizationLifecycleAction::Created
+    }));
+    {
+        let mut tx = db.begin().await.unwrap();
+        assert!(matches!(
+            OrganizationModule::create_or_readd_directory_member_in_transaction(
+                &mut tx,
+                &active_id,
+                true,
+                UnixNanos::new(102),
+                &trace_id,
+            )
+            .await,
+            Err(Error::MembershipAlreadyExists)
+        ));
+    }
+    let events_after = org.list_lifecycle_events(owner.actor()).await.unwrap();
+    assert_eq!(events_after, events_before);
+
+    // Removing an Owner and re-adding via Directory resets role to Member and bumps revision.
+    remove_member_with_provisioning(
+        &db,
+        &workspaces,
+        &owner,
+        &removed_owner,
+        &at_version(1),
+        DirectoryProvisioning::Unconfigured,
+    )
+    .await
+    .unwrap();
+    {
+        let mut tx = db.begin().await.unwrap();
+        assert_eq!(
+            OrganizationModule::hold_membership_state_in_transaction(&mut tx, &removed_owner)
+                .await
+                .unwrap(),
+            OrganizationMembershipState::Removed {
+                upstream_disabled: false,
+            }
+        );
+        let readded = OrganizationModule::create_or_readd_directory_member_in_transaction(
+            &mut tx,
+            &removed_owner,
+            false,
+            UnixNanos::new(110),
+            &trace_id,
+        )
+        .await
+        .unwrap();
+        assert_eq!(readded.role(), OrganizationRole::Member);
+        assert!(readded.upstream_disabled());
+        assert_eq!(readded.version(), Version::new(3).unwrap());
+        tx.commit().await.unwrap();
+    }
+
+    // Constant SQL statement count proof for `latest_lifecycle_event_times_in_transaction`.
+    let mut extra_ids = vec![active_id.clone(), suspended_id.clone()];
+    for idx in 10..18_u32 {
+        let id = user(&format!("00000000-0000-0000-0000-0000000000{idx:02}"));
+        let mut tx = db.begin().await.unwrap();
+        OrganizationModule::create_or_readd_directory_member_in_transaction(
+            &mut tx,
+            &id,
+            true,
+            UnixNanos::new(200 + i64::from(idx)),
+            &trace_id,
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        extra_ids.push(id);
+    }
+    let measure = |ids: &[UserId]| {
+        let db = db.clone();
+        let fixture = &fixture;
+        let ids = ids.to_vec();
+        async move {
+            let refs: Vec<&UserId> = ids.iter().collect();
+            let mut snap = db.begin_read_snapshot().await.unwrap();
+            let before = fixture.statements_sent();
+            let map =
+                OrganizationModule::latest_lifecycle_event_times_in_transaction(&mut snap, &refs)
+                    .await
+                    .unwrap();
+            let delta = fixture.statements_sent() - before;
+            snap.commit().await.unwrap();
+            (delta, map)
+        }
+    };
+    let (small_stmts, small_map) = measure(&[active_id.clone(), suspended_id.clone()]).await;
+    let (large_stmts, large_map) = measure(&extra_ids).await;
+    assert_eq!(small_stmts, large_stmts);
+    assert_eq!(small_map.get(&active_id), Some(&UnixNanos::new(100)));
+    assert_eq!(large_map.len(), extra_ids.len());
+
+    // `directory_memberships_page_query` clamps `limit = u64::MAX` safely on
+    // SQLite & PostgreSQL and short-circuits empty/whitespace/overlong email.
+    {
+        let mut tx = db.begin().await.unwrap();
+        OrganizationModule::create_or_readd_directory_member_in_transaction(
+            &mut tx,
+            &empty_email_id,
+            true,
+            UnixNanos::new(120),
+            &trace_id,
+        )
+        .await
+        .unwrap();
+        OrganizationModule::refresh_profile_in_transaction(
+            &mut tx,
+            &empty_email_id,
+            VerifiedUserProfile::new(Some("Blank"), Some(""), Some(true), None),
+            UnixNanos::new(121),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+    let mut snap = db.begin_read_snapshot().await.unwrap();
+    let (total, page) = directory_memberships_page_query(
+        &mut snap,
+        &DirectoryMembershipFilter::default(),
+        |_| Expr::val(true),
+        0,
+        u64::MAX,
+    )
+    .await
+    .unwrap();
+    assert!(total >= 4);
+    assert_eq!(u64::try_from(page.len()).unwrap(), total);
+    let (total_past, empty_past) = directory_memberships_page_query(
+        &mut snap,
+        &DirectoryMembershipFilter::default(),
+        |_| Expr::val(true),
+        u64::MAX,
+        10,
+    )
+    .await
+    .unwrap();
+    assert_eq!(total_past, total);
+    assert_eq!(empty_past, Vec::new());
+    let overlong = format!("{}@example.test", "a".repeat(320));
+    for bad_email in ["", "   ", overlong.as_str()] {
+        let (count, rows) = directory_memberships_page_query(
+            &mut snap,
+            &DirectoryMembershipFilter {
+                email: Some(bad_email),
+                ..DirectoryMembershipFilter::default()
+            },
+            |_| Expr::val(true),
+            0,
+            50,
+        )
+        .await
+        .unwrap();
+        assert_eq!((count, rows.len()), (0, 0), "bad email {bad_email:?}");
+    }
+    snap.commit().await.unwrap();
 }
