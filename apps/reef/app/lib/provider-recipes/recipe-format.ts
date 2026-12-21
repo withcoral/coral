@@ -249,7 +249,12 @@ const authorizationParameters = withEntries(
 )
 
 const clientConfigHintGenerator = z
-  .enum(['slack_app_create_link', 'datadog_mcp_redirect_allowlist', 'github_app_install_link'])
+  .enum([
+    'slack_app_create_link',
+    'datadog_mcp_redirect_allowlist',
+    'github_app_install_link',
+    'google_workspace_mcp_agent',
+  ])
   .describe(
     'A Reef helper that writes help below the client ID field, such as a link that creates an OAuth application or installs a GitHub App.',
   )
