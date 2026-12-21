@@ -46,8 +46,7 @@ impl TaskRow {
             Error::CorruptData("Task has invalid Principal identity".to_string())
         })?;
         let principal_kind = PrincipalKind::from_storage_str(&self.principal_kind)?;
-        let intent = TaskIntent::parse(&self.intent)
-            .map_err(|_parse_error| Error::CorruptData("Task has invalid intent".to_string()))?;
+        let intent = TaskIntent::from_stored(&self.intent)?;
         let outcome = self
             .outcome
             .as_deref()

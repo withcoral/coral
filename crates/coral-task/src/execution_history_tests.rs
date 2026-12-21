@@ -640,3 +640,140 @@ async fn scoped_task_children_and_exact_execution_reads_keep_associations_privat
         Err(Error::Run(coral_run::Error::RunNotFound))
     ));
 }
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies all four TaskIntent read decoders and corrupt-row rejection on one fixture"
+)]
+async fn stored_intents_longer_than_write_limit_decode_across_all_read_paths() {
+    let f = Fixture::new().await;
+    f.publish_openapi(
+        "notes",
+        &serde_json::json!({
+            "openapi": "3.1.0", "info": {"title": "Notes", "version": "1"},
+            "servers": [{"url": "https://notes.example"}],
+            "paths": {"/notes": {"post": {"operationId": "createNote",
+                "responses": {"200": {"description": "OK"}}}}}
+        }),
+    )
+    .await;
+    let goal = f.goal().await;
+    let run = f
+        .commands
+        .submit(
+            &f.call(&goal, "Initial note"),
+            "await coral.providers.notes.createNote({});",
+            60_000,
+        )
+        .await
+        .unwrap();
+    let wait = coral_run::RunObservation::initial(std::time::Duration::from_secs(30)).unwrap();
+    let update = f
+        .runs
+        .observe(&f.actor, &f.workspace, run.run_id(), &wait)
+        .await
+        .unwrap();
+    assert!(!update.required_actions().is_empty(), "{update:?}");
+
+    // Simulate rows written by a newer release whose write limit exceeds 80 chars.
+    let long_goal = format!("{}é-rolling-goal", "g".repeat(186));
+    let long_intent = format!("{}é-rolling-run", "r".repeat(187));
+    assert_eq!(long_goal.chars().count(), 200);
+    assert_eq!(long_intent.chars().count(), 200);
+    for sql in [
+        format!(
+            "UPDATE task_records SET intent = '{long_goal}' WHERE id = '{}'",
+            goal.id()
+        ),
+        format!(
+            "UPDATE task_interactions SET intent = '{long_intent}' WHERE task_id = '{}'",
+            goal.id()
+        ),
+    ] {
+        f.test_database.execute_fixture_sql(&sql).await.expect(&sql);
+    }
+
+    // 1. TaskRow::decode (get, list, continuing Task via submit)
+    let loaded = f
+        .tasks
+        .get(&f.actor, &f.workspace, goal.id())
+        .await
+        .unwrap();
+    assert_eq!(loaded.intent().as_str(), long_goal);
+    let listed = f.tasks.list(&f.actor, &f.workspace).await.unwrap();
+    assert_eq!(
+        listed
+            .iter()
+            .map(|t| t.intent().as_str())
+            .collect::<Vec<_>>(),
+        [long_goal.as_str()]
+    );
+    f.commands
+        .submit(&f.call(&loaded, "Follow up"), "return 1;", 60_000)
+        .await
+        .unwrap();
+
+    // 2. SummaryRow::decode (interactions)
+    let history = f
+        .tasks
+        .interactions(&f.actor, &f.workspace, goal.id(), None, 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        history.first().map(|entry| entry.intent.as_str()),
+        Some(long_intent.as_str())
+    );
+
+    // 3. action_run_submissions (required_actions)
+    let actions = f
+        .tasks
+        .required_actions(&f.runs, &f.actor, None, None, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        actions
+            .actions
+            .iter()
+            .map(|row| row.run.intent.as_ref().map(TaskIntent::as_str))
+            .collect::<Vec<_>>(),
+        [Some(long_intent.as_str())]
+    );
+
+    // 4. matching_runs (activity_roots filtered by text past char 80)
+    let searched = f
+        .tasks
+        .activity_roots(
+            &f.runs,
+            &f.actor,
+            &coral_workspace::HistoryScope::Personal(None),
+            &ActivityWindow::Edge,
+            10,
+            Some(&IntentQuery::parse("é-rolling-run").unwrap()),
+        )
+        .await
+        .unwrap();
+    let [ActivityRoot::Task(matched_task)] = searched.rows.as_slice() else {
+        panic!("expected one Task root");
+    };
+    assert_eq!(matched_task.intent().as_str(), long_goal);
+    assert_eq!(
+        matched_task
+            .matching_runs()
+            .map(|runs| runs.intent.as_str()),
+        Some(long_intent.as_str())
+    );
+
+    // Corrupt blank stored intent still fails decoding with CorruptData.
+    f.test_database
+        .execute_fixture_sql(&format!(
+            "UPDATE task_records SET intent = '   ' WHERE id = '{}'",
+            goal.id()
+        ))
+        .await
+        .expect("corrupt Task intent to whitespace");
+    assert!(matches!(
+        f.tasks.get(&f.actor, &f.workspace, goal.id()).await,
+        Err(Error::CorruptData(_))
+    ));
+}

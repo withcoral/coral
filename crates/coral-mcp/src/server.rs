@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use coral_db::UnixNanos;
 use coral_run::{RUN_EVENT_PAGE_MAX, RunCursor, RunId, RunObservation};
-use coral_task::{TaskId, TaskIntent, TaskOutcome};
+use coral_task::{TASK_INTENT_MAX_CHARS, TaskId, TaskIntent, TaskOutcome};
 use coral_telemetry::safe;
 use coral_workspace::{AuthenticatedPrincipal, WorkspaceId};
 use rmcp::model::{
@@ -411,9 +411,9 @@ impl McpServer {
                 self.caller.workspace_id().clone(),
                 // The call's own `intent` fails with the same text, so name
                 // which of the two this is.
-                TaskIntent::parse(goal)
+                parse_exec_intent(goal)
                     .map_err(|error| invalid_input(format!("`goal`: {error}")))?,
-                TaskIntent::parse(&arguments.intent).map_err(invalid_input)?,
+                parse_exec_intent(&arguments.intent).map_err(invalid_input)?,
             )),
             (None, None) => {
                 return Err(invalid_input_message(
@@ -655,7 +655,7 @@ impl McpServer {
             self.caller.principal().clone(),
             self.caller.workspace_id().clone(),
             task_id,
-            TaskIntent::parse(intent).map_err(invalid_input)?,
+            parse_exec_intent(intent).map_err(invalid_input)?,
         ))
     }
 }
@@ -676,6 +676,34 @@ fn invalid_input(error: impl std::fmt::Display) -> ToolCallError {
 
 fn invalid_input_message(message: String) -> ToolCallError {
     ToolCallError::Protocol(ErrorData::invalid_params(message, None))
+}
+
+/// Longest `goal` or `intent` accepted from MCP `exec` callers during the
+/// rolling-upgrade transition before `TASK_INTENT_MAX_CHARS` rises to 200
+/// (#4095).
+const MCP_EXEC_INTENT_MAX_CHARS: usize = 200;
+
+/// Validates an MCP `exec` `goal` or `intent` up to
+/// [`MCP_EXEC_INTENT_MAX_CHARS`] characters, shortening inputs past
+/// [`TASK_INTENT_MAX_CHARS`] so stored rows stay readable by previous-release
+/// Coral Instances during rolling upgrades (#4067, #4095).
+fn parse_exec_intent(value: &str) -> Result<TaskIntent, coral_task::Error> {
+    let count = value.chars().count();
+    if value.trim().is_empty() || value.contains('\0') || count > MCP_EXEC_INTENT_MAX_CHARS {
+        return Err(coral_task::Error::InvalidInput(format!(
+            "task intent must be non-blank, contain no null character, and be at most {MCP_EXEC_INTENT_MAX_CHARS} characters"
+        )));
+    }
+    if count <= TASK_INTENT_MAX_CHARS {
+        return TaskIntent::parse(value);
+    }
+    let trimmed = value.trim();
+    if trimmed.chars().count() <= TASK_INTENT_MAX_CHARS {
+        return TaskIntent::parse(trimmed);
+    }
+    let mut shortened: String = trimmed.chars().take(TASK_INTENT_MAX_CHARS - 1).collect();
+    shortened.push('…');
+    TaskIntent::parse(&shortened)
 }
 
 fn task_failure(error: coral_task::Error) -> ToolCallError {
