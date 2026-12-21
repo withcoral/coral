@@ -122,6 +122,119 @@ impl TestBase {
             coral_test_support::TEST_COMPILATION_TIMEOUT,
         )
     }
+
+    /// Opt-in [`coral_notifications::WebPush`] backed by a temporary vault.
+    pub(crate) fn web_push(&self) -> (tempfile::TempDir, coral_notifications::WebPush) {
+        let dir = tempfile::tempdir().unwrap();
+        let push = coral_notifications::WebPush::new(
+            self.database.clone(),
+            coral_credentials::CredentialVault::open(&dir.path().join("vault")).unwrap(),
+            Some(coral_outbound::PushHosts::default()),
+            TEST_REEF_RESOURCE,
+            coral_outbound::DestinationPolicy::default(),
+        )
+        .unwrap();
+        (dir, push)
+    }
+
+    /// Registers a Web Push browser subscription for `user` through the
+    /// production [`update_web_push`] boundary.
+    pub(crate) async fn register_web_push(
+        &self,
+        push: &coral_notifications::WebPush,
+        user: &AuthenticatedUser,
+        url: &str,
+        now: coral_db::UnixNanos,
+    ) {
+        const P256DH: &str = "BLn9b-VR0ca83knDNZ32dCHGyjJp-1riX9ZTN40MqV8K_LpQmLqxC_DoHvqvFXO_nGdAB4W9dogZb_sM-uV4JbY";
+        let session =
+            coral_auth::user_tokens::test_web_session_digest(&self.database, user.user_id(), now)
+                .await
+                .unwrap();
+        crate::update_web_push(
+            push,
+            user,
+            crate::SubscriptionChange::Register(&session),
+            url,
+            P256DH,
+            "_ordMnz7uTCmrpBTeUV4Bw",
+            now,
+        )
+        .await
+        .unwrap();
+    }
+}
+
+pub(crate) const TEST_OAUTH_CLIENT: &str = "https://client.example.test/oauth/client.json";
+pub(crate) const TEST_REEF_RESOURCE: &str = "https://reef.example.test";
+
+/// Test [`coral_auth::oauth_clients::ClientMetadataResolver`] that fails if any
+/// client authentication attempt tries to make an outbound fetch.
+pub(crate) struct NoFetch;
+
+#[async_trait::async_trait]
+impl coral_auth::oauth_clients::ClientMetadataResolver for NoFetch {
+    async fn resolve(
+        &self,
+        _: &str,
+    ) -> Result<
+        coral_auth::oauth_clients::OAuthClientRegistration,
+        coral_auth::oauth_clients::ClientMetadataError,
+    > {
+        panic!("client authentication must never fetch URLs")
+    }
+}
+
+/// Redeems an authorization code for `user` and returns `(access_token, refresh_token)`.
+pub(crate) async fn issue_user_tokens(
+    database: &Arc<coral_db::Database>,
+    tokens: &coral_auth::user_tokens::UserTokens,
+    client: &coral_auth::oauth_clients::AuthenticatedClient,
+    now: coral_db::UnixNanos,
+    code: &str,
+    user: &UserId,
+    target: coral_auth::user_tokens::AccessTarget,
+) -> (String, String) {
+    use coral_auth::authorization_codes::{AuthorizationCodes, AuthorizationGrant, CodeRedemption};
+    use coral_auth::user_tokens::AccessTarget;
+
+    let resource = match &target {
+        AccessTarget::PrivateMcp(ws) | AccessTarget::WorkspaceResource(ws) => {
+            format!("https://mcp.example.test/workspaces/{ws}/mcp")
+        }
+        _ => TEST_REEF_RESOURCE.to_owned(),
+    };
+    let grant = AuthorizationGrant {
+        user_id: user.to_string(),
+        client_id: TEST_OAUTH_CLIENT.into(),
+        redirect_uri: "http://127.0.0.1/callback".into(),
+        code_challenge: "challenge".into(),
+        resource: resource.clone(),
+        workspace_id: None,
+        refresh_eligible: true,
+    };
+    AuthorizationCodes::new(database.clone())
+        .issue(code, &format!("sign-in-{code}"), &grant, now)
+        .await
+        .unwrap();
+    let issued = tokens
+        .redeem_code(
+            code,
+            CodeRedemption {
+                client,
+                redirect_uri: &grant.redirect_uri,
+                code_challenge: "challenge",
+                resource: &resource,
+            },
+            target,
+            now,
+        )
+        .await
+        .unwrap();
+    (
+        issued.access_token.access_token,
+        issued.refresh_token.unwrap().expose().to_owned(),
+    )
 }
 
 /// The precondition of a change to an Organization Membership that no change
