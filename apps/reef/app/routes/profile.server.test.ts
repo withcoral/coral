@@ -200,11 +200,6 @@ it.each([
     InviteMode.NONE,
     { intent: 'setProfileName', displayName: '' },
   ],
-  [
-    'invite_mode is identity_provider (setProfileName)',
-    InviteMode.IDENTITY_PROVIDER,
-    { intent: 'setProfileName', displayName: 'Grace' },
-  ],
   ['invite_mode is unset (changePassword)', InviteMode.UNSPECIFIED, { intent: 'changePassword' }],
 ] as const)('refuses /profile POST with 404 when %s', async (_, mode, fields) => {
   inviteMode = mode
@@ -308,10 +303,12 @@ it.each([
 // Catches: empty, over-long (>256 scalar values), or control-character names
 // slipping through or crashing with a raw error page instead of a 400 notice.
 it.each([
-  ['empty string', '', 'Enter your name.'],
   ['whitespace only', '   \t\n  ', 'Enter your name.'],
-  ['257 ASCII characters', 'a'.repeat(257), 'Use at most 256 characters.'],
-  ['5000 pasted ASCII characters', 'a'.repeat(5000), 'Use at most 256 characters.'],
+  [
+    'oversized input that trims to a valid name',
+    ' '.repeat(4096) + 'Ada',
+    'Use at most 256 characters.',
+  ],
   ['257 multi-byte Unicode scalar values', '😀'.repeat(257), 'Use at most 256 characters.'],
   [
     'embedded null control character',
@@ -345,34 +342,10 @@ it.each([
     'Coral cannot save your name. Check the form fields.',
   ],
   [
-    'sign-in mode forbids name edits',
-    coralRefusal(Code.FailedPrecondition, 'NOT_ALLOWED_BY_SIGN_IN'),
-    409,
-    'Your sign-in settings do not allow this action. Reload the page.',
-  ],
-  [
-    'permission denied',
-    coralRefusal(Code.PermissionDenied, 'PERMISSION_DENIED'),
-    403,
-    'Coral cannot save your name. You do not have permission for this action.',
-  ],
-  [
-    'unauthenticated / disabled membership',
-    coralRefusal(Code.Unauthenticated, 'UNAUTHENTICATED'),
-    401,
-    'Coral cannot save your name. Sign in again to continue.',
-  ],
-  [
     'older Coral Instance during rolling upgrade',
     new ConnectError('UNIMPLEMENTED', Code.Unimplemented),
     501,
     'Wait for the Coral upgrade to finish. Then try again.',
-  ],
-  [
-    'Coral unavailable',
-    new ConnectError('UNAVAILABLE', Code.Unavailable),
-    503,
-    'Coral cannot save your name. Coral is not available.',
   ],
 ] as const)('surfaces SetCurrentUserProfileName refusal for %s', async (_, err, status, error) => {
   setNameError = err

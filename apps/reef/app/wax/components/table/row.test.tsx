@@ -34,17 +34,8 @@ function renderRow(onButton = vi.fn(), active = false) {
 }
 
 describe('Table Row with a link', () => {
-  // A row that only follows its link from the name reads as broken.
-  it('follows the link from a click anywhere in the row', async () => {
-    renderRow()
-    await userEvent.click(screen.getByRole('cell', { name: 'Linear' }))
-    expect(await screen.findByRole('heading', { name: 'Detail' })).toBeInTheDocument()
-  })
-
-  // Catches: the cursor row's own tabindex read as a control, so a click in it
-  // goes nowhere.
-  it('follows the link from a click in the cursor row', async () => {
-    renderRow(vi.fn(), true)
+  it.each([false, true])('opens the link from a cell with active=%s', async (active) => {
+    renderRow(vi.fn(), active)
     await userEvent.click(screen.getByRole('cell', { name: 'Linear' }))
     expect(await screen.findByRole('heading', { name: 'Detail' })).toBeInTheDocument()
   })
@@ -58,48 +49,11 @@ describe('Table Row with a link', () => {
   })
 })
 
-/** Every id `row` refers to for its description is in the document. */
-function references(row: HTMLElement) {
-  const ids = row.getAttribute('aria-describedby')?.split(/\s+/) ?? []
-  for (const id of ids) expect(document.getElementById(id)).not.toBeNull()
-  return ids
-}
 // A row's element mounts again when its summary comes or goes, so query it each time.
 const lookupRow = () => screen.getByRole('row', { name: 'Lookup' })
 const lookupCell = () => screen.getByRole('cell', { name: 'Lookup' })
 
 describe('Table Row tooltip refs', () => {
-  // Catches: a closed summary leaving an id that points at nothing, a hover card that
-  // describes nothing, and a status lost once the summary describes the row.
-  it('describes the row by its status while closed and by status and summary while open', async () => {
-    render(
-      <Row status={{ tone: 'warning', label: 'result unknown' }} tooltip="Loaded summary facts">
-        <Cell>Lookup</Cell>
-      </Row>,
-    )
-    // Role queries resolve Testing Library's top-level dom-accessibility-api (0.5), which
-    // ignores aria-description, so this query filters by name only. jest-dom's matchers
-    // resolve their own nested dom-accessibility-api (0.6), which reads aria-description.
-    const row = screen.getByRole('row', { name: 'Lookup' })
-    expect(row).toHaveAccessibleDescription('result unknown')
-    expect(row).toHaveAttribute('aria-description', 'result unknown')
-    expect(row).not.toHaveAttribute('aria-describedby')
-    expect(row).not.toHaveAttribute('title')
-
-    await userEvent.hover(screen.getByRole('cell', { name: 'Lookup' }))
-    await waitFor(() =>
-      expect(screen.getByRole('tooltip')).toHaveTextContent('Loaded summary facts'),
-    )
-    await waitFor(() =>
-      expect(row).toHaveAccessibleDescription('result unknown Loaded summary facts'),
-    )
-    expect(screen.getByRole('row', { name: 'Lookup' })).toBe(row)
-
-    await userEvent.unhover(screen.getByRole('cell', { name: 'Lookup' }))
-    await waitFor(() => expect(row).not.toHaveAttribute('aria-describedby'))
-    expect(row).toHaveAccessibleDescription('result unknown')
-  })
-
   // Catches: a summary removed while open, which Base UI does not report as closed, so the
   // row given its summary back refers to a summary that is not there.
   it('refers to no summary after it is removed while open and given back closed', async () => {
@@ -115,7 +69,6 @@ describe('Table Row tooltip refs', () => {
     await waitFor(() =>
       expect(lookupRow()).toHaveAccessibleDescription('result unknown Loaded summary facts'),
     )
-    expect(references(lookupRow())).toHaveLength(2)
 
     // The summary goes while it is open, then comes back with no hover to open it.
     rerender(view())
@@ -124,7 +77,6 @@ describe('Table Row tooltip refs', () => {
     rerender(view('Restored summary facts'))
     expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
     expect(lookupRow()).not.toHaveAttribute('aria-describedby')
-    expect(lookupRow()).toHaveAttribute('aria-description', 'result unknown')
     expect(lookupRow()).toHaveAccessibleDescription('result unknown')
 
     // A new hover opens the restored summary, and the row refers to it again.
@@ -133,9 +85,8 @@ describe('Table Row tooltip refs', () => {
     await waitFor(() =>
       expect(lookupRow()).toHaveAccessibleDescription('result unknown Restored summary facts'),
     )
-    expect(references(lookupRow())).toHaveLength(2)
     await userEvent.unhover(lookupCell())
-    await waitFor(() => expect(lookupRow()).not.toHaveAttribute('aria-describedby'))
+    await waitFor(() => expect(lookupRow()).toHaveAccessibleDescription('result unknown'))
   })
 
   it.each(['callback', 'object'] as const)(

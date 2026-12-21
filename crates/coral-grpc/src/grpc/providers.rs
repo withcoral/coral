@@ -1394,56 +1394,6 @@ mod tests {
         }
     }
 
-    /// A resource name is exactly `workspaces/{canonical id}/{collection}/{id}`.
-    /// Anything else is refused before a domain lookup.
-    #[test]
-    fn resource_names_parse_only_the_exact_canonical_form() {
-        let workspace = "a0000000-0000-4000-8000-00000000000b";
-        let exact = format!("workspaces/{workspace}/providers/p1");
-        let (owner, id) = super::ResourcePath::new(&exact)
-            .in_workspace("providers")
-            .unwrap();
-        assert_eq!((owner.to_string().as_str(), id), (workspace, "p1"));
-        for name in [
-            format!("{exact}/"),
-            format!("workspaces/{workspace}/providers/"),
-            format!("{exact}/tools/o1"),
-            format!("workspaces/{workspace}/agents/a1/providers/p1"),
-            format!("workspaces/{workspace}//providers/p1"),
-            format!("workspaces/{}/providers/p1", workspace.to_uppercase()),
-            format!("workspaces/{{{workspace}}}/providers/p1"),
-            format!("workspaces/{workspace}/providerSetups/p1"),
-            "providers/p1".into(),
-        ] {
-            let status = super::ResourcePath::new(&name)
-                .in_workspace("providers")
-                .unwrap_err();
-            assert_eq!(status.code(), Code::InvalidArgument, "{name}");
-        }
-    }
-
-    #[test]
-    fn workspace_names_parse_only_the_exact_canonical_form() {
-        let workspace = "a0000000-0000-4000-8000-00000000000b";
-        assert_eq!(
-            super::scope(&format!("workspaces/{workspace}"))
-                .unwrap()
-                .to_string(),
-            workspace
-        );
-        for name in [
-            format!("workspaces/{workspace}/"),
-            "workspaces/".into(),
-            format!("workspaces/{}", workspace.to_uppercase()),
-            format!("workspaces/{}", workspace.replace('-', "")),
-            format!("workspace/{workspace}"),
-            workspace.into(),
-        ] {
-            let status = super::scope(&name).unwrap_err();
-            assert_eq!(status.code(), Code::InvalidArgument, "{name}");
-        }
-    }
-
     /// Only failures that a retry can fix are reported as retryable.
     #[test]
     fn search_errors_report_retryable_only_for_dependencies() {

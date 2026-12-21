@@ -2132,54 +2132,30 @@ pub(super) async fn assert_accepts_exactly_the_offered_methods(
 }
 
 #[tokio::test]
-async fn openapi_accepts_exactly_the_offered_authentication_methods() {
+async fn openapi_and_mcp_without_oauth_metadata_accept_exactly_the_offered_authentication_methods()
+{
     let h = harness().await;
-    let (actor, workspace) = workspace_owner(&h, "user:openapi-offered-methods").await;
-    let context = change_context(actor.clone(), 10, '1');
-    let setup = h
-        .providers
-        .prepare_setup(
-            &context,
-            workspace.id(),
-            crate::ProviderSetupSource::OpenApiDocument(document("https://api.example.test")),
-            None,
-        )
-        .await
-        .unwrap();
-    assert_accepts_exactly_the_offered_methods(
-        &h.providers,
-        &actor,
-        &context,
-        workspace.id(),
-        setup.id(),
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn mcp_without_oauth_metadata_accepts_exactly_the_offered_authentication_methods() {
-    let h = harness().await;
-    let (actor, workspace) = workspace_owner(&h, "user:mcp-offered-methods").await;
+    let (actor, workspace) = workspace_owner(&h, "user:offered-methods").await;
     let context = change_context(actor.clone(), 10, '1');
     let server = crate::setup_tests::mcp_server("offered-methods-token").await;
-    let setup = h
-        .providers
-        .prepare_setup(
+    for source in [
+        crate::ProviderSetupSource::OpenApiDocument(document("https://api.example.test")),
+        crate::tests::mcp_url(server.uri()),
+    ] {
+        let setup = h
+            .providers
+            .prepare_setup(&context, workspace.id(), source, None)
+            .await
+            .unwrap();
+        assert_accepts_exactly_the_offered_methods(
+            &h.providers,
+            &actor,
             &context,
             workspace.id(),
-            crate::tests::mcp_url(server.uri()),
-            None,
+            setup.id(),
         )
-        .await
-        .unwrap();
-    assert_accepts_exactly_the_offered_methods(
-        &h.providers,
-        &actor,
-        &context,
-        workspace.id(),
-        setup.id(),
-    )
-    .await;
+        .await;
+    }
 }
 
 #[tokio::test]

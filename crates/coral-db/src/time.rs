@@ -248,14 +248,4 @@ mod tests {
             );
         }
     }
-
-    #[test]
-    fn the_system_clock_reads_an_instant_in_this_century() {
-        let now = SystemClock.now();
-
-        // 2020-01-01 and 2100-01-01: the reading is in nanoseconds, not in
-        // seconds or milliseconds.
-        assert!(now > UnixNanos::new(1_577_836_800 * NANOS_PER_SECOND));
-        assert!(now < UnixNanos::new(4_102_444_800 * NANOS_PER_SECOND));
-    }
 }

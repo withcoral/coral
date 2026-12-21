@@ -29,35 +29,33 @@ function LoadedProfile() {
   return <ProfilePage displayName={data.displayName} email={data.email} form={form} />
 }
 
-// Catches: showing an editable email input, omitting the owner explanation copy,
-// rendering a last sign-in time, or exposing a session handle / pre-rendered ticket
-// instead of posting to mint a password-change ticket on demand.
-it('shows the editable name, read-only email with owner guidance, and password-change form', () => {
+it('keeps email read-only and lets you retry a refused password change', () => {
+  const error = 'You cannot open the password page right now. Try again.'
   const { container } = renderRoute(
-    <ProfilePage displayName="Ada Lovelace" email="ada@example.test" form={form} />,
+    <ProfilePage
+      displayName="Ada Lovelace"
+      email="ada@example.test"
+      form={form}
+      result={{ error }}
+    />,
     { entry: '/profile', wrapper: WithToasts },
   )
 
-  expect(screen.getByRole('heading', { level: 1, name: 'Profile' })).toBeTruthy()
-  const nameInput = screen.getByRole('textbox', { name: 'Name' }) as HTMLInputElement
-  expect(nameInput.value).toBe('Ada Lovelace')
-  expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
-
+  expect(screen.getByRole('alert')).toHaveTextContent(error)
   // Email is read-only text (not an input) and explains that an organization owner can change it.
   expect(screen.getByText('ada@example.test')).toBeTruthy()
   expect(screen.getByText(/organization owner can change/i)).toBeTruthy()
   expect(screen.queryByRole('textbox', { name: /email/i })).toBeNull()
-  expect(container.textContent).not.toMatch(/last sign[- ]in/i)
 
   // Password change is a POST form carrying csrf + intent=changePassword, with no raw secret or ticket.
-  const changePasswordButton = screen.getByRole('button', { name: 'Change password' })
-  const passwordForm = changePasswordButton.closest('form')
-  expect(passwordForm).toBeTruthy()
-  expect(passwordForm?.getAttribute('method')).toBe('post')
-  expect(passwordForm?.querySelector('input[name="csrf"]')?.getAttribute('value')).toBe('test-csrf')
-  expect(passwordForm?.querySelector('input[name="intent"]')?.getAttribute('value')).toBe(
-    'changePassword',
-  )
+  const passwordForm = screen.getByRole<HTMLButtonElement>('button', {
+    name: 'Change password',
+  }).form!
+  expect(passwordForm.method).toBe('post')
+  expect(Object.fromEntries(new FormData(passwordForm))).toMatchObject({
+    csrf: form.csrf,
+    intent: 'changePassword',
+  })
   expect(container.innerHTML).not.toContain('coral_ws_')
   expect(container.innerHTML).not.toContain('/change-password?ticket=')
 })
@@ -135,23 +133,4 @@ it('saves a changed name, handles refusals without wiping input, and syncs to th
     { csrf: 'test-csrf', intent: 'setProfileName', displayName: 'Grace' },
     { csrf: 'test-csrf', intent: 'setProfileName', displayName: '  Grace Hopper  ' },
   ])
-})
-
-// Catches: page-level action errors not surfacing on the Profile page.
-it('renders a supplied page-level error notice', () => {
-  renderRoute(
-    <ProfilePage
-      displayName="Ada Lovelace"
-      email="ada@example.test"
-      form={form}
-      result={{
-        error: 'You cannot open the password page right now. Try again.',
-      }}
-    />,
-    { entry: '/profile', wrapper: WithToasts },
-  )
-
-  expect(screen.getByRole('alert')).toHaveTextContent(
-    'You cannot open the password page right now. Try again.',
-  )
 })

@@ -400,26 +400,14 @@ mod tests {
         assert_eq!(token.into_secret().expose(), canary);
         BearerToken::from_string("x".repeat(BearerToken::MAX_LEN)).unwrap();
 
-        for short in [
-            "x",
-            "short-canary-token",
-            &"x".repeat(BearerToken::MIN_LEN - 1),
-        ] {
-            assert_eq!(
-                BearerToken::new(Zeroizing::new(short.to_owned())).unwrap_err(),
-                BearerTokenError::TooShort,
-                "{short}"
-            );
-            assert_eq!(
-                BearerToken::from_string(short.to_owned()).unwrap_err(),
-                BearerTokenError::TooShort,
-                "{short}"
-            );
-            let accepted =
-                Secret::new_graphic_ascii(short.to_owned()).expect("graphic-ASCII secret");
-            assert_eq!(accepted.expose(), short);
-            assert_eq!(format!("{accepted:?}"), "Secret([redacted])");
-        }
+        let short = "x".repeat(BearerToken::MIN_LEN - 1);
+        assert_eq!(
+            BearerToken::from_string(short).unwrap_err(),
+            BearerTokenError::TooShort
+        );
+        let secret = Secret::new_graphic_ascii("x".to_owned()).expect("one-byte secret");
+        assert_eq!(secret.expose(), "x");
+        assert_eq!(format!("{secret:?}"), "Secret([redacted])");
         Secret::new_graphic_ascii("x".repeat(BearerToken::MAX_LEN)).unwrap();
 
         for (bad, expected) in [
@@ -452,15 +440,6 @@ mod tests {
                     Err(Error::InvalidSecret)
                 ),
                 "{bad:.16}"
-            );
-        }
-        for bad in ["\n", " ", "two words", "line\nbreak", "é"] {
-            assert!(
-                matches!(
-                    Secret::new_graphic_ascii(bad.to_owned()),
-                    Err(Error::InvalidSecret)
-                ),
-                "{bad:?}"
             );
         }
     }

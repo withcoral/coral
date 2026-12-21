@@ -25,17 +25,6 @@ import { parseRecipe } from './parse-recipe'
 import { recipeJsonSchema, type Recipe } from './recipe-format'
 
 const reefRoot = path.resolve(import.meta.dirname, '../../..')
-const recipeLibraries = ['recipes']
-
-function recipeFiles() {
-  return recipeLibraries.flatMap((library) => {
-    const libraryPath = path.join(reefRoot, library)
-    return fs
-      .readdirSync(libraryPath, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => path.join(libraryPath, entry.name, 'recipe.yaml'))
-  })
-}
 
 /** A YAML flow map with count entries, for testing entry limits. */
 function flowMap(count: number, entry: (index: number) => string) {
@@ -47,35 +36,34 @@ function problemsFor(text: string) {
   return result.ok ? [] : result.problems
 }
 
+const library = path.join(reefRoot, 'recipes')
+const directories = fs
+  .readdirSync(library, { withFileTypes: true })
+  .filter((entry) => entry.isDirectory())
+  .map((entry) => entry.name)
+  .toSorted()
+
 describe('checked-in recipes', () => {
-  const files = recipeFiles()
+  it.each(directories)('%s is a valid recipe', (id) => {
+    const directory = path.join(library, id)
+    const file = path.join(directory, 'recipe.yaml')
+    const result = parseRecipe(fs.readFileSync(file, 'utf8'))
+    expect(result.ok ? [] : result.problems).toEqual([])
+    if (!result.ok) return
 
-  it('finds the recipe library', () => {
-    expect(files.length).toBeGreaterThan(0)
+    const { recipe } = result
+    expect(recipe.id).toBe(id)
+
+    for (const icon of [recipe.icons?.light, recipe.icons?.dark]) {
+      if (icon !== undefined) expect(fs.existsSync(path.join(directory, icon)), icon).toBe(true)
+    }
+
+    // Coral refuses a larger document, so the recipe could never be read.
+    if ('openapi' in recipe.source && 'file' in recipe.source.openapi) {
+      const document = path.join(directory, recipe.source.openapi.file)
+      expect(fs.statSync(document).size).toBeLessThanOrEqual(OPENAPI_DOCUMENT_MAX_BYTES)
+    }
   })
-
-  it.each(files.map((file) => [path.relative(reefRoot, file), file]))(
-    '%s is a valid recipe',
-    (_name, file) => {
-      const result = parseRecipe(fs.readFileSync(file, 'utf8'))
-      expect(result.ok ? [] : result.problems).toEqual([])
-      if (!result.ok) return
-
-      const { recipe } = result
-      const directory = path.dirname(file)
-      expect(recipe.id).toBe(path.basename(directory))
-
-      for (const icon of [recipe.icons?.light, recipe.icons?.dark]) {
-        if (icon !== undefined) expect(fs.existsSync(path.join(directory, icon)), icon).toBe(true)
-      }
-
-      // Coral refuses a larger document, so the recipe could never be read.
-      if ('openapi' in recipe.source && 'file' in recipe.source.openapi) {
-        const document = path.join(directory, recipe.source.openapi.file)
-        expect(fs.statSync(document).size).toBeLessThanOrEqual(OPENAPI_DOCUMENT_MAX_BYTES)
-      }
-    },
-  )
 })
 
 describe('bundled recipe library', () => {
@@ -115,11 +103,6 @@ inputs:
   })
 
   it('loads every recipe in recipes/', () => {
-    const directories = fs
-      .readdirSync(path.join(reefRoot, 'recipes'), { withFileTypes: true })
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => entry.name)
-      .toSorted()
     expect(PROVIDER_RECIPES.map((recipe) => recipe.id).toSorted()).toEqual(directories)
   })
 

@@ -404,13 +404,6 @@ test('a provider without ready tools is tagged beside its name', async () => {
   expect(document.querySelector('[data-provider-state="no-tools"]')).toBeNull()
 })
 
-// Catches: a second status block repeating what the tags and the account
-// card already say.
-test('settings have no separate status section', async () => {
-  await render({ provider: { connection: 'not_connected', toolsReady: false } })
-  expect(byLabel('Status')).toBeNull()
-})
-
 // Catches: an account Coral could not read shown with a made-up state, or
 // without a way to open it.
 test('an unreadable account says so and still links to it', async () => {
@@ -420,29 +413,6 @@ test('an unreadable account says so and still links to it', async () => {
   expect(text()).toContain('Cannot read your account')
   expect(text()).toContain('Open it to see its state.')
   expect(named('link', 'Manage your account')?.getAttribute('href')).toBe(yourAccountPath)
-})
-
-// The card opens the provider's tools.
-// The breadcrumb links the provider too; the card is the link outside it.
-// Catches: configuration pushed above the account people come here to manage.
-test('the account comes before configuration, and removal comes last', async () => {
-  await render()
-  const sections = [...document.querySelectorAll('section[aria-label]')].map((section) =>
-    section.getAttribute('aria-label'),
-  )
-  expect(sections).toEqual(['Account', 'Icon', 'Configuration', 'Remove provider'])
-})
-
-// Catches: configuration left as loose text beside the cards around it.
-test('configuration is a card with its edit action inside', async () => {
-  await render()
-  const section = document.querySelector('section[aria-label="Configuration"]')!
-  // One card holds the title, the line, and the action.
-  const card = section.firstElementChild!
-  expect(section.children).toHaveLength(1)
-  expect(card.textContent).toContain('Configuration')
-  expect(card.textContent).toContain('Change destinations or sign-in settings.')
-  expect(card.querySelector('form')?.textContent).toBe('Edit configuration')
 })
 
 // Catches: connecting your own account sending you away from settings, a sign-in

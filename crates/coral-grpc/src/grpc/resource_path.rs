@@ -135,6 +135,10 @@ mod tests {
             format!("workspaces/{WORKSPACE}/"),
             format!("workspaces/{WORKSPACE}/runs/run_1"),
             "workspaces/not-a-uuid".to_owned(),
+            format!("workspaces/{}", WORKSPACE.to_uppercase()),
+            format!("workspaces/{}", WORKSPACE.replace('-', "")),
+            format!("workspace/{WORKSPACE}"),
+            WORKSPACE.to_owned(),
         ] {
             assert_eq!(
                 ResourcePath::new(&bad).workspace().unwrap_err().code(),
@@ -154,9 +158,10 @@ mod tests {
 
         for bad in [
             String::new(),
-            "workspaces/ws_1/runs//run_1".to_owned(),
-            "/workspaces/ws_1/runs/run_1".to_owned(),
-            "workspaces/ws_1/runs/run_1/".to_owned(),
+            format!("workspaces/{}/runs/run_1", WORKSPACE.to_uppercase()),
+            format!("workspaces/{{{WORKSPACE}}}/runs/run_1"),
+            format!("workspaces/{WORKSPACE}/runs/run_1/extra/path"),
+            "runs/run_1".to_owned(),
             format!("workspaces/{WORKSPACE}/runs//run_1"),
             format!("/workspaces/{WORKSPACE}/runs/run_1"),
             format!("workspaces/{WORKSPACE}/runs/run_1/"),
