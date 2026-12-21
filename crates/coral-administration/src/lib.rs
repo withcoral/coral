@@ -84,9 +84,10 @@ mod workspaces;
 
 pub use credentials::{change_web_session_password, consume_credential_link};
 pub use directory_provisioning::{
-    DirectoryIdentifierKind, DirectoryProvisioningError, DirectoryProvisioningWorkflow,
-    DirectoryRequestContext, DirectoryUserFilter, DirectoryUserInput, DirectoryUserList,
-    DirectoryUserRecord, MAX_DIRECTORY_LIST_COUNT,
+    DirectoryIdentifierKind, DirectoryLinkMapping, DirectoryProvisioningError,
+    DirectoryProvisioningWorkflow, DirectoryRequestContext, DirectorySignInTarget,
+    DirectoryUserFilter, DirectoryUserInput, DirectoryUserList, DirectoryUserRecord,
+    MAX_DIRECTORY_LIST_COUNT,
 };
 pub use logins::LoginWorkflow;
 pub use people_directory::{

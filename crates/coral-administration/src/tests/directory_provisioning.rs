@@ -1,22 +1,33 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use super::accounts::ConnectedScope;
 use super::*;
 use crate::{
-    DirectoryIdentifierKind, DirectoryProvisioningError, DirectoryProvisioningWorkflow,
-    DirectoryRequestContext, DirectoryUserFilter, DirectoryUserInput, MAX_DIRECTORY_LIST_COUNT,
+    DirectoryIdentifierKind, DirectoryLinkMapping, DirectoryProvisioningError,
+    DirectoryProvisioningWorkflow, DirectoryRequestContext, DirectorySignInTarget,
+    DirectoryUserFilter, DirectoryUserInput, MAX_DIRECTORY_LIST_COUNT,
 };
+use coral_auth::credential_links::{self, CredentialLinkEligibility, CredentialLinkError};
+use coral_auth::oauth_clients::{AuthenticatedClient, OAuthClients, PresentedCredential};
 use coral_auth::sign_in_credentials::{self, NewPassword, PasswordCheck};
+use coral_auth::user_tokens::{AccessTarget, RefreshRequest, TokenRefusal, UserTokens};
 use coral_auth::{
-    LoginProvisioning, UserDirectory, UserIdentifier, UserIdentifierKind, VerifiedLogin,
+    AuthenticationError, LoginProvisioning, PrincipalAuthentication, PrivateAudience,
+    SessionTokenIssuer, UserDirectory, UserIdentifier, UserIdentifierKind, VerifiedLogin,
 };
-use coral_db::UnixNanos;
-use coral_test_support::trace;
+use coral_db::{Clock as _, UnixNanos};
+use coral_test_support::{ManualClock, trace};
 use coral_workspace::{
     AuthenticatedUser, DirectoryProvisioning, DirectoryUserProfile, EmailAdmission,
-    OrganizationLifecycleAction, OrganizationModule, OrganizationRole, TraceId,
-    VerifiedUserProfile, WorkspaceModule,
+    OrganizationLifecycleAction, OrganizationModule, OrganizationRole, TraceId, UserId,
+    VerifiedUserProfile, WorkspaceId, WorkspaceModule, WorkspaceRole,
 };
 use sea_query::{Alias, Expr, ExprTrait as _, Query};
 
+const NOW: i64 = 1_800_000_000_000_000_000;
 const ISSUER: &str = "https://idp.example.test";
+const AUTH_ISSUER: &str = "https://auth.example.test";
 const CHANNEL: &str = "directory";
 const PASSWORD: &str = "correct horse battery";
 
@@ -120,24 +131,42 @@ async fn db_snapshot(db: &coral_db::Database) -> DbSnapshot {
 
 struct DirectoryFixture {
     base: TestBase,
+    clock: Arc<ManualClock>,
+    tokens: UserTokens,
+    authentication: PrincipalAuthentication,
     directory: UserDirectory,
     organization: OrganizationModule,
     workspaces: WorkspaceModule,
+    client: AuthenticatedClient,
     owner: AuthenticatedUser,
+    workspace: WorkspaceId,
+    sign_ins: std::sync::atomic::AtomicUsize,
 }
 
 impl DirectoryFixture {
     async fn new() -> Self {
         let base = TestBase::new().await;
         let database = base.database.clone();
+        let clock = Arc::new(ManualClock::starting_at(UnixNanos::new(NOW)));
+        let issuer = SessionTokenIssuer::new(
+            Some(AUTH_ISSUER),
+            coral_test_support::p256_pkcs8(),
+            Duration::from_hours(1),
+        )
+        .unwrap();
         let organization = base
             .organization()
             .with_directory_provisioning(DirectoryProvisioning::Configured);
         let workspaces = base.workspaces.clone();
-        let directory = UserDirectory::new(database).with_bootstrap_owner(UserIdentifier::new(
-            UserIdentifierKind::Subject,
-            "owner-sub",
-        ));
+        let authentication = PrincipalAuthentication::new(
+            &issuer,
+            organization.clone(),
+            workspaces.clone(),
+            clock.clone(),
+        );
+        let directory = UserDirectory::new(database.clone()).with_bootstrap_owner(
+            UserIdentifier::new(UserIdentifierKind::Subject, "owner-sub"),
+        );
         let owner_id = match directory
             .provision_login(
                 VerifiedLogin::oidc(ISSUER, "owner-sub", Some("Owner"), UnixNanos::new(1))
@@ -158,25 +187,49 @@ impl DirectoryFixture {
             .resolve_user_authority(&owner_id)
             .await
             .unwrap();
-        let _workspace = base.create_workspace(&owner, "Engineering").await;
+        let workspace = base
+            .create_workspace(&owner, "Engineering")
+            .await
+            .id()
+            .clone();
+        let client = OAuthClients::new(database.clone(), Arc::new(NoFetch))
+            .authenticate(TEST_OAUTH_CLIENT, &PresentedCredential::None)
+            .await
+            .unwrap();
         Self {
-            base,
+            tokens: UserTokens::new(database, issuer),
+            authentication,
             directory,
             organization,
             workspaces,
+            client,
             owner,
+            workspace,
+            clock,
+            base,
+            sign_ins: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
-    fn workflow(&self) -> DirectoryProvisioningWorkflow {
-        DirectoryProvisioningWorkflow::new(self.base.database.clone())
+    fn workflow(&self, mapping: Option<DirectoryLinkMapping>) -> DirectoryProvisioningWorkflow {
+        DirectoryProvisioningWorkflow::new(self.base.database.clone()).with_link_mapping(mapping)
     }
 
     async fn provision_oidc(&self, sub: &str, email: &str, at: i64) -> AuthenticatedUser {
+        self.provision_oidc_under(ISSUER, sub, email, at).await
+    }
+
+    async fn provision_oidc_under(
+        &self,
+        issuer: &str,
+        sub: &str,
+        email: &str,
+        at: i64,
+    ) -> AuthenticatedUser {
         let user_id = match self
             .directory
             .provision_login(
-                VerifiedLogin::oidc(ISSUER, sub, Some(sub), UnixNanos::new(at)).with_profile(
+                VerifiedLogin::oidc(issuer, sub, Some(sub), UnixNanos::new(at)).with_profile(
                     VerifiedUserProfile::new(Some(sub), Some(email), Some(true), None),
                 ),
             )
@@ -212,6 +265,42 @@ impl DirectoryFixture {
         tx.commit().await.unwrap();
         user_id
     }
+
+    async fn provision_name_id(&self, name_id: &str, email: &str, at: i64) -> AuthenticatedUser {
+        let user_id = match self
+            .directory
+            .provision_login(
+                VerifiedLogin::name_id(name_id, Some(name_id), UnixNanos::new(at)).with_profile(
+                    VerifiedUserProfile::new(Some(name_id), Some(email), None, None),
+                ),
+            )
+            .await
+            .unwrap()
+        {
+            LoginProvisioning::Provisioned(id) => id,
+            other => panic!("expected provisioned user, got {other:?}"),
+        };
+        self.organization
+            .resolve_user_authority(&user_id)
+            .await
+            .unwrap()
+    }
+
+    async fn issue_tokens(&self, user: &UserId, target: AccessTarget) -> (String, String) {
+        let index = self
+            .sign_ins
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        issue_user_tokens(
+            &self.base.database,
+            &self.tokens,
+            &self.client,
+            self.clock.now(),
+            &format!("dir-code-{index}"),
+            user,
+            target,
+        )
+        .await
+    }
 }
 
 // Catches: fresh create writing wrong role/state/timestamps/lifecycle events,
@@ -224,7 +313,7 @@ impl DirectoryFixture {
 )]
 async fn create_user_provisions_member_validates_inputs_and_never_adopts_existing_users() {
     let f = DirectoryFixture::new().await;
-    let workflow = f.workflow();
+    let workflow = f.workflow(None);
     let t = trace('1');
 
     // Neither an existing OIDC User (matching incoming user_name) nor an
@@ -475,6 +564,603 @@ async fn create_user_provisions_member_validates_inputs_and_never_adopts_existin
     assert_eq!(db_snapshot(&f.base.database).await, before);
 }
 
+// Catches: sign-in-first adoption failing to preserve UserId/role/Workspaces/
+// Accounts, leaving Sign-in Credential or unused Credential Link alive,
+// failing to retire sessions/grants/subscriptions on `active = false`,
+// adopting via get or list, ignoring OIDC issuer affinity or legacy subject
+// linking, or accepting case-mismatched or ambiguous sign-in candidates.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "covers OIDC, legacy Subject, and NameId sign-in-first adoption and conflict matrix"
+)]
+async fn sign_in_first_adoption_preserves_access_enforces_unambiguous_match_and_retires_on_inactive()
+ {
+    let f = DirectoryFixture::new().await;
+    let (_push_dir, push) = f.base.web_push();
+    let t = trace('2');
+
+    // Existing OIDC Owner (with Workspace Membership, Provider Account, and
+    // unused Credential Link) adopted via `UserName -> OidcSubject`.
+    let owner_account = ConnectedScope::new(
+        f.base.database.clone(),
+        f.workspaces.clone(),
+        &f.owner,
+        &f.owner,
+        &f.workspace,
+    )
+    .await;
+    let owner_link = credential_links::create(
+        &f.base.database,
+        &f.owner,
+        f.owner.user_id(),
+        UnixNanos::new(50),
+    )
+    .await
+    .unwrap()
+    .value
+    .expose()
+    .to_owned();
+
+    let oidc_by_name = f.workflow(Some(DirectoryLinkMapping {
+        directory_kind: DirectoryIdentifierKind::UserName,
+        target: DirectorySignInTarget::OidcSubject {
+            issuer: ISSUER.to_owned(),
+        },
+    }));
+
+    // Unadopted sign-in User is invisible to get and list.
+    assert!(matches!(
+        oidc_by_name.get_user(f.owner.user_id()).await,
+        Err(DirectoryProvisioningError::NotFound)
+    ));
+    assert_eq!(
+        oidc_by_name
+            .list_users(&DirectoryUserFilter::default(), 0, 50)
+            .await
+            .unwrap()
+            .total_results,
+        0
+    );
+
+    let adopted_owner = oidc_by_name
+        .create_user(
+            DirectoryUserInput {
+                user_name: "owner-sub",
+                external_id: Some("ext-owner"),
+                display_name: None,
+                given_name: Some("Org"),
+                family_name: Some("Owner"),
+                email: Some("owner@example.test"),
+                active: true,
+            },
+            req(Some("POST"), 200, &t),
+        )
+        .await
+        .unwrap();
+    assert_eq!(&adopted_owner.user_id, f.owner.user_id());
+    assert_eq!(adopted_owner.created_at, UnixNanos::new(1));
+    assert_eq!(adopted_owner.updated_at, UnixNanos::new(200));
+    assert_eq!(adopted_owner.display_name.as_deref(), Some("Org Owner"));
+    // Owner role, Workspace Membership, and Provider Account are preserved.
+    let reloaded_owner = f
+        .organization
+        .resolve_user_authority(f.owner.user_id())
+        .await
+        .unwrap();
+    assert_eq!(
+        reloaded_owner.organization_role(),
+        Some(OrganizationRole::Owner)
+    );
+    assert_eq!(f.workspaces.list(&reloaded_owner).await.unwrap().len(), 1);
+    owner_account.assert_unchanged(&reloaded_owner).await;
+    // Unused Credential Link retired on adoption.
+    assert!(matches!(
+        credential_links::inspect(
+            &f.base.database,
+            &owner_link,
+            CredentialLinkEligibility::AnyMember,
+            UnixNanos::new(201),
+        )
+        .await,
+        Err(CredentialLinkError::InvalidLink)
+    ));
+
+    // Existing NameId Member adopted with `active = false` via
+    // `ExternalId -> NameId` immediately suspends and retires Refresh Grants,
+    // Web Sessions, and Notification Subscriptions.
+    let name_id_member = f
+        .provision_name_id("ext-nameid-inactive", "nameid.member@example.test", 20)
+        .await;
+    f.workspaces
+        .set_membership(
+            &change(&f.owner),
+            &f.workspace,
+            &name_id_member,
+            WorkspaceRole::Member,
+        )
+        .await
+        .unwrap();
+    let (jwt, rt) = f
+        .issue_tokens(name_id_member.user_id(), AccessTarget::Reef)
+        .await;
+    let (_, session_rt) = f
+        .issue_tokens(name_id_member.user_id(), AccessTarget::Reef)
+        .await;
+    let session = f
+        .tokens
+        .start_web_session(
+            &session_rt,
+            &f.client,
+            Duration::from_hours(1),
+            f.clock.now(),
+        )
+        .await
+        .unwrap();
+    let push_url = "https://fcm.googleapis.com/send/adopted-inactive";
+    f.base
+        .register_web_push(&push, &name_id_member, push_url, f.clock.now())
+        .await;
+    let pw_hash = sign_in_credentials::NewPassword::parse(PASSWORD)
+        .unwrap()
+        .hash()
+        .await
+        .unwrap();
+    {
+        let mut tx = f.base.database.begin().await.unwrap();
+        sign_in_credentials::set_in_transaction(
+            &mut tx,
+            name_id_member.user_id(),
+            &pw_hash,
+            UnixNanos::new(55),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    let name_id_by_ext = f.workflow(Some(DirectoryLinkMapping {
+        directory_kind: DirectoryIdentifierKind::ExternalId,
+        target: DirectorySignInTarget::NameId,
+    }));
+    let adopted_inactive = name_id_by_ext
+        .create_user(
+            DirectoryUserInput {
+                user_name: "nameid.member@example.test",
+                external_id: Some("ext-nameid-inactive"),
+                display_name: Some("Suspended NameId"),
+                given_name: None,
+                family_name: None,
+                email: Some("nameid.member@example.test"),
+                active: false,
+            },
+            req(Some("POST"), 210, &t),
+        )
+        .await
+        .unwrap();
+    assert_eq!(&adopted_inactive.user_id, name_id_member.user_id());
+    assert!(!adopted_inactive.active);
+    assert_eq!(
+        sign_in_credentials::check(&f.base.database, name_id_member.user_id(), PASSWORD)
+            .await
+            .unwrap(),
+        PasswordCheck::NoCredential
+    );
+
+    // Refresh Grant, Web Session, Notification Subscription, and access token
+    // authentication are all revoked/rejected.
+    assert_eq!(
+        f.tokens
+            .refresh(
+                &rt,
+                RefreshRequest {
+                    client: &f.client,
+                    resource: None,
+                    audience: None,
+                },
+                f.clock.now(),
+            )
+            .await
+            .err(),
+        Some(TokenRefusal::InvalidGrant)
+    );
+    assert_eq!(
+        f.tokens
+            .web_session_token(session.handle.expose(), &f.client, f.clock.now())
+            .await
+            .err(),
+        Some(TokenRefusal::InvalidGrant)
+    );
+    assert_eq!(
+        f.authentication
+            .authenticate_user(Some(&jwt), PrivateAudience::Reef.as_str())
+            .await
+            .unwrap_err(),
+        AuthenticationError::Unauthenticated
+    );
+    assert!(matches!(
+        push.remove(&name_id_member, push_url).await,
+        Err(coral_notifications::Error::PermissionDenied)
+    ));
+    // Re-enable temporarily to prove through WebPush's own boundary that the
+    // subscription itself was deleted rather than merely gated by suspension.
+    {
+        let mut tx = f.base.database.begin().await.unwrap();
+        OrganizationModule::set_upstream_disabled_in_transaction(
+            &mut tx,
+            name_id_member.user_id(),
+            false,
+            UnixNanos::new(211),
+            &t,
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        assert!(!push.remove(&name_id_member, push_url).await.unwrap());
+        let mut tx = f.base.database.begin().await.unwrap();
+        OrganizationModule::set_upstream_disabled_in_transaction(
+            &mut tx,
+            name_id_member.user_id(),
+            true,
+            UnixNanos::new(212),
+            &t,
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    // When `link_by = ExternalId` and incoming `external_id = None`, creation
+    // treats it as a true miss and creates a fresh Member.
+    let miss_created = name_id_by_ext
+        .create_user(
+            DirectoryUserInput {
+                user_name: "fresh.no.ext@example.test",
+                external_id: None,
+                display_name: Some("No Ext"),
+                given_name: None,
+                family_name: None,
+                email: Some("fresh.no.ext@example.test"),
+                active: true,
+            },
+            req(Some("POST"), 215, &t),
+        )
+        .await
+        .unwrap();
+    assert_ne!(&miss_created.user_id, name_id_member.user_id());
+
+    // Legacy unlinked `users.subject` row is adopted under `OidcSubject`
+    // mapping and its `(subject, value)` identifier is linked into
+    // `user_identifiers` atomically (ADR 0047).
+    let legacy_id = UserId::parse(&uuid::Uuid::new_v4().to_string()).unwrap();
+    f.base
+        .database
+        .execute(
+            Query::insert()
+                .into_table(Alias::new("users"))
+                .columns(
+                    [
+                        "user_id",
+                        "issuer",
+                        "subject",
+                        "display_name",
+                        "created_at_unix_nanos",
+                        "last_login_at_unix_nanos",
+                    ]
+                    .map(Alias::new),
+                )
+                .values_panic([
+                    legacy_id.as_str().into(),
+                    ISSUER.into(),
+                    "legacy-adopt-sub".into(),
+                    "Legacy".into(),
+                    15_i64.into(),
+                    15_i64.into(),
+                ])
+                .to_owned(),
+        )
+        .await
+        .unwrap();
+    provision_user(
+        f.base.database.clone(),
+        legacy_id.as_str(),
+        OrganizationRole::Member,
+    )
+    .await;
+    let adopted_legacy = oidc_by_name
+        .create_user(
+            DirectoryUserInput {
+                user_name: "legacy-adopt-sub",
+                external_id: None,
+                display_name: Some("Legacy Adopted"),
+                given_name: None,
+                family_name: None,
+                email: Some("legacy.adopted@example.test"),
+                active: true,
+            },
+            req(Some("POST"), 220, &t),
+        )
+        .await
+        .unwrap();
+    assert_eq!(adopted_legacy.user_id, legacy_id);
+    let after_legacy = db_snapshot(&f.base.database).await;
+    assert!(
+        after_legacy.identifiers.iter().any(|(kind, val, _, uid)| {
+            kind == "subject" && val == "legacy-adopt-sub" && uid == legacy_id.as_str()
+        }),
+        "adopting a legacy OIDC User must link its subject into user_identifiers"
+    );
+
+    // Adoption conflict cases: case mismatch (ASCII & Unicode), second
+    // case-equivalent candidate (even with exact match), foreign OIDC issuer,
+    // and already-managed User all refuse with `Conflict` and zero writes.
+    let _single_upper = f
+        .provision_oidc(
+            "CaseMismatch@Example.test",
+            "case.mismatch@example.test",
+            30,
+        )
+        .await;
+    let _unicode_upper = f
+        .provision_oidc("MÜLLER@Example.test", "muller.one@example.test", 31)
+        .await;
+    let _ambig_a = f
+        .provision_oidc("ambig@example.test", "ambig.a@example.test", 32)
+        .await;
+    let _ambig_b = f
+        .provision_oidc("Ambig@Example.test", "ambig.b@example.test", 33)
+        .await;
+    let _uni_ambig_a = f
+        .provision_oidc("åsa@example.test", "asa.a@example.test", 34)
+        .await;
+    let _uni_ambig_b = f
+        .provision_oidc("Åsa@Example.test", "asa.b@example.test", 35)
+        .await;
+    let _other_issuer = f
+        .provision_oidc_under(
+            "https://other-idp.example.test",
+            "other-issuer-sub",
+            "other.issuer@example.test",
+            36,
+        )
+        .await;
+
+    let before_conflicts = db_snapshot(&f.base.database).await;
+    for (label, user_name, external_id, email, workflow) in [
+        (
+            "ASCII case mismatch",
+            "casemismatch@example.test",
+            None,
+            "c1@example.test",
+            &oidc_by_name,
+        ),
+        (
+            "Unicode case mismatch",
+            "müller@example.test",
+            None,
+            "c2@example.test",
+            &oidc_by_name,
+        ),
+        (
+            "ASCII second equivalent candidate",
+            "ambig@example.test",
+            None,
+            "c3@example.test",
+            &oidc_by_name,
+        ),
+        (
+            "Unicode second equivalent candidate",
+            "åsa@example.test",
+            None,
+            "c4@example.test",
+            &oidc_by_name,
+        ),
+    ] {
+        assert!(
+            matches!(
+                workflow
+                    .create_user(
+                        DirectoryUserInput {
+                            user_name,
+                            external_id,
+                            display_name: Some("Conflict"),
+                            given_name: None,
+                            family_name: None,
+                            email: Some(email),
+                            active: true,
+                        },
+                        req(Some("POST"), 250, &t),
+                    )
+                    .await,
+                Err(DirectoryProvisioningError::Conflict(_))
+            ),
+            "{label}: expected Conflict"
+        );
+    }
+    assert!(matches!(
+        oidc_by_name
+            .create_user(
+                DirectoryUserInput {
+                    user_name: "other-issuer-sub",
+                    external_id: None,
+                    display_name: Some("Foreign Issuer"),
+                    given_name: None,
+                    family_name: None,
+                    email: Some("foreign@example.test"),
+                    active: true,
+                },
+                req(Some("POST"), 250, &t),
+            )
+            .await,
+        Err(DirectoryProvisioningError::Conflict(
+            "matched sign-in User belongs to a different OIDC issuer"
+        ))
+    ));
+    // Matching an already Directory-managed sign-in User via a different
+    // Directory identifier kind (`user_name` = their `NameId`, with no
+    // colliding `directory_user_name` or `directory_external_id`) must reach
+    // `resolve_sign_in_adoption_plan` and refuse as already managed.
+    let name_id_by_name = f.workflow(Some(DirectoryLinkMapping {
+        directory_kind: DirectoryIdentifierKind::UserName,
+        target: DirectorySignInTarget::NameId,
+    }));
+    assert!(matches!(
+        name_id_by_name
+            .create_user(
+                DirectoryUserInput {
+                    user_name: "ext-nameid-inactive",
+                    external_id: None,
+                    display_name: Some("Conflict"),
+                    given_name: None,
+                    family_name: None,
+                    email: Some("c5@example.test"),
+                    active: true,
+                },
+                req(Some("POST"), 250, &t),
+            )
+            .await,
+        Err(DirectoryProvisioningError::Conflict(
+            "matched sign-in User is already managed by a Directory"
+        ))
+    ));
+    assert_eq!(db_snapshot(&f.base.database).await, before_conflicts);
+}
+
+// Catches: identifier (`userName` case-insensitive including Unicode,
+// `externalId` byte-exact) or primary-email collisions across active and
+// suspended current Members slipping through create, or leaving partial writes
+// on Conflict.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "table test covering userName, externalId, and primary-email collisions across create"
+)]
+async fn uniqueness_collisions_across_active_and_suspended_members_refuse_with_zero_writes() {
+    let f = DirectoryFixture::new().await;
+    let workflow = f.workflow(None);
+    let t = trace('3');
+
+    let active_user = workflow
+        .create_user(
+            DirectoryUserInput {
+                user_name: "Åsa@Example.test",
+                external_id: Some("Ext-Case-1"),
+                display_name: Some("Asa"),
+                given_name: None,
+                family_name: None,
+                email: Some("Asa@Example.test"),
+                active: true,
+            },
+            req(Some("POST"), 300, &t),
+        )
+        .await
+        .unwrap();
+    let suspended_user = workflow
+        .create_user(
+            DirectoryUserInput {
+                user_name: "Bob@Example.test",
+                external_id: Some("ext-case-1"),
+                display_name: Some("Bob"),
+                given_name: None,
+                family_name: None,
+                email: Some("Bob@Example.test"),
+                active: false,
+            },
+            req(Some("POST"), 310, &t),
+        )
+        .await
+        .unwrap();
+    assert_ne!(active_user.user_id, suspended_user.user_id);
+
+    let before = db_snapshot(&f.base.database).await;
+    for (label, input) in [
+        (
+            "active Unicode userName collision",
+            DirectoryUserInput {
+                user_name: "åsa@example.test",
+                external_id: None,
+                display_name: None,
+                given_name: None,
+                family_name: None,
+                email: Some("fresh1@example.test"),
+                active: true,
+            },
+        ),
+        (
+            "suspended ASCII userName collision",
+            DirectoryUserInput {
+                user_name: "bob@example.test",
+                external_id: None,
+                display_name: None,
+                given_name: None,
+                family_name: None,
+                email: Some("fresh2@example.test"),
+                active: true,
+            },
+        ),
+        (
+            "active externalId exact collision",
+            DirectoryUserInput {
+                user_name: "fresh3@example.test",
+                external_id: Some("Ext-Case-1"),
+                display_name: None,
+                given_name: None,
+                family_name: None,
+                email: Some("fresh3@example.test"),
+                active: true,
+            },
+        ),
+        (
+            "suspended externalId exact collision",
+            DirectoryUserInput {
+                user_name: "fresh4@example.test",
+                external_id: Some("ext-case-1"),
+                display_name: None,
+                given_name: None,
+                family_name: None,
+                email: Some("fresh4@example.test"),
+                active: true,
+            },
+        ),
+        (
+            "active primary email collision",
+            DirectoryUserInput {
+                user_name: "fresh5@example.test",
+                external_id: None,
+                display_name: None,
+                given_name: None,
+                family_name: None,
+                email: Some("asa@example.test"),
+                active: true,
+            },
+        ),
+        (
+            "suspended primary email collision",
+            DirectoryUserInput {
+                user_name: "fresh6@example.test",
+                external_id: None,
+                display_name: None,
+                given_name: None,
+                family_name: None,
+                email: Some("BOB@example.test"),
+                active: true,
+            },
+        ),
+    ] {
+        assert!(
+            matches!(
+                workflow
+                    .create_user(input, req(Some("POST"), 320, &t))
+                    .await,
+                Err(DirectoryProvisioningError::Conflict(_))
+            ),
+            "{label}: expected Conflict"
+        );
+    }
+
+    assert_eq!(db_snapshot(&f.base.database).await, before);
+}
+
 // Catches: N+1 SQL statements in `list_users`, wrong 0-based pagination or
 // limit cap, broken Unicode/case-insensitive filters, or leaking unadopted or
 // Owner-removed Users into list results.
@@ -486,8 +1172,8 @@ async fn create_user_provisions_member_validates_inputs_and_never_adopts_existin
 async fn list_users_filters_paginates_and_runs_in_constant_sql_statements() {
     let small = DirectoryFixture::new().await;
     let large = DirectoryFixture::new().await;
-    let small_wf = small.workflow();
-    let large_wf = large.workflow();
+    let small_wf = small.workflow(None);
+    let large_wf = large.workflow(None);
     let t = trace('4');
 
     // Seed 2 visible users in `small`.
@@ -846,7 +1532,6 @@ async fn list_users_filters_paginates_and_runs_in_constant_sql_statements() {
 
 // Catches: DirectoryProvisioningError failing to expose wrapped database or
 // Workspace refusal facts.
-
 #[test]
 fn directory_provisioning_error_reports_database_and_workspace_refusal_facts() {
     let db_err = DirectoryProvisioningError::from(coral_db::Error::WriterBusy);
