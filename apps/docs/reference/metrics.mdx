@@ -1,7 +1,7 @@
 ---
 title: "Metrics reference"
 sidebarTitle: "Metrics"
-description: "Reference for all coral.* OpenTelemetry metrics, their kinds, units, attributes, and aggregation notes."
+description: "All coral.* OpenTelemetry metrics, units, and attributes."
 ---
 
 When [`[otel]`](/reference/configuration#otel) sets `endpoint`, Coral and its [Run Executors](/learn/architecture#run-executors) export the `coral.*` OpenTelemetry metrics below over OTLP/HTTP. Durations are in seconds, sizes are in bytes, and metrics are never sampled. No attribute contains identifiers, provider names, call paths, clients, or URLs.
