@@ -48,7 +48,7 @@ on:
       # Rehearse an upgrade. The suite installs this published chart version
       # first, upgrades it under load to the chart under test, and rolls it
       # back. The chart under test is the release's, with release-artifact, or
-      # this checkout's on the images job's images, with images-artifact.
+      # this checkout's packaged chart and local images, with images-artifact.
       upgrade-from:
         type: string
         default: ""
@@ -173,6 +173,13 @@ jobs:
       - name: Load the helm-install suite's images
         if: ${{ inputs.images-artifact != '' }}
         run: zstd -dc helm-install-images.tar.zst | docker load
+      - if: ${{ inputs.images-artifact != '' }}
+        timeout-minutes: 5
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: coral-package
+      - if: ${{ inputs.images-artifact != '' }}
+        run: echo "REEL_INSTALL_CHART=$PWD/coral.tgz" >> "$GITHUB_ENV"
       - if: ${{ inputs.release-artifact != '' }}
         timeout-minutes: 5
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8

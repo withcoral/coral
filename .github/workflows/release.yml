@@ -133,7 +133,10 @@ jobs:
     name: Package, sign and notarize for macOS
     needs: validate
     runs-on: blacksmith-6vcpu-macos-26
-    environment: release
+    # Only for its secrets: a deployment would post to Slack.
+    environment:
+      name: release
+      deployment: false
     timeout-minutes: 120
     env:
       TAG_NAME: ${{ needs.validate.outputs.tag-name }}
@@ -196,7 +199,10 @@ jobs:
     name: Package and sign for Windows
     needs: validate
     runs-on: blacksmith-4vcpu-windows-2025
-    environment: release
+    # Only for its secrets: a deployment would post to Slack.
+    environment:
+      name: release
+      deployment: false
     timeout-minutes: 150
     env:
       TAG_NAME: ${{ needs.validate.outputs.tag-name }}
@@ -302,7 +308,10 @@ jobs:
     name: Draft the release in the feed
     needs: [validate, package-macos, package-windows, package-linux, images, chart]
     runs-on: blacksmith-4vcpu-ubuntu-2404
-    environment: release
+    # Only for its secrets: a deployment would post to Slack.
+    environment:
+      name: release
+      deployment: false
     timeout-minutes: 30
     env:
       TAG_NAME: ${{ needs.validate.outputs.tag-name }}
@@ -389,6 +398,7 @@ jobs:
         || (needs.chart-upgrade.result == 'skipped'
           && needs.chart-upgrade-from.outputs.version == '')) }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
+    # Publishing the release is the deployment, so it posts to Slack.
     environment: release
     timeout-minutes: 30
     permissions:
@@ -399,9 +409,6 @@ jobs:
       id-token: write
     env:
       TAG_NAME: ${{ needs.validate.outputs.tag-name }}
-      CORAL_IMAGE: ghcr.io/withcoral/coral
-      CORAL_WEB_IMAGE: ghcr.io/withcoral/coral-web
-      CORAL_EXECUTOR_IMAGE: ghcr.io/withcoral/coral-run-executor
       # Helm adds the chart's name: the chart is ghcr.io/withcoral/charts/coral.
       CHART_REPOSITORY: oci://ghcr.io/withcoral/charts
     steps:
@@ -444,10 +451,8 @@ jobs:
       - name: Tag the tested images
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.images.outputs.version }}
-          CORAL_DIGEST: ${{ needs.images.outputs.coral }}
-          CORAL_WEB_DIGEST: ${{ needs.images.outputs.coral-web }}
-          CORAL_EXECUTOR_DIGEST: ${{ needs.images.outputs.coral-run-executor }}
+          VERSION: ${{ fromJSON(needs.images.outputs.manifest).revision }}
+          RELEASE_MANIFEST: ${{ needs.images.outputs.manifest }}
         run: |
           set -euo pipefail
           tags=("$VERSION")
@@ -460,7 +465,8 @@ jobs:
             if [ "$(tail -1 <<<"$stable")" = "$TAG_NAME" ]; then tags+=(latest); fi
           fi
           echo "Tagging ${tags[*]}"
-          for pair in "${CORAL_IMAGE}@${CORAL_DIGEST}" "${CORAL_WEB_IMAGE}@${CORAL_WEB_DIGEST}" "${CORAL_EXECUTOR_IMAGE}@${CORAL_EXECUTOR_DIGEST}"; do
+          refs="$(CORAL_CHART_PATH="chart/coral-${VERSION}.tgz" scripts/release-manifest.sh release refs)"
+          while read -r pair; do
             image="${pair%@*}"
             args=()
             for tag in "${tags[@]}"; do args+=(--tag "${image}:${tag}"); done
@@ -473,23 +479,22 @@ jobs:
               echo "${image}:${VERSION} resolves to ${tagged}, not the signed ${pair#*@}." >&2
               exit 1
             fi
-          done
+          done <<<"$refs"
 
       # Now that the tags exist: the images the packaged chart renders with
       # default values are images.txt's, and each resolves to its digest.
       - name: Check images.txt against the chart
         env:
-          VERSION: ${{ needs.images.outputs.version }}
+          VERSION: ${{ fromJSON(needs.images.outputs.manifest).revision }}
         run: scripts/check-images-txt.sh "chart/coral-${VERSION}.tgz" chart/images.txt
 
-      # helm package is not reproducible, so a rerun would push another
-      # digest. A version whose tag already carries this workflow's signature
-      # stays as it is. helm push cannot push without a tag: the chart is
+      # Reuse a signed tag only when it holds the tested package.
+      # helm push cannot push without a tag: the chart is
       # public, unsigned, for the seconds until cosign signs it, and if
       # signing fails the release fails with it there.
       - name: Push, sign and verify the chart
         env:
-          VERSION: ${{ needs.images.outputs.version }}
+          VERSION: ${{ fromJSON(needs.images.outputs.manifest).revision }}
           REGISTRY_USER: ${{ github.actor }}
           REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -502,6 +507,8 @@ jobs:
               "$1" > /dev/null
           }
           if verify "${chart}:${VERSION}" 2>/dev/null; then
+            helm pull "oci://$chart" --version "$VERSION" --destination "$RUNNER_TEMP"
+            cmp "$RUNNER_TEMP/coral-${VERSION}.tgz" "chart/coral-${VERSION}.tgz"
             echo "${chart}:${VERSION} is already pushed and signed"
             exit 0
           fi
@@ -522,10 +529,18 @@ jobs:
           echo "Pushed and signed ${chart}:${VERSION}@${digest}"
 
       # A rerun replaces the asset.
-      - name: Attach images.txt to the release
+      - uses: ./.github/actions/setup-oras
+      - name: Publish the signed release manifest
+        env:
+          RELEASE_MANIFEST: ${{ needs.images.outputs.manifest }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$RELEASE_MANIFEST" | cmp - chart/release.json
+          CORAL_CHART_PATH="chart/coral-$(jq -er .revision chart/release.json).tgz" scripts/release-manifest.sh release publish
+      - name: Attach the manifest and images.txt to the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG_NAME" chart/images.txt --clobber --repo "$GITHUB_REPOSITORY"
+        run: gh release upload "$TAG_NAME" chart/release.json chart/images.txt --clobber --repo "$GITHUB_REPOSITORY"
 
       - name: Create a GitHub App token for the feed
         id: token
@@ -576,6 +591,7 @@ jobs:
       && needs.validate.result == 'success'
       && (needs.promote.result == 'success' || needs.promote.result == 'skipped') }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
+    # Moving the public docs site is a deployment, so it posts to Slack.
     environment: release
     timeout-minutes: 10
     # Release runs are grouped per tag, so two tags can reach this job at
@@ -676,7 +692,7 @@ jobs:
   # cosign on every Coral image here; promote pushes and signs the chart, and
   # checks that each tag in images.txt resolves to its digest.
   chart:
-    name: Package the chart and pin its images
+    name: Validate the packaged chart and pin its images
     needs: [validate, images]
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 15
@@ -684,13 +700,8 @@ jobs:
       contents: read
     env:
       TAG_NAME: ${{ needs.validate.outputs.tag-name }}
-      VERSION: ${{ needs.images.outputs.version }}
-      CORAL_REF: ghcr.io/withcoral/coral:${{ needs.images.outputs.version }}
-      CORAL_WEB_REF: ghcr.io/withcoral/coral-web:${{ needs.images.outputs.version }}
-      CORAL_EXECUTOR_REF: ghcr.io/withcoral/coral-run-executor:${{ needs.images.outputs.version }}
-      CORAL_DIGEST: ${{ needs.images.outputs.coral }}
-      CORAL_WEB_DIGEST: ${{ needs.images.outputs.coral-web }}
-      CORAL_EXECUTOR_DIGEST: ${{ needs.images.outputs.coral-run-executor }}
+      VERSION: ${{ fromJSON(needs.images.outputs.manifest).revision }}
+      RELEASE_MANIFEST: ${{ needs.images.outputs.manifest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -701,31 +712,22 @@ jobs:
         with:
           version: v4.3.2
 
-      - name: Package the chart
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: coral-package
+      - name: Check the package against the build
         run: |
           set -euo pipefail
-          helm package charts/coral --destination chart
-          # validate checked that Chart.yaml names the tag's version.
-          test -f "chart/coral-${VERSION}.tgz"
+          test "sha256:$(sha256sum coral.tgz | cut -d' ' -f1)" = "$(jq -er .chart <<<"$RELEASE_MANIFEST")"
+          mkdir -p chart
+          mv coral.tgz "chart/coral-${VERSION}.tgz"
 
-      # A rendered image that is neither one of Coral's, at this version, nor
-      # pinned by digest fails the release: images.txt could not pin it.
-      - name: Write images.txt from the default render
+      - name: Pin the chart images from the tested release manifest
         run: |
           set -euo pipefail
-          scripts/chart-images.sh "chart/coral-${VERSION}.tgz" | while read -r ref; do
-            case "$ref" in
-              *@sha256:*) echo "$ref" ;;
-              "$CORAL_REF") echo "${ref}@${CORAL_DIGEST}" ;;
-              "$CORAL_WEB_REF") echo "${ref}@${CORAL_WEB_DIGEST}" ;;
-              "$CORAL_EXECUTOR_REF") echo "${ref}@${CORAL_EXECUTOR_DIGEST}" ;;
-              *) echo "The chart renders ${ref}, which images.txt cannot pin" >&2; exit 1 ;;
-            esac
-          done > chart/images.txt
+          printf '%s\n' "$RELEASE_MANIFEST" > chart/release.json
+          scripts/chart-images.sh "chart/coral-${VERSION}.tgz" | scripts/release-manifest.sh release images > chart/images.txt
           cat chart/images.txt
-          grep -qxF "${CORAL_REF}@${CORAL_DIGEST}" chart/images.txt
-          grep -qxF "${CORAL_WEB_REF}@${CORAL_WEB_DIGEST}" chart/images.txt
-          grep -qxF "${CORAL_EXECUTOR_REF}@${CORAL_EXECUTOR_DIGEST}" chart/images.txt
 
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
@@ -863,7 +865,6 @@ jobs:
     name: Build, test and sign the runtime, Run Executor and coral-web images
     needs: validate
     runs-on: blacksmith-8vcpu-ubuntu-2404
-    environment: release
     timeout-minutes: 90
     permissions:
       contents: read
@@ -871,17 +872,11 @@ jobs:
       # cosign signs keylessly with the workflow's identity.
       id-token: write
     outputs:
-      version: ${{ steps.build.outputs.version }}
-      coral: ${{ steps.build.outputs.coral }}
-      coral-web: ${{ steps.build.outputs.coral-web }}
-      coral-run-executor: ${{ steps.build.outputs.coral-run-executor }}
+      manifest: ${{ steps.build.outputs.manifest }}
     env:
       TAG_NAME: ${{ needs.validate.outputs.tag-name }}
       CORAL_RELEASE_DATE: ${{ needs.validate.outputs.release-date }}
       COMMIT_SHA: ${{ needs.validate.outputs.commit-sha }}
-      CORAL_IMAGE: ghcr.io/withcoral/coral
-      CORAL_WEB_IMAGE: ghcr.io/withcoral/coral-web
-      CORAL_EXECUTOR_IMAGE: ghcr.io/withcoral/coral-run-executor
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -906,52 +901,35 @@ jobs:
         with:
           cache-binary: false
 
+      - uses: ./.github/actions/package-chart
+
       # Untagged until the tests pass: a digest-only push is invisible to
       # anyone pulling by tag.
       - name: Build and push all three images by digest
         id: build
         run: scripts/build-images.sh release
 
-      # Runs the runtime, coral-web, the pair with coral-web in the runtime's
-      # network namespace, and a Run Executor dialing the runtime across a
-      # container network, against the pushed digests.
-      - name: Test the images alone and together
+      - name: Test and scan the exact release digests
         env:
-          CORAL_DIGEST: ${{ steps.build.outputs.coral }}
-          CORAL_WEB_DIGEST: ${{ steps.build.outputs.coral-web }}
-          CORAL_EXECUTOR_DIGEST: ${{ steps.build.outputs.coral-run-executor }}
-        run: |
-          CORAL_IMAGE="${CORAL_IMAGE}@${CORAL_DIGEST}" \
-            CORAL_WEB_IMAGE="${CORAL_WEB_IMAGE}@${CORAL_WEB_DIGEST}" \
-            CORAL_EXECUTOR_IMAGE="${CORAL_EXECUTOR_IMAGE}@${CORAL_EXECUTOR_DIGEST}" \
-            docker/image-test.sh
-
-      # Before anything signs or tags them (see scripts/scan-images.sh). CI's
-      # images job and the daily dependency check run the same scan, so this
-      # one stops only what appeared since.
-      - name: Scan all three images for fixable critical vulnerabilities
-        env:
-          CORAL_DIGEST: ${{ steps.build.outputs.coral }}
-          CORAL_WEB_DIGEST: ${{ steps.build.outputs.coral-web }}
-          CORAL_EXECUTOR_DIGEST: ${{ steps.build.outputs.coral-run-executor }}
+          RELEASE_MANIFEST: ${{ steps.build.outputs.manifest }}
           TRIVY_USERNAME: ${{ github.actor }}
           TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          scripts/scan-images.sh "${CORAL_IMAGE}@${CORAL_DIGEST}" \
-            "${CORAL_EXECUTOR_IMAGE}@${CORAL_EXECUTOR_DIGEST}" \
-            "${CORAL_WEB_IMAGE}@${CORAL_WEB_DIGEST}"
+          set -euo pipefail
+          refs="$(scripts/release-manifest.sh release refs)"
+          while read -r ref; do
+            docker pull "$ref"
+            name="${ref##*/}"
+            docker tag "$ref" "${name%@*}:local"
+          done <<<"$refs"
+          docker/image-test.sh
+          make image-scan
 
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-
-      # The signature covers the digest, so the tags promote adds later point
-      # at signed content without signing again.
-      - name: Sign all three images
+      - name: Sign each tested digest
         env:
-          CORAL_DIGEST: ${{ steps.build.outputs.coral }}
-          CORAL_WEB_DIGEST: ${{ steps.build.outputs.coral-web }}
-          CORAL_EXECUTOR_DIGEST: ${{ steps.build.outputs.coral-run-executor }}
+          RELEASE_MANIFEST: ${{ steps.build.outputs.manifest }}
         run: |
           set -euo pipefail
-          cosign sign --yes "${CORAL_IMAGE}@${CORAL_DIGEST}"
-          cosign sign --yes "${CORAL_WEB_IMAGE}@${CORAL_WEB_DIGEST}"
-          cosign sign --yes "${CORAL_EXECUTOR_IMAGE}@${CORAL_EXECUTOR_DIGEST}"
+          refs="$(scripts/release-manifest.sh release refs)"
+          while read -r ref; do cosign sign --yes "$ref"; done <<<"$refs"

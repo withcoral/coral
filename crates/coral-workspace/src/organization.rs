@@ -17,7 +17,10 @@ pub use member_email::{
     EmailAdmission, EmailChanges, FirstOwnerProfile, InviteMode, ProfileNameChanges,
 };
 
-pub use repository::{current_memberships_query, restrict_current_members};
+pub use repository::{
+    DirectoryMembershipFilter, current_memberships_query, directory_memberships_page_query,
+    restrict_current_members,
+};
 
 pub(crate) use repository::{
     current_member_ids, enabled_member_total, removed_member_ids, user_enabled_expr,
@@ -100,8 +103,104 @@ impl OrganizationMembership {
     }
 }
 
+const MAX_DIRECTORY_CHANNEL_CHARS: usize = 64;
+const MAX_DIRECTORY_REQUEST_METHOD_BYTES: usize = 32;
+const MAX_CHANGED_FIELD_PATH_CHARS: usize = 128;
+
+/// Validated non-secret metadata for an accepted Directory change to a User.
+///
+/// Carries the channel, optional request method, and exact changed field paths
+/// without credentials or before-and-after values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectoryUserChange {
+    channel: String,
+    request_method: Option<String>,
+    changed_field_paths: Vec<String>,
+}
+
+impl DirectoryUserChange {
+    /// Validates `channel`, optional `request_method`, and non-empty
+    /// `changed_field_paths`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidInput`] when `channel` is empty, overlong, or
+    /// contains whitespace or control characters; when `request_method` is
+    /// empty, overlong, or not uppercase ASCII letters; or when
+    /// `changed_field_paths` is empty or contains an empty, overlong,
+    /// whitespace-bearing, or control-character-bearing path.
+    pub fn parse<I, S>(
+        channel: &str,
+        request_method: Option<&str>,
+        changed_field_paths: I,
+    ) -> Result<Self, Error>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let channel = crate::types::parse_opaque_id(channel, "directory channel")?;
+        if channel.chars().count() > MAX_DIRECTORY_CHANNEL_CHARS {
+            return Err(Error::InvalidInput(format!(
+                "directory channel must be at most {MAX_DIRECTORY_CHANNEL_CHARS} characters"
+            )));
+        }
+        let request_method = match request_method {
+            Some(method) => {
+                if method.is_empty()
+                    || method.len() > MAX_DIRECTORY_REQUEST_METHOD_BYTES
+                    || !method.bytes().all(|byte| byte.is_ascii_uppercase())
+                {
+                    return Err(Error::InvalidInput(
+                        "directory request method must be non-empty uppercase ASCII letters".into(),
+                    ));
+                }
+                Some(method.to_owned())
+            }
+            None => None,
+        };
+        let mut paths = Vec::new();
+        for path in changed_field_paths {
+            let parsed = crate::types::parse_opaque_id(path.as_ref(), "changed field path")?;
+            if parsed.chars().count() > MAX_CHANGED_FIELD_PATH_CHARS {
+                return Err(Error::InvalidInput(format!(
+                    "changed field path must be at most {MAX_CHANGED_FIELD_PATH_CHARS} characters"
+                )));
+            }
+            paths.push(parsed);
+        }
+        if paths.is_empty() {
+            return Err(Error::InvalidInput(
+                "directory user change must name at least one changed field path".into(),
+            ));
+        }
+        Ok(Self {
+            channel,
+            request_method,
+            changed_field_paths: paths,
+        })
+    }
+
+    /// Channel through which the Directory change arrived.
+    #[must_use]
+    pub fn channel(&self) -> &str {
+        &self.channel
+    }
+
+    /// Optional request method that carried the Directory change.
+    #[must_use]
+    pub fn request_method(&self) -> Option<&str> {
+        self.request_method.as_deref()
+    }
+
+    /// Exact changed field paths, never their values.
+    #[must_use]
+    pub fn changed_field_paths(&self) -> &[String] {
+        &self.changed_field_paths
+    }
+}
+
 /// Accepted Organization change, without before/after values.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OrganizationLifecycleAction {
     /// First eligible login provisions Membership.
     Created,
@@ -113,27 +212,59 @@ pub enum OrganizationLifecycleAction {
     Removed,
     /// An Owner changes the User's email.
     EmailUpdated,
+    /// A Directory changed a User's identifiers, profile, or retained attributes.
+    DirectoryUserChanged(DirectoryUserChange),
 }
 impl OrganizationLifecycleAction {
     /// Stable administrative action spelling.
     #[must_use]
-    pub const fn as_str(self) -> &'static str {
+    pub const fn as_str(&self) -> &'static str {
         match self {
             Self::Created => "organization_membership.created",
             Self::RoleUpdated => "organization_membership.role_updated",
             Self::StateUpdated => "organization_membership.state_updated",
             Self::Removed => "organization_membership.removed",
             Self::EmailUpdated => "organization_membership.email_updated",
+            Self::DirectoryUserChanged(_) => "directory.user_changed",
         }
     }
     /// Exact changed field paths, never their values.
     #[must_use]
-    pub const fn changed_field_paths(self) -> &'static [&'static str] {
+    pub fn changed_field_paths(&self) -> Vec<&str> {
         match self {
-            Self::Created | Self::Removed => &["role", "enabled"],
-            Self::RoleUpdated => &["role"],
-            Self::StateUpdated => &["enabled"],
-            Self::EmailUpdated => &["email"],
+            Self::Created | Self::Removed => vec!["role", "enabled"],
+            Self::RoleUpdated => vec!["role"],
+            Self::StateUpdated => vec!["enabled"],
+            Self::EmailUpdated => vec!["email"],
+            Self::DirectoryUserChanged(change) => change
+                .changed_field_paths()
+                .iter()
+                .map(String::as_str)
+                .collect(),
+        }
+    }
+    /// Channel through which a Directory change arrived, when applicable.
+    #[must_use]
+    pub fn channel(&self) -> Option<&str> {
+        match self {
+            Self::DirectoryUserChanged(change) => Some(change.channel()),
+            Self::Created
+            | Self::RoleUpdated
+            | Self::StateUpdated
+            | Self::Removed
+            | Self::EmailUpdated => None,
+        }
+    }
+    /// Optional request method that carried a Directory change, when applicable.
+    #[must_use]
+    pub fn request_method(&self) -> Option<&str> {
+        match self {
+            Self::DirectoryUserChanged(change) => change.request_method(),
+            Self::Created
+            | Self::RoleUpdated
+            | Self::StateUpdated
+            | Self::Removed
+            | Self::EmailUpdated => None,
         }
     }
 }
@@ -160,14 +291,15 @@ pub struct UpstreamSyncState {
     pub changed: bool,
 }
 
-/// Safe immutable evidence of one accepted Organization Membership change.
-#[derive(Debug, Clone)]
+/// Safe immutable evidence of one accepted Organization Membership or Directory
+/// User change.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OrganizationLifecycleEvent {
     /// Stable event identity.
     pub id: uuid::Uuid,
-    /// Accountable User, never credential material.
+    /// Accountable User or internal Coral actor (`coral:lifecycle`), never credential material.
     pub actor_user_id: UserId,
-    /// Changed Membership's User.
+    /// Changed Membership's or User's stable identity.
     pub target_user_id: UserId,
     /// Action and changed field paths; contains no changed field values.
     pub action: OrganizationLifecycleAction,
@@ -179,16 +311,71 @@ pub struct OrganizationLifecycleEvent {
     pub trace_id: crate::TraceId,
 }
 
+/// State of a User's Organization Membership, read while holding its row
+/// exclusively in the caller's transaction via
+/// [`OrganizationModule::hold_membership_state_in_transaction`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OrganizationMembershipState {
+    /// The User holds a current (`removed = 0`) Organization Membership.
+    Current(OrganizationMembership),
+    /// The User's Organization Membership was removed (`removed = 1`).
+    Removed {
+        /// Whether the upstream directory suspended the User.
+        upstream_disabled: bool,
+    },
+    /// No Organization Membership record exists for the User.
+    Absent,
+}
+
+/// Whether a Directory provisioning mode is configured in this deployment.
+///
+/// While [`Self::Configured`], the Directory alone controls the profile of each
+/// User holding a Directory identifier (`directory_user_name` or
+/// `directory_external_id`) and prevents Organization Owners from removing such
+/// Users until they are suspended (`upstream_disabled = true`). Only an
+/// explicit switch-off ([`Self::Unconfigured`]) restores ordinary profile and
+/// removal rules even when retained Directory identifiers remain (ADR 0049).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DirectoryProvisioning {
+    /// No Directory provisioning mode is configured.
+    #[default]
+    Unconfigured,
+    /// A Directory provisioning mode is configured.
+    Configured,
+}
+
 /// Organization authority owner, independent of authentication protocols.
 #[derive(Clone)]
 pub struct OrganizationModule {
     pub(crate) database: Arc<Database>,
+    directory_provisioning: DirectoryProvisioning,
 }
 impl OrganizationModule {
-    /// Composes authority over the domain database.
+    /// Composes authority over the domain database, defaulting to
+    /// [`DirectoryProvisioning::Unconfigured`].
     #[must_use]
     pub const fn new(database: Arc<Database>) -> Self {
-        Self { database }
+        Self {
+            database,
+            directory_provisioning: DirectoryProvisioning::Unconfigured,
+        }
+    }
+
+    /// Configures whether a Directory provisioning mode is active for profile
+    /// and lifecycle checks performed through this Module.
+    #[must_use]
+    pub const fn with_directory_provisioning(
+        mut self,
+        directory_provisioning: DirectoryProvisioning,
+    ) -> Self {
+        self.directory_provisioning = directory_provisioning;
+        self
+    }
+
+    /// Whether a Directory provisioning mode is configured on this Module.
+    #[must_use]
+    pub const fn directory_provisioning(&self) -> DirectoryProvisioning {
+        self.directory_provisioning
     }
 
     /// Provisions initial or rejoined Membership without changing current Membership.
@@ -247,7 +434,7 @@ impl OrganizationModule {
                 tx,
                 context,
                 context.actor().user_id(),
-                OrganizationLifecycleAction::Created,
+                &OrganizationLifecycleAction::Created,
             )
             .await?;
         }
@@ -346,6 +533,83 @@ impl OrganizationModule {
         user_id: &UserId,
     ) -> Result<(), Error> {
         hold_user(tx, user_id).await.map(|_held| ())
+    }
+
+    /// Holds `user_id`'s Organization Membership record (current or removed)
+    /// exclusively through the caller's commit and reports its state.
+    ///
+    /// The caller must hold [`Self::hold_profile_updates_in_transaction`]
+    /// before taking User row holds when combining with Organization
+    /// administration or sign-in provisioning; never commits independently.
+    ///
+    /// # Errors
+    ///
+    /// Returns persistence or corrupt-data failures.
+    pub async fn hold_membership_state_in_transaction(
+        tx: &mut Transaction<'_>,
+        user_id: &UserId,
+    ) -> Result<OrganizationMembershipState, Error> {
+        Ok(match repository::hold_authority(tx, user_id).await? {
+            Some(repository::HeldAuthority::Current(membership)) => {
+                OrganizationMembershipState::Current(membership)
+            }
+            Some(repository::HeldAuthority::Removed {
+                upstream_disabled, ..
+            }) => OrganizationMembershipState::Removed { upstream_disabled },
+            None => OrganizationMembershipState::Absent,
+        })
+    }
+
+    /// Creates a fresh `Member` Organization Membership for a new Directory
+    /// User or re-adds an Owner-removed (`removed = 1`) User onto their
+    /// preserved `user_id` as a fresh `Member` (`removed = 0`,
+    /// `upstream_disabled = !active`), bumping `revision` on re-add and
+    /// recording an `organization_membership.created` lifecycle event
+    /// attributed to Coral's internal lifecycle actor (`coral:lifecycle`).
+    ///
+    /// The caller must hold [`Self::hold_profile_updates_in_transaction`]
+    /// first; never commits independently.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::MembershipAlreadyExists`] when `user_id` already holds
+    /// a current (`removed = 0`) Organization Membership,
+    /// [`Error::OrganizationAuthorityConflict`] when the authority row changes
+    /// concurrently, or a persistence or corrupt-data failure.
+    pub async fn create_or_readd_directory_member_in_transaction(
+        tx: &mut Transaction<'_>,
+        user_id: &UserId,
+        active: bool,
+        occurred_at: UnixNanos,
+        trace_id: &TraceId,
+    ) -> Result<OrganizationMembership, Error> {
+        let upstream_disabled = !active;
+        let context = upstream_lifecycle_context(occurred_at, trace_id.clone());
+        match repository::hold_authority(tx, user_id).await? {
+            None => {
+                if !repository::insert_membership_with_state_if_absent(
+                    tx,
+                    user_id,
+                    OrganizationRole::Member,
+                    upstream_disabled,
+                )
+                .await?
+                {
+                    return Err(Error::OrganizationAuthorityConflict);
+                }
+            }
+            Some(repository::HeldAuthority::Removed { revision, .. }) => {
+                let next = next_version(revision)?;
+                repository::readd_directory_member(tx, user_id, upstream_disabled, next.get())
+                    .await?;
+            }
+            Some(repository::HeldAuthority::Current(_)) => {
+                return Err(Error::MembershipAlreadyExists);
+            }
+        }
+        repository::record_event(tx, &context, user_id, &OrganizationLifecycleAction::Created)
+            .await?;
+        read_membership(tx, user_id).await
     }
 
     /// Authorizes `actor` as a current enabled Organization Owner and holds
@@ -468,7 +732,7 @@ impl OrganizationModule {
             tx,
             context,
             user_id,
-            OrganizationLifecycleAction::RoleUpdated,
+            &OrganizationLifecycleAction::RoleUpdated,
         )
         .await?;
         let profile = crate::profile::read_profile(tx, user_id).await?;
@@ -483,6 +747,29 @@ impl OrganizationModule {
     #[must_use]
     pub fn upstream_lifecycle_context(occurred_at: UnixNanos, trace_id: TraceId) -> ChangeContext {
         upstream_lifecycle_context(occurred_at, trace_id)
+    }
+
+    /// Records an immutable Administrative Lifecycle Event for an accepted
+    /// Directory change to `target_user_id` inside the caller's transaction,
+    /// attributed to Coral's internal lifecycle actor (`coral:lifecycle`).
+    ///
+    /// The caller must hold [`Self::hold_profile_updates_in_transaction`] and
+    /// commit or roll back the transaction atomically with the underlying User
+    /// change.
+    ///
+    /// # Errors
+    ///
+    /// Returns persistence or field-encoding failures; never commits independently.
+    pub async fn record_directory_user_changed_in_transaction(
+        tx: &mut Transaction<'_>,
+        target_user_id: &UserId,
+        change: &DirectoryUserChange,
+        occurred_at: UnixNanos,
+        trace_id: &TraceId,
+    ) -> Result<(), Error> {
+        let context = upstream_lifecycle_context(occurred_at, trace_id.clone());
+        let action = OrganizationLifecycleAction::DirectoryUserChanged(change.clone());
+        repository::record_event(tx, &context, target_user_id, &action).await
     }
 
     /// Records whether the upstream identity directory has suspended `user_id`,
@@ -534,7 +821,7 @@ impl OrganizationModule {
             tx,
             &context,
             user_id,
-            OrganizationLifecycleAction::StateUpdated,
+            &OrganizationLifecycleAction::StateUpdated,
         )
         .await?;
         Ok(UpstreamSyncState {
@@ -562,7 +849,7 @@ impl OrganizationModule {
     ) -> Result<(OrganizationMembership, OwnerDesignationChange), Error> {
         let context = upstream_lifecycle_context(occurred_at, trace_id.clone());
         if repository::insert_membership_if_absent(tx, user_id, OrganizationRole::Owner).await? {
-            repository::record_event(tx, &context, user_id, OrganizationLifecycleAction::Created)
+            repository::record_event(tx, &context, user_id, &OrganizationLifecycleAction::Created)
                 .await?;
             let membership = read_membership(tx, user_id).await?;
             return Ok((membership, OwnerDesignationChange::Created));
@@ -575,7 +862,7 @@ impl OrganizationModule {
                     tx,
                     &context,
                     user_id,
-                    OrganizationLifecycleAction::Created,
+                    &OrganizationLifecycleAction::Created,
                 )
                 .await?;
                 let membership = read_membership(tx, user_id).await?;
@@ -594,7 +881,7 @@ impl OrganizationModule {
                         tx,
                         &context,
                         user_id,
-                        OrganizationLifecycleAction::RoleUpdated,
+                        &OrganizationLifecycleAction::RoleUpdated,
                     )
                     .await?;
                 }
@@ -603,7 +890,7 @@ impl OrganizationModule {
                         tx,
                         &context,
                         user_id,
-                        OrganizationLifecycleAction::StateUpdated,
+                        &OrganizationLifecycleAction::StateUpdated,
                     )
                     .await?;
                 }
@@ -696,6 +983,20 @@ impl OrganizationModule {
                 (membership, profile)
             })
             .collect())
+    }
+
+    /// Reads the latest `organization_lifecycle_events.occurred_at_unix_nanos`
+    /// for each User among `users` that has at least one event, in one
+    /// statement inside `tx`.
+    ///
+    /// # Errors
+    ///
+    /// Returns persistence or corrupt-data failures.
+    pub async fn latest_lifecycle_event_times_in_transaction(
+        tx: &mut Transaction<'_>,
+        users: &[&UserId],
+    ) -> Result<std::collections::HashMap<UserId, UnixNanos>, Error> {
+        repository::latest_lifecycle_event_times(tx, users).await
     }
 
     /// Lists safe Organization administration evidence for a current Owner.
@@ -914,6 +1215,7 @@ pub(crate) async fn precheck_removal(
     actor: &AuthenticatedUser,
     user: &UserId,
     if_match: &IfMatch,
+    directory_provisioning: DirectoryProvisioning,
 ) -> Result<OrganizationMembership, Error> {
     require_owner(tx, actor).await?;
     let membership = read_membership(tx, user).await.map_err(absent_target)?;
@@ -926,6 +1228,12 @@ pub(crate) async fn precheck_removal(
     {
         return Err(Error::LastOrganizationOwner);
     }
+    if directory_provisioning == DirectoryProvisioning::Configured
+        && !membership.upstream_disabled()
+        && crate::profile_repository::has_directory_identifier(tx, user).await?
+    {
+        return Err(Error::DirectoryManagedUserActive);
+    }
     Ok(membership)
 }
 
@@ -935,6 +1243,7 @@ pub(crate) async fn prepare_removal(
     user: &UserId,
     if_match: &IfMatch,
     transfer_to: Option<&UserId>,
+    directory_provisioning: DirectoryProvisioning,
 ) -> Result<(), Error> {
     // The caller already holds the Organization administration guard. Check
     // authority before exposing target-dependent absence or version errors.
@@ -953,7 +1262,7 @@ pub(crate) async fn prepare_removal(
             hold_target(tx, context.actor(), held).await?;
         }
     }
-    precheck_removal(tx, context.actor(), user, if_match)
+    precheck_removal(tx, context.actor(), user, if_match, directory_provisioning)
         .await
         .map(drop)
 }
@@ -968,9 +1277,16 @@ pub(crate) async fn prepare_unjoined_invitation_removal(
             crate::Denial::OrganizationOwnerRequired,
         ));
     }
-    repository::hold_membership(tx, user)
+    let membership = repository::hold_membership(tx, user)
         .await?
         .ok_or(Error::OrganizationMembershipNotFound)?;
+    if membership.role() == OrganizationRole::Owner {
+        let other_enabled_owners =
+            repository::enabled_owner_count(tx).await? - i64::from(membership.enabled());
+        if other_enabled_owners < 1 {
+            return Err(Error::LastOrganizationOwner);
+        }
+    }
     Ok(())
 }
 
@@ -989,5 +1305,5 @@ pub(crate) async fn apply_removal(
 ) -> Result<(), Error> {
     let membership = read_membership(tx, user).await.map_err(absent_target)?;
     repository::remove_membership(tx, user, next_version(membership.version)?.get()).await?;
-    repository::record_event(tx, context, user, OrganizationLifecycleAction::Removed).await
+    repository::record_event(tx, context, user, &OrganizationLifecycleAction::Removed).await
 }

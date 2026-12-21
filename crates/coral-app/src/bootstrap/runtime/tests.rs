@@ -1078,7 +1078,27 @@ async fn lifecycle_http_bearer_authentication_rotation_and_status_mapping() {
         .unwrap();
     assert_eq!(untouched, serde_json::json!({ "outcome": "not_found" }));
 
-    // Both primary and rotated tokens are admitted.
+    // Both primary and rotated tokens are admitted. Keep a second enabled
+    // Organization Owner on record so removing `invited-owner@example.test`
+    // does not fall back to suspension for the last Organization Owner.
+    let keeper: serde_json::Value = client
+        .post(format!("{base}/lifecycle/v1/owners/designate"))
+        .bearer_auth(token_primary)
+        .json(&serde_json::json!({
+            "email": "keeper-owner@example.test",
+            "name": "Keeper Owner"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        keeper.get("outcome").and_then(serde_json::Value::as_str),
+        Some("created")
+    );
+
     let created: serde_json::Value = client
         .post(format!("{base}/lifecycle/v1/owners/designate"))
         .bearer_auth(token_primary)
@@ -1586,4 +1606,180 @@ async fn runtime_exposes_claim_url_only_for_unclaimed_built_in_sign_in() {
         .unwrap();
     assert_eq!(claimed.first_owner_claim_url(), None);
     claimed.shutdown().await.unwrap();
+}
+
+/// Composed runtime test: a registered `ProvisioningModeFactory` mounts its
+/// routes on `[listeners.auth]`, accepts rotated bearer tokens, receives
+/// `started(now)` once from the runtime's clock, and reports `is_enabled()`
+/// live without caching.
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end composed runtime check for unconfigured and registered provisioning modes"
+)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "re-executes this exact test in a child process so token_env can be supplied without mutating process environment"
+)]
+fn runtime_mounts_registered_provisioning_mode_calls_started_and_reports_live_enabled() {
+    const CHILD_MARKER: &str = "CORAL_PROVISIONING_RUNTIME_TEST_CHILD";
+    const TOKEN_A_ENV: &str = "CORAL_TEST_PROVISIONING_TOKEN_A";
+    const TOKEN_B_ENV: &str = "CORAL_TEST_PROVISIONING_TOKEN_B";
+    const TOKEN_A: &str = "composed-provisioning-token-alpha-0123456789";
+    const TOKEN_B: &str = "composed-provisioning-token-bravo-0123456789";
+    const TEST_NAME: &str = "bootstrap::runtime::tests::runtime_mounts_registered_provisioning_mode_calls_started_and_reports_live_enabled";
+
+    if std::env::var_os(CHILD_MARKER).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args(["--exact", TEST_NAME, "--nocapture"])
+            .env(CHILD_MARKER, "1")
+            .env(TOKEN_A_ENV, TOKEN_A)
+            .env(TOKEN_B_ENV, TOKEN_B)
+            .output()
+            .expect("spawn child test process");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            stdout.contains("1 passed"),
+            "child process did not run {TEST_NAME}:\n{stdout}"
+        );
+        return;
+    }
+
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            use std::sync::Arc;
+
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let now = coral_db::UnixNanos::new(1_820_000_000_000_000_000);
+            let clock = Arc::new(coral_test_support::ManualClock::starting_at(now));
+
+            // 1. Without `[auth.provisioning]`: no provisioning mode, disabled, 404 on auth.
+            let plain_dir = TempDir::new().unwrap();
+            write_authenticated_config(plain_dir.path());
+            let plain = start(ServerBuilder::new().with_config_dir(plain_dir.path()))
+                .await
+                .unwrap();
+            assert_eq!(plain.provisioning_mode(), None);
+            assert!(!plain.is_provisioning_enabled());
+            let plain_auth = plain.auth_http_addr().unwrap();
+            assert_eq!(
+                client
+                    .get(format!(
+                        "http://{plain_auth}{}",
+                        coral_provisioning::testing::TEST_STATUS_PATH
+                    ))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                404
+            );
+            plain.shutdown().await.unwrap();
+
+            // 2. With `[auth.provisioning]` and a registered factory: mounts routes on
+            // `[listeners.auth]`, calls `started(now)`, honors rotated tokens, and toggles
+            // `is_enabled()` live.
+            let dir = TempDir::new().unwrap();
+            write_auth_config_with_provider(dir.path(), "mode = 'built-in'\n");
+            let existing = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+            std::fs::write(
+                dir.path().join("config.toml"),
+                format!(
+                    "{existing}\n[auth.provisioning]\nmode = 'test-directory'\n\
+                     token_env = ['{TOKEN_A_ENV}', '{TOKEN_B_ENV}']\n\
+                     allow_owner_invitations = false\n"
+                ),
+            )
+            .unwrap();
+            let factory = Arc::new(coral_provisioning::testing::TestProvisioningModeFactory::new());
+            let server = start(
+                ServerBuilder::new()
+                    .with_config_dir(dir.path())
+                    .with_clock(clock)
+                    .with_extensions(super::Extensions {
+                        provisioning_modes: coral_provisioning::ProvisioningModes::default()
+                            .with(factory.clone()),
+                        ..super::Extensions::default()
+                    }),
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(server.provisioning_mode(), Some("test-directory"));
+            assert_eq!(server.invite_mode, coral_workspace::InviteMode::None);
+            assert_eq!(factory.started_calls(), 1);
+            assert_eq!(factory.started_at(), Some(now));
+            assert_eq!(
+                factory.captured_environment(),
+                Some(coral_provisioning::testing::CapturedEnvironment {
+                    coral_url: "https://auth.example.test/".to_owned(),
+                    token_count: 2,
+                    link_by: None,
+                    allow_owner_invitations: false,
+                })
+            );
+            assert!(server.is_provisioning_enabled());
+
+            let auth_addr = server.auth_http_addr().unwrap();
+            let status_url = format!(
+                "http://{auth_addr}{}",
+                coral_provisioning::testing::TEST_STATUS_PATH
+            );
+            assert_eq!(client.get(&status_url).send().await.unwrap().status(), 401);
+            assert_eq!(
+                client
+                    .get(&status_url)
+                    .bearer_auth(TOKEN_A)
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                200
+            );
+            assert_eq!(
+                client
+                    .get(&status_url)
+                    .bearer_auth(TOKEN_B)
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                200
+            );
+
+            factory.set_enabled(false);
+            assert!(!server.is_provisioning_enabled());
+            assert_eq!(
+                client
+                    .get(&status_url)
+                    .bearer_auth(TOKEN_A)
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                403
+            );
+
+            factory.set_enabled(true);
+            assert!(server.is_provisioning_enabled());
+            assert_eq!(
+                client
+                    .get(format!("http://{auth_addr}/readyz"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                200
+            );
+
+            server.shutdown().await.unwrap();
+        });
 }

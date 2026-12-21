@@ -43,6 +43,21 @@ export const WithActions: Story = {
   },
 }
 
+// A group of settings on a page that gathers several keeps its own docs link.
+export const Group: Story = {
+  args: {
+    level: 2,
+    title: 'Notifications',
+    description: 'Get notified when you need to approve a request or connect an account.',
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByRole('heading', { level: 2, name: 'Notifications' })).toBeVisible()
+    await expect(canvas.queryByRole('heading', { level: 1 })).toBeNull()
+    await expect(canvas.getByRole('link', { name: 'Learn more' })).toBeVisible()
+  },
+}
+
 export const LongDescription: Story = {
   args: {
     description:

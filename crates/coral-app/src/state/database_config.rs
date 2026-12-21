@@ -138,54 +138,36 @@ mod tests {
     use crate::state::AppStateLayout;
 
     #[test]
-    fn defaults_to_sqlite_under_app_state() {
+    fn database_settings_resolve_the_storage_location() {
         let temp = tempdir().expect("temp dir");
         let layout = AppStateLayout::discover(Some(temp.path().join("coral"))).expect("layout");
 
-        let config = DatabaseConfig::from_toml("", &layout).expect("db config");
-
-        assert_eq!(
-            config,
-            DatabaseConfig::Sqlite {
-                path: layout.database_file()
-            }
-        );
-    }
-
-    #[test]
-    fn resolves_relative_sqlite_path_under_app_state() {
-        let temp = tempdir().expect("temp dir");
-        let layout = AppStateLayout::discover(Some(temp.path().join("coral"))).expect("layout");
-        let config = DatabaseConfig::from_toml(
-            "[database]\nbackend = \"sqlite\"\npath = \"state/custom.db\"\n",
-            &layout,
-        )
-        .expect("db config");
-
-        assert_eq!(
-            config,
-            DatabaseConfig::Sqlite {
-                path: layout.config_dir().join("state/custom.db")
-            }
-        );
-    }
-
-    #[test]
-    fn loads_postgres_url_env_name() {
-        let temp = tempdir().expect("temp dir");
-        let layout = AppStateLayout::discover(Some(temp.path().join("coral"))).expect("layout");
-        let config = DatabaseConfig::from_toml(
-            "[database]\nbackend = \"postgres\"\nurl_env = \"CORAL_DATABASE_URL\"\n",
-            &layout,
-        )
-        .expect("db config");
-
-        assert_eq!(
-            config,
-            DatabaseConfig::Postgres {
-                url_env: "CORAL_DATABASE_URL".to_string()
-            }
-        );
+        for (raw, expected) in [
+            (
+                "",
+                DatabaseConfig::Sqlite {
+                    path: layout.database_file(),
+                },
+            ),
+            (
+                "[database]\nbackend = 'sqlite'\npath = 'state/custom.db'",
+                DatabaseConfig::Sqlite {
+                    path: layout.config_dir().join("state/custom.db"),
+                },
+            ),
+            (
+                "[database]\nbackend = 'postgres'\nurl_env = 'CORAL_DATABASE_URL'",
+                DatabaseConfig::Postgres {
+                    url_env: "CORAL_DATABASE_URL".to_owned(),
+                },
+            ),
+        ] {
+            assert_eq!(
+                DatabaseConfig::from_toml(raw, &layout).expect("db config"),
+                expected,
+                "{raw}"
+            );
+        }
     }
 
     #[test]

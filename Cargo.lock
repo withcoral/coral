@@ -1276,6 +1276,7 @@ dependencies = [
  "coral-outbound",
  "coral-policy",
  "coral-provider",
+ "coral-provisioning",
  "coral-release",
  "coral-run",
  "coral-run-executor",
@@ -1533,6 +1534,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "coral-ee-scim"
+version = "1.19.0"
+dependencies = [
+ "axum",
+ "coral-db",
+ "coral-edition",
+ "coral-provisioning",
+ "coral-telemetry",
+ "coral-test-support",
+ "http-body",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "zeroize",
+]
+
+[[package]]
 name = "coral-ee-secret-stores"
 version = "1.19.0"
 dependencies = [
@@ -1766,6 +1789,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "coral-provisioning"
+version = "1.19.0"
+dependencies = [
+ "axum",
+ "coral-auth",
+ "coral-credentials",
+ "coral-db",
+ "serde",
+ "serde_path_to_error",
+ "sha2",
+ "subtle",
+ "thiserror",
+ "toml",
+ "url",
+ "zeroize",
+]
+
+[[package]]
 name = "coral-release"
 version = "1.19.0"
 dependencies = [
@@ -1927,7 +1968,6 @@ dependencies = [
  "serde",
  "serde_path_to_error",
  "thiserror",
- "tokio",
  "toml",
  "tracing",
  "url",

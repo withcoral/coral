@@ -1,232 +1,197 @@
 ---
 title: "Configuration reference"
 sidebarTitle: "Configuration"
-description: "Find each key of Coral's config.toml and its default, and the environment variables of the web interface and usage data."
+description: "Every config.toml setting and environment variable for Coral and coral-web."
 ---
 
 import { EnterpriseBadge } from "/snippets/enterprise-badge.jsx";
 
-Your configuration is in the `config.toml` file of Coral's configuration folder. The location of that folder depends on how you run Coral:
+Coral reads `config.toml` from its configuration folder. The default folder depends on how you run Coral:
 
-- **Container image.** The `ghcr.io/withcoral/coral` image uses `/var/lib/coral/config`. Mount a volume at `/var/lib/coral` so the folder outlives the container. You can also pass the contents of `config.toml` in the `CORAL_CONFIG` variable. See [Container image](#container-image).
-- **Desktop app.** The desktop app uses the `runtime` folder of its data folder, for example `~/Library/Application Support/com.withcoral.app/runtime` on macOS. The desktop app writes this `config.toml` again at each launch, so you lose your edits to it. To turn semantic search off in the desktop app, quit it and add `"search": { "semantic": false }` to `desktop.json` in its data folder.
-- **The `coral` binary.** When you start the binary yourself, it uses:
+- **Container image (`ghcr.io/withcoral/coral`):** `/var/lib/coral/config`. Mount a volume at `/var/lib/coral`, or pass `config.toml` via `CORAL_CONFIG` (see [Container image](#container-image)).
+- **Desktop app:** the `runtime` subfolder of its data folder (for example `~/Library/Application Support/com.withcoral.app/runtime` on macOS). The desktop app rewrites `config.toml` on every launch. To turn off [semantic search](/learn/workspaces-and-providers#semantic-search) in the desktop app, quit it and add `"search": { "semantic": false }` to `desktop.json` in its data folder.
+- **Standalone `coral` binary:**
   - macOS: `~/Library/Application Support/com.withcoral.coral`
   - Linux: `~/.config/coral`
   - Windows: `%APPDATA%\withcoral\coral\config`
 
-To use another folder with the container image or the binary, set `CORAL_CONFIG_DIR`.
+Set `CORAL_CONFIG_DIR` to override the folder for the container image or binary. Coral refuses to start on any unknown key or invalid value and names the key in the error.
 
-Coral does not start when `config.toml` holds an unknown key, or a value that a key does not accept. The error names the key.
+## Listeners
 
-## General
+### `[listeners.grpc]` {#listeners-grpc}
 
-### `[listeners.grpc]`
-
-| Key    | Description                                | Required | Default       |
-| ------ | ------------------------------------------ | -------- | ------------- |
-| `bind` | Bind address and port for Coral's gRPC API | No       | `127.0.0.1:0` |
-
-### `[listeners.mcp]`
-
-| Key          | Description                                                                                                | Required                  | Default       |
-| ------------ | ---------------------------------------------------------------------------------------------------------- | ------------------------- | ------------- |
-| `bind`       | Bind address and port for Coral's MCP server                                                               | No                        | `127.0.0.1:0` |
-| `public_url` | Public URL of the MCP server. Must be https or loopback http. May include a port. Must not include a path. | Yes, when auth is enabled | N/A           |
-
-### `[listeners.auth]`
-
-| Key          | Description                                                                                                 | Required                  | Default                                                                           |
-| ------------ | ----------------------------------------------------------------------------------------------------------- | ------------------------- | --------------------------------------------------------------------------------- |
-| `bind`       | Bind address and port for Coral's auth server                                                               | No                        | `127.0.0.1:0`. In the desktop app, where user auth is disabled, `127.0.0.1:8779`. |
-| `public_url` | Public URL of the auth server. Must be https or loopback http. May include a port. Must not include a path. | Yes, when auth is enabled | N/A                                                                               |
-
-### `[listeners.web]`
-
-| Key          | Description                                                                                                                                                                     | Required                                                                                                                           | Default |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| `public_url` | Public URL of the Coral UI (`coral-web`). Must be https or loopback http. May include a port. Must not include a path. Set `CORAL_WEB_PUBLIC_URL` on the UI to the same origin. | Yes. Without `[auth]`, you can set the `CORAL_LOCAL_WEB_URL` environment variable instead. Coral does not start when you set both. | N/A     |
-
-### `[listeners.run_executor]`
-
-Run executors that you start with [`coral run-executor`](#run-executors) connect here. Coral serves this listener over plaintext HTTP/2, and each run executor request carries its token. Keep this traffic on a private network. If it must cross another network, carry it over an encrypted link, such as a service mesh with mutual TLS.
-
-| Key         | Description                                                                                                                                                                   | Required                                                                | Default       |
-| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | ------------- |
-| `bind`      | Bind address and port for run executors.                                                                                                                                      | No                                                                      | `127.0.0.1:0` |
-| `token_env` | Name of the environment variable that holds the token that run executors present. Each token must have at least 32 characters. To rotate the token, give a list of two names. | Yes, when `bind` is not on loopback or `local_run_executors` is `false` | N/A           |
-
-During a rotation, Coral accepts a token from either variable. For example, `token_env = ["CORAL_RUN_EXECUTOR_TOKEN", "CORAL_RUN_EXECUTOR_PREVIOUS_TOKEN"]`.
-
-### `[credentials]`
-
-| Key                     | Description                                                                                                                                | Required                                                                                    | Default |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------- | ------- |
-| `key_env`               | Name of the environment variable that holds the encryption key for provider credentials. Generate it with `openssl rand -base64 32`        | No. Without it, Coral generates an encryption key and saves it to its configuration folder. | N/A     |
-| `disable_secret_stores` | Turns off [secret stores](#secret_stores). **Settings** then has no **Secret stores** section. You cannot also define `[[secret_stores]]`. | No                                                                                          | `false` |
-
-To switch an existing install to `key_env`, set the variable to the base64 encoding of the configuration folder's `credentials.key` file, then delete the file. For example, `base64 < credentials.key` prints the value. Coral does not start while both exist.
-
-### `[notifications]`
-
-Browser registration for Web Push requires sign-in and an HTTPS `listeners.web.public_url`. Web Push is available in the Community Edition. [Notifications](/guides/notifications) explains how a user turns them on.
+Internal gRPC API used by the [Coral UI](/learn/programs-and-runs#coral-ui).
 
 | Key | Description | Required | Default |
 | --- | --- | --- | --- |
-| `web_push` | Set to `false` to disable Web Push. Coral refuses new registrations and keeps existing subscriptions. | No | `true` |
-| `push_hosts` | Additional exact push service hosts, for example `["push.example.com"]`. Omit schemes, ports, paths and wildcards. | No | `[]` |
+| `bind` | Bind address and port for Coral's gRPC API. | No | `127.0.0.1:0` |
 
-At registration, Coral checks that the push endpoint uses HTTPS and its host is allowed. Coral allows `fcm.googleapis.com`, `updates.push.services.mozilla.com`, `*.push.apple.com` and `*.notify.windows.com` by default. Coral does not contact the push service during registration.
+### `[listeners.mcp]` {#listeners-mcp}
 
-At delivery time, built-in push hosts must resolve to public IP addresses. Hosts you add to `push_hosts` follow your [outbound policies](#network-policies).
+Streamable HTTP server exposing Coral's [MCP endpoints](/learn/programs-and-runs#mcp-endpoints).
 
-Allow direct access to the browser's push service. Web Push does not support an outbound proxy.
+| Key | Description | Required | Default |
+| --- | --- | --- | --- |
+| `bind` | Bind address and port for Coral's MCP server. | No | `127.0.0.1:0` |
+| `public_url` | Public origin of the MCP server (`https` or loopback `http`, optional port, no path). | Yes, when `[auth]` is set | N/A |
 
-Coral creates one signing key pair when a browser first requests the public key. All instances must use the same [credentials key](#credentials). If Coral cannot decrypt the private key, it logs a warning and replaces the pair. Browsers need to subscribe again.
+### `[listeners.auth]` {#listeners-auth}
 
-### `[outbound]`
+OAuth authorization and [sign-in](/learn/access-control#sign-in) listener for the Coral UI and MCP clients.
 
-This section controls how Coral calls providers.
+| Key | Description | Required | Default |
+| --- | --- | --- | --- |
+| `bind` | Bind address and port for Coral's auth server. | No | `127.0.0.1:0` (`127.0.0.1:8779` in Desktop app) |
+| `public_url` | Public origin of the auth server (`https` or loopback `http`, optional port, no path). | Yes, when `[auth]` is set | N/A |
 
-#### Network policies
+### `[listeners.web]` {#listeners-web}
 
-`loopback` and `private_networks` set the policy for provider calls to those addresses.
-Each policy has one of these values:
+Public origin of the [Coral UI](/learn/programs-and-runs#coral-ui) (`coral-web`).
 
-- `deny`: denies all requests to the policy's target.
-- `https`: allows only https requests, and no plain http.
-- `http-and-https`: allows both http and https requests.
+| Key | Description | Required | Default |
+| --- | --- | --- | --- |
+| `public_url` | Public origin of `coral-web` (`https` or loopback `http`, optional port, no path). Must equal `CORAL_WEB_PUBLIC_URL`. | Yes (without `[auth]`, `CORAL_LOCAL_WEB_URL` may be used instead; never set both) | N/A |
 
-Coral applies the `https` policy to every provider call that no explicit policy in this section covers.
+### `[listeners.run_executor]` {#listeners-run_executor}
 
-| Key                | Description                                                   | Required | Default                                  |
-| ------------------ | ------------------------------------------------------------- | -------- | ---------------------------------------- |
-| `loopback`         | Policy for provider calls to loopback addresses.              | No       | `deny`, or `http-and-https` without auth |
-| `private_networks` | Policy for provider calls to addresses in non-public networks | No       | `deny`, or `http-and-https` without auth |
+<div id="listeners-runexecutor" />
 
-Without an `[auth]` section, `loopback` and `private_networks` default to `http-and-https`, so providers on your own machine and network work. With `[auth]`, both default to `deny`.
+Plaintext HTTP/2 listener that standalone [Run Executors](/learn/architecture#run-executors) (`coral run-executor`) dial. Keep this traffic on a private network or encrypt it with a service mesh.
 
-Coral ignores `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` for provider calls. It connects to each provider directly.
+| Key | Description | Required | Default |
+| --- | --- | --- | --- |
+| `bind` | Bind address and port for Run Executors. | No | `127.0.0.1:0` |
+| `token_env` | Env var name (string) or list of 2 env var names (for rotation) holding tokens of at least 32 characters. | Yes, when `bind` is non-loopback or `local_run_executors = false` | N/A |
 
-#### MCP OAuth clients
+## General
 
-| Key                          | Description                                                                                           | Required | Default     |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------- | -------- | ----------- |
-| `mcp_oauth_client_bootstrap` | How Coral identifies itself to an MCP provider's authorization server when nobody enters a client ID. | No       | `automatic` |
+### `[credentials]` {#credentials}
 
-An MCP provider's authorization server can identify Coral in two ways. It can fetch Coral's Client ID Metadata Document from a URL, or Coral can register with Dynamic Client Registration. `mcp_oauth_client_bootstrap` selects between them:
+Controls encryption of stored [provider accounts](/learn/access-control#account-setting) and availability of [secret stores](/learn/access-control#secret-stores).
 
-- `automatic`: Coral uses the metadata document when the server supports it and the document's URL resolves to public addresses. Otherwise, Coral registers.
-- `prefer-client-id-metadata-document`: Coral uses the metadata document whenever the server supports it. Use this with split DNS, or when the server can reach your internal network.
-- `dynamic-client-registration-only`: Coral only registers. A failed registration does not fall back to the metadata document. If the server has no registration endpoint, enter a client ID for the provider.
+| Key | Description | Required | Default |
+| --- | --- | --- | --- |
+| `key_env` | Env var holding the 32-byte base64 credential encryption key (`openssl rand -base64 32`). Without it, Coral generates `credentials.key` in the config folder. | No | N/A |
+| `disable_secret_stores` | Disables `[[secret_stores]]` and hides **Settings → Secret stores**. Cannot be `true` when `[[secret_stores]]` is non-empty. | No | `false` |
 
-The setting applies when Coral sets up a new OAuth client. It does not change a client ID that someone entered or a registration that Coral already holds.
+To migrate from a generated `credentials.key` file to `key_env`, set the env var to `base64 < credentials.key` and delete `credentials.key`. Coral refuses to start while both exist.
 
-#### Attribution headers
+### `[notifications]` {#notifications}
 
-| Key                   | Description                                                                                                         | Required | Default |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------- | -------- | ------- |
-| `attribution_headers` | Sends `Coral-Run-Id` and `Coral-Invocation-Id` headers on same-origin HTTP and MCP provider tool calls when `true`. | No       | `false` |
+Controls browser Web Push [notifications](/learn/access-control#notifications). Requires sign-in and an HTTPS `listeners.web.public_url`. Available in the Community Edition. See [Enable notifications](/guides/enable-notifications).
 
-When you set `attribution_headers = true`, Coral attaches two non-secret headers to each outbound provider tool call:
+| Key | Description | Required | Default |
+| --- | --- | --- | --- |
+| `web_push` | Set `false` to disable Web Push registrations (existing subscriptions are kept). | No | `true` |
+| `push_hosts` | Extra exact HTTPS push service hostnames (for example `["push.example.com"]`), with no scheme, port, path, or wildcards. | No | `[]` |
 
-- `Coral-Run-Id`: the bare run identifier, such as `height-word-database-library`.
-- `Coral-Invocation-Id`: the bare UUID of that tool call.
+Built-in allowed push hosts are `fcm.googleapis.com`, `updates.push.services.mozilla.com`, `*.push.apple.com`, and `*.notify.windows.com` (resolved to public IPs only). Extra `push_hosts` follow [`[outbound]`](#outbound). All Coral instances must share the same `credentials.key_env` to decrypt the Web Push signing key pair.
 
-Coral drops both headers if an HTTP redirect crosses to another origin. Coral does not send either header during MCP provider setup discovery.
+### `[outbound]` {#outbound}
 
-### `[runtime]`
+Controls Coral's [outbound network policy](/learn/architecture#outbound-policy) for [provider](/learn/workspaces-and-providers#providers) and [secret store](/learn/access-control#secret-stores) calls.
 
-Write byte sizes as plain numbers. For example, write `134217728` for 128MiB.
+<div id="network-policies" />
+<div id="mcp-oauth-clients" />
+<div id="attribution-headers" />
 
-The two heap keys and `run_executor_max_runs_held` apply only to the run executors that Coral starts itself. A run executor that you start with `coral run-executor` takes its own [flags](#run-executors) instead.
+| Key | Description | Required | Default |
+| --- | --- | --- | --- |
+| `loopback` | Policy for loopback addresses: `deny`, `https`, or `http-and-https`. | No | `deny` with `[auth]`; `http-and-https` without `[auth]` |
+| `private_networks` | Policy for non-public network addresses: `deny`, `https`, or `http-and-https`. | No | `deny` with `[auth]`; `http-and-https` without `[auth]` |
+| `mcp_oauth_client_bootstrap` | How Coral identifies itself to an MCP provider's OAuth server when no client ID is entered: `automatic`, `prefer-client-id-metadata-document`, or `dynamic-client-registration-only`. | No | `automatic` |
+| `attribution_headers` | Sends `Coral-Run-Id` and `Coral-Invocation-Id` on same-origin HTTP and MCP provider tool calls (stripped on cross-origin redirects; omitted during MCP setup discovery). | No | `false` |
 
-| Key                          | Description                                                                                                                                                    | Required | Default              |
-| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | -------------------- |
-| `execution_heap_bytes`       | Heap bytes that one run's program may use. A run over it fails. Must be at least 8MiB.                                                                         | No       | 128MiB               |
-| `compiler_heap_bytes`        | Maximum heap bytes allowed for a single TypeScript compilation job. Must be at least 8MiB.                                                                     | No       | 512MiB               |
-| `execution_cpu_seconds`      | CPU seconds that one run's program may use. A run gets the lower of this and its time limit. Must be greater than 0. On Windows, Coral does not start with it. | No       | Unset (no CPU limit) |
-| `fan_out_limit`              | Provider calls that one run may have in flight at once. Further calls wait for an earlier one to end. Must be greater than 0.                                  | No       | `32`                 |
-| `applied_output_cap_bytes`   | Program output that a run may hold before Coral records it. Programs wait above it. Must be at least 2MiB.                                                     | No       | 8MiB                 |
-| `shutdown_drain_seconds`     | Seconds that a stopping Coral process lets its active runs finish before it interrupts them. `0` interrupts at once.                                           | No       | `30`                 |
-| `local_run_executors`        | Starts run executors as child processes of Coral. Set `false` when you start them yourself. Then `[listeners.run_executor]` must set `token_env`.              | No       | `true`               |
-| `local_run_executor_limit`   | The most run executors that Coral starts at once. Further work waits. Must be at least 1.                                                                      | No       | `4`                  |
-| `run_executor_max_runs_held` | The most runs that each run executor that Coral starts can hold at once. Must be at least 1.                                                                   | No       | `128`                |
+Public destinations always require `https`. Coral ignores `HTTP_PROXY`, `HTTPS_PROXY`, and `ALL_PROXY` for provider and secret-store reads.
 
-### `[search]`
+### `[runtime]` {#runtime}
 
-| Key                          | Description                                                                                                                                                                                                                                                                                                    | Required | Default |
-| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ------- |
-| `reconcile_interval_seconds` | Interval at which Coral indexes provider tools, private tools and shared tools for search. Must be greater than 0.                                                                                                                                                                                             | No       | `300`   |
-| `semantic_search_enabled`    | Turns on semantic search: search matches tools by what a query means, not only by its words. Coral reads the setting at startup. See [Semantic search requirements](#semantic-search-requirements).                                                                                                            | No       | `true`  |
-| `embedder_cores`             | Background threads that embed tools for semantic search, at low priority. Coral loads one copy of the model for each thread. Search requests and the threads share these copies. Each thread after the first uses up to about 200 MiB more memory. Must be greater than 0. Coral reads the setting at startup. | No       | `1`     |
+Controls [program](/learn/programs-and-runs#programs), [run](/learn/programs-and-runs#runs), and local [Run Executor](/learn/architecture#run-executors) limits. Write byte sizes as plain integers (for example `134217728` for 128 MiB).
 
-#### Semantic search requirements
+| Key | Description | Required | Default |
+| --- | --- | --- | --- |
+| `execution_heap_bytes` | Max V8 heap bytes per run in local Run Executors (min 8 MiB). | No | 128 MiB |
+| `compiler_heap_bytes` | Max V8 heap bytes per TypeScript compile in local Run Executors (min 8 MiB). | No | 512 MiB |
+| `execution_cpu_seconds` | Max CPU seconds per run. Rejected on Windows. | No | Unset (run timeout applies) |
+| `fan_out_limit` | Max concurrent dispatching provider calls per run. | No | `32` |
+| `applied_output_cap_bytes` | Max buffered unrecorded program output bytes before backpressure (min 2 MiB). | No | 8 MiB |
+| `shutdown_drain_seconds` | Seconds a stopping Coral instance lets active runs drain before detaching streams (or interrupting local child runs); `0` skips draining. | No | `30` |
+| `local_run_executors` | Spawns Run Executors as child processes. Set `false` for standalone [Run Executors](#run-executors) (requires `[listeners.run_executor].token_env`). | No | `true` |
+| `local_run_executor_limit` | Max local Run Executor child processes. | No | `4` |
+| `run_executor_max_runs_held` | Max concurrent runs per local Run Executor. | No | `128` |
 
-With `semantic_search_enabled = true`:
+`execution_heap_bytes`, `compiler_heap_bytes`, and `run_executor_max_runs_held` apply only to local Run Executors; standalone Run Executors use [Run Executor environment variables](#run-executors).
 
-- **Postgres needs pgvector 0.7 or later, with its `halfvec` type on Coral's search path.** At startup, Coral creates the `vector` extension when pgvector is installed and Coral's database role may create it: a superuser, or the master user on Amazon RDS. If the extension is not available, Coral does not start, and the error names the `vector extension`.
-- **SQLite needs nothing more.** Coral's own build holds sqlite-vec.
-- **Coral needs the model files.** The `ghcr.io/withcoral/coral` image holds them. Without the image, Coral looks in `/opt/coral/models/bge-small-en-v1.5/` on Linux, then in `models/bge-small-en-v1.5/` in the configuration folder. If neither folder holds the files, Coral downloads them (133 MB) from GitHub into `models` in the configuration folder. The [`[outbound]`](#outbound) policy applies, so the host must reach GitHub. Then Coral tries to delete the other model folders in `models`. If Coral cannot read a model file, it reports the file and does not download. If a downloaded file is not correct, Coral tries again at its next start. On a host without network access, put the files in one of these folders, or set `semantic_search_enabled = false`.
-- **Semantic search has a cost.** By default, Coral embeds tools on one background thread at low priority, and uses up to about 360 MiB more memory while it embeds. Each thread after the first that `embedder_cores` adds loads one more copy of the model. A new provider with about 20,000 tools matches by words only for about 12 minutes on one x86 vCPU.
-- **An x86-64 CPU needs the x86-64-v3 features, such as AVX2.** On an older CPU, Coral does not download the model, and search matches by words only.
+### `[search]` {#search}
 
-With `false`, Coral loads no model, downloads nothing and does not check for pgvector. See [Semantic search](/getting-started/self-host#semantic-search) for the details.
+<div id="semantic-search-requirements" />
 
-### `[updates]`
+Controls [Universal Search](/learn/workspaces-and-providers#search) reconciliation and [semantic search](/learn/workspaces-and-providers#semantic-search).
 
-When the check is on, Coral reads the latest release from `api.github.com` at startup and every 6 hours. Organization owners then see a newer release in the sidebar. The `[outbound]` policy still applies. The desktop app turns the check on when it can update itself. There, a click on the notice offers **Restart to Update**, **Release Notes** or **Later**.
+| Key | Description | Required | Default |
+| --- | --- | --- | --- |
+| `reconcile_interval_seconds` | Reconciliation interval in seconds (`> 0`). | No | `300` |
+| `semantic_search_enabled` | Enables local vector embedding and semantic search (read at startup). | No | `true` |
+| `embedder_cores` | Background embedding threads (`> 0`; each extra thread loads another model copy, ~200 MiB). | No | `1` |
 
-| Key     | Description                                        | Required | Default |
-| ------- | -------------------------------------------------- | -------- | ------- |
-| `check` | Check GitHub for a newer Coral release when `true` | No       | `false` |
+See [Semantic search](/learn/workspaces-and-providers#semantic-search) for Postgres `pgvector`, model paths, CPU requirements, and memory cost.
 
-### `[license]`
+### `[updates]` {#updates}
 
-A License turns on the [Enterprise Edition](/reference/editions). Without this table, Coral runs as the Community Edition. Set `key`, `key_env` or [`[license.aws_marketplace]`](#license-aws_marketplace).
+Controls GitHub release checks shown to [organization owners](/learn/access-control#user-roles) in the Coral UI.
+
+| Key | Description | Required | Default |
+| --- | --- | --- | --- |
+| `check` | Periodically checks `api.github.com` for a newer Coral release (subject to `[outbound]`). | No | `false` |
+
+### `[license]` {#license}
+
+Enables the [Enterprise Edition](/reference/editions) with a signed license.
 
 ```toml
 [license]
 key_env = "CORAL_LICENSE"
 ```
 
-| Key       | Description                                             | Required                   | Default |
-| --------- | ------------------------------------------------------- | -------------------------- | ------- |
-| `key`     | The License, as one line of text                        | Yes, if `key_env` is unset | N/A     |
-| `key_env` | Name of the environment variable that holds the License | Yes, if `key` is unset     | N/A     |
+| Key | Description | Required | Default |
+| --- | --- | --- | --- |
+| `key` | Inline single-line license string. Mutually exclusive with `key_env`. | Yes, if `key_env` unset | N/A |
+| `key_env` | Env var holding the license string. Prefer over `key`. Mutually exclusive with `key`. | Yes, if `key` unset | N/A |
 
-Prefer `key_env`, so the License stays out of `config.toml`. Anyone who has the License can turn on the Enterprise Edition.
+### `[license.aws_marketplace]` {#license-aws_marketplace}
 
-Coral checks the License when it starts. If the variable is not set, or holds no License, Coral does not start, and the error names the key. If the License fails the check, Coral does not start, and the error names `license` and says what is wrong. See [Kinds of License](/reference/editions#kinds-of-license) for when a License expires.
+<div id="license-awsmarketplace" />
 
-### `[license.aws_marketplace]`
-
-An AWS Marketplace Agreement for the Coral Enterprise Edition listing turns on the [Enterprise Edition](/reference/editions#aws-marketplace) without a License. Set this table to turn on the check. Without it, Coral never calls AWS.
+Enables the [Enterprise Edition](/reference/editions#aws-marketplace) from an AWS Marketplace agreement. See [Install from AWS Marketplace](/guides/install-from-aws-marketplace).
 
 ```toml
 [license.aws_marketplace]
 product_id = "prod-q653n3a26keu6"
 ```
 
-| Key          | Description                                                  | Required | Default                                       |
-| ------------ | ------------------------------------------------------------ | -------- | --------------------------------------------- |
-| `product_id` | The product ID of the Coral Enterprise Edition listing       | Yes      | N/A                                           |
-| `region`     | The AWS region in which Coral calls AWS License Manager      | No       | `AWS_REGION`, else `AWS_DEFAULT_REGION`       |
-| `endpoint`   | The origin of AWS License Manager, such as a test server     | No       | The License Manager endpoint of `region`      |
+| Key | Description | Required | Default |
+| --- | --- | --- | --- |
+| `product_id` | AWS Marketplace product ID for the Coral Enterprise Edition listing (`prod-q653n3a26keu6`). | Yes | N/A |
+| `region` | AWS region for AWS License Manager calls. | No | `AWS_REGION`, then `AWS_DEFAULT_REGION` |
+| `endpoint` | Override origin for AWS License Manager (tests only; refused in released builds). | No | AWS regional endpoint |
 
-When Coral starts, it checks the agreement with AWS License Manager. If neither the variables nor `region` name a region, Coral does not start, and the error names `license.aws_marketplace.region`. You can set this table beside `key` or `key_env`. Coral then runs as the Enterprise Edition when either one covers the build. An error in the settings of either one still stops Coral from starting. You cannot set it with `[cloud]`. A released build takes only the product ID of the Coral Enterprise Edition listing, and refuses `endpoint`, which is for tests.
+### `[[secret_stores]]` {#secret_stores}
 
-### `[[secret_stores]]`
+<div id="secretstores" />
 
-Each `[[secret_stores]]` table defines a connection to a secrets system that you run. Add one table per store.
+Defines connections to external [secret stores](/learn/access-control#secret-stores). Add one `[[secret_stores]]` table per store. For IAM policies, Vault HCL rules, and step-by-step setup, see [Configure secret stores](/guides/configure-secret-stores).
 
-Organization owners can see each store's name, kind and status in **Settings**, under **Secret stores**. Open **Settings** from the account menu. There, organization owners grant a store to a workspace, or revoke that grant. An archived workspace keeps its grants, and you cannot change them until you restore it. A grant whose store you remove from this file shows as **Removed from config**.
+#### Common keys
 
-A workspace owner uses a granted store when they connect a shared account. Each credential field holds a value entered in Coral, or a reference to a secret in a granted store. What a reference holds depends on the store's kind. Coral reads the secret once to check the reference. Then Coral reads the secret again for each call, and keeps no copy.
+| Key | Description | Required | Default |
+| --- | --- | --- | --- |
+| `name` | Stable lowercase identifier for the store. | Yes | N/A |
+| `kind` | Store kind: `env` (Community), `kv-v2` (Enterprise), or `aws-secrets-manager` (Enterprise). | Yes | N/A |
 
-#### Read from environment variables
+#### `kind = "env"` {#read-from-environment-variables}
 
-The `env` kind reads each value from an environment variable of the Coral process. Use it when your platform injects secrets into the environment, for example from Kubernetes Secrets. Both the Community Edition and the Enterprise Edition have the `env` kind.
+Reads values from environment variables of the `coral` process. Available in every edition.
 
 ```toml
 [[secret_stores]]
@@ -235,25 +200,15 @@ kind = "env"
 prefix = "MYCO_"
 ```
 
-| Key      | Description                                                                       | Required | Default |
-| -------- | --------------------------------------------------------------------------------- | -------- | ------- |
-| `prefix` | The start of every variable name the store can read: letters, digits and `_` only | Yes      | N/A     |
+| Key | Description | Required | Default |
+| --- | --- | --- | --- |
+| `prefix` | Required prefix for variable names (letters, digits, and `_` only). Cannot be empty, start with `CORAL_`, be a prefix of `CORAL_`, or overlap any `*_env` config setting (case-insensitive). | Yes | N/A |
 
-A workspace owner who chooses an `env` store enters one **Variable name**, such as `MYCO_API_KEY`. The form shows the prefix the name must start with. Coral reads only a name that starts with the prefix and holds letters, digits and `_` only, so a reference can never name a variable outside the prefix. Coral reads the variable each time it needs the value. A variable that is not set fails as an entry the store does not have, so Coral refuses to save a reference to it.
-
-A grant of an `env` store to a workspace covers every variable under its prefix. So pick a prefix that holds only the secrets you mean to share. Coral refuses to start, and names the setting, when a prefix:
-
-- is empty, or is the start of `CORAL_`, such as `C` or `CORAL`,
-- starts with `CORAL_`, because those variables are Coral's own,
-- covers a variable that another setting names, such as `credentials.key_env`, `database.url_env` or a store's `auth.secret_id_env`. Coral checks every setting whose name ends in `_env`.
-
-Coral compares names without regard to case.
-
-#### Read from HashiCorp Vault or OpenBao KV version 2
+#### `kind = "kv-v2"` {#read-from-hashicorp-vault-or-openbao-kv-version-2}
 
 <EnterpriseBadge />
 
-The `kv-v2` kind connects to HashiCorp Vault or OpenBao KV version 2, and signs in with AppRole. Under the Community Edition, the store shows as **Needs Enterprise**. See [Run without a License](/reference/editions#run-without-a-license).
+Connects to HashiCorp Vault or OpenBao KV version 2 using AppRole authentication.
 
 ```toml
 [[secret_stores]]
@@ -268,34 +223,25 @@ role_id = "c6f7a0e2-..."
 secret_id_env = "CORAL_PLATFORM_SECRET_ID"
 ```
 
-| Key                  | Description                                                                                                      | Required | Default   |
-| -------------------- | ---------------------------------------------------------------------------------------------------------------- | -------- | --------- |
-| `name`               | Stable name for the store: up to 64 lowercase letters, digits, `-` or `_`, starting with a letter or digit       | Yes      | N/A       |
-| `kind`               | The secrets system, such as `kv-v2` or `env`. The other keys depend on the kind. The keys below are for `kv-v2`. | Yes      | N/A       |
-| `address`            | Origin of the store's API, http or https. May include a port. Must not include a path.                           | Yes      | N/A       |
-| `mount`              | Where the KV engine is mounted                                                                                   | Yes      | N/A       |
-| `auth.method`        | How Coral signs in. Must be `approle`.                                                                           | Yes      | N/A       |
-| `auth.mount`         | Where the AppRole auth method is mounted                                                                         | No       | `approle` |
-| `auth.role_id`       | The role's ID                                                                                                    | Yes      | N/A       |
-| `auth.secret_id_env` | Name of the environment variable that holds the role's secret ID                                                 | Yes      | N/A       |
+| Key | Description | Required | Default |
+| --- | --- | --- | --- |
+| `address` | Origin of the Vault/OpenBao API (`http` or `https`, optional port, no path). | Yes | N/A |
+| `mount` | KV v2 engine mount path. | Yes | N/A |
+| `auth.method` | Auth method. Must be `"approle"`. | Yes | N/A |
+| `auth.mount` | AppRole auth mount path. | No | `approle` |
+| `auth.role_id` | AppRole role ID. | Yes | N/A |
+| `auth.secret_id_env` | Env var holding the AppRole secret ID. | Yes | N/A |
 
-A reference to a `kv-v2` store names an entry by its path under `mount`, such as `apps/jira`, and one key in that entry, such as `api_token`. Coral reads the key from the latest version of the entry, and the key's value must be a string. Coral cannot read an entry whose latest version is deleted.
-
-A store's name stands for one trust boundary. To move the same store to a new host, change its `address`. To point at a different store, add a new store under a new name.
-
-Coral reads this section when it starts, and stores no credential for a store in its database.
-
-- A malformed store, or a secret ID variable that is not set, stops Coral from starting. The error names the store and the field.
-- An unreachable store does not stop Coral from starting.
-- A store whose kind your build of Coral cannot read does not stop Coral from starting. Coral logs a warning, shows the store as **Not in this build**, and every read from it fails. Its grants and references stay.
-- Coral logs in when it first needs a token. When it next needs a value, it renews a renewable token past half of its lease. It logs in again when a tenth of the lease is left, and never later than ten seconds before its end, or when the store refuses the renewal. For example, with a one-hour lease, Coral logs in again with six minutes left. With a lease of ten seconds or less, Coral logs in again at half the lease's length. If the store does not answer a renewal, Coral keeps using the token until it nears its end, and tries the renewal again after five seconds. So a store that is idle for a whole lease costs one more login.
-- Each login uses the role's secret ID, so do not limit the role with `secret_id_num_uses`, or give the secret ID a TTL shorter than you can replace it in.
-
-#### Read from AWS Secrets Manager
+#### `kind = "aws-secrets-manager"` {#read-from-aws-secrets-manager}
 
 <EnterpriseBadge />
 
-The `aws-secrets-manager` kind reads secrets from AWS Secrets Manager. One store covers one AWS account in one region. Add a store for each account and region you read from.
+<div id="give-the-role-least-privilege" />
+<div id="give-coral-aws-credentials" />
+<div id="limit-what-each-store-can-read" />
+<div id="allow-coral-to-reach-the-store" />
+
+Reads string secrets from AWS Secrets Manager in one AWS account and region.
 
 ```toml
 [[secret_stores]]
@@ -306,383 +252,97 @@ region = "eu-west-2"
 role_arn = "arn:aws:iam::111122223333:role/coral-prod-secrets"
 ```
 
-| Key          | Description                                                                                                                                                          | Required | Default                      |
-| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ---------------------------- |
-| `account_id` | The 12-digit AWS account that holds the secrets. Coral reads only when its credentials are in this account.                                                          | Yes      | N/A                          |
-| `region`     | The region that holds the secrets, such as `eu-west-2`                                                                                                               | Yes      | N/A                          |
-| `profile`    | A profile in the AWS config file to get credentials from                                                                                                             | No       | The default credential chain |
-| `role_arn`   | A role in `account_id` for Coral to assume. Its session is `coral-<name>`. With or without a role, the store's `name` must be 58 characters or fewer.                | No       | None                         |
-| `endpoint`   | Origin of the Secrets Manager API, such as a VPC or FIPS endpoint. Must not include a path. Required for a region of an isolated partition, such as `us-iso-east-1`. | No       | AWS's endpoint for `region`  |
-
-To find the account of the credentials you have, run `aws sts get-caller-identity` and read `Account`. If the store sets `profile`, add `--profile` with the same name.
-
-A workspace owner who chooses an AWS store enters a **Secret name**, such as `prod/jira`, and an optional **JSON key**. Without a key, Coral reads the whole secret string. With a key, the secret string must be a JSON object, and Coral reads that key's string value. Coral always reads the current version, `AWSCURRENT`. Coral refuses an ARN, because an ARN can name another account. To read from another account, add a store whose `role_arn` is in that account. Coral cannot read a binary secret.
-
-Coral stops at boot if a setting is malformed. It gets credentials when it first reads, and checks with AWS STS that they are in `account_id`. If they are not, every read fails as permission denied. Coral gets new credentials five minutes before the old ones expire, and never uses expired credentials.
-
-##### Give Coral AWS credentials
-
-Coral finds credentials the way the AWS CLI does, from its environment, its config files and the platform it runs on. Use the first option that fits:
-
-| Where Coral runs                                                                                  | What to set up                                                                                                    |
-| ------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| EC2                                                                                               | An instance profile with a role                                                                                   |
-| ECS or Fargate                                                                                    | A task role                                                                                                       |
-| EKS                                                                                               | EKS Pod Identity, or IAM roles for service accounts (IRSA)                                                        |
-| Outside AWS, with an OIDC identity provider, such as GitHub Actions or another Kubernetes cluster | Web identity: set `AWS_WEB_IDENTITY_TOKEN_FILE` and `AWS_ROLE_ARN`                                                |
-| Outside AWS, with an X.509 certificate                                                            | IAM Roles Anywhere: a `profile` whose `credential_process` runs `aws_signing_helper credential-process`           |
-| None of the above                                                                                 | Static keys in `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. Use these only as a last resort, and rotate them. |
-
-Coral gets credentials and calls STS outside the `[outbound]` policy, because AWS sets those addresses, not a provider. On EC2, ECS and EKS Pod Identity, credentials come from link-local addresses that `[outbound]` never allows. Coral honors `HTTPS_PROXY` and `NO_PROXY` for these calls. The read itself goes through `[outbound]`, like any other store traffic.
-
-##### Give the role least privilege
-
-**A grant of the store to a workspace covers every secret its role can read.** So list the secrets one by one, or by a name prefix. AWS adds six random characters to each secret's ARN, so end a single secret's ARN with `-??????`:
-
-```json
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Effect": "Allow",
-      "Action": "secretsmanager:GetSecretValue",
-      "Resource": "arn:aws:secretsmanager:eu-west-2:111122223333:secret:coral/prod/*"
-    },
-    {
-      "Effect": "Allow",
-      "Action": "kms:Decrypt",
-      "Resource": "arn:aws:kms:eu-west-2:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab",
-      "Condition": {
-        "StringEquals": {
-          "kms:ViaService": "secretsmanager.eu-west-2.amazonaws.com"
-        }
-      }
-    }
-  ]
-}
-```
-
-Add the `kms:Decrypt` statement only when a secret uses a customer managed key. Coral needs no `ListSecrets`, `DescribeSecret` or write access.
-
-When you set `role_arn`, the role must trust the identity that Coral's credentials belong to. For example, to let an EC2 instance role assume it:
-
-```json
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Effect": "Allow",
-      "Principal": { "AWS": "arn:aws:iam::111122223333:role/coral-instance" },
-      "Action": "sts:AssumeRole",
-      "Condition": {
-        "StringEquals": { "sts:RoleSessionName": "coral-prod-aws" }
-      }
-    }
-  ]
-}
-```
-
-When you set `role_arn`, AWS CloudTrail shows each read under the session name `coral-<name>`.
-
-#### Limit what each store can read
-
-The store's own policy is the security boundary, and Coral adds no check of its own. **A grant of a store to a workspace covers everything that store's role can read.** So give each store its own read-only role, with the least access that works. Use separate stores for workspaces that must not see each other's secrets.
-
-Coral only reads. For KV version 2, a policy like this one is enough:
-
-```hcl
-path "secret/data/coral/platform/*" {
-  capabilities = ["read"]
-}
-```
-
-Coral needs no `list`, `create`, `update` or `delete` access. Also keep Vault's `default` policy on the role, unless you grant `update` on `auth/token/renew-self` and `read` on `auth/token/lookup-self` another way. Coral uses them to renew its token and to tell a revoked token from a denied read.
-
-#### Allow Coral to reach the store
-
-The `[outbound]` policy applies to all store traffic. Without the setting a store needs, Coral reports the store as unreachable. An AWS store's regional endpoint is a public https address, so it needs no setting. For a VPC endpoint, set `private_networks = "https"`.
-
-| Where the store is                                                   | Setting                               |
-| -------------------------------------------------------------------- | ------------------------------------- |
-| Public address, https                                                | None                                  |
-| Private network, https                                               | `private_networks = "https"`          |
-| Private network, http, such as `http://vault:8200` in Docker Compose | `private_networks = "http-and-https"` |
-| This machine, https                                                  | `loopback = "https"`                  |
-| This machine, http                                                   | `loopback = "http-and-https"`         |
-
-Coral never reaches a public address over http.
-
-These settings apply to all outbound traffic, so they also let provider calls reach those networks.
-
-<Warning>
-  Over http, Coral sends the role's secret ID, its token and the secret values
-  unencrypted. Use http only for local development, or on a network you trust.
-</Warning>
-
-### `[otel]`
-
-This section controls telemetry export to an OpenTelemetry endpoint.
-
-Every request has a trace, even when you do not set `endpoint`. A failed MCP tool call returns its `trace_id`. `trace_filter` controls which spans Coral exports, not which requests are traced. Request spans use the target `coral.request`.
-
-`trace_sample_ratio` controls which traces Coral exports. It applies to each trace Coral starts: a request without a valid caller `traceparent`, and each program run, which starts its own trace. A request with a valid caller `traceparent` follows the caller's sampled flag. An unsampled trace keeps its trace ID, so logs and tool failures still name it. Coral never samples metrics.
-
-| Key                  | Description                                                                                                 | Required | Default                                                                                                                                                                                                                              |
-| -------------------- | ----------------------------------------------------------------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `endpoint`           | Base URL of an OTLP over HTTP endpoint. Coral sends to `/v1/traces`, `/v1/logs` and `/v1/metrics` under it. | No       | N/A                                                                                                                                                                                                                                  |
-| `headers`            | Additional headers sent to the otel endpoint, formatted as `name=value,name=value`                          | No       | None                                                                                                                                                                                                                                 |
-| `log_filter`         | Filters to apply to logs before otel export                                                                 | No       | `coral_app=info,coral_grpc=info,coral_mcp=info,coral_search=info,coral_administration=info,coral_provider::account::secret_references=info`                                                                                          |
-| `trace_filter`       | Filters to apply to traces before otel export                                                               | No       | `coral.request=trace,coral_app=trace,coral_grpc=trace,coral_mcp=trace,coral_run=trace,coral_search=trace,coral_search::index::reconcile=info,coral_upstream=trace,coral_administration=trace,coral.http.body=off,coral.mcp.body=off` |
-| `service_name`       | Name of the service when exporting OTEL data                                                                | No       | `coral`                                                                                                                                                                                                                              |
-| `trace_sample_ratio` | Share of the traces Coral starts that it exports, from `0.0` to `1.0`                                       | No       | `1.0`                                                                                                                                                                                                                                |
-
-If `log_filter` or `trace_filter` is not a valid filter, Coral logs a warning and uses the default.
-
-#### Trace UI requests
-
-The UI reads the standard OpenTelemetry environment variables at startup, not `config.toml`. Set them on the UI process. The UI then opens one server span for each page, data and resource request. Each Coral gRPC call the request makes joins that trace. Send the UI and Coral to the same backend to see one trace for each UI request.
-
-The UI also opens a span for each loader and action, and a client span for each Coral call. Coral's server span for a call is the child of its client span. UI spans carry the method, the route template, the status and the kind of a failure. They never carry headers, bodies, query strings, cookies or full URLs. A valid caller `traceparent` continues its trace, and an invalid one starts a new trace. The UI never reads or forwards `baggage` or `tracestate`. `/healthz` and `/readyz` open no span.
-
-| Variable                                                              | Description                                                                                                                                                             | Default                 |
-| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------- |
-| `OTEL_EXPORTER_OTLP_ENDPOINT`                                         | Base URL of an OTLP over HTTP endpoint. The UI sends traces to `/v1/traces` under it, as Coral does with `[otel].endpoint`. Use the same value for both.                | None                    |
-| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`                                  | Full URL for traces. The UI uses it as written, in place of `OTEL_EXPORTER_OTLP_ENDPOINT`.                                                                              | None                    |
-| `OTEL_EXPORTER_OTLP_PROTOCOL` or `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` | Must be `http/protobuf`. The UI does not start with any other value.                                                                                                    | `http/protobuf`         |
-| `OTEL_EXPORTER_OTLP_HEADERS`                                          | Additional headers, formatted as `name=value,name=value`                                                                                                                | None                    |
-| `OTEL_SERVICE_NAME`                                                   | Name of the service when exporting                                                                                                                                      | `ui`                    |
-| `OTEL_RESOURCE_ATTRIBUTES`                                            | Additional resource attributes, formatted as `name=value,name=value`                                                                                                    | None                    |
-| `OTEL_TRACES_SAMPLER`                                                 | `always_on`, `always_off`, `traceidratio`, `parentbased_always_on`, `parentbased_always_off` or `parentbased_traceidratio`. The UI does not start with any other value. | `parentbased_always_on` |
-| `OTEL_TRACES_SAMPLER_ARG`                                             | The ratio for the `traceidratio` samplers, from `0` to `1`                                                                                                              | `1`                     |
-| `OTEL_SDK_DISABLED`                                                   | Set to `true` to stop export                                                                                                                                            | `false`                 |
-| `OTEL_TRACES_EXPORTER`                                                | Set to `none` to stop export. The UI exports over OTLP with any other value.                                                                                            | `otlp`                  |
-
-The UI exports only when you set one of the two endpoint variables. The UI does not start if that value is not an `http` or `https` URL.
-
-Coral follows the sampled flag on each UI call, so `OTEL_TRACES_SAMPLER` decides which of these traces Coral exports. When the UI does not export, it forwards only a valid caller `traceparent`, and Coral follows that caller's sampled flag. A gRPC call with no `traceparent` starts its own trace, and `trace_sample_ratio` decides if Coral keeps it.
-
-The UI checks the endpoint, protocol and sampler values only when export is on.
-
-#### Metrics
-
-With `endpoint` set, you receive the `coral.*` metrics below. Their names, units and attributes are stable within a major version. No attribute holds an identifier, a provider name, a tool call path, a client or an endpoint. Durations are in seconds and sizes in bytes. Gauges show the value when Coral collects metrics, every 5 seconds.
-
-- On `coral.request.duration`, `operation` is the route template or the gRPC method. An MCP tool call is `tools/call` followed by the tool's name, such as `tools/call exec`.
-- Coral samples `coral.program.execution.heap.peak` each time a program waits and when it ends. A program that frees memory before it waits or ends shows less than its true peak.
-- `coral.run.waiting` counts the program runs that wait for a run executor: they have not ended and no run executor has taken them. `coral.run.waiting.age` is the wait of the oldest of them, or zero. `coral.run.held` counts the runs that a run executor has taken and that have not ended.
-- Each Coral process reads these three gauges from the same database every 15 seconds. Between two reads, each collection repeats the last read. If a read fails, the three gauges report no value until a read succeeds. Take their maximum across processes, not their sum.
-- `coral.run_executor.linked` counts the run executors connected to this Coral process. A run executor that reconnects can count twice for a moment. `run_executor.kind` is `local` for a run executor that Coral starts itself and `dialed` for one that you start with `coral run-executor`.
-- Each run executor reports its own room. `coral.run_executor.room.limit` is the most runs it holds at once, its `--max-runs-held`. `coral.run_executor.room.free` is the number of runs it could take at its last report to Coral, and 0 while it stops. It has no value before the first report. Both carry `run_executor.kind`. Sum `coral.run_executor.room.limit` across run executors to get the room of the fleet.
-- A run executor exports its own metrics. Coral gives its endpoint to the run executors that it starts. A run executor that you start with `coral run-executor` reads `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_HEADERS` from its environment.
-- `coral.run.start.wait` is the time from the acceptance of a program run to its start on a run executor, with `run_executor.kind` of that run executor. The trace of the run shows the same wait in two spans: `coral.run.queue` until a run executor takes the run, and `coral.run.start` from the take to the start.
-- `coral.run.put_backs` counts the program runs that a run executor took but did not start in time, or that a run executor held when it went away. Each run waits again for a run executor. `coral.run.reconnects` counts the run streams that this Coral process reopened for a run that had already started. Both carry `run_executor.kind` of the run executor that held the run.
-- `coral.web_push.failures` counts the Web Push attempts that did not reach a push service or that it did not accept. `failure.code` is `gone` when the browser's subscription ended, `refused` for a status that Coral does not retry, `busy` for a status that it retries, `blocked` when the destination is not allowed, and `timeout` or `network` when no answer came.
-- `coral.compile.relayed` counts the compiler calls that this Coral process sends through the database. It sends them there while no run executor is connected to it. A wait for room is not counted.
-- The trace of a request that compiles shows each compile in one `coral.compile` span, from the wait for a compiler to the answer. The span names the run executor that answered the last compiler call, with `coral.run_executor.id` and `coral.run_executor.kind`. `coral.compile.relayed` on the span is `true` when that call went through the database.
-
-| Metric                                   | Kind      | Attributes                                                                   |
-| ---------------------------------------- | --------- | ---------------------------------------------------------------------------- |
-| `coral.request.duration`                 | Histogram | `interface`, `operation`, `outcome`                                          |
-| `coral.program.compile.duration`         | Histogram | `outcome`                                                                    |
-| `coral.compile.relayed`                  | Counter   | None                                                                         |
-| `coral.program.execution.cpu.duration`   | Histogram | None. Recorded only on Linux and macOS.                                      |
-| `coral.program.execution.heap.peak`      | Histogram | None                                                                         |
-| `coral.program.termination`              | Counter   | `outcome`                                                                    |
-| `coral.run.accepted`                     | Counter   | `principal.kind`                                                             |
-| `coral.run.ended`                        | Counter   | `run.status`, `failure.code`                                                 |
-| `coral.run.duration`                     | Histogram | `run.status`                                                                 |
-| `coral.run.phase.duration`               | Histogram | `run.phase`                                                                  |
-| `coral.run.start.wait`                   | Histogram | `run_executor.kind`                                                          |
-| `coral.run.put_backs`                    | Counter   | `run_executor.kind`                                                          |
-| `coral.run.reconnects`                   | Counter   | `run_executor.kind`                                                          |
-| `coral.run.active`                       | Gauge     | None                                                                         |
-| `coral.run.waiting`                      | Gauge     | None                                                                         |
-| `coral.run.waiting.age`                  | Gauge     | None                                                                         |
-| `coral.run.held`                         | Gauge     | None                                                                         |
-| `coral.run_executor.linked`              | Gauge     | `run_executor.kind`                                                          |
-| `coral.run_executor.room.free`           | Gauge     | `run_executor.kind`                                                          |
-| `coral.run_executor.room.limit`          | Gauge     | `run_executor.kind`                                                          |
-| `coral.invocation.started`               | Counter   | `provider.protocol`, `tool.effect`                                           |
-| `coral.invocation.ended`                 | Counter   | `provider.protocol`, `tool.effect`, `invocation.result_kind`, `failure.code` |
-| `coral.invocation.duration`              | Histogram | `provider.protocol`, `tool.effect`, `invocation.result_kind`                 |
-| `coral.invocation.gate.duration`         | Histogram | `gate.kind`                                                                  |
-| `coral.invocation.active`                | Gauge     | None                                                                         |
-| `coral.upstream.duration`                | Histogram | `provider.protocol`, `outcome`                                               |
-| `coral.upstream.request.size`            | Histogram | `provider.protocol`                                                          |
-| `coral.upstream.response.size`           | Histogram | `provider.protocol`                                                          |
-| `coral.persistence.transaction.duration` | Histogram | `db.system`, `outcome`                                                       |
-| `coral.persistence.transaction.failures` | Counter   | `db.system`, `failure.code`                                                  |
-| `coral.persistence.pool.in_use`          | Gauge     | `db.system`                                                                  |
-| `coral.output.size`                      | Histogram | `output.kind`                                                                |
-| `coral.output.rejections`                | Counter   | `output.kind`                                                                |
-| `coral.secret_store.read.duration`       | Histogram | `secret_store.kind`, `outcome`                                               |
-| `coral.web_push.failures`                | Counter   | `failure.code`                                                               |
-| `coral.telemetry.dropped`                | Counter   | `signal.kind`, `drop.reason`                                                 |
-
-No metric names a secret store. To find the store behind a slow or failing read, use the log records. Each read logs `coral.secret_store.name`, `coral.secret_store.kind` and `coral.secret_store.read_ms`. A failed read logs at `warn` and adds `error.type`.
-
-At most 2048 spans and 2048 log records wait for export. When a queue is full, Coral drops the next span or log record and counts it in `coral.telemetry.dropped` with `drop.reason` `queue_full`. A failed export counts its spans and log records with `export_failed`. Neither delays a request or a program run.
-
-Metrics are cumulative by default, so a failed export loses no metric points: the next export carries their totals. If you select delta temporality, Coral counts the metric points of a failed export too. If you see drops, check that your collector is reachable and keeps up.
-
-#### Concurrency bottlenecks
-
-Use these signals together to separate database admission, compiler saturation, search projection lag, and direct request CPU.
-
-| Metric                                         | Kind      | Attributes                                 |
-| ---------------------------------------------- | --------- | ------------------------------------------ |
-| `coral.persistence.acquisition.duration`       | Histogram | `db.system`, `operation`, `outcome`        |
-| `coral.persistence.acquisition.waiters`        | Gauge     | `db.system`, `operation`                   |
-| `coral.compiler.request.duration`              | Histogram | `compiler.role`, `operation`, `outcome`    |
-| `coral.compiler.queue.duration`                | Histogram | `compiler.role`, `operation`               |
-| `coral.compiler.work.duration`                 | Histogram | `compiler.role`, `operation`, `outcome`    |
-| `coral.compiler.isolate.build.duration`        | Histogram | `compiler.role`, `build.reason`, `outcome` |
-| `coral.compiler.queue.depth`                   | Gauge     | `compiler.role`                            |
-| `coral.compiler.active`                        | Gauge     | `compiler.role`                            |
-| `coral.search.index.backlog`                   | Gauge     | `search.projection.kind`                   |
-| `coral.search.index.backlog.sample.age`        | Gauge     | None                                       |
-| `coral.search.index.first_visibility.age`      | Gauge     | None                                       |
-| `coral.search.publication.visibility.duration` | Histogram | `outcome`                                  |
-| `coral.search.index.recovery.duration`         | Histogram | None                                       |
-| `coral.search.embed.backlog`                   | Gauge     | None                                       |
-| `coral.search.embed.skipped`                   | Gauge     | None                                       |
-| `coral.search.embed.batch.duration`            | Histogram | `outcome`                                  |
-| `coral.request.cpu.duration`                   | Histogram | `interface`, `operation`, `outcome`        |
-
-**Database acquisition.** `operation` is `begin_write`, `begin_read_snapshot`, `execute`, `fetch_optional`, `fetch_all`, or `ping`. Acquisition duration covers the wait for a pooled connection. For transaction entry points, it also includes `BEGIN`. It excludes the execution of direct queries. Outcomes are `ready`, `failed`, or `canceled`. A query failure after acquisition does not count as an acquisition failure.
-
-Transaction duration starts after acquisition. The waiter gauge counts the callers that wait for acquisition. A detached Postgres `BEGIN` can finish after its caller cancels.
-
-**Compiler.** `compiler.role` is `run` for the run compiler and `authoring` for the custom tool compiler. Each has one worker and 32 queue slots. Check depth, active work, waits, and outcomes by role. `operation` is `program`, `authored_tool`, or `analysis`.
-
-Request duration includes queueing and ends when the caller receives an answer. Outcomes are `queue_full`, `stopped`, `timed_out`, `rejected`, `failed`, and `ok`. Queue depth includes enqueue attempts until they succeed or fail. An accepted job stays queued after its caller times out, until the worker dequeues it. Work duration starts at dequeue and includes expiry checks.
-
-When a compile throws, is stopped, or exceeds its heap, the worker replaces its isolate before the next request. When the isolate grows too large, the worker replaces it too. Isolate build duration measures each replacement. `build.reason` is `fault`, `recycle`, or `retry`. `retry` means an earlier replacement failed, so a request built the isolate. A rising `fault` rate means that compiles throw, reach their deadline, or exceed their heap. Read the request outcomes to tell these apart.
-
-`coral.program.compile.duration` still covers program admission only. Its outcomes are `ok`, `rejected` for a program that Coral refused, `timed_out`, and `unavailable` for a busy, stopped, or failed compiler or a failed database read.
-
-**Search backlog.** `search.projection.kind` is `provider_catalog` for provider catalog projections, `private_tool` for private tool projections, and `shared_tool` for shared tool projections. These are units of indexing work, not counts of searchable tools. Backlog includes missing or stale projections and failed retries that are not due yet.
-
-An observer runs in a separate supervised task, with shared shutdown, and takes read-only snapshots every 30 seconds. Each snapshot read has a 30-second limit. Failure logs identify the task and the safe failure kind. A panicked task restarts after one second and does not stop the other task. Check `sample.age` before you trust a count. A failed read reports no snapshot. A stopped observer removes its observation and does not report its last count.
-
-**First visibility and recovery.** `first_visibility.age` covers only published provider catalogs that have never been searchable. Renames and index-version rebuilds do not reset first visibility. The age is zero when no catalog waits, and absent when visibility history or the clock is unknown. Legacy failed projections can have unknown history. Coral invents no first-visibility latency for them.
-
-`publication.visibility.duration` runs from the stored publication timestamp to the first successful index commit, and includes the publication transaction. `initial` means success on the first attempt. `retried` means success after failed initial attempts. A rewrite of a complete projection records no visibility duration.
-
-If a previously searchable catalog becomes unavailable after a failed rebuild, `index.recovery.duration` measures from the first recorded failure to the recovery commit. Repeated failures preserve that start time. Visibility history survives restarts. Coral omits samples for replaced catalogs or failed visibility checks. Verification runs separately from index writes. The duration ends at the commit and excludes verification time. These signals exclude client setup time.
-
-**Semantic search.** With `[search] semantic_search_enabled` on, Coral gives each indexed tool a vector in the background. `embed.backlog` counts the tools that wait for a vector of their current text. `embed.skipped` counts the tools whose text the model refused while it embedded other tools. Coral tries a skipped tool again when the tool changes or Coral restarts. Until then, the tool stays in the backlog. Both gauges come from the search backlog snapshot. You see no value while the setting is off or when a snapshot read fails. `embed.batch.duration` times each write of a batch of tools: Coral reads their text, embeds it and writes the vectors. `outcome` is `ok` or `failed`. When a tool's text already has a vector of the current search model in the same workspace, Coral uses that vector and does not run the model. A vector that an earlier Coral version wrote does not record its text, so Coral cannot use it this way. Each write has a `coral.search.embed_batch` span. On that span, `coral.search.embedder.vectors_reused` counts the tools of the write whose text already had a vector, and `coral.search.embedder.vectors_embedded` counts the tools whose text the model embedded.
-
-Use traces to find searches that matched by words only. Each search with a query, and each listing, has a `coral.search` span. Lookups of exact paths have none. Under it, each kind of tool that the search ranks has a `coral.search.rank` span. On each `coral.search.rank` span, `coral.search.semantic` is `fused` when the search merged that kind's semantic matches with its matches by words. Otherwise it is `lexical_only`, and `coral.search.lexical_only.reason` gives the cause:
-
-- `disabled`: the setting is off.
-- `model_absent`: the model is not ready yet, for example while Coral downloads it.
-- `model_failed`: Coral cannot read the model, stopped its download, or cannot load it.
-- `cpu_floor`: the CPU is below x86-64-v3.
-- `embed_failed`: the model failed on the query.
-- `vector_query_failed`: the vector query failed, or a rolling update removed its table.
-
-A `coral.search.embed_query` span times the embedding of the query. No query text and no vector leaves Coral.
-
-**Request CPU.** On Linux and macOS, CPU samples bracket each poll of the request handler and response body. The samples include synchronous work in inline-awaited futures. They exclude pending wait time, spawned tasks, and dedicated compiler or program execution threads. The metric uses the same operation and outcome as request duration. Traces carry `coral.request.cpu_ns`, also when a handler is canceled.
-
-Sum CPU seconds by operation to attribute direct request work. This sum is not total process CPU. CPU histogram boundaries start at 10 microseconds and include sub-millisecond ranges. Other platforms omit the CPU signal.
+| Key | Description | Required | Default |
+| --- | --- | --- | --- |
+| `account_id` | AWS account ID that holds the secrets. Coral verifies credentials with STS before reading. | Yes | N/A |
+| `region` | AWS region name (for example `eu-west-2`). | Yes | N/A |
+| `profile` | AWS config profile name. | No | Default AWS credential chain |
+| `role_arn` | IAM role in `account_id` to assume (session name `coral-<name>`). | No | None |
+| `endpoint` | Custom Secrets Manager API origin (such as a VPC or FIPS endpoint, no path). Required in isolated partitions. | No | AWS regional endpoint |
+
+### `[otel]` {#otel}
+
+<div id="metrics" />
+<div id="concurrency-bottlenecks" />
+
+Configures OpenTelemetry export for traces, logs, and [metrics](/reference/metrics). See [Security and architecture](/learn/architecture#data-residency).
+
+| Key | Description | Required | Default |
+| --- | --- | --- | --- |
+| `endpoint` | Base URL of an OTLP/HTTP collector (Coral sends to `/v1/traces`, `/v1/logs`, `/v1/metrics`). | No | N/A |
+| `headers` | Extra OTLP headers as `name=value,name=value`. | No | None |
+| `log_filter` | Log export filter directives. | No | `coral_app=info,coral_auth=info,coral_grpc=info,coral_mcp=info,coral_run_executor=info,coral_search=info,coral_administration=info,coral_provider::account::secret_references=info` |
+| `trace_filter` | Trace export filter directives. | No | `coral.request=trace,coral_app=trace,coral_auth=info,coral_grpc=trace,coral_mcp=trace,coral_run=trace,coral_run_executor=info,coral_search=trace,coral_search::index::reconcile=info,coral_upstream=trace,coral_administration=trace,coral.http.body=off,coral.mcp.body=off` |
+| `service_name` | Exported `service.name` attribute. | No | `coral` |
+| `trace_sample_ratio` | Share of Coral-started traces to export (`0.0` to `1.0`). | No | `1.0` |
+
+Invalid `log_filter` or `trace_filter` values log a warning and fall back to defaults. See the [Metrics reference](/reference/metrics) for every exported `coral.*` metric.
 
 ## Auth
 
-### `[auth]`
+### `[auth]` {#auth}
 
-| Key                 | Description                                                                                                                                                                                                                                         | Required | Default |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ------- |
-| `allowed_audiences` | Array. Additional audiences for which Coral's auth server can mint tokens                                                                                                                                                                           | No       | `[]`    |
-| `trusted_clients`   | Array of client IDs for which Coral's auth server displays no consent screen. Each entry is an `http` or `https` URL. Use a lowercase host and leave out the default port. A URL with no path must end in `/`, as in `https://client.example.com/`. | No       | `[]`    |
+Enables multi-user [sign-in](/learn/access-control#sign-in) and OAuth authorization server settings.
 
-### `[auth.session]`
+| Key | Description | Required | Default |
+| --- | --- | --- | --- |
+| `allowed_audiences` | Additional JWT audiences Coral's auth server may mint tokens for. | No | `[]` |
+| `trusted_clients` | Client ID URLs (`http`/`https`, lowercase host, no default port, trailing `/` when path is empty) that skip the consent screen. | No | `[]` |
 
-| Key                         | Description                                                                                                                                                                 | Required                                                                                                   | Default                     |
-| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | --------------------------- |
-| `signing_key_env`           | Name of the environment variable that holds the key that signs Coral's auth server tokens. Must be a base64 PKCS#8 P-256 key.                                               | No, but if `[auth]` is present the environment variable must exist or `signing_key_file` must be defined   | `CORAL_SESSION_SIGNING_KEY` |
-| `signing_key_file`          | Path of the file that contains the key that signs Coral's auth server tokens. Must be a PKCS#8 P-256 key in DER format. A relative path starts at the configuration folder. | Yes, if `[auth]` section is present and if the environment variable defined in `signing_key_env` is absent | N/A                         |
-| `access_token_ttl_seconds`  | Duration of Coral's access tokens, in seconds. From 1 to 31536000 (365 days).                                                                                               | No                                                                                                         | `2592000` (720h)            |
-| `refresh_token_ttl_seconds` | How long a client can refresh after one sign-in, in seconds. Refresh never extends it. From 1 to 31536000 (365 days).                                                       | No                                                                                                         | `2592000` (720h)            |
+### `[auth.session]` {#auth-session}
 
-#### Refresh tokens
+<div id="refresh-tokens" />
+<div id="web-sessions" />
 
-Coral gives a refresh token with each access token to a client that lists `refresh_token` in its `grant_types`. This applies to registered clients and to clients with a Client ID Metadata Document. Other clients get access tokens only.
+Controls JWT signing and token lifetimes for [sign-in](/learn/access-control#sign-in).
 
-- **Lifetime.** Your users can refresh for `refresh_token_ttl_seconds` after they sign in. A refresh does not extend this time. When it ends, your users must sign in again.
-- **Single use.** Each refresh returns a new refresh token, and the old one stops working. If a client sends a used token again, refresh stops for that sign-in, also for the newest token. Your clients must not refresh with the same token twice at the same time. If a refresh response is lost, the user may have to sign in again.
-- **Current access.** Each refresh checks that the user is still an enabled member of the organization. For a workspace token, it also checks that the user is still a member of the workspace. A refresh does not contact your OIDC issuer. Changes you make at the issuer apply at the next sign-in. If you remove a membership, refresh stops for good, even if the user joins again.
-- **Revocation.** To revoke a refresh token, send `token` and `client_id` to `<listeners.auth.public_url>/oauth/revoke`. A client registered with `client_secret_post` also sends its `client_secret`. Revocation stops refresh only. Access tokens that Coral already issued work until they expire. To cut off a user at once, disable or remove their organization membership. Coral then refuses their access tokens on the next request.
-- **Storage.** Coral stores only a SHA-256 digest of each refresh token, in its database. Refresh tokens survive restarts. If you run more than one Coral process, give them the same database so that each process can refresh any token.
+| Key | Description | Required | Default |
+| --- | --- | --- | --- |
+| `signing_key_env` | Env var holding a base64 PKCS#8 P-256 signing key. Mutually exclusive with `signing_key_file`. | No (required if `[auth]` set and `signing_key_file` unset) | `CORAL_SESSION_SIGNING_KEY` |
+| `signing_key_file` | Path to a DER-encoded PKCS#8 P-256 key file (relative paths start at config dir). Mutually exclusive with `signing_key_env`. | Yes, if `[auth]` set and `signing_key_env` absent | N/A |
+| `access_token_ttl_seconds` | Access token lifetime in seconds (up to 365 days). | No | `2592000` (30 days) |
+| `refresh_token_ttl_seconds` | Absolute refresh grant lifetime in seconds (up to 365 days). Refresh never extends it. | No | `2592000` (30 days) |
 
-#### Web sessions
+### `[auth.provider]` {#auth-provider}
 
-The Coral UI keeps your users signed in through a web session that Coral holds. At sign-in, the Coral UI gives its refresh token to Coral and keeps only a random session handle in a signed cookie. On each request, Coral mints a new access token for that session, which lasts at most five minutes. Your users stay signed in when an access token expires.
+Selects the deployment's single [sign-in mode](/learn/access-control#sign-in). Each mode accepts only its own keys; Coral refuses to start if another mode's key is present.
 
-- **Lifetime.** A web session lasts `CORAL_WEB_SESSION_MAX_AGE_SECONDS` (default 2592000, 30 days) or until `refresh_token_ttl_seconds` ends, whichever comes first, and never longer than one year. Activity does not extend it. To keep users signed in longer, increase both values. To sign them out sooner, decrease the value that limits the session, or both.
-- **Several processes.** Every Coral UI process reads sessions from Coral. You do not need shared storage for the Coral UI itself. Give every Coral process the same database and the same session signing key. Give every Coral UI process the same `CORAL_WEB_SESSION_SECRET`. Then each process can finish a sign-in and serve a session that another one started.
-- **Sign-out.** Signing out ends the session and its refresh token at Coral, and a copied session cookie stops working. Access tokens that Coral minted for the session before sign-out work until they expire, within five minutes.
-- **Sign-out when Coral does not answer.** The browser still signs out. The next visit to the sign-in page finishes the sign-out at Coral. Until then, a copied session cookie still works, at most until the session would end.
-- **Outages.** If Coral does not answer, the Coral UI shows an error and keeps the session. Your users stay signed in when Coral recovers.
+#### `mode = "built-in"` {#built-in-sign-in}
 
-### `[auth.provider]`
-
-`mode` sets how your users sign in. A deployment uses one sign-in mode at a time.
-
-- With `mode = "built-in"`, Coral checks passwords itself with no identity provider. See [Built-in Sign-in](#built-in-sign-in).
-- Without `mode`, or with `mode = "oidc"`, Coral signs users in through an OIDC identity provider. See [Sign in with OIDC](#sign-in-with-oidc).
-- With `mode = "saml"`, Coral signs users in with SAML 2.0. See [Sign in with SAML](#sign-in-with-saml).
-
-Each mode accepts only its own keys. If `[auth.provider]` holds a key that the mode does not know, such as a key of another mode, Coral does not start. The error names the key and the mode. For example, `required_claims` and `[auth.provider.access_token]` apply to OIDC only.
-
-#### Built-in Sign-in
-
-With `mode = "built-in"`, Coral signs users in with email and password, with no identity provider. Built-in Sign-in is available in every [edition](/reference/editions) and accepts no other keys under `[auth.provider]`:
+Email-and-password authentication handled by Coral with no identity provider. Available in every edition; accepts no other keys.
 
 ```toml
 [auth.provider]
 mode = "built-in"
 ```
 
-- On first start while no organization owner exists, Coral prints a one-time claim link in its startup logs (`<listeners.auth.public_url>/claim?value=...`).
-- To issue a 7-day single-use Credential Link when no organization owner can sign in, run `coral recover-owner <owner-email>` beside the running server.
-- To move a Built-in Sign-in deployment to OIDC or SAML 2.0, see [Connect an identity provider](/guides/connect-an-identity-provider). Once any user holds an identifier from an identity provider, Coral refuses to start with `mode = "built-in"`.
+#### `mode = "oidc"` {#sign-in-with-oidc}
 
-#### Sign in with OIDC
+Signs users in through an OIDC identity provider (default when `mode` is omitted). Register `<listeners.auth.public_url>/auth/oidc/callback` as the redirect URI. See [Connect an identity provider](/guides/connect-an-identity-provider#sign-in-with-oidc).
 
-These keys apply when `mode` is omitted or set to `"oidc"`. For step-by-step setup or moving from Built-in Sign-in, see [Connect an identity provider](/guides/connect-an-identity-provider#sign-in-with-oidc).
+| Key | Description | Required | Default |
+| --- | --- | --- | --- |
+| `mode` | `"oidc"` (or omit). | No | `oidc` |
+| `issuer` | OIDC issuer URL (`https` or loopback `http`). | Yes | N/A |
+| `client_id` | OIDC client ID. | Yes | N/A |
+| `client_secret` | Inline OIDC client secret. Mutually exclusive with `client_secret_env`. | Yes, if `client_secret_env` unset | N/A |
+| `client_secret_env` | Env var holding the OIDC client secret. Mutually exclusive with `client_secret`. | Yes, if `client_secret` unset | N/A |
+| `scopes` | Requested scopes (must include `openid`; empty array uses default). | No | `["openid", "email", "profile"]` |
+| `display_name_claim` | Claim used for user display names. | No | `email` |
+| `name_claim` | Claim used for user names. | No | `name` |
+| `email_claim` | Claim used for user emails. | No | `email` |
+| `email_verified_claim` | Claim checked for email verification. | No | `email_verified` |
+| `trust_emails` | When `true`, treats an absent `email_verified` claim as verified when matching a pre-added or invited member with no password or identifier yet. An explicit `false` is never trusted. | No | `false` |
+| `bootstrap_owner_subject` | Exact `sub` claim of the first organization owner (omit rather than setting `""`). | No | N/A |
+| `admission` | `"open"` (admit any authenticated user) or `"invited"` (existing members, people pre-added with **Settings → Members** (**Add member**; Coral sends no email or link), and the bootstrap owner only; refuses others with `not_invited`). | No | `open` |
+| `auth_params` | Extra authorization query parameters (cannot override reserved OAuth/OIDC parameters such as `client_id`, `scope`, `state`, `nonce`, `code_challenge`). | No | `{}` |
+| `required_claims` | Claim values required on the OIDC ID token (strings, booleans, numbers, or arrays; matched with exact JSON typing). | No | `{}` |
 
-| Key                       | Description                                                                                                                   | Required                                                                                                           | Default                          |
-| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | -------------------------------- |
-| `mode`                    | Set it to `"oidc"`, or omit it, to sign users in through an OIDC identity provider.                                           | No                                                                                                                 | `oidc`                           |
-| `issuer`                  | URL of the OIDC issuer. Must be https, or loopback http.                                                                      | Yes                                                                                                                | N/A                              |
-| `client_id`               | Client ID used to connect to the OIDC issuer.                                                                                 | Yes                                                                                                                | N/A                              |
-| `client_secret`           | Client secret used to connect to the OIDC issuer.                                                                             | Yes, when `client_secret_env` is absent. Do not set both.                                                          | N/A                              |
-| `client_secret_env`       | Name of the environment variable that holds the client secret used to connect to the OIDC issuer                              | Yes, when `client_secret` is absent. Do not set both.                                                              | N/A                              |
-| `scopes`                  | Array of scopes to request from the OIDC issuer. Must include `openid`. An empty array uses the default.                      | No                                                                                                                 | `["openid", "email", "profile"]` |
-| `display_name_claim`      | Name of the claim from the OIDC token used for user display names                                                             | No                                                                                                                 | `email`                          |
-| `name_claim`              | Name of the claim from the OIDC token used for user names                                                                     | No                                                                                                                 | `name`                           |
-| `email_claim`             | Name of the claim from the OIDC token used for user emails                                                                    | No                                                                                                                 | `email`                          |
-| `email_verified_claim`    | Name of the claim from the OIDC token used to check if user email is verified                                                 | No                                                                                                                 | `email_verified`                 |
-| `bootstrap_owner_subject` | Value of the `sub` claim of the user who gets Coral's organization owner role. Coral applies it at that user's first sign-in, and creates a `General` workspace when that owner signs in before any workspace exists. | No, but without it, Coral disables organization owner admin operations. Omit the key. Do not set it to an empty string. | N/A                              |
-| `admission`               | Who can sign in for the first time. With `"open"`, anyone your OIDC issuer signs in gets a Coral user and organization membership automatically. With `"invited"`, an organization owner must add the person on **Settings → Members** (**Add member**) first (Coral does not send an email or link); Coral admits only existing users, the user of `bootstrap_owner_subject`, and pre-added members whose verified email matches, and refuses anyone else with `not_invited`. | No                                                                                                                 | `open`                           |
-| `auth_params`             | Extra parameters that Coral passes in the OIDC authorization request. See the reserved names below.                           | No                                                                                                                 | `{}`                             |
-| `required_claims`         | Claim values that must be present on the OIDC ID token to allow sign-in to Coral. See the value types below.                  | No                                                                                                                 | `{}`                             |
-
-Register `<listeners.auth.public_url>/auth/oidc/callback` as the redirect URI at the OIDC issuer.
-
-`auth_params` cannot set `response_type`, `response_mode`, `client_id`, `redirect_uri`, `scope`, `state`, `nonce`, `code_challenge` or `code_challenge_method`. Coral sets these itself.
-
-Each `required_claims` value is a string, a boolean, a number, or an array of those. Write the value as the ID token spells it: `3` does not match `3.0`. Put a date or a time in quotes.
-
-#### Sign in with SAML
+#### `mode = "saml"` {#sign-in-with-saml}
 
 <EnterpriseBadge />
 
-With `mode = "saml"`, your users sign in with SAML 2.0, in the Coral UI and in MCP clients. SAML sign-in needs the [Enterprise Edition](/reference/editions) with a valid License.
-
-For step-by-step identity provider setup, certificate rotation, rollout and refusal codes, see [Sign in with SAML](/guides/connect-an-identity-provider#sign-in-with-saml).
+Signs users in with SAML 2.0. Coral serves metadata at `<listeners.auth.public_url>/auth/saml/metadata` and accepts HTTP-POST responses (≤ 256 KiB) at `<listeners.auth.public_url>/auth/saml/acs`. See [Sign in with SAML](/guides/connect-an-identity-provider#sign-in-with-saml).
 
 ```toml
 [auth.provider]
@@ -697,120 +357,114 @@ certificates = ["""
 bootstrap_owner_name_id = "00u1abcd"
 ```
 
-| Key                       | Description                                                                                                                                                                                                                                                                                                   | Required                                                                                                                | Default |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ------- |
-| `mode`                    | Set it to `"saml"` to sign users in with SAML 2.0. Without `mode`, Coral uses `"oidc"`.                                                                                                                                                                                                                       | Yes, for SAML                                                                                                           | `oidc`  |
-| `idp_entity_id`           | Entity ID of your identity provider. The `Issuer` of each assertion must match it exactly. So must the `Issuer` of the response, when the response has one.                                                                                                                                                   | Yes                                                                                                                     | N/A     |
-| `sign_in_url`             | Sign-in URL of your identity provider, often labeled **Single sign-on URL**. Coral sends an unsigned `AuthnRequest` there by the HTTP-Redirect binding. Must be `https`, with no fragment, username or password.                                                                                              | Yes                                                                                                                     | N/A     |
-| `certificates`            | Array of one or two PEM-encoded X.509 certificates that sign your identity provider's responses. Each certificate must hold an RSA key (2048 to 8192 bits, PKCS#1 v1.5) or an ECDSA key (P-256, P-384 or P-521). Set two while you [rotate certificates](/guides/connect-an-identity-provider#rotate-signing-certificates). | Yes                                                                                                                     | N/A     |
-| `email_attribute`         | Name of the SAML attribute that holds the user's email address. Map it to a value that the user cannot edit. See the warning below.                                                                                                                                                                           | No                                                                                                                      | `email` |
-| `name_attribute`          | Name of the SAML attribute that holds the user's name.                                                                                                                                                                                                                                                        | No                                                                                                                      | `name`  |
-| `bootstrap_owner_name_id` | Exact `NameID` of the user who gets Coral's organization owner role. Coral applies it at that user's first sign-in, and creates a `General` workspace when that owner signs in before any workspace exists.                                                                                                   | No, but without it, Coral disables organization owner admin operations. Omit the key. Do not set it to an empty string. | N/A     |
-| `admission`               | Who can sign in for the first time. With `"open"`, anyone your identity provider signs in gets a Coral user and organization membership automatically. With `"invited"`, an organization owner must add the person on **Settings → Members** (**Add member**) first (Coral does not send an email or link); Coral admits only existing users, the user of `bootstrap_owner_name_id`, and pre-added members whose email matches, and refuses anyone else with `not_invited`. | No                                                                                                                      | `open`  |
+| Key | Description | Required | Default |
+| --- | --- | --- | --- |
+| `mode` | Must be `"saml"`. | Yes | N/A |
+| `idp_entity_id` | Identity provider Entity ID (must match assertion and response `Issuer` exactly). | Yes | N/A |
+| `sign_in_url` | Identity provider sign-in URL (`https` only, no credentials or fragment). | Yes | N/A |
+| `certificates` | 1 or 2 PEM-encoded X.509 signing certificates (RSA 2048–8192 bit PKCS#1 v1.5 or ECDSA P-256/P-384/P-521). | Yes | N/A |
+| `email_attribute` | SAML attribute holding a verified email address controlled by the identity provider. | No | `email` |
+| `name_attribute` | SAML attribute holding a user's name. | No | `name` |
+| `bootstrap_owner_name_id` | Exact `NameID` of the first organization owner (omit rather than setting `""`). | No | N/A |
+| `admission` | `"open"` (admit any authenticated user) or `"invited"` (existing members, people pre-added with **Settings → Members** (**Add member**; Coral sends no email or link), and the bootstrap owner only; refuses others with `not_invited`). | No | `open` |
 
-<Warning>
-  Coral treats the email address in `email_attribute` as verified at every
-  sign-in, for the user's profile, matching a member added by email before their
-  first sign-in, and adding members to a workspace by email. Map
-  `email_attribute` to an attribute that your identity provider controls and
-  that the user cannot edit, such as `user.email` in Okta.
-</Warning>
+### `[auth.provider.access_token]` {#auth-provider-access_token}
 
-- **Endpoints.** Coral serves its SAML 2.0 metadata at `<listeners.auth.public_url>/auth/saml/metadata` (also Coral's entity ID) and receives responses at `<listeners.auth.public_url>/auth/saml/acs` (HTTP-POST, up to 256 KiB).
-- **Startup checks.** Coral does not start on empty string values, a non-`https` `sign_in_url` (including plain `http` on loopback), unknown keys (including OIDC keys such as `required_claims` or `[auth.provider.access_token]`), or unusable entries in `certificates`. An expired certificate does not stop Coral from starting: at startup, Coral warns for each certificate that has expired or expires within 30 days.
-- **Edition behavior.** Without a License (Community Edition), Coral starts with a warning, returns 404 on `/auth/saml/metadata`, and refuses every sign-in with `saml_needs_enterprise`. Plain source builds (`cargo build`) have no `saml` mode and do not start with `mode = "saml"`. See [Run without a License](/reference/editions#run-without-a-license).
-- **Refusal codes.** Refused SAML sign-ins report a `saml_*` code (or `not_invited`) and a UTC time in the Coral UI, in MCP client redirects, as direct HTTP `400` responses, and in Coral's `warn` logs under `error.type`. See [Refusal codes](/guides/connect-an-identity-provider#refusal-codes).
+<div id="auth-provider-accesstoken" />
 
-### `[auth.provider.access_token]`
+Optional OIDC-only section requiring claims on the upstream OIDC access token. See [Sign-in modes](/learn/access-control#sign-in).
 
-Optional section, for OIDC only. Use it to require certain values on the OIDC access token.
-
-| Key               | Description                                                                                                                                  | Required | Default |
-| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ------- |
-| `audience`        | `aud` claim that must be present on the OIDC access token                                                                                    | Yes      | N/A     |
-| `required_claims` | Claim values that must be present on the OIDC access token to allow sign-in to Coral. Same value types as `[auth.provider].required_claims`. | No       | `{}`    |
+| Key | Description | Required | Default |
+| --- | --- | --- | --- |
+| `audience` | Required `aud` claim on the OIDC access token. | Yes | N/A |
+| `required_claims` | Required claim values on the OIDC access token (same matching rules as `[auth.provider].required_claims`). | No | `{}` |
 
 ## Database
 
-### `[database]`
+### `[database]` {#database}
 
-| Key       | Description                                                                                    | Required                          | Default                 |
-| --------- | ---------------------------------------------------------------------------------------------- | --------------------------------- | ----------------------- |
-| `backend` | Database backend that Coral uses: `sqlite` or `postgres`                                       | Yes, when `[database]` is present | `sqlite`                |
-| `path`    | SQLite only. Path to the database file. A relative path starts at the configuration folder.    | No                                | `<config dir>/coral.db` |
-| `url_env` | Postgres only. Name of the environment variable that holds the connection URL of the database. | Yes, when `backend` is `postgres` | N/A                     |
+Selects Coral's storage backend. See [Security and architecture](/learn/architecture#deployment-integrity).
 
-## Usage data
+| Key | Description | Required | Default |
+| --- | --- | --- | --- |
+| `backend` | `"sqlite"` or `"postgres"`. | Yes, when `[database]` is set | `sqlite` |
+| `path` | SQLite only. Database file path (relative paths start at config dir). | No | `<config dir>/coral.db` |
+| `url_env` | Postgres only. Env var holding the Postgres connection URL (`sslmode=verify-full` required over network). | Yes, when `backend = "postgres"` | N/A |
 
-Self-hosted Coral sends one anonymous usage report for each UTC day on which it runs. Sharing is on by default. Only official release builds send the data: the desktop app and the `ghcr.io/withcoral/coral` image.
+## Usage data {#usage-data}
 
-Coral sends the report to `https://telemetry.withcoral.com/v1/report`. The [`[outbound]`](#outbound) policy still applies.
+<div id="turn-off-sharing" />
 
-A report holds a random install ID, facts about your Coral build and where it runs, and dates, counts and totals of activity. It never holds your programs, tool arguments, tool results, credentials, names, email addresses or URLs. [`report.rs`](https://github.com/withcoral/coral/blob/main/crates/coral-usage/src/report.rs) lists every field. If you are an organization owner, you can read the exact report before Coral sends it: open **Settings** from the account menu, then **Usage data**.
+Official release builds (the desktop app and `ghcr.io/withcoral/coral`) send one anonymous **usage report** per UTC day to `https://telemetry.withcoral.com/v1/report` while sharing is on. A report holds a random install ID, build metadata, and activity counts—never programs, tool arguments, tool results, credentials, names, emails, or URLs.
 
-Nothing in a report identifies you or your organization. We do not store IP addresses.
+[Organization owners](/learn/access-control#user-roles) can inspect the exact report and turn sharing off in **Settings → Usage data**. Operators can also disable sharing for one Coral process by setting `CORAL_DISABLE_USAGE_DATA` or `DO_NOT_TRACK` in the [process environment variables](#container-image) below (any non-empty value other than `0` or `false`, case-insensitive).
 
-### Turn off sharing
+## Container image and process variables {#container-image}
 
-If you are an organization owner, open **Settings**, then **Usage data**, and turn off **Share anonymous usage data**. This setting applies to the full deployment. Only organization owners can open the page.
+Process environment variables read directly by `coral` (and the `ghcr.io/withcoral/coral` container entrypoint).
 
-To stop sending from one Coral process, set one of these environment variables. Coral ignores spaces and letter case. Restart Coral after you change one. The **Usage data** page then shows **Share anonymous usage data** as off, and you cannot turn it on. To see which variable stops sending, point to the switch or tap it.
+| Variable | Description | Default |
+| --- | --- | --- |
+| `CORAL_CONFIG_DIR` | Overrides Coral's configuration and state directory. | Platform default (`/var/lib/coral/config` in container) |
+| `CORAL_CONFIG` | Container image only. Writes its value to `config.toml` on every container start. When unset, an empty volume receives a local starter `config.toml`. | Unset |
+| `CORAL_LOCAL_WEB_URL` | Web UI origin when `[auth]` is disabled and `[listeners.web]` is unset. | Unset |
+| `CORAL_HEALTHCHECK_ADDR` | `host:port` checked by the Docker container health check. | `127.0.0.1:14555` |
+| `CORAL_DISABLE_USAGE_DATA` | Disables anonymous usage reports for this process when set to any non-empty value other than `0` or `false`. | Unset |
+| `DO_NOT_TRACK` | Disables anonymous usage reports for this process when set to any non-empty value other than `0` or `false`. | Unset |
 
-| Variable                   | Stops sending when it is                        |
-| -------------------------- | ----------------------------------------------- |
-| `CORAL_DISABLE_USAGE_DATA` | Set to a value other than empty, `0` or `false` |
-| `DO_NOT_TRACK`             | Set to a value other than empty, `0` or `false` |
+### Standalone Run Executor variables {#run-executors}
 
-When you turn off sharing, Coral stops sending. We keep the reports that Coral sent before.
+Environment variables read by standalone [Run Executor](/learn/architecture#run-executors) containers (`ghcr.io/withcoral/coral-run-executor`) when [`[runtime]`](#runtime) sets `local_run_executors = false`.
 
-## Container image
+| Variable | Description | Default |
+| --- | --- | --- |
+| `CORAL_RUN_EXECUTOR_CORAL_ADDRESS` | Address of Coral's Run Executor listener, such as `http://coral:14557`. Required. | N/A |
+| `CORAL_RUN_EXECUTOR_TOKEN` | Shared bearer token matching `[listeners.run_executor].token_env`. Required. | N/A |
+| `CORAL_RUN_EXECUTOR_MAX_RUNS_HELD` | Maximum concurrent runs held by this executor. | `128` |
+| `CORAL_RUN_EXECUTOR_EXECUTION_HEAP_BYTES` | Maximum V8 heap bytes per running program (min 8 MiB). | 128 MiB |
+| `CORAL_RUN_EXECUTOR_COMPILER_HEAP_BYTES` | Maximum V8 heap bytes per TypeScript compilation (min 8 MiB). | 512 MiB |
+| `CORAL_RUN_EXECUTOR_HEALTH_LISTEN` | `host:port` for the gRPC readiness health service. | Disabled |
 
-The `ghcr.io/withcoral/coral` image prepares `config.toml` before it starts Coral:
-
-- **With `CORAL_CONFIG`.** The image writes the variable's value to `config.toml` at each start. Your edits to the file last until the next start. Coral does not start if a folder or a symbolic link is at that path.
-- **Without `CORAL_CONFIG`.** The image keeps an existing `config.toml`. On a first start with an empty volume, it writes a starter file with user auth disabled. The starter binds gRPC to `127.0.0.1:14555`, MCP to `127.0.0.1:14556` and auth to `127.0.0.1:8779`, and sets the web UI to `http://127.0.0.1:3000`. To change a setting, edit the file and restart the container.
-
-The image's Docker health check asks Coral's gRPC listener whether Coral is ready. It uses `127.0.0.1:14555` by default. If `[listeners.grpc]` binds another port, set `CORAL_HEALTHCHECK_ADDR` to a `host:port` that reaches it. Otherwise Docker never marks the container healthy. Kubernetes ignores this health check and uses the probes in your manifest.
-
-## Run executors
-
-Run executors run programs. By default, Coral starts its own. To run them apart from Coral, for example in their own containers, set `local_run_executors = false` under [`[runtime]`](#runtime). Then start each run executor with `coral run-executor`. It connects to Coral's [`[listeners.run_executor]`](#listeners-run_executor).
-
-Each flag below also reads an environment variable. A run executor does not start when a value is not valid. Coral passes `--token-stdin` to the run executors that it starts itself. Do not use it.
-
-| Flag                     | Environment variable                      | Description                                                                                                          | Default   |
-| ------------------------ | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------- | --------- |
-| `--coral-address`        | `CORAL_RUN_EXECUTOR_CORAL_ADDRESS`        | Address of Coral's run executor listener, such as `http://coral:14557`. Required.                                    | N/A       |
-| None                     | `CORAL_RUN_EXECUTOR_TOKEN`                | The token, one of those that `token_env` names. Required. No flag carries it, so it does not show in a process list. | N/A       |
-| `--max-runs-held`        | `CORAL_RUN_EXECUTOR_MAX_RUNS_HELD`        | The most runs it holds at once. Must be at least 1.                                                                  | `128`     |
-| `--execution-heap-bytes` | `CORAL_RUN_EXECUTOR_EXECUTION_HEAP_BYTES` | Heap bytes that one run's program may use. Must be at least 8MiB.                                                    | 128MiB    |
-| `--compiler-heap-bytes`  | `CORAL_RUN_EXECUTOR_COMPILER_HEAP_BYTES`  | Heap bytes for one TypeScript compilation job. Must be at least 8MiB.                                                | 512MiB    |
-| `--health-listen`        | `CORAL_RUN_EXECUTOR_HEALTH_LISTEN`        | `host:port` for the gRPC health service. Its `coral.readiness` service reports when the run executor is ready.       | No health |
-
-Give a run executor at least this much memory:
+Standalone Run Executors also read standard OpenTelemetry variables (`OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_SERVICE_NAME`, `OTEL_TRACES_SAMPLER_ARG`, `OTEL_RESOURCE_ATTRIBUTES`). Size each Run Executor container's memory limit to at least:
 
 ```text
 max runs held × (execution heap + 64 MiB) + compiler heap + 64 MiB + 512 MiB
 ```
 
-V8 adds 64 MiB to each heap when Coral stops it. The last 512 MiB is for the process. For a worked example, see [Run Executor memory](/getting-started/self-host/kubernetes#run-executor-memory).
+## Web interface (`coral-web`) {#web-interface}
 
-## Web interface
+<div id="trace-ui-requests" />
 
-The `coral-web` image reads these variables when it starts. It does not start when a value is not valid.
+Environment variables read at startup by the [Coral UI](/learn/programs-and-runs#coral-ui) (`ghcr.io/withcoral/coral-web`). Invalid values prevent startup.
 
-| Variable                                  | Description                                                                                                                                                                                               | Default                                   |
-| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
-| `CORAL_ENDPOINT`                          | Required. URL of Coral's gRPC listener, such as `http://coral:14555`. Must not include credentials, a query or a fragment.                                                                                | None                                      |
-| `CORAL_WEB_AUTH_MODE`                     | Required. `required` signs users in through Coral. `disabled` disables user auth, for local use only.                                                                                                     | None                                      |
-| `CORAL_WEB_ALLOW_INSECURE_CORAL_ENDPOINT` | Set to `1` or `true` to let the UI reach Coral over plain `http` on another host when sign-in is required. Use it only on a private network, such as between two containers. `0` and `false` turn it off. | Off                                       |
-| `CORAL_WEB_PUBLIC_URL`                    | Required with `required`. The UI's origin: https, or loopback http, with no path. Must equal `[listeners.web].public_url`.                                                                                | None                                      |
-| `CORAL_WEB_AUTH_ISSUER`                   | Required with `required`. Must equal `[listeners.auth].public_url` exactly, with no trailing slash. Sign-in fails when they differ.                                                                       | None                                      |
-| `CORAL_WEB_SESSION_SECRET`                | Required with `required`. At least 32 characters. Signs the session cookie. Give every UI process the same value.                                                                                         | None                                      |
-| `CORAL_WEB_SESSION_MAX_AGE_SECONDS`       | How long a web session lasts, in seconds. See [Web sessions](#web-sessions).                                                                                                                              | `2592000`                                 |
-| `CORAL_WEB_SESSION_COOKIE_NAME`           | Name of the session cookie. Must be a valid RFC 6265 cookie name. Over https, the UI adds the `__Host-` prefix. Your users must sign in again after you change it.                                        | `coral_web_session`                       |
-| `HOST`                                    | Address the UI listens on. With `disabled`, it must be `::1` or an IPv4 loopback address, such as `127.0.0.1`. With `required`, set `::` to listen on IPv6.                                               | `0.0.0.0`, or `127.0.0.1` with `disabled` |
-| `PORT`                                    | Port the UI listens on.                                                                                                                                                                                   | `3000`                                    |
-| `AGENTS_WITH_AVAILABLE_PLUGINS`           | MCP clients that may have a Coral plugin. See [Offering a Coral plugin](/getting-started/self-host/docker-compose#offering-a-coral-plugin).                                                               | None                                      |
+| Variable | Description | Default |
+| --- | --- | --- |
+| `CORAL_ENDPOINT` | Required. URL of Coral's gRPC listener (for example `http://coral:14555`; no credentials, query, or fragment). | None |
+| `CORAL_WEB_AUTH_MODE` | Required. `"required"` signs users in through Coral; `"disabled"` disables auth (local loopback only). | None |
+| `CORAL_WEB_ALLOW_INSECURE_CORAL_ENDPOINT` | `"1"` or `"true"` permits plain `http` `CORAL_ENDPOINT` on a non-loopback private network when auth is required. | Off |
+| `CORAL_WEB_PUBLIC_URL` | Required with `required`. UI origin (`https` or loopback `http`, no path); must equal `[listeners.web].public_url`. | None |
+| `CORAL_WEB_AUTH_ISSUER` | Required with `required`. Must equal `[listeners.auth].public_url` exactly, with no trailing slash. | None |
+| `CORAL_WEB_SESSION_SECRET` | Required with `required`. At least 32 characters; signs the session cookie. Must match across all UI replicas. | None |
+| `CORAL_WEB_SESSION_MAX_AGE_SECONDS` | Web session lifetime in seconds (capped by `refresh_token_ttl_seconds` and 1 year). | `2592000` (30 days) |
+| `CORAL_WEB_SESSION_COOKIE_NAME` | Session cookie name (auto-prefixed with `__Host-` over HTTPS). | `coral_web_session` |
+| `HOST` | Bind address (must be loopback when `CORAL_WEB_AUTH_MODE=disabled`). | `0.0.0.0` (`127.0.0.1` with `disabled`) |
+| `PORT` | Listen port. | `3000` |
+| `AGENTS_WITH_AVAILABLE_PLUGINS` | Comma-separated list of MCP client names advertised as having a Coral plugin. | None |
 
-The UI reads the OpenTelemetry variables in [Trace UI requests](#trace-ui-requests).
+### Web UI OpenTelemetry variables {#web-otel}
+
+When either endpoint variable is set, `coral-web` exports server, loader, action, and gRPC client spans over OTLP/HTTP (excluding `/healthz` and `/readyz`, never exporting headers, bodies, cookies, query strings, or full URLs).
+
+| Variable | Description | Default |
+| --- | --- | --- |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Base OTLP/HTTP collector URL (UI appends `/v1/traces`). | None |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | Full traces URL; overrides `OTEL_EXPORTER_OTLP_ENDPOINT`. | None |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | Must be `http/protobuf` when export is enabled. | `http/protobuf` |
+| `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` | Overrides `OTEL_EXPORTER_OTLP_PROTOCOL`; must be `http/protobuf`. | `http/protobuf` |
+| `OTEL_EXPORTER_OTLP_HEADERS` | Extra OTLP headers (`name=value,name=value`). | None |
+| `OTEL_SERVICE_NAME` | Exported `service.name`. | `ui` |
+| `OTEL_RESOURCE_ATTRIBUTES` | Extra resource attributes (`name=value,name=value`). | None |
+| `OTEL_TRACES_SAMPLER` | `always_on`, `always_off`, `traceidratio`, `parentbased_always_on`, `parentbased_always_off`, or `parentbased_traceidratio`. | `parentbased_always_on` |
+| `OTEL_TRACES_SAMPLER_ARG` | Sampling ratio (`0` to `1`) for `traceidratio` samplers. | `1` |
+| `OTEL_SDK_DISABLED` | Set `true` to disable tracing export. | `false` |
+| `OTEL_TRACES_EXPORTER` | Set `none` to disable tracing export. | `otlp` |

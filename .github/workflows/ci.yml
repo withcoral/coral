@@ -89,7 +89,7 @@ jobs:
             # The helm-install suite: the chart, migrations, .proto files, and Reel,
             # whose harness it runs on, but not the other suites' scenarios.
             helm-install:
-              - '{.github/**,charts/**,crates/coral-db/migrations/**,**/*.proto,apps/reef/e2e/**,scripts/postgres.ts,scripts/chart-upgrade-from.sh}'
+              - '{.github/**,charts/**,crates/coral-db/migrations/**,**/*.proto,apps/reef/e2e/**,scripts/postgres.ts,scripts/chart-upgrade-from.sh,scripts/package-chart.sh}'
               - '!apps/reef/e2e/scenarios/!(helm-install)/**'
             # The upgrade rehearsal drives the last release's Reef with this
             # checkout's Reel, so a change to Reel's helpers can break it when
@@ -97,7 +97,7 @@ jobs:
             # that release can start it from the wrong one. Every path here is
             # also in helm-install, so the images job builds the images it needs.
             helm-upgrade:
-              - '{.github/workflows/ci.yml,.github/workflows/reel.yml,apps/reef/e2e/support/**,apps/reef/e2e/install/**,apps/reef/e2e/scenarios/helm-install/**,scripts/chart-upgrade-from.sh}'
+              - '{.github/workflows/ci.yml,.github/workflows/reel.yml,apps/reef/e2e/support/**,apps/reef/e2e/install/**,apps/reef/e2e/scenarios/helm-install/**,scripts/chart-upgrade-from.sh,scripts/package-chart.sh}'
 
   rust:
     name: Rust / Checks
@@ -138,6 +138,24 @@ jobs:
       # `cargo metadata` needs the toolchain, not a build cache.
       - run: rustup show
       - run: make ee-boundary
+
+  # Runs on every change so source edits cannot drift from apps/docs and docs
+  # edits are checked for examples, coverage, cross-links, links, and redirects.
+  docs:
+    name: Docs / Checks
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # scripts/check-docs.mjs compares removed URLs against origin/main.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: apps/reef/.node-version
+          package-manager-cache: false
+      - run: make docs-checks
 
   script-tests:
     name: Dev scripts / Checker tests
@@ -302,9 +320,7 @@ jobs:
       contents: read
       packages: write
     outputs:
-      coral: ${{ steps.build.outputs.coral }}
-      coral-web: ${{ steps.build.outputs.coral-web }}
-      coral-run-executor: ${{ steps.build.outputs.coral-run-executor }}
+      manifest: ${{ steps.build.outputs.manifest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -317,6 +333,7 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: ./.github/actions/package-chart
       - id: build
         env:
           COMMIT_SHA: ${{ github.sha }}
@@ -324,15 +341,14 @@ jobs:
       # Keep GHCR access in the trusted job. Both test jobs load this archive.
       - name: Pull the exact Staging digests
         env:
-          CORAL: ${{ steps.build.outputs.coral }}
-          WEB: ${{ steps.build.outputs.coral-web }}
-          EXECUTOR: ${{ steps.build.outputs.coral-run-executor }}
+          RELEASE_MANIFEST: ${{ steps.build.outputs.manifest }}
         run: |
-          for pair in "coral@$CORAL" "coral-web@$WEB" "coral-run-executor@$EXECUTOR"; do
-            ref="ghcr.io/withcoral/${pair%@*}-staging@${pair#*@}"
+          refs="$(scripts/release-manifest.sh staging refs)"
+          while read -r ref; do
             docker pull "$ref"
-            docker tag "$ref" "${pair%@*}:local"
-          done
+            name="${ref##*/}"
+            docker tag "$ref" "${name%-staging@*}:local"
+          done <<<"$refs"
       - uses: ./.github/actions/save-install-images
 
   # PRs build locally without registry credentials. On main the same
@@ -372,6 +388,8 @@ jobs:
           zstd -dc helm-install-images.tar.zst | docker load
           docker/image-test.sh
       - run: make image-scan
+      - if: needs.build-staging.result == 'skipped' && needs.changes.outputs.helm-install != 'false'
+        uses: ./.github/actions/package-chart
       - if: needs.build-staging.result == 'skipped' && needs.changes.outputs.helm-install != 'false'
         uses: ./.github/actions/save-install-images
 
@@ -519,7 +537,7 @@ jobs:
   # requiring the gates one by one would also pass when `changes` fails.
   required:
     name: Required
-    needs: [changes, build-staging, chart, rust, ee-boundary, script-tests, rust-embedded-js, postgres, rust-windows, reef, images, dev, desktop, reel-desktop, reel-main, reel-local-mode, reel-multi-instance, reel-helm-install, chart-upgrade-from, reel-helm-upgrade]
+    needs: [changes, build-staging, chart, docs, rust, ee-boundary, script-tests, rust-embedded-js, postgres, rust-windows, reef, images, dev, desktop, reel-desktop, reel-main, reel-local-mode, reel-multi-instance, reel-helm-install, chart-upgrade-from, reel-helm-upgrade]
     if: ${{ always() }}
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 5
@@ -557,6 +575,10 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: coral-package
+      - uses: ./.github/actions/setup-oras
       - name: Create GitHub App token for Coral Cloud Staging dispatch
         if: ${{ vars.CORAL_CLOUD_DISPATCH_APP_ID != '' }}
         id: dispatch-token
@@ -570,9 +592,7 @@ jobs:
       - name: Sign and tag tested images, then dispatch the Staging rollout
         env:
           COMMIT_SHA: ${{ github.sha }}
-          CORAL_DIGEST: ${{ needs.build-staging.outputs.coral }}
-          REEF_DIGEST: ${{ needs.build-staging.outputs.coral-web }}
-          EXECUTOR_DIGEST: ${{ needs.build-staging.outputs.coral-run-executor }}
+          RELEASE_MANIFEST: ${{ needs.build-staging.outputs.manifest }}
           CORAL_CLOUD_DISPATCH_APP_ID: ${{ vars.CORAL_CLOUD_DISPATCH_APP_ID }}
           GH_TOKEN: ${{ steps.dispatch-token.outputs.token }}
         run: scripts/publish-staging.sh "$COMMIT_SHA"

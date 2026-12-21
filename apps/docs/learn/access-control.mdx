@@ -1,0 +1,170 @@
+---
+title: "Principals, roles, and access control"
+description: "How Coral handles sign-in, roles, credentials, and tool approvals."
+---
+
+Giving both humans and autonomous agents access to shared [providers](/learn/workspaces-and-providers#providers) requires clear answers to four questions: who is acting, what they may manage, whose credentials are sent upstream, and which tool calls require human sign-off.
+
+## Principals {#principals}
+
+Every action in Coral must belong to one accountable actor, regardless of which MCP client sent the request or whose upstream credentials were used.
+
+A **principal** is an authenticated actor to whom Coral attributes [runs](/learn/programs-and-runs#runs) and tool invocations. A principal is either a **user** or an **agent**:
+
+- A **user** is a person who signs in to Coral and can belong to many [workspaces](/learn/workspaces-and-providers#workspaces). In the desktop app, one implicit local user acts without signing in.
+- An **agent** belongs immutably to one workspace and always acts as itself.
+
+Coral attributes every run to its invoking principal, even when a workspace owner approves a call or a provider uses a shared account.
+
+### Sign-in modes {#sign-in}
+
+A shared Coral server runs one sign-in mode at a time, configured under [`[auth.provider]`](/reference/configuration#auth-provider):
+
+- **Built-in Sign-in (`mode = "built-in"`)**: Coral verifies passwords itself using one-way hashes, with no external identity provider. On first boot, Coral logs a one-time claim link for the first organization owner. Owners invite teammates or reset passwords by generating a single-use **credential link** (Coral sends no email). If no owner can sign in, an operator runs `coral recover-owner` on the host.
+- **OIDC (`mode = "oidc"`)**: signs users in through any OIDC identity provider (such as Okta, Google Workspace, or WorkOS) in every edition.
+- **SAML 2.0 (`mode = "saml"`)**: signs users in through SAML 2.0 in the Enterprise Edition.
+
+You can start with Built-in Sign-in and later [connect an identity provider](/guides/connect-an-identity-provider) without losing users, memberships, accounts, or history. Once the first user joins through an identity provider, Coral refuses to return to `mode = "built-in"`.
+
+### Agents {#agent-identities}
+
+Autonomous workflows (such as CI bots or scheduled investigators) cannot complete an interactive browser sign-in.
+
+Workspace owners create **agents** in the [Coral UI](/learn/programs-and-runs#coral-ui). Coral creates the agent and a random **agent API key** atomically, showing the key once and storing only a verifier.
+
+- Configure your MCP client with that agent API key on either the workspace or organization [MCP endpoint](/learn/programs-and-runs#mcp-endpoints).
+- Workspace owners can rotate the key, set an optional expiration, or disable the agent without losing its run history.
+- An agent has no principal-specific tool policy. An agent that needs a different set of tools belongs in its own workspace.
+
+## User roles {#user-roles}
+
+<div id="organizations" />
+
+Platform administrators need to govern which workspaces exist and who owns them without gaining access to every team's private runs, accounts, or tools.
+
+Administration happens at two levels: the **organization** (each Coral deployment holds exactly one organization) and each **workspace**.
+
+An organization owner governs workspaces from outside. Workspace owners govern everything inside a workspace. Organization ownership never grants access inside a workspace. To work inside a workspace, an organization owner needs a workspace membership like anyone else.
+
+### Organization roles
+
+| Action | Organization member | Organization owner |
+| --- | :---: | :---: |
+| Create workspaces and become their owner | ✓ | ✓ |
+| Be added to a workspace as an owner or member | ✓ | ✓ |
+| View all organization members and add, invite, or remove them | — | ✓ |
+| View all workspaces and their owners | — | ✓ |
+| Assign a workspace owner (including themselves) | — | ✓ |
+| Archive and restore workspaces | — | ✓ |
+| Grant or revoke [secret stores](#secret-stores) for workspaces | — | ✓ |
+
+### Workspace roles
+
+| Action | Workspace member | Workspace owner |
+| --- | :---: | :---: |
+| View the workspace's providers, tools, and policies | ✓ | ✓ |
+| Connect their own accounts for individual-account providers | ✓ | ✓ |
+| Approve their own tool calls | ✓ | ✓ |
+| View and cancel their own runs and tasks | ✓ | ✓ |
+| Manage their own [private tools](/learn/custom-tools#private-tools) | ✓ | ✓ |
+| Add and remove workspace owners and members | — | ✓ |
+| Add, edit, refresh, disable, and remove providers | — | ✓ |
+| Choose each provider's [account setting](#account-setting) and connect shared accounts | — | ✓ |
+| Set [tool policy](#tool-policy) | — | ✓ |
+| Publish and remove [shared tools](/learn/custom-tools#shared-tools) | — | ✓ |
+| Create, disable, and delete [agents](#agent-identities), connect accounts for them, and inspect or delete their private tools | — | ✓ |
+| Approve agents' tool calls and inspect agents' runs and tasks | — | ✓ |
+| Rename, archive, and restore the workspace | — | ✓ |
+
+Every workspace keeps at least one designated owner. Users never see another user's private runs, tasks, accounts, or private tools.
+
+## Account setting {#account-setting}
+
+<div id="provider-accounts" />
+
+Different services need different credential ownership: Gmail belongs to each individual user, while Datadog dashboards are often shared across a team.
+
+An **account** holds the credentials Coral sends to one upstream service. Each account belongs to exactly one provider and is never reused across providers. When adding a provider, a workspace owner chooses its **account setting**:
+
+- **No account**: the upstream service needs no credentials.
+- **Individual accounts**: each user connects their own account. For an agent, a workspace owner connects a dedicated account beforehand. Missing or expired user accounts do not hide tools from [`coral.search`](/reference/program-runtime#coral.search). Instead, Coral pauses the call and creates an [account connection request](#approvals).
+- **One shared account**: every user and agent in the workspace calls the provider through one shared account configured by a workspace owner.
+
+A program can never choose or switch the account setting. Coral never falls back from one account to another.
+
+## Secret stores {#secret-stores}
+
+Storing shared API keys inside Coral's database is not always acceptable when an organization already manages secrets in HashiCorp Vault, OpenBao, AWS Secrets Manager, or Kubernetes Secrets.
+
+A **secret store** is an operator-defined connection to an external secrets system in [`[[secret_stores]]`](/reference/configuration#secret_stores).
+
+1. The operator defines one or more stores in `config.toml`. The `env` kind works in every [edition](/reference/editions); HashiCorp Vault / OpenBao (`kv-v2`) and AWS Secrets Manager (`aws-secrets-manager`) require the Enterprise Edition.
+2. An organization owner grants a store to specific workspaces in **Settings → Secret stores**.
+3. When connecting a shared account or an agent's account, a workspace owner enters a **secret reference** (such as a variable name or Vault path and key). Coral reads the secret directly from the store on each call and never stores a copy in its database.
+
+See [Configure secret stores](/guides/configure-secret-stores) for setup steps and least-privilege policies.
+
+## Tool policy {#tool-policy}
+
+Allowing every tool an API exposes lets an agent delete repositories or send messages without review. Blocking whole providers prevents useful read-only work.
+
+Workspace owners set a **tool policy** on each tool in a provider. In the Coral UI and in programs, the three states are:
+
+| Coral UI | Program value | Effect |
+| --- | --- | --- |
+| **Allow** | `"enabled"` | The tool runs without human confirmation. |
+| **Ask** | `"approval_required"` | Coral pauses the call until a person approves or declines it. |
+| **Block** | `"disabled"` | Nobody can call the tool, and Coral hides it from [`coral.search`](/reference/program-runtime#coral.search). |
+
+Until an owner sets an exact rule, Coral applies safe defaults:
+
+- Tools that declare themselves read-only default to **Allow**.
+- OpenAPI HTTP tools using `GET`, `HEAD`, `OPTIONS`, or `TRACE` default to **Allow**.
+- Built-in tools whose catalog declares **Allow** as their default (such as tools for managing your own [private tools](/learn/custom-tools#private-tools)) default to **Allow**.
+- Every other tool defaults to **Ask**.
+
+Programs read exact rules with [`coral.getPolicy`](/reference/program-runtime#coral.getPolicy). A workspace owner's program updates rules for provider tools, shared tools, and their own private tools with [`coral.updatePolicy`](/reference/program-runtime#coral.updatePolicy) (which defaults to **Ask** and cannot modify built-in tool policies):
+
+```ts
+const current = await coral.getPolicy({ under: "coral.providers.github" });
+await coral.updatePolicy({
+  tools: {
+    "coral.providers.github.repos.delete": "disabled",
+    "coral.providers.github.issues.create": "approval_required",
+  },
+});
+return current.data.rules;
+```
+
+## Approvals and required actions {#approvals}
+
+<div id="required-actions" />
+
+When a running program calls a tool with policy **Ask**, or needs an individual user to connect an account, the run cannot proceed silently.
+
+Coral creates a durable **required action** with a deadline bounded by the run's deadline:
+
+- **Approval request**: records the exact logical tool arguments for review in the [Coral UI](/learn/programs-and-runs#coral-ui). A user approves their own calls; any workspace owner can approve an agent's calls. An agent or assistant can never approve a call.
+- **Account connection request**: waits for the invoking user to connect or reconnect their individual account for that provider in the Coral UI.
+
+[`exec`](/reference/mcp-tools#exec) and [`wait`](/reference/mcp-tools#wait) return each required action with a direct URL to the Coral UI. Clients supporting MCP Apps can also render them through [`show_required_actions`](/reference/mcp-tools#show_required_actions). Once a person decides, the paused invocation resumes automatically. Each approval applies only to that exact invocation. It never changes policy or authorizes future calls.
+
+## Notifications {#notifications}
+
+If a run waits for approval while you are in another tab or away from the assistant, you need a signal to review it.
+
+Coral sends **notifications** outside the AI app when a required action waits on you:
+
+- For your own runs, Coral waits briefly first. If you answer through your assistant's link in that window, Coral sends no notification.
+- For an agent's approval request, Coral notifies every workspace owner who enabled notifications immediately.
+- A notification contains only safe Coral labels and a link to the Coral UI. It never includes tool arguments, account details, or approve buttons.
+
+See [Enable notifications](/guides/enable-notifications) to turn on browser Web Push or Coral Desktop notifications.
+
+<Accordion title="Enforcement at dispatch" id="policy-enforcement-point">
+  Immediately before dispatching any upstream call, Coral runs its **policy enforcement point** against current database state: organization membership, workspace state, principal and agent status, provider lifecycle, tool policy, account compatibility, approval decision, and fresh token material.
+
+  A revocation or policy change that commits before dispatch starts always wins, even after an approval was granted. Cached or earlier checks never authorize dispatch.
+</Accordion>
+
+With access control in place, [Custom tools](/learn/custom-tools) explains how agents save working programs and workspace owners share them across the team.

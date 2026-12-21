@@ -175,7 +175,10 @@ async fn recover_owner_with_env(
         .map_err(RecoverOwnerError::Config)?;
     let captured = LoadedServerConfig::load(&layout).map_err(RecoverOwnerError::Config)?;
     let Some(auth_public_url) = captured
-        .built_in_auth_public_url(&recovery.extensions.sign_in_modes)
+        .built_in_auth_public_url(
+            &recovery.extensions.sign_in_modes,
+            &recovery.extensions.provisioning_modes,
+        )
         .map_err(RecoverOwnerError::Config)?
     else {
         return Err(RecoverOwnerError::NotBuiltInSignIn);
@@ -660,8 +663,71 @@ mod tests {
             err.to_string().contains("`built-in`"),
             "misspelled mode error must list `built-in`: {err}"
         );
+
         assert_eq!(credential_link_rows(&db).await, links_before);
         assert_eq!(ledger_rows(&db).await, ledger_before);
+    }
+
+    #[tokio::test]
+    async fn built_in_with_provisioning_validates_registered_mode_without_reading_token_env() {
+        let clock = Arc::new(ManualClock::starting_at(NOW));
+        let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+        let db = fixture.database();
+        let (db_section, pg_url) = db_section_for(fixture.options());
+        let read_env = env_reader(pg_url);
+        let owner = provision_user(Arc::clone(&db), "user:owner", OrganizationRole::Owner).await;
+        seed_email(&db, owner.user_id(), "owner@example.test").await;
+        let links_before = credential_link_rows(&db).await;
+        let ledger_before = ledger_rows(&db).await;
+
+        let prov_dir = TempDir::new().unwrap();
+        coral_test_support::write_server_config(
+            prov_dir.path(),
+            &format!(
+                "{}\n[auth.provisioning]\nmode = 'test-directory'\ntoken_env = 'UNSET_PROV_TOKEN'\n",
+                built_in_config(AUTH_PUBLIC_URL, &db_section)
+            ),
+        );
+        let missing_prov_err = recover_owner_with_env(
+            "owner@example.test",
+            test_recovery(prov_dir.path(), Arc::clone(&clock)),
+            &read_env,
+        )
+        .await
+        .expect_err("unregistered provisioning mode refused");
+        assert!(
+            matches!(
+                missing_prov_err,
+                RecoverOwnerError::Config(AppError::Auth(_))
+            ),
+            "{missing_prov_err:?}"
+        );
+        assert!(
+            missing_prov_err
+                .to_string()
+                .contains("auth.provisioning.mode"),
+            "{missing_prov_err}"
+        );
+        assert_eq!(credential_link_rows(&db).await, links_before);
+        assert_eq!(ledger_rows(&db).await, ledger_before);
+
+        // Once the provisioning mode is registered, recover-owner succeeds
+        // without needing `token_env` in the environment.
+        let prov_recovery =
+            test_recovery(prov_dir.path(), Arc::clone(&clock)).with_extensions(Extensions {
+                provisioning_modes: coral_provisioning::ProvisioningModes::default().with(
+                    Arc::new(coral_provisioning::testing::TestProvisioningModeFactory::new()),
+                ),
+                ..Extensions::default()
+            });
+        let prov_link = recover_owner_with_env("owner@example.test", prov_recovery, &read_env)
+            .await
+            .expect("recover-owner succeeds with registered provisioning mode");
+        assert!(prov_link.url().contains("/credential-link?value=coral_cl_"));
+        assert_eq!(
+            credential_link_rows(&db).await.len(),
+            links_before.len() + 1
+        );
     }
 
     #[tokio::test]

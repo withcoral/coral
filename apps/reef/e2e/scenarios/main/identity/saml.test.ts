@@ -121,7 +121,7 @@ test('SAML 2.0 sign-in provisions the first Owner and Members, preserves NameID 
           .getByRole('button', { name: 'Open account menu for Grace Hopper', exact: true })
           .click()
         await gracePage.getByRole('menuitem', { name: 'Settings', exact: true }).click()
-        await gracePage.getByRole('heading', { name: 'Appearance', exact: true }).waitFor()
+        await gracePage.getByRole('heading', { name: 'Preferences', exact: true }).waitFor()
         expect(
           await gracePage.getByRole('group', { name: 'Organization', exact: true }).count(),
         ).toBe(0)

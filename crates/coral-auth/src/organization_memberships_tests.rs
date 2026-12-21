@@ -1006,3 +1006,303 @@ async fn directory_identifier_only_members_report_has_user_identifier_false_acro
         }
     }
 }
+
+// Catches: `list_visible_directory_memberships_in_transaction` broken filters,
+// ordering, removed/non-Directory leaks, or `u64::MAX` limit failures;
+// `directory_user_metadata_among_in_transaction` issuing N+1 queries; or
+// ADR 0047 legacy `users.subject` fallback/linking regressions.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "covers auth-owned Directory listing, metadata batch proof, and ADR 0047 sign-in identifier helpers"
+)]
+async fn directory_listing_metadata_batch_and_active_sign_in_primitives() {
+    use crate::{DirectoryIdentifierKind, DirectoryUserFilter};
+    use coral_workspace::DirectoryUserProfile;
+
+    let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let db = fixture.database();
+    let (_directory, owner, _owner_id) = bootstrap_owner(&fixture).await;
+    let trace_id = coral_test_support::trace('f');
+
+    let seed_dir = |user_name: &str, ext: Option<&str>, email: &str, active: bool, at: i64| {
+        let db = db.clone();
+        let user_name = user_name.to_owned();
+        let ext = ext.map(str::to_owned);
+        let email = email.to_owned();
+        let trace_id = trace_id.clone();
+        async move {
+            let mut tx = db.begin().await.unwrap();
+            OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
+                .await
+                .unwrap();
+            let id = UserDirectory::create_preprovisioned_user_in_transaction(
+                &mut tx,
+                Some("Dir User"),
+                UnixNanos::new(at),
+            )
+            .await
+            .unwrap();
+            OrganizationModule::create_or_readd_directory_member_in_transaction(
+                &mut tx,
+                &id,
+                active,
+                UnixNanos::new(at),
+                &trace_id,
+            )
+            .await
+            .unwrap();
+            let profile =
+                DirectoryUserProfile::parse(Some("Dir User"), None, None, Some(&email)).unwrap();
+            OrganizationModule::write_directory_profile_in_transaction(&mut tx, &id, &profile)
+                .await
+                .unwrap();
+            UserDirectory::set_directory_identifier_in_transaction(
+                &mut tx,
+                &id,
+                DirectoryIdentifierKind::UserName,
+                &user_name,
+                UnixNanos::new(at),
+            )
+            .await
+            .unwrap();
+            if let Some(ext) = ext.as_deref() {
+                UserDirectory::set_directory_identifier_in_transaction(
+                    &mut tx,
+                    &id,
+                    DirectoryIdentifierKind::ExternalId,
+                    ext,
+                    UnixNanos::new(at),
+                )
+                .await
+                .unwrap();
+            }
+            tx.commit().await.unwrap();
+            id
+        }
+    };
+
+    let saul = seed_dir(
+        "Saúl@Example.test",
+        Some("Ext-1"),
+        "Saul@Example.test",
+        true,
+        10,
+    )
+    .await;
+    let inactive = seed_dir(
+        "bob@example.test",
+        Some("ext-1"),
+        "bob@example.test",
+        false,
+        11,
+    )
+    .await;
+    let removed = seed_dir(
+        "gone@example.test",
+        Some("ext-gone"),
+        "gone@example.test",
+        true,
+        12,
+    )
+    .await;
+    remove_organization_member(
+        db.clone(),
+        &change(owner.clone(), 13, '1'),
+        &removed,
+        &IfMatch::any(),
+    )
+    .await;
+    let _non_dir = provision_oidc(db.clone(), "https://issuer.test", "plain-sub", 14).await;
+
+    let mut snap = db.begin_read_snapshot().await.unwrap();
+    let (total, all) = UserDirectory::list_visible_directory_memberships_in_transaction(
+        &mut snap,
+        &DirectoryUserFilter::default(),
+        0,
+        u64::MAX,
+    )
+    .await
+    .unwrap();
+    assert_eq!(total, 2);
+    let mut expected_order = vec![saul.clone(), inactive.clone()];
+    expected_order.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    assert_eq!(
+        all.iter().map(|m| m.user_id().clone()).collect::<Vec<_>>(),
+        expected_order
+    );
+
+    // Combined eq filters: Unicode user_name, trimmed email, byte-exact external_id, active.
+    let (matched_total, matched) =
+        UserDirectory::list_visible_directory_memberships_in_transaction(
+            &mut snap,
+            &DirectoryUserFilter {
+                user_name: Some("SAÚL@example.test".into()),
+                email: Some("  saul@example.test ".into()),
+                external_id: Some("Ext-1".into()),
+                user_id: Some(saul.as_str().into()),
+                active: Some(true),
+            },
+            0,
+            10,
+        )
+        .await
+        .unwrap();
+    assert_eq!(matched_total, 1);
+    assert_eq!(matched.first().unwrap().user_id(), &saul);
+
+    // Non-UUID user_id, wrong-case external_id, and blank email all return 0.
+    for empty_filter in [
+        DirectoryUserFilter {
+            user_id: Some("not-a-uuid".into()),
+            ..DirectoryUserFilter::default()
+        },
+        DirectoryUserFilter {
+            external_id: Some("EXT-1".into()),
+            ..DirectoryUserFilter::default()
+        },
+        DirectoryUserFilter {
+            email: Some("   ".into()),
+            ..DirectoryUserFilter::default()
+        },
+    ] {
+        let (count, rows) = UserDirectory::list_visible_directory_memberships_in_transaction(
+            &mut snap,
+            &empty_filter,
+            0,
+            10,
+        )
+        .await
+        .unwrap();
+        assert_eq!((count, rows.len()), (0, 0), "{empty_filter:?}");
+    }
+    snap.commit().await.unwrap();
+
+    // Constant SQL statement count proof for `directory_user_metadata_among_in_transaction`.
+    let mut batch_ids = vec![saul.clone(), inactive.clone()];
+    for idx in 0..6_i64 {
+        batch_ids.push(
+            seed_dir(
+                &format!("batch-{idx}@example.test"),
+                Some(&format!("b-{idx}")),
+                &format!("batch-{idx}@example.test"),
+                true,
+                30 + idx,
+            )
+            .await,
+        );
+    }
+    let measure = |ids: &[UserId]| {
+        let db = db.clone();
+        let fixture = &fixture;
+        let ids = ids.to_vec();
+        async move {
+            let refs: Vec<&UserId> = ids.iter().collect();
+            let mut snap = db.begin_read_snapshot().await.unwrap();
+            let before = fixture.statements_sent();
+            let meta =
+                UserDirectory::directory_user_metadata_among_in_transaction(&mut snap, &refs)
+                    .await
+                    .unwrap();
+            let delta = fixture.statements_sent() - before;
+            snap.commit().await.unwrap();
+            (delta, meta)
+        }
+    };
+    let (small_stmts, small_meta) = measure(&[saul.clone(), inactive.clone()]).await;
+    let (large_stmts, large_meta) = measure(&batch_ids).await;
+    assert_eq!(small_stmts, large_stmts);
+    assert_eq!(
+        small_meta
+            .get(&saul)
+            .and_then(|meta| meta.user_name.as_deref()),
+        Some("Saúl@Example.test")
+    );
+    assert_eq!(large_meta.len(), batch_ids.len());
+
+    // ADR 0047: `active_sign_in_identifier_in_transaction`, `oidc_issuer_in_transaction`,
+    // and `ensure_legacy_subject_linked_in_transaction`.
+    let legacy_a = insert_user_as_the_release_before(&fixture, "legacy-a").await;
+    let legacy_b = insert_user_as_the_release_before(&fixture, "legacy-b").await;
+    {
+        let mut tx = db.begin().await.unwrap();
+        assert_eq!(
+            UserDirectory::oidc_issuer_in_transaction(&mut tx, &legacy_a)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("https://issuer.test")
+        );
+        assert_eq!(
+            UserDirectory::active_sign_in_identifier_in_transaction(
+                &mut tx,
+                &legacy_a,
+                UserIdentifierKind::Subject,
+            )
+            .await
+            .unwrap()
+            .as_deref(),
+            Some("legacy-a")
+        );
+        assert_eq!(
+            UserDirectory::active_sign_in_identifier_in_transaction(
+                &mut tx,
+                &legacy_a,
+                UserIdentifierKind::DirectoryUserName,
+            )
+            .await
+            .unwrap(),
+            None
+        );
+        assert!(
+            UserDirectory::ensure_legacy_subject_linked_in_transaction(
+                &mut tx,
+                &legacy_a,
+                UnixNanos::new(42),
+            )
+            .await
+            .unwrap()
+        );
+        assert!(
+            !UserDirectory::ensure_legacy_subject_linked_in_transaction(
+                &mut tx,
+                &legacy_a,
+                UnixNanos::new(43),
+            )
+            .await
+            .unwrap()
+        );
+
+        // Linking a `name_id` onto `legacy_b` suppresses legacy `users.subject` fallback.
+        crate::user_identifiers::link(
+            &mut tx,
+            UserIdentifier::new(UserIdentifierKind::NameId, "name-b"),
+            &legacy_b,
+            UnixNanos::new(44),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            UserDirectory::active_sign_in_identifier_in_transaction(
+                &mut tx,
+                &legacy_b,
+                UserIdentifierKind::Subject,
+            )
+            .await
+            .unwrap(),
+            None
+        );
+        assert_eq!(
+            UserDirectory::active_sign_in_identifier_in_transaction(
+                &mut tx,
+                &legacy_b,
+                UserIdentifierKind::NameId,
+            )
+            .await
+            .unwrap()
+            .as_deref(),
+            Some("name-b")
+        );
+        tx.commit().await.unwrap();
+    }
+}

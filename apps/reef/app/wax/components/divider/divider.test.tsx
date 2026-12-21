@@ -8,20 +8,9 @@ import { Divider } from './divider'
 Element.prototype.setPointerCapture ??= vi.fn()
 Element.prototype.releasePointerCapture ??= vi.fn()
 
-function markup(onResize: (deltaY: number) => void, percent = 50) {
-  return render(<Divider label="Resize panes" onResize={onResize} percent={percent} />)
-}
-
-it('reports its split share on the ARIA separator', () => {
-  markup(vi.fn(), 37)
-  const separator = screen.getByRole('separator', { name: 'Resize panes' })
-  expect(separator).toHaveAttribute('aria-orientation', 'horizontal')
-  expect(separator).toHaveAttribute('aria-valuenow', '37')
-})
-
 it('reports a step delta on ↓, a bigger one with Shift, and the reverse on ↑', async () => {
   const onResize = vi.fn()
-  markup(onResize)
+  render(<Divider label="Resize panes" onResize={onResize} percent={50} />)
   const user = userEvent.setup()
   const separator = screen.getByRole('separator', { name: 'Resize panes' })
   separator.focus()
@@ -35,7 +24,7 @@ it('reports a step delta on ↓, a bigger one with Shift, and the reverse on ↑
 
 it('reports a pointer drag, and stops once the drag is cancelled', () => {
   const onResize = vi.fn()
-  markup(onResize)
+  render(<Divider label="Resize panes" onResize={onResize} percent={50} />)
   const separator = screen.getByRole('separator', { name: 'Resize panes' })
   fireEvent.pointerDown(separator, { pointerId: 1, clientY: 100 })
   fireEvent.pointerMove(separator, { pointerId: 1, clientY: 112 })

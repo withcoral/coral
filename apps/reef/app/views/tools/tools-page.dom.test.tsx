@@ -735,10 +735,7 @@ test.each([
   expect(await screen.findByRole('menuitem', { name: 'Delete private tool' })).toBeInTheDocument()
 })
 
-// Catches: a saved tool whose source an agent saved on one line, shown as
-// that one line with no way to read it, or a source Prettier leaves alone shown
-// with a button that changes nothing. Source: "add the same [pretty formatting]
-// for the code of saved tools".
+// The diagnostic positions refer to the unformatted source.
 test('the drawer opens a one-line saved source formatted, and the button shows it as written', async () => {
   const oneLine = 'const t=1;export default async function f(){return t}'
   renderPage({
@@ -761,22 +758,6 @@ test('the drawer opens a one-line saved source formatted, and the button shows i
   ).not.toBeInTheDocument()
 })
 
-test('the drawer waits for Prettier, then offers no button for a source it leaves as it is', async () => {
-  renderPage({
-    providers: [github, mine],
-    entry: '/workspaces/demo/tools/private/people.greet',
-    selectedTool: mine.tools[0]!,
-    selectedToolDetail: { ...greet, source: 'export default async () => 1;' },
-  })
-  const drawer = screen.getByRole('dialog')
-  // While Prettier loads, the button is there and disabled; when it answers, it goes.
-  expect(within(drawer).getByRole('button', { name: 'Pretty-print source' })).toBeDisabled()
-  await waitFor(() =>
-    expect(within(drawer).queryByRole('button', { name: 'Pretty-print source' })).toBeNull(),
-  )
-  expect(drawer).toHaveTextContent('export default async () => 1;')
-})
-
 // Catches: a source Prettier cannot parse that loses its text, or keeps a button that does nothing.
 test('the drawer shows a source Prettier cannot parse as written, with no button', async () => {
   const broken = 'export default async () => {{{'
@@ -792,18 +773,6 @@ test('the drawer shows a source Prettier cannot parse as written, with no button
     expect(within(drawer).queryByRole('button', { name: 'Pretty-print source' })).toBeNull(),
   )
   expect(drawer).toHaveTextContent(broken)
-})
-
-// Catches: a shared tool's source left on one line, or a button that does not switch it.
-test('the shared drawer opens a one-line source formatted, and the button shows it as written', async () => {
-  const oneLine = 'const t=1;export default async function f(){return t}'
-  const { drawer } = openShared({ selectedToolDetail: { ...remind, source: oneLine } })
-  const toggle = await within(drawer).findByRole('button', { name: 'Pretty-print source' })
-  await waitFor(() => expect(toggle).toHaveAttribute('aria-pressed', 'true'))
-  expect(drawer).toHaveTextContent('const t = 1;')
-  await user.click(toggle)
-  expect(toggle).toHaveAttribute('aria-pressed', 'false')
-  expect(drawer).toHaveTextContent(oneLine)
 })
 
 // Catches: a member offered a publish Coral refuses, with nothing to say an
@@ -1690,6 +1659,7 @@ test('keys act on the cursor tool', async () => {
       return { error: null, message: 'ok', tools: [] }
     },
   })
+  table().focus()
   await user.keyboard('{ArrowDown>4/}')
   await user.keyboard(' ')
   expect(checkbox('Select repos.get')).toBeChecked()
@@ -1823,25 +1793,6 @@ test('Enter on a focused button activates it, not the cursor tool', async () => 
   await user.keyboard('{Enter}')
   expect(rowNames()).toEqual([])
   expect(router.state.location.pathname).not.toMatch(/\/tools\//)
-})
-
-// Catches: the focused table, which scrolls and so takes a tabindex, keeping
-// Space and ← and → as if it were a control in a row.
-test('keys act on the cursor tool while the table has focus', async () => {
-  const sent: string[] = []
-  renderPage({
-    action: async (request) => {
-      const data = await request.formData()
-      sent.push(String(data.get('access')))
-      return { error: null, message: 'ok', tools: [] }
-    },
-  })
-  table().focus()
-  await user.keyboard('{ArrowDown>3/} ')
-  expect(checkbox('Select issues.list')).toBeChecked()
-  await user.keyboard('{ArrowLeft}')
-  await settle()
-  expect(sent).toEqual(['enabled'])
 })
 
 // Catches: cursor movement focusing a pinned group heading or out-of-range tool

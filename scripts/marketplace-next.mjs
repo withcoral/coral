@@ -1,5 +1,5 @@
-// Picks the next Coral release to push to an AWS Marketplace listing.
-// .github/workflows/marketplace.yml gathers the state and acts on the choice.
+// Picks the next Coral release to push to each AWS Marketplace listing.
+// .github/workflows/marketplace.yml gathers the state and acts on the choices.
 
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -14,7 +14,7 @@ const compare = (a, b) => {
   return 0
 }
 
-// The listings, in the order they take a release.
+// The listings, in the order the choices list them.
 export const LISTINGS = ['community', 'enterprise']
 
 const RUNNING = ['PREPARING', 'APPLYING']
@@ -23,13 +23,16 @@ const RUNNING = ['PREPARING', 'APPLYING']
 // on it says which listing passed or failed.
 export const changeSetName = (listing, version) => `coral-${listing}-${version}`
 
-export function nextPush({ releases, listings, force = false }) {
+// One choice for each listing that can take a release now. The listings are
+// separate products, so their change sets run side by side.
+export function nextPushes({ releases, listings, force = false }) {
   // A stable release is vX.Y.Z, not marked prerelease, and shipped: promote
   // tagged its images, pushed its chart and attached images.txt.
   const versions = releases
     .filter((release) => /^v\d+\.\d+\.\d+$/.test(release.tag) && !release.prerelease && release.shipped)
     .map((release) => release.tag.slice(1))
     .sort(compare)
+  const choices = []
   for (const name of LISTINGS) {
     const listing = listings[name]
     if (!listing?.enabled) continue
@@ -47,19 +50,16 @@ export function nextPush({ releases, listings, force = false }) {
       (version) =>
         compare(version, listing.from) >= 0 && !listing.versions.includes(version) && (force || !failed(version)),
     )
-    if (version) return { listing: name, version }
+    if (version) choices.push({ listing: name, version, changeSet: changeSetName(name, version) })
   }
-  return null
+  return choices
 }
 
 // Usage: node scripts/marketplace-next.mjs < state.json
 //
-// state.json is nextPush's argument. Prints `listing=`, `version=` and
-// `change-set=` lines for $GITHUB_OUTPUT, all empty when there is nothing to
+// state.json is nextPushes's argument. Prints a `pushes=` line for
+// $GITHUB_OUTPUT: the choices as a JSON array, empty when there is nothing to
 // push.
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const choice = nextPush(JSON.parse(readFileSync(0, 'utf8')))
-  console.log(`listing=${choice?.listing ?? ''}`)
-  console.log(`version=${choice?.version ?? ''}`)
-  console.log(`change-set=${choice ? changeSetName(choice.listing, choice.version) : ''}`)
+  console.log(`pushes=${JSON.stringify(nextPushes(JSON.parse(readFileSync(0, 'utf8'))))}`)
 }

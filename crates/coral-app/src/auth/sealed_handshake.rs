@@ -1054,8 +1054,12 @@ mod tests {
         }
     }
 
-    fn join_subject() -> PendingPasswordJoin {
-        PendingPasswordJoin {
+    #[test]
+    fn a_password_join_opens_only_in_its_browser_within_its_lifetime() {
+        const BROWSER: [u8; 32] = [0x42; 32];
+        const SUBJECT: &str = "sub-123";
+        const EMAIL: &str = "ada@idp.example.test";
+        let join = PendingPasswordJoin {
             sign_in: STATE.into(),
             session: SignInSession {
                 request: request("https://mcp.example.test/mcp"),
@@ -1063,28 +1067,24 @@ mod tests {
             },
             person: coral_sign_in::ProvenPerson::subject(
                 "https://idp.example.test".into(),
-                "sub-123".into(),
+                SUBJECT.into(),
             )
             .with_display_name(Some("Ada Lovelace".into()))
             .with_profile(
                 Some("Ada".into()),
-                Some("ada@idp.example.test".into()),
+                Some(EMAIL.into()),
                 Some(true),
                 Some("example.test".into()),
             )
             .with_observed_at(coral_db::UnixNanos::new(1_700_000_000_123_456_789)),
+        };
+        let debug = format!("{join:?}");
+        for sensitive in [STATE, SUBJECT, EMAIL] {
+            assert!(
+                !debug.contains(sensitive),
+                "Debug leaked sign-in data: {debug}"
+            );
         }
-    }
-
-    #[test]
-    fn a_password_join_opens_only_in_its_browser_within_its_lifetime() {
-        const BROWSER: [u8; 32] = [0x42; 32];
-        let debug = format!("{:?}", join_subject());
-        assert!(!debug.contains(STATE), "Debug leaked sign_in: {debug}");
-        assert!(
-            !debug.contains("ada@example.test") && !debug.contains("sub-ada"),
-            "Debug leaked person identity: {debug}"
-        );
         let name_id_join = PendingPasswordJoin {
             sign_in: STATE.into(),
             session: session(),
@@ -1101,7 +1101,7 @@ mod tests {
             session: session(),
             person: coral_sign_in::ProvenPerson::name_id("bare-name-id".into()),
         };
-        for candidate in [join_subject(), name_id_join, minimal_join] {
+        for candidate in [join.clone(), name_id_join, minimal_join] {
             let sealed = candidate
                 .seal(&keys(), &BROWSER, NOW + 300)
                 .expect("sealed");
@@ -1111,9 +1111,7 @@ mod tests {
             );
         }
 
-        let sealed = join_subject()
-            .seal(&keys(), &BROWSER, NOW + 300)
-            .expect("sealed");
+        let sealed = join.seal(&keys(), &BROWSER, NOW + 300).expect("sealed");
         let approval = approval()
             .seal(&keys(), &BROWSER, NOW + 300)
             .expect("sealed");

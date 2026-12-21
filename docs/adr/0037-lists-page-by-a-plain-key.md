@@ -46,6 +46,10 @@ list that a User or an Agent can grow without limit pages.
 ## What stays as it is
 
 - Search pages by a count of ranked results to skip (ADR 0028). Ranked results have no stable key to continue from.
+- Directory user listing ([ADR 0049](0049-a-directory-manages-people-through-stable-coral-user-ids.md)) pages by a
+  0-based offset and limit in `UserId` byte order and returns `total_results`, because RFC 7644 section 3.4.2.4
+  requires offset pagination and total counts (`startIndex`, `count`, `totalResults`); the protocol adapter translates
+  1-based wire indices at its edge.
 - The cursor of the tool call that observes a Run
   ([ADR 0029](0029-mcp-requests-are-served-without-sessions-and-a-required-action-reaches-its-user-through-the-assistants-link.md))
   is a position in that Run's output, not a list key.

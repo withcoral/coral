@@ -1,7 +1,7 @@
 .PHONY: install docker-build reef-docker-build docker-test image-scan rust-lint rust-checks script-tests
 .PHONY: postgres-start postgres-url postgres-stop postgres-clean postgres-tests load-test
 .PHONY: dependency-check advisory-check lint-migrations lint-proto protocol-level proto-compat reef-image-checks ee-boundary
-.PHONY: chart-checks
+.PHONY: chart-checks docs-checks
 
 # Images build and test with Docker or Podman.
 CONTAINER_ENGINE ?= $(shell command -v docker >/dev/null 2>&1 && echo docker || echo podman)
@@ -256,3 +256,9 @@ chart-checks:
 	./scripts/check-images-txt.test.sh
 	./scripts/release-install-inputs.test.sh
 	./scripts/chart-upgrade-from.test.sh
+
+# Runs the 5 automated public docs checks (examples, coverage, cross-links,
+# links, redirects/URL list) and their self-tests.
+docs-checks:
+	node scripts/check-docs.mjs
+	node --test scripts/check-docs.test.mjs

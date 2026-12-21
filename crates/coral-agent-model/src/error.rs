@@ -150,6 +150,8 @@ impl From<coral_workspace::Error> for Error {
                 | Workspace::EmailAdmissionOff
                 | Workspace::EmailChangesOff
                 | Workspace::ProfileNameChangesOff
+                | Workspace::ProfileManagedByDirectory
+                | Workspace::DirectoryManagedUserActive
                 | Workspace::WorkspaceAlreadyActive
                 | Workspace::WorkspaceAlreadyArchived
                 | Workspace::MembershipNotFound

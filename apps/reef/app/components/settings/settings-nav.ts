@@ -9,8 +9,7 @@ export interface SettingsNavItem {
 
 /** Where each section of the settings lives. */
 export const settingsPath = {
-  appearance: '/settings/appearance',
-  notifications: '/settings/notifications',
+  preferences: '/settings/preferences',
   workspaces: '/settings/workspaces',
   organizationGeneral: '/organization/general',
   organizationMembers: '/organization/members',
@@ -21,8 +20,7 @@ export const settingsPath = {
 }
 
 export const personalSettings: SettingsNavItem[] = [
-  { id: 'appearance', label: 'Appearance', to: settingsPath.appearance, icon: 'SunMoon' },
-  { id: 'notifications', label: 'Notifications', to: settingsPath.notifications, icon: 'Bell' },
+  { id: 'preferences', label: 'Preferences', to: settingsPath.preferences, icon: 'Settings2' },
   { id: 'your-workspaces', label: 'Your workspaces', to: settingsPath.workspaces, icon: 'Folders' },
 ]
 

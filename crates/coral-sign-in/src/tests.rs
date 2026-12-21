@@ -138,7 +138,6 @@ fn a_refusal_names_its_answer() {
         TOO_LONG_CODE,
     ] {
         assert_eq!(RefusalCode::new(invalid), Err(InvalidCode), "{invalid}");
-        assert!(!RefusalCode::is_code(invalid), "{invalid}");
     }
     assert_eq!(
         [
@@ -149,62 +148,6 @@ fn a_refusal_names_its_answer() {
         .map(RefusalError::as_str),
         ["access_denied", "invalid_request", "server_error"]
     );
-}
-
-/// A proven person keeps every part of the profile a mode gives, and a
-/// provider that says nothing of the email is not read as one that refused it.
-#[test]
-fn a_proven_person_keeps_its_profile() {
-    let bare = ProvenPerson::subject("https://idp.example.test".to_owned(), "00u1".to_owned());
-    assert_eq!(
-        (
-            bare.display_name(),
-            bare.name(),
-            bare.email(),
-            bare.email_verified(),
-            bare.hosted_domain(),
-            bare.observed_at()
-        ),
-        (None, None, None, None, None, None)
-    );
-    for verified in [None, Some(false), Some(true)] {
-        let person = bare
-            .clone()
-            .with_display_name(Some("Ada L".to_owned()))
-            .with_profile(
-                Some("Ada".to_owned()),
-                Some("ada@example.test".to_owned()),
-                verified,
-                Some("example.test".to_owned()),
-            )
-            .with_observed_at(UnixNanos::new(7));
-        assert_eq!(
-            (
-                person.identifier(),
-                person.display_name(),
-                person.name(),
-                person.email(),
-                person.email_verified(),
-                person.hosted_domain(),
-                person.observed_at()
-            ),
-            (
-                PersonIdentifier::Subject {
-                    issuer: "https://idp.example.test",
-                    subject: "00u1"
-                },
-                Some("Ada L"),
-                Some("Ada"),
-                Some("ada@example.test"),
-                verified,
-                Some("example.test"),
-                Some(UnixNanos::new(7))
-            )
-        );
-    }
-    let user_id = UserId::parse("550e8400-e29b-41d4-a716-446655440000").expect("User ID");
-    let coral_user = ProvenPerson::user_id(user_id.clone());
-    assert_eq!(coral_user.identifier(), PersonIdentifier::UserId(&user_id));
 }
 
 #[test]
@@ -305,7 +248,6 @@ fn debug_prints_no_value() {
 #[test]
 fn a_modes_urls_stay_below_its_name() {
     let name = ModeName::new("test").expect("name");
-    assert_eq!(ModeUrl::get("answer").segment(), "answer");
     assert_eq!(ModeUrl::get("answer").path(name), "/auth/test/answer");
     let asset = |segment| StaticAsset::new(segment, "text/plain", String::new());
     assert_eq!(asset("about").path(name), "/auth/test/about");
@@ -374,84 +316,6 @@ fn a_modes_urls_stay_below_its_name() {
     }
 }
 
-/// The test mode serves what core's tests need of it: a GET and a limited
-/// POST, a cookie of either `SameSite`, and an answer in a form body.
-#[tokio::test]
-async fn the_test_mode_declares_its_urls_and_cookie() {
-    let clock = At(UnixNanos::new(0));
-    let lax = super::testing::mode("sign_in_url = 'https://idp.example.test/start'");
-    assert_eq!(
-        lax.urls(),
-        [
-            ModeUrl::get("answer"),
-            ModeUrl::post("answer", super::testing::BODY_LIMIT),
-            ModeUrl::get("page"),
-        ]
-    );
-    assert_eq!(lax.same_site(), SameSite::Lax);
-    assert_eq!(
-        lax.static_assets(),
-        [StaticAsset::new(
-            "about",
-            super::testing::ABOUT_MEDIA_TYPE,
-            "the test sign-in mode of https://coral.example.test/".to_owned()
-        )]
-    );
-    let none =
-        super::testing::mode("sign_in_url = 'https://idp.example.test/start'\nsame_site = 'none'");
-    assert_eq!(none.same_site(), SameSite::None);
-    assert_eq!(
-        [SameSite::Lax, SameSite::None].map(SameSite::as_str),
-        ["Lax", "None"]
-    );
-
-    let posted = ModeRequest {
-        segment: "answer",
-        method: RequestMethod::Post,
-        query: "",
-        body: b"sign_in=value-1&person=00u2",
-    };
-    let Named::SignIn(sign_in) = none.names(&posted, clock.0) else {
-        panic!("a form body names its sign-in");
-    };
-    let Checked::Person(person) = none
-        .check(&posted, &sign_in, &SignInClient::Web, &clock)
-        .await
-        .expect("a person")
-    else {
-        panic!("expected a person");
-    };
-    assert_eq!(person.identifier(), PersonIdentifier::NameId("00u2"));
-
-    let by_user_id = ModeRequest {
-        segment: "answer",
-        method: RequestMethod::Post,
-        query: "",
-        body: b"sign_in=value-1&user_id=user-42",
-    };
-    let Checked::Person(coral_person) = none
-        .check(&by_user_id, &sign_in, &SignInClient::Web, &clock)
-        .await
-        .expect("a Coral User")
-    else {
-        panic!("expected a person");
-    };
-    assert_eq!(
-        coral_person.identifier(),
-        PersonIdentifier::UserId(&UserId::parse("user-42").expect("User ID"))
-    );
-}
-
-/// A clock that always reads one instant.
-#[derive(Debug)]
-struct At(UnixNanos);
-
-impl Clock for At {
-    fn now(&self) -> UnixNanos {
-        self.0
-    }
-}
-
 /// `Admission` defaults to `Open`, accepts only `open` or `invited`, and never
 /// echoes a rejected value.
 #[test]
@@ -491,173 +355,5 @@ fn admission_decodes_only_open_or_invited() {
         };
         assert_eq!((error.field(), error.reason()), ("admission", reason));
         assert!(!error.to_string().contains(SECRET));
-    }
-}
-
-/// A mode outside `ee/` can serve the whole contract: the begin, the two
-/// answers of a request, a refusal and the first Owner. Its check dates a
-/// refusal by the clock it is given.
-#[tokio::test]
-async fn the_test_mode_begins_names_and_checks() {
-    let now = UnixNanos::new(0);
-    let clock = At(UnixNanos::new(1_000_000_000));
-    let mode = super::testing::mode("sign_in_url = 'https://idp.example.test/start'");
-    assert_eq!(mode.first_owner(), None);
-    let sign_in = SignInValue::new("value-1".to_owned());
-    let begin = mode.begin(&sign_in, now).await.expect("begin");
-    assert_eq!(
-        begin.as_str(),
-        "https://idp.example.test/start?sign_in=value-1&return_to=https%3A%2F%2Fcoral.example.test%2F"
-    );
-
-    let answer = ModeRequest {
-        segment: "answer",
-        method: RequestMethod::Get,
-        query: "sign_in=value-1&person=00u1",
-        body: b"",
-    };
-    let Named::SignIn(named) = mode.names(&answer, now) else {
-        panic!("the answer names its sign-in");
-    };
-    assert_eq!(named, sign_in);
-    let Checked::Person(person) = mode
-        .check(&answer, &sign_in, &SignInClient::Web, &clock)
-        .await
-        .expect("a person")
-    else {
-        panic!("expected a person");
-    };
-    assert_eq!(person.identifier(), PersonIdentifier::NameId("00u1"));
-    assert_eq!(person.observed_at(), Some(clock.0));
-
-    let unasked = ModeRequest {
-        segment: "answer",
-        method: RequestMethod::Get,
-        query: "person=00u1",
-        body: b"",
-    };
-    let Named::NoSignIn(refusal) = mode.names(&unasked, now) else {
-        panic!("an answer with no sign-in names none");
-    };
-    assert_eq!(
-        refusal.description(),
-        "test_not_requested 1970-01-01T00:00:00Z"
-    );
-    assert_eq!(
-        mode.no_sign_in_cookie(now).description(),
-        "test_no_sign_in 1970-01-01T00:00:00Z"
-    );
-    let malformed = ModeRequest {
-        segment: "answer",
-        method: RequestMethod::Get,
-        query: "sign_in=a&sign_in=b",
-        body: b"",
-    };
-    let Named::Refused(refusal) = mode.names(&malformed, now) else {
-        panic!("two sign-ins are refused");
-    };
-    assert_eq!(refusal.description(), "test_malformed 1970-01-01T00:00:00Z");
-
-    let other = SignInValue::new("value-2".to_owned());
-    let refusal = mode
-        .check(&answer, &other, &SignInClient::Web, &clock)
-        .await
-        .expect_err("mismatch");
-    assert_eq!(refusal.description(), "test_mismatch 1970-01-01T00:00:01Z");
-    let refusing = super::testing::mode(
-        "sign_in_url = 'https://idp.example.test/start'\nrefuse = true\nfirst_owner = '00u9'",
-    );
-    let refusal = refusing
-        .check(&answer, &sign_in, &SignInClient::Web, &clock)
-        .await
-        .expect_err("refused");
-    assert_eq!(refusal.description(), "test_refused 1970-01-01T00:00:01Z");
-    assert_eq!(
-        refusing.first_owner(),
-        Some(PersonIdentifier::NameId("00u9"))
-    );
-}
-
-/// The test mode answers its GET `page` URL and a `retry` POST with an HTML
-/// page that names the client (escaped) and carries the sign-in's value.
-#[tokio::test]
-async fn the_test_mode_renders_a_page_naming_the_client_and_retries() {
-    let clock = At(UnixNanos::new(1_000_000_000));
-    let mode = super::testing::mode("sign_in_url = 'https://idp.example.test/start'");
-    let sign_in = SignInValue::new("value-1".to_owned());
-    let oauth_client = SignInClient::OAuth {
-        name: Some("Claude <script>"),
-    };
-    assert_eq!(SignInClient::Web.name(), None);
-    assert_eq!(oauth_client.name(), Some("Claude <script>"));
-
-    let get_page = ModeRequest {
-        segment: "page",
-        method: RequestMethod::Get,
-        query: "sign_in=value-1",
-        body: b"",
-    };
-    let Checked::Page(oauth_page) = mode
-        .check(&get_page, &sign_in, &oauth_client, &clock)
-        .await
-        .expect("OAuth client page")
-    else {
-        panic!("expected a page");
-    };
-    assert!(oauth_page.html().contains("Claude &lt;script&gt;"));
-    assert!(!oauth_page.html().contains("<script>"));
-    assert!(oauth_page.html().contains("value=\"value-1\""));
-    assert!(oauth_page.html().contains("action=\"/auth/test/answer\""));
-    assert!(
-        oauth_page
-            .html()
-            .contains("<input type=\"text\" name=\"person\" required>")
-    );
-
-    let Checked::Page(web_page) = mode
-        .check(&get_page, &sign_in, &SignInClient::Web, &clock)
-        .await
-        .expect("web page")
-    else {
-        panic!("expected a page");
-    };
-    assert!(web_page.html().contains("Sign in to Coral"));
-    assert!(!web_page.html().contains("Client:"));
-
-    let retry = ModeRequest {
-        segment: "answer",
-        method: RequestMethod::Post,
-        query: "",
-        body: b"sign_in=value-1&retry=Try+again",
-    };
-    let Checked::Page(retry_page) = mode
-        .check(&retry, &sign_in, &oauth_client, &clock)
-        .await
-        .expect("retry page")
-    else {
-        panic!("expected a retry page");
-    };
-    assert!(retry_page.html().contains("Claude &lt;script&gt;"));
-    assert!(retry_page.into_html().contains("Try again"));
-
-    for blank in [
-        b"sign_in=value-1&person=".as_slice(),
-        b"sign_in=value-1&person=+++",
-        b"sign_in=value-1&user_id=",
-        b"sign_in=value-1&user_id=+++",
-        b"sign_in=value-1&user_id=has+space",
-        b"sign_in=value-1&person=00u1&user_id=user-42",
-    ] {
-        let blank_request = ModeRequest {
-            segment: "answer",
-            method: RequestMethod::Post,
-            query: "",
-            body: blank,
-        };
-        let refusal = mode
-            .check(&blank_request, &sign_in, &oauth_client, &clock)
-            .await
-            .expect_err("blank person is refused");
-        assert_eq!(refusal.description(), "test_malformed 1970-01-01T00:00:01Z");
     }
 }

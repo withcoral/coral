@@ -1,5 +1,5 @@
 //! Profile persistence mechanics and shared member-list profile ordering; callers own authorization and commit.
-use super::profile::VerifiedUserProfile;
+use super::profile::{DirectoryUserProfile, VerifiedUserProfile};
 use crate::list_query::{MemberCursor, MemberOrder};
 use crate::list_repository::Users;
 use crate::{Error, UserId};
@@ -8,13 +8,15 @@ use sea_query::{
     Alias, CaseStatement, Expr, ExprTrait as _, Iden, IntoColumnRef, OnConflict, Order, Query,
     SelectStatement,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Iden)]
 enum UserProfiles {
     Table,
     UserId,
     Name,
+    GivenName,
+    FamilyName,
     Email,
     EmailKey,
     EmailVerified,
@@ -25,6 +27,8 @@ enum UserProfiles {
 #[derive(sqlx::FromRow)]
 pub(super) struct ProfileRow {
     pub name: Option<String>,
+    pub given_name: Option<String>,
+    pub family_name: Option<String>,
     pub email: Option<String>,
 }
 
@@ -41,6 +45,8 @@ pub(super) async fn upsert(
             .columns([
                 UserProfiles::UserId,
                 UserProfiles::Name,
+                UserProfiles::GivenName,
+                UserProfiles::FamilyName,
                 UserProfiles::Email,
                 UserProfiles::EmailKey,
                 UserProfiles::EmailVerified,
@@ -50,6 +56,8 @@ pub(super) async fn upsert(
             .values_panic([
                 user.as_str().into(),
                 profile.name.into(),
+                Option::<&str>::None.into(),
+                Option::<&str>::None.into(),
                 profile.email.into(),
                 email_key.into(),
                 profile.email_verified.map(i64::from).into(),
@@ -60,6 +68,8 @@ pub(super) async fn upsert(
                 OnConflict::column(UserProfiles::UserId)
                     .update_columns([
                         UserProfiles::Name,
+                        UserProfiles::GivenName,
+                        UserProfiles::FamilyName,
                         UserProfiles::Email,
                         UserProfiles::EmailKey,
                         UserProfiles::EmailVerified,
@@ -84,13 +94,27 @@ pub(super) async fn find(
     Ok(tx
         .fetch_optional(
             Query::select()
-                .columns([UserProfiles::Name, UserProfiles::Email])
+                .columns([
+                    UserProfiles::Name,
+                    UserProfiles::GivenName,
+                    UserProfiles::FamilyName,
+                    UserProfiles::Email,
+                ])
                 .from(UserProfiles::Table)
                 .and_where(Expr::col(UserProfiles::UserId).eq(user.as_str()))
                 .to_owned(),
         )
         .await?)
 }
+#[derive(sqlx::FromRow)]
+struct UserProfileRow {
+    user_id: String,
+    name: Option<String>,
+    given_name: Option<String>,
+    family_name: Option<String>,
+    email: Option<String>,
+}
+
 /// Reads the stored profile of each of `users` in one statement, by User id. A
 /// User without a stored profile has no entry.
 pub(super) async fn find_for_users(
@@ -100,12 +124,14 @@ pub(super) async fn find_for_users(
     if users.is_empty() {
         return Ok(HashMap::new());
     }
-    let rows: Vec<(String, Option<String>, Option<String>)> = tx
+    let rows: Vec<UserProfileRow> = tx
         .fetch_all(
             Query::select()
                 .columns([
                     UserProfiles::UserId,
                     UserProfiles::Name,
+                    UserProfiles::GivenName,
+                    UserProfiles::FamilyName,
                     UserProfiles::Email,
                 ])
                 .from(UserProfiles::Table)
@@ -117,7 +143,17 @@ pub(super) async fn find_for_users(
         .await?;
     Ok(rows
         .into_iter()
-        .map(|(user, name, email)| (user, ProfileRow { name, email }))
+        .map(|row| {
+            (
+                row.user_id,
+                ProfileRow {
+                    name: row.name,
+                    given_name: row.given_name,
+                    family_name: row.family_name,
+                    email: row.email,
+                },
+            )
+        })
         .collect())
 }
 /// The tables of the User directory (`coral-auth`), which this module reads
@@ -133,6 +169,56 @@ enum UserIdentifiers {
 /// (`Subject`, `NameId`); `coral-workspace` sits below `coral-auth` and reads
 /// `user_identifiers` directly for email-candidate eligibility.
 const SIGN_IN_IDENTIFIER_KINDS: [&str; 2] = ["subject", "name_id"];
+
+/// Mirrors `coral-auth`'s Directory identifier kinds (`DirectoryUserName`,
+/// `DirectoryExternalId`); `coral-workspace` sits below `coral-auth` and reads
+/// `user_identifiers` directly for Directory profile and removal locks.
+const DIRECTORY_IDENTIFIER_KINDS: [&str; 2] = ["directory_user_name", "directory_external_id"];
+
+/// Whether `user` holds at least one Directory identifier
+/// (`directory_user_name` or `directory_external_id`).
+pub(crate) async fn has_directory_identifier(
+    tx: &mut Transaction<'_>,
+    user: &UserId,
+) -> Result<bool, Error> {
+    let found: Option<(i64,)> = tx
+        .fetch_optional(
+            Query::select()
+                .expr(Expr::val(1_i64))
+                .from(UserIdentifiers::Table)
+                .and_where(Expr::col(UserIdentifiers::UserId).eq(user.as_str()))
+                .and_where(Expr::col(UserIdentifiers::Kind).is_in(DIRECTORY_IDENTIFIER_KINDS))
+                .limit(1)
+                .to_owned(),
+        )
+        .await?;
+    Ok(found.is_some())
+}
+
+/// The subset of `users` holding at least one Directory identifier
+/// (`directory_user_name` or `directory_external_id`), read in one statement.
+pub(crate) async fn directory_managed_users(
+    tx: &mut Transaction<'_>,
+    users: &[&UserId],
+) -> Result<HashSet<UserId>, Error> {
+    if users.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let rows: Vec<(String,)> = tx
+        .fetch_all(
+            Query::select()
+                .distinct()
+                .column(UserIdentifiers::UserId)
+                .from(UserIdentifiers::Table)
+                .and_where(
+                    Expr::col(UserIdentifiers::UserId).is_in(users.iter().map(|u| u.as_str())),
+                )
+                .and_where(Expr::col(UserIdentifiers::Kind).is_in(DIRECTORY_IDENTIFIER_KINDS))
+                .to_owned(),
+        )
+        .await?;
+    rows.into_iter().map(|(id,)| UserId::parse(&id)).collect()
+}
 
 #[derive(Iden)]
 enum DirectoryUsers {
@@ -323,7 +409,63 @@ pub(super) async fn write_owner_email(
     Ok(())
 }
 
-/// Writes the User's name, keeping any stored email, verification state, and
+/// Writes a Directory-authoritative profile unconditionally, marking any
+/// supplied primary email verified (`email_verified = 1`). `observed_at` is
+/// zero so a later Identity Provider sign-in refreshes the row once Directory
+/// provisioning is explicitly switched off.
+pub(super) async fn write_directory_profile(
+    tx: &mut Transaction<'_>,
+    user: &UserId,
+    profile: &DirectoryUserProfile,
+) -> Result<(), Error> {
+    let email_verified = profile.email().map(|_| 1_i64);
+    tx.execute(
+        Query::insert()
+            .into_table(UserProfiles::Table)
+            .columns([
+                UserProfiles::UserId,
+                UserProfiles::Name,
+                UserProfiles::GivenName,
+                UserProfiles::FamilyName,
+                UserProfiles::Email,
+                UserProfiles::EmailKey,
+                UserProfiles::EmailVerified,
+                UserProfiles::HostedDomain,
+                UserProfiles::ObservedAt,
+            ])
+            .values_panic([
+                user.as_str().into(),
+                profile.name().into(),
+                profile.given_name().into(),
+                profile.family_name().into(),
+                profile.email().into(),
+                profile.email_key().into(),
+                email_verified.into(),
+                Option::<&str>::None.into(),
+                UnixNanos::new(0).into(),
+            ])
+            .on_conflict(
+                OnConflict::column(UserProfiles::UserId)
+                    .update_columns([
+                        UserProfiles::Name,
+                        UserProfiles::GivenName,
+                        UserProfiles::FamilyName,
+                        UserProfiles::Email,
+                        UserProfiles::EmailKey,
+                        UserProfiles::EmailVerified,
+                        UserProfiles::HostedDomain,
+                        UserProfiles::ObservedAt,
+                    ])
+                    .to_owned(),
+            )
+            .to_owned(),
+    )
+    .await?;
+    Ok(())
+}
+
+/// Writes the User's name and clears any stale Directory `given_name` /
+/// `family_name`, keeping any stored email, verification state, and
 /// `observed_at`. Inserts with `observed_at = 0` when no profile row exists yet.
 pub(super) async fn write_name(
     tx: &mut Transaction<'_>,
@@ -336,12 +478,24 @@ pub(super) async fn write_name(
             .columns([
                 UserProfiles::UserId,
                 UserProfiles::Name,
+                UserProfiles::GivenName,
+                UserProfiles::FamilyName,
                 UserProfiles::ObservedAt,
             ])
-            .values_panic([user.as_str().into(), name.into(), UnixNanos::new(0).into()])
+            .values_panic([
+                user.as_str().into(),
+                name.into(),
+                Option::<&str>::None.into(),
+                Option::<&str>::None.into(),
+                UnixNanos::new(0).into(),
+            ])
             .on_conflict(
                 OnConflict::column(UserProfiles::UserId)
-                    .update_columns([UserProfiles::Name])
+                    .update_columns([
+                        UserProfiles::Name,
+                        UserProfiles::GivenName,
+                        UserProfiles::FamilyName,
+                    ])
                     .to_owned(),
             )
             .to_owned(),
@@ -356,6 +510,12 @@ pub(super) fn left_join(statement: &mut SelectStatement, user_id_col: impl IntoC
         UserProfiles::Table,
         Expr::col((UserProfiles::Table, UserProfiles::UserId)).equals(user_id_col),
     );
+}
+
+/// SQL predicate matching `user_profiles.email_key = email_key` on an already
+/// joined `user_profiles` table.
+pub(super) fn email_key_eq_expr(email_key: &str) -> Expr {
+    Expr::col((UserProfiles::Table, UserProfiles::EmailKey)).eq(email_key)
 }
 
 fn is_local_user_expr(user_id_col: impl IntoColumnRef) -> Expr {

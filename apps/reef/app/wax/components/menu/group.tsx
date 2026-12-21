@@ -16,7 +16,7 @@ export function GroupLabel({ children, className }: GroupLabelProps) {
   return (
     <BaseMenu.GroupLabel
       className={classNames(styles.groupLabel, className)}
-      render={Typography.BodySmall}
+      render={<Typography.BodySmall />}
     >
       {children}
     </BaseMenu.GroupLabel>

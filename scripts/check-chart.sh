@@ -28,6 +28,27 @@ crd_schemas='https://raw.githubusercontent.com/datreeio/CRDs-catalog/b50f3fbc451
 
 cd "$(dirname "$0")/.."
 
+# A fresh checkout of an unchanged chart must reuse its archive digest.
+(
+  package="$PWD/scripts/package-chart.sh"
+  work="$(mktemp -d)"
+  trap 'rm -rf "$work"' EXIT
+  mkdir "$work/charts"
+  cp -R "$chart" "$work/charts/"
+  cd "$work"
+  "$package"
+  mv coral.tgz baseline.tgz
+  find charts -type f -exec touch -t 202412311200 {} +
+  "$package"
+  cmp baseline.tgz coral.tgz
+  echo '# new template content' >>charts/coral/values.yaml
+  "$package"
+  if cmp -s baseline.tgz coral.tgz; then
+    echo "Packaging lost a chart change" >&2
+    exit 1
+  fi
+)
+
 # Lints, renders and validates the chart with the values files it is given.
 check() {
   local args=()

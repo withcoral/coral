@@ -36,6 +36,12 @@ pub enum Error {
     /// the identity provider owns it.
     #[error("this deployment does not let people change their own names")]
     ProfileNameChangesOff,
+    /// A configured Directory manages this User's name and email.
+    #[error("this person's profile is managed by the organization's directory")]
+    ProfileManagedByDirectory,
+    /// A configured Directory manages this User and they are not suspended yet.
+    #[error("a directory-managed member can be removed only after suspension in the directory")]
+    DirectoryManagedUserActive,
     /// The Workspace is absent or concealed from this User.
     #[error("Workspace was not found")]
     WorkspaceNotFound,
@@ -134,6 +140,8 @@ impl Error {
             | Self::EmailAdmissionOff
             | Self::EmailChangesOff
             | Self::ProfileNameChangesOff
+            | Self::ProfileManagedByDirectory
+            | Self::DirectoryManagedUserActive
             | Self::WorkspaceAlreadyActive
             | Self::WorkspaceAlreadyArchived
             | Self::MembershipNotFound
@@ -196,6 +204,8 @@ impl Error {
             | Self::EmailAdmissionOff
             | Self::EmailChangesOff
             | Self::ProfileNameChangesOff
+            | Self::ProfileManagedByDirectory
+            | Self::DirectoryManagedUserActive
             | Self::WorkspaceNotFound
             | Self::PermissionDenied(_)
             | Self::WorkspaceArchived
@@ -420,6 +430,8 @@ mod tests {
             Error::EtagMismatch,
             Error::MembershipNotFound,
             Error::LastWorkspaceOwner,
+            Error::ProfileManagedByDirectory,
+            Error::DirectoryManagedUserActive,
             Error::OrganizationOwnerAlreadyExists,
             Error::CorruptData("row".to_owned()),
             Error::Database(coral_db::Error::WriterBusy),
