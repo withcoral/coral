@@ -622,8 +622,9 @@ _Avoid_: Account Connection Request, request-bound OAuth stream, credential resp
 account or for one exact caller Principal. Each such scope has at most one current account. It is not a verified
 upstream identity, selectable inventory item, or reusable account across Providers.
 _Avoid_: Principal, verified upstream identity, reusable account
-_In Reef_: "account". A User manages their own `caller` accounts on the workspace's personal "Accounts" page, where
-connected accounts show as "Connected" (and "Connected by" for shared accounts).
+_In Reef_: "account". A User manages their own `caller` accounts on the workspace's personal "Accounts" page.
+Shared and Agent account pages show connected accounts as "Connected" and, when present, show "Connected by" with the
+configuring User.
 
 **Reported Grant**: The OAuth `scope` value exactly as a token endpoint returned it for a Provider Account, kept for
 people to read. Coral does not compare it with the requested scopes, and the grant does not decide whether the Account

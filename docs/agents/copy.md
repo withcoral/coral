@@ -4,11 +4,11 @@ Applies to every surface a person reads: Reef (`apps/reef/app/`, `apps/reef/publ
 
 ## Principles
 
-- **Lead with the goal, then the action.** State the outcome before the instruction: "To connect, sign in to Linear." rather than "Sign in to Linear to connect."
+- **Lead with the goal, then the action.** State the outcome before the instruction, and write instructions and action descriptions in the imperative: "To connect, sign in to Linear." rather than "Sign in to Linear to connect." or indirect phrasing.
 - **One action per prompt.** Build each sentence, button, and modal around a single call to action (avoid compound buttons like "Save and connect").
 - **Cut ruthlessly.** Keep sentences under 20 words with one idea each, in active voice and present tense, addressing the reader as "you". Keep every push and desktop notification title strictly under 40 characters.
 - **Write in plain language.** Omit HTTP status codes (`403`, `404`), internal codenames (`Reef`, `setup` as a noun), and developer jargon (`accepted source`, `dispatch`, `upstream`, `control characters`, `coral.providers.` in notification bodies). Skip behind-the-scenes narration ("Coral could not…", "Coral sends…", "Coral then returns you here.").
-- **Use positive phrasing.** Avoid double negatives ("Keep my subscription" instead of "Do not unsubscribe").
+- **Use positive phrasing.** Avoid double negatives ("Keep my subscription" instead of "I do not want to unsubscribe").
 - **Stay factually accurate.** State consequences only when the reader must act or could lose something. Never misattribute local, policy, or server errors to network connectivity, and keep exact binary size units (`MiB`, `KiB`) when enforcing binary byte limits.
 
 ## Tone by moment
