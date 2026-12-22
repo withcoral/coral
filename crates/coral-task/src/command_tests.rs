@@ -1045,6 +1045,7 @@ pub(crate) enum Checkpoint {
     CompletionLocked,
     CleanupSelected,
     CleanupLocked,
+    OpenActivityLocked,
 }
 
 #[derive(Default)]

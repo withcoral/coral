@@ -57,6 +57,38 @@ fn warn_corrupt_standalone_run(telemetry_id: Option<&coral_run::HeldRunId>) {
     );
 }
 
+/// Typed Sub-agent Turn retention evidence for one Task group, supplied by the
+/// Sub-agent crate in the caller's transaction so `coral-task` never queries
+/// `sub_agent_*` tables directly (ADR 0040).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SubAgentTurnEvidence {
+    /// Highest `lease_expires_at` among `running` Turns of this Task, if any.
+    pub latest_running_lease_expires_at: Option<UnixNanos>,
+    /// Highest qualifying Turn start or active end timestamp across all Turns
+    /// of this Task, if any.
+    pub latest_turn_timestamp: Option<UnixNanos>,
+}
+
+/// Joins a Task group's retention transaction to hold its active Sub-agent
+/// Turns and report their latest qualifying activity timestamps.
+pub trait SubAgentRetention: Send + Sync {
+    /// Validates persisted Turn state, holds `running` Turns exclusively, and
+    /// summarizes Turn timestamps for `(workspace, task)`.
+    fn hold_turn_evidence<'a, 'tx>(
+        &'a self,
+        transaction: &'a mut coral_db::Transaction<'tx>,
+        workspace: &'a WorkspaceId,
+        task: &'a TaskId,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<SubAgentTurnEvidence, Error>> + Send + 'a>,
+    >;
+}
+
+enum StandaloneExpiry {
+    Outcome(bool),
+    Corrupt(Option<coral_run::HeldRunId>, String),
+}
+
 /// What one History Expiry pass deleted.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ExpiredHistory {
@@ -158,12 +190,9 @@ impl TaskModule {
                             metric::history_expired(HistoryUnitKind::TaskGroup);
                         }
                     }
-                    repository::DueUnit::StandaloneRun { telemetry_id, run } => {
+                    repository::DueUnit::StandaloneRun { run } => {
                         units += 1;
-                        if self
-                            .expire_standalone_candidate(telemetry_id, run, now)
-                            .await?
-                        {
+                        if self.expire_standalone_candidate(run, now).await? {
                             expired.standalone_runs += 1;
                             metric::history_expired(HistoryUnitKind::StandaloneRun);
                         }
@@ -212,21 +241,22 @@ impl TaskModule {
 
     async fn expire_standalone_candidate(
         &self,
-        telemetry_id: Option<coral_run::HeldRunId>,
         decoded: Result<(WorkspaceId, coral_run::RunId), Error>,
         now: UnixNanos,
     ) -> Result<bool, Error> {
         let Ok((workspace, run_id)) = decoded else {
-            warn_corrupt_standalone_run(telemetry_id.as_ref());
+            warn_corrupt_standalone_run(None);
             return Ok(false);
         };
-        match self.expire_standalone_run(&workspace, &run_id, now).await {
-            Ok(deleted) => Ok(deleted),
-            Err(Error::CorruptData(_)) => {
+        match self
+            .expire_standalone_with_telemetry(&workspace, &run_id, now)
+            .await?
+        {
+            StandaloneExpiry::Outcome(deleted) => Ok(deleted),
+            StandaloneExpiry::Corrupt(telemetry_id, _reason) => {
                 warn_corrupt_standalone_run(telemetry_id.as_ref());
                 Ok(false)
             }
-            Err(error) => Err(error),
         }
     }
 
@@ -264,18 +294,21 @@ impl TaskModule {
         if activity > cutoff {
             return Ok(false);
         }
-        let turn_evidence =
-            repository::hold_sub_agent_turn_evidence(&mut transaction, workspace, task_id).await?;
-        if turn_evidence
-            .latest_running_lease_expires_at
-            .is_some_and(|lease_end| lease_end > now)
-            || turn_evidence
+        if let Some(sub_agents) = self.sub_agent_retention.get() {
+            let turn_evidence = sub_agents
+                .hold_turn_evidence(&mut transaction, workspace, task_id)
+                .await?;
+            if turn_evidence
                 .latest_running_lease_expires_at
-                .into_iter()
-                .chain(turn_evidence.latest_turn_timestamp)
-                .any(|at| at > cutoff)
-        {
-            return Ok(false);
+                .is_some_and(|lease_end| lease_end > now)
+                || turn_evidence
+                    .latest_running_lease_expires_at
+                    .into_iter()
+                    .chain(turn_evidence.latest_turn_timestamp)
+                    .any(|at| at > cutoff)
+            {
+                return Ok(false);
+            }
         }
         let runs =
             interaction_repository::associated_work(&mut transaction, workspace, task_id).await?;
@@ -319,15 +352,36 @@ impl TaskModule {
         run: &coral_run::RunId,
         now: UnixNanos,
     ) -> Result<bool, Error> {
+        match self
+            .expire_standalone_with_telemetry(workspace, run, now)
+            .await?
+        {
+            StandaloneExpiry::Outcome(deleted) => Ok(deleted),
+            StandaloneExpiry::Corrupt(_telemetry_id, reason) => Err(Error::CorruptData(reason)),
+        }
+    }
+
+    async fn expire_standalone_with_telemetry(
+        &self,
+        workspace: &WorkspaceId,
+        run: &coral_run::RunId,
+        now: UnixNanos,
+    ) -> Result<StandaloneExpiry, Error> {
+        use coral_run::retention::RetentionError;
         let Some(cutoff) = now.checked_sub(HISTORY_RETENTION) else {
-            return Ok(false);
+            return Ok(StandaloneExpiry::Outcome(false));
         };
         let mut transaction = self.database.begin().await?;
-        let Some(evidence) =
-            coral_run::retention::hold_in_transaction(&mut transaction, workspace, run).await?
-        else {
-            return Ok(false);
-        };
+        let evidence =
+            match coral_run::retention::hold_in_transaction(&mut transaction, workspace, run).await
+            {
+                Ok(Some(evidence)) => evidence,
+                Ok(None) => return Ok(StandaloneExpiry::Outcome(false)),
+                Err(RetentionError::CorruptData { run_id, reason }) => {
+                    return Ok(StandaloneExpiry::Corrupt(run_id, reason));
+                }
+                Err(other) => return Err(Error::from(other)),
+            };
         if evidence
             .terminal_at_unix_nanos()
             .is_none_or(|ended| ended > cutoff.get())
@@ -335,16 +389,23 @@ impl TaskModule {
                 .await?
                 .is_some()
         {
-            return Ok(false);
+            return Ok(StandaloneExpiry::Outcome(false));
         }
-        coral_run::retention::delete_in_transaction(
+        match coral_run::retention::delete_in_transaction(
             &mut transaction,
             workspace,
             run,
             evidence.principal(),
         )
-        .await?;
+        .await
+        {
+            Ok(()) => {}
+            Err(RetentionError::CorruptData { run_id, reason }) => {
+                return Ok(StandaloneExpiry::Corrupt(run_id, reason));
+            }
+            Err(other) => return Err(Error::from(other)),
+        }
         transaction.commit().await?;
-        Ok(true)
+        Ok(StandaloneExpiry::Outcome(true))
     }
 }

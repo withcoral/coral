@@ -64,6 +64,7 @@ import * as panelStyles from './panel.css'
 import { RecordLabel, recordIcon, rowDuration, rowStatus } from './record'
 import {
   enclosingRecords,
+  isTaskName,
   openRoot,
   waterfall,
   waterfallStops,
@@ -251,8 +252,6 @@ function recordPosition(row: ActivityRow, parents: string[]): StopPosition {
 }
 const NO_RECORDS: ReadonlySet<string> = new Set()
 const BOUNDARY: ActivityStop = { kind: 'boundary' }
-/** A Task's name, as Coral names one: a workspace's Task, and nothing under it. */
-const TASK_NAME = /^workspaces\/[^/]+\/tasks\/[^/]+$/
 const NO_ROWS: readonly WaterfallRow[] = []
 /** This URL with `name` selected, as a link shows it. A click navigates with more state. */
 function selectionHref(listPath: string, search: string, name: string) {
@@ -475,7 +474,7 @@ export function Activity({
   // its own waterfall shows opens no details. Without a waterfall, as when Coral returns
   // no history for the link, the details state that.
   const railSelected =
-    selected !== null && TASK_NAME.test(selected) && rootName === selected ? null : selected
+    selected !== null && isTaskName(selected) && rootName === selected ? null : selected
   // Every detail panel names its own record, so it holds the controls of the details.
   const ownHeader = !page.unavailable && Boolean(page.detail)
   // A request review narrows the details to one decision; name it apart from a record glimpse.
@@ -701,8 +700,7 @@ export function Activity({
     drawerOpen,
     drawerName,
     leaving,
-    taskHref: (name: string) =>
-      TASK_NAME.test(name) ? nav.rootHref(name, true) : nav.rootHref(name),
+    taskHref: (name: string) => (isTaskName(name) ? nav.rootHref(name, true) : nav.rootHref(name)),
   }
   const latest = useRef(now)
   useLayoutEffect(() => {

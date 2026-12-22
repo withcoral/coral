@@ -117,6 +117,7 @@ impl Lead {
         } else {
             tasks
         };
+        tasks.set_sub_agent_retention(crate::sub_agents::retention_facet());
         let search = UniversalSearchModule::new(database.clone(), workspaces.clone());
         let commands = TaskCommands::new(tasks.clone(), runs.clone());
         let vault_dir = tempfile::tempdir().unwrap();

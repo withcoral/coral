@@ -4,6 +4,7 @@ import type { ActivityBranch, ActivityPage, ActivityRow } from '@/views/activity
 import {
   MAX_LOADED_RECORDS,
   activityDays,
+  evictActivityRoot,
   failPage,
   liveRoots,
   loadsAutomatically,
@@ -255,6 +256,35 @@ describe('merging', () => {
       { retained: true },
     )!
     expect(names(branchGone)).toEqual(['r1', 'r3'])
+  })
+  it('evicts an unselected standalone Run omitted inside a contiguous page span', () => {
+    const contiguous = mergeActivityPage(opened, page({ rows: [run(1), run(3)], hasAfter: true }), {
+      retained: false,
+    })!
+    expect(names(contiguous)).toEqual(['r1', 'r3'])
+  })
+  it('clears an in-flight page load when expiry evicts its edge anchor so pagination never freezes', () => {
+    const loadingOlder = startPage(opened, 'older')
+    expect(loadingOlder.loading).toEqual({ direction: 'older', from: run(3).name })
+
+    const merged = mergeActivityPage(
+      loadingOlder,
+      page({ rows: [], selected: run(3).name, unavailable: true }),
+      { retained: true },
+    )!
+    expect(names(merged)).toEqual(['r1', 'r2'])
+    expect(merged.loading).toBeNull()
+    expect(pageQuery(merged, 'older')).toEqual({ after: run(2).name })
+    // A late reply for the old anchor is ignored without re-wedging `loading`.
+    expect(receivePage(merged, 'older', page({ rows: [run(4)] })).loading).toBeNull()
+
+    const loadingNewer = startPage(
+      openActivityList(page({ rows: [run(1), run(2)], hasBefore: true, hasAfter: true })),
+      'newer',
+    )
+    const evicted = evictActivityRoot(loadingNewer, run(1).name)
+    expect(evicted.loading).toBeNull()
+    expect(pageQuery(evicted, 'newer')).toEqual({ before: run(2).name })
   })
 })
 

@@ -1192,3 +1192,132 @@ it('stays connected while scrolling past running records keeps changing the watc
     await vi.advanceTimersByTimeAsync(0)
   }
 })
+
+// Catches: an expanded standalone Run (`?expand=r2`, `selected = null`) that
+// expires while away from the newest edge (`retained: true`) staying in
+// `state.list.rows` after `receiveTrace` confirms `anchorUnavailable`, so a
+// later snapshot restores it.
+it('evicts a trace-confirmed missing standalone Run from both stores across retained snapshots', async () => {
+  vi.useFakeTimers()
+  const streams: ReadableStreamDefaultController<Uint8Array>[] = []
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(() =>
+      Promise.resolve(
+        new Response(
+          new ReadableStream({
+            start(c) {
+              streams.push(c)
+            },
+          }),
+          { headers: { 'Content-Type': 'text/event-stream' } },
+        ),
+      ),
+    ),
+  )
+  let r2Expired = false
+  const r1 = listed(1)
+  const r2 = listed(2, 'running')
+  const r3 = listed(3)
+  const latest = createRef<ReturnType<typeof useActivityReader>>()
+  function ListReader() {
+    const value = useActivityReader(useLoaderData<ActivityPage>())
+    useLayoutEffect(() => {
+      latest.current = value
+    })
+    return (
+      <output>
+        {shortNames(value.page).join(' ')}|{String(value.trace?.store.unavailable ?? false)}
+      </output>
+    )
+  }
+  const initialPage: ActivityPage = {
+    ...page,
+    listPath: '/workspaces/w/activity',
+    rows: [r1, r2, r3],
+    expanded: [r2.name],
+    // `hasBefore: true` forces `followRoot = false`, so live snapshots merge with `retained: true`.
+    hasBefore: true,
+    hasAfter: true,
+  }
+  const router = createMemoryRouter(
+    [
+      {
+        path: '/workspaces/w/activity',
+        element: <ListReader />,
+        loader: ({ request }) =>
+          loadActivityPage(request, async () => {
+            const query = new URL(request.url).searchParams
+            if (query.get('anchor') === r2.name) {
+              return r2Expired
+                ? { ...initialPage, rows: [r3], branches: {}, anchorUnavailable: true }
+                : {
+                    ...initialPage,
+                    rows: [r2, r3],
+                    branches: { [r2.name]: { rows: [], total: '0', next: '', unavailable: false } },
+                  }
+            }
+            return initialPage
+          }),
+      },
+    ],
+    { initialEntries: [`/workspaces/w/activity?expand=${encodeURIComponent(r2.name)}&tree=1`] },
+  )
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  try {
+    await act(async () => root.render(<RouterProvider router={router} />))
+    await vi.waitFor(() => expect(latest.current?.trace?.store.branches[r2.name]).toBeDefined())
+    expect(container.textContent).toBe('r1:succeeded r2:running r3:succeeded|false')
+
+    // `r2` expires; a retained snapshot omits `r2` without setting `branches[r2].unavailable`,
+    // which triggers the trace to refresh `?anchor=r2` and confirm `anchorUnavailable: true`.
+    r2Expired = true
+    await act(async () => {
+      streams[0]!.enqueue(
+        new TextEncoder().encode(
+          `data: ${JSON.stringify({
+            kind: 'page',
+            page: { ...initialPage, rows: [r1], branches: {} },
+          })}\n\n`,
+        ),
+      )
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2500)
+    })
+    // First withhold saw `r2` still in the snapshot's merged list, so trace asks once more (`retry: true`);
+    // advance one more refresh cycle so Coral's second answer confirms `r2` is gone for good.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2500)
+    })
+    await vi.waitFor(() =>
+      expect({
+        unavailable: latest.current?.trace?.store.unavailable,
+        retry: latest.current?.trace?.store.retry,
+      }).toEqual({ unavailable: true, retry: undefined }),
+    )
+    expect(container.textContent).toBe('r1:succeeded r3:succeeded|true')
+    expect(latest.current?.trace?.store.rootRow).toBeNull()
+
+    // Another retained snapshot arrives without `r2`: neither store may restore `r2`.
+    await act(async () => {
+      streams[0]!.enqueue(
+        new TextEncoder().encode(
+          `data: ${JSON.stringify({
+            kind: 'page',
+            page: { ...initialPage, rows: [r1, r3], branches: {} },
+          })}\n\n`,
+        ),
+      )
+    })
+    expect(container.textContent).toBe('r1:succeeded r3:succeeded|true')
+    expect(latest.current?.trace?.store.unavailable).toBe(true)
+    expect(latest.current?.trace?.store.rootRow).toBeNull()
+  } finally {
+    await act(async () => root.unmount())
+    router.dispose()
+    container.remove()
+    await vi.advanceTimersByTimeAsync(0)
+  }
+})

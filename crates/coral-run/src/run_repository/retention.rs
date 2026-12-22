@@ -8,6 +8,7 @@ use super::run_row::RunRow;
 use super::{ProgramRunRecords, RUN_COLUMNS};
 use crate::lifecycle::RunRecord;
 use crate::retention::RetentionError;
+use crate::types::HeldRunId;
 use crate::{RunId, RunState};
 
 /// Bounded projection of `(workspace_id, id, due_at)` for terminal Runs with
@@ -78,9 +79,22 @@ pub(crate) async fn hold_terminal_run(
     let row: Option<RunRow> = transaction
         .fetch_optional_locked(statement, RowLock::Exclusive)
         .await?;
-    row.map(RunRow::decode)
-        .transpose()
-        .map_err(RetentionError::from_row_error)
+    row.map(|row| {
+        let held_id = HeldRunId::of_held_row(run.clone());
+        row.decode()
+            .map_err(|error| RetentionError::from_row_error(held_id, error))
+    })
+    .transpose()
+}
+
+pub(crate) async fn find_for_retention_in_transaction(
+    transaction: &mut Transaction<'_>,
+    workspace: &WorkspaceId,
+    run: &RunId,
+) -> Result<Option<RunRecord>, RetentionError> {
+    super::find_exact_in_transaction(transaction, workspace, run)
+        .await
+        .map_err(|error| RetentionError::from_row_error(HeldRunId::of_held_row(run.clone()), error))
 }
 
 pub(crate) async fn retention_activity(

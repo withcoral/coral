@@ -10,6 +10,7 @@ import {
 import type { ActivityPage } from '@/views/activity/types'
 import { readingWindow, type ActivityViewport } from './activity-live-types'
 import {
+  evictActivityRoot,
   failPage,
   liveRoots,
   loadsAutomatically,
@@ -65,6 +66,7 @@ export type ActivityReadingChange =
   | { kind: 'load'; direction: ActivityListDirection }
   /** A null page is a load that failed. */
   | { kind: 'loaded'; direction: ActivityListDirection; page: ActivityPage | null }
+  | { kind: 'evict'; root: string }
 function conceal(page: ActivityPage): ActivityPage {
   return {
     ...page,
@@ -206,6 +208,9 @@ export function activityObservation(
         set(state, watch({ ...current, visible: change.records }))
       } else if (change.kind === 'load') {
         set(state, { ...current, list: startPage(current.list, change.direction) })
+      } else if (change.kind === 'evict') {
+        const next = evictActivityRoot(current.list, change.root)
+        if (next !== current.list) set(state, watch({ ...current, list: next }))
       } else {
         const next = change.page
           ? receivePage(current.list, change.direction, change.page)
@@ -354,11 +359,28 @@ export function useActivityReader(
     setReader(current)
   }
   const state = useAtomValue(current.atom)
-  const page = activityView(state)
+  const rawPage = activityView(state)
   // A waterfall is read only for the Task or Run the address names.
-  const trace = useActivityTrace(page, traced ? openRoot(page) : null, state.page)
+  const trace = useActivityTrace(rawPage, traced ? openRoot(rawPage) : null, state.page)
+  const confirmedMissingRoot =
+    trace?.store.unavailable &&
+    !trace.store.retry &&
+    !state.page.listUnavailable &&
+    !state.page.rows.some((row) => row.name === trace.store.root) &&
+    state.page.selectedRow?.name !== trace.store.root
+      ? trace.store.root
+      : null
+  const effectiveList = confirmedMissingRoot
+    ? evictActivityRoot(state.list, confirmedMissingRoot)
+    : state.list
+  const page =
+    effectiveList === state.list ? rawPage : activityView({ ...state, list: effectiveList })
+  useEffect(() => {
+    if (confirmedMissingRoot && effectiveList !== state.list)
+      store.set(current.atom, { kind: 'evict', root: confirmedMissingRoot })
+  }, [confirmedMissingRoot, effectiveList, state.list, store, current.atom])
   const firstVisible = state.visible.find((name) =>
-    state.list.rows.some((row) => row.name === name),
+    effectiveList.rows.some((row) => row.name === name),
   )
   const navigation = activityNavigation(page, location.pathname, location.search, {
     anchor: state.followRoot ? null : (firstVisible ?? null),
@@ -378,20 +400,24 @@ export function useActivityReader(
 
   // One page loads at a time per list. A revalidated fetcher repeats an old page, so
   // only the load this list asked for joins it; a newer list's load replaces it.
-  const requested = useRef<{ direction: ActivityListDirection; atom: typeof current.atom }>(
-    undefined,
-  )
+  const requested = useRef<{
+    direction: ActivityListDirection
+    from: string
+    atom: typeof current.atom
+  }>(undefined)
   useEffect(() => {
     if (fetcher.state !== 'idle' || requested.current?.atom !== current.atom) return
-    const { direction } = requested.current
+    const { direction, from } = requested.current
     requested.current = undefined
+    if (store.get(current.atom).list.loading?.from !== from) return
     store.set(current.atom, { kind: 'loaded', direction, page: fetchedActivityPage(fetcher.data) })
   }, [fetcher.state, fetcher.data, store, current.atom])
   const load = (direction: ActivityListDirection) => {
     const latest = store.get(current.atom)
     const next = pageQuery(latest.list, direction)
-    if (!next || requested.current?.atom === current.atom) return
-    requested.current = { direction, atom: current.atom }
+    if (!next || latest.list.loading) return
+    const from = 'after' in next ? next.after : next.before
+    requested.current = { direction, from, atom: current.atom }
     store.set(current.atom, { kind: 'load', direction })
     void fetcher.load(pageHref(latest.page, location.search, next))
   }
@@ -399,9 +425,9 @@ export function useActivityReader(
     available
       ? {
           load: () => load(direction),
-          loading: state.list.loading?.direction === direction,
-          failed: state.list.failed === direction,
-          automatic: loadsAutomatically(state.list),
+          loading: effectiveList.loading?.direction === direction,
+          failed: effectiveList.failed === direction,
+          automatic: loadsAutomatically(effectiveList),
         }
       : null
 
@@ -435,9 +461,9 @@ export function useActivityReader(
     revealRecord,
     trace: trace ?? undefined,
     list: {
-      count: state.list.rows.length,
-      newer: control('newer', state.list.hasNewer),
-      older: control('older', state.list.hasOlder),
+      count: effectiveList.rows.length,
+      newer: control('newer', effectiveList.hasNewer),
+      older: control('older', effectiveList.hasOlder),
     },
     live: {
       connected: state.connected,

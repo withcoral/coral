@@ -13,8 +13,13 @@ pub enum RetentionError {
     #[error("Run was not found")]
     RunNotFound,
     /// A persisted Run row does not decode to the domain model.
-    #[error("database contains corrupt Run data: {0}")]
-    CorruptData(String),
+    #[error("database contains corrupt Run data: {reason}")]
+    CorruptData {
+        /// Safe telemetry identifier of the persisted Run row, when resolved.
+        run_id: Option<HeldRunId>,
+        /// Why the row could not be decoded.
+        reason: String,
+    },
     /// The persistence Adapter rejected the operation.
     #[error(transparent)]
     Database(#[from] coral_db::Error),
@@ -26,7 +31,7 @@ impl RetentionError {
     pub const fn database_error(&self) -> Option<&coral_db::Error> {
         match self {
             Self::Database(error) => Some(error),
-            Self::RunNotFound | Self::CorruptData(_) => None,
+            Self::RunNotFound | Self::CorruptData { .. } => None,
         }
     }
 
@@ -38,15 +43,21 @@ impl RetentionError {
     pub fn into_database_error(self) -> Result<coral_db::Error, Self> {
         match self {
             Self::Database(error) => Ok(error),
-            Self::RunNotFound | Self::CorruptData(_) => Err(self),
+            Self::RunNotFound | Self::CorruptData { .. } => Err(self),
         }
     }
 
-    pub(crate) fn from_row_error(error: crate::Error) -> Self {
-        match error {
-            crate::Error::CorruptData(reason) => Self::CorruptData(reason),
-            crate::Error::Database(error) => Self::Database(error),
-            other => Self::CorruptData(other.to_string()),
+    pub(crate) fn from_row_error(run_id: HeldRunId, error: crate::Error) -> Self {
+        match error.into_database_error() {
+            Ok(error) => Self::Database(error),
+            Err(crate::Error::CorruptData(reason)) => Self::CorruptData {
+                run_id: Some(run_id),
+                reason,
+            },
+            Err(other) => Self::CorruptData {
+                run_id: Some(run_id),
+                reason: other.to_string(),
+            },
         }
     }
 }
@@ -62,12 +73,6 @@ pub fn due_terminal_runs(
     limit: u64,
 ) -> sea_query::SelectStatement {
     run_repository::due_terminal_runs(system, cutoff, after, limit)
-}
-
-/// Safe telemetry identifier for a persisted Run row whose `RunId` parsed.
-#[must_use]
-pub fn telemetry_run_id(id: RunId) -> HeldRunId {
-    HeldRunId::of_held_row(id)
 }
 
 /// Scope-bound retained Run evidence: a terminal Run's read while holding its
@@ -115,22 +120,23 @@ pub async fn hold_in_transaction(
     let held = run_repository::hold_terminal_run(transaction, workspace, run).await?;
     let row = match held {
         Some(held) => held,
-        None => match run_repository::find_exact_in_transaction(transaction, workspace, run)
-            .await
-            .map_err(RetentionError::from_row_error)?
-        {
-            // It ended between the hold and the read, for good: hold it now.
-            Some(ended) if ended.state.is_terminal() => {
-                let Some(held) =
-                    run_repository::hold_terminal_run(transaction, workspace, run).await?
-                else {
-                    return Ok(None);
-                };
-                held
+        None => {
+            match run_repository::find_for_retention_in_transaction(transaction, workspace, run)
+                .await?
+            {
+                // It ended between the hold and the read, for good: hold it now.
+                Some(ended) if ended.state.is_terminal() => {
+                    let Some(held) =
+                        run_repository::hold_terminal_run(transaction, workspace, run).await?
+                    else {
+                        return Ok(None);
+                    };
+                    held
+                }
+                Some(nonterminal) => nonterminal,
+                None => return Ok(None),
             }
-            Some(nonterminal) => nonterminal,
-            None => return Ok(None),
-        },
+        }
     };
     let activity = run_repository::retention_activity(transaction, workspace, run).await?;
     Ok(Some(RunRetentionEvidence {
@@ -163,4 +169,35 @@ pub async fn delete_in_transaction(
         return Err(RetentionError::RunNotFound);
     }
     run_repository::delete_retained_history(transaction, workspace, run).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RetentionError;
+    use crate::RunId;
+    use crate::types::HeldRunId;
+
+    // Catches: `from_row_error` matching `Error::Database` directly and
+    // misclassifying wrapped database failures as `CorruptData`.
+    #[test]
+    fn from_row_error_preserves_wrapped_database_errors_and_held_run_ids() {
+        let held = HeldRunId::of_held_row(RunId::parse("height-word-database-library").unwrap());
+        let wrapped_db = crate::Error::Workspace(coral_workspace::Error::Database(
+            coral_db::Error::WriterBusy,
+        ));
+        assert!(matches!(
+            RetentionError::from_row_error(held.clone(), wrapped_db).database_error(),
+            Some(coral_db::Error::WriterBusy)
+        ));
+
+        let corrupt =
+            RetentionError::from_row_error(held.clone(), crate::Error::CorruptData("bad".into()));
+        assert!(matches!(
+            corrupt,
+            RetentionError::CorruptData {
+                run_id: Some(ref id),
+                ref reason,
+            } if id == &held && reason == "bad"
+        ));
+    }
 }

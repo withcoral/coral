@@ -136,7 +136,7 @@ impl From<coral_run::retention::RetentionError> for Error {
         use coral_run::retention::RetentionError;
         match error {
             RetentionError::RunNotFound => Self::Run(coral_run::Error::RunNotFound),
-            RetentionError::CorruptData(reason) => Self::CorruptData(reason),
+            RetentionError::CorruptData { reason, .. } => Self::CorruptData(reason),
             RetentionError::Database(error) => Self::Database(error),
         }
     }
@@ -252,7 +252,10 @@ mod tests {
         use coral_run::retention::RetentionError;
 
         assert!(matches!(
-            Error::from(RetentionError::CorruptData("row".into())),
+            Error::from(RetentionError::CorruptData {
+                run_id: None,
+                reason: "row".into(),
+            }),
             Error::CorruptData(_)
         ));
         assert!(matches!(

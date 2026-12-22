@@ -105,6 +105,26 @@ export function receivePage(
   }
 }
 
+/** Clears an in-flight page load whose anchor left the edge it continued from. */
+function withValidLoading(list: ActivityList): ActivityList {
+  if (!list.loading) return list
+  return list.loading.from === edge(list, list.loading.direction)
+    ? list
+    : { ...list, loading: null }
+}
+
+/** Removes a confirmed missing root and its branch, clearing any invalidated edge load. */
+export function evictActivityRoot(list: ActivityList, name: string): ActivityList {
+  const hasRow = list.rows.some((row) => row.name === name)
+  const hasBranch = name in list.branches
+  if (!hasRow && !hasBranch) return list
+  const rows = hasRow ? list.rows.filter((row) => row.name !== name) : list.rows
+  const branches = hasBranch
+    ? Object.fromEntries(Object.entries(list.branches).filter(([parent]) => parent !== name))
+    : list.branches
+  return withValidLoading({ ...list, rows, branches })
+}
+
 /**
  * Joins a fresh read of loaded records: a live snapshot or a loader page.
  *
@@ -115,17 +135,22 @@ export function receivePage(
  * because the page belongs to another part of the history.
  *
  * A merge never reorders loaded records, and drops a loaded record only when
- * Coral explicitly reports it unavailable.
+ * Coral confirms it missing: an explicit unavailable signal, omission from a
+ * watched set, or omission inside a contiguous page's covered span.
  */
 export function mergeActivityPage(
   list: ActivityList,
   page: ActivityPage,
   { retained }: { retained: boolean },
 ): ActivityList | null {
+  if (page.listUnavailable) return null
   const fresh = new Set(page.rows.map((row) => row.name))
+  const omittedInSpan = new Set<string>()
   const unavailableRoot = (name: string) =>
     !fresh.has(name) &&
-    ((page.unavailable && page.selected === name) || Boolean(page.branches[name]?.unavailable))
+    ((page.unavailable && page.selected === name) ||
+      Boolean(page.branches[name]?.unavailable) ||
+      omittedInSpan.has(name))
   let rows = refreshed(list.rows, page)
   let { hasNewer, hasOlder } = list
   if (!retained && page.rows.length) {
@@ -133,8 +158,16 @@ export function mergeActivityPage(
     const shared = page.rows.filter((row) => loaded.has(row.name))
     if (!shared.length) {
       if (page.hasBefore || list.hasNewer) return null
-      rows = [...page.rows, ...rows]
+      rows = page.hasAfter ? [...page.rows, ...rows] : [...page.rows]
     } else {
+      const firstSharedIdx = list.rows.findIndex((row) => row.name === shared[0]!.name)
+      const lastSharedIdx = list.rows.findIndex((row) => row.name === shared.at(-1)!.name)
+      const spanStart = page.hasBefore ? firstSharedIdx : 0
+      const spanEnd = !page.hasBefore && !page.hasAfter ? list.rows.length - 1 : lastSharedIdx
+      for (let idx = spanStart; idx <= spanEnd; idx++) {
+        const candidate = list.rows[idx]!.name
+        if (!fresh.has(candidate)) omittedInSpan.add(candidate)
+      }
       // Each new record goes next to its nearest loaded neighbour in the page.
       const before = new Map<string, ActivityRow[]>()
       const after: ActivityRow[] = []
@@ -158,11 +191,15 @@ export function mergeActivityPage(
     if (rows.at(-1)?.name === page.rows.at(-1)!.name) hasOlder = page.hasAfter
   }
   rows = rows.filter((row) => !unavailableRoot(row.name))
+  if (!rows.length) {
+    if (!page.hasBefore) hasNewer = false
+    if (!page.hasAfter) hasOlder = false
+  }
   const expanded = new Set(page.expanded)
   const branches = Object.fromEntries(
     Object.entries({ ...list.branches, ...page.branches }).filter(([name]) => expanded.has(name)),
   )
-  return { ...list, rows, branches, hasNewer, hasOlder }
+  return withValidLoading({ ...list, rows, branches, hasNewer, hasOlder })
 }
 
 /** Whether reaching an end of the list loads the next page without a click. */

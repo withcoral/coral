@@ -457,6 +457,9 @@ export function rootOf(row: ActivityRow): string {
   return row.kind === 'invocation' || row.kind === 'output' ? row.run : row.name
 }
 
+/** Whether `name` is a Workspace Task resource name (`workspaces/{w}/tasks/{t}`). */
+export const isTaskName = (name: string) => /^workspaces\/[^/]+\/tasks\/[^/]+$/.test(name)
+
 /**
  * The top-level record whose waterfall shows: the one the selected record sits under,
  * else the top-level record that was expanded last. Null when the address names neither.
@@ -464,19 +467,17 @@ export function rootOf(row: ActivityRow): string {
 export function openRoot(page: ActivityPage): string | null {
   if (page.selectedRow) return rootOf(page.selectedRow)
   if (page.unavailable && page.selected) {
-    return /\/tasks\/[^/]+$/.test(page.selected) && page.expanded.includes(page.selected)
-      ? page.selected
-      : null
+    return isTaskName(page.selected) && page.expanded.includes(page.selected) ? page.selected : null
   }
   const listed = new Set(page.rows.map((row) => row.name))
   const children = new Set(
     Object.values(page.branches).flatMap((branch) => branch.rows.map((row) => row.name)),
   )
-  const tasks = page.expanded.some((name) => /\/tasks\/[^/]+$/.test(name))
+  const tasks = page.expanded.some(isTaskName)
   return (
     page.expanded.findLast(
       (name) =>
-        /\/tasks\/[^/]+$/.test(name) ||
+        isTaskName(name) ||
         listed.has(name) ||
         // A Run the list does not hold is top-level only when no Task is open with it.
         (!children.has(name) && !tasks),

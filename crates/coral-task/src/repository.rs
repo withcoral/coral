@@ -24,27 +24,6 @@ enum TaskRecords {
     LastActivityAtUnixNanos,
 }
 
-#[derive(Iden)]
-enum SubAgentRecords {
-    Table,
-    Id,
-    WorkspaceId,
-    TaskId,
-}
-
-#[derive(Iden)]
-enum SubAgentTurns {
-    Table,
-    WorkspaceId,
-    SubAgentId,
-    State,
-    Answer,
-    Failure,
-    LeaseExpiresAtUnixNanos,
-    StartedAtUnixNanos,
-    EndedAtUnixNanos,
-}
-
 #[derive(Debug, FromRow)]
 struct TaskRow {
     id: String,
@@ -256,7 +235,6 @@ pub(super) enum DueUnit {
         task: Result<(WorkspaceId, TaskId), Error>,
     },
     StandaloneRun {
-        telemetry_id: Option<coral_run::HeldRunId>,
         run: Result<(WorkspaceId, coral_run::RunId), Error>,
     },
     AssociatedRun,
@@ -301,18 +279,17 @@ impl DueCandidateRow {
         } else if self.associated != 0 {
             DueUnit::AssociatedRun
         } else {
-            let parsed_id = coral_run::RunId::parse(&self.id).ok();
-            let telemetry_id = parsed_id
-                .clone()
-                .map(coral_run::retention::telemetry_run_id);
-            let run = match (WorkspaceId::parse(&self.workspace_id), parsed_id) {
-                (Ok(workspace), Some(run)) => Ok((workspace, run)),
+            let run = match (
+                WorkspaceId::parse(&self.workspace_id),
+                coral_run::RunId::parse(&self.id),
+            ) {
+                (Ok(workspace), Ok(run)) => Ok((workspace, run)),
                 (Err(_), _) => Err(Error::CorruptData(
                     "Run has invalid Workspace identity".into(),
                 )),
-                (_, None) => Err(Error::CorruptData("Run has invalid identity".into())),
+                (_, Err(_)) => Err(Error::CorruptData("Run has invalid identity".into())),
             };
-            DueUnit::StandaloneRun { telemetry_id, run }
+            DueUnit::StandaloneRun { run }
         };
         DueCandidate {
             due_at: self.due_at,
@@ -495,164 +472,6 @@ pub(super) async fn retention_group(
         .await?;
     row.map(|row| Ok((row.task.decode()?, row.last_activity_at_unix_nanos)))
         .transpose()
-}
-
-pub(super) struct SubAgentTurnEvidence {
-    /// Highest `lease_expires_at` among `running` Turns of this Task, if any.
-    pub(super) latest_running_lease_expires_at: Option<UnixNanos>,
-    /// Highest `started_at` or `ended_at` across all Turns of this Task.
-    pub(super) latest_turn_timestamp: Option<UnixNanos>,
-}
-
-fn sub_agent_turns_join() -> sea_query::SimpleExpr {
-    Expr::col((SubAgentTurns::Table, SubAgentTurns::WorkspaceId))
-        .equals((SubAgentRecords::Table, SubAgentRecords::WorkspaceId))
-        .and(
-            Expr::col((SubAgentTurns::Table, SubAgentTurns::SubAgentId))
-                .equals((SubAgentRecords::Table, SubAgentRecords::Id)),
-        )
-}
-
-async fn reject_corrupt_sub_agent_turns(
-    transaction: &mut coral_db::Transaction<'_>,
-    workspace: &WorkspaceId,
-    task: &TaskId,
-) -> Result<(), Error> {
-    let state = Expr::col((SubAgentTurns::Table, SubAgentTurns::State));
-    let answer = Expr::col((SubAgentTurns::Table, SubAgentTurns::Answer));
-    let failure = Expr::col((SubAgentTurns::Table, SubAgentTurns::Failure));
-    let valid_turn_state = Condition::any()
-        .add(
-            state
-                .clone()
-                .is_in(["running", "canceled", "interrupted"])
-                .and(answer.clone().is_null())
-                .and(failure.clone().is_null()),
-        )
-        .add(
-            state
-                .clone()
-                .eq("completed")
-                .and(answer.clone().is_not_null())
-                .and(failure.clone().is_null()),
-        )
-        .add(
-            state
-                .eq("failed")
-                .and(answer.is_null())
-                .and(failure.is_not_null()),
-        );
-    let corrupt: Option<(i32,)> = transaction
-        .fetch_optional(
-            Query::select()
-                .expr(Expr::val(1_i32))
-                .from(SubAgentTurns::Table)
-                .inner_join(SubAgentRecords::Table, sub_agent_turns_join())
-                .and_where(
-                    Expr::col((SubAgentRecords::Table, SubAgentRecords::WorkspaceId))
-                        .eq(workspace.to_string()),
-                )
-                .and_where(
-                    Expr::col((SubAgentRecords::Table, SubAgentRecords::TaskId))
-                        .eq(task.to_string()),
-                )
-                .cond_where(valid_turn_state.not())
-                .limit(1)
-                .to_owned(),
-        )
-        .await?;
-    if corrupt.is_some() {
-        return Err(Error::CorruptData(
-            "Sub-agent Turn has invalid persisted state".into(),
-        ));
-    }
-    Ok(())
-}
-
-/// Validates persisted Turn state encoding for `task`, holds its `running`
-/// Turn rows (at most one per Sub-agent) exclusively, and summarizes its
-/// historical Turn timestamps in bounded SQL without loading ended Turn rows.
-pub(super) async fn hold_sub_agent_turn_evidence(
-    transaction: &mut coral_db::Transaction<'_>,
-    workspace: &WorkspaceId,
-    task: &TaskId,
-) -> Result<SubAgentTurnEvidence, Error> {
-    reject_corrupt_sub_agent_turns(transaction, workspace, task).await?;
-
-    let running: Vec<(Option<UnixNanos>, UnixNanos)> = transaction
-        .fetch_all_locked(
-            Query::select()
-                .column((SubAgentTurns::Table, SubAgentTurns::StartedAtUnixNanos))
-                .column((SubAgentTurns::Table, SubAgentTurns::LeaseExpiresAtUnixNanos))
-                .from(SubAgentTurns::Table)
-                .inner_join(SubAgentRecords::Table, sub_agent_turns_join())
-                .and_where(
-                    Expr::col((SubAgentRecords::Table, SubAgentRecords::WorkspaceId))
-                        .eq(workspace.to_string()),
-                )
-                .and_where(
-                    Expr::col((SubAgentRecords::Table, SubAgentRecords::TaskId))
-                        .eq(task.to_string()),
-                )
-                .and_where(Expr::col((SubAgentTurns::Table, SubAgentTurns::State)).eq("running"))
-                .to_owned(),
-            coral_db::RowLock::Exclusive,
-        )
-        .await?;
-
-    // A passive poll that notices a lapsed Turn marks it `interrupted` at poll
-    // time (`ended_at > lease_expires_at`), whereas active endings happen while
-    // the Turn holds its lease. Cap passive interruptions at `lease_expires_at`
-    // so history reads cannot extend Task retention.
-    let ended_at_col = Expr::col((SubAgentTurns::Table, SubAgentTurns::EndedAtUnixNanos));
-    let lease_col = Expr::col((SubAgentTurns::Table, SubAgentTurns::LeaseExpiresAtUnixNanos));
-    let active_ended_at: Expr = Expr::case(
-        Expr::col((SubAgentTurns::Table, SubAgentTurns::State))
-            .eq("interrupted")
-            .and(ended_at_col.clone().gt(lease_col.clone())),
-        lease_col,
-    )
-    .finally(ended_at_col)
-    .into();
-    let ended: Option<(Option<UnixNanos>, Option<UnixNanos>)> = transaction
-        .fetch_optional(
-            Query::select()
-                .expr(Expr::col((SubAgentTurns::Table, SubAgentTurns::StartedAtUnixNanos)).max())
-                .expr(active_ended_at.max())
-                .from(SubAgentTurns::Table)
-                .inner_join(SubAgentRecords::Table, sub_agent_turns_join())
-                .and_where(
-                    Expr::col((SubAgentRecords::Table, SubAgentRecords::WorkspaceId))
-                        .eq(workspace.to_string()),
-                )
-                .and_where(
-                    Expr::col((SubAgentRecords::Table, SubAgentRecords::TaskId))
-                        .eq(task.to_string()),
-                )
-                .and_where(Expr::col((SubAgentTurns::Table, SubAgentTurns::State)).ne("running"))
-                .to_owned(),
-        )
-        .await?;
-
-    let mut latest_running_lease_expires_at: Option<UnixNanos> = None;
-    let mut latest_turn_timestamp: Option<UnixNanos> = None;
-    let observe = |slot: &mut Option<UnixNanos>, instant: Option<UnixNanos>| {
-        if let Some(instant) = instant {
-            *slot = Some(slot.map_or(instant, |prev| Ord::max(prev, instant)));
-        }
-    };
-    for (started_at, lease_expires_at) in running {
-        observe(&mut latest_running_lease_expires_at, Some(lease_expires_at));
-        observe(&mut latest_turn_timestamp, started_at);
-    }
-    if let Some((max_started, max_ended)) = ended {
-        observe(&mut latest_turn_timestamp, max_started);
-        observe(&mut latest_turn_timestamp, max_ended);
-    }
-    Ok(SubAgentTurnEvidence {
-        latest_running_lease_expires_at,
-        latest_turn_timestamp,
-    })
 }
 
 pub(super) async fn delete_group(

@@ -566,57 +566,37 @@ async fn task_groups_and_standalone_runs_follow_their_clocks_and_activity_rules(
     assert!(!run_exists(&fixture, &fixture.workspace, &spinning_run).await);
 }
 
-async fn seed_running_sub_agent_turn(
-    fixture: &Fixture,
-    sub_agent_id: &str,
-    turn_id: &str,
-    task_id: &TaskId,
-    started_at: UnixNanos,
-    lease_expires_at: UnixNanos,
-) {
-    for statement in [
-        format!(
-            "INSERT INTO sub_agent_records (id, workspace_id, task_id, principal_id, principal_kind) \
-             VALUES ('{sub_agent_id}', '{}', '{task_id}', '{}', 'user')",
-            fixture.workspace,
-            fixture.actor.principal().id().as_str(),
-        ),
-        format!(
-            "INSERT INTO sub_agent_turns (id, workspace_id, sub_agent_id, turn_number, state, started_at_unix_nanos, lease_expires_at_unix_nanos) \
-             VALUES ('{turn_id}', '{}', '{sub_agent_id}', 1, 'running', {}, {})",
-            fixture.workspace,
-            started_at.get(),
-            lease_expires_at.get(),
-        ),
-    ] {
-        fixture
-            .test_database
-            .execute_fixture_sql(&statement)
-            .await
-            .unwrap();
+#[derive(Default)]
+struct StubSubAgentRetention {
+    states:
+        std::sync::Mutex<std::collections::HashMap<TaskId, Result<SubAgentTurnEvidence, String>>>,
+}
+
+impl StubSubAgentRetention {
+    fn set(&self, task: &TaskId, outcome: Result<SubAgentTurnEvidence, &str>) {
+        self.states
+            .lock()
+            .unwrap()
+            .insert(task.clone(), outcome.map_err(str::to_owned));
     }
 }
 
-async fn renew_sub_agent_turn_lease(fixture: &Fixture, turn_id: &str, lease_expires_at: UnixNanos) {
-    fixture
-        .test_database
-        .execute_fixture_sql(&format!(
-            "UPDATE sub_agent_turns SET lease_expires_at_unix_nanos = {} WHERE id = '{turn_id}'",
-            lease_expires_at.get()
-        ))
-        .await
-        .unwrap();
-}
-
-async fn complete_sub_agent_turn(fixture: &Fixture, turn_id: &str, ended_at: UnixNanos) {
-    fixture
-        .test_database
-        .execute_fixture_sql(&format!(
-            "UPDATE sub_agent_turns SET state = 'completed', answer = 'done', ended_at_unix_nanos = {} WHERE id = '{turn_id}'",
-            ended_at.get()
-        ))
-        .await
-        .unwrap();
+impl SubAgentRetention for StubSubAgentRetention {
+    fn hold_turn_evidence<'a, 'tx>(
+        &'a self,
+        _transaction: &'a mut coral_db::Transaction<'tx>,
+        _workspace: &'a coral_workspace::WorkspaceId,
+        task: &'a TaskId,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<SubAgentTurnEvidence, Error>> + Send + 'a>,
+    > {
+        let outcome = match self.states.lock().unwrap().get(task).cloned() {
+            Some(Ok(evidence)) => Ok(evidence),
+            Some(Err(reason)) => Err(Error::CorruptData(reason)),
+            None => Ok(SubAgentTurnEvidence::default()),
+        };
+        Box::pin(async move { outcome })
+    }
 }
 
 // Catches: `expire_group` deleting a Task group while a Sub-agent Turn holds an
@@ -626,6 +606,8 @@ async fn complete_sub_agent_turn(fixture: &Fixture, turn_id: &str, ended_at: Uni
 async fn sub_agent_turns_protect_while_running_and_extend_group_clock_until_lapsed_or_ended() {
     let clock = ManualClock::starting_at(START);
     let fixture = Fixture::at(Arc::new(clock.clone())).await;
+    let sub_agents = Arc::new(StubSubAgentRetention::default());
+    fixture.tasks.set_sub_agent_retention(sub_agents.clone());
 
     let active_task =
         start_task_at(&fixture, &clock, &fixture.workspace, "Active Turn", START).await;
@@ -636,24 +618,20 @@ async fn sub_agent_turns_protect_while_running_and_extend_group_clock_until_laps
     let active_lease = due_from_start.checked_add(Duration::from_secs(30)).unwrap();
     let crashed_lease = START.checked_add(Duration::from_secs(30)).unwrap();
 
-    seed_running_sub_agent_turn(
-        &fixture,
-        "sa-active",
-        "turn-active",
+    sub_agents.set(
         active_task.id(),
-        START,
-        active_lease,
-    )
-    .await;
-    seed_running_sub_agent_turn(
-        &fixture,
-        "sa-crashed",
-        "turn-crashed",
+        Ok(SubAgentTurnEvidence {
+            latest_running_lease_expires_at: Some(active_lease),
+            latest_turn_timestamp: Some(START),
+        }),
+    );
+    sub_agents.set(
         crashed_task.id(),
-        START,
-        crashed_lease,
-    )
-    .await;
+        Ok(SubAgentTurnEvidence {
+            latest_running_lease_expires_at: Some(crashed_lease),
+            latest_turn_timestamp: Some(START),
+        }),
+    );
 
     // At START + 30d: `active_task` has an unexpired Turn lease, and `crashed_task`
     // lapsed at START + 30s (so it is 30s short of its 30-day window).
@@ -670,7 +648,13 @@ async fn sub_agent_turns_protect_while_running_and_extend_group_clock_until_laps
     // (whose lease is renewed past `crashed_due`) still survives.
     let crashed_due = crashed_lease.checked_add(HISTORY_RETENTION).unwrap();
     let renewed_lease = crashed_due.checked_add(Duration::from_secs(30)).unwrap();
-    renew_sub_agent_turn_lease(&fixture, "turn-active", renewed_lease).await;
+    sub_agents.set(
+        active_task.id(),
+        Ok(SubAgentTurnEvidence {
+            latest_running_lease_expires_at: Some(renewed_lease),
+            latest_turn_timestamp: Some(START),
+        }),
+    );
     assert_eq!(
         fixture
             .tasks
@@ -686,9 +670,15 @@ async fn sub_agent_turns_protect_while_running_and_extend_group_clock_until_laps
     assert!(!task_exists(&fixture, &fixture.workspace, crashed_task.id()).await);
     assert!(task_exists(&fixture, &fixture.workspace, active_task.id()).await);
 
-    // Complete `turn-active` at `turn_ended_at`: it gets a full 30 days from `turn_ended_at`.
+    // Complete `active_task`'s Turn at `turn_ended_at`: it gets a full 30 days from `turn_ended_at`.
     let turn_ended_at = crashed_due.checked_add(Duration::from_mins(5)).unwrap();
-    complete_sub_agent_turn(&fixture, "turn-active", turn_ended_at).await;
+    sub_agents.set(
+        active_task.id(),
+        Ok(SubAgentTurnEvidence {
+            latest_running_lease_expires_at: None,
+            latest_turn_timestamp: Some(turn_ended_at),
+        }),
+    );
     let active_due = turn_ended_at.checked_add(HISTORY_RETENTION).unwrap();
     let before_active_due = active_due.checked_sub(Duration::from_nanos(1)).unwrap();
     assert_eq!(
@@ -710,12 +700,14 @@ async fn sub_agent_turns_protect_while_running_and_extend_group_clock_until_laps
     assert!(!task_exists(&fixture, &fixture.workspace, active_task.id()).await);
 }
 
-// Catches: `expire_group` treating an unknown `sub_agent_turns.state` as ended
-// and cascade-deleting a corrupt Task group instead of failing closed.
+// Catches: `expire_group` swallowing `CorruptData` from the Sub-agent retention
+// facet as ended history and cascade-deleting a corrupt Task group.
 #[tokio::test]
 async fn corrupt_sub_agent_turn_state_fails_closed_and_skips_task_group() {
     let clock = ManualClock::starting_at(START);
     let fixture = Fixture::at(Arc::new(clock.clone())).await;
+    let sub_agents = Arc::new(StubSubAgentRetention::default());
+    fixture.tasks.set_sub_agent_retention(sub_agents.clone());
 
     let corrupt_task =
         start_task_at(&fixture, &clock, &fixture.workspace, "Corrupt Turn", START).await;
@@ -724,20 +716,10 @@ async fn corrupt_sub_agent_turn_state_fails_closed_and_skips_task_group() {
         start_task_at(&fixture, &clock, &fixture.workspace, "Valid Task", valid_at).await;
 
     let lapsed_lease = START.checked_add(Duration::from_secs(30)).unwrap();
-    seed_running_sub_agent_turn(
-        &fixture,
-        "sa-corrupt",
-        "turn-corrupt",
+    sub_agents.set(
         corrupt_task.id(),
-        START,
-        lapsed_lease,
-    )
-    .await;
-    fixture
-        .test_database
-        .execute_fixture_sql("UPDATE sub_agent_turns SET state = 'bogus' WHERE id = 'turn-corrupt'")
-        .await
-        .unwrap();
+        Err("Sub-agent Turn has invalid persisted state"),
+    );
 
     let pass_time = lapsed_lease.checked_add(HISTORY_RETENTION).unwrap();
     assert!(matches!(
@@ -757,6 +739,89 @@ async fn corrupt_sub_agent_turn_state_fails_closed_and_skips_task_group() {
     );
     assert!(task_exists(&fixture, &fixture.workspace, corrupt_task.id()).await);
     assert!(!task_exists(&fixture, &fixture.workspace, valid_task.id()).await);
+}
+
+// Catches: `record_open_activity_in_transaction` reading the clock before
+// acquiring locks, letting an Agent Registration that expired during the lock
+// wait authorize activity or extend Task retention.
+#[tokio::test]
+async fn record_open_activity_rechecks_authority_after_lock_wait_without_extending_retention() {
+    let clock = ManualClock::starting_at(START);
+    let fixture = Fixture::at(Arc::new(clock.clone())).await;
+    let expiry = START.checked_add(Duration::from_secs(10)).unwrap();
+    let agent = expiring_agent(&fixture, START, expiry).await;
+    let goal = fixture
+        .tasks
+        .start(
+            &agent,
+            &fixture.workspace,
+            TaskIntent::parse("Agent Task").unwrap(),
+            START,
+        )
+        .await
+        .unwrap();
+
+    fixture
+        .tasks
+        .retention_control
+        .arm(Checkpoint::OpenActivityLocked);
+    let tasks = fixture.tasks.clone();
+    let workspace = fixture.workspace.clone();
+    let goal_id = goal.id().clone();
+    let attempt_clock = clock.clone();
+    let mut attempt = tokio::spawn(async move {
+        let mut tx = tasks.database.begin().await.unwrap();
+        let res = tasks
+            .record_open_activity_in_transaction(
+                &mut tx,
+                &agent,
+                &workspace,
+                &goal_id,
+                &attempt_clock,
+            )
+            .await;
+        if res.is_ok() {
+            tx.commit().await.unwrap();
+        }
+        res
+    });
+
+    fixture
+        .tasks
+        .retention_control
+        .reached_by(&mut attempt)
+        .await;
+    clock.set(expiry);
+    fixture.tasks.retention_control.release.notify_one();
+
+    let refused = attempt
+        .await
+        .unwrap()
+        .expect_err("expired Registration after lock acquisition must be refused");
+    assert!(
+        matches!(
+            refused,
+            Error::Workspace(coral_workspace::Error::AgentRegistrationExpired)
+        ),
+        "{refused:?}"
+    );
+
+    // Retention expires `goal` at `START + 30d`, proving the refused probe did
+    // not advance `last_activity_at` to `expiry`.
+    let due_at_start = START.checked_add(HISTORY_RETENTION).unwrap();
+    assert_eq!(
+        fixture
+            .tasks
+            .expire_history(due_at_start, 10)
+            .await
+            .unwrap(),
+        ExpiredHistory {
+            groups: 1,
+            standalone_runs: 0,
+            reached_bound: false,
+        }
+    );
+    assert!(!task_exists(&fixture, &fixture.workspace, goal.id()).await);
 }
 
 #[tokio::test]
@@ -882,6 +947,8 @@ async fn measure_single_pass_statements(
 ) -> (u64, Fixture, TaskId, coral_run::RunId, UnixNanos) {
     let clock = ManualClock::starting_at(START);
     let fixture = Fixture::at(Arc::new(clock.clone())).await;
+    let sub_agents = Arc::new(StubSubAgentRetention::default());
+    fixture.tasks.set_sub_agent_retention(sub_agents.clone());
     let host_task = start_task_at(
         &fixture,
         &clock,
@@ -890,13 +957,6 @@ async fn measure_single_pass_statements(
         START,
     )
     .await;
-    let spinning = fixture
-        .commands
-        .submit(&fixture.call(&host_task, "Keep active"), SPINS, 60_000)
-        .await
-        .unwrap()
-        .run_id()
-        .clone();
 
     for index in 0..skipped_count {
         let at = START
@@ -945,6 +1005,28 @@ async fn measure_single_pass_statements(
     .await;
     let pass_time = tail_at.checked_add(HISTORY_RETENTION).unwrap();
 
+    // Protect `host_task` at `START` via an active Sub-agent Turn lease rather
+    // than a live background spinning Run so no background worker lease renewal
+    // races the statement-count measurement.
+    fixture
+        .test_database
+        .execute_fixture_sql(&format!(
+            "UPDATE task_records SET last_activity_at_unix_nanos = {} WHERE id = '{}'",
+            START.get(),
+            host_task.id()
+        ))
+        .await
+        .unwrap();
+    sub_agents.set(
+        host_task.id(),
+        Ok(SubAgentTurnEvidence {
+            latest_running_lease_expires_at: Some(
+                pass_time.checked_add(Duration::from_secs(60)).unwrap(),
+            ),
+            latest_turn_timestamp: Some(START),
+        }),
+    );
+
     let before = fixture.test_database.statements_sent();
     let first = fixture.tasks.expire_history(pass_time, 1).await.unwrap();
     let sent = fixture.test_database.statements_sent() - before;
@@ -959,30 +1041,7 @@ async fn measure_single_pass_statements(
     assert!(task_exists(&fixture, &fixture.workspace, valid_task.id()).await);
     assert!(run_exists(&fixture, &fixture.workspace, &valid_run).await);
 
-    // Leave the spinning Run stopped only after the caller finishes draining.
-    let _ = spinning;
     (sent, fixture, valid_task.id().clone(), valid_run, pass_time)
-}
-
-async fn cancel_nonterminal_runs(fixture: &Fixture) {
-    for raw_id in fixture.run_ids().await {
-        let run_id = coral_run::RunId::parse(&raw_id).unwrap();
-        if !fixture
-            .runs
-            .observe(
-                &fixture.actor,
-                &fixture.workspace,
-                &run_id,
-                &coral_run::RunObservation::immediate(None, 1).unwrap(),
-            )
-            .await
-            .unwrap()
-            .state()
-            .is_terminal()
-        {
-            fixture.cancel(&run_id).await;
-        }
-    }
 }
 
 // Catches: a bounded pass scanning every skipped Task or associated Run in one call,
@@ -1071,9 +1130,6 @@ async fn bounded_pass_caps_statements_resumes_past_skipped_rows_and_orders_ids_b
         task_exists(&small_fixture, &small_fixture.workspace, &second_tie).await,
         "lexicographically smaller ID must expire before larger ID at equal timestamp"
     );
-
-    cancel_nonterminal_runs(&small_fixture).await;
-    cancel_nonterminal_runs(&large_fixture).await;
 }
 
 async fn corrupt_head_rows(

@@ -107,14 +107,13 @@ impl SubAgents {
         let task_id = repository::task_id(&mut transaction, workspace_id, sub_agent_id)
             .await?
             .ok_or(Error::SubAgentNotFound)?;
-        let now = self.clock.now();
         self.tasks
             .record_open_activity_in_transaction(
                 &mut transaction,
                 actor,
                 workspace_id,
                 &task_id,
-                now,
+                &*self.clock,
             )
             .await?;
         if !repository::add_unread_message(&mut transaction, workspace_id, turn_id, message).await?
@@ -138,15 +137,14 @@ impl SubAgents {
         let mut transaction = self.database.begin().await?;
         let task_id = repository::task_id(&mut transaction, workspace_id, sub_agent_id).await?;
         let task_id = task_id.ok_or(Error::SubAgentNotFound)?;
-        let now = self.clock.now();
-        let task = self
+        let (task, now) = self
             .tasks
             .record_open_activity_in_transaction(
                 &mut transaction,
                 actor,
                 workspace_id,
                 &task_id,
-                now,
+                &*self.clock,
             )
             .await?;
         let turn_number =

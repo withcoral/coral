@@ -915,3 +915,139 @@ async fn polling_a_lapsed_sub_agent_turn_does_not_extend_task_retention() {
     ));
     release.send(()).unwrap();
 }
+
+async fn seed_turn_row(
+    lead: &Lead,
+    sa_id: &str,
+    turn_id: &str,
+    task_id: &TaskId,
+    state: &str,
+    started_at: UnixNanos,
+    lease_expires_at: UnixNanos,
+) {
+    for sql in [
+        format!(
+            "INSERT INTO sub_agent_records (id, workspace_id, task_id, principal_id, principal_kind) \
+             VALUES ('{sa_id}', '{}', '{task_id}', '{}', 'user')",
+            lead.workspace_id,
+            lead.actor.principal().id().as_str(),
+        ),
+        format!(
+            "INSERT INTO sub_agent_turns (id, workspace_id, sub_agent_id, turn_number, state, started_at_unix_nanos, lease_expires_at_unix_nanos) \
+             VALUES ('{turn_id}', '{}', '{sa_id}', 1, '{state}', {}, {})",
+            lead.workspace_id,
+            started_at.get(),
+            lease_expires_at.get(),
+        ),
+    ] {
+        lead.fixture.execute_fixture_sql(&sql).await.unwrap();
+    }
+}
+
+// Catches: `hold_task_turn_evidence` missing later keyset pages when a Task
+// holds more running Turns than one lock page (64) or treating an unknown
+// persisted `sub_agent_turns.state` as ended and cascade-deleting the group.
+#[tokio::test]
+async fn sub_agent_retention_pages_running_turns_and_fails_closed_on_corrupt_turn_state() {
+    let lead = Lead::new_with_manual_module_clock().await;
+    let start_at = NOON;
+
+    let paged_task = start_lead_task(&lead, "Many running Sub-agent Turns", start_at).await;
+    let corrupt_at = start_at.checked_add(Duration::from_secs(1)).unwrap();
+    let corrupt_task = start_lead_task(&lead, "Corrupt Sub-agent Turn", corrupt_at).await;
+
+    let early_lease = start_at.checked_add(Duration::from_secs(30)).unwrap();
+    let late_lease = start_at
+        .checked_add(coral_task::HISTORY_RETENTION)
+        .unwrap()
+        .checked_add(Duration::from_secs(60))
+        .unwrap();
+
+    // Seed 70 running Turns (> 64 page size); only the highest-ID Turn on page 2
+    // holds `late_lease`, proving keyset paging reads and locks past page 1.
+    for idx in 0..70_u32 {
+        let lease = if idx == 69 { late_lease } else { early_lease };
+        let (sa_id, turn_id) = (format!("sa-page-{idx:03}"), format!("turn-page-{idx:03}"));
+        seed_turn_row(
+            &lead,
+            &sa_id,
+            &turn_id,
+            &paged_task,
+            "running",
+            start_at,
+            lease,
+        )
+        .await;
+    }
+    seed_turn_row(
+        &lead,
+        "sa-corrupt",
+        "turn-corrupt",
+        &corrupt_task,
+        "bogus",
+        corrupt_at,
+        early_lease,
+    )
+    .await;
+
+    // At `(start_at + 30s) + 30d`: page 1's 64 leases have all lapsed by 30d,
+    // so only page 2's `turn-page-069` (`late_lease`) protects `paged_task`,
+    // while `corrupt_task` fails closed (`CorruptData`) and is skipped.
+    let after_early_leases = early_lease
+        .checked_add(coral_task::HISTORY_RETENTION)
+        .unwrap();
+    assert!(matches!(
+        lead.modules
+            .tasks
+            .expire_group(&lead.workspace_id, &corrupt_task, after_early_leases)
+            .await,
+        Err(coral_task::Error::CorruptData(_))
+    ));
+    assert_eq!(
+        lead.modules
+            .tasks
+            .expire_history(after_early_leases, 500)
+            .await
+            .unwrap(),
+        coral_task::ExpiredHistory::default()
+    );
+    lead.modules
+        .tasks
+        .get(&lead.actor, &lead.workspace_id, &paged_task)
+        .await
+        .unwrap();
+    lead.modules
+        .tasks
+        .get(&lead.actor, &lead.workspace_id, &corrupt_task)
+        .await
+        .unwrap();
+
+    // Once `late_lease + 30d` passes, `paged_task` expires while `corrupt_task` remains untouched.
+    let after_late_lease = late_lease
+        .checked_add(coral_task::HISTORY_RETENTION)
+        .unwrap();
+    assert_eq!(
+        lead.modules
+            .tasks
+            .expire_history(after_late_lease, 500)
+            .await
+            .unwrap(),
+        coral_task::ExpiredHistory {
+            groups: 1,
+            standalone_runs: 0,
+            reached_bound: false,
+        }
+    );
+    assert!(matches!(
+        lead.modules
+            .tasks
+            .get(&lead.actor, &lead.workspace_id, &paged_task)
+            .await,
+        Err(coral_task::Error::TaskNotFound)
+    ));
+    lead.modules
+        .tasks
+        .get(&lead.actor, &lead.workspace_id, &corrupt_task)
+        .await
+        .unwrap();
+}
