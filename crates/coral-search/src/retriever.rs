@@ -69,7 +69,7 @@ pub(crate) struct ToolRef {
 /// Private Tools or a Shared Tool of the Workspace.
 #[derive(Clone)]
 pub(crate) struct AuthoredToolRef {
-    material: AuthoredToolSearchMaterial,
+    material: Arc<AuthoredToolSearchMaterial>,
     call_path: CallPath,
 }
 
@@ -216,13 +216,14 @@ pub(crate) enum Hydrated {
 #[derive(Default)]
 pub(crate) struct RequestCache {
     rules: Option<Arc<ExactToolRules>>,
-    active_providers: Option<Arc<[Arc<ActiveProvider>]>>,
-    discoverable: HashMap<ProviderCallRoot, bool>,
+    /// Each Active Provider, and whether the caller discovers it once checked.
+    active_providers: Option<Vec<(Arc<ActiveProvider>, Option<bool>)>>,
     authored_providers: HashMap<AuthoredToolKind, Option<Arc<coral_provider::Provider>>>,
-    authored_tools: HashMap<AuthoredToolKind, Arc<[AuthoredToolSearchMaterial]>>,
-    /// Every Call Path listed under a Call Root, `None` for a root the caller
-    /// cannot search. `suggestion` fills it.
-    pub(crate) suggestion_paths: HashMap<ProviderCallRoot, Option<Arc<[CallPath]>>>,
+    authored_tools: HashMap<AuthoredToolKind, Arc<[Arc<AuthoredToolSearchMaterial>]>>,
+    /// The active Generation of every Provider, disabled ones included.
+    generations: Option<Arc<[String]>>,
+    /// Every Call Path listed under a Call Root. `suggestion` fills it.
+    pub(crate) suggestion_paths: HashMap<ProviderCallRoot, Arc<[CallPath]>>,
 }
 
 impl RequestCache {
@@ -252,30 +253,35 @@ impl RequestCache {
         context: RequestContext<'_>,
         provider_filter: &ProviderFilter,
     ) -> Result<Vec<Arc<ActiveProvider>>, Error> {
+        let providers = match &mut self.active_providers {
+            Some(providers) => providers,
+            None => self.active_providers.insert(
+                coral_provider::active_providers_in_transaction(transaction, context.workspace_id)
+                    .await?
+                    .into_iter()
+                    .map(|provider| (Arc::new(provider), None))
+                    .collect(),
+            ),
+        };
         let mut visible = Vec::new();
-        for provider in self
-            .active_providers(transaction, context.workspace_id)
-            .await?
-            .iter()
-        {
-            let call_root = provider.provider().call_root();
-            if !provider_filter.admits(call_root) {
+        for (provider, discoverable) in providers {
+            if !provider_filter.admits(provider.provider().call_root()) {
                 continue;
             }
-            let discoverable = if let Some(known) = self.discoverable.get(call_root) {
-                *known
+            let discoverable = if let Some(known) = *discoverable {
+                known
             } else {
                 // Boxed: the check's future is large, and every caller of the
                 // cache would hold it.
-                let discoverable = Box::pin(coral_provider::account::discoverable_in_transaction(
-                    transaction,
-                    provider,
-                    context.actor.principal(),
-                    context.authority,
-                ))
-                .await?;
-                self.discoverable.insert(call_root.clone(), discoverable);
-                discoverable
+                *discoverable.insert(
+                    Box::pin(coral_provider::account::discoverable_in_transaction(
+                        transaction,
+                        provider,
+                        context.actor.principal(),
+                        context.authority,
+                    ))
+                    .await?,
+                )
             };
             if discoverable {
                 visible.push(Arc::clone(provider));
@@ -298,21 +304,27 @@ impl RequestCache {
             .next())
     }
 
-    async fn active_providers(
+    /// The active Generation ids of the Workspace's Providers, disabled ones
+    /// included.
+    async fn generations(
         &mut self,
         transaction: &mut Transaction<'_>,
         workspace_id: &WorkspaceId,
-    ) -> Result<Arc<[Arc<ActiveProvider>]>, Error> {
-        if let Some(providers) = &self.active_providers {
-            return Ok(Arc::clone(providers));
+    ) -> Result<Arc<[String]>, Error> {
+        if let Some(generations) = &self.generations {
+            return Ok(Arc::clone(generations));
         }
-        let providers = coral_provider::active_providers_in_transaction(transaction, workspace_id)
-            .await?
-            .into_iter()
-            .map(Arc::new)
-            .collect::<Arc<[_]>>();
-        self.active_providers = Some(Arc::clone(&providers));
-        Ok(providers)
+        let generations = coral_provider::workspace_active_generations_in_transaction(
+            transaction,
+            workspace_id,
+            None,
+        )
+        .await?
+        .iter()
+        .map(|generation| generation.generation_id().to_string())
+        .collect::<Arc<[_]>>();
+        self.generations = Some(Arc::clone(&generations));
+        Ok(generations)
     }
 
     /// The Workspace's Provider of the Authored Tools of `kind`, `None` while

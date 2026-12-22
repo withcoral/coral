@@ -171,7 +171,7 @@ impl EntityRetriever for AuthoredToolRetriever {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect::<Vec<_>>();
-        let rare = rare_path_words(transaction, context.workspace_id, &asked).await?;
+        let rare = rare_path_words(transaction, context.workspace_id, &asked, cache).await?;
         let window = marked
             .into_iter()
             .map(|(entry, words)| window_entry(entry, &words, &rare, &current))
@@ -285,7 +285,7 @@ impl AuthoredToolRetriever {
         transaction: &mut Transaction<'_>,
         context: RequestContext<'_>,
         cache: &mut RequestCache,
-    ) -> Result<Arc<[AuthoredToolSearchMaterial]>, Error> {
+    ) -> Result<Arc<[Arc<AuthoredToolSearchMaterial>]>, Error> {
         if let Some(tools) = cache.authored_tools.get(&self.kind) {
             return Ok(Arc::clone(tools));
         }
@@ -305,6 +305,7 @@ impl AuthoredToolRetriever {
             policy.access_state(tool.id(), tool.default_access_state())
                 != coral_policy::ToolAccessState::Disabled
         })
+        .map(Arc::new)
         .collect::<Arc<[_]>>();
         cache.authored_tools.insert(self.kind, Arc::clone(&tools));
         Ok(tools)
@@ -433,7 +434,7 @@ fn window_entry(
     entry: Merged<repository::RankedAuthoredTool>,
     path_words: &[&str],
     rare: &HashSet<String>,
-    current: &HashMap<coral_tools::AuthoredToolId, &AuthoredToolSearchMaterial>,
+    current: &HashMap<coral_tools::AuthoredToolId, &Arc<AuthoredToolSearchMaterial>>,
 ) -> Result<WindowEntry, QueryError> {
     let distance = entry.distance();
     let ranked = entry.entry;
@@ -449,7 +450,7 @@ fn window_entry(
         distance,
         rare_path_word: !phrase && path_words.iter().any(|word| rare.contains(*word)),
         entity: EntityRef::AuthoredTool(AuthoredToolRef {
-            material: (*material).clone(),
+            material: Arc::clone(material),
             call_path: ranked.call_path,
         }),
     })
@@ -470,20 +471,12 @@ async fn rare_path_words(
     transaction: &mut Transaction<'_>,
     workspace_id: &WorkspaceId,
     words: &[&str],
+    cache: &mut RequestCache,
 ) -> Result<HashSet<String>, QueryError> {
     if words.is_empty() {
         return Ok(HashSet::new());
     }
-    let generations = coral_provider::workspace_active_generations_in_transaction(
-        transaction,
-        workspace_id,
-        None,
-    )
-    .await
-    .map_err(Error::from)?
-    .iter()
-    .map(|generation| generation.generation_id().to_string())
-    .collect::<Vec<_>>();
+    let generations = cache.generations(transaction, workspace_id).await?;
     let counts = repository::path_word_counts(transaction, workspace_id, &generations, words)
         .await
         .map_err(QueryError::retrieval)?;
@@ -554,7 +547,7 @@ impl AuthoredToolPolicy {
     }
 }
 
-fn authored_tool_ref(material: AuthoredToolSearchMaterial) -> Result<EntityRef, Error> {
+fn authored_tool_ref(material: Arc<AuthoredToolSearchMaterial>) -> Result<EntityRef, Error> {
     Ok(EntityRef::AuthoredTool(AuthoredToolRef {
         call_path: CallPath::authored_tool(material.path())?,
         material,

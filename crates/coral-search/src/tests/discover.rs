@@ -84,14 +84,7 @@ async fn a_lookup_describes_each_path_it_can_and_reports_the_rest_missing_in_ord
     .await;
 
     assert_eq!(lookup.descriptions(), [tool, function.clone()]);
-    assert_eq!(
-        lookup
-            .missing()
-            .iter()
-            .map(crate::MissingPath::call_path)
-            .collect::<Vec<_>>(),
-        [absent, malformed]
-    );
+    assert_eq!(missing_paths(&lookup), [absent, malformed]);
 
     fixture
         .policies
@@ -109,14 +102,7 @@ async fn a_lookup_describes_each_path_it_can_and_reports_the_rest_missing_in_ord
     )
     .await;
     assert_eq!(lookup.descriptions(), [function]);
-    assert_eq!(
-        lookup
-            .missing()
-            .iter()
-            .map(crate::MissingPath::call_path)
-            .collect::<Vec<_>>(),
-        [TracerScope::TOOL]
-    );
+    assert_eq!(missing_paths(&lookup), [TracerScope::TOOL]);
 }
 
 // Catches: a lookup bound that the Built-in Tool's contract states but the
@@ -614,35 +600,38 @@ async fn found_paths_share_the_policy_and_provider_reads() {
     }
 }
 
-/// Reads into `cache` the owners' answers that `tools` lists and ranks by.
-async fn fill_with_owners_reads(
+/// The statements that a query of `words` under `filter` sends. A query of no
+/// words sends only the owners' reads.
+async fn counted_query(
+    fixture: &TestModules,
     transaction: &mut coral_db::Transaction<'_>,
     context: RequestContext<'_>,
     tools: &dyn EntityRetriever,
     filter: &ProviderFilter,
+    words: &str,
     cache: &mut RequestCache,
-) {
-    if tools.kind() == EntityKind::ProviderTool {
-        cache
-            .rules(transaction, context.workspace_id)
-            .await
-            .unwrap();
-        cache
-            .visible_providers(transaction, context, filter)
-            .await
-            .unwrap();
-    } else {
-        // The list of Authored Tools is nothing but owners' reads.
-        tools
-            .list(transaction, context, filter, cache)
-            .await
-            .unwrap();
-    }
+) -> u64 {
+    let before = fixture.fixture.statements_sent();
+    let _answer = tools
+        .query(
+            transaction,
+            context,
+            &QueryRequest {
+                terms: &query_terms(words),
+                vector: Err(LexicalReason::Disabled),
+                provider_filter: filter,
+                window: SUGGESTIONS_MAX * 2,
+            },
+            cache,
+        )
+        .await
+        .unwrap();
+    fixture.fixture.statements_sent() - before
 }
 
 // Catches: a missing path under a Call Root the caller searches that reads
-// the policy, the Providers or the Authored Tools again to list or to rank
-// the paths near it.
+// the policy, the Providers, the Authored Tools or the active Generations
+// again to list or to rank the paths near it.
 #[tokio::test]
 async fn missing_paths_under_one_call_root_share_the_owners_reads() {
     let fixture = TestModules::new().await;
@@ -665,16 +654,19 @@ async fn missing_paths_under_one_call_root_share_the_owners_reads() {
     end_query(&mut transaction).await.unwrap();
     let savepoint = sent() - before;
 
-    for (kind, written, words) in [
+    // Ranking Private Tools also reads the active Generations.
+    for (kind, written, words, ranking_reads) in [
         (
             EntityKind::ProviderTool,
             "coral.providers.weather.getForecasts",
             "get forecasts",
+            0,
         ),
         (
             EntityKind::PrivateTool,
             "coral.private.internal.formatForecasts",
             "internal format forecasts",
+            1,
         ),
     ] {
         let (call_root, _relative) = ProviderCallRoot::split_call_path(written).unwrap();
@@ -683,20 +675,30 @@ async fn missing_paths_under_one_call_root_share_the_owners_reads() {
             .retrievers
             .iter()
             .find(|retriever| retriever.kind() == kind)
-            .unwrap();
+            .unwrap()
+            .as_ref();
+        let mut cache = RequestCache::default();
+        let mut query = async |words, cache: &mut RequestCache| {
+            counted_query(
+                &fixture,
+                &mut transaction,
+                context,
+                tools,
+                &filter,
+                words,
+                cache,
+            )
+            .await
+        };
 
-        let (mut cache, mut cold) = (RequestCache::default(), RequestCache::default());
-        let before = sent();
-        fill_with_owners_reads(
-            &mut transaction,
-            context,
-            tools.as_ref(),
-            &filter,
-            &mut cache,
-        )
-        .await;
-        let owners = sent() - before;
+        let owners = query("", &mut cache).await;
         assert!(owners > 0, "{written}");
+        assert_eq!(query("", &mut cache).await, 0, "{written}");
+        let cold_query = query(words, &mut RequestCache::default()).await;
+        let first_query = query(words, &mut cache).await;
+        assert_eq!(first_query + owners, cold_query, "{written}");
+        let warm_query = query(words, &mut cache).await;
+        assert_eq!(warm_query + ranking_reads, first_query, "{written}");
 
         let before = sent();
         tools
@@ -704,32 +706,9 @@ async fn missing_paths_under_one_call_root_share_the_owners_reads() {
             .await
             .unwrap();
         let warm_list = sent() - before;
-        let before = sent();
-        tools
-            .list(&mut transaction, context, &filter, &mut cold)
-            .await
-            .unwrap();
-        assert_eq!(sent() - before, owners + warm_list, "{written}");
-
-        let before = sent();
-        let _answer = tools
-            .query(
-                &mut transaction,
-                context,
-                &QueryRequest {
-                    terms: &query_terms(words),
-                    vector: Err(LexicalReason::Disabled),
-                    provider_filter: &filter,
-                    window: SUGGESTIONS_MAX * 2,
-                },
-                &mut RequestCache::default(),
-            )
-            .await
-            .unwrap();
-        let cold_query = sent() - before;
 
         // The first missing path lists the Call Root; the next one only ranks.
-        for first in [true, false] {
+        for listed in [warm_list, 0] {
             let before = sent();
             let near = suggest(
                 &mut transaction,
@@ -740,12 +719,11 @@ async fn missing_paths_under_one_call_root_share_the_owners_reads() {
             )
             .await
             .unwrap();
-            let listed = if first { warm_list } else { 0 };
             assert_eq!(near.len(), 1, "{written}: {near:?}");
             assert_eq!(
-                sent() - before + owners,
-                listed + savepoint + cold_query,
-                "{written}, first: {first}"
+                sent() - before,
+                listed + savepoint + warm_query,
+                "{written}"
             );
         }
     }

@@ -153,26 +153,24 @@ async fn listed_paths(
     cache: &mut RequestCache,
 ) -> Result<Option<Arc<[CallPath]>>, Error> {
     if let Some(listed) = cache.suggestion_paths.get(call_root) {
-        return Ok(listed.clone());
+        return Ok(Some(Arc::clone(listed)));
     }
     let listed = match tools
         .list(transaction, context, &ProviderFilter::one(call_root), cache)
         .await
     {
-        Ok(listing) => Some(
-            listing
-                .entities
-                .iter()
-                .map(|entity| entity.call_path().clone())
-                .collect(),
-        ),
-        Err(Error::UnknownProviderCallRoot { .. }) => None,
+        Ok(listing) => listing
+            .entities
+            .iter()
+            .map(|entity| entity.call_path().clone())
+            .collect::<Arc<[_]>>(),
+        Err(Error::UnknownProviderCallRoot { .. }) => return Ok(None),
         Err(error) => return Err(error),
     };
     cache
         .suggestion_paths
-        .insert(call_root.clone(), listed.clone());
-    Ok(listed)
+        .insert(call_root.clone(), Arc::clone(&listed));
+    Ok(Some(listed))
 }
 
 /// The distinct words of a Call Path's last segment, without filler words.
