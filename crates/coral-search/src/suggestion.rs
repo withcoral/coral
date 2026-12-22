@@ -27,22 +27,6 @@ const FILLER_WORDS: [&str; 3] = ["a", "an", "the"];
 /// The shortest word that matches a longer one it starts.
 const SHORTEST_WORD_STEM: usize = 3;
 
-/// A Call Path that a missing one can be near, and the words of its last
-/// segment.
-pub(crate) struct SuggestionPath {
-    path: String,
-    leaf: BTreeSet<String>,
-}
-
-impl SuggestionPath {
-    pub(crate) fn new(call_path: &CallPath) -> Self {
-        Self {
-            path: call_path.as_str().to_owned(),
-            leaf: leaf_words(call_path.leaf()),
-        }
-    }
-}
-
 /// Up to [`SUGGESTIONS_MAX`] Call Paths near `written`, nearest first:
 /// each Tool of its Call Root whose last segment has the same words, in
 /// Call Path order, then the Tools a ranked query of its words under that
@@ -77,17 +61,21 @@ pub(crate) async fn suggestions(
     let Some(tools) = retrievers.iter().find(|retriever| retriever.kind() == kind) else {
         return Ok(Vec::new());
     };
-    let Some(listed_paths) = cache
-        .suggestion_paths(transaction, context, tools.as_ref(), &call_root)
-        .await?
+    let Some(listed) =
+        listed_paths(transaction, context, tools.as_ref(), &call_root, cache).await?
     else {
         return Ok(Vec::new());
     };
     let leaf = leaf_words(relative_path);
-    let mut exact = listed_paths
+    let mut exact = listed
         .iter()
-        .filter(|listed| listed.path != written && listed.leaf == leaf)
-        .map(|listed| listed.path.clone())
+        .map(CallPath::as_str)
+        .filter(|path| {
+            *path != written
+                && ProviderCallRoot::split_call_path(path)
+                    .is_some_and(|(_root, relative)| leaf_words(relative) == leaf)
+        })
+        .map(str::to_owned)
         .collect::<Vec<_>>();
     exact.sort();
     let mut suggested = exact;
@@ -153,6 +141,38 @@ pub(crate) async fn suggestions(
         }
     }
     Ok(suggested)
+}
+
+/// The Call Path of every Entity that `tools` lists under `call_root`, listed
+/// once per request. `None` when the caller cannot search the root.
+async fn listed_paths(
+    transaction: &mut Transaction<'_>,
+    context: RequestContext<'_>,
+    tools: &dyn EntityRetriever,
+    call_root: &ProviderCallRoot,
+    cache: &mut RequestCache,
+) -> Result<Option<Arc<[CallPath]>>, Error> {
+    if let Some(listed) = cache.suggestion_paths.get(call_root) {
+        return Ok(listed.clone());
+    }
+    let listed = match tools
+        .list(transaction, context, &ProviderFilter::one(call_root), cache)
+        .await
+    {
+        Ok(listing) => Some(
+            listing
+                .entities
+                .iter()
+                .map(|entity| entity.call_path().clone())
+                .collect(),
+        ),
+        Err(Error::UnknownProviderCallRoot { .. }) => None,
+        Err(error) => return Err(error),
+    };
+    cache
+        .suggestion_paths
+        .insert(call_root.clone(), listed.clone());
+    Ok(listed)
 }
 
 /// The distinct words of a Call Path's last segment, without filler words.

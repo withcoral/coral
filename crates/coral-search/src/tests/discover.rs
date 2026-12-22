@@ -22,6 +22,7 @@ use coral_tools::{
     PrivateToolSave,
 };
 use coral_workspace::AuthenticatedPrincipal;
+use serde_json::json;
 
 async fn look_up(fixture: &TestModules, scope: &TracerScope, paths: &[&str]) -> ExactLookup {
     let paths = ExactPaths::new(paths.iter().map(ToString::to_string).collect(), Vec::new())
@@ -577,22 +578,40 @@ async fn found_paths_share_the_policy_and_provider_reads() {
             )
             .await;
     }
-    let one = ["coral.private.batch.one"];
-    let two = ["coral.private.batch.one", "coral.private.batch.two"];
-    let three = [
-        "coral.private.batch.one",
-        "coral.private.batch.two",
-        "coral.private.batch.three",
-    ];
+    let document = json!({
+        "openapi": "3.0.3",
+        "info": { "title": "Batch", "version": "1" },
+        "servers": [{ "url": "https://batch.example.test" }],
+        "paths": {
+            "/one": { "get": { "operationId": "one", "responses": { "200": { "description": "One" } } } },
+            "/two": { "get": { "operationId": "two", "responses": { "200": { "description": "Two" } } } },
+            "/three": { "get": { "operationId": "three", "responses": { "200": { "description": "Three" } } } }
+        }
+    });
+    fixture
+        .publish_openapi(
+            &scope.user,
+            &scope.workspace_id,
+            &document.to_string(),
+            "batch",
+            43,
+        )
+        .await;
 
-    let (_found, one_sent) = counted_look_up(&fixture, &scope, &one).await;
-    let (_found, two_sent) = counted_look_up(&fixture, &scope, &two).await;
-    let (found, three_sent) = counted_look_up(&fixture, &scope, &three).await;
+    // Each further path reads only its own Tool: one row for a Private Tool;
+    // for a Provider Tool, its Generation's credential contract and its row.
+    for (root, own_reads) in [("coral.private.batch", 1), ("coral.providers.batch", 2)] {
+        let paths = ["one", "two", "three"].map(|name| format!("{root}.{name}"));
+        let paths = paths.each_ref().map(String::as_str);
 
-    assert_eq!(found.descriptions().len(), three.len());
-    // Each further path reads only its own Tool row.
-    assert_eq!(two_sent - one_sent, 1);
-    assert_eq!(three_sent - two_sent, 1);
+        let (_found, one_sent) = counted_look_up(&fixture, &scope, &paths[..1]).await;
+        let (_found, two_sent) = counted_look_up(&fixture, &scope, &paths[..2]).await;
+        let (found, three_sent) = counted_look_up(&fixture, &scope, &paths).await;
+
+        assert_eq!(found.descriptions().len(), paths.len(), "{root}");
+        assert_eq!(two_sent - one_sent, own_reads, "{root}");
+        assert_eq!(three_sent - two_sent, own_reads, "{root}");
+    }
 }
 
 /// Reads into `cache` the owners' answers that `tools` lists and ranks by.

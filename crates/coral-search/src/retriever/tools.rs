@@ -463,6 +463,7 @@ async fn describe_tool(
     call_path: &CallPath,
     cache: &mut RequestCache,
 ) -> Result<Option<ToolAuthoringDescription>, Error> {
+    let rules = cache.rules(transaction, context.workspace_id).await?;
     let Some((call_root, relative_path)) = ProviderCallRoot::split_call_path(call_path.as_str())
     else {
         return Ok(None);
@@ -488,7 +489,6 @@ async fn describe_tool(
     else {
         return Ok(None);
     };
-    let rules = cache.rules(transaction, context.workspace_id).await?;
     describe_material(context, &material, &rules, call_path)
 }
 

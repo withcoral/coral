@@ -32,7 +32,6 @@ use coral_provider::ActiveProvider;
 use coral_tools::AuthoredToolSearchMaterial;
 use coral_workspace::{AuthenticatedPrincipal, PrincipalWorkspaceEvidence, WorkspaceId};
 
-use crate::suggestion::SuggestionPath;
 use crate::{
     CallPath, EntityKind, Error, ExactAuthoringDescription, ProviderCallRoot, ProviderFilter,
     RetrieverCoverage, SearchHit,
@@ -221,7 +220,9 @@ pub(crate) struct RequestCache {
     discoverable: HashMap<ProviderCallRoot, bool>,
     authored_providers: HashMap<AuthoredToolKind, Option<Arc<coral_provider::Provider>>>,
     authored_tools: HashMap<AuthoredToolKind, Arc<[AuthoredToolSearchMaterial]>>,
-    suggestion_paths: HashMap<ProviderCallRoot, Option<Arc<[SuggestionPath]>>>,
+    /// Every Call Path listed under a Call Root, `None` for a root the caller
+    /// cannot search. `suggestion` fills it.
+    pub(crate) suggestion_paths: HashMap<ProviderCallRoot, Option<Arc<[CallPath]>>>,
 }
 
 impl RequestCache {
@@ -332,46 +333,6 @@ impl RequestCache {
                 .map(Arc::new);
         self.authored_providers.insert(kind, provider.clone());
         Ok(provider)
-    }
-
-    /// The paths a missing path under `call_root` can be near: every Entity
-    /// that `tools` lists there. `None` when the caller cannot search the root.
-    pub(crate) async fn suggestion_paths(
-        &mut self,
-        transaction: &mut Transaction<'_>,
-        context: RequestContext<'_>,
-        tools: &dyn EntityRetriever,
-        call_root: &ProviderCallRoot,
-    ) -> Result<Option<Arc<[SuggestionPath]>>, Error> {
-        if let Some(paths) = self.suggestion_paths.get(call_root) {
-            return Ok(paths.clone());
-        }
-        let searchable = match call_root {
-            // Asked first: `list` refuses an unknown root with every root the
-            // caller can search, which checks every Provider.
-            ProviderCallRoot::Owner(_) | ProviderCallRoot::Builtin => self
-                .visible_provider(transaction, context, call_root)
-                .await?
-                .is_some(),
-            ProviderCallRoot::Private | ProviderCallRoot::Shared => true,
-        };
-        let paths = if searchable {
-            let listing = tools
-                .list(transaction, context, &ProviderFilter::one(call_root), self)
-                .await?;
-            Some(
-                listing
-                    .entities
-                    .iter()
-                    .map(|entity| SuggestionPath::new(entity.call_path()))
-                    .collect(),
-            )
-        } else {
-            None
-        };
-        self.suggestion_paths
-            .insert(call_root.clone(), paths.clone());
-        Ok(paths)
     }
 }
 

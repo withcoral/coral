@@ -238,10 +238,6 @@ impl EntityRetriever for AuthoredToolRetriever {
         let Some(path) = call_path.authored_tool_path(self.kind) else {
             return Ok(None);
         };
-        let Some(policy) = AuthoredToolPolicy::load(transaction, context, self.kind, cache).await?
-        else {
-            return Ok(None);
-        };
         let Some(exact) = coral_tools::exact_authored_tool_description_in_transaction(
             transaction,
             context.workspace_id,
@@ -249,6 +245,10 @@ impl EntityRetriever for AuthoredToolRetriever {
             &path,
         )
         .await?
+        else {
+            return Ok(None);
+        };
+        let Some(policy) = AuthoredToolPolicy::load(transaction, context, self.kind, cache).await?
         else {
             return Ok(None);
         };
