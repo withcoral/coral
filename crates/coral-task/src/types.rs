@@ -9,20 +9,21 @@ use crate::Error;
 /// Maximum number of Unicode scalar values in one Task intent.
 pub const TASK_INTENT_MAX_CHARS: usize = 80;
 
-/// Maximum number of Unicode scalar values accepted when reading a stored
-/// Task or Interaction intent, matching the database column constraint so a
-/// Coral Instance reads rows written by a newer release with a higher write
-/// limit (#4067, #4095).
+/// Maximum number of Unicode scalar values in one stored intent, as the
+/// database column constrains it.
 pub(crate) const TASK_INTENT_STORED_MAX_CHARS: usize = 4096;
 
 /// Maximum number of Unicode scalar values in optional Task completion feedback.
 pub const TASK_FEEDBACK_MAX_CHARS: usize = 4096;
 
+/// Whether `value` is non-blank, has no null character and has at most
+/// `max_chars` Unicode scalar values.
+fn is_bounded_text(value: &str, max_chars: usize) -> bool {
+    !value.trim().is_empty() && !value.contains('\0') && value.chars().count() <= max_chars
+}
+
 pub(crate) fn validate_feedback(value: &str) -> Result<(), Error> {
-    if value.trim().is_empty()
-        || value.contains('\0')
-        || value.chars().count() > TASK_FEEDBACK_MAX_CHARS
-    {
+    if !is_bounded_text(value, TASK_FEEDBACK_MAX_CHARS) {
         return Err(Error::InvalidInput(format!(
             "task feedback must be non-blank, contain no null character, and be at most {TASK_FEEDBACK_MAX_CHARS} characters"
         )));
@@ -81,10 +82,7 @@ impl TaskIntent {
     /// Returns [`Error::InvalidInput`] when the intent is blank, contains a
     /// null character, or exceeds [`TASK_INTENT_MAX_CHARS`].
     pub fn parse(value: &str) -> Result<Self, Error> {
-        if value.trim().is_empty()
-            || value.contains('\0')
-            || value.chars().count() > TASK_INTENT_MAX_CHARS
-        {
+        if !is_bounded_text(value, TASK_INTENT_MAX_CHARS) {
             return Err(Error::InvalidInput(format!(
                 "task intent must be non-blank, contain no null character, and be at most {TASK_INTENT_MAX_CHARS} characters"
             )));
@@ -96,18 +94,15 @@ impl TaskIntent {
     ///
     /// Accepts up to [`TASK_INTENT_STORED_MAX_CHARS`] characters so a Coral
     /// Instance reads rows written by a newer release whose write limit exceeds
-    /// [`TASK_INTENT_MAX_CHARS`].
+    /// [`TASK_INTENT_MAX_CHARS`] (#4067, #4095).
     ///
     /// # Errors
     ///
     /// Returns [`Error::CorruptData`] when the stored intent is blank, contains
     /// a null character, or exceeds [`TASK_INTENT_STORED_MAX_CHARS`].
-    pub(crate) fn from_stored(value: &str) -> Result<Self, Error> {
-        if value.trim().is_empty()
-            || value.contains('\0')
-            || value.chars().count() > TASK_INTENT_STORED_MAX_CHARS
-        {
-            return Err(Error::CorruptData("Task has invalid intent".to_string()));
+    pub(crate) fn from_storage(value: &str) -> Result<Self, Error> {
+        if !is_bounded_text(value, TASK_INTENT_STORED_MAX_CHARS) {
+            return Err(Error::CorruptData("stored intent is invalid".to_string()));
         }
         Ok(Self(value.to_string()))
     }
@@ -121,8 +116,8 @@ impl TaskIntent {
 
 /// Fewest characters an Activity intent search accepts.
 pub const INTENT_QUERY_MIN_CHARS: usize = 3;
-/// Most characters an Activity intent search accepts. A query longer than
-/// [`TASK_INTENT_MAX_CHARS`] matches nothing; this only bounds the input.
+/// Most characters an Activity intent search accepts. This only bounds the
+/// input: a query longer than every stored intent matches nothing.
 pub const INTENT_QUERY_MAX_CHARS: usize = 1024;
 
 /// A literal Activity search over Task intent and Run submission intent.

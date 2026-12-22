@@ -694,16 +694,16 @@ fn parse_exec_intent(value: &str) -> Result<TaskIntent, coral_task::Error> {
             "task intent must be non-blank, contain no null character, and be at most {MCP_EXEC_INTENT_MAX_CHARS} characters"
         )));
     }
-    if count <= TASK_INTENT_MAX_CHARS {
-        return TaskIntent::parse(value);
+    let text = if count > TASK_INTENT_MAX_CHARS {
+        value.trim()
+    } else {
+        value
+    };
+    if text.chars().count() <= TASK_INTENT_MAX_CHARS {
+        return TaskIntent::parse(text);
     }
-    let trimmed = value.trim();
-    if trimmed.chars().count() <= TASK_INTENT_MAX_CHARS {
-        return TaskIntent::parse(trimmed);
-    }
-    let mut shortened: String = trimmed.chars().take(TASK_INTENT_MAX_CHARS - 1).collect();
-    shortened.push('…');
-    TaskIntent::parse(&shortened)
+    let prefix: String = text.chars().take(TASK_INTENT_MAX_CHARS - 1).collect();
+    TaskIntent::parse(&format!("{}…", prefix.trim_end()))
 }
 
 fn task_failure(error: coral_task::Error) -> ToolCallError {

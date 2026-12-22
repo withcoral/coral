@@ -35,7 +35,7 @@ impl Fixture {
             .clone()
     }
 
-    async fn searched_roots(
+    pub(super) async fn searched_roots(
         &self,
         query: &str,
         window: &ActivityWindow,
@@ -187,9 +187,9 @@ async fn a_query_of_the_longest_length_reads_without_a_database_error() {
 }
 
 /// The intent of a Task's earliest matching Run, and how many Runs match.
-type Matching = Option<(String, u32)>;
+pub(super) type Matching = Option<(String, u32)>;
 
-fn matching_runs(rows: &[ActivityRoot]) -> Vec<(TaskId, Matching)> {
+pub(super) fn matching_runs(rows: &[ActivityRoot]) -> Vec<(TaskId, Matching)> {
     rows.iter()
         .map(|row| match row {
             ActivityRoot::Task(task) => (

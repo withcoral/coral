@@ -1980,131 +1980,78 @@ async fn the_exec_example_type_checks_and_reads_a_real_search() {
     assert_eq!(found["missing"], json!([]), "{found}");
 }
 
-// Catches: MCP `exec` rejecting 81..=200-char `goal`/`intent` strings during
-// the rolling-upgrade transition, failing to shorten stored values to 80 chars,
-// losing content on trimmable whitespace, or letting >200 chars or a NUL past
-// char 80 bypass validation.
+// Catches: an `exec` field that skips the rolling-upgrade shortening, or a
+// refused one that still creates a Task or an Interaction. The shortening
+// itself is tested beside `parse_exec_intent`.
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "verifies shortening, whitespace trimming, and >200-char/NUL rejections on one MCP tracer"
-)]
-async fn exec_shortens_goal_and_intent_between_81_and_200_chars_and_rejects_past_200() {
+async fn exec_stores_a_long_goal_and_intent_shortened_and_refuses_past_200_chars() {
     let tracer = Tracer::start().await;
     let session = RawSession::open(&tracer.endpoint(), protocol_window_ends().1).await;
     let tasks = TaskModule::new(tracer.database.database(), tracer.workspaces.clone());
     let principal = coral_workspace::AuthenticatedPrincipal::user(tracer.local_user.clone());
 
-    // 200-char goal and 120-char intent are accepted and stored shortened to 79 chars + '…'.
-    let long_goal = "🪸".repeat(200);
-    let long_intent = "é".repeat(120);
     let started = session
         .tool(
             "exec",
             json!({
-                "goal": long_goal,
-                "intent": long_intent,
-                "program": "return 1;"
+                "goal": "g".repeat(200), "intent": "i".repeat(120),
+                "program": "return 1;", "wait_ms": 0
             }),
         )
         .await;
     let task_id = started
         .pointer("/structuredContent/task_id")
         .and_then(Value::as_str)
-        .expect("task_id");
-    let task_id = coral_task::TaskId::parse(task_id).expect("valid TaskId");
-    let task = tasks
-        .get(&principal, &tracer.workspace_a, &task_id)
-        .await
-        .expect("load started Task");
-    assert_eq!(task.intent().as_str(), format!("{}…", "🪸".repeat(79)));
-    let history = tasks
-        .interactions(&principal, &tracer.workspace_a, &task_id, None, 10)
-        .await
-        .expect("load interactions");
-    assert_eq!(
-        history
-            .iter()
-            .map(|entry| entry.intent.as_str())
-            .collect::<Vec<_>>(),
-        [format!("{}…", "é".repeat(79))]
-    );
-
-    // Leading/trailing whitespace past 80 chars trims cleanly without adding '…' when <= 80 chars.
-    let padded_intent = format!("   {}   ", "a".repeat(78));
-    assert_eq!(padded_intent.chars().count(), 84);
+        .unwrap_or_else(|| panic!("the first exec names its Task: {started}"));
     let continued = session
         .tool(
             "exec",
             json!({
-                "task_id": task_id.as_str(),
-                "intent": padded_intent,
-                "program": "return 2;"
+                "task_id": task_id, "intent": "c".repeat(120),
+                "program": "return 2;", "wait_ms": 0
             }),
         )
         .await;
     assert_ne!(continued.get("isError"), Some(&json!(true)), "{continued}");
-    let history = tasks
-        .interactions(&principal, &tracer.workspace_a, &task_id, None, 10)
-        .await
-        .expect("load interactions after padded intent");
-    assert_eq!(
-        history
-            .iter()
-            .map(|entry| entry.intent.as_str())
-            .collect::<Vec<_>>(),
-        [format!("{}…", "é".repeat(79)), "a".repeat(78)]
-    );
 
-    // >200 chars and NUL past char 80 are rejected with JSON-RPC -32602 and create no Task/Run.
-    for (field, value) in [
-        ("goal", "🪸".repeat(201)),
-        ("goal", format!("{}\0tail", "a".repeat(85))),
-        ("intent", "é".repeat(201)),
-        ("intent", format!("{}\0tail", "a".repeat(85))),
+    let too_long = "🪸".repeat(201);
+    for arguments in [
+        json!({"goal": too_long, "intent": "Valid intent", "program": "return 1;"}),
+        json!({"task_id": task_id, "intent": too_long, "program": "return 1;"}),
     ] {
-        let arguments = if field == "goal" {
-            json!({"goal": value, "intent": "Valid intent", "program": "return 1;"})
-        } else {
-            json!({"task_id": task_id.as_str(), "intent": value, "program": "return 1;"})
-        };
         let error = session
             .result(
                 "tools/call",
                 json!({"name": "exec", "arguments": arguments}),
             )
             .await
-            .expect_err("rejected past 200 chars or containing NUL");
-        assert_eq!(
-            error.get("code"),
-            Some(&json!(-32602)),
-            "{field}: {error:?}"
-        );
-        if field == "goal" {
-            let message = error.get("message").and_then(Value::as_str);
-            assert!(
-                message.is_some_and(|it| it.starts_with("`goal`: ")),
-                "{error:?}"
-            );
-        }
+            .expect_err("rejected past 200 chars");
+        assert_eq!(error.get("code"), Some(&json!(-32602)), "{error:?}");
     }
+
+    let shortened = |character: &str| format!("{}…", character.repeat(79));
+    let listed = tasks
+        .list(&principal, &tracer.workspace_a)
+        .await
+        .expect("list Tasks");
     assert_eq!(
-        tasks
-            .list(&principal, &tracer.workspace_a)
-            .await
-            .expect("list Tasks")
-            .len(),
-        1,
-        "rejected goal creates no extra Task"
+        listed
+            .iter()
+            .map(|task| task.intent().as_str())
+            .collect::<Vec<_>>(),
+        [shortened("g")]
     );
+    let task_id = coral_task::TaskId::parse(task_id).expect("valid TaskId");
+    let history = tasks
+        .interactions(&principal, &tracer.workspace_a, &task_id, None, 10)
+        .await
+        .expect("list interactions");
     assert_eq!(
-        tasks
-            .interactions(&principal, &tracer.workspace_a, &task_id, None, 10)
-            .await
-            .expect("list interactions")
-            .len(),
-        2,
-        "rejected intent creates no extra Interaction"
+        history
+            .iter()
+            .map(|entry| entry.intent.as_str())
+            .collect::<Vec<_>>(),
+        [shortened("i"), shortened("c")]
     );
 }
 

@@ -363,7 +363,7 @@ pub(crate) async fn matching_runs(
                     task: TaskId::parse(&task)?,
                 },
                 MatchingRuns {
-                    intent: crate::TaskIntent::from_stored(&intent)?,
+                    intent: crate::TaskIntent::from_storage(&intent)?,
                     count: u32::try_from(count)
                         .map_err(|_overflow| Error::CorruptData("invalid match count".into()))?,
                 },

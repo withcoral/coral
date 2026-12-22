@@ -979,3 +979,31 @@ async fn paused_cloud_executions_block_mcp_exec_upfront_while_leaving_tools_list
         "end_task stays live while paused: {ended_task:?}"
     );
 }
+
+// Catches: a transition input stored past the previous release's limit, one
+// changed when it already fits, or one refused text the cut would hide.
+#[test]
+fn an_exec_intent_past_the_write_limit_is_shortened_up_to_200_characters() {
+    let padded_80 = format!(" {} ", "a".repeat(78));
+    let cut = format!("{}…", "🪸".repeat(79));
+    for (value, stored) in [
+        (padded_80.clone(), Some(padded_80)),
+        (format!("   {}   ", "a".repeat(78)), Some("a".repeat(78))),
+        ("🪸".repeat(81), Some(cut.clone())),
+        ("🪸".repeat(200), Some(cut)),
+        // The cut falls after a space.
+        (
+            format!("{} {}", "a".repeat(78), "b".repeat(20)),
+            Some(format!("{}…", "a".repeat(78))),
+        ),
+        ("🪸".repeat(201), None),
+        (format!("{}\0tail", "a".repeat(85)), None),
+        (" ".repeat(100), None),
+    ] {
+        match (parse_exec_intent(&value), stored) {
+            (Ok(intent), Some(stored)) => assert_eq!(intent.as_str(), stored, "{value:?}"),
+            (Err(coral_task::Error::InvalidInput(_)), None) => {}
+            (parsed, _) => panic!("{value:?}: {parsed:?}"),
+        }
+    }
+}

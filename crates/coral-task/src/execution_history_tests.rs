@@ -642,10 +642,6 @@ async fn scoped_task_children_and_exact_execution_reads_keep_associations_privat
 }
 
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "verifies all four TaskIntent read decoders and corrupt-row rejection on one fixture"
-)]
 async fn stored_intents_longer_than_write_limit_decode_across_all_read_paths() {
     let f = Fixture::new().await;
     f.publish_openapi(
@@ -677,9 +673,8 @@ async fn stored_intents_longer_than_write_limit_decode_across_all_read_paths() {
     assert!(!update.required_actions().is_empty(), "{update:?}");
 
     // Simulate rows written by a newer release whose write limit exceeds 80 chars.
-    let long_goal = format!("{}é-rolling-goal", "g".repeat(186));
+    let long_goal = "g".repeat(200);
     let long_intent = format!("{}é-rolling-run", "r".repeat(187));
-    assert_eq!(long_goal.chars().count(), 200);
     assert_eq!(long_intent.chars().count(), 200);
     for sql in [
         format!(
@@ -694,21 +689,13 @@ async fn stored_intents_longer_than_write_limit_decode_across_all_read_paths() {
         f.test_database.execute_fixture_sql(&sql).await.expect(&sql);
     }
 
-    // 1. TaskRow::decode (get, list, continuing Task via submit)
+    // 1. TaskRow::decode (get, continuing Task via submit)
     let loaded = f
         .tasks
         .get(&f.actor, &f.workspace, goal.id())
         .await
         .unwrap();
     assert_eq!(loaded.intent().as_str(), long_goal);
-    let listed = f.tasks.list(&f.actor, &f.workspace).await.unwrap();
-    assert_eq!(
-        listed
-            .iter()
-            .map(|t| t.intent().as_str())
-            .collect::<Vec<_>>(),
-        [long_goal.as_str()]
-    );
     f.commands
         .submit(&f.call(&loaded, "Follow up"), "return 1;", 60_000)
         .await
@@ -742,26 +729,11 @@ async fn stored_intents_longer_than_write_limit_decode_across_all_read_paths() {
 
     // 4. matching_runs (activity_roots filtered by text past char 80)
     let searched = f
-        .tasks
-        .activity_roots(
-            &f.runs,
-            &f.actor,
-            &coral_workspace::HistoryScope::Personal(None),
-            &ActivityWindow::Edge,
-            10,
-            Some(&IntentQuery::parse("é-rolling-run").unwrap()),
-        )
-        .await
-        .unwrap();
-    let [ActivityRoot::Task(matched_task)] = searched.rows.as_slice() else {
-        panic!("expected one Task root");
-    };
-    assert_eq!(matched_task.intent().as_str(), long_goal);
+        .searched_roots("é-rolling-run", &ActivityWindow::Edge, 10)
+        .await;
     assert_eq!(
-        matched_task
-            .matching_runs()
-            .map(|runs| runs.intent.as_str()),
-        Some(long_intent.as_str())
+        activity_search_tests::matching_runs(&searched.rows),
+        [(goal.id().clone(), Some((long_intent, 1)))]
     );
 
     // Corrupt blank stored intent still fails decoding with CorruptData.

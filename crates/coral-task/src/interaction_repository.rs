@@ -57,7 +57,7 @@ pub(super) async fn action_run_submissions(
                         workspace,
                         task: TaskId::parse(&task)?,
                     },
-                    TaskIntent::from_stored(&intent)?,
+                    TaskIntent::from_storage(&intent)?,
                 ),
             ))
         })
@@ -135,7 +135,7 @@ impl SummaryRow {
             ),
             id: InteractionId::parse(&self.id)?,
             kind,
-            intent: TaskIntent::from_stored(&self.intent)?,
+            intent: TaskIntent::from_storage(&self.intent)?,
             outcome,
             started_at: self.started_at_unix_nanos,
             completed_at: self.completed_at_unix_nanos,
