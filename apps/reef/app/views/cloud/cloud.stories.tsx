@@ -332,6 +332,11 @@ export const SameNameTrialChange: Story = {
     await waitFor(() => expect(dialog.getByText(/Switch to Team \(\$948\/year\)/)).toBeVisible())
     await userEvent.click(dialog.getByRole('button', { name: 'Choose annual billing' }))
     await expect(await current.findByText('$948 / year')).toBeVisible()
+    // The new price shows before the dialog closes. Until it closes, the page is aria-hidden and
+    // role queries find none of its headings.
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Choose annual billing' })).toBeNull(),
+    )
     await expect(current.getByRole('heading', { name: 'Team' })).toBeVisible()
   },
 }
