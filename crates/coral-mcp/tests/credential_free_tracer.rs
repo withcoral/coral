@@ -1980,6 +1980,81 @@ async fn the_exec_example_type_checks_and_reads_a_real_search() {
     assert_eq!(found["missing"], json!([]), "{found}");
 }
 
+// Catches: an `exec` field that skips the rolling-upgrade shortening, or a
+// refused one that still creates a Task or an Interaction. The shortening
+// itself is tested beside `parse_exec_intent`.
+#[tokio::test]
+async fn exec_stores_a_long_goal_and_intent_shortened_and_refuses_past_200_chars() {
+    let tracer = Tracer::start().await;
+    let session = RawSession::open(&tracer.endpoint(), protocol_window_ends().1).await;
+    let tasks = TaskModule::new(tracer.database.database(), tracer.workspaces.clone());
+    let principal = coral_workspace::AuthenticatedPrincipal::user(tracer.local_user.clone());
+
+    let started = session
+        .tool(
+            "exec",
+            json!({
+                "goal": "g".repeat(200), "intent": "i".repeat(120),
+                "program": "return 1;", "wait_ms": 0
+            }),
+        )
+        .await;
+    let task_id = started
+        .pointer("/structuredContent/task_id")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("the first exec names its Task: {started}"));
+    let continued = session
+        .tool(
+            "exec",
+            json!({
+                "task_id": task_id, "intent": "c".repeat(120),
+                "program": "return 2;", "wait_ms": 0
+            }),
+        )
+        .await;
+    assert_ne!(continued.get("isError"), Some(&json!(true)), "{continued}");
+
+    let too_long = "🪸".repeat(201);
+    for arguments in [
+        json!({"goal": too_long, "intent": "Valid intent", "program": "return 1;"}),
+        json!({"task_id": task_id, "intent": too_long, "program": "return 1;"}),
+    ] {
+        let error = session
+            .result(
+                "tools/call",
+                json!({"name": "exec", "arguments": arguments}),
+            )
+            .await
+            .expect_err("rejected past 200 chars");
+        assert_eq!(error.get("code"), Some(&json!(-32602)), "{error:?}");
+    }
+
+    let shortened = |character: &str| format!("{}…", character.repeat(79));
+    let listed = tasks
+        .list(&principal, &tracer.workspace_a)
+        .await
+        .expect("list Tasks");
+    assert_eq!(
+        listed
+            .iter()
+            .map(|task| task.intent().as_str())
+            .collect::<Vec<_>>(),
+        [shortened("g")]
+    );
+    let task_id = coral_task::TaskId::parse(task_id).expect("valid TaskId");
+    let history = tasks
+        .interactions(&principal, &tracer.workspace_a, &task_id, None, 10)
+        .await
+        .expect("list interactions");
+    assert_eq!(
+        history
+            .iter()
+            .map(|entry| entry.intent.as_str())
+            .collect::<Vec<_>>(),
+        [shortened("i"), shortened("c")]
+    );
+}
+
 /// A Run Executor disappeared after durable authored output. The Run
 /// sweeper and both wire adapters must expose an interrupted Run, not an MCP
 /// tool error.
