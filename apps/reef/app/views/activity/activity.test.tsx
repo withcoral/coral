@@ -1102,6 +1102,7 @@ it.each([
     'a direct link to an expired Task',
     `/activity?record=${encodeURIComponent(`${workspace}/tasks/expired`)}`,
     { selected: `${workspace}/tasks/expired`, unavailable: true },
+    "Couldn't load activity details.",
   ],
   [
     'an expanded link to an expired Task',
@@ -1111,6 +1112,7 @@ it.each([
       selected: `${workspace}/tasks/expired`,
       unavailable: true,
     },
+    'Activity history is unavailable.',
   ],
   [
     'a link to an expired Task that also expands an existing Task',
@@ -1120,6 +1122,7 @@ it.each([
       selected: `${workspace}/tasks/expired`,
       unavailable: true,
     },
+    'Activity history is unavailable.',
   ],
   [
     'a direct link to an expired Task beside another expanded Task',
@@ -1129,16 +1132,19 @@ it.each([
       selected: `${workspace}/tasks/expired`,
       unavailable: true,
     },
+    "Couldn't load activity details.",
   ],
   [
     'a direct link to an expired standalone Run',
     `/activity?record=${encodeURIComponent(`${workspace}/runs/expired`)}`,
     { selected: `${workspace}/runs/expired`, unavailable: true },
+    "Couldn't load activity details.",
   ],
   [
     'a direct link to an expired standalone Run beside an expanded Task',
     `/activity?expand=${encodeURIComponent(goal.name)}&record=${encodeURIComponent(`${workspace}/runs/expired`)}`,
     { expanded: [goal.name], selected: `${workspace}/runs/expired`, unavailable: true },
+    "Couldn't load activity details.",
   ],
   [
     'an expanded link to an expired standalone Run beside an expanded Task',
@@ -1148,6 +1154,7 @@ it.each([
       selected: `${workspace}/runs/expired`,
       unavailable: true,
     },
+    "Couldn't load activity details.",
   ],
   [
     'a direct link to an expired Invocation beside an expanded Task',
@@ -1157,13 +1164,14 @@ it.each([
       selected: `${workspace}/runs/expired/invocations/1`,
       unavailable: true,
     },
+    "Couldn't load activity details.",
   ],
-] satisfies [string, string, Partial<ActivityPage>][])(
+] satisfies [string, string, Partial<ActivityPage>, string][])(
   'answers %s as unavailable without substituting current history',
-  (_, entry, patch) => {
+  (_, entry, patch, expectedMessage) => {
     renderRoute(<Activity page={activityPage({ rows: [goal], ...patch })} />, { entry })
     const drawer = screen.getByRole('dialog', { name: 'Task activity' })
-    expect(within(drawer).getAllByText('This history is unavailable.')).toHaveLength(1)
+    expect(within(drawer).getAllByText(expectedMessage)).toHaveLength(1)
     expect(within(drawer).queryByText(goal.intent)).toBeNull()
   },
 )
@@ -1208,7 +1216,7 @@ it('clears an open Task and its feedback once a merged snapshot reports it unava
     },
   )
   const drawer = screen.getByRole('dialog', { name: 'Task activity' })
-  expect(within(drawer).getAllByText('This history is unavailable.')).toHaveLength(1)
+  expect(within(drawer).getAllByText('Activity history is unavailable.')).toHaveLength(1)
   expect(within(drawer).queryByText(feedback)).toBeNull()
   expect(screen.queryByText(goal.intent)).toBeNull()
 })
