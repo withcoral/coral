@@ -3860,3 +3860,68 @@ fn change(
         TraceId::parse(&trace_digit.to_string().repeat(32)).expect("trace id"),
     )
 }
+
+/// Coral's own MCP Adapter speaks 2026-07-28; Coral's upstream MCP client
+/// discovers, materializes, and invokes it directly over that protocol.
+#[tokio::test(flavor = "multi_thread")]
+async fn coral_upstream_discovers_materializes_and_calls_coral_over_2026_07_28() {
+    let tracer = Tracer::start().await;
+    let policy =
+        DestinationPolicy::default().with_loopback(coral_outbound::NetworkAccess::HttpAndHttps);
+    let snapshot = coral_upstream::discover_mcp(
+        policy,
+        &tracer.endpoint(),
+        None,
+        &coral_catalog::ProviderCredentialContract::NONE,
+        &std::collections::BTreeMap::new(),
+    )
+    .await
+    .expect("discover Coral's 2026-07-28 MCP endpoint");
+    assert_eq!(snapshot.server_name().as_deref(), Some("Coral"));
+    let raw: Value = serde_json::from_str(snapshot.as_str()).expect("snapshot JSON");
+    assert_eq!(raw.get("protocolVersion"), Some(&json!("2026-07-28")));
+
+    let coral_catalog::MaterializationOutcome::Ready(prepared) = coral_catalog::materialize(
+        policy,
+        &coral_catalog::ProviderSetupInput::from(snapshot),
+        &[],
+    ) else {
+        panic!("Coral's 2026-07-28 catalog must materialize");
+    };
+    let exec_tool = prepared
+        .tools()
+        .iter()
+        .find(|tool| tool.key().as_str() == "exec")
+        .expect("exec tool");
+    assert_eq!(
+        exec_tool.availability(),
+        coral_catalog::ToolAvailability::Available
+    );
+
+    let dispatch = coral_upstream::ReadyMcpDispatch::plan(
+        exec_tool,
+        &json!({
+            "goal": "Coral to Coral smoke test",
+            "intent": "Compute 2 + 2",
+            "program": "return 2 + 2;"
+        }),
+        "coral_peer",
+        Arc::new(coral_upstream::McpResources::default()),
+        coral_value::ValueLimits::default(),
+    )
+    .expect("plan exec dispatch");
+    let outcome = coral_upstream::McpUpstream::new(policy)
+        .expect("upstream client")
+        .send(dispatch)
+        .await
+        .expect("invoke exec over 2026-07-28");
+    let structured = outcome
+        .tool_result()
+        .pointer("/data/structuredContent")
+        .expect("structuredContent");
+    assert_eq!(structured.get("state"), Some(&json!("succeeded")));
+    assert_eq!(
+        structured.get("final_value"),
+        Some(&json!({"kind": "value", "value": 4}))
+    );
+}

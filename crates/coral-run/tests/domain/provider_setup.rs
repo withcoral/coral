@@ -1685,8 +1685,14 @@ async fn public_mcp_server() -> MockServer {
                     "inputSchema": { "type": "object" },
                     "annotations": { "readOnlyHint": true },
                 }] }),
-                // A notification has no response body.
-                _ => return ResponseTemplate::new(202),
+                Some("notifications/initialized") => return ResponseTemplate::new(202),
+                _ => {
+                    return ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": request.get("id"),
+                        "error": { "code": -32601, "message": "Method not found" },
+                    }));
+                }
             };
             ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "jsonrpc": "2.0", "id": request.get("id"), "result": result,

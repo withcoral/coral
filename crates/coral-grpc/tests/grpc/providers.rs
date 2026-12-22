@@ -581,6 +581,14 @@ fn envelope(request: &Request, result: &Value) -> ResponseTemplate {
     }))
 }
 
+fn method_not_found(request: &Request) -> ResponseTemplate {
+    let request: Value = request.body_json().expect("json-rpc");
+    ResponseTemplate::new(200).set_body_json(json!({
+        "jsonrpc": "2.0", "id": request["id"],
+        "error": {"code": -32601, "message": "Method not found"}
+    }))
+}
+
 async fn mcp_server(token: &str) -> MockServer {
     let server = MockServer::start().await;
     let bearer = format!("Bearer {token}");
@@ -615,6 +623,12 @@ async fn mcp_server(token: &str) -> MockServer {
                                                    "openWorldHint": false}}]}),
             )
         })
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(header("authorization", bearer.as_str()))
+        .and(body_partial_json(json!({"method": "server/discover"})))
+        .respond_with(method_not_found)
         .mount(&server)
         .await;
     Mock::given(method("POST"))
@@ -2780,6 +2794,13 @@ async fn oauth_mcp_server(access: &str) -> MockServer {
                 &json!({"tools": [{"name": "lookup", "inputSchema": {"type": "object"}}]}),
             )
         })
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(wiremock::matchers::path("/mcp"))
+        .and(header("authorization", bearer.as_str()))
+        .and(body_partial_json(json!({"method": "server/discover"})))
+        .respond_with(method_not_found)
         .mount(&server)
         .await;
     Mock::given(method("POST"))

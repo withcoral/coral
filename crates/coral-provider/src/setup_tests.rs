@@ -1251,6 +1251,14 @@ fn envelope(request: &Request, result: &Value) -> ResponseTemplate {
     }))
 }
 
+pub(super) fn method_not_found(request: &Request) -> ResponseTemplate {
+    let request: Value = request.body_json().expect("json-rpc");
+    ResponseTemplate::new(200).set_body_json(json!({
+        "jsonrpc": "2.0", "id": request["id"],
+        "error": {"code": -32601, "message": "Method not found"}
+    }))
+}
+
 /// An MCP server that lists one read-only tool once a bearer credential is presented.
 pub(super) async fn mcp_server(token: &str) -> MockServer {
     let server = MockServer::start().await;
@@ -1288,6 +1296,12 @@ pub(super) async fn mcp_server(token: &str) -> MockServer {
                                    "annotations": {"readOnlyHint": true}}]}),
             )
         })
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(header("authorization", bearer.as_str()))
+        .and(body_partial_json(json!({"method": "server/discover"})))
+        .respond_with(method_not_found)
         .mount(&server)
         .await;
     Mock::given(method("POST"))

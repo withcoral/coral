@@ -127,6 +127,13 @@ impl OAuthMcp {
             .await;
         Mock::given(method("POST"))
             .and(path("/mcp"))
+            .and(header("authorization", bearer.as_str()))
+            .and(body_partial_json(json!({"method": "server/discover"})))
+            .respond_with(crate::setup_tests::method_not_found)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/mcp"))
             .respond_with(ResponseTemplate::new(401).insert_header(
                 "www-authenticate",
                 format!(
@@ -3288,6 +3295,12 @@ async fn mount_anonymous_mcp(server: &MockServer, name: &str, tool: &str) {
             .mount(server)
             .await;
     }
+    Mock::given(method("POST"))
+        .and(body_partial_json(json!({"method":"server/discover"})))
+        .respond_with(crate::setup_tests::method_not_found)
+        .with_priority(1)
+        .mount(server)
+        .await;
     Mock::given(method("POST"))
         .and(body_partial_json(
             json!({"method":"notifications/initialized"}),

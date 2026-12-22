@@ -14,9 +14,10 @@ use crate::{
 };
 
 /// Stable version of the bounded schema-faithful MCP profile materializer.
-pub(crate) const MATERIALIZER_VERSION: &str = "mcp-schema-faithful-search-profile-v3";
+pub(crate) const MATERIALIZER_VERSION: &str = "mcp-schema-faithful-search-profile-v4";
 const RESOURCE_READ_KEY: &str = "resources/read";
 const RESOURCE_READ_PATH: &str = "resources.read";
+const SERVER_INFO_META_KEY: &str = "io.modelcontextprotocol/serverInfo";
 
 /// Materializes one exact normalized MCP discovery snapshot and carries forward
 /// paths owned by Tool Keys that remain active.
@@ -58,7 +59,7 @@ fn build_mcp(
     let protocol_version = protocol_version(root)?;
     let display_name =
         crate::configuration::configured_display_name(input.configuration(), || {
-            display_name(root)
+            display_name(root, &server_url)
         })?;
     let resources_advertised = resources_advertised(root)?;
     let tools_advertised = tools_advertised(root)?;
@@ -263,22 +264,26 @@ fn protocol_version(root: &Map<String, Value>) -> Result<String, CatalogDiagnost
     }
 }
 
-pub(super) fn display_name(root: &Map<String, Value>) -> Result<String, CatalogDiagnostic> {
-    let info = root
-        .get("serverInfo")
-        .and_then(Value::as_object)
-        .ok_or_else(invalid_snapshot)?;
-    let name = safe_server_text(info.get("name")).ok_or_else(|| {
-        diagnostic(
-            "invalid_mcp_server_info",
-            "the MCP discovery snapshot has invalid server identity metadata",
-        )
-    })?;
+pub(super) fn server_name(root: &Map<String, Value>) -> Result<Option<String>, CatalogDiagnostic> {
+    let modern = root
+        .get("protocolVersion")
+        .and_then(Value::as_str)
+        .is_some_and(crate::is_modern_mcp_protocol_version);
+    let info = match root.get("serverInfo") {
+        Some(value) => Some(value),
+        None if modern => root
+            .get("_meta")
+            .and_then(Value::as_object)
+            .and_then(|meta| meta.get(SERVER_INFO_META_KEY)),
+        None => return Err(invalid_snapshot()),
+    };
+    let Some(info) = info else {
+        return Ok(None);
+    };
+    let info = info.as_object().ok_or_else(invalid_server_identity)?;
+    let name = safe_server_text(info.get("name")).ok_or_else(invalid_server_identity)?;
     if safe_server_text(info.get("version")).is_none() {
-        return Err(diagnostic(
-            "invalid_mcp_server_info",
-            "the MCP discovery snapshot has invalid server identity metadata",
-        ));
+        return Err(invalid_server_identity());
     }
     let title = match info.get("title") {
         None => None,
@@ -289,13 +294,35 @@ pub(super) fn display_name(root: &Map<String, Value>) -> Result<String, CatalogD
             )
         })?),
     };
-    Ok(title.unwrap_or(name).to_string())
+    Ok(Some(title.unwrap_or(name).to_string()))
+}
+
+fn display_name(root: &Map<String, Value>, server_url: &str) -> Result<String, CatalogDiagnostic> {
+    if let Some(name) = server_name(root)? {
+        return Ok(name);
+    }
+    url::Url::parse(server_url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .filter(|host| is_safe_server_text(host))
+        .ok_or_else(invalid_server_identity)
+}
+
+fn invalid_server_identity() -> CatalogDiagnostic {
+    diagnostic(
+        "invalid_mcp_server_info",
+        "the MCP discovery snapshot has invalid server identity metadata",
+    )
+}
+
+fn is_safe_server_text(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
 }
 
 fn safe_server_text(value: Option<&Value>) -> Option<&str> {
-    value.and_then(Value::as_str).filter(|value| {
-        !value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
-    })
+    value
+        .and_then(Value::as_str)
+        .filter(|value| is_safe_server_text(value))
 }
 
 pub(super) fn server_binding(
@@ -477,6 +504,7 @@ fn materialize_tool(
         schemas,
         &input_source,
         &input_value,
+        true,
         "unsupported_mcp_input_schema",
         "an MCP tool input schema cannot be invoked faithfully",
         &mut diagnostics,
@@ -488,6 +516,7 @@ fn materialize_tool(
                 schemas,
                 &source,
                 output,
+                !crate::is_modern_mcp_protocol_version(protocol_version),
                 "unsupported_mcp_output_schema",
                 "an MCP tool output schema cannot be projected faithfully",
                 &mut diagnostics,
@@ -648,6 +677,7 @@ fn retain_tool_schema(
     schemas: &mut SchemaGraphAccumulator,
     source: &str,
     value: &Value,
+    require_object_value: bool,
     code: &'static str,
     message: &'static str,
     diagnostics: &mut Vec<CatalogDiagnostic>,
@@ -659,7 +689,12 @@ fn retain_tool_schema(
             "an MCP tool schema cannot be encoded",
         )
     })?;
-    let retained = schema_requires_object(&canonical, &canonical, &mut HashSet::new())
+    let valid_root = if require_object_value {
+        schema_requires_object(&canonical, &canonical, &mut HashSet::new())
+    } else {
+        canonical.is_object()
+    };
+    let retained = valid_root
         .then(|| schemas.add_embedded_schema(source, &canonical))
         .transpose()
         .and_then(|schema| schema.ok_or_else(invalid_snapshot));

@@ -6,7 +6,15 @@ pub const MCP_DISCOVERY_SNAPSHOT_MAX_BYTES: usize = 4 * 1024 * 1024;
 /// The MCP protocol versions that Coral speaks to a Provider's server, oldest
 /// first. Discovery offers the newest and pins the version that the server
 /// answers; a snapshot materializes only at one of these.
-pub const MCP_PROTOCOL_VERSIONS: [&str; 3] = ["2025-03-26", "2025-06-18", "2025-11-25"];
+pub const MCP_PROTOCOL_VERSIONS: [&str; 4] =
+    ["2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"];
+
+/// Whether `version` uses the modern `server/discover` MCP lifecycle
+/// (`2026-07-28`) rather than legacy `initialize`.
+#[must_use]
+pub fn is_modern_mcp_protocol_version(version: &str) -> bool {
+    matches!(version, "2026-07-28")
+}
 
 /// Exact UTF-8 normalized MCP discovery snapshot accepted for durable Provider Setup.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,7 +95,9 @@ impl McpDiscoverySnapshot {
     #[must_use]
     pub fn server_name(&self) -> Option<String> {
         let value: serde_json::Value = serde_json::from_str(&self.source).ok()?;
-        super::materialize::display_name(value.as_object()?).ok()
+        super::materialize::server_name(value.as_object()?)
+            .ok()
+            .flatten()
     }
 
     /// Returns the exact accepted normalized snapshot.
