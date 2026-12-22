@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Form } from 'react-router'
+import { ARCHIVED_READ_ONLY } from '@/lib/copy'
 import { Button, Inputs, Typography } from '@/wax/components'
 import { Card } from '@/wax/components/card/card'
 import { PageLayout } from '@/wax/components/page-layout'
@@ -69,11 +70,7 @@ export function AgentSettingsPage({
               <Typography.HeadingLarge as="h2">{a.displayName}</Typography.HeadingLarge>
               <Status blockers={a.accessBlockers} detail />
             </div>
-            {!active && (
-              <ArchivedBanner workspace={w}>
-                Settings are read-only while archived. To make changes, restore this workspace.
-              </ArchivedBanner>
-            )}
+            {!active && <ArchivedBanner workspace={w}>{ARCHIVED_READ_ONLY}</ArchivedBanner>}
             <ActionNotice result={notice} />
           </>
         }

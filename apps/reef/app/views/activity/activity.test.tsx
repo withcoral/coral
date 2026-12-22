@@ -1163,7 +1163,11 @@ it.each([
   (_, entry, patch) => {
     renderRoute(<Activity page={activityPage({ rows: [goal], ...patch })} />, { entry })
     const drawer = screen.getByRole('dialog', { name: 'Task activity' })
-    expect(within(drawer).getAllByText('This history is unavailable.')).toHaveLength(1)
+    expect(
+      within(drawer).getAllByText(
+        /Activity history is unavailable\.|Couldn't load activity details\./,
+      ),
+    ).toHaveLength(1)
     expect(within(drawer).queryByText(goal.intent)).toBeNull()
   },
 )
@@ -1208,7 +1212,7 @@ it('clears an open Task and its feedback once a merged snapshot reports it unava
     },
   )
   const drawer = screen.getByRole('dialog', { name: 'Task activity' })
-  expect(within(drawer).getAllByText('This history is unavailable.')).toHaveLength(1)
+  expect(within(drawer).getAllByText('Activity history is unavailable.')).toHaveLength(1)
   expect(within(drawer).queryByText(feedback)).toBeNull()
   expect(screen.queryByText(goal.intent)).toBeNull()
 })

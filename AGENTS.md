@@ -408,16 +408,10 @@ has the reasons; `ee/AGENTS.md` has the rules for work inside `ee/`.
   tools (AppImage, NSIS, 7-Zip) still download on a fresh runner. Keep the
   Electron path offline when you add a package target, and cache a new
   downloaded tool.
-- Reef copy follows simplified technical English (ASD-STE100): address the
-  reader as "you", give one instruction per sentence in the imperative, keep
-  sentences under 20 words with one idea each, use the active voice and the
-  present tense. Do not narrate what Coral does behind the scenes ("Coral then
-  returns you here.", "Coral reads it once.", "Coral is updating this page.").
-  Name a consequence only when the reader must act on it or would otherwise
-  lose something. Show progress as a short status: "Completing sign-in…".
-  Use one word for one thing: provider, workspace, organization, tool,
-  program, account, sign in. These words are lowercase in the interface; the
-  glossary and code keep their capitals.
+- User-facing copy across Reef, Desktop, notifications, and standalone auth/MCP
+  HTML follows `docs/agents/copy.md` — read it before adding or editing UI
+  strings, dialogs, errors, or notifications. Reuse shared Reef copy helpers in
+  `apps/reef/app/lib/copy.ts` instead of duplicating common messages and labels.
 
 ### Tests
 

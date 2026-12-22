@@ -20,10 +20,11 @@ import {
 import { Person } from './person'
 import type { ActionResult, AgentView, FormContext, WorkspaceView } from './types'
 import * as styles from './management.css'
+import { ALL_STATUSES_OPTION, NEXT_PAGE_LABEL, restoreWorkspaceTo } from '@/lib/copy'
 import { filterQuery } from '@/wax/utils/filter-query'
 
 const STATUS_FILTERS: readonly PickerOption<AgentStatusOption>[] = [
-  { value: 'all', label: 'All statuses', icon: 'ListFilter' },
+  ALL_STATUSES_OPTION,
   { value: 'ready', label: 'Ready', icon: 'CircleCheck' },
   // The same shape a blocked row's status shows.
   { value: 'blocked', label: 'Blocked', icon: 'TriangleAlert' },
@@ -159,9 +160,7 @@ export function AgentsPage({
         onClose={() => setSavedKey(key)}
       />
       {!active && (
-        <ArchivedBanner workspace={w}>
-          To create or edit agents, restore this workspace.
-        </ArchivedBanner>
+        <ArchivedBanner workspace={w}>{restoreWorkspaceTo('create or edit agents')}</ArchivedBanner>
       )}
       {notice?.error && <ActionNotice result={notice} />}
       {/* The empty state sits in the table, so the page keeps its shape at the first agent. */}
@@ -256,7 +255,7 @@ export function AgentsPage({
       {nextPage && (
         <div className={styles.row}>
           <Button.InternalLink to={pageHref('page', nextPage, agentsPath)}>
-            Next page
+            {NEXT_PAGE_LABEL}
           </Button.InternalLink>
         </div>
       )}

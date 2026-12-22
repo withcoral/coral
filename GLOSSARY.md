@@ -440,7 +440,7 @@ Application secrets are write-only, stay absent from inspection, and can rotate 
 The source's own title is the suggested display name, and the owner can replace it.
 _Avoid_: Provider Account, credential material, edited OpenAPI document
 _In Reef_: "Name" in the Configuration step, with "As in the document", "As in the recipe" or "Changed by you"
-provenance
+provenance; "Requested permissions" for OAuth scopes; "OAuth application" (never "app").
 
 **Provider Setup**: A durable preparation of one exact OpenAPI document or MCP server discovery for Provider creation or
 regeneration. It pins the accepted descriptor or discovery snapshot, holds Provider Configuration for explicit review
@@ -622,7 +622,8 @@ _Avoid_: Account Connection Request, request-bound OAuth stream, credential resp
 account or for one exact caller Principal. Each such scope has at most one current account. It is not a verified
 upstream identity, selectable inventory item, or reusable account across Providers.
 _Avoid_: Principal, verified upstream identity, reusable account
-_In Reef_: "account". A User manages their own `caller` accounts on the workspace's personal "Accounts" page.
+_In Reef_: "account". A User manages their own `caller` accounts on the workspace's personal "Accounts" page, where
+connected accounts show as "Connected" (and "Connected by" for shared accounts).
 
 **Reported Grant**: The OAuth `scope` value exactly as a token endpoint returned it for a Provider Account, kept for
 people to read. Coral does not compare it with the requested scopes, and the grant does not decide whether the Account
@@ -823,6 +824,7 @@ same-origin outbound Provider Tool dispatches. Coral strips both headers on cros
 Workspace identifier or credentials.
 
 _Avoid_: Retry attempt, query execution, stored Program
+_In Reef_: "tool call"
 
 **Policy Enforcement Point**: The one authoritative check that lets a Tool Invocation start its dispatch. Each pass of
 it is an enforcement check. The Coral Instance that holds the Run's stream runs it for every ready Invocation after any
@@ -1274,6 +1276,7 @@ history. Authorized human Run detail can show the exact submitted Program source
 logical Invocation arguments. It cannot show credentials, generated authentication fields, or internal host values.
 
 _Avoid_: Program request, connection-scoped execution, Principal-owned Run
+_In Reef_: "Program source" for the accepted Program source view (never "Accepted source").
 
 **Run identifier**: The name Coral gives a Program Run when it accepts it: four words from Coral's word list, lowercase
 and joined by hyphens, such as `height-word-database-library`. Coral draws the words at random and inserts the Run with

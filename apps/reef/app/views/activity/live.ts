@@ -1,4 +1,5 @@
 import { createContext, useContext } from 'react'
+import { restoreWorkspaceTo } from '@/lib/copy'
 
 /** Whether the reader still holds an authorized live view. Decisions and local clocks
  * pause while it reconnects. Views outside a live reader count as connected.
@@ -32,7 +33,5 @@ export function useActivityArchived() {
 
 /** Tells you to restore the archived Workspace before you `then`. */
 export function restoreFirst(role: 'owner' | 'member', then: string) {
-  return role === 'owner'
-    ? `To ${then}, restore this workspace first.`
-    : `To ${then}, ask a workspace owner to restore this workspace.`
+  return restoreWorkspaceTo(then, { first: true, canRestore: role === 'owner' })
 }

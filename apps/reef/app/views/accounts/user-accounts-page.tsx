@@ -6,6 +6,7 @@ import { Logo } from '@/wax/components/logo'
 import { Picker, type PickerOption } from '@/wax/components/picker'
 import { Pill } from '@/wax/components/pill'
 import type { PillColor } from '@/wax/components/pill/pill'
+import { ALL_STATUSES_OPTION } from '@/lib/copy'
 import { CatalogToolbar } from '@/components/catalog'
 import { EmptyPage } from '@/components/empty-page'
 import { ConnectAccountDialog } from '@/views/management/connect-account-dialog'
@@ -35,7 +36,7 @@ const states: Record<
 }
 
 const STATUS_FILTERS: readonly PickerOption<PersonalAccountState | 'all'>[] = [
-  { value: 'all', label: 'All statuses', icon: 'ListFilter' },
+  ALL_STATUSES_OPTION,
   ...(Object.keys(states) as PersonalAccountState[]).map((value) => ({
     value,
     label: states[value].label,

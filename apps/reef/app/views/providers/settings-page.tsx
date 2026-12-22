@@ -1,5 +1,6 @@
 import { Form } from 'react-router'
 
+import { ARCHIVED_READ_ONLY } from '@/lib/copy'
 import { Banner, Button, Typography } from '@/wax/components'
 import { PageLayout } from '@/wax/components/page-layout'
 import { Card } from '@/wax/components/card/card'
@@ -59,11 +60,7 @@ export function ProviderSettingsPage({
         header={
           <>
             <ProviderNameHeading provider={provider} form={form} canRename={canChange} />
-            {!active && (
-              <ArchivedBanner workspace={w}>
-                Settings are read-only while archived. To make changes, restore this workspace.
-              </ArchivedBanner>
-            )}
+            {!active && <ArchivedBanner workspace={w}>{ARCHIVED_READ_ONLY}</ArchivedBanner>}
           </>
         }
         aside={source && <SourcePanel provider={provider} source={source} canChange={canChange} />}

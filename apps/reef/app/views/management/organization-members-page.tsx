@@ -19,6 +19,7 @@ import {
   type OrganizationPersonView,
   type PersonView,
 } from './types'
+import { NEXT_PAGE_LABEL } from '@/lib/copy'
 import { useEdition } from '@/lib/edition'
 import * as styles from './management.css'
 
@@ -169,7 +170,7 @@ export function OrganizationMembersPage({
         }))}
       />
       {nextPage && (
-        <Button.InternalLink to={pageHref('page', nextPage)}>Next page</Button.InternalLink>
+        <Button.InternalLink to={pageHref('page', nextPage)}>{NEXT_PAGE_LABEL}</Button.InternalLink>
       )}
     </SettingsPage>
   )

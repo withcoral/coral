@@ -2,6 +2,7 @@ import { data, redirect, useNavigation } from 'react-router'
 import { useAuthorizationProgress } from '@/lib/use-authorization-progress'
 import { inProgress } from '@/lib/provider-publication-attempt/model'
 import type { Route } from './+types/provider-new'
+import { restoreWorkspaceTo } from '@/lib/copy'
 import { field, formContext, managementFailure, mutationForm } from '@/lib/management.server'
 import { offeredSecretStores } from '@/lib/credential-fields.server'
 import { callbackRedirectUri } from '@/lib/provider-publication-attempt/setup.server'
@@ -36,7 +37,7 @@ async function resolveScope(
     ownerOnly: true,
   })
   if (w.state !== 'active' && !options.recovery)
-    throw new Response('To add a provider, restore this workspace first.', { status: 409 })
+    throw new Response(restoreWorkspaceTo('add a provider', { first: true }), { status: 409 })
   return {
     api,
     workspace: w,
