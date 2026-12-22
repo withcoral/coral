@@ -17,12 +17,11 @@ import {
 import { OwnerPills } from './owner-pills'
 import { PeopleField } from './people-field'
 import { personLabel } from './person'
-import { ALL_STATUSES_OPTION, NEXT_PAGE_LABEL } from '@/lib/copy'
 import { filterQuery } from '@/wax/utils/filter-query'
 import type { FormContext, OrganizationPersonView, OrganizationWorkspaceView } from './types'
 
 const STATE_FILTERS: readonly PickerOption<WorkspaceStateFilter>[] = [
-  ALL_STATUSES_OPTION,
+  { value: 'all', label: 'All statuses', icon: 'ListFilter' },
   { value: 'active', label: 'Active', icon: 'CircleCheck' },
   { value: 'archived', label: 'Archived', icon: 'Archive' },
 ]
@@ -172,7 +171,7 @@ export function OrganizationWorkspacesPage({
         </Table.Body>
       </Table.Container>
       {nextPage && (
-        <Button.InternalLink to={pageHref('page', nextPage)}>{NEXT_PAGE_LABEL}</Button.InternalLink>
+        <Button.InternalLink to={pageHref('page', nextPage)}>Next page</Button.InternalLink>
       )}
     </SettingsPage>
   )

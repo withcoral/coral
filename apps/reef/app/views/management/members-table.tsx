@@ -1,5 +1,4 @@
 import { useDeferredValue, useState, type ReactNode } from 'react'
-import { ALL_STATUSES_OPTION } from '@/lib/copy'
 import { CatalogToolbar } from '@/components/catalog'
 import { Table } from '@/wax/components'
 import { Icon, type IconName } from '@/wax/components/icon'
@@ -140,7 +139,7 @@ export function MembersTable({
   const stateLabel = (value: MemberState) => (value === 'Enabled' ? enabledLabel : value)
   const stateFilters: readonly PickerOption<'all' | MemberState>[] | null = states
     ? [
-        ALL_STATUSES_OPTION,
+        { value: 'all', label: 'All statuses', icon: 'ListFilter' },
         ...states.map((value) => ({
           value,
           label: stateLabel(value),

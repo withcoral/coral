@@ -36,7 +36,6 @@ import type { ToolCalls } from './activity-summary'
 import { accountLabels } from '@/views/providers/account-labels'
 import { authorizationDiscoveryMessage } from './authorization-discovery'
 import { collectPages, coralErrorStatus, type ManagementApi } from './management.server'
-import { conflictReload, PERMISSION_DENIED } from './copy'
 import { OPENAPI_DOCUMENT_SIZE_LABEL } from './provider-input-limits'
 
 // A malformed identifier names nothing, so it reads as not found.
@@ -448,8 +447,10 @@ export function providerSettingsView(
 }
 
 const reasons: Record<string, string> = {
-  ETAG_MISMATCH: conflictReload('this provider'),
-  PROVIDER_CHANGED: conflictReload('this provider'),
+  ETAG_MISMATCH:
+    'Someone else updated this provider. Reload the page to see the latest changes before trying again.',
+  PROVIDER_CHANGED:
+    'Someone else updated this provider. Reload the page to see the latest changes before trying again.',
   NAMESPACE_IN_USE: 'This program name is in use in this workspace. Choose a different name.',
   ACCOUNT_REQUIRED: 'This choice needs an account. Sign in first.',
   WORKSPACE_ARCHIVED: 'This workspace is archived. To make changes, restore it first.',
@@ -492,7 +493,7 @@ function failureReason(code: string): string | undefined {
 }
 const providerStatusMessages: Record<number, string> = {
   401: 'Sign in again to continue.',
-  403: PERMISSION_DENIED,
+  403: "You don't have permission for this action.",
   404: "Couldn't find this provider. Reload the page.",
   429: 'Too many requests. Wait a moment and try again.',
   503: "Couldn't confirm whether your change went through. Reload the page to check before trying again.",

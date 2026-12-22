@@ -28,7 +28,6 @@ import { SubAgentModelService } from '@/generated/coral/management/v1/sub_agent_
 import type { CoralEndpointPolicy } from './coral-endpoint.server'
 import { managementTransportForRequest } from './coral-request.server'
 import { refusalMetadata } from './error-info.server'
-import { conflictReload, CORAL_UNAVAILABLE, CSRF_FAILED, PERMISSION_DENIED } from './copy'
 import { runtimeConfigContext } from './runtime-config.server'
 
 function createManagementApi(auth: RequestAuth, endpoint: CoralEndpointPolicy) {
@@ -127,7 +126,8 @@ export async function mutationForm(request: Request, context: Readonly<RouterCon
   const auth = context.get(requestAuthContext)
   const form =
     auth.mode === 'required' ? await readCsrfValidatedForm(request, config, auth.session) : null
-  if (!form) throw new Response(CSRF_FAILED, { status: 403 })
+  if (!form)
+    throw new Response('Your session check failed. Reload the page and try again.', { status: 403 })
   return form
 }
 /** One text field of a form, of at most `max` characters. */
@@ -192,9 +192,10 @@ const errorMessages: Partial<Record<Code, string>> = {
   [Code.NotFound]: "Couldn't find what you're looking for.",
   [Code.AlreadyExists]:
     'This person is already a member. To change their role, use their actions menu.',
-  [Code.PermissionDenied]: PERMISSION_DENIED,
+  [Code.PermissionDenied]: "You don't have permission for this action.",
   [Code.Unauthenticated]: 'Sign in again to continue.',
-  [Code.Aborted]: conflictReload(),
+  [Code.Aborted]:
+    'Someone else updated this. Reload the page to see the latest changes before trying again.',
   [Code.InvalidArgument]: 'Check the highlighted fields and try again.',
   [Code.ResourceExhausted]: 'Too many requests. Wait a moment and try again.',
   [Code.FailedPrecondition]:
@@ -215,7 +216,10 @@ export function coralErrorStatus(error: unknown, options: { logDefect?: string }
 }
 
 function coralErrorMessage(error: unknown): string {
-  return (error instanceof ConnectError && errorMessages[error.code]) || CORAL_UNAVAILABLE
+  return (
+    (error instanceof ConnectError && errorMessages[error.code]) ||
+    'Coral is temporarily unavailable. Try again in a moment.'
+  )
 }
 
 export function managementFailure(error: unknown): never {

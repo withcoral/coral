@@ -410,8 +410,7 @@ has the reasons; `ee/AGENTS.md` has the rules for work inside `ee/`.
   downloaded tool.
 - User-facing copy across Reef, Desktop, notifications, and standalone auth/MCP
   HTML follows `docs/agents/copy.md` — read it before adding or editing UI
-  strings, dialogs, errors, or notifications. Reuse shared Reef copy helpers in
-  `apps/reef/app/lib/copy.ts` instead of duplicating common messages and labels.
+  strings, dialogs, errors, or notifications.
 
 ### Tests
 

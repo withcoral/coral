@@ -6,7 +6,6 @@ import { readCsrfValidatedForm } from '@/auth/csrf.server'
 import { markAuthResponsePrivate } from '@/auth/response.server'
 import { coralWebSessionHandle } from '@/auth/session.server'
 import { appendSignOutCookies } from '@/auth/sign-out.server'
-import { CSRF_FAILED } from '@/lib/copy'
 import { assertManagementOrigin } from '@/lib/management.server'
 import { runtimeConfigContext } from '@/lib/runtime-config.server'
 import { signOutNotifications } from '@/lib/web-push'
@@ -42,7 +41,9 @@ export async function action({ context, request }: Route.ActionArgs) {
   // from Coral to check it.
   const handle = await coralWebSessionHandle(request, config)
   if (!handle || !(await readCsrfValidatedForm(request, config, { handle }))) {
-    throw markAuthResponsePrivate(new Response(CSRF_FAILED, { status: 403 }))
+    throw markAuthResponsePrivate(
+      new Response('Your session check failed. Reload the page and try again.', { status: 403 }),
+    )
   }
 
   const headers = new Headers()

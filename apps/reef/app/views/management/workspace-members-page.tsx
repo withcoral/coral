@@ -12,7 +12,6 @@ import type {
   PersonView,
   WorkspaceView,
 } from './types'
-import { restoreWorkspaceTo } from '@/lib/copy'
 import { toolbarActionLabel } from '@/components/catalog'
 import { AddMembersDialog } from './add-members-dialog'
 import { ActionDialog, ActionNotice, ROLE_OPTIONS } from './forms'
@@ -106,7 +105,7 @@ export function WorkspaceMembersPage({
     <ManagementLayout breadcrumbs={trail([], 'Members')} titled compact>
       <PageIntro status={!active ? <Pill color="gray">Archived</Pill> : undefined} />
       {!active && (
-        <ArchivedBanner workspace={w}>{restoreWorkspaceTo('manage members')}</ArchivedBanner>
+        <ArchivedBanner workspace={w}>To manage members, restore this workspace.</ArchivedBanner>
       )}
       <ActionNotice result={result} />
       <MembersTable

@@ -79,7 +79,6 @@ import {
 import { HintLabels, PolicySelect, RetryToolsButton } from './tool-controls'
 import { ToolDetailsDrawer } from './tool-details-drawer'
 import { FAILED_TOOLS, LOADING_TOOLS, providerLabel, toolLabel, usageOf } from './tool-labels'
-import { restoreWorkspaceTo } from '@/lib/copy'
 import { PolicyMutations, usePolicyMutations } from '@/views/providers/policy-mutations'
 import { useReadRecipe } from '@/views/providers/read-recipe'
 import {
@@ -197,7 +196,7 @@ function ToolsContent({
         <>
           {!active && (
             <ArchivedBanner workspace={w}>
-              {restoreWorkspaceTo('add or edit providers')}
+              To add or edit providers, restore this workspace.
             </ArchivedBanner>
           )}
           <ActionNotice result={notice} />
@@ -213,7 +212,7 @@ function ToolsContent({
               canChange
                 ? 'To give agents access to external tools and data, add your first provider.'
                 : owner
-                  ? restoreWorkspaceTo('add a provider', { first: true })
+                  ? 'To add a provider, restore this workspace first.'
                   : 'Ask a workspace owner to add a provider.'
             }
             action={addButton}
@@ -286,7 +285,7 @@ function railEmptyState({
     return {
       message,
       description: owner
-        ? restoreWorkspaceTo('add a provider', { first: true })
+        ? 'To add a provider, restore this workspace first.'
         : 'Ask a workspace owner to add it.',
     }
   const matches = catalogMatches(catalog, filterQuery(query))
@@ -1237,7 +1236,7 @@ function ToolsTableScreen({
       {!canChange && (
         <Banner variant="info">
           {!active && workspace.effectiveRole === 'owner'
-            ? restoreWorkspaceTo('change tool policies')
+            ? 'To change tool policies, restore this workspace.'
             : 'Only workspace owners can change tool policies.'}
         </Banner>
       )}

@@ -1,6 +1,5 @@
 import { isRouteErrorResponse, useRouteError } from 'react-router'
 
-import { UNAVAILABLE_RELOAD } from '@/lib/copy'
 import { Banner, Button } from '@/wax/components'
 
 import { ManagementLayout, trail } from './layout'
@@ -18,7 +17,7 @@ export function ManagementError({ status, reason }: { status: number; reason?: s
             ? reason
             : status < 500
               ? "We couldn't complete this request. Go back and try again."
-              : UNAVAILABLE_RELOAD
+              : 'Coral is temporarily unavailable. Reload the page to try again.'
   return (
     <ManagementLayout breadcrumbs={trail([], status === 404 ? 'Page not found' : 'Error')}>
       <Banner variant="error">{message}</Banner>

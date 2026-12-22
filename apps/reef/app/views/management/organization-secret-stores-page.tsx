@@ -1,5 +1,4 @@
 import { useDeferredValue, useRef, useState } from 'react'
-import { ALL_STATUSES_OPTION } from '@/lib/copy'
 import { CatalogToolbar } from '@/components/catalog'
 import { SettingsPage } from '@/components/settings/settings-page'
 import { EmptyPage } from '@/components/empty-page'
@@ -59,7 +58,7 @@ const SORT_COLUMNS = {
 type StatusFilter = 'all' | 'available' | 'blocked'
 
 const STATUS_FILTERS: readonly PickerOption<StatusFilter>[] = [
-  ALL_STATUSES_OPTION,
+  { value: 'all', label: 'All statuses', icon: 'ListFilter' },
   { value: 'available', label: 'Available', icon: 'CircleCheck' },
   // The same shape a blocked row's status shows.
   { value: 'blocked', label: 'Blocked', icon: 'TriangleAlert' },

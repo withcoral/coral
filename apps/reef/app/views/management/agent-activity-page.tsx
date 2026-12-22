@@ -1,6 +1,5 @@
 import { useId, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router'
-import { restoreWorkspaceTo } from '@/lib/copy'
 import { Button, Typography } from '@/wax/components'
 import { PageLayout } from '@/wax/components/page-layout'
 import { Status } from '@/wax/components/status'
@@ -45,7 +44,7 @@ export function AgentActivityPage({
   const fullActivity = search.get('view') === 'activity' || readsActivity(search)
   const archivedBanner = !active && (
     <ArchivedBanner workspace={w}>
-      {restoreWorkspaceTo('start new runs for this agent')}
+      To start new runs for this agent, restore this workspace.
     </ArchivedBanner>
   )
   if (fullActivity)
