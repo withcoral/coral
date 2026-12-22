@@ -248,3 +248,83 @@ async fn a_factory_that_refuses_fails_startup() {
         "{error}"
     );
 }
+
+// Catches: bootstrap constructing separate `TaskModule` instances for MCP and
+// the engine's `history_expiry` pass so `set_sub_agent_retention` registered by
+// `SubAgentToolsFactory::build` never reaches the pass's `TaskModule`.
+#[tokio::test(flavor = "multi_thread")]
+async fn sub_agent_factory_retention_registration_reaches_engine_task_module() {
+    struct ProtectingRetention;
+
+    impl coral_task::SubAgentRetention for ProtectingRetention {
+        fn hold_turn_evidence<'a, 'tx>(
+            &'a self,
+            _transaction: &'a mut coral_db::Transaction<'tx>,
+            _workspace: &'a coral_workspace::WorkspaceId,
+            _task: &'a coral_task::TaskId,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = Result<coral_task::SubAgentTurnEvidence, coral_task::Error>,
+                    > + Send
+                    + 'a,
+            >,
+        > {
+            Box::pin(async {
+                Ok(coral_task::SubAgentTurnEvidence {
+                    latest_running_lease_expires_at: Some(UnixNanos::new(i64::MAX)),
+                    latest_turn_timestamp: None,
+                })
+            })
+        }
+    }
+
+    struct RetentionFactory;
+
+    impl SubAgentToolsFactory for RetentionFactory {
+        fn build(
+            &self,
+            dependencies: SubAgentDependencies,
+        ) -> Result<Arc<dyn SubAgentTools>, Box<dyn std::error::Error + Send + Sync>> {
+            dependencies
+                .modules
+                .tasks
+                .set_sub_agent_retention(Arc::new(ProtectingRetention));
+            Ok(Arc::new(Echo))
+        }
+    }
+
+    let temp = TempDir::new().expect("temporary state root");
+    coral_test_support::write_server_config(temp.path(), WEB);
+    let builder = ServerBuilder::new().with_sub_agent_factory(Arc::new(RetentionFactory));
+    let (server, workspace, _client) = serve_extended_with_mcp_client(temp.path(), builder).await;
+
+    let engine_tasks = server.grpc.engine().grpc_dependencies().tasks;
+    let actor = coral_workspace::AuthenticatedPrincipal::user(local_organization_owner());
+    let start_at = UnixNanos::new(1_000);
+    let task = engine_tasks
+        .start(
+            &actor,
+            &workspace,
+            coral_task::TaskIntent::parse("Protected by Sub-agent Turn").unwrap(),
+            start_at,
+        )
+        .await
+        .expect("start Task");
+
+    let due_at = start_at
+        .checked_add(coral_task::HISTORY_RETENTION)
+        .unwrap()
+        .checked_add(std::time::Duration::from_secs(60))
+        .unwrap();
+    assert_eq!(
+        engine_tasks.expire_history(due_at, 500).await.unwrap(),
+        coral_task::ExpiredHistory::default()
+    );
+    engine_tasks
+        .get(&actor, &workspace, task.id())
+        .await
+        .expect("registered Sub-agent retention facet must protect the Task on engine TaskModule");
+
+    server.shutdown().await.expect("clean shutdown");
+}

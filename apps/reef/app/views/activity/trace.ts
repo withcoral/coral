@@ -462,7 +462,8 @@ export const isTaskName = (name: string) => /^workspaces\/[^/]+\/tasks\/[^/]+$/.
 
 /**
  * The top-level record whose waterfall shows: the one the selected record sits under,
- * else the top-level record that was expanded last. Null when the address names neither.
+ * else the top-level record that was expanded last. Null when the address names neither,
+ * or when a non-Task selection is unavailable (so no unrelated expanded root takes its place).
  */
 export function openRoot(page: ActivityPage): string | null {
   if (page.selectedRow) return rootOf(page.selectedRow)

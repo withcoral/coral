@@ -285,6 +285,14 @@ describe('merging', () => {
     const evicted = evictActivityRoot(loadingNewer, run(1).name)
     expect(evicted.loading).toBeNull()
     expect(pageQuery(evicted, 'newer')).toEqual({ before: run(2).name })
+
+    const lone = openActivityList(page({ rows: [run(1)], hasBefore: true, hasAfter: true }))
+    const emptied = mergeActivityPage(
+      lone,
+      page({ rows: [], selected: run(1).name, unavailable: true, hasBefore: true, hasAfter: true }),
+      { retained: true },
+    )!
+    expect(emptied).toMatchObject({ rows: [], hasNewer: false, hasOlder: false })
   })
 })
 

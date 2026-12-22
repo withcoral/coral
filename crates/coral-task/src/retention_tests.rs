@@ -93,6 +93,28 @@ async fn publish_notes_provider(fixture: &Fixture) -> coral_provider::Provider {
         .await
 }
 
+const SPINS_AFTER_EMIT: &str = "coral.emit('spinning'); while (true) {}";
+
+async fn wait_for_spinning(fixture: &Fixture, run: &coral_run::RunId) {
+    let mut cursor = None;
+    loop {
+        let observation = coral_run::RunObservation::immediate(cursor.clone(), 10)
+            .unwrap()
+            .with_wait(Duration::from_secs(30))
+            .unwrap();
+        let observed = fixture
+            .runs
+            .observe(&fixture.actor, &fixture.workspace, run, &observation)
+            .await
+            .unwrap();
+        assert!(!observed.state().is_terminal(), "{observed:?}");
+        if !observed.events().is_empty() {
+            return;
+        }
+        cursor = Some(observed.next_cursor().clone());
+    }
+}
+
 async fn run_exists(
     fixture: &Fixture,
     workspace: &coral_workspace::WorkspaceId,
@@ -281,12 +303,13 @@ async fn task_groups_and_standalone_runs_follow_their_clocks_and_activity_rules(
                 TaskIntent::parse("Protected by active Run").unwrap(),
                 TaskIntent::parse("Keep spinning").unwrap(),
             ),
-            SPINS,
+            SPINS_AFTER_EMIT,
             60_000,
         )
         .await
         .unwrap();
     let spinning_run = spinning_run.unwrap().run_id().clone();
+    wait_for_spinning(&fixture, &spinning_run).await;
     fixture
         .tasks
         .end(
@@ -840,12 +863,13 @@ async fn backlog_drains_oldest_first_across_workspaces_in_consecutive_bounded_pa
                 TaskIntent::parse("Head-of-line active Task").unwrap(),
                 TaskIntent::parse("Spin").unwrap(),
             ),
-            SPINS,
+            SPINS_AFTER_EMIT,
             60_000,
         )
         .await
         .unwrap();
     let spinning = spinning.unwrap().run_id().clone();
+    wait_for_spinning(&fixture, &spinning).await;
     // Also give `protected` a finished Run at START so `program_run_records` has an old
     // Task-associated terminal Run at the head of its order too.
     let associated_old_run = fixture
@@ -1057,23 +1081,23 @@ async fn bounded_pass_caps_statements_resumes_past_skipped_rows_and_orders_ids_b
         "one bounded pass must send O(bound) statements regardless of skipped backlog depth"
     );
 
-    // Consecutive bounded passes resume past all 30 corrupt Tasks and 30 associated Runs
-    // and expire the older standalone Run before the newer Task.
+    // Consecutive one-unit bounded passes resume past all 30 corrupt Tasks and
+    // 30 associated Runs and expire the older standalone Run in an earlier pass
+    // than the newer Task.
     let mut deleted_groups = 0;
     let mut deleted_runs = 0;
     let mut passes = 0_usize;
     loop {
         passes += 1;
-        assert!(passes <= 40, "resume cursor failed to drain backlog");
+        assert!(passes <= 100, "resume cursor failed to drain backlog");
         let outcome = large_fixture
             .tasks
-            .expire_history(pass_time, 4)
+            .expire_history(pass_time, 1)
             .await
             .unwrap();
         if outcome.groups > 0 {
             assert_eq!(
-                deleted_runs + outcome.standalone_runs,
-                1,
+                deleted_runs, 1,
                 "older standalone Run behind associated Runs must expire before newer Task"
             );
         }

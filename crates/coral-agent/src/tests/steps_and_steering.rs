@@ -863,35 +863,38 @@ async fn steering_a_running_sub_agent_refreshes_task_activity_and_requires_open_
 async fn polling_a_lapsed_sub_agent_turn_does_not_extend_task_retention() {
     let lead = Lead::new_with_manual_module_clock().await;
     let start_at = NOON;
-    let tools = lead.tools();
-    let caller = lead.caller();
 
+    // Seed a `running` Turn whose hosting instance crashed (no live `hold_lease`
+    // loop), with `lease_expires_at = start_at + 30s`.
     let task_a = start_lead_task(&lead, "Lapsed Sub-agent Task", start_at).await;
-    let (heard, release) = lead.hold_first_reply(reply("Never arrives")).await;
-    let start_args = json!({"task_id": task_a.as_str(), "message": REPLY, "wait_ms": 0});
-    let started = result(call(&*tools, &caller, "agent", start_args).await);
-    let sub_agent_id = field(&started, "sub_agent_id").to_owned();
-    heard.await.unwrap();
-    wait_for_task_runs(&lead, &task_a).await;
+    let sub_agent_id = "height-word-database-library";
+    let lease_end = start_at.checked_add(Duration::from_secs(30)).unwrap();
+    seed_turn_row(
+        &lead,
+        sub_agent_id,
+        "turn-lapsed",
+        &task_a,
+        "running",
+        start_at,
+        lease_end,
+    )
+    .await;
 
     // 29 days later, a reader polls the Sub-agent; passive interruption marks
     // the lapsed Turn interrupted without extending retention to Day 59.
     let poll_at = start_at.checked_add(Duration::from_hours(29 * 24)).unwrap();
     lead.clock.set(poll_at);
-    let polled = result(
-        call(
-            &*tools,
-            &caller,
-            "agent",
-            json!({"sub_agent_id": sub_agent_id, "wait_ms": 0}),
-        )
-        .await,
-    );
-    assert_eq!(field(&polled, "state"), "interrupted", "{polled}");
+    let polled = lead
+        .sub_agents()
+        .turn(&lead.actor, &lead.workspace_id, sub_agent_id)
+        .await
+        .unwrap();
+    assert!(matches!(
+        polled.state,
+        crate::sub_agents::TurnState::Interrupted
+    ));
 
-    let due_after_lapse = start_at
-        .checked_add(Duration::from_secs(30))
-        .unwrap()
+    let due_after_lapse = lease_end
         .checked_add(coral_task::HISTORY_RETENTION)
         .unwrap();
     assert_eq!(
@@ -913,7 +916,6 @@ async fn polling_a_lapsed_sub_agent_turn_does_not_extend_task_retention() {
             .await,
         Err(coral_task::Error::TaskNotFound)
     ));
-    release.send(()).unwrap();
 }
 
 async fn seed_turn_row(
@@ -938,6 +940,11 @@ async fn seed_turn_row(
             lead.workspace_id,
             started_at.get(),
             lease_expires_at.get(),
+        ),
+        format!(
+            "INSERT INTO sub_agent_thread_messages (workspace_id, sub_agent_id, position, turn_id, role, content_json) \
+             VALUES ('{}', '{sa_id}', 0, '{turn_id}', 'user', '[]')",
+            lead.workspace_id,
         ),
     ] {
         lead.fixture.execute_fixture_sql(&sql).await.unwrap();
@@ -1050,4 +1057,66 @@ async fn sub_agent_retention_pages_running_turns_and_fails_closed_on_corrupt_tur
         .get(&lead.actor, &lead.workspace_id, &corrupt_task)
         .await
         .unwrap();
+}
+
+// Catches: `hold_task_turn_evidence` ignoring `sub_agent_turns.ended_at_unix_nanos`
+// on a completed Turn whose `ended_at` is later than `task_records.last_activity_at`.
+#[tokio::test]
+async fn completed_sub_agent_turn_ended_at_extends_task_retention_window() {
+    let lead = Lead::new_with_manual_module_clock().await;
+    let start_at = NOON;
+    let tools = lead.tools();
+    let caller = lead.caller();
+
+    let task_a = start_lead_task(&lead, "Turn ends after Task activity", start_at).await;
+    let (heard, release) = lead.hold_first_reply(reply("Finished later")).await;
+    let start_args = json!({"task_id": task_a.as_str(), "message": REPLY, "wait_ms": 0});
+    let started = result(call(&*tools, &caller, "agent", start_args).await);
+    let sub_agent_id = field(&started, "sub_agent_id").to_owned();
+    heard.await.unwrap();
+    wait_for_task_runs(&lead, &task_a).await;
+
+    let ended_at = start_at.checked_add(Duration::from_secs(10)).unwrap();
+    lead.clock.set(ended_at);
+    release.send(()).unwrap();
+    let finished = result(
+        call(
+            &*tools,
+            &caller,
+            "agent",
+            json!({"sub_agent_id": sub_agent_id, "wait_ms": 30_000}),
+        )
+        .await,
+    );
+    assert_eq!(field(&finished, "state"), "completed", "{finished}");
+
+    let due_at_ended = ended_at.checked_add(coral_task::HISTORY_RETENTION).unwrap();
+    let before_due = due_at_ended.checked_sub(Duration::from_nanos(1)).unwrap();
+    assert_eq!(
+        lead.modules
+            .tasks
+            .expire_history(before_due, 500)
+            .await
+            .unwrap(),
+        coral_task::ExpiredHistory::default()
+    );
+    assert_eq!(
+        lead.modules
+            .tasks
+            .expire_history(due_at_ended, 500)
+            .await
+            .unwrap(),
+        coral_task::ExpiredHistory {
+            groups: 1,
+            standalone_runs: 0,
+            reached_bound: false,
+        }
+    );
+    assert!(matches!(
+        lead.modules
+            .tasks
+            .get(&lead.actor, &lead.workspace_id, &task_a)
+            .await,
+        Err(coral_task::Error::TaskNotFound)
+    ));
 }

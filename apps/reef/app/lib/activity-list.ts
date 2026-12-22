@@ -135,8 +135,8 @@ export function evictActivityRoot(list: ActivityList, name: string): ActivityLis
  * because the page belongs to another part of the history.
  *
  * A merge never reorders loaded records, and drops a loaded record only when
- * Coral confirms it missing: an explicit unavailable signal, omission from a
- * watched set, or omission inside a contiguous page's covered span.
+ * Coral confirms it missing: an explicit unavailable signal or omission inside
+ * a contiguous page's covered span.
  */
 export function mergeActivityPage(
   list: ActivityList,
@@ -192,8 +192,8 @@ export function mergeActivityPage(
   }
   rows = rows.filter((row) => !unavailableRoot(row.name))
   if (!rows.length) {
-    if (!page.hasBefore) hasNewer = false
-    if (!page.hasAfter) hasOlder = false
+    hasNewer = false
+    hasOlder = false
   }
   const expanded = new Set(page.expanded)
   const branches = Object.fromEntries(

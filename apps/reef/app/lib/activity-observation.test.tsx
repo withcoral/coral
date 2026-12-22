@@ -1202,12 +1202,13 @@ it('evicts a trace-confirmed missing standalone Run from both stores across reta
   const streams: ReadableStreamDefaultController<Uint8Array>[] = []
   vi.stubGlobal(
     'fetch',
-    vi.fn(() =>
+    vi.fn((_url, init) =>
       Promise.resolve(
         new Response(
           new ReadableStream({
             start(c) {
               streams.push(c)
+              init?.signal?.addEventListener('abort', () => c.close(), { once: true })
             },
           }),
           { headers: { 'Content-Type': 'text/event-stream' } },
@@ -1300,9 +1301,13 @@ it('evicts a trace-confirmed missing standalone Run from both stores across reta
     expect(container.textContent).toBe('r1:succeeded r3:succeeded|true')
     expect(latest.current?.trace?.store.rootRow).toBeNull()
 
-    // Another retained snapshot arrives without `r2`: neither store may restore `r2`.
+    // Evicting `r2` drops it from `window.roots` and reconnects the stream;
+    // another retained snapshot on the active stream must not restore `r2`.
     await act(async () => {
-      streams[0]!.enqueue(
+      await vi.advanceTimersByTimeAsync(120)
+    })
+    await act(async () => {
+      streams.at(-1)!.enqueue(
         new TextEncoder().encode(
           `data: ${JSON.stringify({
             kind: 'page',

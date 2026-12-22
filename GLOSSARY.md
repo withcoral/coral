@@ -403,9 +403,10 @@ across the Task, its Sub-agents, and its Runs; a Run of a Task never expires by 
 running Sub-agent Turn with an unexpired lease protects the whole Task, while an unfinished Task with no nonterminal
 Run or unexpired Sub-agent Turn expires after 30 days without activity and `unknown` attempts do not protect it
 indefinitely. A standalone Program Run expires with its execution history 30 days after it becomes terminal. Qualifying
-activity is a durable attempt or completion, the first Task ending, Sub-agent starts, continuations, steering messages,
-and Turn endings or lease lapses, and execution or Required Action transitions of a Run, never history reads, polling,
-repeated no-op lifecycle decisions, unauthorized probes, or unrelated configuration changes. Expiry leaves no tombstone
+activity starts at Task creation and advances on a durable attempt or completion, the first Task ending, Sub-agent
+starts, continuations, steering messages, and Turn endings or lease lapses, and execution or Required Action transitions
+of a Run, never history reads, polling, repeated no-op lifecycle decisions, unauthorized probes, or unrelated
+configuration changes. Expiry leaves no tombstone
 and removes no current configuration, Private Tool, Shared Tool, Provider Account, shared Account Connection Request,
 or Administrative Lifecycle Event.
 _Avoid_: tombstone, soft deletion, archiving, per-Workspace retention setting, independent expiry of a Task's Run

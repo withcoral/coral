@@ -1193,3 +1193,31 @@ it('keeps the root withheld when a retry answer from before an unavailable snaps
     expect(traceChildren(afterStale, a.name)).toEqual([])
   }
 })
+
+// Catches: `snapshotWithholdsRoot` leaving cached `rootRow`, `taskDetail`, or
+// child branches behind when an unasked snapshot marks `branches[store.root]`
+// unavailable while selecting `null` or an unrelated record.
+it('clears cached root detail and branches when a snapshot withholds the root branch without selecting it', () => {
+  const { store } = settled()
+  const seeded = absorbPage(
+    store,
+    activityPage({
+      selected: task.name,
+      rows: [task],
+      detail: { kind: 'task', task, feedback: 'Keep until withheld' },
+    }),
+  )
+  expect(seeded.rootRow).toEqual(task)
+  expect(seeded.taskDetail).toEqual({ feedback: 'Keep until withheld' })
+
+  const withheldByBranch = absorbPage(
+    seeded,
+    activityPage({
+      rows: [],
+      selected: 'workspaces/finance/runs/other',
+      branches: { [task.name]: { rows: [], next: '', unavailable: true } },
+    }),
+  )
+  expect(withheldByBranch).toMatchObject({ unavailable: true, rootRow: null, branches: none })
+  expect(withheldByBranch.taskDetail).toBeUndefined()
+})

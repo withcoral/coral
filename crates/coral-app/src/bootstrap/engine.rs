@@ -310,6 +310,7 @@ impl RunExecutorParts {
 struct Modules {
     database: Arc<Database>,
     workspaces: coral_workspace::WorkspaceModule,
+    tasks: coral_task::TaskModule,
     providers: coral_provider::ProviderModule,
     accounts: coral_provider::account::AccountModule,
     provider_workflow: coral_administration::ProviderWorkflow,
@@ -561,10 +562,13 @@ impl Engine {
         };
 
         Box::pin(sweep_at_boot(&runs)).await;
+        let tasks = coral_task::TaskModule::new(Arc::clone(&database), workspaces.clone())
+            .with_clock(Arc::clone(&clock));
         let booted = BootedEngine {
             modules: Modules {
                 database,
                 workspaces,
+                tasks,
                 providers,
                 accounts,
                 provider_workflow,
@@ -683,8 +687,7 @@ impl Engine {
             workspaces: workspaces.clone(),
             providers: self.modules.providers.clone(),
             accounts: Some(self.modules.accounts.clone()),
-            tasks: coral_task::TaskModule::new(database.clone(), workspaces.clone())
-                .with_clock(Arc::clone(clock)),
+            tasks: self.modules.tasks.clone(),
             private_tools: coral_tools::PrivateToolInspection::new(
                 database.clone(),
                 workspaces.clone(),
@@ -724,10 +727,7 @@ impl Engine {
         human_interface: coral_mcp::HumanInterfaceUrl,
     ) -> coral_mcp::McpModules {
         let workspaces = self.modules.workspaces.clone();
-        let clock = &self.modules.clock;
-        let tasks =
-            coral_task::TaskModule::new(Arc::clone(&self.modules.database), workspaces.clone())
-                .with_clock(Arc::clone(clock));
+        let tasks = self.modules.tasks.clone();
         let runs = self.modules.runs.clone();
         let commands = coral_task::TaskCommands::new(tasks.clone(), runs.clone());
         coral_mcp::McpModules::new(
@@ -947,9 +947,7 @@ fn start_approval_notifications(passes: &mut Passes, modules: &Modules) {
 }
 
 fn start_history_expiry(passes: &mut Passes, modules: &Modules) {
-    let tasks =
-        coral_task::TaskModule::new(Arc::clone(&modules.database), modules.workspaces.clone())
-            .with_clock(Arc::clone(&modules.clock));
+    let tasks = modules.tasks.clone();
     let clock = Arc::clone(&modules.clock);
     let schedule = Schedule::every(coral_task::HISTORY_EXPIRY_INTERVAL)
         .first_after(coral_task::HISTORY_EXPIRY_FIRST_DELAY);
