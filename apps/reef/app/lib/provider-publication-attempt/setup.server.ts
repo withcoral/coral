@@ -886,7 +886,7 @@ function applicationInput(application: ApplicationFields, secret = '') {
   if (new Set(keys.map((key) => key.toLowerCase())).size !== keys.length)
     throw new ConfigurationFormError(
       'application.parameters',
-      'Enter each authorization parameter once.',
+      'Remove duplicate authorization parameters.',
     )
   if (application.mode === 'automatic')
     return {
@@ -1054,7 +1054,7 @@ export async function setupAction<Published = never>(
             error instanceof ConnectError &&
             [Code.InvalidArgument, Code.FailedPrecondition, Code.Aborted].includes(error.code)
           ) {
-            const failure = providerFailure(error, 'Coral could not confirm the configuration. ')
+            const failure = providerFailure(error, "Couldn't save the configuration. ")
             return rejectConfiguration(
               submitted,
               { configuration: failure.data.error },
@@ -1191,15 +1191,14 @@ export async function setupAction<Published = never>(
   } catch (error) {
     if (error instanceof ConfigurationFormError) throw new Response(error.message, { status: 400 })
     const failures: Record<string, string> = {
-      configure: 'Coral could not confirm the configuration. ',
-      account: 'Coral could not save this choice. ',
-      secret: 'Coral could not save the bearer token or API key. ',
-      'oauth-start': 'Coral could not start sign-in. ',
-      'oauth-resume': 'Coral could not continue sign-in. ',
-      'oauth-retry': 'Coral could not list the tools. ',
-      'borrow-account':
-        'Coral could not use your existing account. Authorize this update separately. ',
-      cancel: 'Coral could not start over. ',
+      configure: "Couldn't save the configuration. ",
+      account: "Couldn't save your choice. ",
+      secret: "Couldn't save your token or API key. ",
+      'oauth-start': "Couldn't start signing in. ",
+      'oauth-resume': "Couldn't continue signing in. ",
+      'oauth-retry': "Couldn't load the tools. ",
+      'borrow-account': "Couldn't use your existing account. Sign in separately for this update. ",
+      cancel: "Couldn't start over. ",
     }
     const failure = providerFailure(error, failures[intent])
     // A refused credential or sign-in keeps the account question's answer.

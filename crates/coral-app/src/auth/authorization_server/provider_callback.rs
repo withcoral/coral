@@ -30,12 +30,12 @@ async fn callback(
     let (status, text) = if result.is_ok() {
         (
             StatusCode::OK,
-            "Return to Coral to check your connection. You can close this browser tab.",
+            "You're connected. You can close this tab and return to Coral.",
         )
     } else {
         (
             StatusCode::BAD_REQUEST,
-            "Coral could not complete sign-in. Return to Coral to check your connection.",
+            "We couldn't finish connecting your account. Return to Coral and try again.",
         )
     };
     (

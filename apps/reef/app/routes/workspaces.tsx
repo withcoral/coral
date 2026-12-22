@@ -24,6 +24,6 @@ export async function action({ request, context }: Route.ActionArgs) {
     })
     return redirect(resourcePath(workspace.name))
   } catch (error) {
-    return actionFailure(error, 'Coral could not create the workspace. ')
+    return actionFailure(error, "Couldn't create the workspace. ")
   }
 }

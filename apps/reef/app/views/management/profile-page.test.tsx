@@ -44,7 +44,7 @@ it('keeps email read-only and lets you retry a refused password change', () => {
   expect(screen.getByRole('alert')).toHaveTextContent(error)
   // Email is read-only text (not an input) and explains that an organization owner can change it.
   expect(screen.getByText('ada@example.test')).toBeTruthy()
-  expect(screen.getByText(/organization owner can change/i)).toBeTruthy()
+  expect(screen.getByText(/To change your email, ask an organization owner\./i)).toBeTruthy()
   expect(screen.queryByRole('textbox', { name: /email/i })).toBeNull()
 
   // Password change is a POST form carrying csrf + intent=changePassword, with no raw secret or ticket.

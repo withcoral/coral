@@ -33,7 +33,7 @@ test('Only the enabled Owners receive the exact Agent approval while Reef is clo
   const approval = approvalName(initial[0])
   const notification = {
     title: 'Billing needs approval',
-    body: 'Ledger: coral.providers.ledger.charge · Invoices',
+    body: 'Ledger: ledger.charge · Invoices',
     navigate: target.baseURL + '/' + approval,
     tag: `${workspace}/approval/${approval.split('/').at(-1)}`,
     icon: target.baseURL + '/notification-icon.png',

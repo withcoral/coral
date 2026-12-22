@@ -20,7 +20,7 @@ const categories: Record<ToolDiagnosticView['category'], string> = {
 }
 
 function location(d: ToolDiagnosticView) {
-  if (d.line === null) return 'Whole source'
+  if (d.line === null) return 'Whole file'
   return d.column === null ? `Line ${d.line}` : `Line ${d.line}, column ${d.column}`
 }
 
@@ -59,7 +59,7 @@ export function Diagnostics({
       )}
       {truncated && (
         <Typography.BodySmall as="p" variant="secondary">
-          {`Showing the first ${diagnostics.length.toLocaleString('en-US')} diagnostics only.`}
+          {`Showing the first ${diagnostics.length.toLocaleString('en-US')} issues.`}
         </Typography.BodySmall>
       )}
     </>

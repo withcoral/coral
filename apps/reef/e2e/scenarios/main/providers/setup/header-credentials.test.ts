@@ -100,7 +100,7 @@ const placements: Placement[] = [
   },
   {
     name: 'a key and token in the query',
-    method: 'API keys in the query',
+    method: 'API keys in URL query',
     describe: async (page) => {
       await describeBindings(page, 'Query parameters', 'Parameter', [
         ['key', 'First'],
@@ -153,7 +153,7 @@ test.for(placements)('Set up $name by hand, then call a tool', async (placement,
       await chooseAccount(page, 'shared')
       const dialog = await openDialog(
         page,
-        page.getByRole('button', { name: 'Connect the shared account', exact: true }),
+        page.getByRole('button', { name: 'Connect shared account', exact: true }),
       )
       await dialog.getByLabel('First', { exact: true }).fill(FIRST)
       await dialog.getByLabel('Second', { exact: true }).fill(SECOND)

@@ -69,14 +69,15 @@ function NotificationSettings({
         // In the place of the description, beside the switch, so nothing below it moves.
         blocked ? (
           <Note role="status" icon="TriangleAlert" color="warning">
-            Your browser blocks notifications. Allow notifications in your browser settings.
+            This browser blocks notifications. To turn them on, allow notifications in your browser
+            settings.
           </Note>
         ) : error ? (
           <Note role="alert" icon="CircleAlert" color="error">
             {error}
           </Note>
         ) : (
-          'Turn them on in each browser where you want them.'
+          'Turn on notifications in each browser you use.'
         )
       }
       actions={
@@ -94,9 +95,9 @@ function NotificationSettings({
             <Icon name="Coral" size="24" />
             <div className={styles.copy}>
               <Typography.BodyStrong variant="primary">
-                Coral test notification
+                Notifications are working
               </Typography.BodyStrong>
-              <Typography.Body>Notifications are on in this browser.</Typography.Body>
+              <Typography.Body>You'll get Coral alerts in this browser.</Typography.Body>
             </div>
             <Typography.BodySmall variant="tertiary" className={styles.time}>
               now

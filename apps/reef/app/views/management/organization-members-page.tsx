@@ -142,7 +142,7 @@ export function OrganizationMembersPage({
           profile: m.profile,
           role: m.role,
           state: m.state,
-          stateTitle: m.upstreamDisabled ? 'Disabled by an external directory' : undefined,
+          stateTitle: m.upstreamDisabled ? 'Disabled by your directory' : undefined,
           actions: (
             <OrganizationMembershipActions
               membership={m}
@@ -169,7 +169,7 @@ export function OrganizationMembersPage({
         }))}
       />
       {nextPage && (
-        <Button.InternalLink to={pageHref('page', nextPage)}>Next members</Button.InternalLink>
+        <Button.InternalLink to={pageHref('page', nextPage)}>Next page</Button.InternalLink>
       )}
     </SettingsPage>
   )
@@ -302,10 +302,10 @@ function InviteFormStep({
   const [email, setEmail] = useState('')
   const description =
     mode === 'credential_link'
-      ? 'Enter their email address. Give them the one-time link to set their password.'
+      ? 'Enter their email to create a one-time link for setting their password.'
       : isInvite
         ? 'Enter their email address.'
-        : 'Enter their email address. Coral does not send an email or link. They join when they sign in through your identity provider with that email.'
+        : "Enter their email address. This doesn't send an email—they'll join when they sign in through your identity provider."
   return (
     <ActionDialogContent
       title={isInvite ? 'Invite member' : 'Add member'}
@@ -318,7 +318,7 @@ function InviteFormStep({
       onCancel={onClose}
       validateSuccess={(result) =>
         mode === 'credential_link' && !result.credential
-          ? 'Remove this member, then invite them again.'
+          ? "Couldn't create a one-time link. Remove this member and invite them again."
           : null
       }
       onSuccess={(result) => {
@@ -403,8 +403,8 @@ function NewLinkConfirmStep({
   }))
   const { title, verb } = passwordAction(membership)
   const instruction = self
-    ? `Use a one-time link to ${verb} your password.`
-    : `Give ${personLabel(membership.profile)} a one-time link to ${verb} their password.`
+    ? `Create a one-time link to ${verb} your password.`
+    : `Create a one-time link for ${personLabel(membership.profile)} to ${verb} their password.`
   const passwordNotice = membership.hasSignInCredential
     ? self
       ? ' Your current password works until you choose a new one.'
@@ -414,14 +414,14 @@ function NewLinkConfirmStep({
     <ActionDialogContent
       title={title}
       submit="Create one-time link"
-      description={`${instruction}${passwordNotice} Any previous link stops working immediately.`}
+      description={`${instruction} Previous links stop working right away.${passwordNotice}`}
       intent="makeCredentialLink"
       name={membership.name}
       form={requestForm}
       onPendingChange={onPendingChange}
       onCancel={onClose}
       validateSuccess={(result) =>
-        !result.credential ? 'Close this dialog. Then create another link.' : null
+        !result.credential ? "Couldn't create the link. Close this dialog and try again." : null
       }
       onSuccess={(result) => {
         if (result.credential) onCredentialLink(result.credential)
@@ -447,8 +447,10 @@ function CredentialLinkStep({
     <>
       <Dialog.Title>Save the one-time link</Dialog.Title>
       <Dialog.Description>
-        Copy this link before you close the dialog. You cannot view it again.{' '}
-        {self ? 'Open it to set your password.' : 'Give it to the person to set their password.'}
+        Copy this link before closing—you can only view it once.{' '}
+        {self
+          ? 'Open it to set or reset your password.'
+          : 'Share it so they can set or reset their password.'}
       </Dialog.Description>
       <CodeBlock value={credentialLink} framed wrap />
       <Dialog.Actions>
@@ -507,8 +509,8 @@ function OrganizationMembershipActions({
       destructive: false,
       disabled: !email.trim() || email.trim() === m.profile.email,
       description: self
-        ? 'Enter your new email address. You use it to sign in.'
-        : 'Enter their new email address. They use it to sign in.',
+        ? "You'll use this email address to sign in."
+        : "They'll use this email address to sign in.",
       onSuccess: (result: ActionResult) => {
         addToast('success', { title: result.message ?? 'Email changed.' })
       },
@@ -530,7 +532,7 @@ function OrganizationMembershipActions({
       intent: 'removeOrganizationMember',
       destructive: true,
       disabled: transfer && !transferTo,
-      description: `Remove ${label} from every workspace. This removes their accounts and current private tools. Coral keeps the run history.`,
+      description: `Removing ${label} revokes access to every workspace along with their connected accounts and private tools. Run history stays available.`,
       onSuccess: undefined,
     },
   }[action ?? 'remove']
@@ -622,7 +624,8 @@ function OrganizationMembershipActions({
             </div>
             {self && editableRole === 'owner' && role === 'member' && (
               <Banner variant="warning">
-                Saving this role removes your organization owner access.
+                Changing to Member removes your organization owner access, while keeping member
+                access.
               </Banner>
             )}
           </>
@@ -663,7 +666,7 @@ function OrganizationMembershipActions({
               </div>
             ) : (
               <Banner variant="warning">
-                No other enabled member can take over. You cannot remove this person now.
+                Add or enable another member to take over ownership before removing this person.
               </Banner>
             )}
           </>

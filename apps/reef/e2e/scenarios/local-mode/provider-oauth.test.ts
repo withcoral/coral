@@ -48,7 +48,7 @@ test('Local provider OAuth completes on Coral’s loopback callback listener', a
     await step('Coral completes the sign-in without a Reef cookie', async () => {
       await page.getByRole('link', { name: 'Approve fixture access', exact: true }).click()
       await page
-        .getByText('Return to Coral to check your connection. You can close this browser tab.')
+        .getByText("You're connected. You can close this tab and return to Coral.")
         .waitFor()
       expect(upstream.counts.tokens).toBe(1)
     })

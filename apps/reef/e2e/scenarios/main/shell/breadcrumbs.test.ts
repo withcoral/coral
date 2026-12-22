@@ -126,7 +126,9 @@ test('Each page has one title, and breadcrumbs lead back from nested pages', asy
       await page.goto(`/workspaces/${workspace}/agents/${crypto.randomUUID()}`)
       await crumbs.getByRole('heading', { name: 'Page not found', exact: true, level: 1 }).waitFor()
       await expect.poll(titles).toEqual(['Page not found'])
-      await page.getByText('This page does not exist.', { exact: true }).waitFor()
+      await page
+        .getByText("We couldn't find this page. Check the link or go back.", { exact: true })
+        .waitFor()
     })
   })
 })

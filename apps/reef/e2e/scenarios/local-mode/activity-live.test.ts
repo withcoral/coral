@@ -43,7 +43,9 @@ test('Local activity streams new records without a sign-in ceremony or a load bu
       await page
         .getByRole('region', { name: 'Activity details', exact: true })
         .waitFor({ state: 'detached' })
-      expect(await page.getByRole('button', { name: 'Load new', exact: true }).count()).toBe(0)
+      expect(
+        await page.getByRole('button', { name: 'Load newer records', exact: true }).count(),
+      ).toBe(0)
       await page.getByRole('link', { name: 'Second local goal', exact: true }).waitFor()
       // Closing the Run leaves its Task and feedback in the persistent header.
       await page

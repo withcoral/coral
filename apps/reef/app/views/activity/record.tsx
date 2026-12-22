@@ -71,7 +71,7 @@ function rowIcon(row: ActivityRow): { name: IconName; label: string } {
         label: row.tool,
       }
     case 'run':
-      return { name: 'Play', label: 'exec' }
+      return { name: 'Play', label: 'run' }
     case 'invocation':
       return { name: 'Zap', label: 'tool' }
     case 'output':
@@ -100,7 +100,7 @@ export function rowStatus(row: ActivityRow): RowStatus | undefined {
       }
     case 'tool':
       if (row.outcome === 'unknown') return { tone: 'warning', label: resultUnknown }
-      if (row.acceptedRun) return { tone: 'neutral', label: 'accepted · run unavailable' }
+      if (row.acceptedRun) return { tone: 'neutral', label: 'accepted · run details unavailable' }
       return {
         tone:
           row.outcome === 'succeeded'
@@ -119,7 +119,12 @@ export function rowStatus(row: ActivityRow): RowStatus | undefined {
       if (row.state !== 'ended')
         return {
           tone: row.requiresAction || row.state === 'unknown' ? 'warning' : 'neutral',
-          label: row.state,
+          label:
+            row.state === 'dispatching'
+              ? 'running'
+              : row.state === 'pending'
+                ? 'waiting'
+                : row.state,
         }
       // A complete response stays neutral whether the Program received it or was rejected with it
       // as a Tool Error: the row holds no response to tell, so it says only that one came.

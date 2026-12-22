@@ -180,7 +180,7 @@ export function ClientSetup({
             {label}
           </Tabs.Tab>
         ))}
-        {prompt && <Tabs.Tab value={ASK}>Ask your agent</Tabs.Tab>}
+        {prompt && <Tabs.Tab value={ASK}>Ask your AI assistant</Tabs.Tab>}
         <Tabs.Indicator />
       </Tabs.List>
       <div className={styles.quickStartPanels}>
@@ -235,8 +235,8 @@ export function AgentQuickStart({
         </Typography.BodySmall>
       </div>
       <Typography.BodySmall as="p">
-        Add this workspace to the agent's MCP client. Replace {KEY} with the key you saved. The
-        agent's calls then show below.
+        Add this workspace to the agent's MCP client and replace {KEY} with your saved key. Activity
+        will appear below.
       </Typography.BodySmall>
       <ClientSetup steps={(client) => agentSteps(client, endpoint)} />
     </Card.Container>
@@ -273,8 +273,8 @@ export function WorkspaceQuickStart({
         prompt={{
           text: prompt,
           hint: owner
-            ? 'Get your agent to connect to Coral and add a provider.'
-            : 'Get your agent to connect to Coral.',
+            ? 'Have your MCP client connect to Coral and add a provider.'
+            : 'Have your MCP client connect to Coral.',
         }}
       />
     </Card.Container>

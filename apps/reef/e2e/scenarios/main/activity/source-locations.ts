@@ -66,7 +66,7 @@ const inProgram = (line: number, name: string) => ({
 
 // The accepted program is the pane's default document, so it carries no name.
 const PROGRAM = null
-const SNAPSHOT = 'Private tool snapshot: locations.notify'
+const SNAPSHOT = 'Private tool: locations.notify'
 
 /**
  * The open record's accepted-source pane: its document's name, if any, its highlighted lines,
@@ -74,7 +74,7 @@ const SNAPSHOT = 'Private tool snapshot: locations.notify'
  * whether it is painted differently from an ordinary line.
  */
 async function shownSource(page: Page) {
-  const pane = page.getByRole('dialog').getByRole('region', { name: 'Accepted source' })
+  const pane = page.getByRole('dialog').getByRole('region', { name: 'Program source' })
   await pane.locator('[data-line]').first().waitFor()
   const named = pane.getByText(SNAPSHOT, { exact: true })
   const label = (await named.count()) ? await named.innerText() : PROGRAM

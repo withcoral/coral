@@ -104,10 +104,14 @@ it.each(['key', 'register', 'renew', 'remove', 'test'])(
 )
 
 it.each([
-  ['WEB_PUSH_GONE', 410, 'This subscription has expired. Reload the page.'],
-  ['WEB_PUSH_NOT_REGISTERED', 409, 'Turn notifications off. Then turn them on again.'],
-  ['WEB_PUSH_REFUSED', 502, 'The push service cannot accept the test notification.'],
-  ['WEB_PUSH_UNCONFIRMED', 502, 'No confirmation from the push service.'],
+  ['WEB_PUSH_GONE', 410, 'Your browser notification connection expired. Reload the page.'],
+  ['WEB_PUSH_NOT_REGISTERED', 409, 'Notifications are out of sync. Turn them off and back on.'],
+  [
+    'WEB_PUSH_REFUSED',
+    502,
+    "Your browser couldn't receive the test notification. Try again later.",
+  ],
+  ['WEB_PUSH_UNCONFIRMED', 502, "Couldn't confirm the test notification was delivered. Try again."],
 ] as const)('reports %s without claiming delivery', async (reason, status, error) => {
   coral.transport = fakeManagementTransport({
     activity: {
@@ -132,19 +136,19 @@ it.each([
     reason: 'WEB_PUSH_HOST_NOT_ALLOWED',
     code: Code.InvalidArgument,
     status: 400,
-    error: 'Your organization does not allow this push service.',
+    error: "Your organization doesn't allow notifications through this browser's push service.",
   },
   {
     reason: 'INVALID_WEB_PUSH_ENDPOINT',
     code: Code.InvalidArgument,
     status: 400,
-    error: 'The push service needs a valid HTTPS address.',
+    error: 'Browser notifications require a secure connection.',
   },
   {
     reason: 'INVALID_WEB_PUSH_KEYS',
     code: Code.InvalidArgument,
     status: 400,
-    error: 'The browser notification keys are invalid.',
+    error: 'Browser notification setup failed. Reload the page and try again.',
   },
 ])(
   'explains $reason without exposing the endpoint or keys',
@@ -166,7 +170,9 @@ it('rejects an unknown notification intent', async () => {
   coral.transport = fakeManagementTransport({ activity: {} })
   const response = await post('unknown', browser)
   expect(response.status).toBe(400)
-  expect(await response.json()).toEqual({ error: 'Invalid notification request.' })
+  expect(await response.json()).toEqual({
+    error: 'Something went wrong with your notification request. Try again.',
+  })
 })
 
 it('rejects local deployments and hosted requests without a CSRF token', async () => {

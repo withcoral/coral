@@ -148,8 +148,8 @@ export function ToolsSection({
     <section className={styles.stack} aria-label="Tools">
       {review.unavailableTools.length > 0 && (
         <Banner variant="warning">
-          {countLabel(review.unavailableTools.length, 'tool')} cannot run with this configuration.
-          Open the Cannot run group to see why.
+          {countLabel(review.unavailableTools.length, 'tool')} can't run with this configuration. To
+          see why, open the Cannot run group.
         </Banner>
       )}
       {review.diagnostic && <Banner variant="warning">{review.diagnostic}</Banner>}

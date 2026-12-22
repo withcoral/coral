@@ -149,7 +149,7 @@ export function ConnectAccountDialog({
             ) : start.data.error || !start.data.progress ? (
               <>
                 <Banner variant="error">
-                  {start.data.error ?? 'Coral could not start the connection.'}
+                  {start.data.error ?? "Couldn't start the connection. Please try again."}
                 </Banner>
                 <Dialog.Actions>
                   <Button.TextButton
@@ -288,11 +288,11 @@ function AuthorizationStep({
         <Banner variant={v.state === 'failed' ? 'error' : 'warning'}>
           {v.state === 'failed'
             ? v.applicationFailure
-              ? 'Ask the provider owner to repair the OAuth application.'
+              ? "Ask the provider owner to check this provider's sign-in settings."
               : oauthFailureMessage(v.failure)
             : v.state === 'expired'
-              ? 'This connection expired.'
-              : 'This connection was canceled.'}
+              ? 'This connection timed out. Try again to start a new one.'
+              : 'Connection canceled. Try again whenever you are ready.'}
         </Banner>
         <Dialog.Actions>
           {closeButton}
@@ -346,7 +346,7 @@ function AuthorizationStep({
         </>
       ) : (
         <Typography.BodySmall as="p">
-          Sign in to {v.providerName} to approve access.
+          To approve access, sign in to {v.providerName}.
         </Typography.BodySmall>
       )}
       <Dialog.Actions>

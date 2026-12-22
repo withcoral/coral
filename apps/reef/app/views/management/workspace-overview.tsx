@@ -151,8 +151,8 @@ export function WorkspaceOverview({
             <Empty
               text={
                 canChange
-                  ? 'Add a provider so Coral can talk to its API.'
-                  : 'Ask a workspace owner to add a provider so Coral can talk to its API.'
+                  ? 'Add a provider to connect external tools to this workspace.'
+                  : 'Ask a workspace owner to add a provider to this workspace.'
               }
               action={
                 canChange && (

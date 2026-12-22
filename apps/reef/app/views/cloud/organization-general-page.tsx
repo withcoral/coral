@@ -51,8 +51,9 @@ export function OrganizationGeneralPage({
                 <Dialog.Popup>
                   <Dialog.Title>Delete organization</Dialog.Title>
                   <Dialog.Description>
-                    Delete {organizationName} and all workspaces, agents, credentials, and run
-                    history. You cannot undo this.
+                    Deleting {organizationName} permanently removes all workspaces, agents,
+                    credentials, and run history, and cancels your subscription. You can't undo
+                    this.
                   </Dialog.Description>
                   <Form
                     method="post"

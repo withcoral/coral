@@ -2,8 +2,8 @@ import { selectionKey } from '@/views/providers/selection'
 import type { ProviderView, ToolCallCounts, ToolUsage, ToolView } from '@/views/providers/types'
 
 export const LOADING_TOOLS = 'Loading tools…'
-export const FAILED_TOOLS = 'Could not load these tools.'
-export const UNLISTED_TOOL = 'Could not load the policy of this tool.'
+export const FAILED_TOOLS = "Couldn't load these tools."
+export const UNLISTED_TOOL = "Couldn't load this tool's policy."
 
 // The rail lists the shared and the private group under "Custom tools", so one word names each.
 export function providerLabel(provider: ProviderView) {
@@ -14,7 +14,7 @@ export function providerLabel(provider: ProviderView) {
 
 /** The name that tells a tool apart in a control's label: two private tools can share a path. */
 export const toolLabel = (tool: ToolView) =>
-  tool.agent ? `${tool.relativePath} of agent ${tool.agent.label}` : tool.relativePath
+  tool.agent ? `${tool.relativePath} (${tool.agent.label})` : tool.relativePath
 
 // A tool with no calls, one shared value per window, so a memoized row keeps it.
 const noUsage = new Map<number, ToolUsage>()

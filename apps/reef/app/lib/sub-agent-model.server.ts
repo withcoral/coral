@@ -78,16 +78,17 @@ function windowTokens(text: string): number | undefined | null {
 const settingRefusals = {
   INVALID_BASE_URL: {
     field: 'baseUrl',
-    message: 'Enter an http or https URL. Leave out any username, password, query or fragment.',
+    message: 'Enter an http:// or https:// URL without credentials, ? parameters, or # fragments.',
   },
   DESTINATION_NOT_PERMITTED: {
     field: 'baseUrl',
-    message: 'This deployment does not permit this URL. Enter a different URL.',
+    message:
+      "This URL isn't allowed by your organization's network settings. Enter a different URL.",
   },
   INVALID_MODEL: { field: 'model', message: 'Enter a model name of 200 characters or fewer.' },
   INVALID_API_KEY: {
     field: 'apiKey',
-    message: 'Enter an API key without line breaks or other control characters.',
+    message: 'Enter an API key without line breaks or unsupported characters.',
   },
   INVALID_CONTEXT_WINDOW: {
     field: 'contextWindow',
@@ -99,7 +100,7 @@ const settingRefusals = {
   },
   REQUEST_ARG_NOT_ALLOWED: {
     field: 'requestArgs',
-    message: 'Remove each name that is not in the list below.',
+    message: 'Use only the allowed keys listed below.',
   },
 } as const satisfies Record<string, SettingRefusal>
 
@@ -114,23 +115,21 @@ export function settingRefusal(error: unknown): SettingRefusal | null {
 export function saveConflict(error: unknown): Pick<RefusedSave, 'message' | 'conflict'> | null {
   if (!(error instanceof ConnectError)) return null
   // The page shows what is saved now beside what the person typed.
-  const compare =
-    'Compare your values with the saved values. Save again to replace the saved values.'
+  const compare = 'Compare your changes with the saved settings. To overwrite them, save again.'
   if (error.rawMessage === 'ETAG_MISMATCH')
     return {
       conflict: true,
-      message: `Another person changed the model after you opened this page. ${compare}`,
+      message: `Someone else changed the model while you were editing. ${compare}`,
     }
   if (error.rawMessage === 'SUB_AGENT_MODEL_ALREADY_SET')
     return {
       conflict: true,
-      message: `Another person set the model after you opened this page. ${compare}`,
+      message: `Someone else set the model while you were editing. ${compare}`,
     }
   if (error.code === Code.NotFound)
     return {
       conflict: true,
-      message:
-        'Another person removed the model after you opened this page. Save again to set the model.',
+      message: 'Someone else removed the model while you were editing. To set it again, save.',
     }
   return null
 }

@@ -100,8 +100,8 @@ export function SignInStatus({ setup }: { setup: SetupView }) {
   if (a.state === 'failed' && a.failure === 'insufficient_scope')
     return (
       <Banner variant="error">
-        {setup.serverName || 'The service'} asks for more permissions than you approved. Sign in
-        again. Approve the permissions it asks for.
+        {setup.serverName || 'The service'} needs additional permissions. Sign in again and approve
+        all requested permissions.
       </Banner>
     )
   if (a.state === 'failed')
@@ -254,8 +254,8 @@ export function DiscoveryPrompt({
     return (
       <EmptyPage
         iconName="TriangleAlert"
-        title="Coral cannot read the tools"
-        description={`${setup.serverName || 'The server'} did not list its tools. ${setup.discoveryFailure} You do not need to sign in again.`.replace(
+        title="Couldn't load tools"
+        description={`Couldn't fetch tools from ${setup.serverName || 'the server'}. ${setup.discoveryFailure} Try again without signing in.`.replace(
           '  ',
           ' ',
         )}
@@ -274,7 +274,7 @@ export function DiscoveryPrompt({
     <EmptyPage
       iconName="Lock"
       title="Sign in to see what this provider can do"
-      description={`${setup.serverName || 'This server'} lists its tools only to a signed-in caller. ${DISCOVERY_ONLY}`}
+      description={`${setup.serverName || 'This server'} requires sign-in to list its tools. ${DISCOVERY_ONLY}`}
       action={
         <div className={styles.emptyActions}>
           <SignInStatus setup={setup} />
@@ -324,7 +324,7 @@ export function DiscoveryPrompt({
                 render={<Button.Container variant="primary" size="36" disabled={pending} />}
               >
                 <Button.Text>
-                  {bearer ? 'Enter a token to read the tools' : signInLabel(setup)}
+                  {bearer ? 'Enter token to list tools' : signInLabel(setup)}
                 </Button.Text>
               </Dialog.Trigger>
               <Dialog.Portal>
@@ -395,7 +395,7 @@ export function DiscoveryStep({
   ) : null
   const expiry = setup.expiresAt ? (
     <Typography.BodySmall as="p" variant="tertiary">
-      This attempt expires at {formatTime(setup.expiresAt)}.
+      Expires at {formatTime(setup.expiresAt)}.
     </Typography.BodySmall>
   ) : null
   if (setup.state === 'awaiting_discovery')
@@ -404,9 +404,9 @@ export function DiscoveryStep({
         {discovering(setup) ? (
           <Typography.Body as="p">Reading the tools…</Typography.Body>
         ) : (
-          <Banner variant="warning" title="Coral cannot read the tools">
-            {setup.serverName || 'The server'} did not list its tools. {setup.discoveryFailure}{' '}
-            Select Try again to request the list. You do not need to sign in again.
+          <Banner variant="warning" title="Couldn't load tools">
+            Couldn't fetch tools from {setup.serverName || 'the server'}. {setup.discoveryFailure}{' '}
+            Try again without signing in.
           </Banner>
         )}
         {result?.error && <Banner variant="error">{result.error}</Banner>}
@@ -441,15 +441,14 @@ export function DiscoveryStep({
         <Typography.BodyStrong as="h2">Access to read tools</Typography.BodyStrong>
       )}
       <Typography.Body as="p">
-        Sign in to let Coral read the tools. You choose how to use this account after discovery.
+        Sign in to load the tool list. You'll choose how to use this account next.
       </Typography.Body>
       {setup.configuration?.updating && existingAccount !== 'none' && (
         <Form method="post">
           <Fields form={form} intent="borrow-account" />
           <SetupFields setup={setup} />
           <Typography.BodySmall as="p">
-            Reading tools does not change your connected accounts. Coral checks compatibility before
-            using this account.
+            Uses your existing account to load tools without changing connected accounts.
           </Typography.BodySmall>
           <Button.TextButton type="submit" disabled={pending}>
             {existingAccount === 'fixed' ? 'Use the existing shared account' : 'Use your account'}
@@ -525,9 +524,9 @@ export function DiscoveryStep({
 export function UnknownMethod({ title, back }: { title?: string; back: ReactNode }) {
   return (
     <StepFrame title={title} actions={back}>
-      <Banner variant="warning" title="You cannot sign in to this provider here yet">
-        This version of Coral does not support the provider's sign-in method. Reload the page in a
-        few minutes. If you still see this message, contact your organization owner.
+      <Banner variant="warning" title="Sign-in method not supported yet">
+        Reload the page in a few minutes to try again. If this persists, contact your organization
+        owner.
       </Banner>
     </StepFrame>
   )
@@ -535,7 +534,6 @@ export function UnknownMethod({ title, back }: { title?: string; back: ReactNode
 
 /** A few words for the rail; the Review row carries the full sentence. */
 export function accountShortSummary(account: AccountChoice) {
-  if (account === 'none') return 'No account needed'
   return accountLabels[account]
 }
 
@@ -544,13 +542,13 @@ export function accountSummary(setup: SetupView, account: AccountChoice, retaine
   const granted =
     (setup.grantedScope ? ` Granted permissions: ${setup.grantedScope}.` : '') +
     (setup.automaticRefresh === false
-      ? ' This account cannot refresh automatically. Reconnect when access expires.'
+      ? " Access doesn't renew automatically; reconnect when it expires."
       : '')
-  if (account === 'none') return 'No account needed'
+  if (account === 'none') return accountLabels.none
   return account === 'fixed'
     ? `${accountLabels.fixed}. Signed in.${granted}`
     : retained
-      ? `${accountLabels.caller}. You keep this sign-in for your account.${granted}`
+      ? `${accountLabels.caller}. Uses this sign-in for your account.${granted}`
       : `${accountLabels.caller}. Connect your account when you first use the provider.`
 }
 
@@ -562,13 +560,13 @@ export function accountDetail(setup: SetupView, account: AccountChoice, retained
   const granted =
     (setup.grantedScope ? `Granted permissions: ${setup.grantedScope}.` : '') +
     (setup.automaticRefresh === false
-      ? ' This account cannot refresh automatically. Reconnect when access expires.'
+      ? " Access doesn't renew automatically; reconnect when it expires."
       : '')
   if (account === 'none') return ''
   return account === 'fixed'
     ? `Signed in. ${granted}`.trim()
     : retained
-      ? `You keep this sign-in for your account. ${granted}`.trim()
+      ? `Uses this sign-in for your account. ${granted}`.trim()
       : 'Connect your account when you first use the provider.'
 }
 

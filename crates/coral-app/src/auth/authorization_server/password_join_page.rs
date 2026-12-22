@@ -243,7 +243,7 @@ impl PageNotice {
         match self {
             Self::None => String::new(),
             Self::InvalidCredentials => "\n      <p class=\"notice error\" role=\"alert\">\
-                 The email or the password is not correct.</p>"
+                 Incorrect email or password.</p>"
                 .to_owned(),
             Self::Wait(remaining) => format!(
                 "\n      <p class=\"notice error\" role=\"alert\">{}</p>",
@@ -884,8 +884,11 @@ mod tests {
             .expect("new_user");
         assert!(link_pos < new_pos, "{case}");
         assert!(
-            html.contains("You cannot get an existing account back later.")
-                && html.contains("Forgot your password? Ask an organization owner for a new link."),
+            html.contains(
+                "Continuing as a new user creates a separate account that can't be merged with your existing one later."
+            ) && html.contains(
+                "Forgot your password? Ask an organization owner for a password reset link."
+            ),
             "{case}"
         );
     }
@@ -1004,10 +1007,7 @@ mod tests {
             let h;
             (c, t, h) = extract_page(resp).await;
             assert_join_html(&h, email, email);
-            assert_eq!(
-                alert_text(&h),
-                Some("The email or the password is not correct.")
-            );
+            assert_eq!(alert_text(&h), Some("Incorrect email or password."));
         }
 
         let sql = format!(

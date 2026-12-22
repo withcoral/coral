@@ -80,8 +80,8 @@ it('states no placeholder values while loading and announces loading only when n
 })
 
 it.each([
-  ['failed', 'Time is unavailable. The records did not load.'],
-  ['unavailable', 'Time is unavailable. Some records are unavailable.'],
+  ['failed', "Couldn't calculate time because some records failed to load."],
+  ['unavailable', 'Time breakdown unavailable because some records are missing.'],
 ] as const)('states why %s values cannot show', (state, message) => {
   render(<TimeBreakdown root="missing" summary={{ state }} announced />)
   expect(screen.getByText(message)).toBeInTheDocument()
@@ -103,16 +103,16 @@ it('holds departed notes for the same root and resets their places for a new roo
   const { rerender } = render(
     <TimeBreakdown {...props} summary={{ ...empty, ongoing: true, unknownEnds: 1 }} />,
   )
-  expect(screen.getByRole('status')).toHaveTextContent('Work is in progress.')
+  expect(screen.getByRole('status')).toHaveTextContent('Still in progress. Updates automatically.')
   rerender(<TimeBreakdown {...props} summary={empty} />)
-  expect(screen.getByText('Work is in progress. These values change.')).toHaveAttribute(
+  expect(screen.getByText('Still in progress. Updates automatically.')).toHaveAttribute(
     'aria-hidden',
     'true',
   )
-  expect(screen.getByText(/1 record has no recorded end/)).toHaveAttribute('aria-hidden', 'true')
+  expect(screen.getByText(/1 record is missing an end time/)).toHaveAttribute('aria-hidden', 'true')
   rerender(<TimeBreakdown {...props} root="other" summary={empty} />)
-  expect(screen.queryByText('Work is in progress. These values change.')).not.toBeInTheDocument()
-  expect(screen.queryByText(/no recorded end/)).not.toBeInTheDocument()
+  expect(screen.queryByText('Still in progress. Updates automatically.')).not.toBeInTheDocument()
+  expect(screen.queryByText(/missing an end time/)).not.toBeInTheDocument()
 })
 
 const lostRun = (task: string) =>
@@ -127,19 +127,19 @@ it.each([
     'a standalone Run with no recorded end',
     lostRun(''),
     () => ({ [lostRun('').name]: [traceCall(lostRun(''), 'c', [1_000, 1_000, 2_000])] }),
-    'It counts up to its last recorded activity.',
+    '1 record is missing an end time and is measured up to its last activity.',
   ],
   [
     'an open Task whose Run has no recorded end',
     openTask,
     () => ({ [openTask.name]: [lostRun(openTask.name)], [lostRun(openTask.name).name]: [] }),
-    'It counts up to its last recorded activity.',
+    '1 record is missing an end time and is measured up to its last activity.',
   ],
   [
     'an ended Task whose Run has no recorded end',
     endedTask,
     () => ({ [endedTask.name]: [lostRun(endedTask.name)], [lostRun(endedTask.name).name]: [] }),
-    'Outside Coral can include time after its last recorded activity.',
+    '1 record is missing an end time. Time after its last activity is counted under Outside Coral.',
   ],
   [
     'an ended standalone Run whose sent call has no recorded end',
@@ -147,9 +147,9 @@ it.each([
     () => ({
       [endedRun.name]: [traceCall(endedRun, 'lost', [0, 4_000, null], { state: 'ended' })],
     }),
-    'It counts up to its last recorded activity.',
+    '1 record is missing an end time and is measured up to its last activity.',
   ],
-] as const)('states what %s means for the parts', (_, root, children, consequence) => {
+] as const)('states what %s means for the parts', (_, root, children, note) => {
   const store = traceStore(root, children() as Record<string, ActivityRow[]>)
   render(
     <TimeBreakdown
@@ -159,5 +159,5 @@ it.each([
       announced
     />,
   )
-  expect(screen.getByText(`1 record has no recorded end. ${consequence}`)).toBeInTheDocument()
+  expect(screen.getByText(note)).toBeInTheDocument()
 })

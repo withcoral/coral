@@ -34,7 +34,7 @@ export function coverageLine(coverage: SearchCoverage): CoverageLine {
         detail: null,
       }
     case 'empty':
-      return { subject, label: 'none match', tone: 'neutral', detail: null }
+      return { subject, label: 'no matches', tone: 'neutral', detail: null }
     case 'skipped':
       return { subject, label: 'skipped by the provider filter', tone: 'neutral', detail: null }
     case 'partial':
@@ -43,7 +43,7 @@ export function coverageLine(coverage: SearchCoverage): CoverageLine {
         label:
           coverage.failed > 0
             ? `${coverage.failed} of ${coverage.eligible} ${unit} failed`
-            : 'some are not indexed yet',
+            : 'still updating',
         tone: 'warning',
         detail: 'Results may be missing.',
       }

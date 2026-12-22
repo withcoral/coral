@@ -150,7 +150,7 @@ export function AccountStep({
   // Said on the options it qualifies, not as a line of its own under them.
   const refresh =
     held && setup.automaticRefresh === false
-      ? ' This account cannot refresh automatically. Reconnect when access expires.'
+      ? " Access doesn't renew automatically; reconnect when it expires."
       : ''
   // What keeping the account in hand means: said on its option, and again on the
   // add that a sign-in or save from this question starts.
@@ -202,7 +202,7 @@ export function AccountStep({
         <div className={styles.wideField}>
           <Radio.Group layout="stack" aria-label="Whose account does it use?" value="none">
             <Radio.Item variant="card" value="none" description={audience.free}>
-              No account needed
+              No account
             </Radio.Item>
           </Radio.Group>
         </div>
@@ -278,7 +278,7 @@ export function AccountStep({
                     variant="card"
                     value="own-later"
                     description={
-                      held ? `Coral discards this sign-in. ${audience.later}` : audience.later
+                      held ? `Does not keep this sign-in. ${audience.later}` : audience.later
                     }
                   >
                     Connect later
@@ -314,9 +314,7 @@ export function AccountStep({
       {entering ? (
         <Dialog.Root open={confirming} onOpenChange={setConfirming}>
           <Dialog.Trigger render={<Button.Container variant="primary" disabled={pending} />}>
-            <Button.Text>
-              {shared ? 'Connect the shared account' : 'Connect your account'}
-            </Button.Text>
+            <Button.Text>{shared ? 'Connect shared account' : 'Connect your account'}</Button.Text>
           </Dialog.Trigger>
           <Dialog.Portal>
             <Dialog.Backdrop />

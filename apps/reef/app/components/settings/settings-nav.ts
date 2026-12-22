@@ -72,7 +72,7 @@ export function settingsNav({
     },
     cloudManaged && {
       id: 'billing',
-      label: 'Billing & Usage',
+      label: 'Billing & usage',
       to: settingsPath.organizationBilling,
       icon: 'CreditCard',
     },

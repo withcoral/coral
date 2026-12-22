@@ -85,9 +85,12 @@ it('reads the model only when the dialog asks', () => {
 it.each([
   [
     new ConnectError('not found', Code.NotFound),
-    'The organization has no model for the sub-agent now. Reload the page.',
+    'No sub-agent model is configured for this organization. Reload the page.',
   ],
-  [new ConnectError('unavailable', Code.Unavailable), 'Coral is not available.'],
+  [
+    new ConnectError('unavailable', Code.Unavailable),
+    'Coral is temporarily unavailable. Try again in a moment.',
+  ],
 ])('says why it has no model to show', async (error, problem) => {
   refuse = error
   expect(await load()).toEqual({ model: null, problem })
@@ -130,17 +133,17 @@ it.each([
   [
     coralRefusal(Code.Aborted, 'SUB_AGENT_MODEL_CHANGED'),
     409,
-    'The model changed after you opened this dialog. Read the new values before you turn on the sub-agent.',
+    'The model settings changed. Review the updated details before turning on the sub-agent.',
   ],
   [
     new ConnectError('not found', Code.NotFound),
     404,
-    'Coral could not turn on the sub-agent. This workspace does not have the tool now. Reload the page.',
+    "Couldn't turn on the sub-agent. This tool is no longer available in this workspace. Reload the page.",
   ],
   [
     coralRefusal(Code.FailedPrecondition, 'WORKSPACE_ARCHIVED'),
     409,
-    'This workspace is archived. Restore it before you make changes.',
+    'This workspace is archived. To make changes, restore it first.',
   ],
 ])('says why Coral refused', async (refusal, status, error) => {
   refuse = refusal

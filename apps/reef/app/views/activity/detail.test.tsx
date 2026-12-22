@@ -228,7 +228,7 @@ it.each([true, false])(
     expect(within(container).queryByText('Initiated by')).toBeNull()
     // Under a second of waiting reads in milliseconds, rounded down.
     expect(fact('Waiting time')).toHaveTextContent('1ms')
-    expectInstant(fact('Dispatch'), call.dispatchedAt!)
+    expectInstant(fact('Sent to provider'), call.dispatchedAt!)
     // The header badge states the call's outcome; no State row repeats it.
     expect(within(container).queryByText('State', { selector: 'dt' })).toBeNull()
     expect(within(container.querySelector('header')!).getByText('completed')).toBeTruthy()
@@ -283,19 +283,19 @@ it.each([
     'coral_failure',
     { kind: 'coral_failure', code: 'tool_disabled', message: 'Disabled.' },
     'failed',
-    'Coral failure: tool_disabled',
+    'Tool call failed',
   ],
   [
     'run_terminated',
     { kind: 'run_terminated' },
     'run ended',
-    'The run terminated this call before dispatch.',
+    'The run ended before this call was sent.',
   ],
   [
     'indeterminate',
     { kind: 'indeterminate' },
     'result unknown',
-    'External effects may be uncertain.',
+    'The call was sent, but no response was recorded. The action may still have completed.',
   ],
   ['unknown', { kind: 'unknown' }, 'result unknown', ''],
 ] as const)('names a call that ended with %s in plain words', (outcome, result, label, card) => {
@@ -310,7 +310,7 @@ it.each([
 // or frames.
 it.each([
   ['program_rejected', 'The program threw an error'],
-  ['invalid_program_value', 'The program returned a value Coral cannot store'],
+  ['invalid_program_value', 'The program returned an unsupported value'],
   ['resource_limit_exceeded', 'A value or the output was too large'],
   ['memory_limit_exceeded', 'The program ran out of memory'],
   ['cpu_limit_exceeded', 'The program used too much CPU time'],
@@ -387,21 +387,21 @@ it.each([
       errors: [failure('ToolError'), failure('RangeError')],
     }),
     [
-      'Upstream response data for ToolError',
-      'Upstream response data for ToolError, cause of ToolError',
-      'Upstream response data for ToolError, cause of ToolError, cause of ToolError',
-      'Upstream response data for ToolError, grouped error 1 of ToolError',
-      'Upstream response data for RangeError, grouped error 2 of ToolError',
+      'Provider response for ToolError',
+      'Provider response for ToolError, cause of ToolError',
+      'Provider response for ToolError, cause of ToolError, cause of ToolError',
+      'Provider response for ToolError, grouped error 1 of ToolError',
+      'Provider response for RangeError, grouped error 2 of ToolError',
     ],
   ],
   [
     'an error with no name',
     failure('', { cause: failure('TypeError'), errors: [failure(''), failure('')] }),
     [
-      'Upstream response data',
-      'Upstream response data for TypeError, cause of the error',
-      'Upstream response data for grouped error 1 of the error',
-      'Upstream response data for grouped error 2 of the error',
+      'Provider response',
+      'Provider response for TypeError, cause of the error',
+      'Provider response for grouped error 1 of the error',
+      'Provider response for grouped error 2 of the error',
     ],
   ],
 ])('names each upstream response by its error and where it sits: %s', (_, error, names) => {
@@ -412,7 +412,7 @@ it.each([
   const regions = within(container)
     .getAllByRole('region')
     .map((region) => region.getAttribute('aria-label'))
-    .filter((label) => label?.startsWith('Upstream response data'))
+    .filter((label) => label?.startsWith('Provider response'))
   expect(regions.toSorted()).toEqual(names.toSorted())
   for (const name of names)
     expect(within(container).getAllByRole('button', { name: `Expand ${name}` })).toHaveLength(1)
@@ -441,7 +441,7 @@ const invoiceTask = {
 it.each([
   ['open', null, 'In progress', undefined],
   ['success', '2026-09-22T09:05:00Z', '5m 0s', undefined],
-  ['failure', null, 'No recorded end', 'No export tool.\nSearch returned nothing.'],
+  ['failure', null, 'End time unknown', 'No export tool.\nSearch returned nothing.'],
 ] as const)(
   'shows the outcome, duration and retained feedback for a %s Task',
   (outcome, endedAt, duration, feedback) => {
@@ -462,7 +462,7 @@ it.each([
 
 it.each([
   ['2026-09-22T09:00:01.250Z', '1.2s'],
-  [null, 'No recorded end'],
+  [null, 'End time unknown'],
 ] as const)('states the duration of a tool call completed at %s', (completedAt, duration) => {
   const container = show(tool({ completedAt }, { kind: 'unknown' }))
   expect(factIn(container, 'Duration')).toHaveTextContent(duration)
@@ -861,7 +861,7 @@ it.each<[string, string, typeof searchContext | undefined, string, string[]]>([
     stored.untrimmed,
     undefined,
     'Results (5+)',
-    ['100+ found', 'none match'],
+    ['100+ found', 'no matches'],
   ],
 ])('heads %s with its own count', (_, response, context, heading, coverage) => {
   const evidence = discovered(context ?? searchContext, response)
@@ -1005,7 +1005,7 @@ it.each<[string, Record<string, unknown>, string[] | null]>([
 
 it('shows a search stored in an earlier shape as stored', () => {
   const container = searchPanel(stored.earlierShape)
-  expect(container.textContent).toContain('Stored in an earlier shape')
+  expect(container.textContent).toContain('Older response format')
   expect(container.querySelector('pre')!.textContent).toContain('typescript_declaration')
   expect(container.textContent).not.toContain('Technical details')
 })
@@ -1118,13 +1118,13 @@ it.each<[string, InteractionEvidence, Partial<InteractionRow>, string[]]>([
     'a rejected describe',
     { kind: 'rejection', code: 'invalid_argument', message: 'Unknown call path' },
     { outcome: 'rejected' },
-    ['Rejected: invalid_argument', 'Unknown call path'],
+    ['Request rejected', 'Unknown call path'],
   ],
   [
     'a describe whose completion is unknown',
     { kind: 'unknown' },
     { outcome: 'unknown', completedAt: null },
-    ['Completion is unknown or incomplete.'],
+    ['This call may not have finished. Some changes may still have taken effect.'],
   ],
   [
     'a describe whose request context is unavailable',
@@ -1135,13 +1135,13 @@ it.each<[string, InteractionEvidence, Partial<InteractionRow>, string[]]>([
       view: { kind: 'raw' },
     },
     {},
-    ['The request context is unavailable.'],
+    ['Request details are unavailable.'],
   ],
   [
     'a describe stored in an earlier shape',
     discovered(describedTool, '{"opaque":true}'),
     {},
-    ['Stored in an earlier shape', 'Reef cannot show this response in the current layout.'],
+    ['Older response format', 'This response uses an older format.'],
   ],
 ])('shows only the notice for %s, with no Details', (_, evidence, overrides, notices) => {
   const { container, name } = describePanel(evidence, overrides)
@@ -1154,7 +1154,12 @@ it.each<[string, InteractionEvidence, Partial<InteractionRow>, string[]]>([
   // Nothing retained to describe: no Details holding only the record name, and no raw response.
   expect(container.querySelector('details')).toBeNull()
   expect(container.textContent).not.toContain(name)
-  for (const gone of ['Details', 'Raw response', 'opaque', 'The stored response follows.'])
+  for (const gone of [
+    'Details',
+    'Raw response',
+    'opaque',
+    'Showing the saved response from this search.',
+  ])
     expect(container.textContent).not.toContain(gone)
   expect(within(container).queryByRole('heading', { name: 'Result' })).toBeNull()
 })
@@ -1192,7 +1197,7 @@ it.each<{
     case: 'a rejected submission without a message',
     overrides: { outcome: 'rejected' },
     evidence: { kind: 'rejection', code: 'program_admission_failed', message: ' ' },
-    notice: 'Rejected with no message: program_admission_failed',
+    notice: 'Request rejected with no error message.',
   },
   {
     // The badge, the icon and the outcome row already say it; no sentence repeats it.
@@ -1204,7 +1209,7 @@ it.each<{
     case: 'a submission whose evidence is unavailable',
     overrides: { outcome: 'succeeded' },
     evidence: { kind: 'unknown' },
-    notice: 'The submission evidence is unavailable.',
+    notice: 'Submission details are unavailable.',
   },
 ])('shows $case with its times and intent, and its outcome only in the badge', (row) => {
   const { container, name } = toolPanel(
@@ -1286,7 +1291,7 @@ const functionCases = functionCalls.flatMap((call) =>
         overrides: { outcome: 'rejected' },
         evidence: { kind: 'rejection', code: call.code, message: '' },
         // A save without a message shows only its badge: no fallback sentence.
-        notice: call.notices ? `Rejected with no message: ${call.code}` : undefined,
+        notice: call.notices ? 'Request rejected with no error message.' : undefined,
       },
       {
         case: `a ${call.noun} whose completion is unknown`,
@@ -1297,7 +1302,9 @@ const functionCases = functionCalls.flatMap((call) =>
         case: `a ${call.noun} whose evidence is unavailable`,
         overrides: { outcome: 'succeeded' },
         evidence: { kind: 'unknown' },
-        notice: call.notices ? `The ${call.noun} evidence is unavailable.` : undefined,
+        notice: call.notices
+          ? `${call.noun[0]!.toUpperCase()}${call.noun.slice(1)} details are unavailable.`
+          : undefined,
       },
     ] as {
       case: string
@@ -1362,7 +1369,11 @@ it.each(functionCases)('shows $case with its intent, target, then times', (row) 
   expectRejection(container, row.error)
   if (row.notice) expect(container.textContent).toContain(row.notice)
   if (!call.notices)
-    for (const gone of ['Rejected with no message', 'evidence is unavailable', call.code])
+    for (const gone of [
+      'Request rejected with no error message.',
+      'details are unavailable',
+      call.code,
+    ])
       expect(container.textContent).not.toContain(gone)
 })
 
@@ -1582,7 +1593,7 @@ it('lists what the Run waits on as cards, each opening its exact review', () => 
   )
   const nav = within(runActions()).getByRole('navigation', { name: 'Actions in this run' })
   // The count is the Run's total, and the list holds every one of them.
-  expect(within(nav).getByText('2 actions need you.')).toBeInTheDocument()
+  expect(within(nav).getByText('2 actions need your attention')).toBeInTheDocument()
   const list = within(nav).getByRole('list')
   const items = within(list).getAllByRole('listitem')
   expect(items).toHaveLength(2)
@@ -1649,10 +1660,10 @@ it('says how many actions loaded when a page of them failed, and offers to try a
     { entry: '/activity' },
   )
   const nav = within(runActions()).getByRole('navigation', { name: 'Actions in this run' })
-  expect(within(nav).getByText('150 actions need you.')).toBeInTheDocument()
+  expect(within(nav).getByText('150 actions need your attention')).toBeInTheDocument()
   expect(within(within(nav).getByRole('list')).getAllByRole('listitem')).toHaveLength(5)
   expect(within(nav).getByRole('status')).toHaveTextContent(
-    '100 of 150 actions loaded. The rest did not load.',
+    "Loaded 100 of 150 actions. Some couldn't be loaded.",
   )
   expect(within(nav).getByRole('button', { name: 'Try again' })).toBeInTheDocument()
 })
@@ -1720,7 +1731,9 @@ describe('a Run that waits on more than five actions', () => {
       const nav = showActions({ actions: actions(loaded), total, next: '' })
       if (total === '0') return expect(nav).toBeNull()
       expect(
-        within(nav!).getByText(`${total} ${total === '1' ? 'action needs' : 'actions need'} you.`),
+        within(nav!).getByText(
+          `${total} ${total === '1' ? 'action needs' : 'actions need'} your attention`,
+        ),
       ).toBeInTheDocument()
       expect(listedActions(nav!)).toEqual(actions(Math.min(loaded, 5)).map((item) => item.callPath))
       if (shown) expect(within(nav!).getByText(shown)).toBeInTheDocument()
@@ -1760,7 +1773,7 @@ describe('a Run that waits on more than five actions', () => {
       after: 'cursor-1',
     })!
     expect(listedActions(nav)).toEqual(actions(3).map((item) => item.callPath))
-    expect(within(nav).getByText('Showing 3 later actions of 150.')).toBeInTheDocument()
+    expect(within(nav).getByText('Showing 3 more of 150 actions.')).toBeInTheDocument()
     expect(
       linkQuery(within(nav).getByRole('link', { name: 'First actions' })).has('actionsAfter'),
     ).toBe(false)
@@ -1971,7 +1984,7 @@ describe('an account connection the Run waits on', () => {
       expect(screen.queryByRole('button', { name: 'Cancel run' })).not.toBeInTheDocument()
       expect(document.body).not.toHaveTextContent('One connection can unblock')
       if (state === 'pending') {
-        expect(document.body).toHaveTextContent('Connect your Linear account to continue.')
+        expect(document.body).toHaveTextContent('To continue, connect your Linear account.')
         const footer = screen.getByRole('button', { name: 'Decline' }).closest('footer')!
         expect(within(footer).getByRole('button', { name: 'Connect Linear' })).toBeInTheDocument()
         expect(footer.querySelector('time')).toBeNull()
@@ -2093,19 +2106,19 @@ describe('an account connection the Run waits on', () => {
     expect(target.searchParams.get('record')).toBe(run.name)
     expect(target.searchParams.get('request')).toBe(connection.name)
     // No second link for the same request; other requests keep theirs.
-    expect(screen.queryByRole('link', { name: 'Inspect account connection' })).toBeNull()
+    expect(screen.queryByRole('link', { name: 'View account connection' })).toBeNull()
     expect(screen.getAllByRole('link', { name: /account connection/ })).toEqual([open])
-    const approval = screen.getByRole('link', { name: 'Inspect approval' })
+    const approval = screen.getByRole('link', { name: 'View approval' })
     expect(new URL(approval.getAttribute('href')!, 'http://reef').searchParams.get('request')).toBe(
       `${workspace}/approvals/other`,
     )
-    expect(document.body).toHaveTextContent('This request reference is unavailable.')
+    expect(document.body).toHaveTextContent('This request is unavailable.')
   })
 
   // Catches: a connection link that reopens the same call instead of the request you act on.
   it("links a call's connection to its Run, where you can act on it", () => {
     renderCallWithConnection(false)
-    const link = screen.getByRole('link', { name: 'Inspect account connection' })
+    const link = screen.getByRole('link', { name: 'View account connection' })
     const target = new URL(link.getAttribute('href')!, 'http://reef')
     expect(target.searchParams.get('record')).toBe(run.name)
     expect(target.searchParams.get('request')).toBe(connection.name)
@@ -2293,7 +2306,7 @@ describe('each record states only what helps, once', () => {
       { kind: 'coral_failure', code: 'tool_disabled', message: 'The tool is disabled.' },
       { state: 'running', endedAt: null },
       { kind: 'unavailable' },
-      ['Coral failure: tool_disabled', 'The tool is disabled.'],
+      ['Tool call failed', 'Code: tool_disabled', 'The tool is disabled.'],
       [],
     ],
     [
@@ -2325,7 +2338,7 @@ describe('each record states only what helps, once', () => {
       { kind: 'indeterminate' },
       { state: 'running', endedAt: null },
       { kind: 'unavailable' },
-      ['External effects may be uncertain.'],
+      ['The call was sent, but no response was recorded. The action may still have completed.'],
       [],
     ],
   ])(
@@ -2412,7 +2425,7 @@ describe('each record states only what helps, once', () => {
       'a Run that called no tool',
       { toolResultBytes: '0', finalValueBytes: '15', outputBytes: '4' },
       '19',
-      ['Return value sent', 'Emissions and logs sent', 'Net'],
+      ['Return value sent', 'Outputs and logs sent', 'Net'],
       null,
     ],
     [

@@ -14,7 +14,7 @@ import {
 import { WorkspaceRole } from '../../../generated/coral/management/v1/workspace_pb.ts'
 
 function rail(page: Page) {
-  return page.getByRole('navigation', { name: 'installed providers', exact: true })
+  return page.getByRole('navigation', { name: 'Installed providers', exact: true })
 }
 
 /** The logo a provider shows in the rail. A provider without one shows a lettermark. */

@@ -87,7 +87,10 @@ test.for(['OpenAPI URL', 'MCP server'])(
         expect((await response).status()).toBe(409)
         await page
           .getByRole('form', { name: 'New source', exact: true })
-          .getByText("Coral's outbound settings do not allow this address.", { exact: false })
+          .getByText(
+            'This address is blocked by your network settings. Check your outbound access rules and try again.',
+            { exact: false },
+          )
           .waitFor()
         expect(await configurationNext(page).count()).toBe(0)
         expect(await page.locator('input[type="password"]').count()).toBe(0)
@@ -175,7 +178,10 @@ test('Authenticated update rejects loopback MCP discovery and preserves the exis
       expect((await response).status()).toBe(409)
       await page
         .getByRole('form', { name: 'New source', exact: true })
-        .getByText("Coral's outbound settings do not allow this address.", { exact: false })
+        .getByText(
+          'This address is blocked by your network settings. Check your outbound access rules and try again.',
+          { exact: false },
+        )
         .waitFor()
       expect(upstream.requests()).toBe(0)
       expect((await api.providers.listProviders({ parent })).providers).toEqual(before)
@@ -215,7 +221,7 @@ test('Authenticated OAuth configuration retains typed scopes through field error
       // Leaving the field adds the scope still being typed and closes its suggestions.
       await scopesField(page).press('Tab')
       await expect.poll(() => requestedScopes(page)).toEqual(['read', 'write'])
-      await page.getByRole('button', { name: 'Send scopes separated by', exact: true }).click()
+      await page.getByRole('button', { name: 'Separate permissions with', exact: true }).click()
       await page.getByRole('menuitemradio', { name: 'Commas', exact: true }).click()
       await page.getByRole('button', { name: 'Add request header', exact: true }).click()
       await page.getByLabel('Request header 1', { exact: true }).fill('x-service-version')
@@ -232,7 +238,7 @@ test('Authenticated OAuth configuration retains typed scopes through field error
       expect(await requestedScopes(page)).toEqual(['read', 'write'])
       expect(
         await page
-          .getByRole('button', { name: 'Send scopes separated by', exact: true })
+          .getByRole('button', { name: 'Separate permissions with', exact: true })
           .textContent(),
       ).toContain('Commas')
       expect(await page.getByLabel('Request header value 1', { exact: true }).inputValue()).toBe(

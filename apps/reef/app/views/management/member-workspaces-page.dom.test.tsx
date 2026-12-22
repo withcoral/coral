@@ -87,7 +87,7 @@ test('archiving from a row asks first, then archives that workspace', async () =
   await userEvent.click(screen.getByRole('button', { name: 'Actions for Operations' }))
   await userEvent.click(await screen.findByRole('menuitem', { name: 'Archive workspace' }))
   const dialog = await screen.findByRole('dialog', { name: 'Archive workspace' })
-  expect(dialog).toHaveTextContent('After you archive Operations, it takes no new runs')
+  expect(dialog).toHaveTextContent('Archiving Operations stops new runs')
   expect(posted).toEqual([])
   await userEvent.click(within(dialog).getByRole('button', { name: 'Archive workspace' }))
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())

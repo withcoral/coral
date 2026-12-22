@@ -507,7 +507,7 @@ it('submits recipe MCP scopes and their format while keeping discovered endpoint
     'mcp',
   )
   expect(submitted(html)).toMatchObject({ scopes: ['read', 'write'], scopeFormat: 'comma' })
-  expect(html).toContain('Requested scopes')
+  expect(html).toContain('Requested permissions')
 })
 
 // Catches: long URL scopes, such as Microsoft Graph's, that all truncate to

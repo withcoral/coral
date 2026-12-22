@@ -55,17 +55,19 @@ export function SubAgentPage({
   return (
     <SettingsPage
       title="Sub-agent"
-      description="Set up the Coral agent that your agents can query in natural language."
+      description="Configure the model your agents can query in natural language."
     >
       {refused && !refused.field && (
-        <Banner variant="error" title="Coral did not save the model">
+        <Banner variant="error" title="Couldn't save the model">
           {refused.message}
         </Banner>
       )}
       <Section
         title="Model"
         description={
-          model ? 'Workspace owners turn it on from the Tools page.' : 'Set the LLM that it uses.'
+          model
+            ? 'Workspace owners can turn the sub-agent on from the tools page.'
+            : 'Choose the model the sub-agent uses.'
         }
       >
         {model && (
@@ -92,7 +94,7 @@ function RemoveModel({ model, form }: { model: SubAgentModelView; form: FormCont
       action={
         <ActionDialog
           title="Remove model"
-          description="This removes the model and its API key. The sub-agent stops in every workspace. You cannot undo this."
+          description="Removes the model and its API key, and turns off the sub-agent in every workspace. You can't undo this."
           form={form}
           intent="remove"
           etag={saved.etag}
@@ -298,7 +300,8 @@ function ModelForm({
       )}
       {moved && (
         <Banner variant="warning">
-          Saving a new base URL blocks the sub-agent in every workspace.
+          Changing the base URL turns off the sub-agent in every workspace until workspace owners
+          turn it back on.
         </Banner>
       )}
       <Field
@@ -329,16 +332,16 @@ function ModelForm({
             refused?.keyChange === 'replace' && !apiKey.field.error
               ? 'Enter the key again.'
               : saved?.hasApiKey && moved
-                ? 'The saved key is for the saved base URL only. Enter the key again.'
+                ? 'Enter an API key for the new base URL.'
                 : keyChange === 'optional'
-                  ? 'Leave this field empty if the server takes no key. You cannot see the key after you save it.'
-                  : 'You cannot see the key after you save it.'
+                  ? "Optional if the server doesn't require a key. Hidden after saving."
+                  : 'Hidden after saving.'
           }
         >
           <Inputs.CredentialInput {...apiKey.input} required={keyChange === 'replace'} />
           {keyChange === 'replace' && keyChoices.length > 1 && (
             <KeyButton onClick={() => chooseKey(keepable ? 'keep' : 'clear')}>
-              {keepable ? 'Keep the saved key' : 'Use no key'}
+              {keepable ? 'Keep the saved key' : 'No key'}
             </KeyButton>
           )}
         </Field>
@@ -348,9 +351,9 @@ function ModelForm({
           <div className={styles.saved}>
             <Typography.BodySmall as="p">
               {keyChange === 'keep'
-                ? 'A key is saved.'
+                ? 'API key saved.'
                 : keepable
-                  ? 'Save to remove the key.'
+                  ? 'To remove the key, select Save.'
                   : 'No key.'}
             </Typography.BodySmall>
             {keyChange === 'keep' ? (
@@ -371,7 +374,7 @@ function ModelForm({
           <Field
             {...contextWindow.field}
             label="Context window (tokens)"
-            hint="Enter 48,000 or more. Leave this field empty to use 128,000."
+            hint="Minimum 48,000. Defaults to 128,000 if left empty."
             savedNow={savedNow('contextWindow')}
           >
             <Inputs.TextInput
@@ -384,7 +387,7 @@ function ModelForm({
           <Field
             {...requestArgs.field}
             label="Arguments (JSON)"
-            hint={`Enter a JSON object to add to each model request. Use only these names: ${requestArgNames.join(', ')}.`}
+            hint={`Optional JSON object merged into each request. Allowed keys: ${requestArgNames.join(', ')}.`}
             savedNow={savedNow('requestArgs')}
           >
             <Inputs.TextArea

@@ -40,7 +40,9 @@ it('names the desktop switch, and asks for no key, where sign-in is off', async 
   ])
   render(<SignInOff />)
   expect(
-    await screen.findByText('Use Show notifications in the desktop app menu to get notifications.'),
+    await screen.findByText(
+      'To get notifications, turn on Show notifications in the desktop app menu.',
+    ),
   ).toBeVisible()
   expect(screen.queryByRole('switch')).toBeNull()
   expect(resource).not.toHaveBeenCalled()
@@ -115,11 +117,9 @@ it('confirms an accepted test in a toast and adds nothing to the page', async ()
   const send = await screen.findByRole('button', { name: 'Send a test' })
   const page = container.textContent
   await user.click(send)
-  expect(await screen.findByText('Test notification sent.')).toBeVisible()
+  expect(await screen.findByText('Test notification sent')).toBeVisible()
   expect(
-    screen.getByText(
-      'If you do not see it, allow notifications for your browser in your system settings.',
-    ),
+    screen.getByText("If it doesn't appear, allow browser notifications in your system settings."),
   ).toBeVisible()
   // The toast renders outside the page, so the page reads as it did before the test.
   await waitFor(() => expect(send).not.toHaveAttribute('aria-busy', 'true'))

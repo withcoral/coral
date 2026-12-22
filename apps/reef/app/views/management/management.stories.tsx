@@ -527,7 +527,7 @@ const pluginSignInMemberCopy = memberCopy(
   [pluginActivation, `${pluginRoute} ${signInStep}`, signInMember],
   pluginDataRule,
 )
-const askTab = 'Ask your agent'
+const askTab = 'Ask your AI assistant'
 const longName = 'Payments reconciliation and settlement for every European region'
 /** Expects the prompt cut to its first three lines. */
 async function expectClamped(prompt: HTMLElement) {
@@ -579,7 +579,7 @@ export const AskYourAgent: Story = {
       within(panel).getByRole('group', { name: 'Paste this prompt into your MCP client' }),
     ).toBeVisible()
     await expect(
-      within(panel).getByText('Get your agent to connect to Coral and add a provider.'),
+      within(panel).getByText('Have your MCP client connect to Coral and add a provider.'),
     ).toBeVisible()
     await expectClamped(within(panel).getByText(/Operations team/))
     // Its copy button is an icon, as a command's is, and names what it copies.
@@ -633,7 +633,7 @@ export const AskYourAgentMember: Story = {
   beforeEach: clearToasts,
   play: async () => {
     const panel = await openAskTab()
-    await expect(within(panel).getByText('Get your agent to connect to Coral.')).toBeVisible()
+    await expect(within(panel).getByText('Have your MCP client connect to Coral.')).toBeVisible()
     await expectClamped(within(panel).getByText(/Operations team/))
     await expect(await copyPrompt(panel)).toBe(signInMemberCopy)
   },
@@ -1090,10 +1090,10 @@ export const NewAgentActivity: Story = {
       accounts.getByRole('button', { name: 'Reconnect account for reconnect' }),
     ).toHaveTextContent('Reconnect')
     await expect(
-      accounts.getByRole('link', { name: 'Manage account for connected' }),
+      accounts.getByRole('link', { name: 'Manage account for Connected account' }),
     ).toHaveAttribute('href', '/accounts')
     await expect(
-      accounts.getByRole('link', { name: 'Inspect shared account for shared' }),
+      accounts.getByRole('link', { name: 'View shared account for Shared account' }),
     ).toBeVisible()
     // A blocked provider says why, not only that its account is missing, and lists
     // every blocker without a hover.
@@ -1123,7 +1123,7 @@ export const AgentAccountsUnavailable: Story = {
   play: async ({ canvas }) => {
     const accounts = within(canvas.getByRole('region', { name: 'Accounts' }))
     await expect(
-      accounts.getByText('Coral could not load the accounts. Reload the page to try again.'),
+      accounts.getByText("Couldn't load accounts. Reload the page to try again."),
     ).toBeVisible()
     await expect(accounts.queryByText('This workspace has no providers yet.')).toBeNull()
     await expect(canvas.getByRole('region', { name: 'Connect this agent' })).toBeVisible()
@@ -1404,7 +1404,7 @@ export const AddOrganizationMemberDialog: Story = {
     await waitFor(() =>
       expect(
         within(dialog).getByText(
-          'Enter their email address. Coral does not send an email or link. They join when they sign in through your identity provider with that email.',
+          "Enter their email address. This doesn't send an email—they'll join when they sign in through your identity provider.",
         ),
       ).toBeVisible(),
     )
@@ -1451,7 +1451,7 @@ export const DisabledOrganizationMembers: Story = {
   play: async ({ canvas }) => {
     // Only upstream-suspended rows carry the external-directory explanation.
     await expect(canvas.getAllByRole('cell', { name: 'Disabled' })).toHaveLength(2)
-    await expect(canvas.getAllByTitle('Disabled by an external directory')).toHaveLength(1)
+    await expect(canvas.getAllByTitle('Disabled by your directory')).toHaveLength(1)
   },
 }
 async function openMemberDialog(
@@ -1539,7 +1539,9 @@ export const ChangeOrganizationMemberRole: Story = {
     await userEvent.click(await body.findByRole('menuitemradio', { name: 'Member' }))
     await waitFor(() =>
       expect(
-        selfDialog.getByText('Saving this role removes your organization owner access.'),
+        selfDialog.getByText(
+          'Changing to Member removes your organization owner access, while keeping member access.',
+        ),
       ).toBeVisible(),
     )
     const selfSubmit = selfDialog.getByRole('button', { name: 'Save role' }) as HTMLButtonElement
@@ -1601,7 +1603,11 @@ export const RemoveSoleOwnerNoCandidate: Story = {
   play: async ({ canvas, canvasElement }) => {
     const dialog = within(await openRemoveAlice(canvas, canvasElement))
     await waitFor(() =>
-      expect(dialog.getByText(/No other enabled member can take over/)).toBeVisible(),
+      expect(
+        dialog.getByText(
+          'Add or enable another member to take over ownership before removing this person.',
+        ),
+      ).toBeVisible(),
     )
     await expect(dialog.getByRole('button', { name: 'Remove from organization' })).toBeDisabled()
   },
@@ -1714,7 +1720,7 @@ export const TryGrants: Story = {
  */
 async function editWorkspaces(canvas: ReturnType<typeof within>, store: string) {
   const body = within(document.body)
-  await userEvent.click(canvas.getByRole('button', { name: `Edit the workspaces of ${store}` }))
+  await userEvent.click(canvas.getByRole('button', { name: `Edit workspace access for ${store}` }))
   const dialog = within(await body.findByRole('dialog', { name: 'Edit workspaces' }))
   const save = dialog.getByRole('button', { name: 'Save changes' })
   // The dialog animates in.
@@ -1862,15 +1868,15 @@ export const FilterOrganizationWorkspaces: Story = {
     const page = within(canvasElement.ownerDocument.body)
 
     await userEvent.click(
-      canvas.getByRole('button', { name: 'Filter workspaces by state: All states' }),
+      canvas.getByRole('button', { name: 'Filter workspaces by status: All statuses' }),
     )
     await userEvent.click(await page.findByRole('menuitemradio', { name: 'Archived' }))
     await shownRows(canvas, ['Actions for Research'])
 
     await userEvent.click(
-      canvas.getByRole('button', { name: 'Filter workspaces by state: Archived' }),
+      canvas.getByRole('button', { name: 'Filter workspaces by status: Archived' }),
     )
-    await userEvent.click(await page.findByRole('menuitemradio', { name: 'All states' }))
+    await userEvent.click(await page.findByRole('menuitemradio', { name: 'All statuses' }))
     // The filter matches an owner's email as well as the workspace name.
     const filter = canvas.getByRole('searchbox', { name: 'Filter workspaces' })
     await userEvent.type(filter, sam.email)
@@ -2416,7 +2422,7 @@ export const AddMembersDisabled: Story = {
     const dialog = await openAddMembers(canvas, canvasElement)
     await userEvent.type(dialog.getByRole('combobox', { name: 'People' }), 'riley@example.com')
     await userEvent.keyboard('{Enter}')
-    const mark = { name: 'Disabled by an external directory' }
+    const mark = { name: 'Disabled by your directory' }
     await expect(await dialog.findByRole('img', mark)).toBeVisible()
     await userEvent.click(await dialog.findByRole('button', { name: 'Add member' }))
     const banner = (await dialog.findByText(/lists Riley Park as disabled/)).closest('[role]')
@@ -2524,7 +2530,7 @@ export const ProfileFallbacks: Story = {
   // Catches: a person with no name repeating their email as the name.
   play: async ({ canvas }) => {
     const row = canvas.getByRole('row', { name: /person-with-a-very-long-email-address/ })
-    await expect(within(row).getByText('(no name)')).toBeVisible()
+    await expect(within(row).getByText('No name')).toBeVisible()
     await expect(within(row).getAllByText(/person-with-a-very-long-email-address/)).toHaveLength(1)
   },
 }

@@ -151,7 +151,7 @@ it.each([
     'a restore',
     { intent: 'restoreWorkspace' },
     ['restore', { name, etag: 'v1' }],
-    'Workspace restored. Other access restrictions still apply.',
+    'Workspace restored.',
   ],
 ])('applies %s', async (_, fields, call, message) => {
   const result = await submit(fields)
@@ -203,7 +203,7 @@ it.each([
     [bo, ada, cy],
     [bo],
     409,
-    'Coral could not assign 1 of 3 owners. This person does not have an enabled organization membership. Choose another person.',
+    "Couldn't assign 1 of 3 owners. This person's organization membership isn't active. Choose someone else.",
   ],
   [
     'stops when the workspace is archived',
@@ -212,7 +212,7 @@ it.each([
     [ada, bo],
     [bo, cy],
     409,
-    'Coral could not assign 2 of 3 owners. This workspace is archived. Restore it before you assign an owner.',
+    "Couldn't assign 2 of 3 owners. This workspace is archived. To assign an owner, restore it first.",
   ],
   [
     'stops when Coral is not available',
@@ -221,7 +221,7 @@ it.each([
     [bo],
     [bo, ada],
     503,
-    'Coral could not assign 2 of 2 owners. Coral could not assign this owner. Coral is not available.',
+    "Couldn't assign 2 of 2 owners. Couldn't assign this owner. Coral is temporarily unavailable. Try again in a moment.",
   ],
 ])('%s', async (_, owners, error, attempted, refused, status, message) => {
   refuseOwner = { owner: bo, error }
@@ -234,10 +234,10 @@ it.each([
 // Catches: a refusal that tells an organization owner to use workspace
 // settings they cannot open, or that hides why the person cannot be an owner.
 it.each([
-  ['WORKSPACE_ARCHIVED', 'This workspace is archived. Restore it before you assign an owner.'],
+  ['WORKSPACE_ARCHIVED', 'This workspace is archived. To assign an owner, restore it first.'],
   [
     'OWNER_TARGET_NOT_ENABLED',
-    'This person does not have an enabled organization membership. Choose another person.',
+    "This person's organization membership isn't active. Choose someone else.",
   ],
 ])('explains the refusal %s in the form', async (reason, error) => {
   refuse = new ConnectError(reason, Code.FailedPrecondition)

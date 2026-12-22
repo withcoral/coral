@@ -12,7 +12,7 @@ function reefDestination(value) {
 const TEST_TAG = 'coral-test'
 // A browser can end its permission to receive pushes when a push shows nothing,
 // so a push for a request that left the queue still shows, and says so.
-const STALE_BODY = "You don't need to answer this request now."
+const STALE_BODY = 'This request no longer needs an answer.'
 
 /** Whether the request `tag` left the signed-in person's queue. Only a complete
  * answer can say so: offline, signed out or slow, the notification shows as sent. */

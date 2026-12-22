@@ -7,6 +7,7 @@ import { trail } from '@/views/management/layout'
 import type { ConnectionState } from '../accounts/types'
 import { ActionReviewSession } from '../actions/review'
 import { Activity } from './activity'
+import { stateLabel } from './detail-header'
 import { stored } from './discovery/fixtures'
 import {
   approval,
@@ -132,9 +133,9 @@ const meta = {
       const called = named.split('(')[0]!
       if (typeof call === 'string') await expect(called).toBe(call)
       else await expect(called).toMatch(call)
-      const source = within(opened).getByRole('region', { name: 'Accepted source' })
+      const source = within(opened).getByRole('region', { name: 'Program source' })
       await waitFor(() => {
-        const pretty = within(source).queryByRole('button', { name: 'Pretty-print source' })
+        const pretty = within(source).queryByRole('button', { name: 'Format code' })
         if (pretty) expect(pretty).toBeEnabled()
         const highlighted = source.querySelectorAll<HTMLElement>('[data-highlighted]')
         expect(highlighted).toHaveLength(1)
@@ -630,7 +631,7 @@ export const DescribeRejected = noticeStory(
       }),
       { kind: 'rejection', code: 'invalid_argument', message: 'Unknown call path.' },
     ),
-    { evidence: ['Rejected: invalid_argument', 'Unknown call path.'] },
+    { evidence: ['Request rejected', 'Unknown call path.'] },
   ),
   'Unknown call path.',
   ['Duration', 'Started', 'Completed'],
@@ -645,18 +646,18 @@ export const DescribeUnknown = noticeStory(
       }),
       { kind: 'unknown' },
     ),
-    { evidence: 'Completion is unknown or incomplete.' },
+    { evidence: 'This call may not have finished.' },
   ),
-  'Completion is unknown or incomplete. External effects may be uncertain.',
+  'This call may not have finished. Some changes may still have taken effect.',
   ['Duration', 'Started'],
 )
 export const DescribeContextUnavailable = noticeStory(
   panel(
     'Describe · request context unavailable',
     toolPage(describeCall('opaque'), discovery({ kind: 'unknown' }, '{"opaque":true}')),
-    { evidence: 'The request context is unavailable.' },
+    { evidence: 'Request details are unavailable.' },
   ),
-  'The request context is unavailable.',
+  'Request details are unavailable.',
   ['Duration', 'Started', 'Completed'],
 )
 
@@ -915,12 +916,12 @@ export const ExecRejectedWithoutMessage = execStory(
       code: 'program_admission_failed',
       message: '',
     }),
-    { evidence: 'Rejected with no message: program_admission_failed' },
+    { evidence: 'Request rejected with no error message.' },
   ),
   {
     times: ['Duration', 'Started', 'Completed'],
     outcome: 'rejected',
-    notice: 'Rejected with no message: program_admission_failed',
+    notice: 'Request rejected with no error message.',
   },
 )
 /** A submission whose stored evidence is missing says so, without guessing a Run. */
@@ -928,12 +929,12 @@ export const ExecEvidenceUnavailable = execStory(
   panel(
     'Exec submission · evidence unavailable',
     toolPage(execCall('succeeded'), { kind: 'unknown' }),
-    { evidence: 'The submission evidence is unavailable.' },
+    { evidence: 'Submission details are unavailable.' },
   ),
   {
     times: ['Duration', 'Started', 'Completed'],
     outcome: 'succeeded',
-    notice: 'The submission evidence is unavailable.',
+    notice: 'Submission details are unavailable.',
   },
 )
 export const SavePrivateToolSaved = toolEvidence.private_tool
@@ -1095,12 +1096,12 @@ export const DeletePrivateToolEvidenceUnavailable = privateToolStory(
   panel(
     'Delete private tool · evidence unavailable',
     toolPage(deleteCall('succeeded'), { kind: 'unknown' }),
-    { evidence: 'The delete evidence is unavailable.' },
+    { evidence: 'Delete details are unavailable.' },
   ),
   {
     times: ['Duration', 'Started', 'Completed'],
     outcome: 'succeeded',
-    notice: 'The delete evidence is unavailable.',
+    notice: 'Delete details are unavailable.',
   },
 )
 /** A rejected search states its outcome in the badge and its exact error in the card a search
@@ -1222,7 +1223,7 @@ function actionsStory(
       const nav = within(dialog).getByRole('navigation', { name: 'Actions in this run' })
       await expect(
         within(nav).getByText(
-          `${expected.total} ${expected.total === '1' ? 'action needs' : 'actions need'} you.`,
+          `${expected.total} ${expected.total === '1' ? 'action needs' : 'actions need'} your attention`,
         ),
       ).toBeVisible()
       const list = within(nav).getByRole('list')
@@ -1448,7 +1449,7 @@ export const RunWaitingOnActionsIncomplete = actionsStory(
         }),
       ),
     ),
-    { evidence: 'The rest did not load.' },
+    { evidence: "Some couldn't be loaded." },
   ),
   {
     total: '150',
@@ -1465,7 +1466,7 @@ export const RunWaitingOnActionsIncomplete = actionsStory(
       },
     ],
   },
-  { missing: '2 of 150 actions loaded. The rest did not load.' },
+  { missing: "Loaded 2 of 150 actions. Some couldn't be loaded." },
 )
 const longActionPath =
   'coral.providers.enterpriseResourcePlanning.accountsReceivable.invoices.sendOverdueReminderToPrimaryBillingContact'
@@ -2392,7 +2393,7 @@ function connectionStory(
       await expect(header.getByRole('heading', { level: 3 }).textContent).toBe(
         state === 'pending' ? 'Connect your Linear account' : 'Connect your account',
       )
-      await expect(header.getByText(state.replaceAll('_', ' '))).toBeVisible()
+      await expect(header.getByText(stateLabel(state))).toBeVisible()
       // The drawer's header closes the details.
       await expect(opened.queryByRole('button', { name: 'Close details' })).toBeNull()
       // No Run heading: the panel's header has no h2.
@@ -2410,7 +2411,7 @@ function connectionStory(
       ).toEqual(['Run intent', 'Requested by', 'Run duration', 'Run accepted', 'Run started'])
       if (state === 'pending') {
         await expect(header.getByText('Expires in 15 minutes')).toBeVisible()
-        await expect(opened.getByText('Connect your Linear account to continue.')).toBeVisible()
+        await expect(opened.getByText('To continue, connect your Linear account.')).toBeVisible()
         const decline = opened.getByRole('button', { name: 'Decline' })
         const connect = opened.getByRole('button', { name: 'Connect Linear' })
         const footer = decline.closest('footer')!

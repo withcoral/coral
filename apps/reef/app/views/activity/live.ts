@@ -33,6 +33,6 @@ export function useActivityArchived() {
 /** Tells you to restore the archived Workspace before you `then`. */
 export function restoreFirst(role: 'owner' | 'member', then: string) {
   return role === 'owner'
-    ? `Restore this workspace to ${then}.`
-    : `Ask a workspace owner to restore this workspace. Then ${then}.`
+    ? `To ${then}, restore this workspace first.`
+    : `To ${then}, ask a workspace owner to restore this workspace.`
 }

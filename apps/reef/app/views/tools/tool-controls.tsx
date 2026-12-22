@@ -26,25 +26,25 @@ const hintLabels: {
     hint: 'readOnly',
     label: 'Read-only',
     color: 'graySubtle',
-    tooltip: 'The provider says this tool changes nothing.',
+    tooltip: "The provider reports this tool doesn't modify its environment.",
   },
   {
     hint: 'destructive',
     label: 'Destructive',
     color: 'red',
-    tooltip: 'The provider says this tool can delete or overwrite data.',
+    tooltip: 'The provider reports this tool can delete or overwrite data.',
   },
   {
     hint: 'idempotent',
     label: 'Idempotent',
     color: 'green',
-    tooltip: 'The provider says a repeated call has no further effect.',
+    tooltip: 'The provider reports repeating this call has no additional effect.',
   },
   {
     hint: 'openWorld',
     label: 'Open world',
     color: 'graySubtle',
-    tooltip: 'The provider says this tool reaches systems outside the provider.',
+    tooltip: 'The provider reports this tool interacts with external systems.',
   },
 ]
 

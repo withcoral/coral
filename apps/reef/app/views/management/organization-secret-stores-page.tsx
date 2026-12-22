@@ -146,7 +146,7 @@ export function OrganizationSecretStoresPage({
               fullSize={false}
               iconName="KeyRound"
               title="No secret stores yet"
-              description="Define secret stores in config.toml to see them here."
+              description="Configure secret stores in config.toml, then manage workspace access here."
             />
           </Table.Status>
         ) : (
@@ -261,7 +261,7 @@ function WorkspaceGrants({
         name="Pencil"
         size="22"
         variant="bare"
-        tooltipText={`Edit the workspaces of ${store.name}`}
+        tooltipText={`Edit workspace access for ${store.name}`}
         onClick={() => {
           setChosen(granted)
           setQuery('')

@@ -8,18 +8,18 @@ import * as styles from './providers.css'
 const ENDS: Record<AttemptEnd, { icon: IconName; title: string; description: string }> = {
   expired: {
     icon: 'Clock',
-    title: 'This setup has expired',
-    description: 'A setup stays open for one hour. Start again to continue.',
+    title: 'This step expired',
+    description: 'Unsaved progress expires after one hour. Start again to continue.',
   },
   canceled: {
     icon: 'CircleX',
-    title: 'This setup is canceled',
-    description: 'Start again to continue.',
+    title: 'Canceled',
+    description: "Start again whenever you're ready.",
   },
   consumed: {
     icon: 'CircleCheck',
-    title: 'This setup is complete',
-    description: 'Start again to read the source again.',
+    title: 'Already completed',
+    description: 'To reload the source, start again.',
   },
 }
 

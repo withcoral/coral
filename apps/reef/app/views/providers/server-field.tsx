@@ -173,10 +173,10 @@ export function DefaultServers({
       <div className={styles.defaultServersText}>
         <Typography.BodySmallStrong as="h4">Servers</Typography.BodySmallStrong>
         <Typography.BodySmall as="p" variant="tertiary">
-          Each tool sends its requests to one of these URLs.
-          {sources.length > 0 && (
+          Tools send requests to these URLs
+          {sources.length > 0 ? (
             <>
-              {' Based on the '}
+              {', based on your '}
               {sources.map((source, index) => (
                 <span key={source.id}>
                   {index > 0 && ' and '}
@@ -185,8 +185,10 @@ export function DefaultServers({
                   </TextLink>
                 </span>
               ))}
-              {' config above.'}
+              {' setting above.'}
             </>
+          ) : (
+            '.'
           )}
         </Typography.BodySmall>
       </div>

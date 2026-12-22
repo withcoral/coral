@@ -39,7 +39,7 @@ export function AgentKeyDialog({
           >
             <Dialog.Title>Save the API key{agentName ? ` for ${agentName}` : ''}</Dialog.Title>
             <Dialog.Description>
-              Coral shows this key only once. Save it before you close this dialog.
+              Save this key before closing—you can only view it once.
             </Dialog.Description>
             <div className={styles.intro}>
               <Typography.BodySmallStrong as="p" id={keyField}>

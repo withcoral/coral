@@ -6,21 +6,20 @@
 // outbound_destination_rejected.
 const messages: Record<string, string> = {
   resource_metadata_unavailable:
-    "Coral cannot read this server's OAuth resource metadata. Check the server URL. If it is correct, contact the server owner.",
+    "Couldn't read this server's sign-in settings. Check the server URL or contact the server owner.",
   resource_mismatch:
-    "This server's OAuth metadata names a different server URL. Check the server URL. If it is correct, contact the server owner.",
+    "This server's sign-in settings point to a different URL. Check the server URL or contact the server owner.",
   authorization_server_unavailable:
-    "Coral cannot read the metadata of this server's authorization server. Try again later. If the problem continues, contact the server owner.",
+    "Couldn't reach this server's sign-in service. Try again later, or contact the server owner.",
   issuer_mismatch:
-    "The authorization server's metadata names a different issuer. Contact the server owner.",
+    "This server's sign-in configuration doesn't match its address. Contact the server owner.",
   pkce_unsupported:
-    'The authorization server does not support S256 PKCE. Sign-in needs it. Contact the server owner.',
-  insecure_endpoint:
-    "This server's OAuth metadata lists a sign-in address Coral cannot use. Contact the server owner.",
+    "This server doesn't support the security method required to sign in. Contact the server owner.",
+  insecure_endpoint: 'This server lists an unsupported sign-in address. Contact the server owner.',
   client_bootstrap_failed:
-    'Automatic OAuth client registration does not work with this server. Enter a client ID from the server owner.',
+    "Automatic client registration didn't succeed. Enter a client ID from the server owner.",
   challenge_unsupported:
-    'This server asks for a sign-in method that Coral does not support. Use an API key if the server offers one.',
+    "This server's sign-in method isn't supported. Use an API key if available.",
 }
 
 /** One sentence for a discovery code, or undefined when the code is not a discovery failure Reef knows. */

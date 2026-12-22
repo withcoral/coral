@@ -78,7 +78,7 @@ test("A workspace owner's Program adds a provider that needs no sign-in, and you
       ])
       await page.goto(`/workspaces/${id}/tools`)
       await page
-        .getByRole('navigation', { name: 'installed providers', exact: true })
+        .getByRole('navigation', { name: 'Installed providers', exact: true })
         .getByRole('link', { name: 'Forecasts settings', exact: true })
         .waitFor()
     })
@@ -183,7 +183,7 @@ test("A workspace owner's Program prepares a confidential OAuth application, and
       await acceptTools(page)
       await page
         .getByText(
-          `Enter the secret of this OAuth application. Coral sends it only to ${new URL(upstream.origin).host}.`,
+          `Enter this OAuth application's client secret. Sent only to ${new URL(upstream.origin).host}.`,
           { exact: true },
         )
         .waitFor()
@@ -274,7 +274,9 @@ test("Another owner finds nothing at an owner's sign-in link, and the owner who 
     async ({ page, step }) => {
       await step("Bob opens Alice's link and finds no page there", async () => {
         await page.goto(link)
-        await page.getByText('This page does not exist.', { exact: true }).waitFor()
+        await page
+          .getByText("We couldn't find this page. Check the link or go back.", { exact: true })
+          .waitFor()
         expect(await page.getByRole('button', { name: 'Add provider', exact: true }).count()).toBe(
           0,
         )

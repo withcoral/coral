@@ -208,16 +208,16 @@ async fn parse_submission(
 }
 
 fn validate_inputs(name: &str, password: &str) -> Result<(ProfileName, NewPassword), &'static str> {
-    let name = ProfileName::parse(name)
-        .map_err(|_error| "Enter a name with up to 256 characters and no control characters.")?;
+    let name =
+        ProfileName::parse(name).map_err(|_error| "Enter a valid name (up to 256 characters).")?;
     let password = NewPassword::parse(password).map_err(password_validation_message)?;
     Ok((name, password))
 }
 
 const fn password_validation_message(refusal: PasswordRefusal) -> &'static str {
     match refusal {
-        PasswordRefusal::TooShort => "Use at least 8 characters.",
-        PasswordRefusal::TooLong => "Use at most 256 characters.",
+        PasswordRefusal::TooShort => "Password must be at least 8 characters.",
+        PasswordRefusal::TooLong => "Password must be 256 characters or fewer.",
     }
 }
 
@@ -265,12 +265,12 @@ fn render_form_response(
             }
             CredentialLinkEligibility::UnjoinedCredentialHolder => write!(
                 intro,
-                "\n        <p>Your email is <bdi>{escaped}</bdi>. Use it with this password to join after you sign in.</p>"
+                "\n        <p>After signing in with your identity provider, enter <bdi>{escaped}</bdi> and this password to link your existing account.</p>"
             ),
         };
     }
     if inspected.has_sign_in_credential {
-        intro.push_str("\n        <p>Every connected client signs in again.</p>");
+        intro.push_str("\n        <p>Connected apps will need to sign in again.</p>");
     }
     let mut form = String::new();
     let _infallible = write!(
@@ -317,10 +317,10 @@ fn completed_response(
             "\n        <p>Sign in with your email and new password.</p>"
         }
         (CredentialLinkEligibility::AnyMember, None) => {
-            "\n        <p>Sign in from your client with your email and new password.</p>"
+            "\n        <p>Sign in from your app with your email and new password.</p>"
         }
         (CredentialLinkEligibility::UnjoinedCredentialHolder, _) => {
-            "\n        <p>Sign in with your identity provider. Then enter your email and new password to join.</p>"
+            "\n        <p>Sign in with your identity provider, then enter your email and new password to link your existing account.</p>"
         }
     };
     let body = fresh_sign_in_url.map_or_else(String::new, |url| {
@@ -337,9 +337,9 @@ fn completed_response(
 
 fn invalid_link_response() -> Response {
     render_page(
-        "Link cannot be used",
-        "This link cannot be used",
-        "\n        <p>Ask an organization owner for a new link.</p>",
+        "Link expired",
+        "This link is no longer valid",
+        "\n        <p>It may have expired or already been used. Ask an organization owner for a new link.</p>",
         "",
     )
     .map_or_else(
@@ -810,7 +810,7 @@ mod tests {
         let html = get.text().await.unwrap();
         assert_safe_html(&html, "reset GET");
         assert!(
-            html.contains("Every connected client signs in again"),
+            html.contains("Connected apps will need to sign in again."),
             "reset warning missing: {html}"
         );
         assert!(
@@ -953,19 +953,19 @@ mod tests {
 
         let long_pw = "a".repeat(257);
         let long_name = "n".repeat(257);
-        let name_error = "Enter a name with up to 256 characters and no control characters.";
+        let name_error = "Enter a valid name (up to 256 characters).";
         for (case, name, pw, expected_error) in [
             (
                 "short password",
                 "Ada <L>",
                 "short",
-                "Use at least 8 characters.",
+                "Password must be at least 8 characters.",
             ),
             (
                 "too long password",
                 "Ada",
                 long_pw.as_str(),
-                "Use at most 256 characters.",
+                "Password must be 256 characters or fewer.",
             ),
             ("blank name", "   ", FIRST_PW, name_error),
             ("control char name", "Ada\nL", FIRST_PW, name_error),
@@ -1207,8 +1207,8 @@ mod tests {
         let (ok_cookie, ok_ticket, ok_html) = h
             .open_form(oidc.endpoint_uri(), unjoined_link.value.expose())
             .await;
-        assert!(ok_html.contains("Every connected client signs in again"));
-        assert!(ok_html.contains("Use it with this password to join after you sign in."));
+        assert!(ok_html.contains("Connected apps will need to sign in again."));
+        assert!(ok_html.contains("and this password to link your existing account."));
         let post_ok = h
             .post_form(
                 oidc.endpoint_uri(),
@@ -1225,7 +1225,7 @@ mod tests {
         let done_html = post_ok.text().await.unwrap();
         assert!(done_html.contains("Your password is set"));
         assert!(done_html.contains(
-            "Sign in with your identity provider. Then enter your email and new password to join."
+            "Sign in with your identity provider, then enter your email and new password to link your existing account."
         ));
         assert_eq!(
             h.check_pw(&unjoined, SECOND_PW).await,

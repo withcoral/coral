@@ -121,7 +121,7 @@ it.each([
   [
     'resource_metadata_unavailable',
     true,
-    "Coral cannot read this server's OAuth resource metadata. Check the server URL. If it is correct, contact the server owner.",
+    "Couldn't read this server's sign-in settings. Check the server URL or contact the server owner.",
   ],
   ['resource_metadata_unavailable', false, 'resource_metadata_unavailable'],
   ['empty_mcp_catalog', true, 'empty_mcp_catalog'],

@@ -234,12 +234,12 @@ function AddEnded({
       : null)
   const leave = (
     <Button.InternalLink to={cancelPath} variant="secondary">
-      Back to providers
+      Back to tools
     </Button.InternalLink>
   )
   if (!source)
     return (
-      <AttemptEnded ended={ended} description="Upload the document again to continue.">
+      <AttemptEnded ended={ended} description="To continue, upload the document again.">
         {leave}
         <Button.InternalLink to={basePath}>Choose a source</Button.InternalLink>
       </AttemptEnded>

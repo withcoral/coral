@@ -129,7 +129,9 @@ test('Workspace OAuth supports external-browser consent and application secret r
       try {
         await browser.goto(consent)
         await browser.getByRole('link', { name: 'Deny fixture access', exact: true }).click()
-        await page.getByText('You denied access.', { exact: false }).waitFor()
+        await page
+          .getByText('Access was not granted. To approve access, sign in again.', { exact: false })
+          .waitFor()
       } finally {
         await browser.close()
       }
@@ -170,7 +172,7 @@ test('Workspace OAuth supports external-browser consent and application secret r
       expect(account.connectedTime).toBeDefined()
       expect(account.configuredByUser).not.toBe('')
       // Your own account page does not name you as its configurer.
-      expect(await page.getByText('Configured by Coral user', { exact: false }).count()).toBe(0)
+      expect(await page.getByText('Connected by', { exact: false }).count()).toBe(0)
       await details
         .getByRole('definition')
         .getByText('Manual. Reconnect when access expires.', { exact: true })
@@ -181,7 +183,7 @@ test('Workspace OAuth supports external-browser consent and application secret r
       const connected = (await inspect()).account!
       expect(connected.id).not.toBe('')
       await page.goto(`${providerPath}/update`)
-      await page.getByText('OAuth application secret', { exact: true }).click()
+      await page.getByText('Application secret', { exact: true }).click()
       await page.getByLabel('Replacement client secret', { exact: true }).fill(replacement)
       await expectArrivalToast(
         page,

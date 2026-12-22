@@ -133,7 +133,7 @@ test('Activity and the Overview summary reconcile discovery costs and saved tool
           .getByRole('table', { name: 'Context by caller', exact: true })
           .getByRole('row')
           .filter({ hasText: 'You' })
-          .locator(`[title^="${saved} bytes saved."]`)
+          .locator(`[title^="${saved} bytes saved (bytes, not tokens)."]`)
           .waitFor()
       })
     },

@@ -166,13 +166,13 @@ export function createUpdates(deps: {
   function menuItem(): UpdateMenuItem {
     switch (state.status) {
       case 'idle':
-        return item('Check for Updates…', () => check({ interactive: true }))
+        return item('Check for updates…', () => check({ interactive: true }))
       case 'checking':
-        return item('Checking for Updates…')
+        return item('Checking for updates…')
       case 'downloading':
         return item(`Downloading Coral ${state.version}…`)
       case 'downloaded':
-        return item(`Restart to Update Coral ${state.version}`, install)
+        return item(`Restart to update to ${state.version}`, install)
       case 'installing':
         return item(`Installing Coral ${state.version}…`)
     }

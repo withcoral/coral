@@ -755,7 +755,7 @@ test('proxied logout accepts the runtime public host without trusting forwarded 
       const origin = `http://127.0.0.1:${await listeningPort(child)}`
       for (const pathname of ['/logout.data', '/logout']) {
         for (const [submittedOrigin, expectedStatus, expectedReason] of [
-          [publicUrl, 403, /Invalid CSRF token/],
+          [publicUrl, 403, /Your session check failed\. Reload the page and try again\./],
           [origin, 403, /Invalid request origin/],
           ['https://attacker.example.test', 400],
           ['https://sub.reef.example.test', 400],
@@ -1169,7 +1169,7 @@ test('the Overview streams its activity summary after the page and keeps the pag
       // document's failed summary.
       await (await coral.held(7)).fail(13)
       await region
-        .getByText('The summary is not available. Try again later.')
+        .getByText("Couldn't load activity summary. Try again later.")
         .waitFor({ timeout: ARRIVES_MS })
       await page
         .getByRole('heading', { name: 'Streamed workspace', level: 1 })

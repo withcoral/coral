@@ -189,7 +189,7 @@ function RunContextBreakdown({ parts, net }: { parts: RunContextImpact; net?: st
   const keptOut = BigInt(parts.toolResultBytes)
   const sent = [
     ['Return value sent', BigInt(parts.finalValueBytes)],
-    ['Emissions and logs sent', BigInt(parts.outputBytes)],
+    ['Outputs and logs sent', BigInt(parts.outputBytes)],
   ] as const
   const saved = net === undefined ? 0n : -BigInt(net)
   return (
@@ -277,11 +277,11 @@ function InvocationDetailView({ page, detail }: { page: ActivityPage; detail: In
             <ParentInvocationName parent={call.parent} />
           </DescriptionList.Row>
         )}
-        <DescriptionList.Row label="Dispatch">
+        <DescriptionList.Row label="Sent to provider">
           {detail.invocation.dispatchedAt ? (
             <Instant value={detail.invocation.dispatchedAt} />
           ) : (
-            'Not started'
+            'Not sent'
           )}
         </DescriptionList.Row>
         <DescriptionList.Row label="Waiting time">
@@ -336,7 +336,7 @@ function InvocationDetailView({ page, detail }: { page: ActivityPage; detail: In
           {otherRequests.map((request, index) => (
             <List.Item as="li" key={request.kind === 'unknown' ? index : request.name}>
               {request.kind === 'unknown' ? (
-                <Typography.Body>This request reference is unavailable.</Typography.Body>
+                <Typography.Body>This request is unavailable.</Typography.Body>
               ) : (
                 <Link
                   to={
@@ -346,7 +346,7 @@ function InvocationDetailView({ page, detail }: { page: ActivityPage; detail: In
                   }
                   preventScrollReset
                 >
-                  Inspect {request.kind === 'approval' ? 'approval' : 'account connection'}
+                  View {request.kind === 'approval' ? 'approval' : 'account connection'}
                 </Link>
               )}
             </List.Item>
@@ -537,12 +537,12 @@ function RecordDetail({ page }: { page: ActivityPage }) {
               // A save says nothing beyond its badge when it kept no message or evidence.
               unavailable={
                 deleted
-                  ? 'The delete evidence is unavailable.'
+                  ? 'Delete details are unavailable.'
                   : save
                     ? null
                     : exec
-                      ? 'The submission evidence is unavailable.'
-                      : 'The call evidence is unavailable.'
+                      ? 'Submission details are unavailable.'
+                      : 'Call details are unavailable.'
               }
               noMessage={!save || deleted}
               recordHref={recordHref}
@@ -567,7 +567,7 @@ function RecordDetail({ page }: { page: ActivityPage }) {
 const toolKinds: Record<string, string> = {
   search: 'search',
   describe: 'describe',
-  exec: 'exec submission',
+  exec: 'program run',
   save_private_tool: 'save private tool',
   delete_private_tool: 'delete private tool',
 }
@@ -645,18 +645,18 @@ function InvocationOutcome({ detail }: { detail: InvocationDetail }) {
       return (
         <ErrorCard
           message={detail.result.message}
-          reason={`Coral failure: ${detail.result.code}`}
+          reason="Tool call failed"
+          code={detail.result.code}
         />
       )
     case 'indeterminate':
       return (
         <Typography.Body>
-          Dispatch started. Coral did not retain a complete result. External effects may be
-          uncertain.
+          The call was sent, but no response was recorded. The action may still have completed.
         </Typography.Body>
       )
     case 'run_terminated':
-      return <Typography.Body>The run terminated this call before dispatch.</Typography.Body>
+      return <Typography.Body>The run ended before this call was sent.</Typography.Body>
     default:
       return null
   }
@@ -679,7 +679,7 @@ function Evidence({
     case 'rejection':
       return (
         <>
-          <Typography.Body>Rejected: {evidence.code}</Typography.Body>
+          <Typography.Body>Request rejected</Typography.Body>
           <Native value={evidence.message} />
         </>
       )
@@ -687,13 +687,13 @@ function Evidence({
       return (
         <>
           <Typography.Body>Run accepted.</Typography.Body>
-          <Link to={recordHref(evidence.reference)}>Open execution</Link>
+          <Link to={recordHref(evidence.reference)}>Open run</Link>
         </>
       )
     case 'unknown':
       return (
         <Typography.Body>
-          Completion is unknown or incomplete. External effects may be uncertain.
+          This call may not have finished. Some changes may still have taken effect.
         </Typography.Body>
       )
     default:
@@ -728,9 +728,7 @@ function CallEvidence({
       return evidence.message.trim() ? (
         <ErrorCard message={evidence.message} />
       ) : noMessage ? (
-        <Typography.Body>
-          Rejected with no message{evidence.code ? `: ${evidence.code}` : '.'}
-        </Typography.Body>
+        <Typography.Body>Request rejected with no error message.</Typography.Body>
       ) : null
     case 'unknown':
       // An unknown outcome already shows in the badge and its icon.
@@ -796,10 +794,10 @@ function EventEvidence({
         <Link to={recordHref(event.invocation)}>Open tool call</Link>
       )}
       {event.kind === 'invocation.ended' && (
-        <Typography.Body>{event.outcome.replaceAll('_', ' ')}</Typography.Body>
+        <Typography.Body>{invocationOutcomeLabels[event.outcome]}</Typography.Body>
       )}
       {event.kind === 'unknown' && (
-        <Typography.Body>This event detail is unavailable.</Typography.Body>
+        <Typography.Body>Event details are unavailable.</Typography.Body>
       )}
     </>
   )
@@ -833,7 +831,7 @@ function TerminalEvidence({ terminal }: { terminal: RunTerminal }) {
 /** A Run failure in plain words, from the reason Coral set; the exact code shows under it. */
 const runFailureHeadings = {
   program_rejected: 'The program threw an error',
-  invalid_program_value: 'The program returned a value Coral cannot store',
+  invalid_program_value: 'The program returned an unsupported value',
   resource_limit_exceeded: 'A value or the output was too large',
   memory_limit_exceeded: 'The program ran out of memory',
   cpu_limit_exceeded: 'The program used too much CPU time',
@@ -860,28 +858,26 @@ function ErrorDetail({ error, place }: { error: ProgramError; place?: string }) 
       ))}
       {error.toolCode && (
         <Typography.Body>
-          Coral tool code: {error.toolCode} · Trace: {error.toolTraceId}
+          Error code: {error.toolCode} · Trace ID: {error.toolTraceId}
         </Typography.Body>
       )}
       {error.toolStatus > 0 && (
-        <Typography.Body>Upstream HTTP status: {error.toolStatus}</Typography.Body>
+        <Typography.Body>Provider HTTP status: {error.toolStatus}</Typography.Body>
       )}
       {error.toolBody && (
         <>
-          <Typography.BodySmallStrong>Upstream response data</Typography.BodySmallStrong>
+          <Typography.BodySmallStrong>Provider response</Typography.BodySmallStrong>
           <Payload
             value={error.toolBody}
             format="json"
-            label={named ? `Upstream response data for ${named}` : 'Upstream response data'}
+            label={named ? `Provider response for ${named}` : 'Provider response'}
             truncated={error.toolBodyTruncated}
           />
         </>
       )}
-      {error.truncated && (
-        <Typography.Body>Coral retained bounded diagnostic content.</Typography.Body>
-      )}
+      {error.truncated && <Typography.Body>Some error details were truncated.</Typography.Body>}
       {error.circular && <Typography.Body>This error references an earlier error.</Typography.Body>}
-      {error.causeOmitted && <Typography.Body>The cause is omitted.</Typography.Body>}
+      {error.causeOmitted && <Typography.Body>Underlying cause not shown.</Typography.Body>}
       {error.omittedErrors > 0 && (
         <Typography.Body>Omitted errors: {error.omittedErrors}</Typography.Body>
       )}

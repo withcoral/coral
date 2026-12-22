@@ -509,7 +509,7 @@ function approvalStatsStory(state: ApprovalStatsState): Story {
       ).toBeVisible()
       if (state !== 'pending') await expect(review).toHaveTextContent(example.request.comment!)
       if (state === 'pending')
-        await expect(canvas.getByText('Work is in progress. These values change.')).toBeVisible()
+        await expect(canvas.getByText('Still in progress. Updates automatically.')).toBeVisible()
     },
   }
 }
@@ -571,7 +571,7 @@ export const TaskDrawerChecks: Story = {
     const records = within(drawer).getByRole('table', { name: 'Activity records' })
     await userEvent.click(within(row()).getByRole('link'))
     const details = await within(drawer).findByRole('region', { name: 'Activity details' })
-    const program = await within(details).findByRole('region', { name: 'Accepted source' })
+    const program = await within(details).findByRole('region', { name: 'Program source' })
     await userEvent.click(within(drawer).getByRole('button', { name: 'Full screen' }))
     await waitFor(() => expect(drawer.getBoundingClientRect().width).toBeCloseTo(1440, 0))
     // Full screen, the drawer is a modal: the list it covers leaves the accessibility tree.
@@ -579,7 +579,7 @@ export const TaskDrawerChecks: Story = {
     // The same elements, with the same row selected: nothing mounted anew.
     await expect(body.getByRole('dialog', { name: 'Task activity' })).toBe(drawer)
     await expect(within(drawer).getByRole('table', { name: 'Activity records' })).toBe(records)
-    await expect(within(details).getByRole('region', { name: 'Accepted source' })).toBe(program)
+    await expect(within(details).getByRole('region', { name: 'Program source' })).toBe(program)
     await expect(row()).toHaveAttribute('aria-selected', 'true')
 
     // A short window holds both panels at their least heights, and the divider between

@@ -26,15 +26,14 @@ function TimeChart({ summary }: { summary: TimeSummary }) {
       color: theme.chart.red.fill,
       time: ready && ready.programs + ready.discovery,
       explanation:
-        'Programs, tool code, search and describe with no provider call or pre-dispatch wait in progress.',
+        'Time running programs, tool code, and tool lookups while not waiting on a provider.',
     },
     {
       label: 'Provider calls',
       icon: 'Server',
       color: theme.chart.green.fill,
       time: ready?.calls,
-      explanation:
-        'From the dispatch of each provider call to its end. Overlapping calls count once.',
+      explanation: 'Time spent waiting for providers to respond. Overlapping calls count once.',
     },
     {
       label: 'Outside Coral',
@@ -42,7 +41,7 @@ function TimeChart({ summary }: { summary: TimeSummary }) {
       color: theme.chart.neutral.fill,
       time: ready && ready.waiting + ready.agentModel,
       explanation:
-        'Time waiting before calls start, or with no recorded Coral activity. This can include approvals, agent or client work, network delays, or idle time.',
+        'Time outside Coral, including approvals, client work, network delays, and idle time.',
     },
   ] as const
   return (
@@ -126,7 +125,7 @@ function TimeChart({ summary }: { summary: TimeSummary }) {
   )
 }
 
-const ongoingNote = 'Work is in progress. These values change.'
+const ongoingNote = 'Still in progress. Updates automatically.'
 
 /**
  * What `count` records with no recorded end mean for the parts. Each counts up to its last
@@ -135,10 +134,10 @@ const ongoingNote = 'Work is in progress. These values change.'
  */
 const noEndNote = (count: number, endedTask: boolean) => {
   const one = count === 1
-  const records = one ? '1 record has' : `${count} records have`
+  const records = one ? '1 record is' : `${count} records are`
   return endedTask
-    ? `${records} no recorded end. Outside Coral can include time after ${one ? 'its' : 'their'} last recorded activity.`
-    : `${records} no recorded end. ${one ? 'It counts' : 'They count'} up to ${one ? 'its' : 'their'} last recorded activity.`
+    ? `${records} missing an end time. Time after ${one ? 'its' : 'their'} last activity is counted under Outside Coral.`
+    : `${records} missing an end time and ${one ? 'is' : 'are'} measured up to ${one ? 'its' : 'their'} last activity.`
 }
 
 /** A note that showed for the root and does not now: it keeps its place, unseen. */
@@ -190,8 +189,8 @@ export function TimeBreakdown({
       <div className={styles.content}>
         <Typography.BodySmall variant="secondary">
           {summary.state === 'failed'
-            ? 'Time is unavailable. The records did not load.'
-            : 'Time is unavailable. Some records are unavailable.'}
+            ? "Couldn't calculate time because some records failed to load."
+            : 'Time breakdown unavailable because some records are missing.'}
         </Typography.BodySmall>
         {/* A Task's own times do not need its records. */}
         {rootRow?.kind === 'task' && (

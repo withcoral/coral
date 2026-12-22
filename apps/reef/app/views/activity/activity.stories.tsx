@@ -105,7 +105,7 @@ const shortScreen = { viewport: { value: 'mobile1', isRotated: false } }
 
 /** The Run's accepted source beside the selected record highlights `line`, and says so. */
 async function expectSourceLine(dialog: HTMLElement, line: number) {
-  const source = within(dialog).getByRole('region', { name: 'Accepted source' })
+  const source = within(dialog).getByRole('region', { name: 'Program source' })
   await waitFor(() =>
     expect(
       [...source.querySelectorAll<HTMLElement>('[data-highlighted]')].map(
@@ -1038,7 +1038,7 @@ export const LoadMoreRecords: Story = {
     const canvas = within(canvasElement)
     await expect(canvas.getByText('The list shows 500 records.')).toBeInTheDocument()
     // The error only states what failed; the button next to it says what to do.
-    await expect(canvas.getByRole('alert')).toHaveTextContent(/^The records did not load\.$/)
+    await expect(canvas.getByRole('alert')).toHaveTextContent(/^Couldn't load records\.$/)
     await userEvent.click(canvas.getByRole('button', { name: 'Try again' }))
     await expect(loadNewer).toHaveBeenCalledOnce()
     // A load in flight says so quietly; there is nothing to click.
@@ -1180,8 +1180,8 @@ export const UpstreamToolError: Story = {
   },
   play: async ({ canvasElement }) => {
     const drawer = within(await openDetails(canvasElement))
-    await expect(drawer.getByText('Upstream HTTP status: 404')).toBeVisible()
-    const data = drawer.getByRole('region', { name: 'Upstream response data for ToolError' })
+    await expect(drawer.getByText('Provider HTTP status: 404')).toBeVisible()
+    const data = drawer.getByRole('region', { name: 'Provider response for ToolError' })
     await expect(within(data).getByRole('group', { name: 'Raw' })).toHaveTextContent(
       '{"message":"No invoices for this account"',
     )
@@ -1271,7 +1271,7 @@ export const FinalValueOnExec: Story = {
     for (const [part, size] of [
       ['Tool results kept out', '2 kB'],
       ['Return value sent', '15 B'],
-      ['Emissions and logs sent', '4 B'],
+      ['Outputs and logs sent', '4 B'],
     ])
       await expect(context.getByText(part).nextElementSibling).toHaveTextContent(size)
     // Only the net says whether the Run helped, and by what share of the tool results.
@@ -1507,7 +1507,7 @@ export const HistoricalSearchUntrimmed: Story = {
     // Each badge states the count; a "+" says more matched than Coral returned.
     const coverage = within(opened.getByRole('group', { name: 'Search coverage' }))
     await expect(coverage.getByText('100+ found')).toBeVisible()
-    await expect(coverage.getByText('none match')).toBeVisible()
+    await expect(coverage.getByText('no matches')).toBeVisible()
     await expect(coverage.queryByText(/searched|more available/)).toBeNull()
     // The heading counts this page's results, not the kind's returned count.
     await expect(opened.getByRole('heading', { name: 'Results (5+)' })).toBeVisible()
@@ -1600,7 +1600,7 @@ export const HistoricalSearchEarlierShape: Story = {
   args: discovery(searched, stored.earlierShape),
   play: async ({ canvasElement }) => {
     const opened = await openDetail(canvasElement)
-    await expect(opened.getByText('Stored in an earlier shape')).toBeVisible()
+    await expect(opened.getByText('Older response format')).toBeVisible()
     await expect(
       opened.getByText(codeContaining('"typescript_declaration"'), { selector: 'pre' }),
     ).toBeVisible()
@@ -1775,7 +1775,7 @@ export const PendingApproval: Story = {
     await waitFor(() => expect(fadeBelow(scroller)).toBeGreaterThan(0))
     scroller.scrollTop = scroller.scrollHeight
     await waitFor(() => expect(fadeBelow(scroller)).toBe(0))
-    await expect(within(dialog).getByRole('region', { name: 'Accepted source' })).toBeVisible()
+    await expect(within(dialog).getByRole('region', { name: 'Program source' })).toBeVisible()
   },
 }
 /** An approval for a call a shared tool's body made names that tool and its revision. */
@@ -1964,7 +1964,7 @@ export const InvocationWithRunEvidence: Story = {
     await expectAlignedHeaders(await openDetails(canvasElement, 'Activity details'))
     await expect(drawer.getByRole('region', { name: 'Provider response' })).toBeVisible()
     // The call leads; the Run's source shows in its own pane beside it.
-    const source = drawer.getByRole('region', { name: 'Accepted source' })
+    const source = drawer.getByRole('region', { name: 'Program source' })
     await expect(source.querySelector('[data-line="1"]')).toBeVisible()
   },
 }

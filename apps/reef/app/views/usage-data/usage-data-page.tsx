@@ -37,14 +37,14 @@ export function UsageDataPage({
   return (
     <SettingsPage
       title="Usage data"
-      description="Choose whether Coral sends anonymous usage data."
+      description="Control whether anonymous usage data is shared."
       docsUrl={docsUrl}
     >
       {error && <Banner variant="error">{error}</Banner>}
       <SettingsSections>
         <Section
           title="Share anonymous usage data"
-          description={`${contents} This applies to the whole organization.`}
+          description={`${contents} Applies to the whole organization.`}
           actions={
             blocked ? (
               // The disabled switch takes no focus, so its wrapper takes it and shows the reason,
@@ -64,10 +64,10 @@ export function UsageDataPage({
           title="Today so far"
           description={
             v.choice !== 'on'
-              ? 'Coral sends no usage data while sharing is off.'
+              ? 'No usage data is sent while sharing is off.'
               : v.block
-                ? `A preview. Coral does not send it from ${place(v.kind)}.`
-                : 'A draft: it changes until the day ends (UTC), then goes out once.'
+                ? `Preview only. Not sent from ${place(v.kind)}.`
+                : 'Updates throughout the day (UTC), then sends once at midnight.'
           }
         >
           {v.choice === 'on' && (
@@ -75,8 +75,8 @@ export function UsageDataPage({
           )}
         </Section>
         <Section
-          title="What Coral sent last"
-          description={v.lastSent ? undefined : 'Coral has not sent a report.'}
+          title="Last report sent"
+          description={v.lastSent ? undefined : 'No report sent yet.'}
         >
           {v.lastSent && (
             <div className={styles.report}>

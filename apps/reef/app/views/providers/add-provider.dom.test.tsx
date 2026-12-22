@@ -64,7 +64,7 @@ test('a refused catalog read stays in the open dialog and says why', async () =>
   await act(async () => refuse())
   await vi.waitFor(() => expect(addToast).toHaveBeenCalledTimes(1))
   expect(addToast).toHaveBeenCalledWith('error', {
-    title: 'Coral could not read Alpha',
+    title: "Couldn't read Alpha",
     description: 'The document is not valid OpenAPI.',
   })
   expect(screen.getByRole('dialog')).toBe(dialog)
@@ -301,7 +301,7 @@ test('a recipe with source details asks in a stacked dialog and posts its name',
     },
   )
   await userEvent.click(screen.getByRole('button', { name: 'Add provider' }))
-  const catalog = await screen.findByRole('dialog', { name: 'Add a provider' })
+  const catalog = await screen.findByRole('dialog', { name: 'Add provider' })
   await userEvent.click(within(catalog).getByRole('button', { name: 'Add Delta MCP' }))
   const details = await screen.findByRole('dialog', { name: 'Add Delta' })
   await userEvent.click(within(details).getByRole('button', { name: 'Cancel' }))

@@ -47,7 +47,7 @@ test('Desktop shows a runtime crash, then restarts Coral at the same addresses',
     expect(before.runExecutors).toHaveLength(1)
     await step('Kill the runtime, and see the window report it', async () => {
       process.kill(before.runtime[0], 'SIGKILL')
-      await page.getByRole('heading', { name: 'Coral stopped', exact: true }).waitFor()
+      await page.getByRole('heading', { name: 'Coral stopped unexpectedly', exact: true }).waitFor()
     })
     await step('The local Run Executor exits with the runtime', async () => {
       await expect

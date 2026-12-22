@@ -91,9 +91,7 @@ export function AgentProviders({
         </Table.Head>
         <Table.Body>
           {providers === null ? (
-            <Table.Status>
-              Coral could not load the accounts. Reload the page to try again.
-            </Table.Status>
+            <Table.Status>Couldn't load accounts. Reload the page to try again.</Table.Status>
           ) : (
             rows.length === 0 && <Table.Status>This workspace has no providers yet.</Table.Status>
           )}
@@ -183,7 +181,7 @@ function ProviderAction({
     <Button.IconLink
       name="ChevronRight"
       to={account.path}
-      tooltipText={`${account.kind === 'shared' ? 'Inspect shared account' : 'Manage account'} for ${provider.namespace}`}
+      tooltipText={`${account.kind === 'shared' ? 'View shared account' : 'Manage account'} for ${provider.name}`}
     />
   )
   if (account.kind === 'shared' || !canConnect) return link

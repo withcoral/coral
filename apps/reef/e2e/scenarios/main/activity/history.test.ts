@@ -359,7 +359,7 @@ test('Activity keeps one hierarchy, exact retained evidence, and narrow-screen r
         // With no record selected, no row outside the page shows, so the link
         // below is the revealed page's own row.
         await page
-          .getByText('Outside this workspace or page:', { exact: true })
+          .getByText('From another workspace or page:', { exact: true })
           .waitFor({ state: 'detached' })
         await table.getByRole('link', { name: 'emission #31', exact: true }).waitFor()
         expect(new URL(page.url()).searchParams.has('scope')).toBe(false)
@@ -499,7 +499,7 @@ test('Activity shows exact Invocation evidence and keeps the history of a remove
         .getByRole('region', { name: 'Selected record', exact: true })
         .getByText('"exact-arguments-249"', { exact: true })
         .waitFor()
-      await page.getByText('Coral failure: tool_disabled', { exact: true }).waitFor()
+      await page.getByText('Code: tool_disabled', { exact: true }).waitFor()
     })
     await step(
       'Keep Agent list context and retained history after removing its Registration',
@@ -531,7 +531,7 @@ test('Activity shows exact Invocation evidence and keeps the history of a remove
         await api.agents.deleteAgent({ name, etag: issued.agent!.etag })
         expect((await page.reload())?.status()).toBe(200)
         await page
-          .getByText('This agent cannot start new work', {
+          .getByText('This agent was deleted', {
             exact: true,
           })
           .waitFor()

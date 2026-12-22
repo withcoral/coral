@@ -118,11 +118,11 @@ describe('the account step', () => {
   // Catches: a local deployment, where nobody else can sign in, describing
   // accounts that other people share or connect.
   it.each([
-    ['a credential-free provider', {}, 'you and your agents can use it'],
+    ['a credential-free provider', {}, 'You and your agents can use it'],
     [
       'no sign-in in hand',
       { ...credentialed, credentialMethod: 'bearer' as const },
-      'You connect one for each agent that uses it',
+      'You connect a separate account for each agent that uses it',
     ],
     ['a sign-in in hand', held, 'You and your agents call the provider with the account'],
   ])('speaks only of you and your agents locally, with %s', (_, over, expected) => {
@@ -133,8 +133,8 @@ describe('the account step', () => {
 
   it('shows a credential-free provider its one answer, and adds it', () => {
     const html = render()
-    expect(html).toContain('No account needed')
-    expect(html).toContain('everyone in this workspace can use it')
+    expect(html).toContain('No account')
+    expect(html).toContain('Everyone in this workspace can use it')
     // The one answer is an option, not a sentence, and nothing else is offered.
     expect(html).toContain('aria-checked="true"')
     expect(html).not.toContain('One shared account')
@@ -174,7 +174,7 @@ describe('the account step', () => {
     expect(html).not.toContain('You sign in again')
     expect(html).not.toContain('Coral discards this sign-in')
     // Shared use is the default, and it needs a credential before it can add.
-    expect(html).toContain('Connect the shared account')
+    expect(html).toContain('Connect shared account')
     expect(html).not.toContain('Add provider')
   })
 
@@ -186,7 +186,7 @@ describe('the account step', () => {
       connecting: 'fixed',
     })
     expect(html).toContain('The secret store has no entry at this path.')
-    expect(html).toContain('Connect the shared account')
+    expect(html).toContain('Connect shared account')
     expect(html).not.toContain('Add provider')
   })
 
@@ -204,7 +204,7 @@ describe('the account step', () => {
     const html = render(held)
     expect(html).toContain('Use this account')
     expect(html).toContain('the account you connected.')
-    expect(html).toContain('You enter other credentials.')
+    expect(html).toContain('Enter new credentials.')
     expect(html).not.toContain('signed in')
     expect(html).not.toContain('You sign in')
   })
@@ -225,7 +225,7 @@ describe('the account step', () => {
       account: 'caller',
       accountGrant: held.provisionalGrantId,
     } as Partial<CreationAttempt>)
-    expect(html).toContain('You keep this sign-in for your account')
+    expect(html).toContain('Uses this sign-in for your account')
     expect(html).not.toContain('Whose account does it use?')
   })
 })

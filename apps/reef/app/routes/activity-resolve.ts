@@ -59,14 +59,14 @@ async function applyIntent(form: FormData, context: Route.ActionArgs['context'])
       const result = await sendWithOneRetry(() => api.cancelActivityRun({ name }))
       if (!result) return recording()
       const messages: Partial<Record<ActivityRunState, string>> = {
-        [ActivityRunState.RUNNING]: 'Cancellation requested. Check the current run state.',
-        [ActivityRunState.CANCELED]: 'The run is canceled.',
-        [ActivityRunState.SUCCEEDED]: 'The run already succeeded.',
-        [ActivityRunState.FAILED]: 'The run already failed.',
-        [ActivityRunState.TIMED_OUT]: 'The run timed out.',
-        [ActivityRunState.INTERRUPTED]: 'The run was interrupted.',
+        [ActivityRunState.RUNNING]: 'Canceling the run. Check its status for updates.',
+        [ActivityRunState.CANCELED]: 'Run canceled.',
+        [ActivityRunState.SUCCEEDED]: 'This run already succeeded.',
+        [ActivityRunState.FAILED]: 'This run already failed.',
+        [ActivityRunState.TIMED_OUT]: 'This run timed out.',
+        [ActivityRunState.INTERRUPTED]: 'This run ended early.',
       }
-      return data({ message: messages[result.state] ?? 'Check the current run state.' })
+      return data({ message: messages[result.state] ?? 'Check the run status.' })
     }
     if (intent === 'decline_connection') {
       // Only the invoking User can decline; Coral conceals anyone else's request.

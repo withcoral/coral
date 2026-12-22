@@ -117,7 +117,7 @@ export function RecordTooltip({
             <Typography.BodySmall variant="tertiary">{kinds[row.kind]}</Typography.BodySmall>
             <StatusPill
               state={state}
-              label={status?.label || (row.kind === 'output' ? 'Point event' : 'Unknown')}
+              label={status?.label || (row.kind === 'output' ? 'Recorded' : 'Unknown')}
               size="small"
             />
           </div>
@@ -190,7 +190,7 @@ export function RecordTooltip({
                   {' UTC'}
                 </>
               ) : (
-                <> UTC · {ongoing ? 'In progress' : 'No recorded end'}</>
+                <> UTC · {ongoing ? 'In progress' : 'End time unknown'}</>
               )}
             </DescriptionList.Row>
           )}

@@ -46,7 +46,8 @@ const retype = async (input: HTMLElement, text: string) => {
   await userEvent.type(input, text)
 }
 
-const blocks = 'Saving a new base URL blocks the sub-agent in every workspace.'
+const blocks =
+  'Changing the base URL turns off the sub-agent in every workspace until workspace owners turn it back on.'
 
 // Catches: a new base URL that drops the saved key, or blocks the sub-agent, without a word,
 // and a slash at the end that asks for the key though Coral keeps it.
@@ -81,7 +82,7 @@ it.each([
   ['Remove', { keyChange: 'clear' }, false],
 ])('posts "%s" for the saved key, until the person keeps it', async (choice, fields, asks) => {
   render()
-  expect(screen.getByRole('group', { name: 'API key' })).toHaveTextContent('A key is saved.')
+  expect(screen.getByRole('group', { name: 'API key' })).toHaveTextContent('API key saved.')
   expect(posted()).toMatchObject({ keyChange: 'keep' })
   await userEvent.click(button(choice))
   expect(keyInput() !== null).toBe(asks)
@@ -110,7 +111,7 @@ it.each([
 it('lets a person use no key for a new base URL', async () => {
   render()
   await retype(baseUrl(), 'https://other.example.com')
-  await userEvent.click(button('Use no key'))
+  await userEvent.click(button('No key'))
   expect(posted()).toMatchObject({ keyChange: 'clear' })
   expect(posted()).not.toHaveProperty('apiKey')
   await userEvent.click(button('Enter a key'))
@@ -131,7 +132,7 @@ it.each([
   expect(posted()).toMatchObject({ protocol, baseUrl: url })
   // It takes a key, so there is no way past one.
   expect(keyInput()).toBeRequired()
-  expect(screen.queryByRole('button', { name: 'Use no key' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'No key' })).toBeNull()
   await pick('Other')
   expect(posted()).toMatchObject({ protocol: 'chat_completions', baseUrl: '' })
 })
@@ -181,12 +182,12 @@ it.each([
 
 // Catches: a page that does not say what the sub-agent is, or what a person must do next.
 it.each([
-  [null, 'Set the LLM that it uses.'],
-  [model, 'Workspace owners turn it on from the Tools page.'],
+  [null, 'Choose the model the sub-agent uses.'],
+  [model, 'Workspace owners can turn the sub-agent on from the tools page.'],
 ])('says what the sub-agent is and what comes next', (current, next) => {
   render({ model: current })
   expect(
-    screen.getByText('the Coral agent that your agents can query in natural language.', {
+    screen.getByText('Configure the model your agents can query in natural language.', {
       exact: false,
     }),
   ).toBeInTheDocument()
@@ -292,7 +293,9 @@ it('asks before it removes the model', async () => {
   render()
   await userEvent.click(screen.getByRole('button', { name: 'Remove model' }))
   const dialog = await screen.findByRole('dialog', { name: 'Remove model' })
-  expect(dialog).toHaveTextContent('The sub-agent stops in every workspace.')
+  expect(dialog).toHaveTextContent(
+    'Removes the model and its API key, and turns off the sub-agent in every workspace.',
+  )
   const submit = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Remove model' })
   expect(Object.fromEntries(new FormData(submit.form!))).toMatchObject({
     intent: 'remove',
@@ -325,7 +328,7 @@ async function typeKey() {
   await userEvent.type(keyInput()!, 'sk')
 }
 const answered = JSON.stringify({ outcome: 'answered' })
-const ANSWERED = 'The model answered, so you can save it.'
+const ANSWERED = 'Connection succeeded. Ready to save.'
 
 // Catches: a test that leaves the page, or goes through the router and so through its state, one
 // that loses the key that the person typed, and one that does not say it runs.
@@ -365,39 +368,27 @@ it('a test goes into a frame of the page, and the typed key stays in its field',
 // Catches: an outcome that does not say what to do, or that says the wrong thing.
 it.each([
   [{ outcome: 'answered' }, ANSWERED],
-  [{ outcome: 'unreachable' }, 'Check the base URL and its server, which did not answer.'],
+  [{ outcome: 'unreachable' }, "Couldn't reach the server. Check the base URL and try again."],
   [
     { outcome: 'forbidden' },
-    'Enter a different base URL, because this deployment does not permit this server.',
+    "This server isn't allowed by your organization's network settings. Enter a different base URL.",
   ],
-  [
-    { outcome: 'unreadable' },
-    'Check the protocol, because Coral cannot read the answer of this server.',
-  ],
-  [
-    { outcome: 'refused', status: 401 },
-    'Check the API key, which the server refused with status 401.',
-  ],
+  [{ outcome: 'unreadable' }, "Couldn't read the server response. Check the selected protocol."],
+  [{ outcome: 'refused', status: 401 }, 'Server rejected the request (401). Check the API key.'],
   [
     { outcome: 'refused', status: 404 },
-    'Check the base URL and the model name, which the server refused with status 404.',
+    'Server rejected the request (404). Check the base URL and model name.',
   ],
-  [
-    { outcome: 'refused', status: 429 },
-    'Test again later, because the server answered with status 429.',
-  ],
-  [
-    { outcome: 'refused', status: 503 },
-    'Test again later, because the server answered with status 503.',
-  ],
+  [{ outcome: 'refused', status: 429 }, 'Server returned an error (429). Try again later.'],
+  [{ outcome: 'refused', status: 503 }, 'Server returned an error (503). Try again later.'],
   [
     { outcome: 'refused', status: 400 },
-    'Check the model name and the arguments, which the server refused with status 400.',
+    'Server rejected the request (400). Check the model name and arguments.',
   ],
-  [{ outcome: 'unknown' }, 'Test the model again.'],
+  [{ outcome: 'unknown' }, "Couldn't complete the test. Try again."],
   [{ outcome: 'failed', message: 'Coral is not available.' }, 'Coral is not available.'],
-  ['a sign-in page', 'Reload the page before you test again.'],
-  ['{"status":"unavailable"}', 'Reload the page before you test again.'],
+  ['a sign-in page', "Couldn't read the test result. Reload the page and try again."],
+  ['{"status":"unavailable"}', "Couldn't read the test result. Reload the page and try again."],
 ])('says what to do after %j', async (result, message) => {
   render()
   await startTest()

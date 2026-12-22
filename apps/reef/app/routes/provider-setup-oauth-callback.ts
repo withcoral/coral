@@ -14,7 +14,10 @@ import {
 export async function loader({ request, context }: Route.LoaderArgs) {
   const headers = { 'Referrer-Policy': 'no-referrer' }
   if (request.method !== 'GET')
-    throw new Response('Invalid authorization callback', { status: 400, headers })
+    throw new Response("This sign-in link isn't valid. Start signing in again.", {
+      status: 400,
+      headers,
+    })
   const api = management(context)
   let workflow: { case: 'accountAuthorization' | 'providerSetup'; value: string } | null = null
   let pending: CallbackReturn | null = null
@@ -49,14 +52,17 @@ export async function loader({ request, context }: Route.LoaderArgs) {
                 : 400
         : 503
     throw new Response(
-      status === 400 ? 'Invalid authorization callback' : 'Sign-in could not be completed',
+      status === 400
+        ? "This sign-in link isn't valid. Start signing in again."
+        : "Couldn't finish signing in. Try again.",
       {
         status,
         headers,
       },
     )
   }
-  if (!workflow) throw new Response('Sign-in could not be completed', { status: 503, headers })
+  if (!workflow)
+    throw new Response("Couldn't finish signing in. Try again.", { status: 503, headers })
   // Account callbacks always reopen Coral's exact workflow. The cookie carries
   // only a nested, revalidated navigation choice, never outer path/URL authority.
   const destination =

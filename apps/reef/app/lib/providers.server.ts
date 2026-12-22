@@ -325,12 +325,12 @@ function enabled(state: ProviderState) {
 
 // Each kind of indexing error, never its message, which can hold internal detail.
 const searchIndexFailureReasons: Partial<Record<SearchIndexFailureReason, string>> = {
-  [SearchIndexFailureReason.INVALID_ENTRY]: 'One of the tools cannot become a search entry.',
+  [SearchIndexFailureReason.INVALID_ENTRY]: "One of the tools couldn't be indexed for search.",
   [SearchIndexFailureReason.TIMED_OUT]: 'Indexing took too long.',
-  [SearchIndexFailureReason.CLOCK]: 'The server clock is wrong.',
-  [SearchIndexFailureReason.CORRUPT]: 'The search index is damaged.',
-  [SearchIndexFailureReason.PROVIDER]: "Search cannot read the provider's tools.",
-  [SearchIndexFailureReason.DATABASE]: 'Search cannot use its database.',
+  [SearchIndexFailureReason.CLOCK]: 'The server clock is out of sync. Contact your administrator.',
+  [SearchIndexFailureReason.CORRUPT]: 'The search index needs repair. Contact your administrator.',
+  [SearchIndexFailureReason.PROVIDER]: "Couldn't read this provider's tools for search.",
+  [SearchIndexFailureReason.DATABASE]: 'Search is temporarily unavailable.',
 }
 
 /** Whether search can find the provider's tools; null when it can, or Coral sent no state. */
@@ -342,7 +342,8 @@ export function searchIndexView(provider: Provider): SearchIndexView | null {
       return {
         state: 'failed',
         reason:
-          searchIndexFailureReasons[provider.searchIndexFailureReason] ?? 'No reason recorded.',
+          searchIndexFailureReasons[provider.searchIndexFailureReason] ??
+          "Couldn't index this provider for search.",
       }
     default:
       return null
@@ -446,37 +447,38 @@ export function providerSettingsView(
 }
 
 const reasons: Record<string, string> = {
-  ETAG_MISMATCH: 'This provider changed. Reload the page. Review the changes before you try again.',
+  ETAG_MISMATCH:
+    'Someone else updated this provider. Reload the page to see the latest changes before trying again.',
   PROVIDER_CHANGED:
-    'This provider changed. Reload the page. Review the changes before you try again.',
-  NAMESPACE_IN_USE: 'This program name is in use in this workspace. Select a different name.',
+    'Someone else updated this provider. Reload the page to see the latest changes before trying again.',
+  NAMESPACE_IN_USE: 'This program name is in use in this workspace. Choose a different name.',
   ACCOUNT_REQUIRED: 'This choice needs an account. Sign in first.',
-  WORKSPACE_ARCHIVED: 'This workspace is archived. Restore it before you make changes.',
-  INVALID_LIFECYCLE_STATE: 'The provider is already in that state. Reload the page.',
-  BUILTIN_PROVIDER_MANAGED:
-    'You cannot make this change to a provider Coral manages. Reload the page.',
-  SUB_AGENT_CONSENT_REQUIRED: 'The sub-agent is blocked. Turn it on separately.',
-  REQUEST_ID_CONFLICT:
-    'Coral used this request for a different change. Reload the page. Start the change again.',
-  SETUP_CONSUMED: 'This setup is complete. Start again to continue.',
+  WORKSPACE_ARCHIVED: 'This workspace is archived. To make changes, restore it first.',
+  INVALID_LIFECYCLE_STATE: 'This provider is already in that state. Reload the page.',
+  BUILTIN_PROVIDER_MANAGED: "Built-in providers can't be changed this way. Reload the page.",
+  SUB_AGENT_CONSENT_REQUIRED: 'The sub-agent is blocked. Turn it on individually.',
+  REQUEST_ID_CONFLICT: 'This request expired or was already used. Reload the page and try again.',
+  SETUP_CONSUMED: 'Already completed. Start again to continue.',
   CONSENT_DESTINATION_REJECTED:
-    'Coral cannot open this sign-in address. Use HTTPS or a local or private HTTP address.',
+    "Couldn't open this sign-in address. Use an HTTPS address or a local or private HTTP address.",
   // One message for both a configured denial and the fixed blocklist: the
   // rejection names neither, and the copy must not reveal the address class.
   OUTBOUND_DESTINATION_REJECTED:
-    "Coral's outbound settings do not allow this address. Check the deployment's outbound settings before you try again.",
-  SETUP_NOT_READY: 'Complete the previous steps before you add or update the provider.',
-  SETUP_NOT_APPLICABLE: 'That step does not apply now. Reload the page.',
-  INPUT_UNAVAILABLE: 'Coral could not reach this address. Check it and try again.',
-  OPENAPI_DOCUMENT_TOO_LARGE: `This OpenAPI document is larger than ${OPENAPI_DOCUMENT_SIZE_LABEL}. Select a smaller document.`,
-  OPENAPI_DOCUMENT_NOT_TEXT: 'This document is not text. Select a JSON or YAML OpenAPI document.',
+    'This address is blocked by your network settings. Check your outbound access rules and try again.',
+  SETUP_NOT_READY: 'To finish setting up this provider, complete the previous steps first.',
+  SETUP_NOT_APPLICABLE: "That step doesn't apply right now. Reload the page.",
+  INPUT_UNAVAILABLE: "Couldn't reach this address. Check the URL and try again.",
+  OPENAPI_DOCUMENT_TOO_LARGE: `This OpenAPI document is larger than ${OPENAPI_DOCUMENT_SIZE_LABEL}. Choose a smaller document.`,
+  OPENAPI_DOCUMENT_NOT_TEXT:
+    "This file isn't readable text. Choose a JSON or YAML OpenAPI document.",
   CLIENT_BOOTSTRAP_UNAVAILABLE:
-    'This server needs an OAuth client ID. Register Coral with the server to get one.',
+    'This server requires a client ID. To get one, register Coral with the server.',
   CLIENT_METADATA_NOT_PUBLIC:
-    "Coral cannot confirm that this server can read Coral's client metadata document. The document address resolves to a non-public address on Coral's host. Enter a client ID. If you run Coral, you can also publish the document on a public address. Or set the MCP client bootstrap policy to prefer the document.",
+    "Couldn't set up this server automatically because Coral isn't publicly reachable. Enter a client ID, or ask your administrator to expose Coral publicly.",
   CLIENT_METADATA_UNRESOLVED:
-    "Coral cannot confirm that this server can read Coral's client metadata document. Coral's host could not resolve the document address. Enter a client ID. If you run Coral, check the document address. Or set the MCP client bootstrap policy to prefer the document.",
-  INVALID_PROVIDER_INPUT: 'Coral cannot use this document. Check the fields.',
+    "Couldn't set up this server automatically because Coral's address couldn't be reached. Enter a client ID, or ask your administrator to check the server address.",
+  INVALID_PROVIDER_INPUT:
+    "Couldn't read this document. Check that the file is valid and try again.",
   ...SECRET_STORE_PROBLEMS,
 }
 const DISCOVERY_PREFIX = 'AUTHORIZATION_DISCOVERY_'
@@ -486,23 +488,21 @@ function failureReason(code: string): string | undefined {
   return (
     authorizationDiscoveryMessage(discovery.toLowerCase()) ??
     reasons[discovery] ??
-    "Coral does not support this server's sign-in requirements."
+    "This server's sign-in method isn't supported."
   )
 }
 const providerStatusMessages: Record<number, string> = {
   401: 'Sign in again to continue.',
-  403: 'You do not have permission for this action.',
-  404: 'Coral cannot find this item. Reload the page.',
-  429: 'Wait a moment. Then try again.',
-  503: 'Reload the page to check whether Coral applied the change before you submit it again.',
+  403: "You don't have permission for this action.",
+  404: "Couldn't find this provider. Reload the page.",
+  429: 'Too many requests. Wait a moment and try again.',
+  503: "Couldn't confirm whether your change went through. Reload the page to check before trying again.",
 }
 /** Maps a failed Provider mutation to one safe sentence and a status the form can show. */
-export function providerFailure(error: unknown, tool = 'Coral could not apply this change. ') {
+export function providerFailure(error: unknown, tool = "Couldn't save your changes. ") {
   const status = coralErrorStatus(error, { logDefect: 'Unexpected failure in a Reef action:' })
   const reason = error instanceof ConnectError ? failureReason(error.rawMessage) : undefined
   const message =
-    reason ??
-    providerStatusMessages[status] ??
-    'Check the form fields. Correct any errors before you try again.'
+    reason ?? providerStatusMessages[status] ?? 'Fix the highlighted fields and try again.'
   return data({ error: reason ? message : `${tool}${message}` }, { status })
 }

@@ -202,7 +202,7 @@ test('Agent credential issuance, rotation, disablement, expiry and destructive c
           expect(response?.status()).toBe(200)
           await breadcrumb(page, 'Automation').waitFor()
           await page
-            .getByText('This agent cannot start new work', {
+            .getByText('This agent was deleted', {
               exact: true,
             })
             .waitFor()
@@ -221,7 +221,9 @@ test('Agent credential issuance, rotation, disablement, expiry and destructive c
             .click()
           await page.waitForURL((url) => url.searchParams.get('record') === retainedTask)
           expect((await page.goto(`${agentPath}/settings`))?.status()).toBe(404)
-          await page.getByText('This page does not exist.', { exact: true }).waitFor()
+          await page
+            .getByText("We couldn't find this page. Check the link or go back.", { exact: true })
+            .waitFor()
         },
       )
     },

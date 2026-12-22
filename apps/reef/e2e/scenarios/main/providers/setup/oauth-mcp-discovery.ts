@@ -80,7 +80,7 @@ export async function protectedDiscovery(choice: 'retain' | 'different', context
       await page.getByRole('link', { name: 'Approve fixture access', exact: true }).waitFor()
       expect(new URL(page.url()).searchParams.get('client_id')).toBe('dcr-client')
       await approveConsent()
-      await page.getByText('Coral cannot read the tools', { exact: true }).waitFor()
+      await page.getByText("Couldn't load tools", { exact: true }).waitFor()
       expect(upstream.counts.tokens).toBe(1)
       upstream.knobs.discoveryBroken = false
       await page.getByRole('button', { name: 'Try again', exact: true }).click()

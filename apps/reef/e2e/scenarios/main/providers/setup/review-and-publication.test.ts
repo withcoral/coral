@@ -155,7 +155,7 @@ test('Start an ended setup again from the URL you typed', async (context) => {
         name: `workspaces/${workspace}/providerSetups/${ended}`,
       })
       await page.reload()
-      await page.getByText('This setup is canceled', { exact: true }).waitFor()
+      await page.getByText('Canceled', { exact: true }).waitFor()
     })
     await step(
       'Start again reads the same URL into a new setup that adds the provider',

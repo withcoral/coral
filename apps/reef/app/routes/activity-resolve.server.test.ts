@@ -76,12 +76,12 @@ it('decides from a row, which sends no comment field', async () => {
 it('reports an already completed Run instead of claiming cancellation won', async () => {
   cancelActivityRun.mockResolvedValueOnce({ state: 2 })
   const response = await action(authRouteTestArgs(request('cancel'), {}))
-  expect(response.data).toEqual({ message: 'The run already succeeded.' })
+  expect(response.data).toEqual({ message: 'This run already succeeded.' })
 })
 // Coral answers this while its Run Owner has not recorded the request yet.
 const notYetRecorded = () => new ConnectError('RUN_REQUEST_NOT_YET_RECORDED', Code.Unavailable)
 describe.each([
-  ['cancellation', 'cancel', cancelActivityRun, { message: 'The run already failed.' }],
+  ['cancellation', 'cancel', cancelActivityRun, { message: 'This run already failed.' }],
   ['decision', 'approve', decideApproval, { state: 'declined' }],
 ] as const)('a %s that Coral has not recorded yet', (_, intent, send, result) => {
   it('is sent once more and answers what Coral recorded', async () => {

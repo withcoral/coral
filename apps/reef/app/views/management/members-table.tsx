@@ -139,7 +139,7 @@ export function MembersTable({
   const stateLabel = (value: MemberState) => (value === 'Enabled' ? enabledLabel : value)
   const stateFilters: readonly PickerOption<'all' | MemberState>[] | null = states
     ? [
-        { value: 'all', label: 'All states', icon: 'ListFilter' },
+        { value: 'all', label: 'All statuses', icon: 'ListFilter' },
         ...states.map((value) => ({
           value,
           label: stateLabel(value),
@@ -187,7 +187,7 @@ export function MembersTable({
         />
         {stateFilters && (
           <Picker
-            ariaLabel="Filter members by state"
+            ariaLabel="Filter members by status"
             announceValue
             options={stateFilters}
             value={activeState}
@@ -220,7 +220,7 @@ export function MembersTable({
               Role
             </Table.SortHeading>
             <Table.SortHeading sort={sort} column="state">
-              State
+              Status
             </Table.SortHeading>
             <Table.Heading ariaLabel="Actions" />
           </Table.Row>

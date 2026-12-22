@@ -14,19 +14,19 @@ export const policyOptions: readonly {
     value: 'enabled',
     label: 'Allow',
     icon: 'CircleCheck',
-    description: 'Coral runs each call without asking.',
+    description: 'Runs automatically without asking.',
   },
   {
     value: 'approval_required',
     label: 'Ask',
     icon: 'Hand',
-    description: 'Coral asks before each use.',
+    description: 'Asks for your approval before each use.',
   },
   {
     value: 'disabled',
     label: 'Block',
     icon: 'Ban',
-    description: 'Coral blocks every call. Search results do not show this tool.',
+    description: 'Blocks every call and hides this tool from search.',
   },
 ]
 

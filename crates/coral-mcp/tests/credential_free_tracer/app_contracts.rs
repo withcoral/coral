@@ -154,11 +154,11 @@ async fn the_app_shows_what_a_result_lists_and_nothing_for_a_call_without_a_resu
             "hidden_at_first": true,
             "an_entry_for_the_person": {
                 "hidden": false, "height": 40,
-                "cards": [["Approve a Weather call", "Open in Coral"]], "lines": []
+                "cards": [["Approve Weather tool call", "Open in Coral"]], "lines": []
             },
             "no_entry_for_the_person": {
                 "hidden": false, "height": 40,
-                "cards": [], "lines": ["No request is waiting for you."]
+                "cards": [], "lines": ["Nothing needs your attention right now."]
             },
             "a_failed_call": nothing,
             "a_cancelled_call": nothing,

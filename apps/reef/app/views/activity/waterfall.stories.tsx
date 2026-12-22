@@ -129,7 +129,7 @@ const gapUnderBreakdown = (canvasElement: HTMLElement) => {
  */
 const inProgress = (canvasElement: HTMLElement) => {
   const notes = within(canvasElement.ownerDocument.body).queryAllByText(
-    'Work is in progress. These values change.',
+    'Still in progress. Updates automatically.',
   )
   for (const note of notes)
     if (note.getAttribute('role') !== 'status') {
@@ -212,9 +212,7 @@ export const ShortTask: Story = {
     await expect(
       canvas.getByRole('slider', { name: 'Visible time range' }),
       // Then, in Call time, what its shaded bands mean.
-    ).toHaveAccessibleDescription(
-      /^1 run and 1 other top-level record\. Call time compresses long gaps/,
-    )
+    ).toHaveAccessibleDescription(/^1 run and 1 other record\. Call time compresses long gaps/)
   },
 }
 
@@ -699,8 +697,8 @@ export const Running: Story = {
         .getAllByRole('row')
         .filter((row) => words.test(row.textContent ?? ''))
     expect(rows(/In progress\./).length).toBeGreaterThan(0)
-    expect(rows(/No recorded end\./)).toHaveLength(1)
-    expect(rows(/It waits before dispatch\./)).toHaveLength(1)
+    expect(rows(/End time unknown\./)).toHaveLength(1)
+    expect(rows(/Waiting to be sent\./)).toHaveLength(1)
     // A closed summary leaves each row its exact status as its description. The installed
     // description helper reads only aria-describedby and title, so read the attribute.
     const described = (label: string) =>
@@ -713,7 +711,7 @@ export const Running: Story = {
       await expect(row).not.toHaveAttribute('aria-describedby')
     await expect(
       within(canvasElement.ownerDocument.body).getByText(
-        'Work is in progress. These values change.',
+        'Still in progress. Updates automatically.',
       ),
     ).toBeVisible()
   },
@@ -787,7 +785,7 @@ export const StandaloneRun: Story = {
     // A Run with no Task names itself by who asked for it.
     expect(rowNames(table)).toEqual(['you', 'coral.providers.linear.listIssues'])
     // The call waited one second before Coral sent it.
-    await expect(within(table).getByText(/Wait before dispatch: 1\.00s\./)).toBeInTheDocument()
+    await expect(within(table).getByText(/Waited before sending: 1\.00s\./)).toBeInTheDocument()
   },
 }
 
@@ -812,10 +810,10 @@ export const UnloadedAndUnavailable: Story = {
     await resizeViewport(1440, 900)
     const table = await records(canvasElement)
     await expect(within(table).getByText('Not loaded: 34 records.')).toBeVisible()
-    await expect(within(table).getByText('This history is unavailable.')).toBeVisible()
+    await expect(within(table).getByText("Couldn't load these records.")).toBeVisible()
     await expect(
       within(canvasElement.ownerDocument.body).getByText(
-        'Time is unavailable. Some records are unavailable.',
+        'Time breakdown unavailable because some records are missing.',
       ),
     ).toBeVisible()
     // Nothing more loads, so no room waits for the parts.
@@ -1226,7 +1224,7 @@ export const OutsideCoralInfo: Story = {
     await press('{Enter}')
     await waitFor(() => expect(explanation()).toBeVisible())
     await expect(explanation()).toHaveTextContent(
-      'Time waiting before calls start, or with no recorded Coral activity. This can include approvals, agent or client work, network delays, or idle time.',
+      'Time outside Coral, including approvals, client work, network delays, and idle time.',
     )
     await press('{Escape}')
     await waitFor(() => expect(explanation()).toBeNull())
@@ -1281,13 +1279,13 @@ export const LiveSearchInProgress: Story = {
     const canvas = within(canvasElement.ownerDocument.body)
     await holdsTheTable(canvasElement, [
       {
-        reached: () => expect(canvas.getByText(/^1 record has no recorded end\./)).toBeVisible(),
+        reached: () => expect(canvas.getByText(/^1 record is missing an end time/)).toBeVisible(),
         moves: 1,
-        arrived: () => canvas.getByText(/^1 record has no recorded end\./),
+        arrived: () => canvas.getByText(/^1 record is missing an end time/),
       },
       {
         reached: () =>
-          expect(canvas.getByText(/^1 record has no recorded end\./)).not.toBeVisible(),
+          expect(canvas.getByText(/^1 record is missing an end time/)).not.toBeVisible(),
       },
       { reached: () => expect(busy(canvasElement)).toBe(true) },
       { reached: () => expect(inProgress(canvasElement)).toBe(false) },

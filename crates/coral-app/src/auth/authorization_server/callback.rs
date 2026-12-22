@@ -266,11 +266,11 @@ pub(super) async fn issue_code(
 /// A subject arriving under a second issuer is a directory question, not
 /// something the client or the person signing in can retry their way out of, so
 /// the description names the one action that resolves it.
-const ISSUER_MISMATCH_DESCRIPTION: &str = "this account is already registered under a different \
-     identity provider; ask your Coral operator to reconcile the user directory";
+const ISSUER_MISMATCH_DESCRIPTION: &str = "This account uses a different identity provider. \
+     Ask your organization owner for help.";
 
-const DIRECTORY_JOIN_CONFLICT_DESCRIPTION: &str = "this sign-in could not be matched cleanly \
-     to a provisioned directory user; ask your Coral operator to reconcile the directory mapping";
+const DIRECTORY_JOIN_CONFLICT_DESCRIPTION: &str = "We couldn't match your sign-in to a directory \
+     account. Ask your organization owner for help.";
 
 const NOT_INVITED: RefusalCode = refusal_code!("not_invited");
 
@@ -1845,7 +1845,7 @@ mod tests {
         let db = fixture.database();
         let app = organization_state(&fixture, &server.uri());
         let (page, cookie) = picker(organization_callback(&app).await).await;
-        assert!(page.contains("No workspace to choose</span></h2>"));
+        assert!(page.contains("No workspaces available</span></h2>"));
         assert!(
             page.contains("<p class=\"account\"><span>Signed in as <bdi>"),
             "the account is named, since signing in with another may help"

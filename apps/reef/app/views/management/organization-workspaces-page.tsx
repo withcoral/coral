@@ -21,7 +21,7 @@ import { filterQuery } from '@/wax/utils/filter-query'
 import type { FormContext, OrganizationPersonView, OrganizationWorkspaceView } from './types'
 
 const STATE_FILTERS: readonly PickerOption<WorkspaceStateFilter>[] = [
-  { value: 'all', label: 'All states', icon: 'ListFilter' },
+  { value: 'all', label: 'All statuses', icon: 'ListFilter' },
   { value: 'active', label: 'Active', icon: 'CircleCheck' },
   { value: 'archived', label: 'Archived', icon: 'Archive' },
 ]
@@ -95,7 +95,7 @@ export function OrganizationWorkspacesPage({
   return (
     <SettingsPage
       title="Workspaces"
-      description="Assign owners to any workspace in your organization. Archive or restore a workspace. You do not have to be a member of it."
+      description="Manage every workspace in your organization—assign owners, archive, or restore without being a member."
       docsUrl="https://withcoral.com/docs/guides/concepts#workspaces"
     >
       <CatalogToolbar
@@ -108,7 +108,7 @@ export function OrganizationWorkspacesPage({
         }}
       >
         <Picker
-          ariaLabel="Filter workspaces by state"
+          ariaLabel="Filter workspaces by status"
           announceValue
           options={STATE_FILTERS}
           value={state}
@@ -134,14 +134,14 @@ export function OrganizationWorkspacesPage({
               Name
             </Table.SortHeading>
             <Table.SortHeading sort={sort} column="state">
-              State
+              Status
             </Table.SortHeading>
             <Table.Heading>Owners</Table.Heading>
             <Table.Heading ariaLabel="Actions" />
           </Table.Row>
         </Table.Head>
         {shown.length === 0 && !hasActiveFilter && (
-          <Table.Status>No workspaces on this page.</Table.Status>
+          <Table.Status>No workspaces found.</Table.Status>
         )}
         {shown.length === 0 && hasActiveFilter && (
           <Table.Status>
@@ -171,7 +171,7 @@ export function OrganizationWorkspacesPage({
         </Table.Body>
       </Table.Container>
       {nextPage && (
-        <Button.InternalLink to={pageHref('page', nextPage)}>Next workspaces</Button.InternalLink>
+        <Button.InternalLink to={pageHref('page', nextPage)}>Next page</Button.InternalLink>
       )}
     </SettingsPage>
   )
@@ -201,12 +201,12 @@ function WorkspaceActions({
     archive: {
       title: 'Archive workspace',
       intent: 'archiveWorkspace',
-      description: `After you archive ${w.displayName}, it takes no new runs, unsent tool calls or settings changes. Its activity stays. You can restore it here.`,
+      description: `Archiving ${w.displayName} stops new runs, pending tool calls, and settings changes. Activity history stays available, and you can restore it anytime.`,
     },
     restore: {
       title: 'Restore workspace',
       intent: 'restoreWorkspace',
-      description: `Restore ${w.displayName} to allow new runs and settings changes. Other access restrictions still apply.`,
+      description: `Restoring ${w.displayName} re-enables runs and settings changes without changing existing access rules.`,
     },
   }[action ?? 'assign']
   return (

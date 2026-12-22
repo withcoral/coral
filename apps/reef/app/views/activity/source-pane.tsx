@@ -89,7 +89,7 @@ export function SourcePane({
   revealKey: string
 }) {
   const inspect = useActivityInspect()
-  const title = document.label ?? 'Accepted source'
+  const title = document.label ?? 'Program source'
   const formatted = useMemo(
     () => formattedSource(document.code, location?.line, location?.column),
     [document.code, location?.line, location?.column],
@@ -137,15 +137,11 @@ function SourceActions({
           name="Braces"
           size="22"
           variant="bare"
-          ariaLabel="Pretty-print source"
+          ariaLabel="Format code"
           aria-pressed={view.pretty && !view.pending}
           disabled={view.pending}
           tooltipText={
-            view.pending
-              ? 'Formatting…'
-              : view.pretty
-                ? 'Show original source'
-                : 'Pretty-print source'
+            view.pending ? 'Formatting…' : view.pretty ? 'Show original code' : 'Format code'
           }
           onClick={view.toggle}
         />

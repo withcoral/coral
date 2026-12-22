@@ -49,6 +49,6 @@ describe('settle', () => {
     expect(missing.confirmed).toEqual([])
     const failures = [...missing.failures.values()]
     expect(failures.map((f) => f.status)).toEqual(['unconfirmed', 'unconfirmed'])
-    expect(failures[0]?.reason).toContain('lost')
+    expect(failures[0]?.reason).toContain("Couldn't confirm")
   })
 })

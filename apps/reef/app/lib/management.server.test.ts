@@ -179,32 +179,32 @@ describe('mutationForm', () => {
       ),
     )
     expect(response.status).toBe(403)
-    expect(await response.text()).toBe('Invalid CSRF token')
+    expect(await response.text()).toBe('Your session check failed. Reload the page and try again.')
   })
 })
 
 const coralFailures = [
-  [Code.NotFound, 404, 'This item does not exist.'],
+  [Code.NotFound, 404, "Couldn't find what you're looking for."],
   [
     Code.AlreadyExists,
     409,
-    'This person is already a member. Use their actions menu to change their role.',
+    'This person is already a member. To change their role, use their actions menu.',
   ],
-  [Code.PermissionDenied, 403, 'You do not have permission for this action.'],
+  [Code.PermissionDenied, 403, "You don't have permission for this action."],
   [Code.Unauthenticated, 401, 'Sign in again to continue.'],
   [
     Code.Aborted,
     409,
-    'This item changed. Reload the page. Review the changes before you try again.',
+    'Someone else updated this. Reload the page to see the latest changes before trying again.',
   ],
-  [Code.InvalidArgument, 400, 'Check the form fields.'],
+  [Code.InvalidArgument, 400, 'Check the highlighted fields and try again.'],
   [
     Code.FailedPrecondition,
     409,
-    'The current settings do not allow this change. Reload the page. Check the settings before you try again.',
+    "Current settings don't allow this change. Reload the page to review them before trying again.",
   ],
-  [Code.Internal, 503, 'Coral is not available.'],
-  [Code.Unavailable, 503, 'Coral is not available.'],
+  [Code.Internal, 503, 'Coral is temporarily unavailable. Try again in a moment.'],
+  [Code.Unavailable, 503, 'Coral is temporarily unavailable. Try again in a moment.'],
 ] as const
 
 describe('managementFailure', () => {
@@ -221,7 +221,7 @@ describe('managementFailure', () => {
     const defect = new TypeError('undefined is not a function')
     const response = await refusal(Promise.resolve().then(() => managementFailure(defect)))
     expect(response.status).toBe(503)
-    expect(await response.text()).toBe('Coral is not available.')
+    expect(await response.text()).toBe('Coral is temporarily unavailable. Try again in a moment.')
     expect(log).toHaveBeenCalledWith(expect.any(String), defect)
   })
 
@@ -238,7 +238,7 @@ describe('actionFailure', () => {
       'Cannot add it. ',
     )
     expect(result.init?.status).toBe(403)
-    expect(result.data.error).toBe('Cannot add it. You do not have permission for this action.')
+    expect(result.data.error).toBe("Cannot add it. You don't have permission for this action.")
   })
 
   it('reports a failure that is not from Coral as unavailable, and logs it', () => {
@@ -246,38 +246,49 @@ describe('actionFailure', () => {
     const defect = new Error('detail')
     const result = actionFailure(defect)
     expect(result.init?.status).toBe(503)
-    expect(result.data.error).toBe('Coral could not apply this change. Coral is not available.')
+    expect(result.data.error).toBe(
+      "Couldn't complete this action. Coral is temporarily unavailable. Try again in a moment.",
+    )
     expect(log).toHaveBeenCalledWith(expect.any(String), defect)
   })
 
   it.each([
-    ['NOT_ALLOWED_BY_SIGN_IN', 'Your sign-in settings do not allow this action. Reload the page.'],
-    ['AMBIGUOUS_EMAIL', 'More than one person matches this email. Coral granted no access.'],
-    ['WORKSPACE_ARCHIVED', 'This workspace is archived. Restore it before you make changes.'],
-    ['LAST_WORKSPACE_OWNER', 'This workspace must keep one owner. Assign another owner first.'],
+    [
+      'NOT_ALLOWED_BY_SIGN_IN',
+      "This action isn't available with your current sign-in settings. Reload the page.",
+    ],
+    [
+      'AMBIGUOUS_EMAIL',
+      'Multiple people share this email, so no access was granted. Contact your administrator.',
+    ],
+    ['WORKSPACE_ARCHIVED', 'This workspace is archived. To make changes, restore it first.'],
+    [
+      'LAST_WORKSPACE_OWNER',
+      'This workspace needs at least one owner. Assign another owner first.',
+    ],
     [
       'LAST_ORGANIZATION_OWNER',
-      'This organization must keep one enabled owner. Assign another owner first.',
+      'This organization needs at least one active owner. Assign another owner first.',
     ],
     [
       'OWNER_TRANSFER_REQUIRED',
-      'This person is the only owner of a workspace. Choose a person to take over their workspaces.',
+      'This person is the sole owner of at least one workspace. Choose a new owner first.',
     ],
     [
       'OWNER_TARGET_NOT_ENABLED',
-      'This person does not have an enabled organization membership. Choose another person.',
+      "This person's organization membership isn't active. Choose someone else.",
     ],
     [
       'MEMBER_TARGET_NOT_ENABLED',
-      'This person does not have an enabled organization membership. Choose another person.',
+      "This person's organization membership isn't active. Choose someone else.",
     ],
     [
       'REQUEST_ALREADY_APPLIED',
-      'Coral already applied this request. Check the current list before you start another action.',
+      'This change was already applied. Check the list before trying again.',
     ],
     [
       'EXECUTIONS_PAUSED',
-      'Ask an organization owner to increase or remove the monthly overage limit at /organization/billing to resume program runs.',
+      'To resume runs, ask an organization owner to raise or remove the monthly overage limit in Billing (/organization/billing).',
     ],
   ])('words the known reason %s instead of its code', (reason, message) => {
     const result = actionFailure(
@@ -300,7 +311,7 @@ describe('actionFailure', () => {
     expect(
       actionFailure(new ConnectError('detail', Code.Aborted), '', 'The workspace was removed.').data
         .error,
-    ).toMatch(/^This item changed/)
+    ).toMatch(/^Someone else updated this/)
   })
 
   it('rethrows a route response unchanged', () => {

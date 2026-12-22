@@ -28,7 +28,7 @@ export function DisconnectAccount({
       destructive
       triggerSize={size}
       triggerVariant={quiet ? 'secondary' : undefined}
-      description="Disconnect removes your stored credentials immediately. Coral stops unsent calls that use this account."
+      description="Disconnecting removes your saved credentials immediately and cancels waiting calls using this account."
     >
       {children}
     </ActionDialog>

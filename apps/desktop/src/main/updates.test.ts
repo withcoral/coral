@@ -94,7 +94,7 @@ describe('a check Coral runs by itself', () => {
     expect(shown).toEqual(['ready 1.1.0'])
     expect(installs).toEqual([])
     expect(updates.menuItem()).toMatchObject({
-      label: 'Restart to Update Coral 1.1.0',
+      label: 'Restart to update to 1.1.0',
       enabled: true,
     })
   })
@@ -132,7 +132,7 @@ describe('a check the person asked for', () => {
 
     expect(shown).toEqual(['up to date 1.0.0'])
     expect(updater.downloaded).toEqual([])
-    expect(updates.menuItem()).toMatchObject({ label: 'Check for Updates…', enabled: true })
+    expect(updates.menuItem()).toMatchObject({ label: 'Check for updates…', enabled: true })
   })
 
   it.each([
@@ -223,17 +223,17 @@ describe('a step that fails', () => {
     {
       step: 'check',
       fail: (s: Setup) => (s.updater.checkFailure = new Error('offline')),
-      label: 'Check for Updates…',
+      label: 'Check for updates…',
     },
     {
       step: 'download',
       fail: (s: Setup) => (s.updater.downloadFailure = new Error('offline')),
-      label: 'Check for Updates…',
+      label: 'Check for updates…',
     },
     {
       step: 'install',
       fail: (s: Setup) => (s.failures.install = new Error('installer refused')),
-      label: 'Restart to Update Coral 1.1.0',
+      label: 'Restart to update to 1.1.0',
     },
   ])('reports the $step to the person who asked, and offers it again', async (c) => {
     const s = setup({ restart: true })
@@ -257,7 +257,7 @@ describe('a step that fails', () => {
     await s.updates.check({ interactive: false })
 
     expect(s.shown).toEqual([])
-    expect(s.updates.menuItem()).toMatchObject({ label: 'Check for Updates…', enabled: true })
+    expect(s.updates.menuItem()).toMatchObject({ label: 'Check for updates…', enabled: true })
   })
 })
 
@@ -269,9 +269,9 @@ describe('the menu', () => {
     await updates.check({ interactive: true })
 
     expect(menu).toEqual([
-      'Checking for Updates…',
+      'Checking for updates…',
       'Downloading Coral 1.1.0…',
-      'Restart to Update Coral 1.1.0',
+      'Restart to update to 1.1.0',
       'Installing Coral 1.1.0…',
     ])
   })

@@ -75,7 +75,7 @@ test('A request reaches the sidebar on any page, and a decision on the Approvals
     await step('Open the page with nothing to approve', async () => {
       await page.goto(`/workspaces/${workspace}/approvals`)
       await page.getByRole('button', { name: /^Open account menu for / }).waitFor()
-      await page.getByText('Nothing to approve.', { exact: true }).waitFor()
+      await page.getByText('Nothing to approve', { exact: true }).waitFor()
       await page.evaluate(() => {
         ;(window as { approvalsMark?: boolean }).approvalsMark = true
       })

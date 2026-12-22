@@ -133,7 +133,7 @@ export async function action({ request, context, params }: Route.ActionArgs) {
       { headers: accountHeaders },
     )
   } catch (error) {
-    return actionFailure(error, 'Coral could not connect the account for this agent. ')
+    return actionFailure(error, "Couldn't connect an account for this agent. ")
   }
 }
 
@@ -150,7 +150,7 @@ export default function AgentRoute({ loaderData, params }: Route.ComponentProps)
         header={
           <Banner
             variant="warning"
-            title="You cannot inspect this agent"
+            title="You don't have access to this agent"
             action={
               <Button.InternalLink
                 to={`/workspaces/${params.workspace}/activity`}
@@ -161,7 +161,7 @@ export default function AgentRoute({ loaderData, params }: Route.ComponentProps)
               </Button.InternalLink>
             }
           >
-            Open the workspace activity instead.
+            View workspace activity instead.
           </Banner>
         }
       >
@@ -177,8 +177,8 @@ export default function AgentRoute({ loaderData, params }: Route.ComponentProps)
           loaderData.displayName,
         )}
         header={
-          <Banner variant="info" title="This agent cannot start new work">
-            Inspect its retained activity below.
+          <Banner variant="info" title="This agent was deleted">
+            You can still view its past activity below.
           </Banner>
         }
       >

@@ -20,21 +20,22 @@ const MAX_REFERENCE_LENGTH = 1024
 /** What each refused Secret Reference tells the Workspace Owner to do. */
 export const SECRET_STORE_PROBLEMS: Record<string, string> = {
   SECRET_REFERENCE_NOT_ALLOWED:
-    'Only a shared account can use a secret store. Enter the value, or share the account.',
+    'Only shared accounts can use a secret store. Enter the credential directly or switch to a shared account.',
   SECRET_STORE_NOT_GRANTED:
-    'This workspace has no grant for this secret store. Ask an organization owner to grant it.',
+    "This workspace doesn't have access to this secret store. Ask an organization owner to grant access.",
   SECRET_STORE_UNREACHABLE:
-    'Coral cannot reach this secret store. Ask your operator to check its address and outbound settings.',
+    "Couldn't reach this secret store. Ask your administrator to check its address and network settings.",
   SECRET_ENTRY_NOT_FOUND:
-    'The secret store has no secret at this reference. Check the path or variable name.',
-  SECRET_KEY_NOT_FOUND: 'This entry has no such key. Check the key.',
+    "Couldn't find a secret at that location. Check the path or variable name.",
+  SECRET_KEY_NOT_FOUND: "Couldn't find that key in this secret. Check the key name.",
   SECRET_STORE_PERMISSION_DENIED:
-    'The secret store denied this read. Check the reference, or ask your operator to check its policy.',
-  SECRET_STORE_MALFORMED_RESPONSE: 'The secret store sent an unusable value. Check the entry.',
+    'Access to this secret was denied. Check the path or ask your administrator to check permissions.',
+  SECRET_STORE_MALFORMED_RESPONSE:
+    'The secret store returned an invalid value. Check the secret entry.',
   SECRET_STORE_NEEDS_ENTERPRISE:
-    'This secret store needs the Enterprise Edition. Ask your operator about the Enterprise Edition.',
+    'This secret store requires Coral Enterprise. Ask your administrator about upgrading.',
   SECRET_STORE_KIND_MISSING:
-    'This build of Coral cannot read this kind of secret store. Ask your operator to check it.',
+    "This secret store type isn't supported in your current setup. Contact your administrator.",
 }
 
 /** The stores a shared Account may name. Only a workspace owner can list them. */

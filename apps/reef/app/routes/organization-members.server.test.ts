@@ -570,11 +570,11 @@ it.each([
 it.each([
   [
     'OWNER_TRANSFER_REQUIRED',
-    'This person is the only owner of a workspace. Choose a person to take over their workspaces.',
+    'This person is the sole owner of at least one workspace. Choose a new owner first.',
   ],
   [
     'OWNER_TARGET_NOT_ENABLED',
-    'This person does not have an enabled organization membership. Choose another person.',
+    "This person's organization membership isn't active. Choose someone else.",
   ],
 ])('explains the refusal %s in the form', async (reason, error) => {
   refuse = reason
@@ -625,7 +625,10 @@ it('updates another member role in place and redirects when you demote yourself'
   const lookupFailed = await submit('setOrganizationMemberRole', { role: 'member' }, 'ada')
   expect(lookupFailed).toMatchObject({
     init: { status: 503 },
-    data: { error: "Coral could not change this person's role. Coral is not available." },
+    data: {
+      error:
+        "Couldn't change this person's role. Coral is temporarily unavailable. Try again in a moment.",
+    },
   })
   expect(roleUpdates).toHaveLength(beforeCount)
 })
@@ -637,14 +640,14 @@ it.each([
     { role: 'member' },
     Code.FailedPrecondition,
     409,
-    'This organization must keep one enabled owner. Assign another owner first.',
+    'This organization needs at least one active owner. Assign another owner first.',
   ],
   [
     'ETAG_MISMATCH',
     { role: 'owner' },
     Code.Aborted,
     409,
-    "Coral could not change this person's role. This item changed. Reload the page. Review the changes before you try again.",
+    "Couldn't change this person's role. Someone else updated this. Reload the page to see the latest changes before trying again.",
   ],
 ] as const)('surfaces role refusal %s', async (reason, fields, code, status, error) => {
   refuse = reason
@@ -719,7 +722,7 @@ it.each([
     {},
     coralRefusal(Code.AlreadyExists, 'EMAIL_HELD', { membership: 'organizationMemberships/ada' }),
     409,
-    'ada already uses this email address. Enter a different email address.',
+    'ada already uses this email. Enter a different one.',
   ],
   [
     'an invited member with no display name yet',
@@ -728,35 +731,35 @@ it.each([
       membership: 'organizationMemberships/unnamed',
     }),
     409,
-    'Another member already uses this email address. Enter a different email address.',
+    'Another member already uses this email. Enter a different one.',
   ],
   [
     'a deployment whose sign-in mode forbids invitations',
     {},
     coralRefusal(Code.FailedPrecondition, 'NOT_ALLOWED_BY_SIGN_IN'),
     409,
-    'Your sign-in settings do not allow this action. Reload the page.',
+    "This action isn't available with your current sign-in settings. Reload the page.",
   ],
   [
     'an external directory rate limit',
     {},
     coralRefusal(Code.ResourceExhausted, 'DIRECTORY_RATE_LIMITED'),
     429,
-    'The external directory has too many requests. Wait a moment. Then try again.',
+    'Your directory is busy right now. Wait a moment and try again.',
   ],
   [
     'a generic outage while inviting',
     {},
     new ConnectError('UNAVAILABLE', Code.Unavailable),
     503,
-    'Coral could not invite this person. Coral is not available.',
+    "Couldn't invite this person. Coral is temporarily unavailable. Try again in a moment.",
   ],
   [
     'a generic outage while pre-adding a member',
     { mode: 'add' },
     new ConnectError('UNAVAILABLE', Code.Unavailable),
     503,
-    'Coral could not add this person. Coral is not available.',
+    "Couldn't add this person. Coral is temporarily unavailable. Try again in a moment.",
   ],
 ] as const)('surfaces invite refusal for %s', async (_, extraFields, err, status, error) => {
   listedMemberships = [
@@ -787,12 +790,12 @@ it('projects canResendInvitation, resends invitations, and surfaces 429 rate-lim
     [
       coralRefusal(Code.ResourceExhausted, 'DIRECTORY_RATE_LIMITED'),
       429,
-      'The external directory has too many requests. Wait a moment. Then try again.',
+      'Your directory is busy right now. Wait a moment and try again.',
     ],
     [
       coralRefusal(Code.FailedPrecondition, 'NOT_ALLOWED_BY_SIGN_IN'),
       409,
-      'Your sign-in settings do not allow this action. Reload the page.',
+      "This action isn't available with your current sign-in settings. Reload the page.",
     ],
   ] as const) {
     resendError = err
@@ -806,7 +809,7 @@ it('projects canResendInvitation, resends invitations, and surfaces 429 rate-lim
   expect(rateLimitedRemove).toMatchObject({
     init: { status: 429 },
     data: {
-      error: 'The external directory has too many requests. Wait a moment. Then try again.',
+      error: 'Your directory is busy right now. Wait a moment and try again.',
     },
   })
 })
@@ -846,31 +849,31 @@ it.each([
     'sign-in mode or identity state forbids links',
     coralRefusal(Code.FailedPrecondition, 'NOT_ALLOWED_BY_SIGN_IN'),
     409,
-    'Your sign-in settings do not allow this action. Reload the page.',
+    "This action isn't available with your current sign-in settings. Reload the page.",
   ],
   [
     'a retried request was already applied',
     coralRefusal(Code.FailedPrecondition, 'REQUEST_ALREADY_APPLIED'),
     409,
-    'Coral already applied this request. Check the current list before you start another action.',
+    'This change was already applied. Check the list before trying again.',
   ],
   [
     'the actor lost owner permission',
     coralRefusal(Code.PermissionDenied, 'PERMISSION_DENIED'),
     403,
-    'Coral could not make a new link. You do not have permission for this action.',
+    "Couldn't create a new sign-in link. You don't have permission for this action.",
   ],
   [
     'the member was removed concurrently',
     coralRefusal(Code.NotFound, 'NOT_FOUND'),
     404,
-    'Coral could not make a new link. This item does not exist.',
+    "Couldn't create a new sign-in link. Couldn't find what you're looking for.",
   ],
   [
     'an older Coral Instance during a rolling upgrade',
     new ConnectError('UNIMPLEMENTED', Code.Unimplemented),
     501,
-    'Wait for the Coral upgrade to finish. Then try again.',
+    'An update is in progress. Try again in a few moments.',
   ],
 ] as const)('surfaces makeCredentialLink refusal when %s', async (_, err, status, error) => {
   makeLinkError = err
@@ -903,13 +906,13 @@ it.each([
     'a named current member',
     coralRefusal(Code.AlreadyExists, 'EMAIL_HELD', { membership: 'organizationMemberships/ada' }),
     409,
-    'ada already uses this email address. Enter a different email address.',
+    'ada already uses this email. Enter a different one.',
   ],
   [
     'a named current member on a later page',
     coralRefusal(Code.AlreadyExists, 'EMAIL_HELD', { membership: 'organizationMemberships/zoe' }),
     409,
-    'Zoe Patel already uses this email address. Enter a different email address.',
+    'Zoe Patel already uses this email. Enter a different one.',
   ],
   [
     'an invited member with no display name yet',
@@ -917,7 +920,7 @@ it.each([
       membership: 'organizationMemberships/unnamed',
     }),
     409,
-    'Another member already uses this email address. Enter a different email address.',
+    'Another member already uses this email. Enter a different one.',
   ],
   [
     'a holder who was removed concurrently',
@@ -925,43 +928,43 @@ it.each([
       membership: 'organizationMemberships/gone',
     }),
     409,
-    'Another member already uses this email address. Enter a different email address.',
+    'Another member already uses this email. Enter a different one.',
   ],
   [
     'an invalid email address',
     coralRefusal(Code.InvalidArgument, 'INVALID_ARGUMENT'),
     400,
-    "Coral could not change this person's email. Check the form fields.",
+    "Couldn't change this person's email. Check the highlighted fields and try again.",
   ],
   [
     'a stale etag precondition',
     coralRefusal(Code.Aborted, 'ETAG_MISMATCH'),
     409,
-    "Coral could not change this person's email. This item changed. Reload the page. Review the changes before you try again.",
+    "Couldn't change this person's email. Someone else updated this. Reload the page to see the latest changes before trying again.",
   ],
   [
     'a deployment whose sign-in mode forbids email changes',
     coralRefusal(Code.FailedPrecondition, 'NOT_ALLOWED_BY_SIGN_IN'),
     409,
-    'Your sign-in settings do not allow this action. Reload the page.',
+    "This action isn't available with your current sign-in settings. Reload the page.",
   ],
   [
     'a caller without owner permission',
     coralRefusal(Code.PermissionDenied, 'PERMISSION_DENIED'),
     403,
-    "Coral could not change this person's email. You do not have permission for this action.",
+    "Couldn't change this person's email. You don't have permission for this action.",
   ],
   [
     'a member removed concurrently',
     coralRefusal(Code.NotFound, 'NOT_FOUND'),
     404,
-    "Coral could not change this person's email. This item does not exist.",
+    "Couldn't change this person's email. Couldn't find what you're looking for.",
   ],
   [
     'an older Coral Instance during a rolling upgrade',
     new ConnectError('UNIMPLEMENTED', Code.Unimplemented),
     501,
-    'Wait for the Coral upgrade to finish. Then try again.',
+    'An update is in progress. Try again in a few moments.',
   ],
 ] as const)(
   'surfaces changeOrganizationMemberEmail refusal for %s',
@@ -996,7 +999,7 @@ it.each([
       inviteError = new ConnectError('UNIMPLEMENTED', Code.Unimplemented)
       return invite({ email: 'ada@example.com' })
     },
-    'Coral could not invite this person. Coral is not available.',
+    "Couldn't invite this person. Coral is temporarily unavailable. Try again in a moment.",
   ],
   [
     'resendOrganizationMemberInvitation',
@@ -1004,7 +1007,7 @@ it.each([
       resendError = new ConnectError('UNIMPLEMENTED', Code.Unimplemented)
       return resend({}, 'ben')
     },
-    'Coral could not resend this invitation. Coral is not available.',
+    "Couldn't resend this invitation. Coral is temporarily unavailable. Try again in a moment.",
   ],
   [
     'setOrganizationMemberRole',
@@ -1013,7 +1016,7 @@ it.each([
       refuseCode = Code.Unimplemented
       return submit('setOrganizationMemberRole', { role: 'owner' }, 'ben')
     },
-    "Coral could not change this person's role. Coral is not available.",
+    "Couldn't change this person's role. Coral is temporarily unavailable. Try again in a moment.",
   ],
   [
     'removeOrganizationMember',
@@ -1022,7 +1025,7 @@ it.each([
       refuseCode = Code.Unimplemented
       return remove({}, 'cy')
     },
-    'Coral cannot remove this organization membership. Coral is not available.',
+    "Couldn't remove this member. Coral is temporarily unavailable. Try again in a moment.",
   ],
 ] as const)('maps Code.Unimplemented on %s through actionFailure as 503', async (_, run, error) => {
   const result = await run()

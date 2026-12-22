@@ -196,7 +196,7 @@ function ToolsContent({
         <>
           {!active && (
             <ArchivedBanner workspace={w}>
-              You cannot add or change providers until you restore the workspace.
+              To add or edit providers, restore this workspace.
             </ArchivedBanner>
           )}
           <ActionNotice result={notice} />
@@ -210,9 +210,9 @@ function ToolsContent({
             title="No providers yet"
             description={
               canChange
-                ? 'Add your first provider to start accessing data via Coral.'
+                ? 'To give agents access to external tools and data, add your first provider.'
                 : owner
-                  ? 'Restore the workspace before you add a provider.'
+                  ? 'To add a provider, restore this workspace first.'
                   : 'Ask a workspace owner to add a provider.'
             }
             action={addButton}
@@ -223,7 +223,7 @@ function ToolsContent({
           titleInfo={
             !owner && (
               <InfoTip ariaLabel="About tools">
-                As a member, you use the tools. Owners add providers and set policy.
+                Members can use allowed tools. Workspace owners add providers and manage policies.
               </InfoTip>
             )
           }
@@ -285,7 +285,7 @@ function railEmptyState({
     return {
       message,
       description: owner
-        ? 'Restore the workspace before you add a provider.'
+        ? 'To add a provider, restore this workspace first.'
         : 'Ask a workspace owner to add it.',
     }
   const matches = catalogMatches(catalog, filterQuery(query))
@@ -311,7 +311,7 @@ function railEmptyState({
     }
   return {
     message,
-    description: 'It is not in the catalog.',
+    description: 'Not in the catalog. Add it as a custom provider instead.',
     action: (
       <AddProviderLauncher
         {...entry}
@@ -809,7 +809,7 @@ function ToolsTableScreen({
                 ? 'No private tools yet. Ask your agent to create one.'
                 : provider.kind === 'shared'
                   ? emptySharedStatus
-                  : 'No tools yet. Settings remain available.'
+                  : 'No tools available yet. Check provider settings to configure or refresh.'
         section.statusIndex = flat.length
         flat.push({
           kind: 'status',
@@ -1178,7 +1178,7 @@ function ToolsTableScreen({
     <CatalogLayout
       rail={
         <CatalogRail
-          label="installed providers"
+          label="Installed providers"
           filter={{
             id: 'provider-filter',
             label: 'Filter providers',
@@ -1234,7 +1234,11 @@ function ToolsTableScreen({
         }}
       />
       {!canChange && (
-        <Banner variant="info">Only owners can change policy in an active workspace.</Banner>
+        <Banner variant="info">
+          {!active && workspace.effectiveRole === 'owner'
+            ? 'To change tool policies, restore this workspace.'
+            : 'Only workspace owners can change tool policies.'}
+        </Banner>
       )}
       {/* On a wide screen the drawer docks beside the table, which shrinks to make room.
           It starts level with the table, so the toolbar keeps the page's width. */}
@@ -1314,8 +1318,8 @@ function ToolsTableScreen({
                         {toolCalls
                           ? `Your calls and your agents' calls in the last ${toolCalls.days} days.`
                           : toolCallsPending
-                            ? 'The call counts are loading.'
-                            : 'The call counts are not available now. Reload the page to try again.'}
+                            ? 'Loading call counts…'
+                            : 'Call counts are currently unavailable. Reload the page to try again.'}
                       </InfoTip>
                     </span>
                   </Table.Heading>
@@ -1856,7 +1860,8 @@ function BulkPolicyForm({
         // inputs to mount and lay out on every selection change.
         const data = new FormData(event.currentTarget)
         const held = heldSubAgent(providers, selected, mutations.policies, access)
-        if (held) addToast('warning', { title: 'Turn on the sub-agent separately.' })
+        if (held)
+          addToast('warning', { title: 'Turn on the sub-agent individually to confirm its model.' })
         const submitted = [...selected].filter((key) => key !== held)
         if (submitted.length === 0) return
         for (const key of submitted) {
@@ -1886,7 +1891,7 @@ function BulkPolicyForm({
       <Tooltip
         content={
           saving
-            ? 'Wait for the selected policy changes to finish.'
+            ? 'Wait for pending policy changes to finish.'
             : 'Apply this policy to the selected tools.'
         }
       >
@@ -1944,7 +1949,7 @@ const ToolRow = memo(function ToolRow({
   /** Runs before a click opens the tool, which the reader can already see. */
   onOpen: (provider: string, tool: string) => void
 }) {
-  const unavailableReason = tool.reasons.join(' ') || 'Coral did not provide a reason.'
+  const unavailableReason = tool.reasons.join(' ') || 'This tool is currently unavailable.'
   // Under a heading that says the start of the path, the row shows the rest.
   // A list with no headings shows the whole path.
   const shownName = (!namesProvider && tool.nameInGroup) || tool.relativePath
@@ -2010,7 +2015,7 @@ const ToolRow = memo(function ToolRow({
           </Tooltip>
         </ToolName>
         {tool.agent && (
-          <Tooltip content={`This private tool belongs to the agent ${tool.agent.label}.`}>
+          <Tooltip content={`Private tool owned by ${tool.agent.label}.`}>
             <span className={styles.inlineTooltipTarget} tabIndex={0}>
               <Pill size="small" variant="outline" color="graySubtle">
                 <Icon name="Bot" size="14" color="inherit" />
@@ -2122,7 +2127,7 @@ function NoMatchStatus({
   return (
     <span className={styles.noMatchStatus}>
       <span>
-        {`${status} The filter hides ${hidden} selected ${hidden === 1 ? 'tool' : 'tools'}.`}
+        {`${status} ${hidden} selected ${hidden === 1 ? 'tool is' : 'tools are'} hidden by your filter.`}
       </span>
       <Button.Container type="button" variant="secondary" size="22" onClick={onShow}>
         <Button.Icon name="ListFilter" />
@@ -2220,7 +2225,7 @@ function ProviderNotices({ provider, collapsed }: { provider: ProviderView; coll
       )}
       {provider.searchIndex?.state === 'failed' && (
         <Tooltip
-          content={`Search cannot find these tools. Agents can still call them. Reason: ${provider.searchIndex.reason}`}
+          content={`Not searchable. ${provider.searchIndex.reason} Agents can still call these tools.`}
         >
           <span className={styles.inlineTooltipTarget} tabIndex={0}>
             <Pill size="small" color="amber">

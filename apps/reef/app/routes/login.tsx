@@ -89,7 +89,9 @@ export default function Login({ loaderData }: Route.ComponentProps) {
             {loaderData?.sessionExpired ? 'Your session expired' : 'You are signed out'}
           </Typography.HeadingMedium>
           {loaderData?.signOutPending ? (
-            <Typography.Body role="status">Reload this page to finish signing out.</Typography.Body>
+            <Typography.Body role="status">
+              To finish signing out, reload this page.
+            </Typography.Body>
           ) : null}
           {/* GET, so submitting replaces the query wholesale — the interstitial flag drops
               away and the loader starts a real login on the next pass. */}

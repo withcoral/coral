@@ -199,7 +199,7 @@ export function ApprovalsPage({
               <div className={styles.list} ref={list} {...reviewFocus}>
                 {!live && (
                   <Typography.BodySmall role="status">
-                    Approvals are unavailable.
+                    Connection lost. Reconnecting to update approvals…
                   </Typography.BodySmall>
                 )}
                 <section className={styles.pending} aria-labelledby={headingId}>
@@ -214,8 +214,8 @@ export function ApprovalsPage({
                         <EmptyPage
                           fullSize={false}
                           iconName="ShieldCheck"
-                          title="Nothing to approve."
-                          description="Requests that need your approval appear here. Decided and expired requests appear below them."
+                          title="Nothing to approve"
+                          description="Tool calls that need your approval will appear here."
                         />
                       )}
                     </div>
@@ -242,7 +242,7 @@ export function ApprovalsPage({
                 </section>
                 {history.unavailable && (
                   <Typography.BodySmall role="status">
-                    Approval history is unavailable.
+                    Couldn't load approval history. Try refreshing the page.
                   </Typography.BodySmall>
                 )}
                 {/* A page can hold no row this Reef shows and still lead to older ones. */}
@@ -283,7 +283,7 @@ export function ApprovalsPage({
                           onLoad={history.load}
                           loading={history.loading}
                           loadingLabel="Loading older approvals…"
-                          error={history.failed && 'Older approvals are unavailable.'}
+                          error={history.failed && "Couldn't load older approvals."}
                           retryLabel="Try again"
                         >
                           Load older approvals
@@ -457,7 +457,9 @@ function ReviewRail({
                 <Dialog.Title>Review approval</Dialog.Title>
                 <Dialog.Close ariaLabel="Close review" />
               </Dialog.Header>
-              <Typography.Body role="status">This request is unavailable.</Typography.Body>
+              <Typography.Body role="status">
+                This approval request is no longer available.
+              </Typography.Body>
             </>
           )}
         </Dialog.Popup>

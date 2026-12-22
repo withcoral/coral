@@ -61,23 +61,20 @@ it.each([
 it.each([
   [
     'OUTBOUND_DESTINATION_REJECTED',
-    "Coral's outbound settings do not allow this address. Check the deployment's outbound settings before you try again.",
+    'This address is blocked by your network settings. Check your outbound access rules and try again.',
   ],
   [
     'AUTHORIZATION_DISCOVERY_PKCE_UNSUPPORTED',
-    'The authorization server does not support S256 PKCE. Sign-in needs it. Contact the server owner.',
+    "This server doesn't support the security method required to sign in. Contact the server owner.",
   ],
   [
     'AUTHORIZATION_DISCOVERY_OUTBOUND_DESTINATION_REJECTED',
-    "Coral's outbound settings do not allow this address. Check the deployment's outbound settings before you try again.",
+    'This address is blocked by your network settings. Check your outbound access rules and try again.',
   ],
-  [
-    'AUTHORIZATION_DISCOVERY_SOMETHING_NEWER',
-    "Coral does not support this server's sign-in requirements.",
-  ],
+  ['AUTHORIZATION_DISCOVERY_SOMETHING_NEWER', "This server's sign-in method isn't supported."],
   [
     'UNMAPPED_PRECONDITION',
-    'Coral could not read the document or server. Check the form fields. Correct any errors before you try again.',
+    'Coral could not read the document or server. Fix the highlighted fields and try again.',
   ],
 ])('maps %s to its own sentence or to a fallback', (reason, message) => {
   const result = providerFailure(
@@ -94,7 +91,7 @@ it('fails a provider change for a lapsed sign-in with 401', () => {
   const result = providerFailure(new ConnectError('expired', Code.Unauthenticated))
   expect(result.init?.status).toBe(401)
   expect(result.data).toEqual({
-    error: 'Coral could not apply this change. Sign in again to continue.',
+    error: "Couldn't save your changes. Sign in again to continue.",
   })
 })
 
@@ -104,7 +101,7 @@ it('maps a rate-limited provider change to 429 retry guidance', () => {
   const result = providerFailure(new ConnectError('rate limited', Code.ResourceExhausted))
   expect(result.init?.status).toBe(429)
   expect(result.data).toEqual({
-    error: 'Coral could not apply this change. Wait a moment. Then try again.',
+    error: "Couldn't save your changes. Too many requests. Wait a moment and try again.",
   })
 })
 
@@ -118,7 +115,7 @@ it.each([
   [
     SearchIndexState.FAILED,
     SearchIndexFailureReason.INVALID_ENTRY,
-    { state: 'failed', reason: 'One of the tools cannot become a search entry.' },
+    { state: 'failed', reason: "One of the tools couldn't be indexed for search." },
   ],
   [
     SearchIndexState.FAILED,
@@ -128,27 +125,27 @@ it.each([
   [
     SearchIndexState.FAILED,
     SearchIndexFailureReason.CLOCK,
-    { state: 'failed', reason: 'The server clock is wrong.' },
+    { state: 'failed', reason: 'The server clock is out of sync. Contact your administrator.' },
   ],
   [
     SearchIndexState.FAILED,
     SearchIndexFailureReason.CORRUPT,
-    { state: 'failed', reason: 'The search index is damaged.' },
+    { state: 'failed', reason: 'The search index needs repair. Contact your administrator.' },
   ],
   [
     SearchIndexState.FAILED,
     SearchIndexFailureReason.PROVIDER,
-    { state: 'failed', reason: "Search cannot read the provider's tools." },
+    { state: 'failed', reason: "Couldn't read this provider's tools for search." },
   ],
   [
     SearchIndexState.FAILED,
     SearchIndexFailureReason.DATABASE,
-    { state: 'failed', reason: 'Search cannot use its database.' },
+    { state: 'failed', reason: 'Search is temporarily unavailable.' },
   ],
   [
     SearchIndexState.FAILED,
     SearchIndexFailureReason.UNSPECIFIED,
-    { state: 'failed', reason: 'No reason recorded.' },
+    { state: 'failed', reason: "Couldn't index this provider for search." },
   ],
 ])('reads search index state %s with reason %s', (state, reason, view) => {
   const provider = create(ProviderSchema, {

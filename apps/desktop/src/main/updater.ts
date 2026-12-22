@@ -145,9 +145,9 @@ function validAppImage(path: string | undefined | null): string | null {
 }
 
 const STEP_FAILURES = {
-  check: 'Coral could not check for updates',
-  download: 'Coral could not download the update',
-  install: 'Coral could not install the update',
+  check: "Couldn't check for updates",
+  download: "Couldn't download the update",
+  install: "Couldn't install the update",
 } as const
 
 const prompts: UpdatePrompts = {
@@ -161,9 +161,9 @@ const prompts: UpdatePrompts = {
   notReady: async (version) => {
     const { response } = await dialog.showMessageBox({
       type: 'info',
-      message: `Coral ${version} is not ready to install yet.`,
-      detail: 'Try again later.',
-      buttons: ['Release Notes', 'OK'],
+      message: `Coral ${version} isn't available yet`,
+      detail: 'This update is still being prepared. Check back in a few minutes.',
+      buttons: ['Release notes', 'OK'],
       defaultId: 1,
       cancelId: 1,
     })
@@ -173,26 +173,29 @@ const prompts: UpdatePrompts = {
     const { response } = await dialog.showMessageBox({
       type: 'info',
       message: `Coral ${version} is ready`,
-      detail: 'Restart Coral to update now.',
-      buttons: ['Restart to Update', 'Release Notes', 'Later'],
+      detail: 'Restart Coral to install the update.',
+      buttons: ['Restart to update', 'Release notes', 'Later'],
       defaultId: 0,
       cancelId: 2,
     })
     if (response === 1) openReleaseNotes(version)
     return response === 0
   },
-  failed: async (step, error) => {
+  failed: async (step) => {
     await dialog.showMessageBox({
       type: 'error',
       message: STEP_FAILURES[step],
-      detail: `${error instanceof Error ? error.message : String(error)}\n\nTry again later.`,
+      detail:
+        step === 'install'
+          ? 'Close Coral and try again later.'
+          : 'Check your internet connection and try again later.',
     })
   },
   notifyReady: (_version, restart) => {
     if (!Notification.isSupported()) return
     const notification = new Notification({
-      title: 'Update ready',
-      body: 'Restart Coral to update now.',
+      title: 'Coral update ready',
+      body: 'Click to restart and install.',
     })
     notification.on('click', restart)
     notification.show()

@@ -21,11 +21,11 @@ export function startingPage(): string {
  * says that Coral starts again by itself; otherwise a dialog offers Restart.
  */
 export function failurePage(failure: Failure, restarting: boolean, logsDir: string): string {
-  const details = 'output' in failure ? failure.output.trim() : ''
+  const details = failureDetails(failure)
   const title = failureTitle(failure)
   const next = restarting
-    ? 'Coral starts again in a few seconds.'
-    : `Choose Restart to start Coral again. If the problem continues, send the logs in ${logsDir} to Coral support.`
+    ? 'Coral will restart automatically in a few seconds.'
+    : `Try restarting Coral. If this keeps happening, send your logs from ${logsDir} to Coral support.`
   return page(
     title,
     `<main class="failure">
@@ -38,28 +38,47 @@ ${details ? `<pre>${escapeHtml(details)}</pre>` : ''}
 }
 
 export function failureTitle(failure: Failure): string {
-  return failure.kind === 'crashed' ? 'Coral stopped' : 'Coral could not start'
+  return failure.kind === 'crashed' ? 'Coral stopped unexpectedly' : "Coral couldn't start"
 }
 
 export function failureMessage(failure: Failure): string {
   switch (failure.kind) {
     case 'port-in-use':
-      return `Port ${failure.port} is already in use. Another app is using it.`
+      return `Another app is already using port ${failure.port}.`
     case 'exited':
-      return `The ${processName(failure.process)} stopped (${exitDescription(failure.exit)}).`
+      return 'Coral stopped before it finished starting.'
     case 'crashed':
-      return `The ${processName(failure.process)} stopped unexpectedly (${exitDescription(failure.exit)}).`
+      return 'Coral ran into a problem and stopped.'
     case 'state-locked':
-      return 'Another Coral runtime still uses Coral’s data. Wait for it to stop.'
+      return 'Another copy of Coral is still closing. Wait a moment and try again.'
     case 'timeout':
-      return `The ${processName(failure.process)} did not become ready.`
+      return 'Coral took too long to start.'
     case 'error':
-      return `Coral could not prepare to start: ${failure.message}`
+      return "Coral couldn't start because of a setup problem."
+  }
+}
+
+function failureDetails(failure: Failure): string {
+  const output = 'output' in failure ? failure.output.trim() : ''
+  switch (failure.kind) {
+    case 'exited':
+    case 'crashed': {
+      const summary = `${processName(failure.process)}: ${exitDescription(failure.exit)}`
+      return output ? `${summary}\n\n${output}` : summary
+    }
+    case 'timeout':
+      return output ? `${processName(failure.process)}\n\n${output}` : processName(failure.process)
+    case 'error':
+      return failure.message
+    default:
+      return output
   }
 }
 
 function exitDescription(exit: ProcessExit): string {
-  return exit.signal ? `signal ${exit.signal}` : `exit code ${exit.code ?? 'none'}`
+  if (exit.signal) return `signal ${exit.signal}`
+  if (exit.code !== null) return `exit code ${exit.code}`
+  return 'stopped'
 }
 
 function processName(role: Role): string {

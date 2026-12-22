@@ -156,22 +156,26 @@ test('Built-in Sign-in claims the deployment, signs the Owner in, invites a pers
     async ({ page: adaPage, step }) => {
       await step('Claim the deployment from the stdout link', async () => {
         await gotoAndAssertOk(adaPage, claimURL)
-        await adaPage.getByRole('heading', { name: 'Claim Coral', exact: true }).waitFor()
+        await adaPage
+          .getByRole('heading', { name: 'Set up your Coral organization', exact: true })
+          .waitFor()
         await adaPage.getByLabel('Email', { exact: true }).fill(owner.email)
         await adaPage.getByLabel('Name', { exact: true }).fill(owner.name)
         await adaPage.getByLabel('Password', { exact: true }).fill(owner.password)
-        await adaPage.getByRole('button', { name: 'Create owner', exact: true }).click()
+        await adaPage.getByRole('button', { name: 'Create owner account', exact: true }).click()
 
         await adaPage
-          .getByRole('heading', { name: 'Your password is set', exact: true })
+          .getByRole('heading', { name: 'Your owner account is ready', exact: true })
           .waitFor(SIGN_IN_REDIRECT)
-        await adaPage.getByText('Sign in with your email and password.', { exact: true }).waitFor()
+        await adaPage
+          .getByText('Sign in with your email and password to get started.', { exact: true })
+          .waitFor()
         await adaPage.getByRole('link', { name: 'Sign in', exact: true }).waitFor()
 
         // Once claimed, the deployment retires its in-memory claim link immediately.
         const secondClaim = await adaPage.request.get(claimURL)
         expect(secondClaim.status()).toBe(400)
-        expect(await secondClaim.text()).toContain('This claim link is not valid')
+        expect(await secondClaim.text()).toContain('This setup link isn&#39;t valid')
       })
 
       await step(
@@ -270,7 +274,7 @@ test('Built-in Sign-in claims the deployment, signs the Owner in, invites a pers
         // The Credential Link is single-use.
         const reuse = await gracePage.request.get(credentialLink)
         expect(reuse.status()).toBe(400)
-        expect(await reuse.text()).toContain('This link cannot be used')
+        expect(await reuse.text()).toContain('This link is no longer valid')
       })
 
       await step('Sign in to Reef as the invited person with Member authority', async () => {

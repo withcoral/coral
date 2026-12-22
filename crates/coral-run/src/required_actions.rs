@@ -289,6 +289,35 @@ fn notification_label(label: &str, fallback: &str) -> String {
     text
 }
 
+/// Keeps a label on one line, removes invisible formatting, and bounds it to
+/// `max_chars` Unicode scalar values. Returns `None` when the cleaned text is empty.
+fn notification_title_part(label: &str, max_chars: usize) -> Option<String> {
+    let cleaned: String = label
+        .chars()
+        .filter_map(|c| match get_general_category(c) {
+            GeneralCategory::Format => None,
+            GeneralCategory::LineSeparator | GeneralCategory::ParagraphSeparator => Some(' '),
+            _ => Some(c),
+        })
+        .skip_while(|c| c.is_whitespace())
+        .take(max_chars + 1)
+        .collect();
+    let trimmed = cleaned.trim_end();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.chars().count() > max_chars {
+        let mut truncated: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+        while truncated.ends_with(char::is_whitespace) {
+            truncated.pop();
+        }
+        truncated.push('…');
+        Some(truncated)
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
 #[derive(Clone, Copy)]
 struct NotificationSource<'a> {
     workspace_id: &'a WorkspaceId,
@@ -302,37 +331,50 @@ fn notification(
     action: &ActionSummary,
     source: NotificationSource<'_>,
 ) -> RequiredActionNotification {
-    let provider_label = notification_label(
-        action.provider_label.as_deref().unwrap_or_default(),
-        "Unavailable provider",
-    );
-    let workspace = notification_label(source.workspace_label, "Unavailable workspace");
+    const MAX_TITLE_CHARS: usize = 39;
+    let raw_provider = action.provider_label.as_deref().unwrap_or_default();
+    let provider_label = notification_label(raw_provider, "Provider");
+    let workspace = notification_label(source.workspace_label, "Workspace");
     let (title, body, action_path) = match &action.request {
         RequiredActionRequest::InvocationApproval(id) => {
+            const AGENT_SUFFIX: &str = " needs approval";
             let title = match source.principal {
-                PrincipalKind::User => "Approve a tool call".to_owned(),
+                PrincipalKind::User => "Approve tool call".to_owned(),
                 PrincipalKind::Agent => {
-                    let agent = notification_label(
-                        source.agent_label.unwrap_or_default(),
-                        "Unavailable agent",
-                    );
-                    format!("{agent} needs approval")
+                    let max_agent = MAX_TITLE_CHARS - AGENT_SUFFIX.chars().count();
+                    match notification_title_part(source.agent_label.unwrap_or_default(), max_agent)
+                    {
+                        Some(agent) => format!("{agent}{AGENT_SUFFIX}"),
+                        None => "An agent needs approval".to_owned(),
+                    }
                 }
             };
+            let tool = action
+                .call_path
+                .strip_prefix("coral.providers.")
+                .unwrap_or(&action.call_path);
             (
                 title,
                 format!(
                     "{provider_label}: {} · {workspace}",
-                    notification_label(&action.call_path, "Unavailable tool")
+                    notification_label(tool, "tool call")
                 ),
                 approval_path(source.workspace_id, id),
             )
         }
-        RequiredActionRequest::AccountConnection(_) => (
-            format!("Connect your {provider_label} account"),
-            workspace,
-            account_path(source.workspace_id, source.provider),
-        ),
+        RequiredActionRequest::AccountConnection(_) => {
+            const CONNECT_PREFIX: &str = "Connect ";
+            let max_provider = MAX_TITLE_CHARS - CONNECT_PREFIX.chars().count();
+            let title = match notification_title_part(raw_provider, max_provider) {
+                Some(provider) => format!("{CONNECT_PREFIX}{provider}"),
+                None => "Connect an account".to_owned(),
+            };
+            (
+                title,
+                format!("In {workspace}"),
+                account_path(source.workspace_id, source.provider),
+            )
+        }
     };
     RequiredActionNotification {
         id: format!("{}/{}", source.workspace_id, action.request),

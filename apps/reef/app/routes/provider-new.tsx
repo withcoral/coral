@@ -36,7 +36,7 @@ async function resolveScope(
     ownerOnly: true,
   })
   if (w.state !== 'active' && !options.recovery)
-    throw new Response('Restore the workspace before you add a provider.', { status: 409 })
+    throw new Response('To add a provider, restore this workspace first.', { status: 409 })
   return {
     api,
     workspace: w,

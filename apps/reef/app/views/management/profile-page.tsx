@@ -95,7 +95,7 @@ export function ProfilePage({ displayName, email, form, result }: ProfilePagePro
         </nameFetcher.Form>
       </Card.Card>
 
-      <Card.Card title="Email" description="An organization owner can change your email.">
+      <Card.Card title="Email" description="To change your email, ask an organization owner.">
         <Typography.Body as="p" className={styles.identity}>
           {email}
         </Typography.Body>
@@ -103,7 +103,7 @@ export function ProfilePage({ displayName, email, form, result }: ProfilePagePro
 
       <Card.Card
         title="Password"
-        description="Change the password you use to sign in. Every other connected client signs in again."
+        description="Change your sign-in password. Your other devices and clients will need to sign in again."
         action={
           <Form method="post" reloadDocument>
             <input name="csrf" type="hidden" value={form.csrf} />

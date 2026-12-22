@@ -33,7 +33,7 @@ function Theme() {
     () => 'system' as const,
   )
   return (
-    <Section title="Theme" level={3} description="Choose System to match your device’s theme.">
+    <Section title="Theme" level={3} description="To match your device's theme, choose System.">
       <Radio.Group<typeof themePreference>
         aria-label="Theme"
         layout="columns"

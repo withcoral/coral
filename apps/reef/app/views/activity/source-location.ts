@@ -44,13 +44,13 @@ export function sourceDocumentsFor(context: RunDetail): SourceDocument[] {
     },
     ...context.linkedPrivateTools.map((linked) => ({
       id: privateToolDocumentId(linked.privateTool),
-      label: `Private tool snapshot: ${linked.path}`,
+      label: `Private tool: ${linked.path}`,
       code: linked.source,
       fileName: `${linked.path}.ts`,
     })),
     ...context.linkedSharedTools.map((linked) => ({
       id: sharedToolDocumentId(linked.sharedTool),
-      label: `Shared tool snapshot: ${linked.path}, revision ${linked.revision}`,
+      label: `Shared tool: ${linked.path} (revision ${linked.revision})`,
       code: linked.source,
       fileName: `${linked.path}.ts`,
     })),

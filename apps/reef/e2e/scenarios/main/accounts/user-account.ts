@@ -77,7 +77,7 @@ export async function separateUserAccount(choice: 'connect' | 'retry', context: 
         await confirmConfiguration(page)
         await signInToReadTools(page)
         await approveConsent()
-        await page.getByText('Coral cannot read the tools', { exact: true }).waitFor()
+        await page.getByText("Couldn't load tools", { exact: true }).waitFor()
         upstream.knobs.discoveryBroken = false
         await page.getByRole('button', { name: 'Try again', exact: true }).click()
         const setupName = `workspaces/${workspace}/providerSetups/${new URL(page.url()).searchParams.get('setup')}`

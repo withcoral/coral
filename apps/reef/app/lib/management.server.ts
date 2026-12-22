@@ -126,7 +126,8 @@ export async function mutationForm(request: Request, context: Readonly<RouterCon
   const auth = context.get(requestAuthContext)
   const form =
     auth.mode === 'required' ? await readCsrfValidatedForm(request, config, auth.session) : null
-  if (!form) throw new Response('Invalid CSRF token', { status: 403 })
+  if (!form)
+    throw new Response('Your session check failed. Reload the page and try again.', { status: 403 })
   return form
 }
 /** One text field of a form, of at most `max` characters. */
@@ -143,7 +144,7 @@ export function membershipRole(value: string): WorkspaceRole {
     case 'member':
       return WorkspaceRole.MEMBER
     default:
-      throw new Response('Invalid Membership role', { status: 400 })
+      throw new Response('Choose a valid workspace role.', { status: 400 })
   }
 }
 export function agentState(value: string): AgentState {
@@ -153,7 +154,7 @@ export function agentState(value: string): AgentState {
     case 'disabled':
       return AgentState.DISABLED
     default:
-      throw new Response('Invalid Agent state', { status: 400 })
+      throw new Response('Choose a valid agent status.', { status: 400 })
   }
 }
 // A malformed identifier in the URL names nothing, so it reads as not found
@@ -188,16 +189,17 @@ const coralStatuses: Partial<Record<Code, number>> = {
 }
 
 const errorMessages: Partial<Record<Code, string>> = {
-  [Code.NotFound]: 'This item does not exist.',
+  [Code.NotFound]: "Couldn't find what you're looking for.",
   [Code.AlreadyExists]:
-    'This person is already a member. Use their actions menu to change their role.',
-  [Code.PermissionDenied]: 'You do not have permission for this action.',
+    'This person is already a member. To change their role, use their actions menu.',
+  [Code.PermissionDenied]: "You don't have permission for this action.",
   [Code.Unauthenticated]: 'Sign in again to continue.',
-  [Code.Aborted]: 'This item changed. Reload the page. Review the changes before you try again.',
-  [Code.InvalidArgument]: 'Check the form fields.',
-  [Code.ResourceExhausted]: 'Wait a moment. Then try again.',
+  [Code.Aborted]:
+    'Someone else updated this. Reload the page to see the latest changes before trying again.',
+  [Code.InvalidArgument]: 'Check the highlighted fields and try again.',
+  [Code.ResourceExhausted]: 'Too many requests. Wait a moment and try again.',
   [Code.FailedPrecondition]:
-    'The current settings do not allow this change. Reload the page. Check the settings before you try again.',
+    "Current settings don't allow this change. Reload the page to review them before trying again.",
 }
 
 /**
@@ -214,7 +216,10 @@ export function coralErrorStatus(error: unknown, options: { logDefect?: string }
 }
 
 function coralErrorMessage(error: unknown): string {
-  return (error instanceof ConnectError && errorMessages[error.code]) || 'Coral is not available.'
+  return (
+    (error instanceof ConnectError && errorMessages[error.code]) ||
+    'Coral is temporarily unavailable. Try again in a moment.'
+  )
 }
 
 export function managementFailure(error: unknown): never {
@@ -228,7 +233,7 @@ export function managementFailure(error: unknown): never {
  */
 export function failureReason(
   error: unknown,
-  tool = 'Coral could not apply this change. ',
+  tool = "Couldn't complete this action. ",
   notFoundMessage?: string,
 ): [status: number, message: string] {
   const status = coralErrorStatus(error, { logDefect: 'Unexpected failure in a Reef action:' })
@@ -239,31 +244,31 @@ export function failureReason(
     return [
       409,
       reason === 'payment_required'
-        ? `Ask an organization owner to update payment details at ${destination} to resume program runs.`
-        : `Ask an organization owner to increase or remove the monthly overage limit at ${destination} to resume program runs.`,
+        ? `To resume runs, ask an organization owner to update payment details in Billing (${destination}).`
+        : `To resume runs, ask an organization owner to raise or remove the monthly overage limit in Billing (${destination}).`,
     ]
   }
   const reasons: Record<string, string> = {
-    AMBIGUOUS_EMAIL: 'More than one person matches this email. Coral granted no access.',
-    WORKSPACE_ARCHIVED: 'This workspace is archived. Restore it before you make changes.',
-    LAST_WORKSPACE_OWNER: 'This workspace must keep one owner. Assign another owner first.',
+    AMBIGUOUS_EMAIL:
+      'Multiple people share this email, so no access was granted. Contact your administrator.',
+    WORKSPACE_ARCHIVED: 'This workspace is archived. To make changes, restore it first.',
+    LAST_WORKSPACE_OWNER: 'This workspace needs at least one owner. Assign another owner first.',
     LAST_ORGANIZATION_OWNER:
-      'This organization must keep one enabled owner. Assign another owner first.',
+      'This organization needs at least one active owner. Assign another owner first.',
     OWNER_TRANSFER_REQUIRED:
-      'This person is the only owner of a workspace. Choose a person to take over their workspaces.',
+      'This person is the sole owner of at least one workspace. Choose a new owner first.',
     OWNER_TARGET_NOT_ENABLED:
-      'This person does not have an enabled organization membership. Choose another person.',
+      "This person's organization membership isn't active. Choose someone else.",
     MEMBER_TARGET_NOT_ENABLED:
-      'This person does not have an enabled organization membership. Choose another person.',
+      "This person's organization membership isn't active. Choose someone else.",
     SECRET_STORE_NOT_DEFINED:
-      'You cannot grant this secret store, because config.toml does not define it. Refresh this page.',
-    NOT_ALLOWED_BY_SIGN_IN: 'Your sign-in settings do not allow this action. Reload the page.',
-    DIRECTORY_RATE_LIMITED:
-      'The external directory has too many requests. Wait a moment. Then try again.',
-    REQUEST_ALREADY_APPLIED:
-      'Coral already applied this request. Check the current list before you start another action.',
-    CLOUD_BILLING_CONFLICT: 'Reload the page to get the latest billing settings.',
-    CLOUD_RATE_LIMITED: 'Wait a moment before you send another billing request.',
+      'This secret store is no longer configured. Reload the page to see current stores.',
+    NOT_ALLOWED_BY_SIGN_IN:
+      "This action isn't available with your current sign-in settings. Reload the page.",
+    DIRECTORY_RATE_LIMITED: 'Your directory is busy right now. Wait a moment and try again.',
+    REQUEST_ALREADY_APPLIED: 'This change was already applied. Check the list before trying again.',
+    CLOUD_BILLING_CONFLICT: 'Billing settings changed. Reload the page to see the latest details.',
+    CLOUD_RATE_LIMITED: 'Too many billing requests. Wait a moment and try again.',
   }
   return [
     status,
@@ -274,7 +279,7 @@ export function failureReason(
 }
 export function actionFailure(
   error: unknown,
-  tool = 'Coral could not apply this change. ',
+  tool = "Couldn't complete this action. ",
   notFoundMessage?: string,
 ) {
   const [status, message] = failureReason(error, tool, notFoundMessage)

@@ -154,7 +154,7 @@ export function ExecutionSourceSplit({
           percent={splitRatio * 100}
         />
         <section
-          aria-label="Accepted source"
+          aria-label="Program source"
           className={beside ? styles.sourceColumn : styles.sourcePane}
           style={{ flexGrow: 1 - splitRatio, flexBasis: 0 }}
         >

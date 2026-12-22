@@ -161,7 +161,7 @@ export function AddProviderLauncher({
               popup.current?.querySelector<HTMLInputElement>('input[type="search"]') ?? true
             }
           >
-            <Dialog.Title>Add a provider</Dialog.Title>
+            <Dialog.Title>Add provider</Dialog.Title>
             {/* Only a scope whose dialog carries a fact nothing below it states.
                 The field names the formats it takes and the catalog heads
                 itself, so the Workspace dialog says neither again. */}

@@ -77,9 +77,9 @@ export async function desktopNotifications({
 function showNotificationHelp() {
   void dialog.showMessageBox({
     type: 'info',
-    message: 'A notification could not be shown',
+    message: "Coral couldn't show a notification",
     detail:
-      'Allow notifications for Coral in your system settings. Check that Do Not Disturb is off.',
+      'To get Coral alerts, allow notifications for Coral in system settings and turn off Do Not Disturb.',
     buttons: ['OK'],
   })
 }

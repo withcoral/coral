@@ -190,21 +190,19 @@ it('highlights the stored tool line and shows the tool and the program in format
     </ExecutionSourceSplit>
   )
   const { rerender } = render(split(log))
-  expect(screen.getByText('Private tool snapshot: billing.notify')).toBeInTheDocument()
+  expect(screen.getByText('Private tool: billing.notify')).toBeInTheDocument()
   expect(screen.getByRole('status')).toHaveTextContent('Line 2')
   // Every source opens formatted whenever Prettier changes it, with the stored line mapped.
-  const toggle = await screen.findByRole('button', { name: 'Pretty-print source', pressed: true })
+  const toggle = await screen.findByRole('button', { name: 'Format code', pressed: true })
   expect(toggle).toBeEnabled()
   expect(document.body).toHaveTextContent('console.log("sent");')
   await userEvent.click(toggle)
-  expect(screen.getByRole('button', { name: 'Pretty-print source', pressed: false })).toBeEnabled()
+  expect(screen.getByRole('button', { name: 'Format code', pressed: false })).toBeEnabled()
 
   // The tool's choice must not carry over to the one-line program.
   rerender(split(null))
-  expect(
-    await screen.findByRole('button', { name: 'Pretty-print source', pressed: true }),
-  ).toBeEnabled()
-  expect(screen.getByRole('region', { name: 'Accepted source' })).toHaveTextContent('const x = 1;')
+  expect(await screen.findByRole('button', { name: 'Format code', pressed: true })).toBeEnabled()
+  expect(screen.getByRole('region', { name: 'Program source' })).toHaveTextContent('const x = 1;')
 })
 
 // Catches: a tool, log or emission with no stored location shown without saying so,
@@ -256,11 +254,11 @@ it('toggles formatting without losing the selected call or changing the copied s
     },
   })
 
-  const pane = screen.getByRole('region', { name: 'Accepted source' })
-  const toggle = await screen.findByRole('button', { name: 'Pretty-print source', pressed: true })
+  const pane = screen.getByRole('region', { name: 'Program source' })
+  const toggle = await screen.findByRole('button', { name: 'Format code', pressed: true })
   expect(screen.getByRole('status')).toHaveTextContent('Line 2')
   expect(pane).toHaveTextContent('mail.send({ token })')
-  await user.click(screen.getByRole('button', { name: 'Copy Accepted source' }))
+  await user.click(screen.getByRole('button', { name: 'Copy Program source' }))
   expect(writeText).toHaveBeenCalledWith(source)
 
   await user.click(toggle)
@@ -268,12 +266,12 @@ it('toggles formatting without losing the selected call or changing the copied s
   expect(screen.getByRole('status')).toHaveTextContent('Line 1')
   expect(pane).toHaveTextContent(source)
 
-  await user.click(screen.getByRole('button', { name: 'Expand Accepted source' }))
-  const dialog = within(await screen.findByRole('dialog', { name: 'Accepted source' }))
-  const find = dialog.getByRole('searchbox', { name: 'Find in Accepted source' })
+  await user.click(screen.getByRole('button', { name: 'Expand Program source' }))
+  const dialog = within(await screen.findByRole('dialog', { name: 'Program source' }))
+  const find = dialog.getByRole('searchbox', { name: 'Find in Program source' })
   await user.type(find, 'token=')
   expect(dialog.getByText('1 of 1')).toBeInTheDocument()
-  await user.click(dialog.getByRole('button', { name: 'Pretty-print source', pressed: false }))
+  await user.click(dialog.getByRole('button', { name: 'Format code', pressed: false }))
   expect(await dialog.findByText('No matches')).toBeInTheDocument()
   expect(dialog.getByText('Line 2')).toBeInTheDocument()
   // The dialog starts with the pane's view but leaves the pane untouched.

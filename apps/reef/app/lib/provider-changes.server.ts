@@ -71,8 +71,8 @@ export async function applyProviderChange(
           error: null,
           message:
             intent === 'disableProvider'
-              ? 'Provider disabled. Coral blocks unsent tool calls. Calls already sent can finish.'
-              : 'Provider enabled. Other access restrictions still apply.',
+              ? 'Provider disabled. Calls already sent can finish, and new calls are blocked.'
+              : 'Provider enabled.',
         })
       }
       case 'removeProvider': {
@@ -130,17 +130,17 @@ export async function applyProviderChange(
       error.rawMessage === 'INVALID_PROVIDER_INPUT'
     )
       return data(
-        { error: `Coral cannot use this file as an icon. ${PROVIDER_ICON_RULE}` },
+        { error: `Couldn't use this file as an icon. ${PROVIDER_ICON_RULE}` },
         { status: 400 },
       )
     const failures: Record<string, string> = {
-      renameProvider: 'Coral could not change the provider name. ',
-      setProviderIcon: 'Coral could not save the icon. ',
-      deleteProviderIcon: 'Coral could not remove the icon. ',
-      disableProvider: 'Coral could not disable the provider. ',
-      enableProvider: 'Coral could not enable the provider. ',
-      removeProvider: 'Coral could not remove the provider. ',
-      policy: 'Coral could not save tool policy. ',
+      renameProvider: "Couldn't rename the provider. ",
+      setProviderIcon: "Couldn't save the icon. ",
+      deleteProviderIcon: "Couldn't remove the icon. ",
+      disableProvider: "Couldn't disable the provider. ",
+      enableProvider: "Couldn't enable the provider. ",
+      removeProvider: "Couldn't remove the provider. ",
+      policy: "Couldn't save tool policy. ",
     }
     return providerFailure(error, failures[intent])
   }
@@ -234,6 +234,6 @@ async function currentBlockers(api: ManagementApi, workspace: string, providers:
 }
 
 function failureReason(error: unknown) {
-  const failure = providerFailure(error, 'Coral could not save tool policy. ')
-  return failure.data.error ?? 'Coral could not save tool policy.'
+  const failure = providerFailure(error, "Couldn't save tool policy. ")
+  return failure.data.error ?? "Couldn't save tool policy."
 }

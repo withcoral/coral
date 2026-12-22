@@ -296,7 +296,7 @@ function selection(
       })
       const drawer = within(dialog)
       await expectOwnHeader(dialog, title)
-      const pane = within(drawer.getByRole('region', { name: 'Accepted source' }))
+      const pane = within(drawer.getByRole('region', { name: 'Program source' }))
       if (documentLabel) await expect(pane.getByText(documentLabel)).toBeVisible()
       await waitFor(() => expect(highlighted(dialog)).toEqual(expected))
       if (expected.length) {
@@ -322,7 +322,7 @@ export const RecordWithoutLocation = selection(legacySend.name, 'mail.send', pro
 export const PrivateToolCall = selection(
   archived.name,
   'mail.archive',
-  'Private tool snapshot: billing.notify',
+  'Private tool: billing.notify',
   [2],
 )
 export const ConsoleLog = selection(`${runName}/events/7`, 'console.info #7', program, [129])
@@ -343,7 +343,7 @@ export const SameRunNavigation: Story = {
       name: 'Activity details',
     })
     const drawer = within(dialog)
-    const sourcePane = drawer.getByRole('region', { name: 'Accepted source' })
+    const sourcePane = drawer.getByRole('region', { name: 'Program source' })
     const detail = drawer.getByRole('region', { name: 'Selected record' })
     const width = (element: Element) => element.getBoundingClientRect().width
     const separator = drawer.getByRole('separator', { name: 'Resize detail and source panes' })
@@ -422,7 +422,7 @@ export const SameRunNavigation: Story = {
 async function openDrawerSource(canvasElement: HTMLElement) {
   const page = within(canvasElement.ownerDocument.body)
   const dialog = await page.findByRole('region', { name: 'Activity details' })
-  const pane = within(dialog).getByRole('region', { name: 'Accepted source' })
+  const pane = within(dialog).getByRole('region', { name: 'Program source' })
   return { page, dialog, pane }
 }
 
@@ -455,11 +455,11 @@ export const ExpandsTheSource: Story = {
     detail.scrollTop = 40
     await waitFor(() => expect(detail.scrollTop).toBe(40))
 
-    const expand = within(pane).getByRole('button', { name: 'Expand Accepted source' })
+    const expand = within(pane).getByRole('button', { name: 'Expand Program source' })
     await userEvent.click(expand)
-    const expanded = await page.findByRole('dialog', { name: 'Accepted source' })
+    const expanded = await page.findByRole('dialog', { name: 'Program source' })
     // Wax's header: the title at the left, its close control at the top right.
-    const title = within(expanded).getByRole('heading', { name: 'Accepted source' })
+    const title = within(expanded).getByRole('heading', { name: 'Program source' })
     const close = within(expanded).getByRole('button', { name: 'Close' })
     await expect(title.closest('header')).toContainElement(close)
     await expect(title.getBoundingClientRect().left).toBeLessThan(
@@ -482,7 +482,7 @@ export const ExpandsTheSource: Story = {
     })
 
     await userEvent.keyboard('{Escape}')
-    await waitFor(() => expect(page.queryByRole('dialog', { name: 'Accepted source' })).toBeNull())
+    await waitFor(() => expect(page.queryByRole('dialog', { name: 'Program source' })).toBeNull())
     await waitFor(() => expect(expand).toHaveFocus())
     await expect(pane.querySelector('pre')).toBe(code)
     await expect(viewport.scrollTop).toBe(200)
@@ -534,13 +534,13 @@ function copiesAndDownloads(record: string, title: string, code: string, fileNam
 }
 export const CopiesAndDownloadsTheProgram = copiesAndDownloads(
   laterSend.name,
-  'Accepted source',
+  'Program source',
   source,
   'program-reminder-batch.ts',
 )
 export const CopiesAndDownloadsASnapshot = copiesAndDownloads(
   archived.name,
-  'Private tool snapshot: billing.notify',
+  'Private tool: billing.notify',
   snapshot,
   'billing.notify.ts',
 )
@@ -575,10 +575,10 @@ export const FindsALateMatchInTheSource: Story = {
     // Inline, the pane keeps only its compact actions.
     await expect(within(pane).queryByRole('searchbox')).toBeNull()
 
-    const expand = within(pane).getByRole('button', { name: 'Expand Accepted source' })
+    const expand = within(pane).getByRole('button', { name: 'Expand Program source' })
     await userEvent.click(expand)
-    const expanded = await page.findByRole('dialog', { name: 'Accepted source' })
-    const find = within(expanded).getByRole('searchbox', { name: 'Find in Accepted source' })
+    const expanded = await page.findByRole('dialog', { name: 'Program source' })
+    const find = within(expanded).getByRole('searchbox', { name: 'Find in Program source' })
     await userEvent.type(find, 'batch note 59')
     const status = within(expanded).getByText(/of 2$/)
     await expect(status).toHaveTextContent('1 of 2')
@@ -613,7 +613,7 @@ export const FindsALateMatchInTheSource: Story = {
     await expect(status).toHaveTextContent('2 of 2')
 
     await userEvent.keyboard('{Escape}')
-    await waitFor(() => expect(page.queryByRole('dialog', { name: 'Accepted source' })).toBeNull())
+    await waitFor(() => expect(page.queryByRole('dialog', { name: 'Program source' })).toBeNull())
     await waitFor(() => expect(expand).toHaveFocus())
     await expect(viewport.scrollTop).toBe(120)
     await expect(separator).toHaveAttribute('aria-valuenow', split!)

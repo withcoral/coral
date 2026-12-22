@@ -22,9 +22,7 @@ test('An unread MCP catalog stays unknown; a discovered empty catalog shows zero
       expect(await page.getByText('No tools found', { exact: true }).count()).toBe(0)
       expect(upstream.counts.discovery).toBe(0)
       await confirmConfiguration(page, 'Bearer token')
-      await page
-        .getByRole('button', { name: 'Enter a token to read the tools', exact: true })
-        .waitFor()
+      await page.getByRole('button', { name: 'Enter token to list tools', exact: true }).waitFor()
       expect(await page.getByText('No tools found', { exact: true }).count()).toBe(0)
     })
     await step('Show the known empty result, including after reload', async () => {

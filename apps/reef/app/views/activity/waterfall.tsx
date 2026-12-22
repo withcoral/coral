@@ -75,26 +75,23 @@ function useNow(ticking: boolean) {
 const starts = {
   task: 'Start',
   tool: 'Start',
-  run: 'Start (acceptance)',
-  invocation: 'Start (admission)',
+  run: 'Accepted',
+  invocation: 'Started',
 } as const
 
 /** A record's exact timing, as its bar says it on hover. */
 function timingTitle({ row, start, end, wait }: WaterfallRecord) {
   const parts = [`${starts[row.kind]}: ${utcClock(start)} UTC.`]
   if (end.kind === 'ended') {
-    const nanos =
-      'durationNanos' in row ? ` (${BigInt(row.durationNanos).toLocaleString('en-US')} ns)` : ''
-    parts.push(
-      `End: ${utcClock(end.at)} UTC.`,
-      `Duration: ${preciseDuration(end.at - start)}${nanos}.`,
-    )
-  } else parts.push(end.kind === 'ongoing' ? 'In progress.' : 'No recorded end.')
+    parts.push(`End: ${utcClock(end.at)} UTC.`, `Duration: ${preciseDuration(end.at - start)}.`)
+  } else parts.push(end.kind === 'ongoing' ? 'In progress.' : 'End time unknown.')
   if (wait)
     parts.push(
       wait.to === null
-        ? 'It waits before dispatch.'
-        : `Wait before dispatch: ${preciseDuration(wait.to - wait.from)}.`,
+        ? 'Waiting to be sent.'
+        : row.kind === 'invocation' && !row.dispatchedAt
+          ? `Waited before ending: ${preciseDuration(wait.to - wait.from)}.`
+          : `Waited before sending: ${preciseDuration(wait.to - wait.from)}.`,
     )
   return parts.join(' ')
 }
@@ -457,7 +454,7 @@ function GapRow({
       <Table.Cell fullWidth={!loading} ref={cell}>
         <Table.Record depth={gap.depth}>
           {reason === 'unavailable' ? (
-            'This history is unavailable.'
+            "Couldn't load these records."
           ) : (
             // The line above the table says that records load. A record whose children no
             // read has counted yet says it again only to a reader of its rows.
@@ -1063,7 +1060,7 @@ export function Waterfall({
           <Table.Body>
             {!shown && (
               <Table.Status>
-                <Typography.Body>This history is unavailable.</Typography.Body>
+                <Typography.Body>Activity history is unavailable.</Typography.Body>
               </Table.Status>
             )}
             {shown && (
@@ -1088,7 +1085,7 @@ const estimateRowHeight = () => 33
 function ReadFailed({ retry }: { retry?: () => void }) {
   return (
     <Typography.BodySmall role="alert">
-      The records did not load.{' '}
+      Couldn't load records.{' '}
       <Button.TextButton size="22" variant="link" onClick={retry}>
         Try again
       </Button.TextButton>
@@ -1148,7 +1145,7 @@ function MinimapStrip({
         overviewText(counts, complete),
         folded && 'Call time compresses long gaps between records.',
         // A drag moves only time. A click or a key also scrolls the rows.
-        'Click the window, or move it with the keyboard, to scroll the rows to its activity.',
+        'To jump to activity in this range, click the window or move it with the keyboard.',
       ]
         .filter(Boolean)
         .join(' ')}
@@ -1198,12 +1195,12 @@ function overviewText(
   { runs, others, failed, ongoing, unknownEnds }: OverviewCounts,
   complete: boolean,
 ) {
-  const records = `${plural(runs, 'run', 'runs')} and ${plural(others, 'other top-level record', 'other top-level records')}`
+  const records = `${plural(runs, 'run', 'runs')} and ${plural(others, 'other record', 'other records')}`
   return [
     complete ? `${records}.` : `${records} loaded so far.`,
     failed ? `${failed.toLocaleString('en-US')} failed.` : '',
     ongoing ? `${ongoing.toLocaleString('en-US')} in progress.` : '',
-    unknownEnds ? `${plural(unknownEnds, 'has', 'have')} no recorded end.` : '',
+    unknownEnds ? `${plural(unknownEnds, 'is', 'are')} missing an end time.` : '',
   ]
     .filter(Boolean)
     .join(' ')

@@ -206,7 +206,7 @@ it('rolls back registration if the browser cannot save the switch', async () => 
 
 it('explains missing Web Push support before asking for permission', () => {
   vi.stubGlobal('PushManager', undefined)
-  expect(unavailability()?.unavailable).toBe('This browser does not support Web Push.')
+  expect(unavailability()?.unavailable).toBe("This browser doesn't support notifications.")
   expect(Notification.requestPermission).not.toHaveBeenCalled()
 })
 
@@ -221,7 +221,7 @@ it.each(['AbortError', 'NotSupportedError'])(
     const attempt = enableNotifications(user, csrf, key)
     await expect(attempt).rejects.toThrow(PushRefusal)
     await expect(attempt).rejects.toThrow(
-      'Web Push is unavailable in this browser. Try another browser.',
+      "Notifications aren't available in this browser. Try another browser.",
     )
     expect(enabledFor(user)).toBe(false)
     expect(resource).not.toHaveBeenCalled()
@@ -335,9 +335,9 @@ const iPhone = (os: string) =>
   `Mozilla/5.0 (iPhone; CPU iPhone OS ${os} like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1`
 const iPadAsMac = (safari: string) =>
   `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/${safari} Safari/605.1.15`
-const install = 'Add Coral to your Home Screen to get notifications.'
-const update = 'You need iOS or iPadOS 16.4 or later to get notifications.'
-const unsupported = 'This browser does not support Web Push.'
+const install = 'To get notifications, add Coral to your Home Screen.'
+const update = 'To get notifications, update to iOS or iPadOS 16.4 or later.'
+const unsupported = "This browser doesn't support notifications."
 
 it.each([
   ['an iPhone tab on 16.4', iPhone('16_4'), 5, false, true, install],

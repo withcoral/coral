@@ -44,7 +44,7 @@ export function AgentActivityPage({
   const fullActivity = search.get('view') === 'activity' || readsActivity(search)
   const archivedBanner = !active && (
     <ArchivedBanner workspace={w}>
-      Restore the workspace before you start new agent work.
+      To start new runs for this agent, restore this workspace.
     </ArchivedBanner>
   )
   if (fullActivity)

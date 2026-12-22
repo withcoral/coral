@@ -31,7 +31,7 @@ export default function SettingsPreferences() {
     // With sign-in off, nobody can sign in. The desktop app has its own switch.
     if (auth.mode !== 'required')
       return {
-        unavailable: 'Use Show notifications in the desktop app menu to get notifications.',
+        unavailable: 'To get notifications, turn on Show notifications in the desktop app menu.',
       }
     if (!currentUser || !csrf) return { unavailable: 'Notifications require a signed-in browser.' }
     const unavailable = unavailability()
@@ -43,7 +43,7 @@ export default function SettingsPreferences() {
         keyError:
           failure instanceof PushRefusal
             ? failure.message
-            : 'Cannot check notifications. Reload the page.',
+            : "Couldn't check notification settings. Reload the page to try again.",
       }
     }
   })
@@ -81,7 +81,7 @@ export default function SettingsPreferences() {
       setError(
         failure instanceof PushRefusal
           ? failure.message
-          : 'Cannot change notifications. Try again.',
+          : "Couldn't update notification settings. Try again.",
       )
     } finally {
       setStatus(undefined)
@@ -97,12 +97,15 @@ export default function SettingsPreferences() {
       await sendTestNotification(currentUser, csrf)
       // A page cannot see that the system blocks the browser, so the toast says where to look.
       addToast('success', {
-        title: 'Test notification sent.',
-        description:
-          'If you do not see it, allow notifications for your browser in your system settings.',
+        title: 'Test notification sent',
+        description: "If it doesn't appear, allow browser notifications in your system settings.",
       })
     } catch (failure) {
-      setError(failure instanceof PushRefusal ? failure.message : 'Cannot confirm the test result.')
+      setError(
+        failure instanceof PushRefusal
+          ? failure.message
+          : "Couldn't confirm whether the test notification was sent. Try again.",
+      )
     } finally {
       setStatus(undefined)
       refresh()

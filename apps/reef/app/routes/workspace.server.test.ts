@@ -102,7 +102,7 @@ it('shows an owner the granted secret stores and why Coral cannot read them', as
   expect(result.data.secretStores).toEqual([
     { name: 'platform', blockers: [] },
     { name: 'licensed', blockers: ['Needs Enterprise'] },
-    { name: 'removed', blockers: ['Removed from config'] },
+    { name: 'removed', blockers: ['No longer configured'] },
   ])
 })
 

@@ -207,19 +207,19 @@ it.each([
     'a member',
     new ConnectError('denied', Code.PermissionDenied),
     403,
-    'You do not have permission for this action.',
+    "You don't have permission for this action.",
   ],
   [
     'a stale etag',
     new ConnectError('changed', Code.Aborted),
     409,
-    'This item changed. Reload the page.',
+    'Someone else updated this. Reload the page',
   ],
 ])('reports the refusal of %s', async (_, error, status, reason) => {
   serve({ mutationError: error })
   const result = await submit({ intent: 'archive' })
   expect(result).toMatchObject({ init: { status } })
   expect((result as { data: { error: string } }).data.error).toMatch(
-    new RegExp(`^Coral could not archive the workspace\\. .*${reason.replace(/\./g, '\\.')}`),
+    new RegExp(`^Couldn't archive the workspace\\. .*${reason.replace(/\./g, '\\.')}`),
   )
 })

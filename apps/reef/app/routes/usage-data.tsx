@@ -36,7 +36,7 @@ export async function action({ request, context }: Route.ActionArgs) {
     await management(context).usageData.setUsageDataSharing({ sharing: sharing === 'on' })
     return data({ error: null })
   } catch (error) {
-    return actionFailure(error, 'Coral could not change usage data sharing. ')
+    return actionFailure(error, "Couldn't update usage data sharing. ")
   }
 }
 

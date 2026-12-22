@@ -212,7 +212,7 @@ export const TeamFreeTrialSelfServe: Story = {
     await expect(canvas.getByText('Payment: Card')).toBeVisible()
     await expect(canvas.getByText('1,200 of 25,000 included runs used')).toBeVisible()
     await expect(
-      canvas.getByText('Overage has no limit. Set a limit to cap your monthly bill.'),
+      canvas.getByText('No overage limit. To cap your monthly bill, set a limit.'),
     ).toBeVisible()
     await expect(canvas.getByRole('button', { name: 'Set overage limit' })).toBeVisible()
     await expect(canvas.getByRole('progressbar', { name: 'Included runs used' })).toHaveAttribute(
@@ -516,7 +516,9 @@ export const EnterpriseScheduledDowngrade: Story = {
     await expect(canvas.getByText('Switches to Team ($99/month) on Jan 10, 2027.')).toBeVisible()
     await expect(canvas.getByText('$0 limit')).toBeVisible()
     await expect(
-      canvas.getByText('The limit pauses new runs. Raise or remove the limit to resume.'),
+      canvas.getByText(
+        'Monthly overage limit reached. To resume new runs, raise or remove the limit.',
+      ),
     ).toBeVisible()
     await expect(canvas.getByRole('button', { name: 'Remove limit' })).toBeVisible()
     await expect(canvas.getByRole('button', { name: 'Keep Business' })).toBeVisible()
@@ -627,7 +629,9 @@ export const BusinessOverageLimitReached: Story = {
       '10000',
     )
     await expect(
-      canvas.getByText('The limit pauses new runs. Raise or remove the limit to resume.'),
+      canvas.getByText(
+        'Monthly overage limit reached. To resume new runs, raise or remove the limit.',
+      ),
     ).toBeVisible()
   },
 }
@@ -659,7 +663,7 @@ export const PausedBannerOwnerPaymentRequired: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     await expect(canvas.getByRole('alert')).toHaveTextContent(
-      'Program runs are paused: payment required',
+      'Runs are paused until you update your payment method',
     )
     await expect(canvas.getByRole('button', { name: 'Update payment in Stripe' })).toBeVisible()
   },
@@ -672,10 +676,10 @@ export const PausedBannerOwnerSpendLimitReached: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     await expect(
-      canvas.getByText('Program runs are paused: monthly overage limit reached'),
+      canvas.getByText('Runs are paused because you reached your monthly overage limit'),
     ).toBeVisible()
     await expect(
-      canvas.getByText('Increase or remove your monthly overage limit to resume program runs.'),
+      canvas.getByText('To resume runs, raise or remove your monthly overage limit.'),
     ).toBeVisible()
     const link = canvas.getByRole('link', { name: 'Adjust overage limit' })
     await expect(link).toHaveAttribute('href', '/organization/billing#spend-limit')
@@ -690,7 +694,7 @@ export const PausedBannerMemberReadOnly: Story = {
     const canvas = within(canvasElement)
     await expect(
       canvas.getByText(
-        'Ask an organization owner to update the payment method in Billing & Usage.',
+        'To resume runs, ask an organization owner to update the payment method in Billing & usage.',
       ),
     ).toBeVisible()
     expect(canvas.queryByRole('button', { name: 'Update payment in Stripe' })).toBeNull()

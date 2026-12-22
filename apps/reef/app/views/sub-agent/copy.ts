@@ -53,30 +53,30 @@ export const requestArgNames = [
 export function testOutcomeMessage(result: Exclude<ModelTestResult, { outcome: 'invalid' }>) {
   switch (result.outcome) {
     case 'answered':
-      return 'The model answered, so you can save it.'
+      return 'Connection succeeded. Ready to save.'
     case 'unreachable':
-      return 'Check the base URL and its server, which did not answer.'
+      return "Couldn't reach the server. Check the base URL and try again."
     case 'forbidden':
-      return 'Enter a different base URL, because this deployment does not permit this server.'
+      return "This server isn't allowed by your organization's network settings. Enter a different base URL."
     case 'unreadable':
-      return 'Check the protocol, because Coral cannot read the answer of this server.'
+      return "Couldn't read the server response. Check the selected protocol."
     case 'refused':
       return refusedMessage(result.status)
     case 'failed':
       return result.message
     default:
-      return 'Test the model again.'
+      return "Couldn't complete the test. Try again."
   }
 }
 
 function refusedMessage(status: number) {
   if (status === 429 || status >= 500)
-    return `Test again later, because the server answered with status ${status}.`
+    return `Server returned an error (${status}). Try again later.`
   const check =
     status === 401 || status === 403
       ? 'the API key'
       : status === 404
-        ? 'the base URL and the model name'
-        : 'the model name and the arguments'
-  return `Check ${check}, which the server refused with status ${status}.`
+        ? 'the base URL and model name'
+        : 'the model name and arguments'
+  return `Server rejected the request (${status}). Check ${check}.`
 }

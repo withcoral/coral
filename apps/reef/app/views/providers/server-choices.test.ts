@@ -159,7 +159,7 @@ describe('serverProblem', () => {
   it('requires a declared server that still exists', () => {
     expect(
       serverProblem(declared, { ...selection, url: 'https://removed.example.test' }),
-    ).toContain('no longer declares')
+    ).toContain('no longer listed')
   })
 
   it('rejects variables removed from a retained server template', () => {
@@ -213,7 +213,7 @@ describe('serverProblem', () => {
     ])
     expect(serverProblem(enumerated, selection)).toBeUndefined()
     expect(serverProblem(enumerated, { ...selection, variables: { path: 'v2' } })).toContain(
-      'Choose a value',
+      'Choose one of the allowed values',
     )
   })
 })

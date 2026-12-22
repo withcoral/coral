@@ -99,7 +99,9 @@ test('an instance recipe waits for a valid address and reads the filled source U
   render(<Stub initialEntries={['/']} />)
   const details = await screen.findByRole('dialog', { name: 'Add Instance' })
   await user.click(within(details).getByRole('button', { name: 'Connect' }))
-  expect(within(details).getByRole('alert')).toHaveTextContent('Enter the source details.')
+  expect(within(details).getByRole('alert')).toHaveTextContent(
+    'Complete all required fields above.',
+  )
   expect(read).not.toHaveBeenCalled()
   await user.type(within(details).getByLabelText('Instance URL'), 'https://tenant.example.test')
   expect(within(details).getByLabelText('MCP server URL')).toHaveValue(
