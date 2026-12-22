@@ -21,21 +21,18 @@ pub(crate) mod vector_list;
 pub(crate) use repository::{abandon_query, begin_query, end_query};
 pub(crate) use vector_list::{Distance, LexicalReason, Semantic};
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use coral_catalog::AuthoredToolKind;
 use coral_db::Transaction;
 use coral_policy::ExactToolRules;
 use coral_provider::ActiveProvider;
 use coral_tools::AuthoredToolSearchMaterial;
 use coral_workspace::{AuthenticatedPrincipal, PrincipalWorkspaceEvidence, WorkspaceId};
 
-use crate::suggestion::SuggestionPath;
 use crate::{
-    CallPath, EntityKind, Error, ExactAuthoringDescription, ProviderCallRoot, ProviderFilter,
-    RetrieverCoverage, SearchHit,
+    CallPath, EntityKind, Error, ExactAuthoringDescription, ProviderFilter, RetrieverCoverage,
+    SearchHit,
 };
 
 /// The request one retriever call serves: who asks, and in which Workspace.
@@ -210,171 +207,6 @@ pub(crate) enum Hydrated {
     Unreadable,
 }
 
-/// The owners' answers that every retriever call of one request shares: the
-/// Workspace's exact rules, its Active Providers and which of them the caller
-/// discovers, and the Authored Tools the caller can call. Each is read at most
-/// once. It holds for one read snapshot and one [`RequestContext`] only.
-#[derive(Default)]
-pub(crate) struct RequestCache {
-    rules: Option<Arc<ExactToolRules>>,
-    active_providers: Option<Arc<[Arc<ActiveProvider>]>>,
-    discoverable: HashMap<ProviderCallRoot, bool>,
-    authored_providers: HashMap<AuthoredToolKind, Option<Arc<coral_provider::Provider>>>,
-    authored_tools: HashMap<AuthoredToolKind, Arc<[AuthoredToolSearchMaterial]>>,
-    suggestion_paths: HashMap<ProviderCallRoot, Option<Arc<[SuggestionPath]>>>,
-}
-
-impl RequestCache {
-    /// The Workspace's exact Tool policy rules.
-    pub(crate) async fn rules(
-        &mut self,
-        transaction: &mut Transaction<'_>,
-        workspace_id: &WorkspaceId,
-    ) -> Result<Arc<ExactToolRules>, Error> {
-        if let Some(rules) = &self.rules {
-            return Ok(Arc::clone(rules));
-        }
-        let rules = Arc::new(
-            coral_policy::exact_tool_rules_in_transaction(transaction, workspace_id).await?,
-        );
-        self.rules = Some(Arc::clone(&rules));
-        Ok(rules)
-    }
-
-    /// The Workspace's Active Providers that are ready for the caller, cut to
-    /// the Call Root filter. Checks only the Providers the filter names. Reads
-    /// no Tool catalog, apart from the Built-in Provider's Tool identities
-    /// that reach is decided on.
-    pub(crate) async fn visible_providers(
-        &mut self,
-        transaction: &mut Transaction<'_>,
-        context: RequestContext<'_>,
-        provider_filter: &ProviderFilter,
-    ) -> Result<Vec<Arc<ActiveProvider>>, Error> {
-        let mut visible = Vec::new();
-        for provider in self
-            .active_providers(transaction, context.workspace_id)
-            .await?
-            .iter()
-        {
-            let call_root = provider.provider().call_root();
-            if !provider_filter.admits(call_root) {
-                continue;
-            }
-            let discoverable = if let Some(known) = self.discoverable.get(call_root) {
-                *known
-            } else {
-                // Boxed: the check's future is large, and every caller of the
-                // cache would hold it.
-                let discoverable = Box::pin(coral_provider::account::discoverable_in_transaction(
-                    transaction,
-                    provider,
-                    context.actor.principal(),
-                    context.authority,
-                ))
-                .await?;
-                self.discoverable.insert(call_root.clone(), discoverable);
-                discoverable
-            };
-            if discoverable {
-                visible.push(Arc::clone(provider));
-            }
-        }
-        Ok(visible)
-    }
-
-    /// The Active Provider at `call_root`, when it is ready for the caller.
-    pub(crate) async fn visible_provider(
-        &mut self,
-        transaction: &mut Transaction<'_>,
-        context: RequestContext<'_>,
-        call_root: &ProviderCallRoot,
-    ) -> Result<Option<Arc<ActiveProvider>>, Error> {
-        Ok(self
-            .visible_providers(transaction, context, &ProviderFilter::one(call_root))
-            .await?
-            .into_iter()
-            .next())
-    }
-
-    async fn active_providers(
-        &mut self,
-        transaction: &mut Transaction<'_>,
-        workspace_id: &WorkspaceId,
-    ) -> Result<Arc<[Arc<ActiveProvider>]>, Error> {
-        if let Some(providers) = &self.active_providers {
-            return Ok(Arc::clone(providers));
-        }
-        let providers = coral_provider::active_providers_in_transaction(transaction, workspace_id)
-            .await?
-            .into_iter()
-            .map(Arc::new)
-            .collect::<Arc<[_]>>();
-        self.active_providers = Some(Arc::clone(&providers));
-        Ok(providers)
-    }
-
-    /// The Workspace's Provider of the Authored Tools of `kind`, `None` while
-    /// an Owner disables it.
-    pub(crate) async fn authored_provider(
-        &mut self,
-        transaction: &mut Transaction<'_>,
-        workspace_id: &WorkspaceId,
-        kind: AuthoredToolKind,
-    ) -> Result<Option<Arc<coral_provider::Provider>>, Error> {
-        if let Some(provider) = self.authored_providers.get(&kind) {
-            return Ok(provider.clone());
-        }
-        let provider =
-            coral_provider::authored_tool_provider_in_transaction(transaction, workspace_id, kind)
-                .await?
-                .filter(|provider| provider.state() == coral_provider::ProviderState::Active)
-                .map(Arc::new);
-        self.authored_providers.insert(kind, provider.clone());
-        Ok(provider)
-    }
-
-    /// The paths a missing path under `call_root` can be near: every Entity
-    /// that `tools` lists there. `None` when the caller cannot search the root.
-    pub(crate) async fn suggestion_paths(
-        &mut self,
-        transaction: &mut Transaction<'_>,
-        context: RequestContext<'_>,
-        tools: &dyn EntityRetriever,
-        call_root: &ProviderCallRoot,
-    ) -> Result<Option<Arc<[SuggestionPath]>>, Error> {
-        if let Some(paths) = self.suggestion_paths.get(call_root) {
-            return Ok(paths.clone());
-        }
-        let searchable = match call_root {
-            // Asked first: `list` refuses an unknown root with every root the
-            // caller can search, which checks every Provider.
-            ProviderCallRoot::Owner(_) | ProviderCallRoot::Builtin => self
-                .visible_provider(transaction, context, call_root)
-                .await?
-                .is_some(),
-            ProviderCallRoot::Private | ProviderCallRoot::Shared => true,
-        };
-        let paths = if searchable {
-            let listing = tools
-                .list(transaction, context, &ProviderFilter::one(call_root), self)
-                .await?;
-            Some(
-                listing
-                    .entities
-                    .iter()
-                    .map(|entity| SuggestionPath::new(entity.call_path()))
-                    .collect(),
-            )
-        } else {
-            None
-        };
-        self.suggestion_paths
-            .insert(call_root.clone(), paths.clone());
-        Ok(paths)
-    }
-}
-
 /// Reads one Search Entity kind for Universal Search.
 #[async_trait]
 pub(crate) trait EntityRetriever: Send + Sync {
@@ -388,7 +220,6 @@ pub(crate) trait EntityRetriever: Send + Sync {
         transaction: &mut Transaction<'_>,
         context: RequestContext<'_>,
         provider_filter: &ProviderFilter,
-        cache: &mut RequestCache,
     ) -> Result<Listing, Error>;
 
     /// Applies the owners' visibility rules, runs this kind's ranked
@@ -398,7 +229,6 @@ pub(crate) trait EntityRetriever: Send + Sync {
         transaction: &mut Transaction<'_>,
         context: RequestContext<'_>,
         request: &QueryRequest<'_>,
-        cache: &mut RequestCache,
     ) -> Result<Answer, QueryError>;
 
     /// One page item from the entity's payload, in the same snapshot. The
@@ -417,7 +247,6 @@ pub(crate) trait EntityRetriever: Send + Sync {
         transaction: &mut Transaction<'_>,
         context: RequestContext<'_>,
         call_path: &CallPath,
-        cache: &mut RequestCache,
     ) -> Result<Option<ExactAuthoringDescription>, Error>;
 }
 

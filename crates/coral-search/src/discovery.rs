@@ -100,15 +100,15 @@ pub struct ExactLookup {
 }
 
 impl ExactLookup {
-    /// The description of each unique path the caller can discover, in
-    /// first-seen order.
+    /// The description of each path the caller can discover, in the order
+    /// named.
     #[must_use]
     pub fn descriptions(&self) -> &[ExactAuthoringDescription] {
         &self.descriptions
     }
 
-    /// Each unique path that names nothing the caller can discover, in
-    /// first-seen order.
+    /// Each path that names nothing the caller can discover, in the order
+    /// named.
     #[must_use]
     pub fn missing(&self) -> &[MissingPath] {
         &self.missing

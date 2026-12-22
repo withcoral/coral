@@ -605,15 +605,14 @@ pub struct SearchRetrieverCoverage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[schemars(deny_unknown_fields, description = "")]
 pub struct PathsResult {
-    /// One description for each unique path the caller can call, in first-seen order.
+    /// One description for each path the caller can call, in the order named.
     #[schemars(
-        description = "The exact description of each unique path you can call, in first-seen order."
+        description = "The exact description of each path you can call, in the order \
+                       you named them."
     )]
     pub descriptions: Vec<Description>,
-    /// Each unique path that names nothing the caller can call, in first-seen order.
-    #[schemars(
-        description = "The unique paths that name nothing you can call, in first-seen order."
-    )]
+    /// Each path that names nothing the caller can call.
+    #[schemars(description = "The paths that name nothing you can call.")]
     pub missing: Vec<MissingPath>,
 }
 
