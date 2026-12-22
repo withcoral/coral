@@ -21,8 +21,8 @@ use super::plan::QueryPlan;
 use super::repository;
 use super::vector_list::{self, Merged, VectorList};
 use super::{
-    Answer, EntityRef, EntityRetriever, Hydrated, LexicalReason, Listing, LookupCache, Mark,
-    QueryError, QueryRequest, RequestContext, RetrievalError, Semantic, ToolRef, WindowEntry,
+    Answer, EntityRef, EntityRetriever, Hydrated, LexicalReason, Listing, Mark, QueryError,
+    QueryRequest, RequestCache, RequestContext, RetrievalError, Semantic, ToolRef, WindowEntry,
     count,
 };
 use crate::eligibility::tool_approval;
@@ -52,13 +52,11 @@ impl EntityRetriever for ToolRetriever {
         transaction: &mut Transaction<'_>,
         context: RequestContext<'_>,
         provider_filter: &ProviderFilter,
+        cache: &mut RequestCache,
     ) -> Result<Listing, Error> {
-        let providers = filtered_providers(transaction, context, provider_filter).await?;
+        let providers = filtered_providers(transaction, context, provider_filter, cache).await?;
         let units = providers.len();
-        let rules = Arc::new(
-            coral_policy::exact_tool_rules_in_transaction(transaction, context.workspace_id)
-                .await?,
-        );
+        let rules = cache.rules(transaction, context.workspace_id).await?;
         let mut listed = Vec::new();
         for provider in providers {
             let targets = coral_catalog::available_search_targets_in_transaction(
@@ -67,7 +65,6 @@ impl EntityRetriever for ToolRetriever {
             )
             .await
             .map_err(coral_provider::Error::from)?;
-            let provider = Arc::new(provider);
             for target in targets {
                 if !coral_provider::reaches(
                     provider.provider().call_root(),
@@ -101,13 +98,11 @@ impl EntityRetriever for ToolRetriever {
         transaction: &mut Transaction<'_>,
         context: RequestContext<'_>,
         request: &QueryRequest<'_>,
+        cache: &mut RequestCache,
     ) -> Result<Answer, QueryError> {
-        let providers = filtered_providers(transaction, context, request.provider_filter).await?;
-        let rules = Arc::new(
-            coral_policy::exact_tool_rules_in_transaction(transaction, context.workspace_id)
-                .await
-                .map_err(Error::from)?,
-        );
+        let providers =
+            filtered_providers(transaction, context, request.provider_filter, cache).await?;
+        let rules = cache.rules(transaction, context.workspace_id).await?;
         let eligible = providers.len();
         let Some(plan) = QueryPlan::build(request.terms) else {
             // No term can select anything, so no unit waits on the index.
@@ -126,7 +121,7 @@ impl EntityRetriever for ToolRetriever {
         let searched = providers
             .into_iter()
             .filter(|provider| complete.contains(&provider.generation_id().to_string()))
-            .map(|provider| (provider.provider().id().clone(), Arc::new(provider)))
+            .map(|provider| (provider.provider().id().clone(), provider))
             .collect::<HashMap<_, _>>();
 
         #[cfg(test)]
@@ -242,34 +237,10 @@ impl EntityRetriever for ToolRetriever {
         transaction: &mut Transaction<'_>,
         context: RequestContext<'_>,
         call_path: &CallPath,
-        cache: &mut LookupCache,
+        cache: &mut RequestCache,
     ) -> Result<Option<ExactAuthoringDescription>, Error> {
-        let Some((call_root, relative_path)) =
-            ProviderCallRoot::split_call_path(call_path.as_str())
-        else {
-            return Ok(None);
-        };
-        match call_root {
-            ProviderCallRoot::Owner(_) | ProviderCallRoot::Builtin => {}
-            ProviderCallRoot::Private | ProviderCallRoot::Shared => return Ok(None),
-        }
-        let Some(provider) = cache
-            .visible_provider(transaction, context, &call_root)
+        Ok(describe_tool(transaction, context, call_path, cache)
             .await?
-        else {
-            return Ok(None);
-        };
-        let Some(material) = coral_provider::tool_material_by_relative_path_in_transaction(
-            transaction,
-            &provider,
-            relative_path,
-        )
-        .await?
-        else {
-            return Ok(None);
-        };
-        let rules = cache.rules(transaction, context.workspace_id).await?;
-        Ok(describe_material(context, &material, &rules, call_path)?
             .map(ExactAuthoringDescription::tool))
     }
 }
@@ -476,55 +447,62 @@ pub(crate) async fn describe_tools(
     context: RequestContext<'_>,
     call_paths: &[CallPath],
 ) -> Result<Vec<ToolAuthoringDescription>, Error> {
-    let rules =
-        coral_policy::exact_tool_rules_in_transaction(transaction, context.workspace_id).await?;
-    let mut providers = HashMap::new();
+    let mut cache = RequestCache::default();
     let mut descriptions = Vec::new();
     for call_path in call_paths {
-        let Some((call_root, relative_path)) =
-            ProviderCallRoot::split_call_path(call_path.as_str())
-        else {
-            continue;
-        };
-        match call_root {
-            ProviderCallRoot::Owner(_) | ProviderCallRoot::Builtin => {}
-            // No Generation holds a Private or Shared Tool: coral-tools
-            // keeps them, and their own retriever describes them.
-            ProviderCallRoot::Private | ProviderCallRoot::Shared => continue,
-        }
-        if !providers.contains_key(&call_root) {
-            let provider =
-                visible_providers(transaction, context, &ProviderFilter::one(&call_root))
-                    .await?
-                    .into_iter()
-                    .next();
-            providers.insert(call_root.clone(), provider);
-        }
-        let Some(Some(provider)) = providers.get(&call_root) else {
-            continue;
-        };
-        let Some(material) = coral_provider::tool_material_by_relative_path_in_transaction(
-            transaction,
-            provider,
-            relative_path,
-        )
-        .await?
-        else {
-            continue;
-        };
-        descriptions.extend(describe_material(context, &material, &rules, call_path)?);
+        descriptions.extend(describe_tool(transaction, context, call_path, &mut cache).await?);
     }
     Ok(descriptions)
 }
 
-/// The Call Roots of the Workspace's Active Providers that are ready for the
-/// caller, in order: what a Provider filter may name.
-pub(crate) async fn searchable_call_roots(
+/// The complete description of the Tool at `call_path`, or `None` when the
+/// caller cannot describe one there.
+async fn describe_tool(
     transaction: &mut Transaction<'_>,
     context: RequestContext<'_>,
+    call_path: &CallPath,
+    cache: &mut RequestCache,
+) -> Result<Option<ToolAuthoringDescription>, Error> {
+    let Some((call_root, relative_path)) = ProviderCallRoot::split_call_path(call_path.as_str())
+    else {
+        return Ok(None);
+    };
+    match call_root {
+        ProviderCallRoot::Owner(_) | ProviderCallRoot::Builtin => {}
+        // No Generation holds a Private or Shared Tool: coral-tools
+        // keeps them, and their own retriever describes them.
+        ProviderCallRoot::Private | ProviderCallRoot::Shared => return Ok(None),
+    }
+    let Some(provider) = cache
+        .visible_provider(transaction, context, &call_root)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let Some(material) = coral_provider::tool_material_by_relative_path_in_transaction(
+        transaction,
+        &provider,
+        relative_path,
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    let rules = cache.rules(transaction, context.workspace_id).await?;
+    describe_material(context, &material, &rules, call_path)
+}
+
+/// The Call Roots of the Workspace's Active Providers that are ready for the
+/// caller, in order: what a Provider filter may name.
+async fn searchable_call_roots(
+    transaction: &mut Transaction<'_>,
+    context: RequestContext<'_>,
+    cache: &mut RequestCache,
 ) -> Result<Vec<ProviderCallRoot>, Error> {
     Ok(call_roots(
-        &visible_providers(transaction, context, &ProviderFilter::default()).await?,
+        &cache
+            .visible_providers(transaction, context, &ProviderFilter::default())
+            .await?,
     ))
 }
 
@@ -534,7 +512,8 @@ pub(crate) async fn searchable_providers(
     transaction: &mut Transaction<'_>,
     context: RequestContext<'_>,
 ) -> Result<Vec<SearchableProvider>, Error> {
-    let mut searchable = visible_providers(transaction, context, &ProviderFilter::default())
+    let mut searchable = RequestCache::default()
+        .visible_providers(transaction, context, &ProviderFilter::default())
         .await?
         .into_iter()
         .map(|active| {
@@ -558,8 +537,11 @@ async fn filtered_providers(
     transaction: &mut Transaction<'_>,
     context: RequestContext<'_>,
     provider_filter: &ProviderFilter,
-) -> Result<Vec<ActiveProvider>, Error> {
-    let filtered = visible_providers(transaction, context, provider_filter).await?;
+    cache: &mut RequestCache,
+) -> Result<Vec<Arc<ActiveProvider>>, Error> {
+    let filtered = cache
+        .visible_providers(transaction, context, provider_filter)
+        .await?;
     let unmatched = provider_filter.unmatched(
         &filtered
             .iter()
@@ -568,14 +550,14 @@ async fn filtered_providers(
     );
     if !unmatched.is_empty() {
         return Err(Error::UnknownProviderCallRoot {
-            searchable: searchable_call_roots(transaction, context).await?,
+            searchable: searchable_call_roots(transaction, context, cache).await?,
             unmatched,
         });
     }
     Ok(filtered)
 }
 
-fn call_roots(providers: &[ActiveProvider]) -> Vec<ProviderCallRoot> {
+fn call_roots(providers: &[Arc<ActiveProvider>]) -> Vec<ProviderCallRoot> {
     let mut call_roots = providers
         .iter()
         .map(|provider| provider.provider().call_root().clone())
@@ -583,35 +565,6 @@ fn call_roots(providers: &[ActiveProvider]) -> Vec<ProviderCallRoot> {
     call_roots.sort_by(|left, right| left.as_str().cmp(right.as_str()));
     call_roots.dedup();
     call_roots
-}
-
-/// The Workspace's Active Providers that are ready for the caller, cut to the
-/// Call Root filter. Reads no Tool catalog, apart from the Built-in
-/// Provider's Tool identities that reach is decided on.
-async fn visible_providers(
-    transaction: &mut Transaction<'_>,
-    context: RequestContext<'_>,
-    provider_filter: &ProviderFilter,
-) -> Result<Vec<ActiveProvider>, Error> {
-    let mut visible = Vec::new();
-    for provider in
-        coral_provider::active_providers_in_transaction(transaction, context.workspace_id).await?
-    {
-        if !provider_filter.admits(provider.provider().call_root()) {
-            continue;
-        }
-        if coral_provider::account::discoverable_in_transaction(
-            transaction,
-            &provider,
-            context.actor.principal(),
-            context.authority,
-        )
-        .await?
-        {
-            visible.push(provider);
-        }
-    }
-    Ok(visible)
 }
 
 /// The complete description of one current Tool, or `None` when the

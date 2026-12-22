@@ -90,8 +90,8 @@ use page::{Ranked, hydrate_page_in_transaction};
 use retriever::authored_tools::AuthoredToolRetriever;
 use retriever::tools::ToolRetriever;
 use retriever::{
-    Answer, EntityRetriever, LexicalReason, QueryError, QueryRequest, RequestContext, Semantic,
-    WindowEntry, abandon_query, begin_query, count, end_query,
+    Answer, EntityRetriever, LexicalReason, QueryError, QueryRequest, RequestCache, RequestContext,
+    Semantic, WindowEntry, abandon_query, begin_query, count, end_query,
 };
 use tracing::Instrument as _;
 use tracing::field::Empty;
@@ -413,11 +413,12 @@ impl UniversalSearchModule {
         context: RequestContext<'_>,
         provider_filter: &ProviderFilter,
     ) -> Result<(Vec<Ranked>, Vec<RetrieverStatus>), Error> {
+        let mut cache = RequestCache::default();
         let mut listed = Vec::new();
         let mut statuses = Vec::with_capacity(self.retrievers.len());
         for (retriever_index, retriever) in self.retrievers.iter().enumerate() {
             let listing = retriever
-                .list(transaction, context, provider_filter)
+                .list(transaction, context, provider_filter, &mut cache)
                 .await?;
             let units = count(listing.units);
             let coverage =
@@ -444,6 +445,7 @@ impl UniversalSearchModule {
         context: RequestContext<'_>,
         request: &QueryRequest<'_>,
     ) -> Result<(Vec<Ranked>, Vec<RetrieverStatus>), Error> {
+        let mut cache = RequestCache::default();
         let mut windows = Vec::with_capacity(self.retrievers.len());
         let mut statuses = Vec::with_capacity(self.retrievers.len());
         let mut applied = 0usize;
@@ -458,7 +460,7 @@ impl UniversalSearchModule {
                 coral.search.lexical_only.reason = Empty,
             );
             let answer = retriever
-                .query(transaction, context, request)
+                .query(transaction, context, request, &mut cache)
                 .instrument(span.clone())
                 .await;
             let status = match answer {
@@ -558,7 +560,7 @@ impl UniversalSearchModule {
         let mut found = Vec::with_capacity(paths.paths().len());
         let mut missing = Vec::new();
         let mut seen = std::collections::HashSet::with_capacity(paths.paths().len());
-        let mut cache = retriever::LookupCache::default();
+        let mut cache = RequestCache::default();
         let context = RequestContext {
             actor,
             authority: &authority,
@@ -570,14 +572,7 @@ impl UniversalSearchModule {
             }
             let exact = match CallPath::parse(written) {
                 Ok(call_path) => self
-                    .describe_in_transaction(
-                        &mut transaction,
-                        actor,
-                        &authority,
-                        workspace_id,
-                        &call_path,
-                        &mut cache,
-                    )
+                    .describe_in_transaction(&mut transaction, context, &call_path, &mut cache)
                     .await
                     .map_err(conceal_description_error),
                 Err(_unparsable) => Ok(None),
@@ -632,14 +627,15 @@ impl UniversalSearchModule {
             .await
             .map_err(Error::from)
             .map_err(conceal_description_error)?;
-        let mut cache = retriever::LookupCache::default();
         self.describe_in_transaction(
             &mut transaction,
-            actor,
-            &authority,
-            workspace_id,
+            RequestContext {
+                actor,
+                authority: &authority,
+                workspace_id,
+            },
             call_path,
-            &mut cache,
+            &mut RequestCache::default(),
         )
         .await?
         .ok_or(Error::AuthoringDescriptionNotFound)?;
@@ -689,17 +685,10 @@ impl UniversalSearchModule {
     async fn describe_in_transaction(
         &self,
         transaction: &mut Transaction<'_>,
-        actor: &AuthenticatedPrincipal,
-        authority: &PrincipalWorkspaceEvidence,
-        workspace_id: &WorkspaceId,
+        context: RequestContext<'_>,
         call_path: &CallPath,
-        cache: &mut retriever::LookupCache,
+        cache: &mut RequestCache,
     ) -> Result<Option<ExactAuthoringDescription>, Error> {
-        let context = RequestContext {
-            actor,
-            authority,
-            workspace_id,
-        };
         for retriever in self.retrievers.iter() {
             if let Some(exact) = retriever
                 .describe(transaction, context, call_path, cache)

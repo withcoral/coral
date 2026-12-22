@@ -15,6 +15,7 @@
 //! Tool never take a place in either list.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use coral_catalog::AuthoredToolKind;
@@ -27,9 +28,9 @@ use super::plan::QueryPlan;
 use super::repository;
 use super::vector_list::{self, Merged, VectorList};
 use super::{
-    Answer, AuthoredToolRef, EntityRef, EntityRetriever, Hydrated, LexicalReason, Listing,
-    LookupCache, Mark, QueryError, QueryRequest, RequestContext, RetrievalError, Semantic,
-    WindowEntry, count,
+    Answer, AuthoredToolRef, EntityRef, EntityRetriever, Hydrated, LexicalReason, Listing, Mark,
+    QueryError, QueryRequest, RequestCache, RequestContext, RetrievalError, Semantic, WindowEntry,
+    count,
 };
 use crate::hit::{HitMaterial, hit_text};
 use crate::signature::Callable;
@@ -71,11 +72,13 @@ impl EntityRetriever for AuthoredToolRetriever {
         transaction: &mut Transaction<'_>,
         context: RequestContext<'_>,
         _provider_filter: &ProviderFilter,
+        cache: &mut RequestCache,
     ) -> Result<Listing, Error> {
         let entities = self
-            .current(transaction, context)
+            .current(transaction, context, cache)
             .await?
-            .into_iter()
+            .iter()
+            .cloned()
             .map(authored_tool_ref)
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Listing {
@@ -89,11 +92,11 @@ impl EntityRetriever for AuthoredToolRetriever {
         transaction: &mut Transaction<'_>,
         context: RequestContext<'_>,
         request: &QueryRequest<'_>,
+        cache: &mut RequestCache,
     ) -> Result<Answer, QueryError> {
-        let current = self
-            .current(transaction, context)
-            .await?
-            .into_iter()
+        let tools = self.current(transaction, context, cache).await?;
+        let current = tools
+            .iter()
             .map(|tool| (tool.id().clone(), tool))
             .collect::<HashMap<_, _>>();
         let Some(plan) = QueryPlan::build(request.terms) else {
@@ -230,14 +233,12 @@ impl EntityRetriever for AuthoredToolRetriever {
         transaction: &mut Transaction<'_>,
         context: RequestContext<'_>,
         call_path: &CallPath,
-        cache: &mut LookupCache,
+        cache: &mut RequestCache,
     ) -> Result<Option<ExactAuthoringDescription>, Error> {
         let Some(path) = call_path.authored_tool_path(self.kind) else {
             return Ok(None);
         };
-        let Some(provider) = cache
-            .authored_provider(transaction, context, self.kind)
-            .await?
+        let Some(policy) = AuthoredToolPolicy::load(transaction, context, self.kind, cache).await?
         else {
             return Ok(None);
         };
@@ -251,31 +252,21 @@ impl EntityRetriever for AuthoredToolRetriever {
         else {
             return Ok(None);
         };
-        let rules = cache.rules(transaction, context.workspace_id).await?;
-        let caller = coral_policy::PrivateToolOwner::of(
-            context.actor.principal().kind(),
-            context.authority.effective_user_role(),
-        );
         // A disabled Tool leaves describe, as a disabled Provider Tool does.
-        let approval_requirement = match rules.authored_tool_access_state(
-            provider.id(),
-            &exact.id().tool_key(),
-            self.kind,
-            exact.default_access_state(),
-            caller,
-        ) {
-            coral_policy::ToolAccessState::Enabled => ApprovalRequirement::NotRequired,
-            coral_policy::ToolAccessState::ApprovalRequired => ApprovalRequirement::Required,
-            coral_policy::ToolAccessState::Disabled => return Ok(None),
-        };
+        let approval_requirement =
+            match policy.access_state(exact.id(), exact.default_access_state()) {
+                coral_policy::ToolAccessState::Enabled => ApprovalRequirement::NotRequired,
+                coral_policy::ToolAccessState::ApprovalRequired => ApprovalRequirement::Required,
+                coral_policy::ToolAccessState::Disabled => return Ok(None),
+            };
         Ok(Some(ExactAuthoringDescription::authored_tool(
             AuthoredToolAuthoringDescription::new(
                 self.kind,
                 call_path.clone(),
                 exact.authoring().description().as_str().to_string(),
                 exact.authoring().declaration().as_str().to_string(),
-                provider.id().clone(),
-                provider.display_name().to_owned(),
+                policy.provider.id().clone(),
+                policy.provider.display_name().to_owned(),
                 exact.revision(),
                 approval_requirement,
             ),
@@ -293,11 +284,16 @@ impl AuthoredToolRetriever {
         &self,
         transaction: &mut Transaction<'_>,
         context: RequestContext<'_>,
-    ) -> Result<Vec<AuthoredToolSearchMaterial>, Error> {
-        let Some(policy) = AuthoredToolPolicy::load(transaction, context, self.kind).await? else {
-            return Ok(Vec::new());
+        cache: &mut RequestCache,
+    ) -> Result<Arc<[AuthoredToolSearchMaterial]>, Error> {
+        if let Some(tools) = cache.authored_tools.get(&self.kind) {
+            return Ok(Arc::clone(tools));
+        }
+        let Some(policy) = AuthoredToolPolicy::load(transaction, context, self.kind, cache).await?
+        else {
+            return Ok(Arc::default());
         };
-        Ok(coral_tools::authored_tool_search_material_in_transaction(
+        let tools = coral_tools::authored_tool_search_material_in_transaction(
             transaction,
             context.workspace_id,
             context.actor.principal(),
@@ -309,7 +305,9 @@ impl AuthoredToolRetriever {
             policy.access_state(tool.id(), tool.default_access_state())
                 != coral_policy::ToolAccessState::Disabled
         })
-        .collect())
+        .collect::<Arc<[_]>>();
+        cache.authored_tools.insert(self.kind, Arc::clone(&tools));
+        Ok(tools)
     }
 }
 
@@ -435,7 +433,7 @@ fn window_entry(
     entry: Merged<repository::RankedAuthoredTool>,
     path_words: &[&str],
     rare: &HashSet<String>,
-    current: &HashMap<coral_tools::AuthoredToolId, AuthoredToolSearchMaterial>,
+    current: &HashMap<coral_tools::AuthoredToolId, &AuthoredToolSearchMaterial>,
 ) -> Result<WindowEntry, QueryError> {
     let distance = entry.distance();
     let ranked = entry.entry;
@@ -451,7 +449,7 @@ fn window_entry(
         distance,
         rare_path_word: !phrase && path_words.iter().any(|word| rare.contains(*word)),
         entity: EntityRef::AuthoredTool(AuthoredToolRef {
-            material: material.clone(),
+            material: (*material).clone(),
             call_path: ranked.call_path,
         }),
     })
@@ -507,8 +505,8 @@ async fn rare_path_words(
 /// applies to its own Private Tools.
 struct AuthoredToolPolicy {
     kind: AuthoredToolKind,
-    provider: coral_provider::Provider,
-    rules: coral_policy::ExactToolRules,
+    provider: Arc<coral_provider::Provider>,
+    rules: Arc<coral_policy::ExactToolRules>,
     caller: coral_policy::PrivateToolOwner,
 }
 
@@ -520,21 +518,18 @@ impl AuthoredToolPolicy {
         transaction: &mut Transaction<'_>,
         context: RequestContext<'_>,
         kind: AuthoredToolKind,
+        cache: &mut RequestCache,
     ) -> Result<Option<Self>, Error> {
-        let Some(provider) = coral_provider::authored_tool_provider_in_transaction(
-            transaction,
-            context.workspace_id,
-            kind,
-        )
-        .await?
-        .filter(|provider| provider.state() == coral_provider::ProviderState::Active) else {
+        let Some(provider) = cache
+            .authored_provider(transaction, context.workspace_id, kind)
+            .await?
+        else {
             return Ok(None);
         };
         Ok(Some(Self {
             kind,
             provider,
-            rules: coral_policy::exact_tool_rules_in_transaction(transaction, context.workspace_id)
-                .await?,
+            rules: cache.rules(transaction, context.workspace_id).await?,
             caller: coral_policy::PrivateToolOwner::of(
                 context.actor.principal().kind(),
                 context.authority.effective_user_role(),
