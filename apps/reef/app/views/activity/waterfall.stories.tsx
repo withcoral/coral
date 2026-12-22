@@ -1224,7 +1224,7 @@ export const OutsideCoralInfo: Story = {
     await press('{Enter}')
     await waitFor(() => expect(explanation()).toBeVisible())
     await expect(explanation()).toHaveTextContent(
-      'Time outside Coral, including approvals, model thinking, network delays, and idle time.',
+      'Time outside Coral, including approvals, client work, network delays, and idle time.',
     )
     await press('{Escape}')
     await waitFor(() => expect(explanation()).toBeNull())

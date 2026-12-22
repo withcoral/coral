@@ -86,7 +86,7 @@ export async function action({ request, context }: Route.ActionArgs) {
         case 'WEB_PUSH_HOST_NOT_ALLOWED':
           return refused(
             400,
-            "Your organization's network settings block notifications in this browser.",
+            "Your organization doesn't allow notifications through this browser's push service.",
           )
         case 'INVALID_WEB_PUSH_ENDPOINT':
           return refused(400, 'Browser notifications require a secure connection.')

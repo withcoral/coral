@@ -203,7 +203,7 @@ it.each([
     [bo, ada, cy],
     [bo],
     409,
-    "Couldn't assign 1 of 3 owners. This person's organization account is disabled. Choose someone else.",
+    "Couldn't assign 1 of 3 owners. This person's organization membership isn't active. Choose someone else.",
   ],
   [
     'stops when the workspace is archived',
@@ -237,7 +237,7 @@ it.each([
   ['WORKSPACE_ARCHIVED', 'This workspace is archived. To assign an owner, restore it first.'],
   [
     'OWNER_TARGET_NOT_ENABLED',
-    "This person's organization account is disabled. Choose someone else.",
+    "This person's organization membership isn't active. Choose someone else.",
   ],
 ])('explains the refusal %s in the form', async (reason, error) => {
   refuse = new ConnectError(reason, Code.FailedPrecondition)

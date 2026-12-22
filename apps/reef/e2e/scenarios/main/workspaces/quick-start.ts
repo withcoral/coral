@@ -33,7 +33,7 @@ export async function workspaceQuickStart(context: TestContext) {
         .getByRole('main')
         .getByRole('button', { name: 'Add provider', exact: true })
         .click()
-      await page.getByRole('dialog', { name: 'Add a provider', exact: true }).waitFor()
+      await page.getByRole('dialog', { name: 'Add provider', exact: true }).waitFor()
       await page.keyboard.press('Escape')
       await page.getByRole('dialog').waitFor({ state: 'detached' })
     })

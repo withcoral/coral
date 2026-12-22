@@ -10,7 +10,7 @@ export function ManagementError({ status, reason }: { status: number; reason?: s
     status === 404
       ? "We couldn't find this page. Check the link or go back."
       : status === 403
-        ? "You don't have access to this page. Ask a workspace or organization owner for access."
+        ? "You don't have access to this page."
         : status === 401
           ? 'Sign in again to continue.'
           : (status === 400 || status === 409) && reason

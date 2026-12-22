@@ -499,7 +499,7 @@ test('Activity shows exact Invocation evidence and keeps the history of a remove
         .getByRole('region', { name: 'Selected record', exact: true })
         .getByText('"exact-arguments-249"', { exact: true })
         .waitFor()
-      await page.getByText('Coral failure: tool_disabled', { exact: true }).waitFor()
+      await page.getByText('Code: tool_disabled', { exact: true }).waitFor()
     })
     await step(
       'Keep Agent list context and retained history after removing its Registration',

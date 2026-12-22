@@ -460,7 +460,7 @@ const reasons: Record<string, string> = {
   REQUEST_ID_CONFLICT: 'This request expired or was already used. Reload the page and try again.',
   SETUP_CONSUMED: 'Already completed. Start again to continue.',
   CONSENT_DESTINATION_REJECTED:
-    "Couldn't open this sign-in address. Use an HTTPS address or a local HTTP address.",
+    "Couldn't open this sign-in address. Use an HTTPS address or a local or private HTTP address.",
   // One message for both a configured denial and the fixed blocklist: the
   // rejection names neither, and the copy must not reveal the address class.
   OUTBOUND_DESTINATION_REJECTED:

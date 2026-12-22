@@ -212,7 +212,7 @@ test('Activity automatically streams new rows and reads a long Task in full with
         (slider) =>
           document.getElementById(slider.getAttribute('aria-describedby') ?? '')?.textContent ?? '',
       )
-      const parts = /^([\d,]+) runs? and ([\d,]+) other top-level records?\./.exec(description)
+      const parts = /^([\d,]+) runs? and ([\d,]+) other records?\./.exec(description)
       return parts
         ? Number(parts[1]!.replaceAll(',', '')) + Number(parts[2]!.replaceAll(',', ''))
         : 0
@@ -631,9 +631,7 @@ test('Current Run and tool actions settle live while exact review stays selected
         const approval = requests.find(({ request }) => request.case === 'approval')?.request
         if (approval?.case !== 'approval') throw new Error('Expected an approval')
         await api.activity.decideApproval({ name: approval.value, decision: 'approve' })
-        await page
-          .getByText('Coral failure: tool_disabled', { exact: true })
-          .waitFor({ timeout: 10_000 })
+        await page.getByText('Code: tool_disabled', { exact: true }).waitFor({ timeout: 10_000 })
         expect(new URL(page.url()).searchParams.get('record')).toBe(selected)
         expect(await page.getByRole('dialog').count()).toBe(1)
         expect(await shownArguments(page.getByRole('dialog'))).toEqual(logical)
@@ -1045,7 +1043,7 @@ test('Live authority loss conceals Agent history and exact snapshots without gra
               .locator('[data-record-key]')
               .count(),
           ).toBe(0)
-          await page.getByText('Activity history is unavailable.', { exact: true }).waitFor()
+          await page.getByText("Couldn't load activity details.", { exact: true }).waitFor()
         },
       )
     },

@@ -17,7 +17,7 @@ describe('oauthFailureMessage', () => {
     ['oauth_scope_rejected', 'The provider rejected the requested permissions.'],
     ['oauth_request_rejected', 'The provider rejected the sign-in request.'],
     ['oauth_token_response_invalid', "The provider's token URL returned an invalid response."],
-    ['oauth_token_unavailable', "Couldn't reach the provider to finish sign-in."],
+    ['oauth_token_unavailable', "The provider couldn't finish sign-in."],
     ['oauth_token_timeout', 'The provider took too long to respond.'],
     ['outbound_destination_rejected', "Network settings block this provider's sign-in address."],
     ['configuration_changed', 'This provider changed during sign-in.'],

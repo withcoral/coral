@@ -181,9 +181,7 @@ async function completeReplacementCredentialLink(
   await gotoAndAssertOk(page, link)
   await page.getByRole('heading', { name: 'Set a new password', exact: true }).waitFor()
   await page.getByText(`Use ${email} to sign in.`, { exact: true }).waitFor()
-  await page
-    .getByText('Setting a new password signs you out of all connected apps.', { exact: true })
-    .waitFor()
+  await page.getByText('Connected apps will need to sign in again.', { exact: true }).waitFor()
   expect(await page.getByLabel('Name', { exact: true }).inputValue()).toBe(expectedName)
   await page.getByLabel('Password', { exact: true }).fill(newPassword)
   await page.getByRole('button', { name: 'Set password', exact: true }).click()

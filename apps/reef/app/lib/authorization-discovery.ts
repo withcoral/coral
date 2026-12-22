@@ -17,7 +17,7 @@ const messages: Record<string, string> = {
     "This server doesn't support the security method required to sign in. Contact the server owner.",
   insecure_endpoint: 'This server lists an unsupported sign-in address. Contact the server owner.',
   client_bootstrap_failed:
-    "This server doesn't support automatic app setup. Enter a client ID from the server owner.",
+    "Automatic client registration didn't succeed. Enter a client ID from the server owner.",
   challenge_unsupported:
     "This server's sign-in method isn't supported. Use an API key if available.",
 }

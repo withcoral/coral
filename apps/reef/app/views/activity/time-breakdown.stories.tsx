@@ -58,7 +58,7 @@ export const Ready: Story = {
     })
     await waitFor(() => expect(explanation).toBeVisible())
     expect(explanation).toHaveTextContent(
-      'Time outside Coral, including approvals, model thinking, network delays, and idle time.',
+      'Time outside Coral, including approvals, client work, network delays, and idle time.',
     )
   },
 }

@@ -270,9 +270,7 @@ fn render_form_response(
         };
     }
     if inspected.has_sign_in_credential {
-        intro.push_str(
-            "\n        <p>Setting a new password signs you out of all connected apps.</p>",
-        );
+        intro.push_str("\n        <p>Connected apps will need to sign in again.</p>");
     }
     let mut form = String::new();
     let _infallible = write!(
@@ -812,7 +810,7 @@ mod tests {
         let html = get.text().await.unwrap();
         assert_safe_html(&html, "reset GET");
         assert!(
-            html.contains("Setting a new password signs you out of all connected apps."),
+            html.contains("Connected apps will need to sign in again."),
             "reset warning missing: {html}"
         );
         assert!(
@@ -1209,7 +1207,7 @@ mod tests {
         let (ok_cookie, ok_ticket, ok_html) = h
             .open_form(oidc.endpoint_uri(), unjoined_link.value.expose())
             .await;
-        assert!(ok_html.contains("Setting a new password signs you out of all connected apps."));
+        assert!(ok_html.contains("Connected apps will need to sign in again."));
         assert!(ok_html.contains("and this password to link your existing account."));
         let post_ok = h
             .post_form(

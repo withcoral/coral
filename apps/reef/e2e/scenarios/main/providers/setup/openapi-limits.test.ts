@@ -99,7 +99,7 @@ test('Large OpenAPI documents work by upload and URL; oversized documents explai
       await page.getByRole('button', { name: 'Read', exact: true }).click()
       await page
         .getByRole('form', { name: 'New source', exact: true })
-        .getByText('This OpenAPI document is larger than 64 MB. Choose a smaller document.', {
+        .getByText('This OpenAPI document is larger than 64 MiB. Choose a smaller document.', {
           exact: true,
         })
         .waitFor()
@@ -109,7 +109,7 @@ test('Large OpenAPI documents work by upload and URL; oversized documents explai
       await page.goto(`/workspaces/${workspace}/providers/new`)
       await chooseFile(page, 'oversized.json', oversized)
       await page.getByRole('button', { name: 'Read', exact: true }).click()
-      await page.getByText('Choose a file up to 64 MB.', { exact: true }).waitFor()
+      await page.getByText('Choose a file up to 64 MiB.', { exact: true }).waitFor()
       expect(new URL(page.url()).searchParams.has('setup')).toBe(false)
     })
   })

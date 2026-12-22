@@ -374,11 +374,12 @@ fn first_cookie_pair(headers: &reqwest::header::HeaderMap) -> String {
 
 /// Loads an authorization-server GET form (`page_url`), checks it with
 /// `check_form`, then submits `fields` plus the sealed `ticket`, `Origin`, and
-/// browser-binding cookie to `post_path`, asserting `"Your password is set"`.
+/// browser-binding cookie to `post_path`, asserting `expected_heading`.
 fn submit_password_form(
     client: &reqwest::blocking::Client,
     page_url: &str,
     post_path: &str,
+    expected_heading: &str,
     check_form: impl FnOnce(&str),
     fields: &[(&str, &str)],
 ) {
@@ -407,7 +408,7 @@ fn submit_password_form(
     assert_eq!(post.status(), reqwest::StatusCode::OK);
     let completed = post.text().expect("completion HTML");
     assert!(
-        completed.contains("Your password is set"),
+        completed.contains(expected_heading),
         "unexpected form completion response: {completed}"
     );
 }
@@ -425,6 +426,7 @@ fn claim_first_owner(
         client,
         claim_url,
         "/claim",
+        "Your owner account is ready",
         |_| {},
         &[("email", email), ("name", name), ("password", password)],
     );
@@ -694,6 +696,7 @@ fn recover_owner_issues_working_credential_link_beside_running_server() {
         &client,
         link_url,
         "/credential-link",
+        "Your password is set",
         |body| {
             assert!(body.contains("Set a new password"), "{body}");
             assert!(body.contains("owner@example.test"), "{body}");

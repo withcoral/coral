@@ -176,7 +176,7 @@ function MissingActions({ loaded, total }: { loaded: number; total: string }) {
 }
 
 const settled: Record<Exclude<ConnectionState, 'pending'>, string> = {
-  connected: 'Account connected. The run will continue once any remaining checks pass.',
+  connected: 'Account connected.',
   declined: 'Connection declined. Waiting tool calls were canceled.',
   expired: 'Connection request expired. Waiting tool calls were canceled.',
   route_changed: 'Account settings changed, so waiting tool calls were canceled.',

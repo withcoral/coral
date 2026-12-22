@@ -444,8 +444,8 @@ fn refused_page() -> Response {
 fn invalid_submission_page() -> Response {
     message_page(
         StatusCode::BAD_REQUEST,
-        "Page expired",
-        "This page has expired",
+        "Invalid request",
+        "This setup request isn't valid",
         "Open your setup link again to finish creating your owner account.",
         "",
     )
@@ -511,7 +511,7 @@ mod tests {
     const WEB: &str = "https://reef.example.test";
     const PASSWORD: &str = "correct horse battery";
     const CLAIM_LINK_REFUSED: &str = "This setup link isn&#39;t valid";
-    const SUBMISSION_INVALID: &str = "This page has expired";
+    const SUBMISSION_INVALID: &str = "This setup request isn&#39;t valid";
 
     fn claim_value_from_url(claim_url: &str) -> String {
         let parsed = Url::parse(claim_url).expect("claim URL");

@@ -2,7 +2,7 @@ import type { SendBlock, UsageDataView } from './types'
 
 /** What a report never holds. "Today so far" below shows the rest. */
 export const contents =
-  'Anonymous usage counts only. Never includes your programs, tool arguments, results, credentials, or resource names.'
+  'Sends anonymous usage counts with your install ID, dates, and version. Never includes your programs, tool arguments, results, credentials, or resource names.'
 
 /** What a report holds and how to turn sharing off. */
 export const docsUrl = 'https://withcoral.com/docs/reference/configuration#usage-data'

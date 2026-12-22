@@ -471,7 +471,7 @@ it('keeps an edited server in the box', async () => {
 it('shows a refused automatic client setup on Client ID, in place of its hint', async () => {
   const message =
     'auth.example.test requires a manual client ID. ' +
-    'Register an OAuth app there with the callback URL above, then enter its client ID here.'
+    'Register an OAuth application there with the callback URL above, then enter its client ID here.'
   await renderStep(
     null,
     {

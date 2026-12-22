@@ -574,7 +574,7 @@ it.each([
   ],
   [
     'OWNER_TARGET_NOT_ENABLED',
-    "This person's organization account is disabled. Choose someone else.",
+    "This person's organization membership isn't active. Choose someone else.",
   ],
 ])('explains the refusal %s in the form', async (reason, error) => {
   refuse = reason

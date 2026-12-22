@@ -63,8 +63,9 @@ describe('the sign-in application', () => {
   ])('%s', (_, automaticClientAvailable, application) => {
     expect(posted({ automaticClientAvailable })).toEqual({ application, clientId: null })
     expect(
-      screen.queryByText("To sign in, enter your OAuth app's client ID in configuration first.") !==
-        null,
+      screen.queryByText(
+        "To sign in, enter your OAuth application's client ID in configuration first.",
+      ) !== null,
     ).toBe(application === null)
   })
 

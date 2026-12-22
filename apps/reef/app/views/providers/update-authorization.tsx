@@ -75,7 +75,7 @@ export function UpdateAuthorization({
           savedReferences={savedReferences}
         >
           {!formId && (
-            <DocumentSubmitButton disabled={pending}>Save and connect</DocumentSubmitButton>
+            <DocumentSubmitButton disabled={pending}>Replace authorization</DocumentSubmitButton>
           )}
         </SetupSecretForm>
       )}

@@ -71,7 +71,7 @@ export async function applyProviderChange(
           error: null,
           message:
             intent === 'disableProvider'
-              ? 'Provider disabled. Calls already in progress can finish, and new calls are blocked.'
+              ? 'Provider disabled. Calls already sent can finish, and new calls are blocked.'
               : 'Provider enabled.',
         })
       }

@@ -41,7 +41,7 @@ function TimeChart({ summary }: { summary: TimeSummary }) {
       color: theme.chart.neutral.fill,
       time: ready && ready.waiting + ready.agentModel,
       explanation:
-        'Time outside Coral, including approvals, model thinking, network delays, and idle time.',
+        'Time outside Coral, including approvals, client work, network delays, and idle time.',
     },
   ] as const
   return (

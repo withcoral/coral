@@ -601,7 +601,7 @@ test("A workspace owner declines their Program's rename, then approves it, and t
     await step('Show the new name on the tools page', async () => {
       await page.goto(`/workspaces/${workspace.name.split('/')[1]}/tools`)
       await page
-        .getByRole('navigation', { name: 'installed providers', exact: true })
+        .getByRole('navigation', { name: 'Installed providers', exact: true })
         .getByRole('link', { name: 'Forecasts settings', exact: true })
         .waitFor()
     })

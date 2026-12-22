@@ -23,7 +23,7 @@ use super::response::{TrustedRedirect, direct_error};
 /// Where the picker form posts the person's choice.
 pub(super) const WORKSPACE_CHOICE_PATH: &str = "/oauth/workspace";
 /// Shown when a client registered no name, as registration does.
-const UNNAMED_CLIENT: &str = "Unnamed app";
+const UNNAMED_CLIENT: &str = "Unnamed OAuth client";
 
 /// Asks the person who finished `session` to allow the client and pick a
 /// Workspace, or says how to get one. No code is issued here.

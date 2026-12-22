@@ -39,5 +39,5 @@ export const CLIENT_CONFIG_HINT_GENERATORS: Record<
     "To grant repository access, [install Coral's GitHub App](https://github.com/apps/coral), or enter your own GitHub App client ID.",
   google_workspace_mcp_agent: () => GOOGLE_WORKSPACE_MCP_AGENT_HINT,
   google_chat_mcp_agent: () =>
-    `${GOOGLE_WORKSPACE_MCP_AGENT_HINT} To send messages, also configure a Chat app in Chat API settings.`,
+    `${GOOGLE_WORKSPACE_MCP_AGENT_HINT} For write operations, also configure a Chat app in Chat API settings.`,
 }

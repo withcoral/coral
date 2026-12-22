@@ -95,8 +95,8 @@ export function UserAccountPage({
       >
         {blocked && (
           <Banner variant="info">
-            This account can't be connected right now. Make sure the workspace and provider are
-            active.
+            This account can't be connected right now. Check the workspace and provider settings,
+            then try again.
           </Banner>
         )}
         {!blocked && !v.oauth && !connected && (

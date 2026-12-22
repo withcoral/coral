@@ -85,7 +85,7 @@ export function AccountsPage({
                     form={v.form}
                     intent="reconnect"
                     action={v.path}
-                    description="Your current credentials stay active until sign-in succeeds. Reconnecting replaces them and cancels waiting calls."
+                    description="Your current credentials stay active until sign-in succeeds. Reconnecting replaces them, and waiting calls use the new credentials."
                   >
                     <input type="hidden" name="account" value={account.id} />
                   </ActionDialog>

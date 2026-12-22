@@ -26,7 +26,7 @@ const hintLabels: {
     hint: 'readOnly',
     label: 'Read-only',
     color: 'graySubtle',
-    tooltip: "The provider reports this tool doesn't modify data.",
+    tooltip: "The provider reports this tool doesn't modify its environment.",
   },
   {
     hint: 'destructive',

@@ -233,7 +233,7 @@ export function managementFailure(error: unknown): never {
  */
 export function failureReason(
   error: unknown,
-  tool = "Couldn't save your changes. ",
+  tool = "Couldn't complete this action. ",
   notFoundMessage?: string,
 ): [status: number, message: string] {
   const status = coralErrorStatus(error, { logDefect: 'Unexpected failure in a Reef action:' })
@@ -258,9 +258,9 @@ export function failureReason(
     OWNER_TRANSFER_REQUIRED:
       'This person is the sole owner of at least one workspace. Choose a new owner first.',
     OWNER_TARGET_NOT_ENABLED:
-      "This person's organization account is disabled. Choose someone else.",
+      "This person's organization membership isn't active. Choose someone else.",
     MEMBER_TARGET_NOT_ENABLED:
-      "This person's organization account is disabled. Choose someone else.",
+      "This person's organization membership isn't active. Choose someone else.",
     SECRET_STORE_NOT_DEFINED:
       'This secret store is no longer configured. Reload the page to see current stores.',
     NOT_ALLOWED_BY_SIGN_IN:
@@ -279,7 +279,7 @@ export function failureReason(
 }
 export function actionFailure(
   error: unknown,
-  tool = "Couldn't save your changes. ",
+  tool = "Couldn't complete this action. ",
   notFoundMessage?: string,
 ) {
   const [status, message] = failureReason(error, tool, notFoundMessage)

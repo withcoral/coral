@@ -659,7 +659,9 @@ it('distinguishes password reset from setup and reveals the one-time link safely
   expect(submitted[2]!.requestId).not.toBe(submitted[0]!.requestId)
 
   expect(within(linkDialog).getByText(link)).toBeTruthy()
-  expect(within(linkDialog).getByText(/Share it so they can set their password\./)).toBeTruthy()
+  expect(
+    within(linkDialog).getByText(/Share it so they can set or reset their password\./),
+  ).toBeTruthy()
   const copyButton = within(linkDialog).getByRole('button', { name: 'Copy link' })
   expect(document.activeElement).toBe(copyButton)
 
@@ -681,7 +683,7 @@ it('distinguishes password reset from setup and reveals the one-time link safely
   const selfConfirmAgain = await screen.findByRole('dialog', { name: 'Reset password' })
   await user.click(within(selfConfirmAgain).getByRole('button', { name: 'Create one-time link' }))
   const selfLinkDialog = await screen.findByRole('dialog', { name: 'Save the one-time link' })
-  expect(within(selfLinkDialog).getByText(/Open it to set your password\./)).toBeTruthy()
+  expect(within(selfLinkDialog).getByText(/Open it to set or reset your password\./)).toBeTruthy()
   await user.click(within(selfLinkDialog).getByRole('button', { name: 'Close' }))
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 })

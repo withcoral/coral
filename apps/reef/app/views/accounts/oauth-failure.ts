@@ -18,8 +18,8 @@ export function oauthFailureMessage(code: string | undefined, canConfigure = fal
         : 'The provider returned an unexpected response during sign-in. Ask the provider owner to check provider settings.'
     case 'oauth_token_unavailable':
       return canConfigure
-        ? "Couldn't reach the provider to finish sign-in. Try again later or check the token URL in provider settings."
-        : "Couldn't reach the provider to finish sign-in. Try again later."
+        ? "The provider couldn't finish sign-in. Try again later or check the token URL in provider settings."
+        : "The provider couldn't finish sign-in. Try again later."
     case 'oauth_token_timeout':
       return 'The provider took too long to respond. Try again later.'
     case 'oauth_code_rejected':

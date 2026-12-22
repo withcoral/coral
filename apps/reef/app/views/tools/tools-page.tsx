@@ -1235,7 +1235,7 @@ function ToolsTableScreen({
       />
       {!canChange && (
         <Banner variant="info">
-          {!active
+          {!active && workspace.effectiveRole === 'owner'
             ? 'To change tool policies, restore this workspace.'
             : 'Only workspace owners can change tool policies.'}
         </Banner>

@@ -448,7 +448,9 @@ function CredentialLinkStep({
       <Dialog.Title>Save the one-time link</Dialog.Title>
       <Dialog.Description>
         Copy this link before closing—you can only view it once.{' '}
-        {self ? 'Open it to set your password.' : 'Share it so they can set their password.'}
+        {self
+          ? 'Open it to set or reset your password.'
+          : 'Share it so they can set or reset their password.'}
       </Dialog.Description>
       <CodeBlock value={credentialLink} framed wrap />
       <Dialog.Actions>

@@ -89,7 +89,9 @@ function timingTitle({ row, start, end, wait }: WaterfallRecord) {
     parts.push(
       wait.to === null
         ? 'Waiting to be sent.'
-        : `Waited before sending: ${preciseDuration(wait.to - wait.from)}.`,
+        : row.kind === 'invocation' && !row.dispatchedAt
+          ? `Waited before ending: ${preciseDuration(wait.to - wait.from)}.`
+          : `Waited before sending: ${preciseDuration(wait.to - wait.from)}.`,
     )
   return parts.join(' ')
 }

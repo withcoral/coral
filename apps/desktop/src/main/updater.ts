@@ -185,7 +185,10 @@ const prompts: UpdatePrompts = {
     await dialog.showMessageBox({
       type: 'error',
       message: STEP_FAILURES[step],
-      detail: 'Check your internet connection and try again later.',
+      detail:
+        step === 'install'
+          ? 'Close Coral and try again later.'
+          : 'Check your internet connection and try again later.',
     })
   },
   notifyReady: (_version, restart) => {

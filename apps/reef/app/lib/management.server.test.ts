@@ -247,7 +247,7 @@ describe('actionFailure', () => {
     const result = actionFailure(defect)
     expect(result.init?.status).toBe(503)
     expect(result.data.error).toBe(
-      "Couldn't save your changes. Coral is temporarily unavailable. Try again in a moment.",
+      "Couldn't complete this action. Coral is temporarily unavailable. Try again in a moment.",
     )
     expect(log).toHaveBeenCalledWith(expect.any(String), defect)
   })
@@ -276,11 +276,11 @@ describe('actionFailure', () => {
     ],
     [
       'OWNER_TARGET_NOT_ENABLED',
-      "This person's organization account is disabled. Choose someone else.",
+      "This person's organization membership isn't active. Choose someone else.",
     ],
     [
       'MEMBER_TARGET_NOT_ENABLED',
-      "This person's organization account is disabled. Choose someone else.",
+      "This person's organization membership isn't active. Choose someone else.",
     ],
     [
       'REQUEST_ALREADY_APPLIED',

@@ -78,7 +78,7 @@ test("A workspace owner's Program adds a provider that needs no sign-in, and you
       ])
       await page.goto(`/workspaces/${id}/tools`)
       await page
-        .getByRole('navigation', { name: 'installed providers', exact: true })
+        .getByRole('navigation', { name: 'Installed providers', exact: true })
         .getByRole('link', { name: 'Forecasts settings', exact: true })
         .waitFor()
     })
@@ -183,7 +183,7 @@ test("A workspace owner's Program prepares a confidential OAuth application, and
       await acceptTools(page)
       await page
         .getByText(
-          `Enter this app's client secret. Sent only to ${new URL(upstream.origin).host}.`,
+          `Enter this OAuth application's client secret. Sent only to ${new URL(upstream.origin).host}.`,
           { exact: true },
         )
         .waitFor()

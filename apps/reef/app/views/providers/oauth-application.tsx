@@ -170,8 +170,8 @@ export function OAuthApplicationBlock({
                 alert={false}
                 message={
                   device
-                    ? `${registrar} requires a manual client ID. Register an OAuth app there and enter its client ID here.`
-                    : `${registrar} requires a manual client ID. Register an OAuth app there with the callback URL above, then enter its client ID here.`
+                    ? `${registrar} requires a manual client ID. Register an OAuth application there and enter its client ID here.`
+                    : `${registrar} requires a manual client ID. Register an OAuth application there with the callback URL above, then enter its client ID here.`
                 }
               />
             ) : usesDefaultClient && clientConfigHintMarkdown ? (
@@ -184,7 +184,7 @@ export function OAuthApplicationBlock({
                   {automaticAllowed
                     ? 'For automatic setup, leave this blank.'
                     : usesDefaultClient
-                      ? 'Uses the built-in client ID by default. To use your own app, enter its client ID.'
+                      ? 'Uses the built-in client ID by default. To use your own OAuth application, enter its client ID.'
                       : `From your application's registration with ${registrar}.`}
                 </Typography.BodySmall>
                 {!defaultClientId && clientConfigHintMarkdown && (
@@ -296,7 +296,7 @@ export function OAuthApplicationBlock({
               <div className={styles.field}>
                 {clientSecretInput}
                 <Typography.BodySmall as="p" variant="tertiary">
-                  Enter this app's client secret. Sent only to {registrar}.
+                  Enter this OAuth application's client secret. Sent only to {registrar}.
                 </Typography.BodySmall>
               </div>
             )}
@@ -316,7 +316,7 @@ export function OAuthApplicationBlock({
         </>
       ) : (
         <Typography.BodySmall as="p" variant="tertiary">
-          To sign in, enter your OAuth app's client ID in configuration first.
+          To sign in, enter your OAuth application's client ID in configuration first.
         </Typography.BodySmall>
       )}
     </div>

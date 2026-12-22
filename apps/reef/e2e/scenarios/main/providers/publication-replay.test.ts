@@ -231,7 +231,7 @@ test('Recover a lost Add response by replaying the same request identity', async
       await page.getByRole('button', { name: 'Retry', exact: true }).click()
       await waitForPublication(page)
       expect(committedBody).toContain(new URL(page.url()).pathname)
-      const rail = page.getByRole('navigation', { name: 'installed providers', exact: true })
+      const rail = page.getByRole('navigation', { name: 'Installed providers', exact: true })
       // Only the added provider has settings; Coral has none.
       const settings = rail.getByRole('link', { name: / settings$/ })
       await settings.first().waitFor()

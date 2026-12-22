@@ -136,7 +136,7 @@ it.each([
     reason: 'WEB_PUSH_HOST_NOT_ALLOWED',
     code: Code.InvalidArgument,
     status: 400,
-    error: "Your organization's network settings block notifications in this browser.",
+    error: "Your organization doesn't allow notifications through this browser's push service.",
   },
   {
     reason: 'INVALID_WEB_PUSH_ENDPOINT',

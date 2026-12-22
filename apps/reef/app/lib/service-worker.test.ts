@@ -100,7 +100,7 @@ it.each([
   expect(showNotification).toHaveBeenCalledExactlyOnceWith(
     'Ledger',
     expect.objectContaining({
-      body: stale ? 'This request has already been handled.' : 'Charge',
+      body: stale ? 'This request no longer needs an answer.' : 'Charge',
       tag: 'work/approval/1',
       data: { navigate },
     }),

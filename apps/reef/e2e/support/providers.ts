@@ -250,7 +250,7 @@ export function addedProviders<P extends { builtin: boolean }>(providers: readon
 
 /** The rail of provider tabs beside the tools table. */
 const providersRail = (page: Page) =>
-  page.getByRole('navigation', { name: 'installed providers', exact: true })
+  page.getByRole('navigation', { name: 'Installed providers', exact: true })
 
 /**
  * Opens the settings page of the provider the URL names, from its entry in

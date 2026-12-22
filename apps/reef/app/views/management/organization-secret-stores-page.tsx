@@ -146,7 +146,7 @@ export function OrganizationSecretStoresPage({
               fullSize={false}
               iconName="KeyRound"
               title="No secret stores yet"
-              description="To manage secret stores here, configure them in config.toml."
+              description="Configure secret stores in config.toml, then manage workspace access here."
             />
           </Table.Status>
         ) : (

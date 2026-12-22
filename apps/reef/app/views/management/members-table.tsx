@@ -225,7 +225,9 @@ export function MembersTable({
             <Table.Heading ariaLabel="Actions" />
           </Table.Row>
         </Table.Head>
-        {shown.length === 0 && !hasActiveFilter && <Table.Status>No members found.</Table.Status>}
+        {shown.length === 0 && !hasActiveFilter && (
+          <Table.Status>No members on this page.</Table.Status>
+        )}
         {shown.length === 0 && hasActiveFilter && (
           <Table.Status>
             {query.text ? `No members match “${query.text}”.` : 'No members match.'}

@@ -109,7 +109,7 @@ test('Consent uses private HTTP independently of HTTPS-only server requests and 
             await begin(url)
             await page
               .getByText(
-                "Couldn't open this sign-in address. Use an HTTPS address or a local HTTP address.",
+                "Couldn't open this sign-in address. Use an HTTPS address or a local or private HTTP address.",
                 { exact: false },
               )
               .first()
