@@ -325,26 +325,13 @@ async fn lists_tool(
 }
 
 fn request_failure(captured: &Mutex<Option<transport::Captured>>) -> SendError {
-    match captured
+    captured
         .lock()
         .ok()
         .as_deref()
         .and_then(|slot| slot.as_ref())
-    {
-        Some(transport::Captured::DestinationRejected) => SendError::DestinationRejected,
-        Some(transport::Captured::InputTooLarge) => SendError::InputTooLarge,
-        Some(transport::Captured::ResultTooLarge) => SendError::ResultTooLarge,
-        Some(transport::Captured::AuthenticationUnsupported) => {
-            SendError::McpAuthenticationUnsupported
-        }
-        Some(transport::Captured::Unauthorized(challenge)) => {
-            SendError::McpUnauthorized(challenge.clone())
-        }
-        Some(transport::Captured::MalformedResult) => SendError::MalformedResult,
-        Some(transport::Captured::ProtocolChanged) => SendError::McpProtocolChanged,
-        Some(transport::Captured::Rejected(rejection)) => SendError::McpRejected(*rejection),
-        _ => SendError::McpRequest,
-    }
+        .and_then(transport::Captured::to_send_error)
+        .unwrap_or(SendError::McpRequest)
 }
 
 /// Host-authorized MCP sender. Each dispatch owns a fresh, bounded session.

@@ -717,6 +717,16 @@ async fn json_rpc_errors_are_typed_rejections_that_never_repeat_the_call() {
             McpRejection::Other(-32603),
             0,
         ),
+        // On 2025-* protocols, -32022 is not a defined protocol-drift code and
+        // stays a peer rejection rather than McpProtocolChanged.
+        (
+            false,
+            -32022,
+            false,
+            ToolListing::Lists,
+            McpRejection::Other(-32022),
+            0,
+        ),
     ] {
         assert_json_rpc_rejection(modern, code, sse, listing, expected, listings).await;
     }
@@ -2065,6 +2075,28 @@ async fn modern_2026_07_28_tool_call_unsupported_protocol_reports_protocol_chang
         );
         server.verify().await;
     }
+
+    // Legacy 2025-* tool calls keep HTTP 400 with -32022 as McpRequest.
+    let legacy_server = server_with_response(
+        |request: &Request| {
+            let req: Value = request.body_json().expect("call");
+            ResponseTemplate::new(400).set_body_json(json!({
+                "jsonrpc": "2.0",
+                "id": req["id"],
+                "error": {"code": -32022, "message": "Unsupported protocol version"}
+            }))
+        },
+        false,
+    )
+    .await;
+    let error = call_once(&legacy_server, 4096)
+        .await
+        .expect_err("legacy 400 fails");
+    assert!(
+        matches!(error, coral_upstream::SendError::McpRequest),
+        "legacy 400 -32022: expected McpRequest, got {error:?}"
+    );
+    legacy_server.verify().await;
 }
 
 #[tokio::test]

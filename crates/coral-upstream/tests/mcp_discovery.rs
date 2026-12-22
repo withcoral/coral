@@ -776,7 +776,9 @@ async fn discovery_rejects_incompatible_2026_07_28_server_versions_without_falli
 
 #[tokio::test]
 async fn legacy_fallback_to_unsupported_protocol_version_reports_unsupported_protocol() {
-    for version in ["2024-11-05", "2020-01-01"] {
+    // Reject both pre-2025 versions and modern versions negotiated through
+    // legacy `initialize` (which cannot succeed on `server/discover` dispatch).
+    for version in ["2024-11-05", "2020-01-01", "2026-07-28"] {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(body_partial_json(json!({"method": "server/discover"})))

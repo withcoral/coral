@@ -22,8 +22,30 @@ use crate::exchange::ExchangeBytes;
 
 type TransportError = StreamableHttpError<SendError>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CaptureMethod {
+    Initialize,
+    Discover,
+    ListTools,
+    CallTool,
+    ReadResource,
+}
+
+impl CaptureMethod {
+    fn parse(method: &str) -> Option<Self> {
+        match method {
+            "initialize" => Some(Self::Initialize),
+            "server/discover" => Some(Self::Discover),
+            "tools/list" => Some(Self::ListTools),
+            "tools/call" => Some(Self::CallTool),
+            "resources/read" => Some(Self::ReadResource),
+            _ => None,
+        }
+    }
+}
+
 pub(super) enum Captured {
-    Result(Value),
+    Result(CaptureMethod, Value),
     Rejected(McpRejection),
     MalformedResult,
     ProtocolChanged,
@@ -35,18 +57,26 @@ pub(super) enum Captured {
 }
 
 impl Captured {
+    /// The typed [`SendError`] recorded in this capture, if it is a failure.
+    pub(super) fn to_send_error(&self) -> Option<SendError> {
+        match self {
+            Self::Result(..) => None,
+            Self::Rejected(rejection) => Some(SendError::McpRejected(*rejection)),
+            Self::MalformedResult => Some(SendError::MalformedResult),
+            Self::ProtocolChanged => Some(SendError::McpProtocolChanged),
+            Self::DestinationRejected => Some(SendError::DestinationRejected),
+            Self::InputTooLarge => Some(SendError::InputTooLarge),
+            Self::ResultTooLarge => Some(SendError::ResultTooLarge),
+            Self::Unauthorized(challenge) => Some(SendError::McpUnauthorized(challenge.clone())),
+            Self::AuthenticationUnsupported => Some(SendError::McpAuthenticationUnsupported),
+        }
+    }
+
     /// What a Tool dispatch reads from the capture.
     pub(super) fn into_result(self) -> Result<Value, SendError> {
         match self {
-            Self::Result(value) => Ok(value),
-            Self::Rejected(rejection) => Err(SendError::McpRejected(rejection)),
-            Self::MalformedResult => Err(SendError::MalformedResult),
-            Self::ProtocolChanged => Err(SendError::McpProtocolChanged),
-            Self::DestinationRejected => Err(SendError::DestinationRejected),
-            Self::InputTooLarge => Err(SendError::InputTooLarge),
-            Self::ResultTooLarge => Err(SendError::ResultTooLarge),
-            Self::Unauthorized(challenge) => Err(SendError::McpUnauthorized(challenge)),
-            Self::AuthenticationUnsupported => Err(SendError::McpAuthenticationUnsupported),
+            Self::Result(_, value) => Ok(value),
+            other => Err(other.to_send_error().unwrap_or(SendError::McpRequest)),
         }
     }
 }
@@ -230,7 +260,7 @@ impl McpHttpClient {
         {
             return Ok(fallback);
         }
-        if response.status() == reqwest::StatusCode::BAD_REQUEST {
+        if self.modern && response.status() == reqwest::StatusCode::BAD_REQUEST {
             return Err(self.bad_request_error(&mut response).await);
         }
         if !response.status().is_success() {
@@ -365,20 +395,14 @@ impl McpHttpClient {
 }
 
 struct CaptureRequest {
-    method: String,
+    method: CaptureMethod,
     id: Value,
 }
 
 fn result_request(request: &Value) -> Option<CaptureRequest> {
-    let method = request.get("method")?.as_str()?;
-    if !matches!(
-        method,
-        "tools/call" | "resources/read" | "initialize" | "server/discover" | "tools/list"
-    ) {
-        return None;
-    }
+    let method = CaptureMethod::parse(request.get("method")?.as_str()?)?;
     Some(CaptureRequest {
-        method: method.to_string(),
+        method,
         id: request.get("id")?.clone(),
     })
 }
@@ -501,7 +525,7 @@ fn capture(
         return Ok(());
     }
     if message.get("result").is_none() {
-        return capture_rejection(slot, &request.method, message);
+        return capture_rejection(slot, request.method, modern, message);
     }
     if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
         return Err(SendError::MalformedResult);
@@ -509,40 +533,37 @@ fn capture(
     let result = message
         .get_mut("result")
         .ok_or(SendError::MalformedResult)?;
-    if matches!(request.method.as_str(), "tools/call" | "resources/read") {
-        // On 2026-07-28, only `resultType: "complete"` is usable; `input_required`,
-        // `task`, unknown, or missing `resultType` are all rejected consistently
-        // as `MalformedResult`. On 2025 protocols, `resultType` stays an
-        // uninterpreted provider extension.
-        if modern && result.get("resultType").and_then(Value::as_str) != Some("complete") {
+    match request.method {
+        CaptureMethod::CallTool | CaptureMethod::ReadResource => {
+            // On 2026-07-28, only `resultType: "complete"` is usable; `input_required`,
+            // `task`, unknown, or missing `resultType` are all rejected consistently
+            // as `MalformedResult`. On 2025 protocols, `resultType` stays an
+            // uninterpreted provider extension.
+            if modern && result.get("resultType").and_then(Value::as_str) != Some("complete") {
+                *slot.lock().map_err(|_poisoned| SendError::Internal)? =
+                    Some(Captured::MalformedResult);
+                return Err(SendError::MalformedResult);
+            }
             *slot.lock().map_err(|_poisoned| SendError::Internal)? =
-                Some(Captured::MalformedResult);
-            return Err(SendError::MalformedResult);
+                Some(Captured::Result(request.method, result.clone()));
+            // Decode by the outstanding method. Otherwise the SDK's untagged
+            // ServerResult can mistake a tool extension named `tools` for discovery.
+            // Only the internal SDK envelope is narrowed; Programs get the raw copy.
+            *result = match request.method {
+                CaptureMethod::CallTool => decode_complete_tool_result(result, modern),
+                CaptureMethod::ReadResource => decode_complete_resource_result(result, modern),
+                _ => unreachable!(),
+            }
+            .map_err(|_invalid_result| SendError::MalformedResult)?;
+            Ok(())
         }
-        *slot.lock().map_err(|_poisoned| SendError::Internal)? =
-            Some(Captured::Result(result.clone()));
-        // Decode by the outstanding method. Otherwise the SDK's untagged
-        // ServerResult can mistake a tool extension named `tools` for discovery.
-        // Only the internal SDK envelope is narrowed; Programs get the raw copy.
-        *result = match request.method.as_str() {
-            "tools/call" => decode_complete_tool_result(result, modern),
-            "resources/read" => decode_complete_resource_result(result, modern),
-            _ => unreachable!(),
+        CaptureMethod::Initialize | CaptureMethod::Discover | CaptureMethod::ListTools => {
+            // Discovery keeps the raw result; the SDK decodes its own copy.
+            *slot.lock().map_err(|_poisoned| SendError::Internal)? =
+                Some(Captured::Result(request.method, result.clone()));
+            Ok(())
         }
-        .map_err(|_invalid_result| SendError::MalformedResult)?;
-        return Ok(());
     }
-    if matches!(
-        request.method.as_str(),
-        "initialize" | "server/discover" | "tools/list"
-    ) {
-        // Discovery keeps the raw result; the SDK decodes its own copy.
-        *slot.lock().map_err(|_poisoned| SendError::Internal)? =
-            Some(Captured::Result(result.clone()));
-        return Ok(());
-    }
-    // `result_request` captures no other method.
-    Err(SendError::Internal)
 }
 
 fn decode_complete_tool_result(result: &Value, modern: bool) -> Result<Value, serde_json::Error> {
@@ -578,11 +599,14 @@ fn decode_complete_resource_result(
 /// a missing result. A refused `initialize` is still no session at all.
 fn capture_rejection(
     slot: &Mutex<Option<Captured>>,
-    method: &str,
+    method: CaptureMethod,
+    modern: bool,
     message: &Value,
 ) -> Result<(), SendError> {
-    if !matches!(method, "tools/call" | "resources/read" | "tools/list")
-        || message.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
+    if !matches!(
+        method,
+        CaptureMethod::CallTool | CaptureMethod::ReadResource | CaptureMethod::ListTools
+    ) || message.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
     {
         return Ok(());
     }
@@ -592,10 +616,13 @@ fn capture_rejection(
         && error.get("message").and_then(Value::as_str).is_some()
         && let Some(code) = error.get("code").and_then(Value::as_i64)
     {
-        if code == i64::from(ErrorCode::UNSUPPORTED_PROTOCOL_VERSION.0) {
+        if modern && code == i64::from(ErrorCode::UNSUPPORTED_PROTOCOL_VERSION.0) {
             *slot.lock().map_err(|_poisoned| SendError::Internal)? =
                 Some(Captured::ProtocolChanged);
-        } else if matches!(method, "tools/call" | "resources/read") {
+        } else if matches!(
+            method,
+            CaptureMethod::CallTool | CaptureMethod::ReadResource
+        ) {
             *slot.lock().map_err(|_poisoned| SendError::Internal)? =
                 Some(Captured::Rejected(McpRejection::from_code(code)));
         }

@@ -16,7 +16,7 @@ use rmcp::transport::common::client_side_sse::NeverRetry;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use serde_json::{Value, json};
 
-use super::transport::{Captured, McpHttpClient};
+use super::transport::{CaptureMethod, Captured, McpHttpClient};
 use crate::McpDiscoveryError;
 
 const DISCOVERY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
@@ -279,7 +279,11 @@ async fn discover(
         if !coral_catalog::MCP_PROTOCOL_VERSIONS.contains(&negotiated.as_str()) {
             return Err(McpDiscoveryError::UnsupportedProtocol);
         }
-        let initialization = take(&captured)?;
+        let (handshake, initialization) = take(&captured)?;
+        let negotiated_is_modern = coral_catalog::is_modern_mcp_protocol_version(&negotiated);
+        if negotiated_is_modern != (handshake == CaptureMethod::Discover) {
+            return Err(McpDiscoveryError::UnsupportedProtocol);
+        }
         let mut tools = Vec::new();
         if initialization.pointer("/capabilities/tools").is_some() {
             visit_tool_pages(&client, &captured, |page| {
@@ -328,9 +332,9 @@ fn failure(slot: &Mutex<Option<Captured>>) -> McpDiscoveryError {
 }
 
 /// What discovery reads from the capture.
-fn answer(captured: Captured) -> Result<Value, McpDiscoveryError> {
+fn answer(captured: Captured) -> Result<(CaptureMethod, Value), McpDiscoveryError> {
     match captured {
-        Captured::Result(value) => Ok(value),
+        Captured::Result(method, value) => Ok((method, value)),
         Captured::DestinationRejected => Err(McpDiscoveryError::DestinationRejected),
         Captured::InputTooLarge => Err(McpDiscoveryError::RequestTooLarge),
         Captured::ResultTooLarge => Err(McpDiscoveryError::SnapshotTooLarge),
@@ -362,7 +366,7 @@ pub(super) async fn visit_tool_pages(
         if client.list_tools(params).await.is_err() {
             return Err(failure(captured));
         }
-        let page = take(captured)?;
+        let (_method, page) = take(captured)?;
         let tools = page
             .get("tools")
             .and_then(Value::as_array)
@@ -415,7 +419,7 @@ fn snapshot(
         .map_err(|_invalid| McpDiscoveryError::SnapshotTooLarge)
 }
 
-fn take(slot: &Mutex<Option<Captured>>) -> Result<Value, McpDiscoveryError> {
+fn take(slot: &Mutex<Option<Captured>>) -> Result<(CaptureMethod, Value), McpDiscoveryError> {
     let captured = slot
         .lock()
         .map_err(|_poisoned| McpDiscoveryError::Internal)?
