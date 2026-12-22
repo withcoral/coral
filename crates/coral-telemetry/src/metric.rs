@@ -27,10 +27,10 @@ mod attribute;
 pub use attribute::{
     AcquisitionOperation, AcquisitionOutcome, CompactionOutcome, CompileOutcome,
     CompilerBuildOutcome, CompilerBuildReason, CompilerOperation, CompilerOutcome, CompilerRole,
-    DbSystem, DropReason, EmbedBatchOutcome, GateKind, Interface, InvocationEnd, ModelCallOutcome,
-    OutputKind, PrincipalKind, ProviderProtocol, RequestOutcome, RunExecutorKind, RunPhase,
-    RunStatus, SecretStoreRead, SignalKind, SubAgentTurnOutcome, TerminationReason, TokenType,
-    ToolEffect, TransactionOutcome, UpstreamOutcome, VisibilityPath, WebPushFailure,
+    DbSystem, DropReason, EmbedBatchOutcome, GateKind, HistoryUnitKind, Interface, InvocationEnd,
+    ModelCallOutcome, OutputKind, PrincipalKind, ProviderProtocol, RequestOutcome, RunExecutorKind,
+    RunPhase, RunStatus, SecretStoreRead, SignalKind, SubAgentTurnOutcome, TerminationReason,
+    TokenType, ToolEffect, TransactionOutcome, UpstreamOutcome, VisibilityPath, WebPushFailure,
 };
 
 /// Histogram bounds for a duration in seconds, from 5 ms to an hour.
@@ -143,6 +143,7 @@ struct Catalog {
     sub_agent_model_call_tokens: Histogram<u64>,
     sub_agent_compactions: Counter<u64>,
     web_push_failures: Counter<u64>,
+    history_expired: Counter<u64>,
     telemetry_dropped: Counter<u64>,
 }
 
@@ -667,6 +668,11 @@ impl Metrics {
                 "coral.web_push.failures",
                 "{attempt}",
                 "Web Push attempts that the push service did not accept, or that Coral did not send to a refused destination.",
+            ),
+            history_expired: counter(
+                "coral.history.expired",
+                "{unit}",
+                "Retained Task groups and standalone Program Runs that History Expiry deleted.",
             ),
             telemetry_dropped: counter(
                 "coral.telemetry.dropped",
@@ -1425,6 +1431,15 @@ pub fn web_push_failed(failure: WebPushFailure) {
         catalog
             .web_push_failures
             .add(1, &[KeyValue::new("failure.code", failure.as_str())]);
+    });
+}
+
+/// Counts one retained history unit of `kind` that History Expiry deleted.
+pub fn history_expired(kind: HistoryUnitKind) {
+    with(|catalog| {
+        catalog
+            .history_expired
+            .add(1, &[KeyValue::new("history.unit.kind", kind.as_str())]);
     });
 }
 

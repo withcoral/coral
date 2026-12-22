@@ -12,6 +12,8 @@ mod activity_search_tests;
 mod activity_tests;
 #[path = "execution_history_tests.rs"]
 mod execution_history_tests;
+#[path = "retention_tests.rs"]
+mod retention_tests;
 #[path = "search_index_tests.rs"]
 mod search_index_tests;
 #[path = "typed_surface_tests.rs"]
@@ -27,14 +29,18 @@ const SPINS: &str = "while (true) {}";
 struct Fixture {
     /// Serves the Runs on a Run Executor in this process.
     _serving: coral_run::testing::Serving,
+    _vault_dir: tempfile::TempDir,
     test_database: TestDatabase,
     tasks: TaskModule,
     commands: TaskCommands,
     search: coral_search::UniversalSearchModule,
     /// The index the fixture's saves and deletes notify.
     index: coral_search::SearchIndex,
+    providers: coral_provider::ProviderModule,
+    accounts: coral_provider::account::AccountModule,
     runs: coral_run::RunModule,
     functions: coral_tools::PrivateToolModule,
+    shared_tools: coral_tools::SharedToolModule,
     user: coral_workspace::AuthenticatedUser,
     actor: AuthenticatedPrincipal,
     workspace: coral_workspace::WorkspaceId,
@@ -167,24 +173,39 @@ impl Fixture {
             coral_test_support::TEST_COMPILATION_TIMEOUT,
         )
         .with_clock(clock.clone());
+        let shared_tools = coral_tools::SharedToolModule::with_compiler_client(
+            database.clone(),
+            workspaces.clone(),
+            compiler.clone(),
+            coral_test_support::TEST_COMPILATION_TIMEOUT,
+        )
+        .with_clock(clock.clone());
         let loopback = coral_outbound::DestinationPolicy::default()
             .with_loopback(coral_outbound::NetworkAccess::HttpAndHttps);
+        let providers = coral_provider::ProviderModule::with_running_catalog(
+            loopback,
+            database.clone(),
+            workspaces.clone(),
+        )
+        .with_clock(clock.clone());
+        let vault_dir = tempfile::tempdir().unwrap();
+        let vault =
+            coral_credentials::CredentialVault::open(&vault_dir.path().join("key")).unwrap();
+        let accounts = coral_provider::account::AccountModule::new(providers.clone(), vault)
+            .with_clock(clock.clone());
         let runs = coral_run::RunModule::with_compiler_client(
             coral_run::RunOutbound::new(loopback),
             database.clone(),
             workspaces.clone(),
-            coral_provider::ProviderModule::with_running_catalog(
-                loopback,
-                database.clone(),
-                workspaces.clone(),
-            ),
+            providers.clone(),
             coral_run::RuntimeLimits::default()
                 .with_compilation_timeout(coral_test_support::TEST_COMPILATION_TIMEOUT),
             compiler,
             coral_run::CoralInstanceId::generate(),
         )
         .unwrap()
-        .with_clock(clock.clone());
+        .with_clock(clock.clone())
+        .with_accounts(accounts.clone());
         let (runs, serving) = coral_run::testing::serve_on_run_executor(runs).await;
         let index = coral_search::SearchIndex::new(database.clone(), RECONCILE_INTERVAL)
             .with_clock(clock.clone());
@@ -193,13 +214,17 @@ impl Fixture {
         let commands = TaskCommands::new(tasks.clone(), runs.clone());
         Self {
             test_database: fixture,
+            _vault_dir: vault_dir,
             tasks,
             commands,
             search,
             index,
+            providers,
+            accounts,
             runs,
             _serving: serving,
             functions,
+            shared_tools,
             user,
             actor,
             workspace: workspace.id().clone(),
@@ -225,25 +250,53 @@ impl Fixture {
         namespace: &str,
         document: &serde_json::Value,
     ) -> coral_provider::Provider {
-        let database = self.test_database.database();
-        coral_provider::ProviderModule::with_running_catalog(
-            coral_outbound::DestinationPolicy::default(),
-            database.clone(),
-            WorkspaceModule::new(database),
-        )
-        .publish_openapi_fixture(
-            &ChangeContext::new(
-                self.user.clone(),
-                UnixNanos::new(15),
-                coral_test_support::trace('2'),
-            ),
-            &self.workspace,
-            coral_catalog::OpenApiDocument::parse(&document.to_string()).unwrap(),
+        self.publish_openapi_with_route(
             namespace,
+            document,
             coral_provider::access::CredentialRoute::None,
         )
         .await
-        .unwrap()
+    }
+
+    async fn publish_openapi_with_route(
+        &self,
+        namespace: &str,
+        document: &serde_json::Value,
+        route: coral_provider::access::CredentialRoute,
+    ) -> coral_provider::Provider {
+        self.providers
+            .publish_openapi_fixture(
+                &ChangeContext::new(
+                    self.user.clone(),
+                    UnixNanos::new(15),
+                    coral_test_support::trace('2'),
+                ),
+                &self.workspace,
+                coral_catalog::OpenApiDocument::parse(&document.to_string()).unwrap(),
+                namespace,
+                route,
+            )
+            .await
+            .unwrap()
+    }
+
+    async fn install_shared_provider(&self) {
+        let mut transaction = self.tasks.database.begin().await.unwrap();
+        self.providers
+            .install_coral_defined_in_transaction(
+                &mut transaction,
+                &ChangeContext::new(
+                    self.user.clone(),
+                    UnixNanos::new(10),
+                    coral_test_support::trace('1'),
+                ),
+                &self.workspace,
+                coral_provider::CoralDefinedProvider::Shared,
+            )
+            .await
+            .unwrap()
+            .skip_search();
+        transaction.commit().await.unwrap();
     }
 
     /// Provisions an Organization Member and gives them a Membership in the
@@ -310,11 +363,21 @@ impl Fixture {
 
     /// Waits for the Run to finish through Run observation's own terminal wait.
     async fn wait_for_terminal(&self, run: &coral_run::RunId) -> coral_run::RunUpdate {
+        self.wait_for_terminal_in(&self.workspace, run).await
+    }
+
+    /// Waits for a Run in `workspace` to finish through Run observation's own
+    /// terminal wait.
+    async fn wait_for_terminal_in(
+        &self,
+        workspace: &coral_workspace::WorkspaceId,
+        run: &coral_run::RunId,
+    ) -> coral_run::RunUpdate {
         let update = self
             .runs
             .observe(
                 &self.actor,
-                &self.workspace,
+                workspace,
                 run,
                 &coral_run::RunObservation::initial(std::time::Duration::from_secs(10)).unwrap(),
             )
@@ -980,7 +1043,9 @@ pub(crate) enum Checkpoint {
     BeforeBeginLock,
     BeforeBeginCommit,
     CompletionLocked,
+    CleanupSelected,
     CleanupLocked,
+    OpenActivityLocked,
 }
 
 #[derive(Default)]

@@ -489,7 +489,11 @@ pub(super) async fn associated_work(
         )
         .await?;
     rows.into_iter()
-        .map(|(id,)| coral_run::RunId::parse(&id).map_err(Into::into))
+        .map(|(id,)| {
+            coral_run::RunId::parse(&id).map_err(|_parse_error| {
+                Error::CorruptData("Task interaction has invalid Run identity".into())
+            })
+        })
         .collect()
 }
 
@@ -545,7 +549,12 @@ pub(super) async fn run_task(
                 .to_owned(),
         )
         .await?;
-    row.map(|row| TaskId::parse(&row.0)).transpose()
+    row.map(|row| {
+        TaskId::parse(&row.0).map_err(|_parse_error| {
+            Error::CorruptData("Task interaction has invalid Task identity".into())
+        })
+    })
+    .transpose()
 }
 
 fn summary_select() -> sea_query::SelectStatement {

@@ -14,7 +14,7 @@ use tokio::task::JoinHandle;
 
 use super::error::AppError;
 use super::health::EngineReadiness;
-use super::periodic::{Passes, Schedule};
+use super::periodic::{Next, Passes, Schedule};
 use super::search_model::{Delivery, SearchModel};
 use super::server_config::{Launcher, LocalRunExecutorSettings, RunExecutorListener};
 use crate::state::StateLock;
@@ -310,6 +310,7 @@ impl RunExecutorParts {
 struct Modules {
     database: Arc<Database>,
     workspaces: coral_workspace::WorkspaceModule,
+    tasks: coral_task::TaskModule,
     providers: coral_provider::ProviderModule,
     accounts: coral_provider::account::AccountModule,
     provider_workflow: coral_administration::ProviderWorkflow,
@@ -561,10 +562,13 @@ impl Engine {
         };
 
         Box::pin(sweep_at_boot(&runs)).await;
+        let tasks = coral_task::TaskModule::new(Arc::clone(&database), workspaces.clone())
+            .with_clock(Arc::clone(&clock));
         let booted = BootedEngine {
             modules: Modules {
                 database,
                 workspaces,
+                tasks,
                 providers,
                 accounts,
                 provider_workflow,
@@ -683,8 +687,7 @@ impl Engine {
             workspaces: workspaces.clone(),
             providers: self.modules.providers.clone(),
             accounts: Some(self.modules.accounts.clone()),
-            tasks: coral_task::TaskModule::new(database.clone(), workspaces.clone())
-                .with_clock(Arc::clone(clock)),
+            tasks: self.modules.tasks.clone(),
             private_tools: coral_tools::PrivateToolInspection::new(
                 database.clone(),
                 workspaces.clone(),
@@ -724,10 +727,7 @@ impl Engine {
         human_interface: coral_mcp::HumanInterfaceUrl,
     ) -> coral_mcp::McpModules {
         let workspaces = self.modules.workspaces.clone();
-        let clock = &self.modules.clock;
-        let tasks =
-            coral_task::TaskModule::new(Arc::clone(&self.modules.database), workspaces.clone())
-                .with_clock(Arc::clone(clock));
+        let tasks = self.modules.tasks.clone();
         let runs = self.modules.runs.clone();
         let commands = coral_task::TaskCommands::new(tasks.clone(), runs.clone());
         coral_mcp::McpModules::new(
@@ -872,6 +872,7 @@ fn start_passes(passes: &mut Passes, modules: &Modules, usage: Option<UsageRepor
             }
         });
     }
+    start_history_expiry(passes, modules);
     let accounts = modules.accounts.clone();
     let schedule = Schedule::every(DEVICE_RECOVERY_INTERVAL);
     let recovery_clock = Arc::clone(clock);
@@ -941,6 +942,28 @@ fn start_approval_notifications(passes: &mut Passes, modules: &Modules) {
                 .discard_obsolete()
                 .await
                 .map_err(|error| error.code())
+        }
+    });
+}
+
+fn start_history_expiry(passes: &mut Passes, modules: &Modules) {
+    let tasks = modules.tasks.clone();
+    let clock = Arc::clone(&modules.clock);
+    let schedule = Schedule::every(coral_task::HISTORY_EXPIRY_INTERVAL)
+        .first_after(coral_task::HISTORY_EXPIRY_FIRST_DELAY);
+    passes.start("history_expiry", schedule, move || {
+        let tasks = tasks.clone();
+        let now = clock.now();
+        async move {
+            let expired = tasks
+                .expire_history(now, coral_task::HISTORY_EXPIRY_PASS_LIMIT)
+                .await
+                .map_err(|error| error.code())?;
+            if expired.reached_bound {
+                Ok(Next::After(coral_task::HISTORY_EXPIRY_SOON))
+            } else {
+                Ok(Next::Cadence)
+            }
         }
     });
 }

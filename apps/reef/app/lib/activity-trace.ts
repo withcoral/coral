@@ -496,6 +496,18 @@ function settle(store: ActivityTraceStore): ActivityTraceStore {
  * trace never reads again what the list already holds. Returns the same store when the
  * page adds nothing.
  */
+const snapshotWithholdsRoot = (
+  store: ActivityTraceStore,
+  page: ActivityPage,
+  asked?: ReadonlyMap<string, number>,
+) =>
+  !asked &&
+  !page.listUnavailable &&
+  ((page.selected === store.root && page.unavailable) ||
+    (Boolean(page.branches[store.root]?.unavailable) &&
+      !page.rows.some((row) => row.name === store.root) &&
+      page.selectedRow?.name !== store.root))
+
 export function absorbPage(
   store: ActivityTraceStore,
   page: ActivityPage,
@@ -506,25 +518,28 @@ export function absorbPage(
   const told = asked
     ? []
     : Object.keys(page.branches).filter((parent) => page.branches[parent]!.unavailable)
-  return learn(store, joinPage(store, page, asked), told)
+  return learn(store, joinPage(store, page, asked), told, snapshotWithholdsRoot(store, page, asked))
 }
 
 /**
  * `next` with what the trace has learned that Coral withholds, after `store`: the count,
  * and for each withheld parent the count at which the trace was last told. `told` names the
- * parents a snapshot of the list states as withheld now: it is news also when the trace
- * holds them as withheld already, because it is later than a read that left before it.
+ * parents a snapshot of the list states as withheld now, and `rootTold` says the snapshot
+ * withholds the selected root now: either is news also when the trace holds it as withheld
+ * already, because the snapshot is later than a read that left before it.
  */
 function learn(
   store: ActivityTraceStore,
   next: ActivityTraceStore,
   told: readonly string[] = [],
+  rootTold = false,
 ): ActivityTraceStore {
-  if (next === store && !told.length) return store
+  if (next === store && !told.length && !rootTold) return store
   const news = new Set(told.filter((parent) => next.branches[parent]?.unavailable))
   for (const [parent, branch] of Object.entries(next.branches))
     if (branch.unavailable && !store.branches[parent]?.unavailable) news.add(parent)
-  if (!news.size && !(next.unavailable && !store.unavailable)) return next
+  const rootWithheld = next.unavailable && (!store.unavailable || rootTold)
+  if (!news.size && !rootWithheld) return next
   const learned = (store.learned ?? 0) + 1
   // Only what is withheld now has a count to compare with.
   const toldAt: Record<string, number> = {}
@@ -534,11 +549,32 @@ function learn(
   return { ...next, learned, toldAt }
 }
 
+function withheldRoot(store: ActivityTraceStore, retry?: true): ActivityTraceStore {
+  return {
+    ...openTrace(store.root),
+    unavailable: true,
+    ...(retry ? { retry } : {}),
+    ...(store.learned !== undefined ? { learned: store.learned } : {}),
+    ...(store.toldAt ? { toldAt: store.toldAt } : {}),
+  }
+}
+
 function joinPage(
   store: ActivityTraceStore,
   page: ActivityPage,
   asked?: ReadonlyMap<string, number>,
 ): ActivityTraceStore {
+  // A page that selected the root and got no history back already asked Coral for it: what an
+  // earlier list merge retained of the root goes too.
+  if (snapshotWithholdsRoot(store, page, asked)) {
+    return store.unavailable &&
+      !store.rootRow &&
+      !store.taskDetail &&
+      !Object.keys(store.branches).length &&
+      !store.retry
+      ? store
+      : withheldRoot(store)
+  }
   const listed =
     page.rows.find((row) => row.name === store.root) ??
     (page.selectedRow?.name === store.root ? page.selectedRow : undefined)
@@ -757,7 +793,7 @@ export function receiveTrace(
         newer?.rows?.some((row) => row.name === store.root) ||
         newer?.selectedRow?.name === store.root,
       )
-    return learn(store, { ...openTrace(store.root), unavailable: true, retry: listed || undefined })
+    return learn(store, withheldRoot(store, listed ? true : undefined))
   }
   // The request left before the trace was last told that Coral withholds something, so the
   // answer can be from before that. What the trace was told since stays withheld.

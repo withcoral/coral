@@ -395,6 +395,23 @@ Agents. These rights give no access to another User's private work and give Agen
 _Avoid_: Task, independent goal, Program Run, Tool Invocation, Program Run Event, Administrative Lifecycle Event,
 telemetry, replay checkpoint
 
+**History Expiry**: Coral's automatic deletion of retained Task and standalone Program Run history after a fixed 30-day
+period without qualifying activity, with no Organization, Workspace, or operator setting. A Task expires as one unit
+with its Task Interactions, completion feedback, Sub-agents, and associated Program Runs (including their Tool
+Invocations, Program Run Events, source snapshots, and Approval Requests) 30 days after the last qualifying activity
+across the Task, its Sub-agents, and its Runs; a Run of a Task never expires by its own age, and any nonterminal Run or
+running Sub-agent Turn with an unexpired lease protects the whole Task, while an unfinished Task with no nonterminal
+Run or unexpired Sub-agent Turn expires after 30 days without activity and `unknown` attempts do not protect it
+indefinitely. A standalone Program Run expires with its execution history 30 days after it becomes terminal. Qualifying
+activity starts at Task creation and advances on a durable attempt or completion, the first Task ending, Sub-agent
+starts, continuations, steering messages, and Turn endings or lease lapses, and execution or Required Action transitions
+of a Run, never history reads, polling, repeated no-op lifecycle decisions, unauthorized probes, or unrelated
+configuration changes. Expiry leaves no tombstone
+and removes no current configuration, Private Tool, Shared Tool, Provider Account, shared Account Connection Request,
+or Administrative Lifecycle Event.
+_Avoid_: tombstone, soft deletion, archiving, per-Workspace retention setting, independent expiry of a Task's Run
+_In Reef_: "History expires after 30 days without activity."
+
 **Episode**: A retired predecessor to Task that is not part of Coral's current product model.
 
 _Avoid_: Using episode as an alias for Task

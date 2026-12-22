@@ -1,13 +1,61 @@
 //! Retention activity and deletion across Run-owned execution history.
 
-use coral_db::{RowLock, Transaction};
+use coral_db::{DatabaseSystem, RowLock, Transaction, UnixNanos, keyset_after, text_key_order};
 use coral_workspace::WorkspaceId;
-use sea_query::{Expr, ExprTrait as _, Query};
+use sea_query::{Alias, Expr, ExprTrait as _, Order, Query, SelectStatement};
 
 use super::run_row::RunRow;
 use super::{ProgramRunRecords, RUN_COLUMNS};
 use crate::lifecycle::RunRecord;
-use crate::{Error, RunId, RunState};
+use crate::retention::RetentionError;
+use crate::types::HeldRunId;
+use crate::{RunId, RunState};
+
+/// Bounded projection of `(workspace_id, id, due_at)` for terminal Runs with
+/// `terminal_at_unix_nanos <= cutoff`, oldest first, ordered by
+/// `(terminal_at_unix_nanos, id)` in bytewise ID order on both databases.
+pub(crate) fn due_terminal_runs(
+    system: DatabaseSystem,
+    cutoff: UnixNanos,
+    after: Option<(UnixNanos, Option<&str>)>,
+    limit: u64,
+) -> SelectStatement {
+    let id_order = text_key_order(system, ProgramRunRecords::Id);
+    let mut query = Query::select();
+    query
+        .column(ProgramRunRecords::WorkspaceId)
+        .column(ProgramRunRecords::Id)
+        .expr_as(
+            Expr::col(ProgramRunRecords::TerminalAtUnixNanos),
+            Alias::new("due_at"),
+        )
+        .from(ProgramRunRecords::Table)
+        .and_where(Expr::col(ProgramRunRecords::TerminalAtUnixNanos).is_not_null())
+        .and_where(Expr::col(ProgramRunRecords::TerminalAtUnixNanos).lte(cutoff));
+    match after {
+        Some((after_at, None)) => {
+            query.and_where(Expr::col(ProgramRunRecords::TerminalAtUnixNanos).gte(after_at));
+        }
+        Some((after_at, Some(after_id))) => {
+            query
+                .and_where(Expr::col(ProgramRunRecords::TerminalAtUnixNanos).gte(after_at))
+                .and_where(keyset_after(&[
+                    (
+                        Expr::col(ProgramRunRecords::TerminalAtUnixNanos),
+                        after_at.into(),
+                        Order::Asc,
+                    ),
+                    (id_order.clone(), after_id.into(), Order::Asc),
+                ]));
+        }
+        None => {}
+    }
+    query
+        .order_by(ProgramRunRecords::TerminalAtUnixNanos, Order::Asc)
+        .order_by_expr(id_order, Order::Asc)
+        .limit(limit);
+    query
+}
 
 /// Holds a terminal Run's row exclusively for the rest of `transaction` and
 /// returns the Run as held, in one round trip; `None` when no terminal Run
@@ -20,7 +68,7 @@ pub(crate) async fn hold_terminal_run(
     transaction: &mut Transaction<'_>,
     workspace: &WorkspaceId,
     run: &RunId,
-) -> Result<Option<RunRecord>, Error> {
+) -> Result<Option<RunRecord>, RetentionError> {
     let statement = Query::select()
         .columns(RUN_COLUMNS)
         .from(ProgramRunRecords::Table)
@@ -31,14 +79,29 @@ pub(crate) async fn hold_terminal_run(
     let row: Option<RunRow> = transaction
         .fetch_optional_locked(statement, RowLock::Exclusive)
         .await?;
-    row.map(RunRow::decode).transpose()
+    row.map(|row| {
+        let held_id = HeldRunId::of_held_row(run.clone());
+        row.decode()
+            .map_err(|error| RetentionError::from_row_error(held_id, error))
+    })
+    .transpose()
+}
+
+pub(crate) async fn find_for_retention_in_transaction(
+    transaction: &mut Transaction<'_>,
+    workspace: &WorkspaceId,
+    run: &RunId,
+) -> Result<Option<RunRecord>, RetentionError> {
+    super::find_exact_in_transaction(transaction, workspace, run)
+        .await
+        .map_err(|error| RetentionError::from_row_error(HeldRunId::of_held_row(run.clone()), error))
 }
 
 pub(crate) async fn retention_activity(
     transaction: &mut Transaction<'_>,
     workspace: &WorkspaceId,
     run: &RunId,
-) -> Result<i64, Error> {
+) -> Result<i64, RetentionError> {
     use sea_query::Alias;
     let latest = |table: &str, column: &str| {
         Query::select()
@@ -76,7 +139,7 @@ pub(crate) async fn delete_retained_history(
     transaction: &mut Transaction<'_>,
     workspace: &WorkspaceId,
     run: &RunId,
-) -> Result<(), Error> {
+) -> Result<(), RetentionError> {
     // These tables are all execution-dependent and Run-owned. Account connection requests
     // and administrative events deliberately have no place in this deletion set.
     for table in [

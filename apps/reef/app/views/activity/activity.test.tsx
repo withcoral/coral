@@ -9,6 +9,7 @@ import { ProviderMarksContext } from './call-tool'
 import { rowLabel } from './record'
 import { ActionReviewSession } from '../actions/review'
 import { activityPage, approvalRequest, run as waiting, taskRow, workspace } from './fixtures'
+import { mergeActivityPage, openActivityList } from '@/lib/activity-list'
 import { absorbPage, openTrace, receiveTrace, type ActivityTraceStore } from '@/lib/activity-trace'
 import type { ActivityPage, ActivityRow, ActivityViewProps } from './types'
 
@@ -1067,3 +1068,141 @@ it.each(['a link opens a record under the Task', 'the Task itself is selected'] 
     expect(within(header).getByText(/^Found 3 invoices\./).textContent).toBe(feedback)
   },
 )
+
+// Catches: Task history lists omitting the 30-day retention rule, or repeating it when the
+// list itself is unavailable.
+it.each([
+  ['the full Task history list', {}, undefined, true],
+  [
+    'an Agent recent-activity glimpse',
+    { agent: `${workspace}/agents/worker` },
+    { to: `/${workspace}/agents/worker?view=activity`, label: 'View all activity', roots: 5 },
+    true,
+  ],
+  ['an unavailable list', { listUnavailable: true }, undefined, false],
+] as const)('states the 30-day retention notice on %s', (_, patch, more, shown) => {
+  renderRoute(<Activity page={activityPage({ rows: [goal], ...patch })} more={more} />, {
+    entry: '/activity',
+  })
+  const notice = screen.queryByText('History expires after 30 days without activity.')
+  if (shown) expect(notice).toBeVisible()
+  else expect(notice).toBeNull()
+})
+
+// Catches: a link to an expired Task or standalone Run opening a blank drawer, showing a
+// tombstone, or substituting current list rows inside the drawer.
+it.each([
+  [
+    'a direct link to an expired Task',
+    `/activity?record=${encodeURIComponent(`${workspace}/tasks/expired`)}`,
+    { selected: `${workspace}/tasks/expired`, unavailable: true },
+  ],
+  [
+    'an expanded link to an expired Task',
+    `/activity?expand=${encodeURIComponent(`${workspace}/tasks/expired`)}&record=${encodeURIComponent(`${workspace}/tasks/expired`)}`,
+    {
+      expanded: [`${workspace}/tasks/expired`],
+      selected: `${workspace}/tasks/expired`,
+      unavailable: true,
+    },
+  ],
+  [
+    'a link to an expired Task that also expands an existing Task',
+    `/activity?expand=${encodeURIComponent(`${workspace}/tasks/expired`)}&expand=${encodeURIComponent(goal.name)}&record=${encodeURIComponent(`${workspace}/tasks/expired`)}`,
+    {
+      expanded: [`${workspace}/tasks/expired`, goal.name],
+      selected: `${workspace}/tasks/expired`,
+      unavailable: true,
+    },
+  ],
+  [
+    'a direct link to an expired Task beside another expanded Task',
+    `/activity?expand=${encodeURIComponent(goal.name)}&record=${encodeURIComponent(`${workspace}/tasks/expired`)}`,
+    {
+      expanded: [goal.name],
+      selected: `${workspace}/tasks/expired`,
+      unavailable: true,
+    },
+  ],
+  [
+    'a direct link to an expired standalone Run',
+    `/activity?record=${encodeURIComponent(`${workspace}/runs/expired`)}`,
+    { selected: `${workspace}/runs/expired`, unavailable: true },
+  ],
+  [
+    'a direct link to an expired standalone Run beside an expanded Task',
+    `/activity?expand=${encodeURIComponent(goal.name)}&record=${encodeURIComponent(`${workspace}/runs/expired`)}`,
+    { expanded: [goal.name], selected: `${workspace}/runs/expired`, unavailable: true },
+  ],
+  [
+    'an expanded link to an expired standalone Run beside an expanded Task',
+    `/activity?expand=${encodeURIComponent(`${workspace}/runs/expired`)}&expand=${encodeURIComponent(goal.name)}&record=${encodeURIComponent(`${workspace}/runs/expired`)}`,
+    {
+      expanded: [`${workspace}/runs/expired`, goal.name],
+      selected: `${workspace}/runs/expired`,
+      unavailable: true,
+    },
+  ],
+  [
+    'a direct link to an expired Invocation beside an expanded Task',
+    `/activity?expand=${encodeURIComponent(goal.name)}&record=${encodeURIComponent(`${workspace}/runs/expired/invocations/1`)}`,
+    {
+      expanded: [goal.name],
+      selected: `${workspace}/runs/expired/invocations/1`,
+      unavailable: true,
+    },
+  ],
+] satisfies [string, string, Partial<ActivityPage>][])(
+  'answers %s as unavailable without substituting current history',
+  (_, entry, patch) => {
+    renderRoute(<Activity page={activityPage({ rows: [goal], ...patch })} />, { entry })
+    const drawer = screen.getByRole('dialog', { name: 'Task activity' })
+    expect(within(drawer).getAllByText('This history is unavailable.')).toHaveLength(1)
+    expect(within(drawer).queryByText(goal.intent)).toBeNull()
+  },
+)
+
+// Catches: `mergeActivityPage` retaining the previously loaded Task row in `rows` and
+// keeping an expired Task's feedback or header visible after Coral reports it unavailable.
+it('clears an open Task and its feedback once a merged snapshot reports it unavailable', () => {
+  const feedback = 'Paid 3 invoices.'
+  const initial = activityPage({
+    rows: [goal],
+    expanded: [goal.name],
+    selected: goal.name,
+    selectedRow: goal,
+    detail: { kind: 'task', task: goal, feedback },
+  })
+  const initialStore = absorbPage(openTrace(goal.name), initial)
+  expect(initialStore.taskDetail?.feedback).toBe(feedback)
+
+  const snapshot = activityPage({
+    rows: [],
+    expanded: [goal.name],
+    selected: goal.name,
+    selectedRow: null,
+    detail: null,
+    unavailable: true,
+  })
+  const list = mergeActivityPage(openActivityList(initial), snapshot, { retained: false })!
+  const mergedPage: ActivityPage = { ...snapshot, rows: list.rows, branches: list.branches }
+  const nextStore = absorbPage(initialStore, mergedPage)
+
+  renderRoute(
+    <Activity
+      page={mergedPage}
+      trace={{
+        store: nextStore,
+        retry: () => {},
+        prefer: () => {},
+      }}
+    />,
+    {
+      entry: `/activity?expand=${encodeURIComponent(goal.name)}&record=${encodeURIComponent(goal.name)}`,
+    },
+  )
+  const drawer = screen.getByRole('dialog', { name: 'Task activity' })
+  expect(within(drawer).getAllByText('This history is unavailable.')).toHaveLength(1)
+  expect(within(drawer).queryByText(feedback)).toBeNull()
+  expect(screen.queryByText(goal.intent)).toBeNull()
+})

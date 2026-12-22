@@ -43,6 +43,26 @@ pub enum Error {
 }
 
 impl Error {
+    /// Stable bounded failure code for telemetry `error.type`.
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::InvalidInput(_) => "invalid_input",
+            Self::TaskNotFound => "task_not_found",
+            Self::TaskClosed => "task_closed",
+            Self::InteractionNotFound => "interaction_not_found",
+            Self::SnapshotTooLarge => "snapshot_too_large",
+            Self::Search(_) => "search",
+            Self::Tools(_) => "tools",
+            Self::Run(_) => "run",
+            Self::IdentifierIssuance(_) => "identifier_issuance",
+            Self::PermissionDenied(_) => "permission_denied",
+            Self::Workspace(_) => "workspace",
+            Self::CorruptData(_) => "corrupt_data",
+            Self::Database(_) => "database",
+        }
+    }
+
     /// The database error behind this one, directly or through the module
     /// error that wraps it.
     #[must_use]
@@ -107,6 +127,17 @@ impl Error {
             | Self::PermissionDenied(_)
             | Self::CorruptData(_)
             | Self::Database(_) => None,
+        }
+    }
+}
+
+impl From<coral_run::retention::RetentionError> for Error {
+    fn from(error: coral_run::retention::RetentionError) -> Self {
+        use coral_run::retention::RetentionError;
+        match error {
+            RetentionError::RunNotFound => Self::Run(coral_run::Error::RunNotFound),
+            RetentionError::CorruptData { reason, .. } => Self::CorruptData(reason),
+            RetentionError::Database(error) => Self::Database(error),
         }
     }
 }
@@ -212,5 +243,29 @@ mod tests {
         ] {
             assert_eq!(error.workspace_refusal(), refusal, "{error:?}");
         }
+    }
+
+    // Catches: `RetentionError` losing its `CorruptData` vs `Database`
+    // distinction when converted into `coral_task::Error`.
+    #[test]
+    fn retention_error_maps_corrupt_and_database_outcomes_into_task_error() {
+        use coral_run::retention::RetentionError;
+
+        assert!(matches!(
+            Error::from(RetentionError::CorruptData {
+                run_id: None,
+                reason: "row".into(),
+            }),
+            Error::CorruptData(_)
+        ));
+        assert!(matches!(
+            Error::from(RetentionError::RunNotFound),
+            Error::Run(coral_run::Error::RunNotFound)
+        ));
+        let db = Error::from(RetentionError::Database(coral_db::Error::WriterBusy));
+        assert!(matches!(
+            db.database_error(),
+            Some(coral_db::Error::WriterBusy)
+        ));
     }
 }

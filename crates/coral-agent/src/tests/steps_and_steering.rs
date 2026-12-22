@@ -612,3 +612,511 @@ async fn exec_records_sub_agent_origin_before_wait_even_when_turn_is_canceled() 
         Some(&expected)
     );
 }
+
+async fn wait_for_task_runs(lead: &Lead, task_id: &TaskId) {
+    let interactions = lead
+        .modules
+        .tasks
+        .interactions(&lead.actor, &lead.workspace_id, task_id, None, 10)
+        .await
+        .unwrap();
+    for interaction in interactions {
+        if let Some(run_id) = interaction.run {
+            let observed = lead
+                .modules
+                .runs
+                .observe(
+                    &lead.actor,
+                    &lead.workspace_id,
+                    &run_id,
+                    &coral_run::RunObservation::initial(Duration::from_secs(10)).unwrap(),
+                )
+                .await
+                .unwrap();
+            assert!(observed.state().is_terminal());
+        }
+    }
+}
+
+async fn start_lead_task(lead: &Lead, intent: &str, started_at: UnixNanos) -> TaskId {
+    lead.clock.set(started_at);
+    lead.modules
+        .tasks
+        .start(
+            &lead.actor,
+            &lead.workspace_id,
+            TaskIntent::parse(intent).unwrap(),
+            started_at,
+        )
+        .await
+        .unwrap()
+        .id()
+        .clone()
+}
+
+// Catches: resuming a Sub-agent from another Task leaving the Sub-agent's
+// owning Task `last_activity_at` stale in `task_records` (so `due_groups`
+// re-selects it ahead of genuinely expired Tasks) or deleting its active Turn.
+#[tokio::test]
+async fn continuing_a_sub_agent_from_another_task_protects_its_turn_from_history_expiry() {
+    let lead = Lead::new_with_manual_module_clock().await;
+    let start_at = NOON;
+    let tools = lead.tools();
+    let caller = lead.caller();
+
+    let task_a = start_lead_task(&lead, "Originating Sub-agent Task", start_at).await;
+    Mock::given(any())
+        .respond_with(reply("First answer"))
+        .up_to_n_times(1)
+        .mount(&lead.model)
+        .await;
+    let (sub_agent_id, first) = lead.turn(&*tools, &task_a).await;
+    assert_eq!(field(&first, "state"), "completed", "{first}");
+    wait_for_task_runs(&lead, &task_a).await;
+
+    let stale_task_at = start_at.checked_add(Duration::from_secs(1)).unwrap();
+    let stale_task = start_lead_task(&lead, "Unrelated stale Task", stale_task_at).await;
+
+    // 31 days later, resume the Sub-agent from Task B while holding the model reply.
+    let resume_at = start_at
+        .checked_add(coral_task::HISTORY_RETENTION)
+        .unwrap()
+        .checked_add(Duration::from_hours(24))
+        .unwrap();
+    let task_b = start_lead_task(&lead, "Resuming Task", resume_at).await;
+    let (heard, release) = lead.hold_first_reply(reply("Second answer")).await;
+    let resume_args = json!({
+        "task_id": task_b.as_str(),
+        "sub_agent_id": sub_agent_id,
+        "message": REPLY,
+        "wait_ms": 0,
+    });
+    let resumed = result(call(&*tools, &caller, "agent", resume_args).await);
+    assert_eq!(field(&resumed, "state"), "running", "{resumed}");
+    heard.await.unwrap();
+
+    // With `bound = 1`, `stale_task` (started 1s after `task_a`) expires in one
+    // unit only if `next_turn` updated `task_a`'s `last_activity_at` past `stale_task`.
+    assert_eq!(
+        lead.modules
+            .tasks
+            .expire_history(resume_at, 1)
+            .await
+            .unwrap(),
+        coral_task::ExpiredHistory {
+            groups: 1,
+            standalone_runs: 0,
+            reached_bound: false,
+        }
+    );
+    assert!(matches!(
+        lead.modules
+            .tasks
+            .get(&lead.actor, &lead.workspace_id, &stale_task)
+            .await,
+        Err(coral_task::Error::TaskNotFound)
+    ));
+
+    release.send(()).unwrap();
+    let wait_args = json!({"sub_agent_id": sub_agent_id, "wait_ms": 30_000});
+    let finished = result(call(&*tools, &caller, "agent", wait_args).await);
+    assert_eq!(field(&finished, "state"), "completed", "{finished}");
+    assert_eq!(field(&finished, "answer"), "Second answer", "{finished}");
+
+    let before_new_cutoff = resume_at
+        .checked_add(coral_task::HISTORY_RETENTION)
+        .unwrap()
+        .checked_sub(Duration::from_nanos(1))
+        .unwrap();
+    assert_eq!(
+        lead.modules
+            .tasks
+            .expire_history(before_new_cutoff, 500)
+            .await
+            .unwrap(),
+        coral_task::ExpiredHistory::default()
+    );
+}
+
+// Catches: `SubAgents::add_unread` failing to advance the owning Task's
+// `last_activity_at` within an active Turn lease or accepting a steering
+// message after the Task closed.
+#[tokio::test]
+async fn steering_a_running_sub_agent_refreshes_task_activity_and_requires_open_task() {
+    let lead = Lead::new_with_manual_module_clock().await;
+    let start_at = NOON;
+    let tools = lead.tools();
+    let caller = lead.caller();
+
+    let task_a = start_lead_task(&lead, "Steered Sub-agent Task", start_at).await;
+    let stale_at = start_at.checked_add(Duration::from_secs(1)).unwrap();
+    let stale_task = start_lead_task(&lead, "Older than steered Task", stale_at).await;
+
+    lead.clock.set(start_at);
+    let (heard, release) = lead.hold_first_reply(reply("First model pass")).await;
+    Mock::given(any())
+        .respond_with(reply("Steered final answer"))
+        .mount(&lead.model)
+        .await;
+    let start_args = json!({"task_id": task_a.as_str(), "message": REPLY, "wait_ms": 0});
+    let started = result(call(&*tools, &caller, "agent", start_args).await);
+    let sub_agent_id = field(&started, "sub_agent_id").as_str().unwrap().to_owned();
+    heard.await.unwrap();
+    wait_for_task_runs(&lead, &task_a).await;
+
+    // Advance 10s (within the 30s `TURN_LEASE`) so `message` takes `add_unread`.
+    let steer_at = start_at.checked_add(Duration::from_secs(10)).unwrap();
+    lead.clock.set(steer_at);
+    let steer_args = json!({"sub_agent_id": &sub_agent_id, "message": "More detail", "wait_ms": 0});
+    let steered = result(call(&*tools, &caller, "agent", steer_args).await);
+    assert_eq!(field(&steered, "state"), "running", "{steered}");
+
+    // Before closing `task_a`: at `stale_at + 30d` (9s before `steer_at + 30d`),
+    // `bound = 1` expires `stale_task` in one unit only if `add_unread`
+    // advanced `task_a` past `stale_at`.
+    let stale_due = stale_at.checked_add(coral_task::HISTORY_RETENTION).unwrap();
+    assert_eq!(
+        lead.modules
+            .tasks
+            .expire_history(stale_due, 1)
+            .await
+            .unwrap(),
+        coral_task::ExpiredHistory {
+            groups: 1,
+            standalone_runs: 0,
+            reached_bound: false,
+        }
+    );
+    assert!(matches!(
+        lead.modules
+            .tasks
+            .get(&lead.actor, &lead.workspace_id, &stale_task)
+            .await,
+        Err(coral_task::Error::TaskNotFound)
+    ));
+
+    // Closing `task_a` while Turn 1 still runs rejects further steering with
+    // `TaskClosed` without mutating the thread or queued unread messages.
+    lead.modules
+        .tasks
+        .end(
+            &lead.actor,
+            &lead.workspace_id,
+            &task_a,
+            coral_task::TaskOutcome::Success,
+            None,
+            steer_at,
+        )
+        .await
+        .unwrap();
+    let thread_before = lead.thread(&sub_agent_id).await;
+    let unread_query = || {
+        sea_query::Query::select()
+            .column(sea_query::Alias::new("unread_messages"))
+            .from(sea_query::Alias::new("sub_agent_turns"))
+            .and_where(
+                sea_query::Expr::col(sea_query::Alias::new("sub_agent_id")).eq(&sub_agent_id),
+            )
+            .to_owned()
+    };
+    let unread_before: Vec<(Option<String>,)> =
+        lead.database.fetch_all(unread_query()).await.unwrap();
+
+    let after_close = steer_at.checked_add(Duration::from_secs(5)).unwrap();
+    lead.clock.set(after_close);
+    assert!(matches!(
+        lead.sub_agents()
+            .message(&lead.actor, &lead.workspace_id, &sub_agent_id, "Too late")
+            .await,
+        Err(crate::sub_agents::Error::Task(
+            coral_task::Error::TaskClosed
+        ))
+    ));
+    let closed_err = call(
+        &*tools,
+        &caller,
+        "agent",
+        json!({"sub_agent_id": &sub_agent_id, "message": "Too late", "wait_ms": 0}),
+    )
+    .await;
+    let Err(ToolCallError::Protocol(error)) = closed_err else {
+        panic!("expected TaskClosed protocol refusal");
+    };
+    assert_eq!(error.message, "you can no longer use the task of this run");
+    assert_eq!(lead.thread(&sub_agent_id).await, thread_before);
+    let unread_after: Vec<(Option<String>,)> =
+        lead.database.fetch_all(unread_query()).await.unwrap();
+    assert_eq!(unread_after, unread_before);
+
+    // Note: ending `task_a` cancels Turn 1 (`a_turn_whose_task_ends_stops_as_canceled`);
+    // verify the rejected steering text was never stored in the model requests.
+    release.send(()).unwrap();
+    for req in lead.model.received_requests().await.unwrap() {
+        let body = String::from_utf8_lossy(&req.body);
+        assert!(!body.contains("Too late"), "{body}");
+    }
+}
+
+// Catches: passive polling of a long-lapsed Sub-agent Turn stamping `ended_at`
+// with the poll instant (`now`) and extending Task retention past 30 days.
+#[tokio::test]
+async fn polling_a_lapsed_sub_agent_turn_does_not_extend_task_retention() {
+    let lead = Lead::new_with_manual_module_clock().await;
+    let start_at = NOON;
+
+    // Seed a `running` Turn whose hosting instance crashed (no live `hold_lease`
+    // loop), with `lease_expires_at = start_at + 30s`.
+    let task_a = start_lead_task(&lead, "Lapsed Sub-agent Task", start_at).await;
+    let sub_agent_id = "height-word-database-library";
+    let lease_end = start_at.checked_add(Duration::from_secs(30)).unwrap();
+    seed_turn_row(
+        &lead,
+        sub_agent_id,
+        "turn-lapsed",
+        &task_a,
+        "running",
+        start_at,
+        lease_end,
+    )
+    .await;
+
+    // 29 days later, a reader polls the Sub-agent; passive interruption marks
+    // the lapsed Turn interrupted without extending retention to Day 59.
+    let poll_at = start_at.checked_add(Duration::from_hours(29 * 24)).unwrap();
+    lead.clock.set(poll_at);
+    let polled = lead
+        .sub_agents()
+        .turn(&lead.actor, &lead.workspace_id, sub_agent_id)
+        .await
+        .unwrap();
+    assert!(matches!(
+        polled.state,
+        crate::sub_agents::TurnState::Interrupted
+    ));
+
+    let due_after_lapse = lease_end
+        .checked_add(coral_task::HISTORY_RETENTION)
+        .unwrap();
+    assert_eq!(
+        lead.modules
+            .tasks
+            .expire_history(due_after_lapse, 500)
+            .await
+            .unwrap(),
+        coral_task::ExpiredHistory {
+            groups: 1,
+            standalone_runs: 0,
+            reached_bound: false,
+        }
+    );
+    assert!(matches!(
+        lead.modules
+            .tasks
+            .get(&lead.actor, &lead.workspace_id, &task_a)
+            .await,
+        Err(coral_task::Error::TaskNotFound)
+    ));
+}
+
+async fn seed_turn_row(
+    lead: &Lead,
+    sa_id: &str,
+    turn_id: &str,
+    task_id: &TaskId,
+    state: &str,
+    started_at: UnixNanos,
+    lease_expires_at: UnixNanos,
+) {
+    for sql in [
+        format!(
+            "INSERT INTO sub_agent_records (id, workspace_id, task_id, principal_id, principal_kind) \
+             VALUES ('{sa_id}', '{}', '{task_id}', '{}', 'user')",
+            lead.workspace_id,
+            lead.actor.principal().id().as_str(),
+        ),
+        format!(
+            "INSERT INTO sub_agent_turns (id, workspace_id, sub_agent_id, turn_number, state, started_at_unix_nanos, lease_expires_at_unix_nanos) \
+             VALUES ('{turn_id}', '{}', '{sa_id}', 1, '{state}', {}, {})",
+            lead.workspace_id,
+            started_at.get(),
+            lease_expires_at.get(),
+        ),
+        format!(
+            "INSERT INTO sub_agent_thread_messages (workspace_id, sub_agent_id, position, turn_id, role, content_json) \
+             VALUES ('{}', '{sa_id}', 0, '{turn_id}', 'user', '[]')",
+            lead.workspace_id,
+        ),
+    ] {
+        lead.fixture.execute_fixture_sql(&sql).await.unwrap();
+    }
+}
+
+// Catches: `hold_task_turn_evidence` missing later keyset pages when a Task
+// holds more running Turns than one lock page (64) or treating an unknown
+// persisted `sub_agent_turns.state` as ended and cascade-deleting the group.
+#[tokio::test]
+async fn sub_agent_retention_pages_running_turns_and_fails_closed_on_corrupt_turn_state() {
+    let lead = Lead::new_with_manual_module_clock().await;
+    let start_at = NOON;
+
+    let paged_task = start_lead_task(&lead, "Many running Sub-agent Turns", start_at).await;
+    let corrupt_at = start_at.checked_add(Duration::from_secs(1)).unwrap();
+    let corrupt_task = start_lead_task(&lead, "Corrupt Sub-agent Turn", corrupt_at).await;
+
+    let early_lease = start_at.checked_add(Duration::from_secs(30)).unwrap();
+    let late_lease = start_at
+        .checked_add(coral_task::HISTORY_RETENTION)
+        .unwrap()
+        .checked_add(Duration::from_secs(60))
+        .unwrap();
+
+    // Seed 70 running Turns (> 64 page size); only the highest-ID Turn on page 2
+    // holds `late_lease`, proving keyset paging reads and locks past page 1.
+    for idx in 0..70_u32 {
+        let lease = if idx == 69 { late_lease } else { early_lease };
+        let (sa_id, turn_id) = (format!("sa-page-{idx:03}"), format!("turn-page-{idx:03}"));
+        seed_turn_row(
+            &lead,
+            &sa_id,
+            &turn_id,
+            &paged_task,
+            "running",
+            start_at,
+            lease,
+        )
+        .await;
+    }
+    seed_turn_row(
+        &lead,
+        "sa-corrupt",
+        "turn-corrupt",
+        &corrupt_task,
+        "bogus",
+        corrupt_at,
+        early_lease,
+    )
+    .await;
+
+    // At `(start_at + 30s) + 30d`: page 1's 64 leases have all lapsed by 30d,
+    // so only page 2's `turn-page-069` (`late_lease`) protects `paged_task`,
+    // while `corrupt_task` fails closed (`CorruptData`) and is skipped.
+    let after_early_leases = early_lease
+        .checked_add(coral_task::HISTORY_RETENTION)
+        .unwrap();
+    assert!(matches!(
+        lead.modules
+            .tasks
+            .expire_group(&lead.workspace_id, &corrupt_task, after_early_leases)
+            .await,
+        Err(coral_task::Error::CorruptData(_))
+    ));
+    assert_eq!(
+        lead.modules
+            .tasks
+            .expire_history(after_early_leases, 500)
+            .await
+            .unwrap(),
+        coral_task::ExpiredHistory::default()
+    );
+    lead.modules
+        .tasks
+        .get(&lead.actor, &lead.workspace_id, &paged_task)
+        .await
+        .unwrap();
+    lead.modules
+        .tasks
+        .get(&lead.actor, &lead.workspace_id, &corrupt_task)
+        .await
+        .unwrap();
+
+    // Once `late_lease + 30d` passes, `paged_task` expires while `corrupt_task` remains untouched.
+    let after_late_lease = late_lease
+        .checked_add(coral_task::HISTORY_RETENTION)
+        .unwrap();
+    assert_eq!(
+        lead.modules
+            .tasks
+            .expire_history(after_late_lease, 500)
+            .await
+            .unwrap(),
+        coral_task::ExpiredHistory {
+            groups: 1,
+            standalone_runs: 0,
+            reached_bound: false,
+        }
+    );
+    assert!(matches!(
+        lead.modules
+            .tasks
+            .get(&lead.actor, &lead.workspace_id, &paged_task)
+            .await,
+        Err(coral_task::Error::TaskNotFound)
+    ));
+    lead.modules
+        .tasks
+        .get(&lead.actor, &lead.workspace_id, &corrupt_task)
+        .await
+        .unwrap();
+}
+
+// Catches: `hold_task_turn_evidence` ignoring `sub_agent_turns.ended_at_unix_nanos`
+// on a completed Turn whose `ended_at` is later than `task_records.last_activity_at`.
+#[tokio::test]
+async fn completed_sub_agent_turn_ended_at_extends_task_retention_window() {
+    let lead = Lead::new_with_manual_module_clock().await;
+    let start_at = NOON;
+    let tools = lead.tools();
+    let caller = lead.caller();
+
+    let task_a = start_lead_task(&lead, "Turn ends after Task activity", start_at).await;
+    let (heard, release) = lead.hold_first_reply(reply("Finished later")).await;
+    let start_args = json!({"task_id": task_a.as_str(), "message": REPLY, "wait_ms": 0});
+    let started = result(call(&*tools, &caller, "agent", start_args).await);
+    let sub_agent_id = field(&started, "sub_agent_id").to_owned();
+    heard.await.unwrap();
+    wait_for_task_runs(&lead, &task_a).await;
+
+    let ended_at = start_at.checked_add(Duration::from_secs(10)).unwrap();
+    lead.clock.set(ended_at);
+    release.send(()).unwrap();
+    let finished = result(
+        call(
+            &*tools,
+            &caller,
+            "agent",
+            json!({"sub_agent_id": sub_agent_id, "wait_ms": 30_000}),
+        )
+        .await,
+    );
+    assert_eq!(field(&finished, "state"), "completed", "{finished}");
+
+    let due_at_ended = ended_at.checked_add(coral_task::HISTORY_RETENTION).unwrap();
+    let before_due = due_at_ended.checked_sub(Duration::from_nanos(1)).unwrap();
+    assert_eq!(
+        lead.modules
+            .tasks
+            .expire_history(before_due, 500)
+            .await
+            .unwrap(),
+        coral_task::ExpiredHistory::default()
+    );
+    assert_eq!(
+        lead.modules
+            .tasks
+            .expire_history(due_at_ended, 500)
+            .await
+            .unwrap(),
+        coral_task::ExpiredHistory {
+            groups: 1,
+            standalone_runs: 0,
+            reached_bound: false,
+        }
+    );
+    assert!(matches!(
+        lead.modules
+            .tasks
+            .get(&lead.actor, &lead.workspace_id, &task_a)
+            .await,
+        Err(coral_task::Error::TaskNotFound)
+    ));
+}

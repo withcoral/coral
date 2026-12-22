@@ -38,12 +38,15 @@ coral-run-executor = { workspace = true, features = ["test-support"] }
 coral-tools = { workspace = true, features = ["test-fixtures"] }
 coral-workspace = { workspace = true, features = ["test-fixtures"] }
 coral-administration.workspace = true
+coral-credentials.workspace = true
 coral-outbound.workspace = true
 coral-catalog.workspace = true
-coral-policy.workspace = true
+coral-policy = { workspace = true, features = ["test-fixtures"] }
 coral-provider = { workspace = true, features = ["test-fixtures"] }
 coral-search = { workspace = true, features = ["test-fixtures"] }
+coral-telemetry = { workspace = true, features = ["test-support"] }
 coral-test-support.workspace = true
+tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true

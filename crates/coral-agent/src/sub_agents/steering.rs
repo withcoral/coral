@@ -26,7 +26,9 @@ impl SubAgents {
         for _attempt in 0..MESSAGE_ATTEMPTS {
             let turn = self.turn(actor, workspace_id, sub_agent_id).await?;
             if turn.state == TurnState::Running
-                && self.add_unread(workspace_id, &turn.id, message).await?
+                && self
+                    .add_unread(actor, workspace_id, sub_agent_id, &turn.id, message)
+                    .await?
             {
                 return Ok(());
             }
@@ -95,16 +97,31 @@ impl SubAgents {
 
     async fn add_unread(
         &self,
+        actor: &AuthenticatedPrincipal,
         workspace_id: &WorkspaceId,
+        sub_agent_id: &str,
         turn_id: &str,
         message: &str,
     ) -> Result<bool, Error> {
         let mut transaction = self.database.begin().await?;
-        let added =
-            repository::add_unread_message(&mut transaction, workspace_id, turn_id, message);
-        let added = added.await?;
+        let task_id = repository::task_id(&mut transaction, workspace_id, sub_agent_id)
+            .await?
+            .ok_or(Error::SubAgentNotFound)?;
+        self.tasks
+            .record_open_activity_in_transaction(
+                &mut transaction,
+                actor,
+                workspace_id,
+                &task_id,
+                &*self.clock,
+            )
+            .await?;
+        if !repository::add_unread_message(&mut transaction, workspace_id, turn_id, message).await?
+        {
+            return Ok(false);
+        }
         transaction.commit().await?;
-        Ok(added)
+        Ok(true)
     }
 
     /// Starts a Turn that answers `message` after the Sub-agent's thread, in
@@ -120,14 +137,16 @@ impl SubAgents {
         let mut transaction = self.database.begin().await?;
         let task_id = repository::task_id(&mut transaction, workspace_id, sub_agent_id).await?;
         let task_id = task_id.ok_or(Error::SubAgentNotFound)?;
-        let (task, authority) = self
+        let (task, now) = self
             .tasks
-            .hold_open_in_transaction(&mut transaction, actor, workspace_id, &task_id)
+            .record_open_activity_in_transaction(
+                &mut transaction,
+                actor,
+                workspace_id,
+                &task_id,
+                &*self.clock,
+            )
             .await?;
-        let now = self.clock.now();
-        authority
-            .require_current_at(now)
-            .map_err(coral_task::Error::from)?;
         let turn_number =
             repository::next_turn_number(&mut transaction, workspace_id, sub_agent_id).await?;
         let turn = RunningTurn::new(

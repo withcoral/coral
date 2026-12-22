@@ -378,3 +378,14 @@ attribute! {
         Dialed => "dialed",
     }
 }
+
+attribute! {
+    /// A kind of retained history unit that History Expiry removes, for
+    /// `history.unit.kind`.
+    HistoryUnitKind {
+        /// A Task with its attempts, feedback and associated Runs.
+        TaskGroup => "task_group",
+        /// A Run with no Task association.
+        StandaloneRun => "standalone_run",
+    }
+}

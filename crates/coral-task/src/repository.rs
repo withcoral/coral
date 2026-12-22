@@ -2,7 +2,9 @@ pub(crate) mod activity;
 use sea_query::{Condition, Expr, ExprTrait as _, Iden, OnConflict, Order, Query};
 use sqlx::FromRow;
 
-use coral_db::{Database, QueryExecutor, UnixNanos};
+use coral_db::{
+    Database, Page, PageRequest, QueryExecutor, UnixNanos, keyset_after, text_key_order,
+};
 use coral_workspace::{Principal, PrincipalId, PrincipalKind, WorkspaceId};
 
 use crate::{Error, Task, TaskId, TaskIntent, TaskOutcome};
@@ -219,6 +221,232 @@ fn visibility_condition(principal: &Principal, include_workspace_agents: bool) -
     } else {
         condition
     }
+}
+
+pub(super) type CandidateKey = (UnixNanos, i32, String);
+
+const CANDIDATE_KIND_TASK: i32 = 0;
+const CANDIDATE_KIND_RUN: i32 = 1;
+
+pub(super) enum DueUnit {
+    Task {
+        parsed_id: Option<TaskId>,
+        task: Result<(WorkspaceId, TaskId), Error>,
+    },
+    StandaloneRun {
+        run: Result<(WorkspaceId, coral_run::RunId), Error>,
+    },
+    AssociatedRun,
+}
+
+pub(super) struct DueCandidate {
+    pub(super) due_at: UnixNanos,
+    pub(super) kind: i32,
+    pub(super) cursor_id: String,
+    pub(super) unit: DueUnit,
+}
+
+impl DueCandidate {
+    pub(super) fn key(&self) -> CandidateKey {
+        (self.due_at, self.kind, self.cursor_id.clone())
+    }
+}
+
+/// Lists one forward page of due history units (`task_records` with
+/// `last_activity_at_unix_nanos <= cutoff` and `program_run_records` with
+#[derive(FromRow)]
+struct DueCandidateRow {
+    workspace_id: String,
+    id: String,
+    due_at: UnixNanos,
+    kind: i32,
+    associated: i32,
+}
+
+impl DueCandidateRow {
+    fn decode(self) -> DueCandidate {
+        let unit = if self.kind == CANDIDATE_KIND_TASK {
+            let parsed_id = TaskId::parse(&self.id).ok();
+            let task = match (WorkspaceId::parse(&self.workspace_id), parsed_id.clone()) {
+                (Ok(workspace), Some(task)) => Ok((workspace, task)),
+                (Err(_), _) => Err(Error::CorruptData(
+                    "Task has invalid Workspace identity".into(),
+                )),
+                (_, None) => Err(Error::CorruptData("Task has invalid identity".into())),
+            };
+            DueUnit::Task { parsed_id, task }
+        } else if self.associated != 0 {
+            DueUnit::AssociatedRun
+        } else {
+            let run = match (
+                WorkspaceId::parse(&self.workspace_id),
+                coral_run::RunId::parse(&self.id),
+            ) {
+                (Ok(workspace), Ok(run)) => Ok((workspace, run)),
+                (Err(_), _) => Err(Error::CorruptData(
+                    "Run has invalid Workspace identity".into(),
+                )),
+                (_, Err(_)) => Err(Error::CorruptData("Run has invalid identity".into())),
+            };
+            DueUnit::StandaloneRun { run }
+        };
+        DueCandidate {
+            due_at: self.due_at,
+            kind: self.kind,
+            cursor_id: self.id,
+            unit,
+        }
+    }
+}
+
+fn due_tasks_branch(
+    system: coral_db::DatabaseSystem,
+    cutoff: UnixNanos,
+    after: Option<&CandidateKey>,
+    lookahead: u64,
+) -> sea_query::SelectStatement {
+    use sea_query::Alias;
+
+    let task_id_order = text_key_order(system, TaskRecords::Id);
+    let mut inner = Query::select();
+    inner
+        .column(TaskRecords::WorkspaceId)
+        .column(TaskRecords::Id)
+        .expr_as(
+            Expr::col(TaskRecords::LastActivityAtUnixNanos),
+            Alias::new("due_at"),
+        )
+        .from(TaskRecords::Table)
+        .and_where(Expr::col(TaskRecords::LastActivityAtUnixNanos).lte(cutoff));
+    if let Some((after_at, after_kind, after_id)) = after {
+        if *after_kind <= CANDIDATE_KIND_TASK {
+            inner
+                .and_where(Expr::col(TaskRecords::LastActivityAtUnixNanos).gte(*after_at))
+                .and_where(keyset_after(&[
+                    (
+                        Expr::col(TaskRecords::LastActivityAtUnixNanos),
+                        (*after_at).into(),
+                        Order::Asc,
+                    ),
+                    (task_id_order.clone(), after_id.as_str().into(), Order::Asc),
+                ]));
+        } else {
+            inner.and_where(Expr::col(TaskRecords::LastActivityAtUnixNanos).gt(*after_at));
+        }
+    }
+    inner
+        .order_by(TaskRecords::LastActivityAtUnixNanos, Order::Asc)
+        .order_by_expr(task_id_order, Order::Asc)
+        .limit(lookahead);
+
+    let mut branch = Query::select();
+    branch
+        .columns([
+            Alias::new("workspace_id"),
+            Alias::new("id"),
+            Alias::new("due_at"),
+        ])
+        .expr_as(Expr::val(CANDIDATE_KIND_TASK), Alias::new("kind"))
+        .from_subquery(inner, Alias::new("due_tasks"));
+    branch
+}
+
+/// Lists one forward page of due history units (`task_records` with
+/// `last_activity_at_unix_nanos <= cutoff` and `program_run_records` with
+/// `terminal_at_unix_nanos <= cutoff`), ordered oldest first by
+/// `(due_at, kind, id)` with bytewise ID order on both databases. Task
+/// associations are checked only on the bounded selection.
+pub(super) async fn due_candidates(
+    database: &Database,
+    cutoff: UnixNanos,
+    page: &PageRequest<CandidateKey>,
+) -> Result<Page<DueCandidate, CandidateKey>, Error> {
+    use crate::interaction_repository::TaskInteractions;
+    use sea_query::{Alias, CaseStatement, UnionType};
+
+    let system = database.system();
+    let lookahead = page.size.lookahead_limit();
+    let mut due_tasks = due_tasks_branch(system, cutoff, page.after.as_ref(), lookahead);
+
+    let run_after = page.after.as_ref().map(|(after_at, after_kind, after_id)| {
+        let id = (*after_kind >= CANDIDATE_KIND_RUN).then_some(after_id.as_str());
+        (*after_at, id)
+    });
+    let due_runs_inner =
+        coral_run::retention::due_terminal_runs(system, cutoff, run_after, lookahead);
+    let mut due_runs = Query::select();
+    due_runs
+        .columns([
+            Alias::new("workspace_id"),
+            Alias::new("id"),
+            Alias::new("due_at"),
+        ])
+        .expr_as(Expr::val(CANDIDATE_KIND_RUN), Alias::new("kind"))
+        .from_subquery(due_runs_inner, Alias::new("due_runs"));
+    due_tasks.union(UnionType::All, due_runs);
+
+    let unioned = Alias::new("unioned");
+    let unioned_id_order = text_key_order(system, (unioned.clone(), Alias::new("id")));
+    let mut bounded_inner = Query::select();
+    bounded_inner
+        .columns([
+            Alias::new("workspace_id"),
+            Alias::new("id"),
+            Alias::new("due_at"),
+            Alias::new("kind"),
+        ])
+        .from_subquery(due_tasks, unioned)
+        .order_by(Alias::new("due_at"), Order::Asc)
+        .order_by(Alias::new("kind"), Order::Asc)
+        .order_by_expr(unioned_id_order, Order::Asc)
+        .limit(lookahead);
+
+    let bounded = Alias::new("bounded");
+    let bounded_id_order = text_key_order(system, (bounded.clone(), Alias::new("id")));
+    let associated_exists = Expr::exists(
+        Query::select()
+            .expr(Expr::val(1_i32))
+            .from(TaskInteractions::Table)
+            .and_where(
+                Expr::col((TaskInteractions::Table, TaskInteractions::WorkspaceId))
+                    .equals((bounded.clone(), Alias::new("workspace_id"))),
+            )
+            .and_where(
+                Expr::col((TaskInteractions::Table, TaskInteractions::RunId))
+                    .equals((bounded.clone(), Alias::new("id"))),
+            )
+            .to_owned(),
+    );
+    let associated_expr = CaseStatement::new()
+        .case(
+            Expr::col((bounded.clone(), Alias::new("kind")))
+                .eq(CANDIDATE_KIND_RUN)
+                .and(associated_exists),
+            Expr::val(1_i32),
+        )
+        .finally(Expr::val(0_i32));
+
+    let mut outer = Query::select();
+    outer
+        .columns([
+            (bounded.clone(), Alias::new("workspace_id")),
+            (bounded.clone(), Alias::new("id")),
+            (bounded.clone(), Alias::new("due_at")),
+            (bounded.clone(), Alias::new("kind")),
+        ])
+        .expr_as(associated_expr, Alias::new("associated"))
+        .from_subquery(bounded_inner, bounded)
+        .order_by(Alias::new("due_at"), Order::Asc)
+        .order_by(Alias::new("kind"), Order::Asc)
+        .order_by_expr(bounded_id_order, Order::Asc);
+
+    let rows: Vec<DueCandidateRow> = database.fetch_all(outer).await?;
+    let candidates = rows.into_iter().map(DueCandidateRow::decode).collect();
+    Ok(Page::from_lookahead(
+        candidates,
+        page.size,
+        DueCandidate::key,
+    ))
 }
 
 pub(super) async fn retention_group(
