@@ -86,7 +86,7 @@ function LoadRecords({
       onLoad={control.load}
       loading={control.loading}
       automatic={control.automatic}
-      error={control.failed && 'The records did not load.'}
+      error={control.failed && "Couldn't load records."}
       retryLabel="Try again"
       loadingLabel={`Loading ${direction} records…`}
     >
@@ -270,21 +270,21 @@ const liveToggles: Record<LiveScope, { label: string; off: string; on: string; b
   {
     run: {
       label: 'Follow latest record',
-      off: 'Follow the latest record of this execution.',
+      off: 'Follow the latest activity in this run.',
       on: 'Stop following the latest record.',
-      blocked: 'Too many records are open. Open a task or run from the list first.',
+      blocked: 'Too many items are expanded. Select a task or run from the list to follow live.',
     },
     task: {
       label: 'Follow this task',
       off: 'Follow the runs of this task in order.',
       on: 'Stop following this task.',
-      blocked: 'Too many records are open. Open a task or run from the list first.',
+      blocked: 'Too many items are expanded. Select a task or run from the list to follow live.',
     },
     latest: {
       label: 'Follow latest activity',
       off: 'Follow the newest task or run.',
       on: 'Stop following the latest activity.',
-      blocked: 'Too many records are open. Open a task or run from the list first.',
+      blocked: 'Too many items are expanded. Select a task or run from the list to follow live.',
     },
   }
 /**
@@ -1441,10 +1441,10 @@ export function Activity({
                   archived
                     ? restoreFirst(archived, 'start new runs')
                     : connect
-                      ? 'Connect an MCP client to this workspace. Its calls show here.'
+                      ? 'Connect an MCP client to this workspace to see its activity here.'
                       : page.agent
-                        ? "The agent's calls show here."
-                        : 'Your calls show here.'
+                        ? "This agent's activity will appear here."
+                        : 'Your activity will appear here.'
                 }
                 action={connect && <CopyMcpEndpoint {...connect} />}
               />
@@ -1469,7 +1469,7 @@ export function Activity({
                   icon={outside.kind === 'task' ? undefined : outsideIcon}
                   metadata={
                     <>
-                      <span>Outside this workspace or page:</span>
+                      <span>From another workspace or page:</span>
                       {/* This row sits outside every day group, so it names its own day. */}
                       <span>{dayLabel(utcDay(outside.startedAt))}</span>
                     </>
@@ -1541,7 +1541,7 @@ export function Activity({
   const recordDetail = <ActivityDetail key={selected} page={page} />
   const detailContents = page.unavailable ? (
     <div className={drawerStyles.inset}>
-      <Typography.Body>This history is unavailable.</Typography.Body>
+      <Typography.Body>Couldn't load activity details.</Typography.Body>
     </div>
   ) : runContext ? (
     // Records of one Run share their split size and accepted program.
@@ -1567,7 +1567,7 @@ export function Activity({
           <div className={styles.toolbar}>
             {live && !live.connected && (
               <Typography.BodySmall role="status">
-                Activity is unavailable. Reconnecting…
+                Connection lost. Reconnecting to live activity…
               </Typography.BodySmall>
             )}
           </div>
@@ -1586,12 +1586,14 @@ export function Activity({
                 />
               )}
             </div>
-            {page.listUnavailable && <Typography.Body>This list is unavailable.</Typography.Body>}
+            {page.listUnavailable && (
+              <Typography.Body>Couldn't load activity. Try refreshing the page.</Typography.Body>
+            )}
             {page.anchorUnavailable && (
               <Typography.Body>
-                This page is unavailable.{' '}
+                Couldn't load this page.{' '}
                 <Link to={nav.href({ before: null, after: null, anchor: null })}>
-                  Open the first page.
+                  Return to the first page.
                 </Link>
               </Typography.Body>
             )}

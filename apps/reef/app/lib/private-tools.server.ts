@@ -136,8 +136,8 @@ export async function deletePrivateTool(
   } catch (error) {
     return actionFailure(
       error,
-      'Coral could not delete this private tool. ',
-      'It no longer exists. Close this panel.',
+      "Couldn't delete this private tool. ",
+      'This private tool has already been deleted.',
     )
   }
   return redirect(`${privateToolsPath(resourcePath(parent))}?${PRIVATE_TOOL_DELETED}=1`)

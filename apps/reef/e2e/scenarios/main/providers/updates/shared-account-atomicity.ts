@@ -66,13 +66,15 @@ export async function sharedAccountAtomicity(context: TestContext) {
     const providerPath = new URL(page.url()).pathname
     await step('Refresh the saved source using the existing shared account', async () => {
       await openProviderSettings(page)
-      await page.getByRole('link', { name: 'Check for updates', exact: true }).click()
+      await page.getByRole('link', { name: 'Refresh tools', exact: true }).click()
       await page.getByText(active.mcpUrl, { exact: true }).waitFor()
-      expect(await page.getByRole('button', { name: 'Change source', exact: true }).count()).toBe(0)
+      expect(await page.getByRole('button', { name: 'Replace source', exact: true }).count()).toBe(
+        0,
+      )
       expect(
         await page.getByRole('textbox', { name: /^(OpenAPI URL|MCP server URL)$/ }).count(),
       ).toBe(0)
-      await page.getByRole('button', { name: 'Read tools', exact: true }).click()
+      await page.getByRole('button', { name: 'Refresh tools', exact: true }).click()
       await page.getByRole('heading', { name: 'Access to read tools', exact: true }).waitFor()
       expect(await page.getByRole('textbox', { name: 'Display name', exact: true }).count()).toBe(0)
       await page
@@ -86,8 +88,8 @@ export async function sharedAccountAtomicity(context: TestContext) {
     await step('A changed issuer needs review before any new sign-in', async () => {
       active.knobs.issuerPath = '/new-issuer'
       await openProviderSettings(page)
-      await page.getByRole('link', { name: 'Check for updates', exact: true }).click()
-      await page.getByRole('button', { name: 'Read tools', exact: true }).click()
+      await page.getByRole('link', { name: 'Refresh tools', exact: true }).click()
+      await page.getByRole('button', { name: 'Refresh tools', exact: true }).click()
       // The configuration step opens; the page before the read has no fields.
       await page.getByLabel('Display name', { exact: true }).waitFor()
       expect(await page.getByRole('button', { name: /^Sign in/ }).count()).toBe(0)
@@ -232,10 +234,10 @@ export async function sharedAccountAtomicity(context: TestContext) {
       await page.getByRole('radio', { name: 'Connect an account', exact: true }).check()
       // A new shared account is connected from a confirmation, as in Add provider.
       expect(await page.getByRole('button', { name: 'Save', exact: true }).count()).toBe(0)
-      await page.getByRole('button', { name: 'Connect the shared account', exact: true }).click()
+      await page.getByRole('button', { name: 'Connect shared account', exact: true }).click()
       await page
         .getByRole('dialog')
-        .getByRole('button', { name: 'Sign in and share the account', exact: true })
+        .getByRole('button', { name: 'Sign in and share', exact: true })
         .click()
       await approveConsent()
       await checkRadio(page.getByRole('radio', { name: 'Use this account', exact: true }))

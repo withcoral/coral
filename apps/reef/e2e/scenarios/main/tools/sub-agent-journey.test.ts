@@ -98,7 +98,7 @@ test('A workspace owner turns on the sub-agent that an organization owner set up
       await page.getByText('Advanced', { exact: true }).click()
       await page.getByLabel('Arguments (JSON)').fill('{"temperature": 0.5}')
       await save(page)
-      await page.getByText('A key is saved.', { exact: true }).waitFor()
+      await page.getByText('API key saved.', { exact: true }).waitFor()
     })
   })
 
@@ -147,9 +147,11 @@ test('A workspace owner turns on the sub-agent that an organization owner set up
       await page.goto('/organization/sub-agent')
       await page.getByLabel('Base URL').fill(`${model.origin}/v2`)
       await page
-        .getByText('Saving a new base URL blocks the sub-agent in every workspace.')
+        .getByText(
+          'Changing the base URL turns off the sub-agent in every workspace until workspace owners turn it back on.',
+        )
         .waitFor()
-      await page.getByRole('button', { name: 'Use no key', exact: true }).click()
+      await page.getByRole('button', { name: 'No key', exact: true }).click()
       await save(page)
       await page.getByRole('group', { name: 'API key' }).waitFor({ state: 'hidden' })
     })

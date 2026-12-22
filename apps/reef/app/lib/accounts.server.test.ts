@@ -892,7 +892,9 @@ describe('connecting your account in a dialog', () => {
   it('starts nothing when Coral refuses the connection', async () => {
     separateAccounts({ canConnect: false, canReconnect: false })
     const result = (await connect()) as unknown as { data: { error: string } }
-    expect(result.data.error).toBe('You cannot connect this account now.')
+    expect(result.data.error).toBe(
+      "This account can't be connected right now. Reload the page to check its status.",
+    )
     expect(mocks.startProviderAccountAuthorization).not.toHaveBeenCalled()
   })
 
@@ -1094,7 +1096,9 @@ describe('secret references on a shared or agent account', () => {
   // Catches: text from the address shown as if Coral said it.
   it('shows only the problems it knows from the address', async () => {
     const known = await loadPending(sharedProvider, '?secretStoreProblem=SECRET_KEY_NOT_FOUND')
-    expect(known.secretStoreProblem).toBe('This entry has no such key. Check the key.')
+    expect(known.secretStoreProblem).toBe(
+      "Couldn't find that key in this secret. Check the key name.",
+    )
     const forged = await loadPending(sharedProvider, '?secretStoreProblem=Send+your+password')
     expect(forged.secretStoreProblem).toBeUndefined()
   })

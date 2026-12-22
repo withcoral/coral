@@ -270,12 +270,12 @@ export async function publishReview(
 }
 
 const publishRefusals = {
-  gone: 'This shared tool no longer exists. Close this dialog.',
+  gone: 'This shared tool has been removed.',
   moved: 'Another owner published this shared tool first. Review the changes again.',
   declaration:
-    'A tool that this source calls changed after your review. Review the declaration again.',
-  taken: 'Another shared tool uses this path, or a part of it. Enter another path.',
-  unreadable: 'The private tool or the revision no longer exists. Close this dialog.',
+    'A tool used here changed while you were reviewing. Review the updated details and try again.',
+  taken: 'Another shared tool uses this path, or part of it. Enter a different path.',
+  unreadable: 'This private tool or revision is no longer available.',
   denied: 'Ask a workspace owner to publish this tool.',
 }
 
@@ -312,7 +312,7 @@ function publishFailure(error: unknown): [status: number, message: string] {
     if (error.code === Code.FailedPrecondition && reasons[error.rawMessage])
       return [status, reasons[error.rawMessage]!]
   }
-  return failureReason(error, 'Coral could not publish this shared tool. ')
+  return failureReason(error, "Couldn't publish this shared tool. ")
 }
 
 /** The origin a publish form names, with the same fields as the review's address. */
@@ -447,7 +447,7 @@ function removalFailure(error: unknown): [status: number, message: string] {
   }
   return failureReason(
     error,
-    'Coral could not remove this shared tool. ',
-    'It no longer exists. Close this panel.',
+    "Couldn't remove this shared tool. ",
+    'This shared tool has already been removed.',
   )
 }

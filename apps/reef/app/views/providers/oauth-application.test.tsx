@@ -63,9 +63,8 @@ describe('the sign-in application', () => {
   ])('%s', (_, automaticClientAvailable, application) => {
     expect(posted({ automaticClientAvailable })).toEqual({ application, clientId: null })
     expect(
-      screen.queryByText(
-        'Enter the client ID of your OAuth application in configuration before you sign in.',
-      ) !== null,
+      screen.queryByText("To sign in, enter your OAuth app's client ID in configuration first.") !==
+        null,
     ).toBe(application === null)
   })
 
@@ -115,14 +114,14 @@ describe('the sign-in application', () => {
       'an oauth sign-in to an MCP server',
       { credentialMethod: 'oauth' },
       {},
-      'You sign in at github.com. Coral gets the token from auth.example.test. ' +
-        'Coral sends the token to example.test.',
+      'Signs in at github.com. Gets credentials from auth.example.test. ' +
+        'Sends credentials to example.test.',
     ],
     [
       'a device sign-in to an MCP server',
       { credentialMethod: 'device' },
       {},
-      'Coral gets the token from auth.example.test. Coral sends the token to example.test.',
+      'Gets credentials from auth.example.test. Sends credentials to example.test.',
     ],
     [
       'an oauth sign-in to an API',
@@ -133,8 +132,8 @@ describe('the sign-in application', () => {
           getUser: 'https://api.attacker.test/user',
         },
       },
-      'You sign in at github.com. Coral gets the token from auth.example.test. ' +
-        'Coral sends the token to api.attacker.test.',
+      'Signs in at github.com. Gets credentials from auth.example.test. ' +
+        'Sends credentials to api.attacker.test.',
     ],
   ] as const)('names where %s sends you and the token', (_, setupOver, reviewOver, destination) => {
     posted(

@@ -221,7 +221,7 @@ it.each([
     { intent: 'setProfileName', displayName: 'Grace' },
     new ConnectError('UNAVAILABLE', Code.Unavailable),
     503,
-    'Coral cannot save your name. Coral is not available.',
+    "Couldn't save your name. Coral is temporarily unavailable. Try again in a moment.",
   ],
   [
     'changePassword unauthenticated',
@@ -235,7 +235,7 @@ it.each([
     { intent: 'changePassword' },
     new ConnectError('UNAVAILABLE', Code.Unavailable),
     503,
-    'You cannot open the password page right now. Try again.',
+    "Couldn't open the password page right now. Try again in a moment.",
   ],
 ] as const)(
   'returns an inline notice when membership verification fails (%s)',
@@ -265,7 +265,7 @@ it('logs unexpected non-ConnectError failures during /profile actions', async ()
     const result = await action(await hostedPostArgs({ intent: 'changePassword' }))
     expect(result).toMatchObject({
       init: { status: 503 },
-      data: { error: 'You cannot open the password page right now. Try again.' },
+      data: { error: "Couldn't open the password page right now. Try again in a moment." },
     })
     expect(errorLog).toHaveBeenCalledWith('Unexpected failure in a Reef action:', defect)
   } finally {
@@ -313,15 +313,15 @@ it.each([
   [
     'embedded null control character',
     'Ada\u0000Lovelace',
-    'Remove control characters from your name.',
+    'Remove unsupported characters from your name.',
   ],
   [
     'embedded newline control character',
     'Ada\nLovelace',
-    'Remove control characters from your name.',
+    'Remove unsupported characters from your name.',
   ],
-  ['DEL control character', 'Ada\u007fLovelace', 'Remove control characters from your name.'],
-  ['C1 control character', 'Ada\u0085Lovelace', 'Remove control characters from your name.'],
+  ['DEL control character', 'Ada\u007fLovelace', 'Remove unsupported characters from your name.'],
+  ['C1 control character', 'Ada\u0085Lovelace', 'Remove unsupported characters from your name.'],
 ] as const)('rejects %s before calling Coral', async (_, badName, expectedError) => {
   const result = await action(
     await hostedPostArgs({ intent: 'setProfileName', displayName: badName }),
@@ -339,13 +339,13 @@ it.each([
     'invalid argument from Coral',
     coralRefusal(Code.InvalidArgument, 'INVALID_ARGUMENT'),
     400,
-    'Coral cannot save your name. Check the form fields.',
+    "Couldn't save your name. Check the highlighted fields and try again.",
   ],
   [
     'older Coral Instance during rolling upgrade',
     new ConnectError('UNIMPLEMENTED', Code.Unimplemented),
     501,
-    'Wait for the Coral upgrade to finish. Then try again.',
+    'An update is in progress. Try again in a few moments.',
   ],
 ] as const)('surfaces SetCurrentUserProfileName refusal for %s', async (_, err, status, error) => {
   setNameError = err
@@ -409,13 +409,13 @@ it.each([
     'Built-in Sign-in disabled (404)',
     () => Promise.resolve(new Response(null, { status: 404 })),
     409,
-    'Your sign-in settings do not allow this action. Reload the page.',
+    "Password changes aren't available with your sign-in method. Reload the page.",
   ],
   [
     'authorization server unavailable (503)',
     () => Promise.resolve(new Response(null, { status: 503 })),
     503,
-    'You cannot open the password page right now. Try again.',
+    "Couldn't open the password page right now. Try again in a moment.",
   ],
 ] as const)(
   'handles password-ticket failure when %s',

@@ -27,10 +27,24 @@ const icons: Record<IconPlateTone, IconName> = {
   gray: 'Circle',
 }
 
+const stateLabels: Record<string, string> = {
+  route_changed: 'settings changed',
+  authorization_changed: 'sign-in changed',
+  coral_failure: 'failed',
+  upstream_outcome: 'completed',
+  run_terminated: 'run ended',
+  indeterminate: 'result unknown',
+  dispatching: 'running',
+}
+
+export function stateLabel(state: string) {
+  return stateLabels[state] ?? state.replaceAll('_', ' ')
+}
+
 /** One retained state's label and colour, shared by detail panels and hover summaries. */
 export function StatusPill({
   state,
-  label = state.replaceAll('_', ' '),
+  label = stateLabel(state),
   size = 'default',
 }: {
   state: string
@@ -54,7 +68,7 @@ export function stateIcon(state: string) {
 export function DetailHeader({
   title,
   status,
-  label = status.replaceAll('_', ' '),
+  label = stateLabel(status),
   sticky,
   heading,
   showStatus = true,
@@ -100,7 +114,5 @@ export function DetailHeader({
 /** Another record's state inside a panel, named for that record so it never reads as the
  * panel's own: "program run: failed". Text carries the meaning; the colour repeats it. */
 export function StateBadge({ entity, state }: { entity: string; state: string }) {
-  return (
-    <StatusPill state={state} label={`${entity}: ${state.replaceAll('_', ' ')}`} size="small" />
-  )
+  return <StatusPill state={state} label={`${entity}: ${stateLabel(state)}`} size="small" />
 }

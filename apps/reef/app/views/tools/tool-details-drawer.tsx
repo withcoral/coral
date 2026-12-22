@@ -137,7 +137,7 @@ function ToolUsageSection({ usage }: { usage: ToolUsage }) {
 function drawerGroupLabel(provider: ProviderView, tool: ToolView) {
   if (provider.kind === 'shared') return 'Shared tool'
   if (provider.kind === 'private')
-    return tool.agent ? `Private tool of ${tool.agent.label}` : 'Your private tool'
+    return tool.agent ? `${tool.agent.label}'s private tool` : 'Your private tool'
   return `${providerLabel(provider)} tool`
 }
 
@@ -324,12 +324,14 @@ export function ToolDetailsDrawer({
               )}
               {isSubAgent(provider, tool) && (policy ?? tool.policy) === 'disabled' && (
                 <Banner variant="info" title="Blocked">
-                  Ask a workspace owner to turn it on. A new base URL for its model blocks it again.
+                  {canChange
+                    ? 'To turn on the sub-agent, set its policy to Allow or Ask.'
+                    : 'Ask a workspace owner to turn on the sub-agent.'}
                 </Banner>
               )}
               {!tool.available && (
                 <Banner variant="warning" title="Unavailable">
-                  {tool.reasons.join(' ') || 'Coral did not provide a reason.'}
+                  {tool.reasons.join(' ') || 'This tool is currently unavailable.'}
                 </Banner>
               )}
               {/* A tool with no description shows none, not a line that says so. */}

@@ -105,9 +105,7 @@ export function WorkspaceMembersPage({
     <ManagementLayout breadcrumbs={trail([], 'Members')} titled compact>
       <PageIntro status={!active ? <Pill color="gray">Archived</Pill> : undefined} />
       {!active && (
-        <ArchivedBanner workspace={w}>
-          You cannot change access until you restore the workspace.
-        </ArchivedBanner>
+        <ArchivedBanner workspace={w}>To manage members, restore this workspace.</ArchivedBanner>
       )}
       <ActionNotice result={result} />
       <MembersTable
@@ -174,9 +172,6 @@ function MembershipActions({
   const trigger = useRef<HTMLButtonElement>(null)
   const self = m.user === currentUser
   const removeLabel = self ? 'Leave workspace' : 'Remove from workspace'
-  const consequence = self
-    ? 'You lose access to this workspace.'
-    : 'They lose access to this workspace.'
   return (
     <>
       <Menu.Container>
@@ -222,8 +217,12 @@ function MembershipActions({
         submit={action === 'role' ? 'Save role' : removeLabel}
         description={
           action === 'role'
-            ? 'Choose their role in this workspace.'
-            : `${consequence} Coral removes ${self ? 'your' : 'their'} private tools and account connections from this workspace. Coral keeps the run history.`
+            ? self
+              ? 'Choose your role in this workspace.'
+              : 'Choose their role in this workspace.'
+            : self
+              ? 'Leaving removes your access, connected accounts, and private tools in this workspace. Run history stays available.'
+              : `Removing ${personLabel(m.profile)} revokes their access, connected accounts, and private tools in this workspace. Run history stays available.`
         }
         form={form}
         intent={owner ? 'membership' : 'leave'}
@@ -248,7 +247,7 @@ function MembershipActions({
             </div>
             {self && role === 'member' && (
               <Banner variant="warning">
-                Saving this role removes your owner access. You keep member access.
+                Changing to Member removes your owner access, while keeping member access.
               </Banner>
             )}
           </>

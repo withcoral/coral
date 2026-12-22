@@ -39,7 +39,7 @@ export async function workspaceQuickStart(context: TestContext) {
     })
     await step('Copy prompt copies the live workspace into the prompt', async () => {
       const card = page.getByRole('region', { name: 'Connect your MCP client', exact: true })
-      await card.getByRole('tab', { name: 'Ask your agent', exact: true }).click()
+      await card.getByRole('tab', { name: 'Ask your AI assistant', exact: true }).click()
       const copied = await copiedBy(
         page,
         card.getByRole('button', { name: 'Copy prompt', exact: true }),

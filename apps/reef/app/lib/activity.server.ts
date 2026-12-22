@@ -1720,7 +1720,7 @@ export async function loadActivity(
   const seen: LoadEvidence = { roots: new Map(), ends: new Map() }
   const filter = activityFilter(query.get(activityFilterKey))
   if ([...filter].length > ACTIVITY_FILTER_MAX_CHARS)
-    invalid('Filter with at most 1,024 characters')
+    invalid('Search filter must be 1,024 characters or fewer.')
   // Observation names its reading window directly; navigation names only an anchor.
   const reading = options.reading
   if (
@@ -1730,7 +1730,7 @@ export async function loadActivity(
   )
     await redirectToAnchor(request, api, options.scope, filter)
   const expanded = [...new Set(query.getAll('expand'))]
-  if (expanded.length > MAX_EXPANDED_RECORDS) invalid('Expand at most 20 records at a time')
+  if (expanded.length > MAX_EXPANDED_RECORDS) invalid('You can expand up to 20 records at a time.')
   for (const name of expanded)
     if (!['task', 'run', 'invocation'].includes(recordKind(name)))
       invalid('Invalid expanded record')

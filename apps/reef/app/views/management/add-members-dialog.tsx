@@ -123,11 +123,11 @@ export function AddMembersDialog({
                     : `Add ${outsiders.length} people to your organization?`,
                 description: sendsInvitation
                   ? one
-                    ? 'This person is not in your organization. Invite them to add them to this workspace.'
-                    : 'These people are not in your organization. Invite them to add them to this workspace.'
+                    ? "This person isn't in your organization yet. Inviting them also adds them to this workspace."
+                    : "These people aren't in your organization yet. Inviting them also adds them to this workspace."
                   : one
-                    ? 'This person is not in your organization. Coral does not send an email or link. Add them to your organization and this workspace.'
-                    : 'These people are not in your organization. Coral does not send an email or link. Add them to your organization and this workspace.',
+                    ? "This person isn't in your organization yet. This adds them to your organization and workspace without sending an email."
+                    : "These people aren't in your organization yet. This adds them to your organization and workspace without sending an email.",
                 children: (
                   <ul
                     ref={questionList}
@@ -172,7 +172,7 @@ export function AddMembersDialog({
             acceptTyped={(text) => (EMAIL.test(text) ? text : null)}
             warning={(value) =>
               disabledKeys.has(key(value))
-                ? 'Disabled by an external directory'
+                ? 'Disabled by your directory'
                 : notFound.some((n) => key(n) === key(value))
                   ? 'Not in your organization'
                   : null
@@ -223,10 +223,10 @@ function addMembersDescription(
       ? 'invite'
       : 'add'
     return candidates
-      ? `Choose people or enter their email. If a person is not in your organization yet, ask an organization owner to ${action} them first.`
-      : `Enter the email of a member of your organization. To add someone new, ask an organization owner to ${action} them first.`
+      ? `Choose people or enter their email. To add someone new, ask an organization owner to ${action} them first.`
+      : `Enter an organization member's email. To add someone new, ask an organization owner to ${action} them first.`
   }
   return candidates
     ? 'Choose people or enter their email. A person appears here after they sign in to Coral.'
-    : 'Enter the email of a member of your organization. They must sign in to Coral before you can add them.'
+    : "Enter an organization member's email. They need to sign in to Coral before you can add them."
 }

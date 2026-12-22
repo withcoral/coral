@@ -214,7 +214,7 @@ it('reaches the cards with the arrow keys and opens the review with Enter', asyn
 
 it('says there is nothing to approve when no request waits', () => {
   renderPage([])
-  expect(screen.getByText('Nothing to approve.')).toBeInTheDocument()
+  expect(screen.getByText('Nothing to approve')).toBeInTheDocument()
   expect(screen.queryByRole('link', { name: /^Review/ })).not.toBeInTheDocument()
 })
 
@@ -302,14 +302,16 @@ describe('history', () => {
     const pending = screen.getByRole('region', { name: 'Waiting on you' })
     expect(within(pending).getByText('Nothing to approve.')).toBeInTheDocument()
     expect(
-      within(pending).queryByText(/Requests that need your approval appear here/),
+      within(pending).queryByText(/Tool calls that need your approval will appear here/),
     ).not.toBeInTheDocument()
     expect(historyRows()).toHaveLength(1)
   })
 
   it('explains the empty page when there are no requests at all', () => {
     renderPage([])
-    expect(screen.getByText(/Requests that need your approval appear here/)).toBeInTheDocument()
+    expect(
+      screen.getByText(/Tool calls that need your approval will appear here/),
+    ).toBeInTheDocument()
     expect(screen.queryByRole('table', { name: 'Approval history' })).not.toBeInTheDocument()
   })
 
@@ -371,7 +373,9 @@ describe('history', () => {
     expect(
       screen.getByRole('link', { name: 'Review: Send invoice reminders?' }),
     ).toBeInTheDocument()
-    expect(screen.getByText('Approval history is unavailable.')).toHaveAttribute('role', 'status')
+    expect(
+      screen.getByText("Couldn't load approval history. Try refreshing the page."),
+    ).toHaveAttribute('role', 'status')
     expect(screen.queryByRole('table', { name: 'Approval history' })).not.toBeInTheDocument()
   })
 
@@ -417,7 +421,7 @@ describe('history', () => {
       routes: [{ path: `${path}/approvals/history`, loader: () => answer }],
     })
     await userEvent.click(screen.getByRole('button', { name: 'Load older approvals' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('Older approvals are unavailable.')
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't load older approvals.")
     expect(historyRows()).toHaveLength(1)
     answer = historyOf(expiredRow)
     await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
@@ -460,7 +464,7 @@ it.each([
   // The real change proves that the refresh would have shown by now.
   coral.read = { approvals: [], revision: 'two' }
   await signal(signalOf('two'))
-  await screen.findByText('Nothing to approve.')
+  await screen.findByText('Nothing to approve')
   expect(loader.mock.calls.length - reads).toBe(1)
 })
 
@@ -509,16 +513,20 @@ it.each<[string, ActionSignal]>([
   ['the stream no longer lists this workspace', { counts: {}, connected: true }],
 ])('says the page is unavailable and takes no decision when %s', async (_, down) => {
   const { signal } = await renderLive(pendingAt('one'), signalOf('one'))
-  expect(screen.queryByText('Approvals are unavailable.')).not.toBeInTheDocument()
+  expect(
+    screen.queryByText('Connection lost. Reconnecting to update approvals…'),
+  ).not.toBeInTheDocument()
 
   await signal(down)
   expect(screen.getAllByRole('status').map((status) => status.textContent)).toContain(
-    'Approvals are unavailable.',
+    'Connection lost. Reconnecting to update approvals…',
   )
   expect(screen.getByRole('button', { name: 'Approve: Send invoice reminders?' })).toBeDisabled()
 
   await signal(signalOf('one'))
-  expect(screen.queryByText('Approvals are unavailable.')).not.toBeInTheDocument()
+  expect(
+    screen.queryByText('Connection lost. Reconnecting to update approvals…'),
+  ).not.toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Approve: Send invoice reminders?' })).toBeEnabled()
 })
 
@@ -533,7 +541,7 @@ it('returns from a failed refresh once Coral answers, at the same revision', asy
 
   coral.failure = new Error('Coral is down')
   await signal(signalOf('two'))
-  await screen.findByText('Coral is unavailable. Reload the page to try again.')
+  await screen.findByText('Coral is temporarily unavailable. Reload the page to try again.')
 
   coral.failure = undefined
   coral.read = { approvals: [ownAction], revision: 'two' }
@@ -549,7 +557,7 @@ it('does not retry a refusal', async () => {
 
   coral.failure = new Response('Not found', { status: 404 })
   await signal(signalOf('two'))
-  await screen.findByText('This page does not exist.')
+  await screen.findByText("We couldn't find this page. Check the link or go back.")
   const reads = loader.mock.calls.length
   await returnToTab()
   expect(loader.mock.calls.length - reads).toBe(0)
@@ -557,9 +565,9 @@ it('does not retry a refusal', async () => {
 
 it('does not say nothing waits while it cannot tell', async () => {
   const { signal } = await renderLive({ read: { approvals: [], revision: 'one' } }, signalOf('one'))
-  expect(screen.getByText('Nothing to approve.')).toBeInTheDocument()
+  expect(screen.getByText('Nothing to approve')).toBeInTheDocument()
   await signal({ ...signalOf('one'), connected: false })
-  expect(screen.queryByText('Nothing to approve.')).not.toBeInTheDocument()
+  expect(screen.queryByText('Nothing to approve')).not.toBeInTheDocument()
 })
 
 const twoPending = (): Coral => ({
@@ -755,7 +763,7 @@ describe('the review panel', () => {
   it('shows the source of the call beside the review, and opens the call in its activity', async () => {
     await renderLive(twoPending(), signalOf('one'), { entry: addressOf(agentAction) })
     await panel('mail.send')
-    expect(screen.getByRole('region', { name: 'Accepted source' })).toHaveTextContent(
+    expect(screen.getByRole('region', { name: 'Program source' })).toHaveTextContent(
       'return await coral.providers.mail.send({})',
     )
     const href = screen.getByRole('link', { name: 'Open in activity' }).getAttribute('href')!
@@ -785,7 +793,7 @@ describe('the review panel', () => {
       await within(await screen.findByRole('dialog', { name: 'Review approval' })).findByRole(
         'status',
       ),
-    ).toHaveTextContent('This request is unavailable.')
+    ).toHaveTextContent('This approval request is no longer available.')
     expect(
       screen.getByRole('link', { name: 'Review: Send invoice reminders?' }),
     ).toBeInTheDocument()
@@ -796,7 +804,7 @@ describe('the review panel', () => {
     await renderLive({ read: { approvals: [agentAction, nextAction] } }, signalOf('one'), {
       entry: addressOf(agentAction),
     })
-    await screen.findByText('This request is unavailable.')
+    await screen.findByText('This approval request is no longer available.')
     expect(screen.getByRole('button', { name: 'Approve: Send invoice reminders?' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Approve: Delete old files?' })).toBeEnabled()
   })

@@ -61,8 +61,8 @@ test(
     await expect.poll(() => service.deliveries.length, { timeout: 30_000 }).toBe(1)
     expect(Date.now() - asked).toBeGreaterThanOrEqual(HOLD)
     const ownApproval = {
-      title: 'Approve a tool call',
-      body: 'Ledger: coral.providers.ledger.charge · Invoices',
+      title: 'Approve tool call',
+      body: 'Ledger: ledger.charge · Invoices',
       navigate: target.baseURL + '/' + approval,
       tag: `${workspace}/approval/${approval.split('/').at(-1)}`,
       icon: target.baseURL + '/notification-icon.png',
@@ -80,8 +80,8 @@ test(
     expect(service.messages[1]).toEqual({
       web_push: 8030,
       notification: {
-        title: 'Connect your Connections account',
-        body: 'Invoices',
+        title: 'Connect Connections',
+        body: 'In Invoices',
         navigate: target.baseURL + account,
         tag: `${workspace}/connection/${connection.split('/').at(-1)}`,
         icon: target.baseURL + '/notification-icon.png',

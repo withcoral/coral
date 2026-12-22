@@ -1284,9 +1284,9 @@ export const StepExpired: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     // A typed URL starts again from the URL its Setup read.
-    await expect(canvas.getByText('This setup has expired')).toBeVisible()
+    await expect(canvas.getByText('This step expired')).toBeVisible()
     await expect(canvas.getByRole('button', { name: 'Start again' })).toBeEnabled()
-    await expect(canvas.getByRole('link', { name: 'Back to providers' })).toHaveAttribute(
+    await expect(canvas.getByRole('link', { name: 'Back to tools' })).toHaveAttribute(
       'href',
       '/workspaces/demo/providers',
     )
@@ -1314,7 +1314,7 @@ export const StepExpiredUploadedDocument: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     // Reef does not keep an uploaded document, so you choose it again.
-    await expect(canvas.getByText('Upload the document again to continue.')).toBeVisible()
+    await expect(canvas.getByText('To continue, upload the document again.')).toBeVisible()
     await expect(canvas.queryByRole('button', { name: 'Start again' })).toBeNull()
     await expect(canvas.getByRole('link', { name: 'Choose a source' })).toBeVisible()
   },
@@ -1740,7 +1740,7 @@ export const RefreshSavedSource: Story = {
     />
   ),
   play: async ({ canvas }) => {
-    await expect(canvas.getByRole('button', { name: 'Read tools' })).toBeEnabled()
+    await expect(canvas.getByRole('button', { name: 'Refresh tools' })).toBeEnabled()
     await expect(canvas.queryByRole('heading', { name: 'Changes' })).not.toBeInTheDocument()
     await expect(canvas.queryByRole('heading', { name: 'Review' })).not.toBeInTheDocument()
     await expect(canvas.queryByRole('button', { name: 'Change source' })).not.toBeInTheDocument()

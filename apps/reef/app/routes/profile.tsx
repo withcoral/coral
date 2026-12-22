@@ -23,8 +23,9 @@ export { ManagementErrorBoundary as ErrorBoundary } from '@/views/management/man
 const MAX_PROFILE_NAME_CHARS = 256
 // Matches Rust `char::is_control`: Unicode General Category Cc (C0, DEL, C1).
 const CONTROL_CHAR = /\p{Cc}/u
-const NAME_SAVE_FAILURE_PREFIX = 'Coral cannot save your name. '
-const PASSWORD_PAGE_UNAVAILABLE = 'You cannot open the password page right now. Try again.'
+const NAME_SAVE_FAILURE_PREFIX = "Couldn't save your name. "
+const PASSWORD_PAGE_UNAVAILABLE =
+  "Couldn't open the password page right now. Try again in a moment."
 
 async function assertBuiltInSignIn(context: Route.LoaderArgs['context']) {
   const membership = await management(
@@ -87,7 +88,7 @@ export async function action({ request, context }: Route.ActionArgs) {
       return data({ error: 'Use at most 256 characters.' }, { status: 400 })
     }
     if (CONTROL_CHAR.test(trimmed)) {
-      return data({ error: 'Remove control characters from your name.' }, { status: 400 })
+      return data({ error: 'Remove unsupported characters from your name.' }, { status: 400 })
     }
     try {
       await management(context).organizationMemberships.setCurrentUserProfileName({
@@ -98,7 +99,7 @@ export async function action({ request, context }: Route.ActionArgs) {
       // During a rolling upgrade, an older Coral Instance does not serve this RPC yet (ADR 0046).
       if (error instanceof ConnectError && error.code === Code.Unimplemented) {
         return data(
-          { error: 'Wait for the Coral upgrade to finish. Then try again.' },
+          { error: 'An update is in progress. Try again in a few moments.' },
           { status: 501 },
         )
       }
@@ -125,7 +126,7 @@ export async function action({ request, context }: Route.ActionArgs) {
     }
     if (ticket.reason === 'not_allowed') {
       return data(
-        { error: 'Your sign-in settings do not allow this action. Reload the page.' },
+        { error: "Password changes aren't available with your sign-in method. Reload the page." },
         { status: 409 },
       )
     }

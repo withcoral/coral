@@ -125,7 +125,7 @@ test('Update completes protected MCP discovery without replacing the shared acco
     })
     await step('Review and authorize only discovery for this linked update', async () => {
       await page.goto(`${providerPath}/update`)
-      await page.getByRole('button', { name: 'Read tools', exact: true }).click()
+      await page.getByRole('button', { name: 'Refresh tools', exact: true }).click()
       await page.getByLabel('Token', { exact: true }).fill(secret)
       await page.getByRole('button', { name: 'List tools', exact: true }).click()
       await page.getByRole('radio', { name: 'Keep the current account', exact: true }).check()

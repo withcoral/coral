@@ -3,46 +3,48 @@ export function oauthFailureMessage(code: string | undefined, canConfigure = fal
   switch (code) {
     case 'oauth_client_configuration':
       return canConfigure
-        ? 'The service rejected the OAuth client ID or secret. Check the client ID, client secret, and client authentication method.'
-        : 'Ask the provider owner to repair the OAuth application.'
+        ? 'The provider rejected the client ID or secret. Check the client ID, secret, and authentication method in provider settings.'
+        : 'Sign-in failed because this provider is misconfigured. Ask the provider owner to check its sign-in settings.'
     // The service reports a denial in two places, and Coral stores a code for each:
     // `access_denied` from the browser's return, `oauth_access_denied` from the token endpoint.
     case 'access_denied':
     case 'oauth_access_denied':
-      return 'You denied access. Sign in again to approve access.'
+      return 'Access was not granted. To approve access, sign in again.'
     case 'oauth_device_expired':
-      return 'The sign-in code expired. Sign in again to get a new code.'
+      return 'The sign-in code expired. To get a new code, sign in again.'
     case 'oauth_token_response_invalid':
       return canConfigure
-        ? 'The token endpoint returned an invalid response. Check the token URL.'
-        : 'The token endpoint returned an invalid response. Ask the provider owner to check the token URL.'
+        ? "The provider's token URL returned an invalid response. Check the token URL in provider settings."
+        : 'The provider returned an unexpected response during sign-in. Ask the provider owner to check provider settings.'
     case 'oauth_token_unavailable':
-      return 'The token endpoint is unavailable. Check the token URL or try again later.'
+      return canConfigure
+        ? "Couldn't reach the provider to finish sign-in. Try again later or check the token URL in provider settings."
+        : "Couldn't reach the provider to finish sign-in. Try again later."
     case 'oauth_token_timeout':
-      return 'The token endpoint did not respond in time. Try again later.'
+      return 'The provider took too long to respond. Try again later.'
     case 'oauth_code_rejected':
-      return 'The service rejected the sign-in code. Sign in again to get a new code.'
+      return 'The sign-in code was not accepted. To get a new code, sign in again.'
     case 'oauth_redirect_mismatch':
       return canConfigure
-        ? 'The callback URL does not match the OAuth application. Check the registered callback URL.'
-        : 'The callback URL does not match the OAuth application. Ask the provider owner to check the registered callback URL.'
+        ? "The callback URL doesn't match the provider's settings. Check the registered callback URL."
+        : 'Sign-in failed because this provider is misconfigured. Ask the provider owner to check the callback URL.'
     case 'oauth_scope_rejected':
       return canConfigure
-        ? 'The service rejected the requested permissions. Check the requested scopes.'
-        : 'The service rejected the requested permissions. Ask the provider owner to check the requested scopes.'
+        ? 'The provider rejected the requested permissions. Check the configured permissions.'
+        : "The provider rejected the requested permissions. Ask the provider owner to check the provider's permissions."
     case 'oauth_request_rejected':
       return canConfigure
-        ? 'The service rejected the token request. Check the OAuth application settings.'
-        : 'The service rejected the token request. Ask the provider owner to check the OAuth application settings.'
+        ? "The provider rejected the sign-in request. Check the provider's sign-in settings."
+        : "The provider rejected the sign-in request. Ask the provider owner to check the provider's sign-in settings."
     // The copy names no address: the refusal does not say which one, or why.
     case 'outbound_destination_rejected':
       return canConfigure
-        ? "Coral's outbound settings do not allow this service's sign-in address. Check the deployment's outbound settings before you try again."
-        : "Coral's outbound settings do not allow this service's sign-in address. Ask the provider owner to check the deployment's outbound settings."
+        ? "Network settings block this provider's sign-in address. Allow it in your outbound settings before trying again."
+        : "Network settings block this provider's sign-in address. Ask your administrator to allow it."
     case 'configuration_changed':
       return 'This provider changed during sign-in. Sign in again.'
     // `authorization_failed` is Coral's own fault, and any other code is not one Coral issued.
     default:
-      return 'Sign-in did not complete. Try again.'
+      return "Sign-in didn't complete. Try again."
   }
 }

@@ -224,8 +224,8 @@ it.each([
   })
   await userEvent.click(screen.getByRole('button', { name: 'Save' }))
   const dialog = await screen.findByRole('dialog', { name: 'Save changes?' })
-  expect(dialog).toHaveTextContent('Reconnect each agent account.')
-  expect(dialog.textContent?.includes('Other users reconnect their own accounts.')).toBe(others)
+  expect(dialog).toHaveTextContent('After saving, reconnect your account and any agent accounts.')
+  expect(dialog.textContent?.includes('Other members reconnect their own.')).toBe(others)
 })
 
 const replacing: SetupView = {
@@ -249,7 +249,7 @@ it('opens a replacement with the shared account references filled in', async () 
     secretStores: [{ name: 'platform', blockers: [], form: UNKNOWN_REFERENCE_FORM }],
     savedReferences: { token: { store: 'platform', path: 'team/forecast', key: 'token' } },
   })
-  await userEvent.click(screen.getByRole('button', { name: 'Connect the shared account' }))
+  await userEvent.click(screen.getByRole('button', { name: 'Connect shared account' }))
   const dialog = await screen.findByRole('dialog')
   expect(within(dialog).getByRole('button', { name: 'Secret store for Token' })).toHaveTextContent(
     'platform',
@@ -310,7 +310,7 @@ it.each([
 // Coral rejects a change that does break existing accounts.
 it.each([
   ['cannot check', null, 'Accounts may need to reconnect after you save.', 'yes'],
-  ['finds nothing breaks', false, 'Save the confirmed configuration.', 'no'],
+  ['finds nothing breaks', false, 'Apply these configuration changes?', 'no'],
 ] as const)('asks consent to save when Coral %s', async (_, interruptsAccess, says, consent) => {
   const page = renderPage({
     page: {
@@ -395,7 +395,7 @@ it.each([
     task,
     source: { url: 'https://records.example.com/mcp', kind: 'mcp' },
   })
-  expect(screen.getByText('This setup has expired')).toBeInTheDocument()
+  expect(screen.getByText('This step expired')).toBeInTheDocument()
 
   await userEvent.click(screen.getByRole('button', { name: 'Start again' }))
   await screen.findByRole('heading', { name: 'Provider' })
@@ -431,8 +431,8 @@ it('offers only a new read when Coral cannot read the source', async () => {
     task: 'refresh',
   })
   const error = screen.getByRole('alert')
-  expect(within(error).getByText('Cannot read this document')).toBeVisible()
-  expect(error).toHaveTextContent('Error code: duplicate_tool_key')
+  expect(within(error).getByText("Couldn't read this document")).toBeVisible()
+  expect(error).toHaveTextContent('Details: duplicate_tool_key')
   expect(screen.queryByRole('textbox', { name: /^Display name/ })).not.toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Next' })).not.toBeInTheDocument()
 

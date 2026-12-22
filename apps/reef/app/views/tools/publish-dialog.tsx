@@ -323,8 +323,9 @@ function PathStatus({
   return (
     <Fact icon="RefreshCw" color="warning">
       <span>
-        {`This publish replaces revision ${previous.revision}, published by ${publisherName(previous.publisher, currentUser)} on `}
-        <SavedAt at={previous.publishedAt} />.
+        {`Replaces revision ${previous.revision} (by ${publisherName(previous.publisher, currentUser)} on `}
+        <SavedAt at={previous.publishedAt} />
+        ).
       </span>
     </Fact>
   )
@@ -443,12 +444,12 @@ function Decisions({ review }: { review: PublishReviewView }) {
           )}
           {review.runtimeBuiltPaths.length > 0 && (
             <Fact icon="TriangleAlert" color="warning">
-              {`This list can be incomplete. The source also builds tool paths when it runs, from ${review.runtimeBuiltPaths.join(', ')}.`}
+              {`May be incomplete: this tool also calls dynamic paths from ${review.runtimeBuiltPaths.join(', ')}.`}
             </Fact>
           )}
           {privateTools.length > 0 && (
             <Fact icon="TriangleAlert" color="warning">
-              {`Each caller runs their own ${privateTools.join(', ')}. A program that calls this shared tool fails for a caller who has none.`}
+              {`Uses each person's own ${privateTools.join(', ')}. Programs will fail for anyone without it.`}
             </Fact>
           )}
         </div>
@@ -457,7 +458,7 @@ function Decisions({ review }: { review: PublishReviewView }) {
         <div className={styles.publishPart}>
           {declarationChanges(review) && (
             <Fact icon="TriangleAlert" color="warning">
-              The declaration changes. Programs and tools that call this shared tool can fail.
+              The tool signature changed. Existing programs and tools that call it may fail.
             </Fact>
           )}
           {review.diagnostics.length > 0 && (
@@ -551,7 +552,7 @@ function Code({ review }: { review: PublishReviewView }) {
       <Tabs.Panel value="source" className={styles.stack}>
         {formatted && (
           <Typography.BodySmall as="p" variant="secondary">
-            Formatted view. Publishing sends the original source.
+            Showing formatted code. Publishing saves the original source.
           </Typography.BodySmall>
         )}
         {review.origin.kind === 'private' && (
@@ -568,8 +569,8 @@ function Code({ review }: { review: PublishReviewView }) {
             wrap={formatted}
             unchanged={
               sameFormatted
-                ? 'The formatted code is the same. Show the original source to see the exact changes.'
-                : 'The source does not change.'
+                ? 'Formatted versions match. To see exact differences, turn off formatted view.'
+                : 'No changes to source.'
             }
           />
         ) : (
@@ -589,7 +590,7 @@ function Code({ review }: { review: PublishReviewView }) {
             before={previous.declaration}
             after={review.declaration}
             maxLines={REVIEW_LINES}
-            unchanged="The declaration does not change."
+            unchanged="No changes to declaration."
           />
         ) : (
           <CodeBlock value={review.declaration} format="typescript" framed />
@@ -597,7 +598,7 @@ function Code({ review }: { review: PublishReviewView }) {
       </Tabs.Panel>
       <Tabs.Panel value="diagnostics" className={styles.stack}>
         <Typography.BodySmall as="p" variant="secondary">
-          These diagnostics do not stop the shared tool from running.
+          These warnings and errors don't prevent the tool from running.
         </Typography.BodySmall>
         <Diagnostics
           diagnostics={review.diagnostics}

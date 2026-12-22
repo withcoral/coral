@@ -46,9 +46,9 @@ export async function action({ request, context }: Route.ActionArgs) {
     if (!/^[!-~]+$/.test(changeId)) throw new Response('Invalid form', { status: 400 })
     try {
       await api.switchCloudPlan({ changeId })
-      return data({ error: null, message: 'Updated subscription.' })
+      return data({ error: null, message: 'Subscription updated.' })
     } catch (error) {
-      return cloudActionFailure(error, 'Coral could not change your plan. ')
+      return cloudActionFailure(error, "Couldn't change your plan. ")
     }
   }
 
@@ -74,7 +74,7 @@ export async function action({ request, context }: Route.ActionArgs) {
       await api.setCloudSpendLimit({ monthlySpendLimitCents: cents })
       return data({ error: null })
     } catch (error) {
-      return cloudActionFailure(error, 'Coral could not save your monthly overage limit. ')
+      return cloudActionFailure(error, "Couldn't save your monthly overage limit. ")
     }
   }
 
@@ -86,13 +86,15 @@ export async function action({ request, context }: Route.ActionArgs) {
     try {
       const { url } = await api.createCloudBillingPortalSession({ returnUrl })
       if (!url.startsWith('https://')) {
-        throw new Response('Coral is not available.', { status: 503 })
+        throw new Response('Billing is temporarily unavailable. Try again in a moment.', {
+          status: 503,
+        })
       }
       return redirect(url, {
         headers: { 'Referrer-Policy': 'no-referrer' },
       })
     } catch (error) {
-      return cloudActionFailure(error, 'Coral could not open Stripe billing. ')
+      return cloudActionFailure(error, "Couldn't open Stripe billing. ")
     }
   }
 

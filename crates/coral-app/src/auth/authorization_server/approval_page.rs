@@ -285,7 +285,7 @@ impl ScopeSlots {
                 signed_in_as,
                 coral_url,
             } => Self {
-                decision_title: "No workspace to choose",
+                decision_title: "No workspaces available",
                 form_action: WORKSPACE_CHOICE_PATH,
                 access_scope: "the workspace you choose",
                 account: account(*signed_in_as),
@@ -440,8 +440,8 @@ pub(in crate::auth) fn render_template<'a>(
 }
 
 /// What a person with no Workspace reads in place of the choices.
-const NO_CHOICE: &str = "\n        <div class=\"empty\"><p>You are not a member of a workspace.</p>\
-                         <p>Create a workspace in Coral. Then sign in again.</p></div>";
+const NO_CHOICE: &str = "\n        <div class=\"empty\"><p>You aren't a member of any workspace yet.</p>\
+                         <p>Create or join a workspace in Coral, then return here to connect.</p></div>";
 
 pub(super) fn approval_cookie_header(
     browser_binding: &BrowserBinding,

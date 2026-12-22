@@ -78,7 +78,7 @@ const toggle = (page: Page) => page.getByRole('switch', { name: 'Notifications i
 const prompts = (page: Page) => page.evaluate(() => Number(sessionStorage.getItem('prompts')))
 const menu = (page: Page) => page.getByRole('button', { name: /^Open account menu for / })
 // A toast confirms the test, so the page itself does not move.
-const accepted = (page: Page) => page.getByText('Test notification sent.')
+const accepted = (page: Page) => page.getByText('Test notification sent')
 
 async function openNotifications(page: Page, enabled = false) {
   await openSettings(page, 'Preferences')
@@ -131,8 +131,8 @@ test('A member manages Web Push separately in two browsers', async (context) => 
             await accepted(page).waitFor()
             expect(service.requests).toEqual(['/send/first'])
             const notification = {
-              title: 'Coral test notification',
-              body: 'Notifications are on in this browser.',
+              title: 'Notifications are working',
+              body: "You'll get Coral alerts in this browser.",
               tag: 'coral-test',
               navigate: target.baseURL + '/settings/notifications',
               icon: target.baseURL + '/notification-icon.png',
@@ -146,7 +146,9 @@ test('A member manages Web Push separately in two browsers', async (context) => 
             await other.getByRole('button', { name: 'Send a test' }).click()
             await other
               .getByRole('alert')
-              .filter({ hasText: 'The push service cannot accept the test notification.' })
+              .filter({
+                hasText: "Your browser couldn't receive the test notification. Try again later.",
+              })
               .waitFor()
             expect(service.requests).toEqual(['/send/first', '/send/second'])
             expect(await registered()).toBe(before + 2)
@@ -197,7 +199,7 @@ test('A member manages Web Push separately in two browsers', async (context) => 
             await tab.close()
             await other
               .getByRole('alert')
-              .filter({ hasText: 'This subscription has expired. Reload the page.' })
+              .filter({ hasText: 'Your browser notification connection expired. Reload the page.' })
               .waitFor()
             expect(await registered()).toBe(before)
             service.status = 201

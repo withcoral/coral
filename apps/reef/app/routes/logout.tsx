@@ -41,7 +41,9 @@ export async function action({ context, request }: Route.ActionArgs) {
   // from Coral to check it.
   const handle = await coralWebSessionHandle(request, config)
   if (!handle || !(await readCsrfValidatedForm(request, config, { handle }))) {
-    throw markAuthResponsePrivate(new Response('Invalid CSRF token', { status: 403 }))
+    throw markAuthResponsePrivate(
+      new Response('Your session check failed. Reload the page and try again.', { status: 403 }),
+    )
   }
 
   const headers = new Headers()

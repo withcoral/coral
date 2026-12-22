@@ -585,8 +585,8 @@ impl WebPush {
         tx.commit().await?;
 
         let message = Notification {
-            title: "Coral test notification",
-            body: "Notifications are on in this browser.",
+            title: "Notifications are working",
+            body: "You'll get Coral alerts in this browser.",
             path: "/settings/notifications",
             tag: "coral-test",
             ttl: Duration::from_secs(60),

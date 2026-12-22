@@ -351,7 +351,7 @@ describe('icon changes', () => {
   ])('refuses %s before it calls Coral', async (_, icon, error) => {
     expect(await post('setProviderIcon', icon)).toMatchObject({
       status: 400,
-      error: `${error} Use a PNG, JPEG, WebP or SVG file of 100 KiB or less.`,
+      error: `${error} Use a PNG, JPEG, WebP, or SVG file of 100 KB or less.`,
     })
     expect(sent).toEqual([])
   })
@@ -373,7 +373,7 @@ describe('icon changes', () => {
     expect(await post('setProviderIcon', png(10))).toMatchObject({
       status: 400,
       error:
-        'Coral cannot use this file as an icon. Use a PNG, JPEG, WebP or SVG file of 100 KiB or less.',
+        "Couldn't use this file as an icon. Use a PNG, JPEG, WebP, or SVG file of 100 KB or less.",
     })
   })
 
@@ -384,7 +384,7 @@ describe('icon changes', () => {
     }
     const result = await post('setProviderIcon', png(10))
     expect(result).toMatchObject({ status: 400 })
-    expect(result.error).not.toContain('Coral cannot use this file as an icon.')
+    expect(result.error).not.toContain("Couldn't use this file as an icon.")
   })
 
   it('removes the icon with the etag', async () => {

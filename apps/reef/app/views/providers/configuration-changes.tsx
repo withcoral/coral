@@ -68,7 +68,7 @@ function differenceLabel(field: string) {
     'authentication.authorization_url': 'Authorization URL',
     'authentication.token_url': 'Token URL',
     'authentication.scopes': 'Requested permissions',
-    'authentication.scope_format': 'Scope separator',
+    'authentication.scope_format': 'Permission separator',
   }
   if (labels[field]) return labels[field]
   if (field.startsWith('request_headers.'))
@@ -96,7 +96,7 @@ function differenceValue(field: string, value: string | undefined, fallback: str
       ...authenticationLabels,
       header_credentials: 'API keys in headers',
       basic_auth: 'Username and password',
-      query_credentials: 'API keys in the query',
+      query_credentials: 'API keys in URL query',
       oauth_authorization_code: 'OAuth authorization code',
       oauth_device_code: 'OAuth device code',
     }

@@ -109,7 +109,9 @@ test('Activity automatically streams new rows and reads a long Task in full with
           .getByRole('link', { name: 'Live goal 31', exact: true })
           .waitFor({ timeout: 10_000 })
         expect(await table.evaluate((element) => element.scrollTop)).toBe(0)
-        expect(await page.getByRole('button', { name: 'Load new', exact: true }).count()).toBe(0)
+        expect(
+          await page.getByRole('button', { name: 'Load newer records', exact: true }).count(),
+        ).toBe(0)
       },
     )
     await step(
@@ -482,7 +484,7 @@ test('Activity automatically streams new rows and reads a long Task in full with
         const before = await relativePosition()
         await page.context().setOffline(true)
         await page
-          .getByText('Activity is unavailable. Reconnecting…', { exact: true })
+          .getByText('Connection lost. Reconnecting to live activity…', { exact: true })
           .waitFor({ timeout: 10_000 })
         // Nothing a lost observation showed stays on screen: neither the list nor the waterfall.
         expect(await records().count()).toBe(0)
@@ -744,7 +746,7 @@ test('Current Run and tool actions settle live while exact review stays selected
           .waitFor()
         expect(await level('Call one Tool')).toBe(1)
         expect(
-          await page.getByText('Outside this workspace or page:', { exact: true }).count(),
+          await page.getByText('From another workspace or page:', { exact: true }).count(),
         ).toBe(0)
         await page.waitForURL((url) =>
           Boolean(url.searchParams.get('record')?.includes('/invocations/')),
@@ -1004,7 +1006,7 @@ test('Live authority loss conceals Agent history and exact snapshots without gra
         ).rejects.toBeDefined()
         await page.context().setOffline(true)
         await page
-          .getByText('Activity is unavailable. Reconnecting…', { exact: true })
+          .getByText('Connection lost. Reconnecting to live activity…', { exact: true })
           .waitFor({ timeout: 10_000 })
         expect(await page.locator('pre').filter({ hasText: 'live-private-source' }).count()).toBe(0)
         await page.context().setOffline(false)
@@ -1029,7 +1031,7 @@ test('Live authority loss conceals Agent history and exact snapshots without gra
             },
             updateMask: { paths: ['role'] },
           })
-          await page.getByText('You cannot inspect this agent', { exact: true }).waitFor()
+          await page.getByText("You don't have access to this agent", { exact: true }).waitFor()
           await expect
             .poll(() => page.locator('pre').filter({ hasText: 'live-private-source' }).count())
             .toBe(0)
@@ -1043,7 +1045,7 @@ test('Live authority loss conceals Agent history and exact snapshots without gra
               .locator('[data-record-key]')
               .count(),
           ).toBe(0)
-          await page.getByText('This history is unavailable.', { exact: true }).waitFor()
+          await page.getByText('Activity history is unavailable.', { exact: true }).waitFor()
         },
       )
     },

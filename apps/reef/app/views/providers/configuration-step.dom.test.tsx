@@ -329,7 +329,7 @@ it('marks a saved server and method that the source dropped on their fields', as
   const server = field('Server for /removed')
   expect(server.getAttribute('aria-invalid')).toBe('true')
   expect(describedBy(server)).toBe(
-    'The source does not have this saved server. Remove it to continue.',
+    'This saved server is no longer in the source. To continue, remove it.',
   )
   // The menu offers only supported methods, so it shows its placeholder.
   const method = signIn()
@@ -411,7 +411,7 @@ it.each<[string, ConfigurationReviewView, string[], string[]]>([
   expect(serverFields(false)).toEqual(shown)
   expect(serverFields(true)).toEqual(boxed)
   expect(document.body.textContent).toContain(
-    'Each tool sends its requests to one of these URLs. Based on the Site config above.',
+    'Tools send requests to these URLs, based on your Site setting above.',
   )
 })
 
@@ -430,8 +430,8 @@ it('names no question when a boxed server does not use it', async () => {
   }
   await renderStep(mixed, siteReview)
   expect(serverFields(true)).toEqual(['Server for /v2/logs', 'Server for /v2/metrics'])
-  expect(document.body.textContent).toContain('Each tool sends its requests to one of these URLs.')
-  expect(document.body.textContent).not.toContain('Based on')
+  expect(document.body.textContent).toContain('Tools send requests to these URLs.')
+  expect(document.body.textContent).not.toContain('based on')
 })
 
 // Catches: a link to the question the URLs come from that leaves focus where it
@@ -470,9 +470,8 @@ it('keeps an edited server in the box', async () => {
 // on how to get a client ID.
 it('shows a refused automatic client setup on Client ID, in place of its hint', async () => {
   const message =
-    'auth.example.test did not accept automatic client registration. ' +
-    'Register an OAuth application with it. ' +
-    'Add the callback URL to its allowed redirect URLs. Then enter its client ID here.'
+    'auth.example.test requires a manual client ID. ' +
+    'Register an OAuth app there with the callback URL above, then enter its client ID here.'
   await renderStep(
     null,
     {
@@ -507,7 +506,7 @@ it('shows a refused automatic client setup on Client ID, in place of its hint', 
   ).toEqual([message])
   // Said once, as the focused field's description: not also an alert, no hint
   // beside it, and no banner repeating it.
-  expect(document.body.textContent).not.toContain('Leave empty to use automatic client setup.')
+  expect(document.body.textContent).not.toContain('For automatic setup, leave this blank.')
   expect(alerts()).toEqual([])
   expect(document.body.textContent?.split(message).length).toBe(2)
 })

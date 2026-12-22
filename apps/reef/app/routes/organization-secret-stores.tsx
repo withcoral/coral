@@ -112,8 +112,8 @@ export async function action({ request, context }: Route.ActionArgs) {
       return actionFailure(
         error,
         intent === 'grant'
-          ? 'Coral could not grant this secret store. '
-          : 'Coral could not revoke this grant. ',
+          ? "Couldn't grant access to this secret store. "
+          : "Couldn't remove access to this secret store. ",
       )
     }
   }

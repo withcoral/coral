@@ -35,7 +35,7 @@ it.each([false, true])(
     expect(cancel.form).toHaveAttribute('action', view.path)
     expect(new FormData(cancel.form!).get('intent')).toBe('cancel')
     expect(screen.queryByRole('link', { name: 'Check connection' })).toBeNull()
-    expect(screen.queryByRole('link', { name: 'Return to run' })).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Back to run' })).toBeNull()
   },
 )
 
@@ -43,10 +43,7 @@ it.each(['succeeded', 'failed', 'expired', 'canceled'] as const)(
   'offers the original Run after authorization is %s, not a new request',
   (state) => {
     renderRoute(<AuthorizationPage view={{ ...view, state }} />)
-    expect(screen.getByRole('link', { name: 'Return to run' })).toHaveAttribute(
-      'href',
-      view.returnTo,
-    )
+    expect(screen.getByRole('link', { name: 'Back to run' })).toHaveAttribute('href', view.returnTo)
     expect(screen.queryByRole('link', { name: 'Try again' })).toBeNull()
     expect(screen.queryByText(/start another connection/)).toBeNull()
     expect(screen.queryByRole('button')).toBeNull()
@@ -61,15 +58,15 @@ it('keeps direct account settings entry usable without inventing a Run', () => {
   const returnTo = '/workspaces/w/activity'
   renderRoute(<AuthorizationPage view={{ ...view, state: 'succeeded', returnTo }} />)
   expect(screen.getByRole('link', { name: 'Back to activity' })).toHaveAttribute('href', returnTo)
-  expect(screen.queryByRole('link', { name: 'Return to run' })).toBeNull()
+  expect(screen.queryByRole('link', { name: 'Back to run' })).toBeNull()
   expect(screen.queryByText(/Your run may still need approval/)).toBeNull()
 })
 
-// Catches: a connection started outside a run offering "Return to run".
+// Catches: a connection started outside a run offering "Back to run".
 it.each([
-  ['settings', '/workspaces/w/providers/p/settings', 'Return to settings'],
-  ['Accounts', '/workspaces/w/accounts', 'Return to accounts'],
-  ['your account page', '/workspaces/w/accounts/p', 'Return to account'],
+  ['settings', '/workspaces/w/providers/p/settings', 'Back to settings'],
+  ['Accounts', '/workspaces/w/accounts', 'Back to accounts'],
+  ['your account page', '/workspaces/w/accounts/p', 'Back to account'],
 ])('names %s, not a run, as the way back', (_, returnTo, label) => {
   renderRoute(<AuthorizationPage view={{ ...view, state: 'expired', returnTo }} />)
   expect(screen.getByRole('link', { name: label }).getAttribute('href')).toBe(returnTo)

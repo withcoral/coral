@@ -141,7 +141,7 @@ test('An open Reef page closes the notification of a connection request that lef
         const [{ notification }] = pushes()
         await deliverPush(page, pushes()[0])
         expect(await displayedNotifications(page)).toEqual([
-          { ...notification, body: "You don't need to answer this request now." },
+          { ...notification, body: 'This request has already been handled.' },
         ])
         const opened = await clickNotification(page, notification.tag)
         expect(opened).toBe(target.baseURL + account)

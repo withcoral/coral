@@ -113,7 +113,7 @@ it('shows Active in the Cloud members table and filter, with resend only for Inv
   await user.click(screen.getByRole('button', { name: 'Actions for Ben' }))
   expect(await screen.findByRole('menuitem', { name: /Resend/ })).toBeVisible()
   await user.keyboard('{Escape}')
-  await user.click(screen.getByRole('button', { name: 'Filter members by state: All states' }))
+  await user.click(screen.getByRole('button', { name: 'Filter members by status: All statuses' }))
   await user.click(await screen.findByRole('menuitemradio', { name: 'Active' }))
   expect(listedNames()).toEqual(['Ada'])
 })
@@ -153,9 +153,9 @@ it('renders each State with its own icon shape and filters members by State', as
     ['Not joined', ['Cy']],
     ['Disabled', ['Dee']],
     ['Enabled', ['Ada']],
-    ['All states', ['Ada', 'Ben', 'Cy', 'Dee']],
+    ['All statuses', ['Ada', 'Ben', 'Cy', 'Dee']],
   ] as const) {
-    await user.click(screen.getByRole('button', { name: /^Filter members by state:/ }))
+    await user.click(screen.getByRole('button', { name: /^Filter members by status:/ }))
     await user.click(await screen.findByRole('menuitemradio', { name: choice }))
     await waitFor(() => expect(listedNames()).toEqual(expected))
   }
@@ -167,9 +167,9 @@ it('hides Invite and Add member and offers Not joined rather than Invited when i
   expect(screen.queryByRole('button', { name: 'Invite' })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Add member' })).toBeNull()
   const user = userEvent.setup()
-  await user.click(screen.getByRole('button', { name: 'Filter members by state: All states' }))
+  await user.click(screen.getByRole('button', { name: 'Filter members by status: All statuses' }))
   const choices = (await screen.findAllByRole('menuitemradio')).map((item) => item.textContent)
-  expect(choices).toEqual(['All states', 'Enabled', 'Not joined', 'Disabled'])
+  expect(choices).toEqual(['All statuses', 'Enabled', 'Not joined', 'Disabled'])
 })
 
 // Catches: credential_link mode closing without showing the one-time Credential Link,
@@ -206,16 +206,16 @@ it('shows the Credential Link once with a copy button in credential_link mode', 
   )
 
   const user = userEvent.setup()
-  await user.click(screen.getByRole('button', { name: 'Filter members by state: All states' }))
+  await user.click(screen.getByRole('button', { name: 'Filter members by status: All statuses' }))
   const choices = (await screen.findAllByRole('menuitemradio')).map((item) => item.textContent)
-  expect(choices).toEqual(['All states', 'Enabled', 'Invited', 'Disabled'])
+  expect(choices).toEqual(['All statuses', 'Enabled', 'Invited', 'Disabled'])
   await user.keyboard('{Escape}')
 
   await user.click(screen.getByRole('button', { name: 'Invite' }))
   const dialog = await screen.findByRole('dialog', { name: 'Invite member' })
   expect(
     within(dialog).getByText(
-      'Enter their email address. Give them the one-time link to set their password.',
+      'Enter their email to create a one-time link for setting their password.',
     ),
   ).toBeTruthy()
   const submit = within(dialog).getByRole('button', { name: 'Invite' })
@@ -250,20 +250,20 @@ it.each([
   {
     label: 'plain identity_provider pre-addition',
     canResendInvitation: false,
-    expectedStates: ['All states', 'Enabled', 'Not joined', 'Disabled'],
+    expectedStates: ['All statuses', 'Enabled', 'Not joined', 'Disabled'],
     buttonName: 'Add member',
     absentButtonName: 'Invite',
     dialogTitle: 'Add member',
     submitName: 'Add member',
     description:
-      'Enter their email address. Coral does not send an email or link. They join when they sign in through your identity provider with that email.',
+      "Enter their email address. This doesn't send an email—they'll join when they sign in through your identity provider.",
     expectedMode: 'add',
     toastMessage: 'Member added.',
   },
   {
     label: 'directory-backed identity_provider invitation',
     canResendInvitation: true,
-    expectedStates: ['All states', 'Enabled', 'Invited', 'Disabled'],
+    expectedStates: ['All statuses', 'Enabled', 'Invited', 'Disabled'],
     buttonName: 'Invite',
     absentButtonName: 'Add member',
     dialogTitle: 'Invite member',
@@ -306,7 +306,7 @@ it.each([
 
     const user = userEvent.setup()
     expect(screen.queryByRole('button', { name: absentButtonName })).toBeNull()
-    await user.click(screen.getByRole('button', { name: 'Filter members by state: All states' }))
+    await user.click(screen.getByRole('button', { name: 'Filter members by status: All statuses' }))
     const choices = (await screen.findAllByRole('menuitemradio')).map((item) => item.textContent)
     expect(choices).toEqual(expectedStates)
     await user.keyboard('{Escape}')
@@ -334,9 +334,9 @@ it('keeps Invited in the State filter when a row has that state in plain identit
     memberships: [member('ada', 'Ada', 'Enabled', 'Owner'), member('ben', 'Ben', 'Invited')],
   })
   const user = userEvent.setup()
-  await user.click(screen.getByRole('button', { name: 'Filter members by state: All states' }))
+  await user.click(screen.getByRole('button', { name: 'Filter members by status: All statuses' }))
   const choices = (await screen.findAllByRole('menuitemradio')).map((item) => item.textContent)
-  expect(choices).toEqual(['All states', 'Enabled', 'Invited', 'Not joined', 'Disabled'])
+  expect(choices).toEqual(['All statuses', 'Enabled', 'Invited', 'Not joined', 'Disabled'])
 })
 
 // Catches: a held-email refusal or a missing Credential Link closing the dialog
@@ -352,7 +352,7 @@ it.each([
   [
     'credential_link mode returns no one-time link',
     { error: null, credential: null, message: 'Member invited.' },
-    'Remove this member, then invite them again.',
+    "Couldn't create a one-time link. Remove this member and invite them again.",
   ],
 ] as const)(
   'keeps the Invite dialog open and shows the error when %s',
@@ -510,7 +510,7 @@ it('offers both password options when an older server omits the credential flag'
   await user.click(await screen.findByRole('menuitem', { name: 'Set or reset password' }))
   const dialog = within(await screen.findByRole('dialog', { name: 'Set or reset password' }))
   expect(
-    dialog.getByText(/Give Ben a one-time link to set or reset their password\./),
+    dialog.getByText(/Create a one-time link for Ben to set or reset their password\./),
   ).toBeVisible()
   expect(dialog.queryByText(/current password/i)).toBeNull()
 })
@@ -586,9 +586,7 @@ it('distinguishes password reset from setup and reveals the one-time link safely
   await user.click(await screen.findByRole('menuitem', { name: 'Reset password' }))
   const selfConfirm = await screen.findByRole('dialog', { name: 'Reset password' })
   expect(submitted).toHaveLength(0)
-  expect(
-    within(selfConfirm).getByText(/Any previous link stops working immediately\./),
-  ).toBeTruthy()
+  expect(within(selfConfirm).getByText(/Previous links stop working right away\./)).toBeTruthy()
   expect(
     within(selfConfirm).getByText(/Your current password works until you choose a new one\./),
   ).toBeTruthy()
@@ -600,11 +598,9 @@ it('distinguishes password reset from setup and reveals the one-time link safely
   await user.click(screen.getByRole('button', { name: 'Actions for Cy' }))
   await user.click(await screen.findByRole('menuitem', { name: 'Set up password' }))
   const invitedConfirm = await screen.findByRole('dialog', { name: 'Set up password' })
+  expect(within(invitedConfirm).getByText(/Previous links stop working right away\./)).toBeTruthy()
   expect(
-    within(invitedConfirm).getByText(/Any previous link stops working immediately\./),
-  ).toBeTruthy()
-  expect(
-    within(invitedConfirm).getByText(/Give Cy a one-time link to set their password\./),
+    within(invitedConfirm).getByText(/Create a one-time link for Cy to set their password\./),
   ).toBeTruthy()
   expect(within(invitedConfirm).queryByText(/current password/i)).toBeNull()
 
@@ -623,7 +619,9 @@ it('distinguishes password reset from setup and reveals the one-time link safely
   nextResponse = { error: null, credential: null, message: 'New link created.' }
   await user.click(within(invitedConfirm).getByRole('button', { name: 'Create one-time link' }))
   expect(
-    await within(invitedConfirm).findByText('Close this dialog. Then create another link.'),
+    await within(invitedConfirm).findByText(
+      "Couldn't create the link. Close this dialog and try again.",
+    ),
   ).toBeTruthy()
   expect(submitted).toHaveLength(2)
   expect(submitted[1]!.requestId).toBe(submitted[0]!.requestId)
@@ -637,7 +635,7 @@ it('distinguishes password reset from setup and reveals the one-time link safely
   await user.click(await screen.findByRole('menuitem', { name: 'Reset password' }))
   const memberConfirm = await screen.findByRole('dialog', { name: 'Reset password' })
   expect(
-    within(memberConfirm).getByText(/Give Ben a one-time link to reset their password\./),
+    within(memberConfirm).getByText(/Create a one-time link for Ben to reset their password\./),
   ).toBeTruthy()
   expect(
     within(memberConfirm).getByText(/Their current password works until they choose a new one\./),
@@ -661,7 +659,7 @@ it('distinguishes password reset from setup and reveals the one-time link safely
   expect(submitted[2]!.requestId).not.toBe(submitted[0]!.requestId)
 
   expect(within(linkDialog).getByText(link)).toBeTruthy()
-  expect(within(linkDialog).getByText(/Give it to the person to set their password\./)).toBeTruthy()
+  expect(within(linkDialog).getByText(/Share it so they can set their password\./)).toBeTruthy()
   const copyButton = within(linkDialog).getByRole('button', { name: 'Copy link' })
   expect(document.activeElement).toBe(copyButton)
 
@@ -920,7 +918,7 @@ it('preserves server order, keeps params on Next members, and updates URL on sor
 
   // Server order is preserved verbatim (Saúl first, even though Alberto sorts first A–Z).
   expect(listedNames()).toEqual(['Saúl Hernandez', 'Alberto Morabito'])
-  expect(screen.getByRole('link', { name: 'Next members' })).toHaveAttribute(
+  expect(screen.getByRole('link', { name: 'Next page' })).toHaveAttribute(
     'href',
     '/organization/members?sort=email&dir=desc&role=owner&page=next-token',
   )

@@ -71,7 +71,7 @@ async function assertBuiltInPasswordRejected(
   await submitBuiltInSignIn(page, issuerURL, email, wrongPassword)
   await page
     .getByRole('alert')
-    .filter({ hasText: 'The email or the password is not correct.' })
+    .filter({ hasText: 'Incorrect email or password.' })
     .waitFor(SIGN_IN_REDIRECT)
 }
 
@@ -181,7 +181,9 @@ async function completeReplacementCredentialLink(
   await gotoAndAssertOk(page, link)
   await page.getByRole('heading', { name: 'Set a new password', exact: true }).waitFor()
   await page.getByText(`Use ${email} to sign in.`, { exact: true }).waitFor()
-  await page.getByText('Every connected client signs in again.', { exact: true }).waitFor()
+  await page
+    .getByText('Setting a new password signs you out of all connected apps.', { exact: true })
+    .waitFor()
   expect(await page.getByLabel('Name', { exact: true }).inputValue()).toBe(expectedName)
   await page.getByLabel('Password', { exact: true }).fill(newPassword)
   await page.getByRole('button', { name: 'Set password', exact: true }).click()
@@ -195,7 +197,7 @@ async function completeReplacementCredentialLink(
   // The Credential Link is single-use.
   const reuse = await page.request.get(link)
   expect(reuse.status()).toBe(400)
-  expect(await reuse.text()).toContain('This link cannot be used')
+  expect(await reuse.text()).toContain('This link is no longer valid')
 }
 
 async function assertWebSessionEnded(
@@ -412,13 +414,15 @@ test('Built-in Sign-in recovers an Organization Owner beside the live server, is
         'Claim the deployment, create a workspace, and invite Grace to the workspace',
         async () => {
           await gotoAndAssertOk(adaPage, claimURL)
-          await adaPage.getByRole('heading', { name: 'Claim Coral', exact: true }).waitFor()
+          await adaPage
+            .getByRole('heading', { name: 'Set up your Coral organization', exact: true })
+            .waitFor()
           await adaPage.getByLabel('Email', { exact: true }).fill(owner.email)
           await adaPage.getByLabel('Name', { exact: true }).fill(owner.name)
           await adaPage.getByLabel('Password', { exact: true }).fill(owner.initialPassword)
-          await adaPage.getByRole('button', { name: 'Create owner', exact: true }).click()
+          await adaPage.getByRole('button', { name: 'Create owner account', exact: true }).click()
           await adaPage
-            .getByRole('heading', { name: 'Your password is set', exact: true })
+            .getByRole('heading', { name: 'Your owner account is ready', exact: true })
             .waitFor(SIGN_IN_REDIRECT)
 
           await adaPage.getByRole('link', { name: 'Sign in', exact: true }).click(SIGN_IN_REDIRECT)
@@ -684,7 +688,7 @@ test('Built-in Sign-in recovers an Organization Owner beside the live server, is
             .click(SIGN_IN_REDIRECT)
 
           await gracePage
-            .getByRole('heading', { name: 'Your password is changed', exact: true })
+            .getByRole('heading', { name: 'Your password has been updated', exact: true })
             .waitFor(SIGN_IN_REDIRECT)
           await gracePage
             .getByRole('link', { name: 'Back to Coral', exact: true })

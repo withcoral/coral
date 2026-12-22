@@ -126,8 +126,7 @@ it('says why Coral refused the change', async () => {
   const result = await post({ sharing: 'off' })
   expect(result).toMatchObject({
     data: {
-      error:
-        'Coral could not change usage data sharing. You do not have permission for this action.',
+      error: "Couldn't update usage data sharing. You don't have permission for this action.",
     },
     init: { status: 403 },
   })

@@ -304,7 +304,7 @@ export const ExactReview: Story = {
     const body = within(canvasElement.ownerDocument.body)
     await body.findByRole('region', { name: `Review ${request.callPath}` })
     // The reviewed call shows beside its Run's program, at the line that makes it.
-    const source = body.getByRole('region', { name: 'Accepted source' })
+    const source = body.getByRole('region', { name: 'Program source' })
     await waitFor(() =>
       expect(
         [...source.querySelectorAll<HTMLElement>('[data-highlighted]')].map(

@@ -2,7 +2,7 @@ import type { SendBlock, UsageDataView } from './types'
 
 /** What a report never holds. "Today so far" below shows the rest. */
 export const contents =
-  'Coral sends anonymous usage data. It never sends your programs, tool arguments, tool results, credentials or the names you give things.'
+  'Anonymous usage counts only. Never includes your programs, tool arguments, results, credentials, or resource names.'
 
 /** What a report holds and how to turn sharing off. */
 export const docsUrl = 'https://withcoral.com/docs/reference/configuration#usage-data'
@@ -15,10 +15,10 @@ export function place(kind: UsageDataView['kind']): string {
 export function blockReason(block: SendBlock, kind: UsageDataView['kind']): string {
   switch (block.kind) {
     case 'build':
-      return 'You cannot turn on sharing in a source build.'
+      return 'Sharing is disabled in custom builds.'
     case 'unknown':
-      return `You cannot turn on sharing for ${place(kind)}.`
+      return `Sharing is disabled on ${place(kind)}.`
     case 'environment':
-      return `You cannot turn on sharing while ${block.variable} is set on ${place(kind)}.`
+      return `Sharing is disabled because ${block.variable} is set on ${place(kind)}.`
   }
 }

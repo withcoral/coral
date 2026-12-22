@@ -50,11 +50,10 @@ export function DiscoveryEvidence({
       )}
       {view.kind === 'raw' &&
         (context.kind === 'unknown' ? (
-          <Typography.Body>The request context is unavailable.</Typography.Body>
+          <Typography.Body>Request details are unavailable.</Typography.Body>
         ) : (
-          <Banner variant="info" title="Stored in an earlier shape">
-            Reef cannot show this response in the current layout.
-            {raw && ' The stored response follows.'}
+          <Banner variant="info" title="Older response format">
+            This response uses an older format{raw ? ' and is shown as raw data below.' : '.'}
           </Banner>
         ))}
       {raw && <RawResponse response={response} />}
@@ -65,9 +64,7 @@ export function DiscoveryEvidence({
 function RawResponse({ response }: { response: string }) {
   return (
     <>
-      <Typography.BodySmall>
-        This is what the agent received then. Coral does not repeat the request.
-      </Typography.BodySmall>
+      <Typography.BodySmall>Showing the saved response from this search.</Typography.BodySmall>
       <CodeBlock value={response} format="json" />
     </>
   )
@@ -84,7 +81,7 @@ export function SearchParameters({
     <DescriptionList.List title="Search" heading="h3">
       <DescriptionList.Row label="Query">
         {context.query === null ? (
-          'None. The agent listed without a query.'
+          'None (listed all tools)'
         ) : (
           <Typography.BodySmallStrong>“{context.query}”</Typography.BodySmallStrong>
         )}
@@ -491,7 +488,7 @@ function DescribeSource({
           </ul>
           {authoredTool.diagnosticsTruncated && (
             <Typography.BodySmall variant="tertiary">
-              Coral kept only the first diagnostics.
+              Showing only the first warnings and errors.
             </Typography.BodySmall>
           )}
         </>

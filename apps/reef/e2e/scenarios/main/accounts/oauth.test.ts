@@ -60,9 +60,11 @@ test.for(['complete', 'partial', 'rejected'] as const)(
             await openProviderSettings(page)
             await openYourAccount(page)
             accountPage = new URL(page.url()).pathname
-            await page.getByText('Sign in to Records to connect it.', { exact: true }).waitFor()
+            await page.getByText('To connect, sign in to Records.', { exact: true }).waitFor()
             // Before a grant the table lists only what Coral asks for.
-            await page.getByText('Coral asks for 2 permissions.', { exact: true }).waitFor()
+            await page
+              .getByText('This connection requests 2 permissions.', { exact: true })
+              .waitFor()
             expect(await permissions(page)).toEqual(['read', 'write'])
           },
         )
@@ -79,7 +81,9 @@ test.for(['complete', 'partial', 'rejected'] as const)(
           await page.getByRole('link', { name: 'Approve fixture access', exact: true }).click()
           if (grant === 'rejected')
             await page
-              .getByText('The service rejected the sign-in code.', { exact: false })
+              .getByText('The sign-in code was not accepted. To get a new code, sign in again.', {
+                exact: false,
+              })
               .waitFor()
           else {
             await waitForYourAccount(page)
@@ -165,7 +169,9 @@ test.for(['complete', 'deny'] as const)(
               expect(grant).toBeTruthy()
             } else {
               await page
-                .getByText('You denied access. Sign in again to approve access.', { exact: true })
+                .getByText('Access was not granted. To approve access, sign in again.', {
+                  exact: true,
+                })
                 .waitFor()
               // Nothing was kept, so the outcomes that name a sign-in are gone
               // and the plain question waits for an answer.

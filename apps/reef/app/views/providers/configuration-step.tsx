@@ -117,7 +117,7 @@ function StaleServer({
       </div>
       <FieldError
         id={`${id}-error`}
-        message="The source does not have this saved server. Remove it to continue."
+        message="This saved server is no longer in the source. To continue, remove it."
       />
     </div>
   )
@@ -463,8 +463,8 @@ export function ConfigurationStep({
   if (!review.readable)
     return (
       <StepFrame title={title} actions={actions}>
-        <Banner variant="error" title={`Cannot read this ${source}`} action={retry}>
-          Fix the {source} before you try again. Error code: {review.diagnostic}
+        <Banner variant="error" title={`Couldn't read this ${source}`} action={retry}>
+          Check the {source} and try again. Details: {review.diagnostic}
         </Banner>
       </StepFrame>
     )
@@ -762,7 +762,7 @@ export function ConfigurationStep({
                   value={authorizationUrl}
                 />
                 <ReadField label="Token URL" value={value.tokenUrl} />
-                <ReadField label="Suggested scopes" value={review.values.scopes.join(' ')} />
+                <ReadField label="Suggested permissions" value={review.values.scopes.join(' ')} />
                 {review.issuer && <ReadField label="Issuer" value={review.issuer} />}
                 {review.resource && <ReadField label="Resource" value={review.resource} />}
               </>
@@ -824,7 +824,7 @@ export function ConfigurationStep({
           ))}
         {review.diagnostic && <Banner variant="warning">{review.diagnostic}</Banner>}
         {!awaitingDiscovery(setup) && tools === 0 && (
-          <Banner title="No tools found">Check the {source}, or change the source.</Banner>
+          <Banner title="No tools found">Check this {source} or choose a different one.</Banner>
         )}
       </Form>
     </StepFrame>

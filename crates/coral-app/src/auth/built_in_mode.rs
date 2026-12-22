@@ -218,7 +218,7 @@ impl PageNotice {
         match self {
             Self::None => String::new(),
             Self::InvalidCredentials => "\n      <p class=\"notice error\" role=\"alert\">\
-                 The email or the password is not correct.</p>"
+                 Incorrect email or password.</p>"
                 .to_owned(),
             Self::Wait(remaining) => format!(
                 "\n      <p class=\"notice error\" role=\"alert\">{}</p>",
@@ -505,7 +505,9 @@ mod tests {
             assert!(form.contains(field), "{case}: {form}");
         }
         assert!(
-            html.contains("Forgot your password? Ask an organization owner for a new link."),
+            html.contains(
+                "Forgot your password? Ask an organization owner for a password reset link."
+            ),
             "{case}: {html}"
         );
     }
@@ -643,7 +645,7 @@ mod tests {
             let post_html = invalid_post.text().await.expect("invalid POST HTML");
             assert_sign_in_page_html(&post_html, &sign_in, case);
             assert!(
-                post_html.contains("The email or the password is not correct."),
+                post_html.contains("Incorrect email or password."),
                 "{case}: POST on unclaimed deployment must render generic invalid notice"
             );
         }
@@ -991,10 +993,7 @@ mod tests {
             assert_approval_page_headers(failed.headers(), case);
             let html = failed.text().await.expect("failed HTML");
             assert_sign_in_page_html(&html, &sign_in, case);
-            assert!(
-                html.contains("The email or the password is not correct."),
-                "{case}"
-            );
+            assert!(html.contains("Incorrect email or password."), "{case}");
             assert!(!html.contains(email), "{case}: typed email echoed");
             assert!(!html.contains(password), "{case}: typed password echoed");
         }
@@ -1274,7 +1273,7 @@ mod tests {
                 .text()
                 .await
                 .expect("HTML")
-                .contains("The email or the password is not correct.")
+                .contains("Incorrect email or password.")
         );
 
         let right = post_sign_in(

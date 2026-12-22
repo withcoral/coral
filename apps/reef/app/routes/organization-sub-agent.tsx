@@ -49,7 +49,7 @@ export async function action({ request, context }: Route.ActionArgs) {
     } catch (error) {
       return actionFailure(
         error,
-        'Coral could not remove the model. ',
+        "Couldn't remove the model. ",
         'Another person already removed it.',
       )
     }

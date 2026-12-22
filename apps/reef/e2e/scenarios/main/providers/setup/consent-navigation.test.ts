@@ -108,7 +108,10 @@ test('Consent uses private HTTP independently of HTTPS-only server requests and 
           ]) {
             await begin(url)
             await page
-              .getByText('Coral cannot open this sign-in address.', { exact: false })
+              .getByText(
+                "Couldn't open this sign-in address. Use an HTTPS address or a local HTTP address.",
+                { exact: false },
+              )
               .first()
               .waitFor()
             expect(new URL(page.url()).origin).toBe(target.baseURL)

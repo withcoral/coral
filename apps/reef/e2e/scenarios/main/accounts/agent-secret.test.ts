@@ -80,7 +80,7 @@ test("A secret entered in the agent's connect dialog reaches Coral and returns t
       await dialog.getByRole('button', { name: 'Connect account', exact: true }).click()
     })
     await step("Land back on the agent's page with the agent's account ready", async () => {
-      await page.getByRole('link', { name: 'Manage account for vault', exact: true }).waitFor()
+      await page.getByRole('link', { name: 'Manage account for Vault', exact: true }).waitFor()
       expect(decodeURIComponent(new URL(page.url()).pathname)).toBe(`/${agent}`)
       const account = (await inspect()).account!
       expect(account.state).toBe(ProviderAccountState.READY)

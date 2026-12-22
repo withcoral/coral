@@ -124,12 +124,12 @@ function memberProfile(membership: OrganizationMembership) {
 const MEMBERSHIP_NAME = /^organizationMemberships\/[^/]+$/
 
 const failurePrefix: Record<string, string> = {
-  inviteOrganizationMember: 'Coral could not invite this person. ',
-  resendOrganizationMemberInvitation: 'Coral could not resend this invitation. ',
-  makeCredentialLink: 'Coral could not make a new link. ',
-  changeOrganizationMemberEmail: "Coral could not change this person's email. ",
-  setOrganizationMemberRole: "Coral could not change this person's role. ",
-  removeOrganizationMember: 'Coral cannot remove this organization membership. ',
+  inviteOrganizationMember: "Couldn't invite this person. ",
+  resendOrganizationMemberInvitation: "Couldn't resend this invitation. ",
+  makeCredentialLink: "Couldn't create a new sign-in link. ",
+  changeOrganizationMemberEmail: "Couldn't change this person's email. ",
+  setOrganizationMemberRole: "Couldn't change this person's role. ",
+  removeOrganizationMember: "Couldn't remove this member. ",
 }
 
 function organizationMembershipRole(value: string): OrganizationRole {
@@ -139,7 +139,7 @@ function organizationMembershipRole(value: string): OrganizationRole {
     case 'member':
       return OrganizationRole.MEMBER
     default:
-      throw new Response('Invalid Organization Membership role', { status: 400 })
+      throw new Response('Choose a valid organization role.', { status: 400 })
   }
 }
 
@@ -210,7 +210,7 @@ export async function action({ request, context }: Route.ActionArgs) {
       (intent === 'makeCredentialLink' || intent === 'changeOrganizationMemberEmail')
     )
       return data(
-        { error: 'Wait for the Coral upgrade to finish. Then try again.' },
+        { error: 'An update is in progress. Try again in a few moments.' },
         { status: 501 },
       )
     if (error instanceof ConnectError && error.rawMessage === 'EMAIL_HELD') {
@@ -222,16 +222,13 @@ export async function action({ request, context }: Route.ActionArgs) {
       return data(
         {
           error: holder?.name
-            ? `${holder.name} already uses this email address. Enter a different email address.`
-            : 'Another member already uses this email address. Enter a different email address.',
+            ? `${holder.name} already uses this email. Enter a different one.`
+            : 'Another member already uses this email. Enter a different one.',
         },
         { status: 409 },
       )
     }
-    return actionFailure(
-      error,
-      addMember ? 'Coral could not add this person. ' : failurePrefix[intent],
-    )
+    return actionFailure(error, addMember ? "Couldn't add this person. " : failurePrefix[intent])
   }
 }
 

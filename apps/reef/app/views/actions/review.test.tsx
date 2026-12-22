@@ -15,7 +15,7 @@ type DecisionResponse = { error: string } | { state: string } | { recording: tru
 
 const approved: DecisionResponse = { state: 'approved' }
 // The instructions an invalid comment describes itself with.
-const correction = 'Use at most 1024 UTF-8 bytes. Remove null characters.'
+const correction = 'Comment is too long (1,024-byte limit) or contains unsupported characters.'
 
 function renderReview() {
   const submissions: Array<{
@@ -193,7 +193,7 @@ describe('exact approval review', () => {
     expect(button('Approve')).toBeEnabled()
     expect(button('Decline')).toBeEnabled()
     expect(comment()).toBeValid()
-    expect(page.container).not.toHaveTextContent('Remove null characters.')
+    expect(page.container).not.toHaveTextContent(correction)
     await click('Decline')
     expect(page.submissions).toHaveLength(1)
     expect(page.submissions[0].form.get('comment')).toBe('Review note')
@@ -548,7 +548,7 @@ it('an archived workspace shows the arguments but tells you to restore it before
   expect(screen.getByRole('heading', { name: approval.callPath })).toBeInTheDocument()
   expect(disclosure('Arguments (1)')).toHaveAttribute('open')
   expect(
-    screen.getByText('Ask a workspace owner to restore this workspace. Then decide.'),
+    screen.getByText('To decide, ask a workspace owner to restore this workspace.'),
   ).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: /^(Approve|Decline)$/ })).toBeNull()
   expect(screen.queryByText('Add a comment')).toBeNull()

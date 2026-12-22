@@ -8,16 +8,16 @@ import * as styles from './management.css'
 export function ManagementError({ status, reason }: { status: number; reason?: string }) {
   const message =
     status === 404
-      ? 'This page does not exist.'
+      ? "We couldn't find this page. Check the link or go back."
       : status === 403
-        ? 'You do not have permission to open this page.'
+        ? "You don't have access to this page. Ask a workspace or organization owner for access."
         : status === 401
           ? 'Sign in again to continue.'
           : (status === 400 || status === 409) && reason
             ? reason
             : status < 500
-              ? 'Coral cannot complete this request. Go back to the previous page.'
-              : 'Coral is unavailable. Reload the page to try again.'
+              ? "We couldn't complete this request. Go back and try again."
+              : 'Coral is temporarily unavailable. Reload the page to try again.'
   return (
     <ManagementLayout breadcrumbs={trail([], status === 404 ? 'Page not found' : 'Error')}>
       <Banner variant="error">{message}</Banner>

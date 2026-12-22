@@ -54,7 +54,7 @@ test('Desktop opens provider consent in the system browser and keeps sign-in pro
         const tab = await openInPersonsBrowser(context, consent)
         await tab.getByRole('link', { name: 'Approve fixture access', exact: true }).click()
         await tab
-          .getByText('Return to Coral to check your connection. You can close this browser tab.')
+          .getByText("You're connected. You can close this tab and return to Coral.")
           .waitFor()
         // Reef's activity stream returns the open page to the account; nothing reloads it.
         await waitForYourAccount(page)

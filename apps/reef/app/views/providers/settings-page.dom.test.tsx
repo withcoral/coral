@@ -231,7 +231,7 @@ test('each account setting explains whose account calls use', async () => {
   act(() => roots.pop()!.unmount())
 
   await render({ provider: { account: 'none' } })
-  expect(text()).toContain('No account is required.')
+  expect(text()).toContain('No credentials required.')
   // The card's title says it all; no second line repeats it.
   expect(text()).not.toContain('Calls do not use an account.')
   expect(named('link', 'Connect your account')).toBeUndefined()
@@ -276,7 +276,7 @@ test('an archived workspace is read-only with a notice', async () => {
   expect(document.querySelector('[aria-label="Configuration"]')).toBeNull()
   for (const name of ['Change account setting', 'Remove provider', 'Connect your account'])
     expect(named('button', name)).toBeUndefined()
-  for (const name of ['Check for updates', 'Replace source'])
+  for (const name of ['Refresh tools', 'Replace source'])
     expect(named('link', name)).toBeUndefined()
   // Owners still read the source where Coral lets them.
   expect(text()).toContain('https://gitlab.com/api/v4/openapi.json')
@@ -310,7 +310,7 @@ test('the source panel shows the kind, the address, or why it cannot', async () 
   expect(
     document.querySelector('[aria-label="Source"] [aria-label="Copy source URL"]'),
   ).not.toBeNull()
-  expect(named('link', 'Check for updates')?.getAttribute('href')).toBe(`${provider.path}/update`)
+  expect(named('link', 'Refresh tools')?.getAttribute('href')).toBe(`${provider.path}/update`)
   expect(named('link', 'Replace source')?.getAttribute('href')).toBe(
     `${provider.path}/update?replaceSource=1`,
   )
@@ -321,7 +321,7 @@ test('the source panel shows the kind, the address, or why it cannot', async () 
   act(() => roots.pop()!.unmount())
 
   await render({ source: { state: 'failed' } })
-  expect(panel()).toContain('Coral could not read the source.')
+  expect(panel()).toContain("Couldn't load source details. Reload the page to try again.")
   expect(text()).toContain(
     'Each person connects their own account. Workspace owners connect accounts for agents.',
   )
@@ -336,7 +336,7 @@ test('removal asks for confirmation that names the provider and its consequences
   expect(dialog.textContent).toContain('GitLab.com')
   expect(dialog.textContent).toContain('coral.providers.gitlab')
   expect(dialog.textContent).toContain('connected account')
-  expect(dialog.textContent).toContain('You cannot undo this.')
+  expect(dialog.textContent).toContain("You can't undo this.")
   expect(dialog.textContent).toContain('run history')
   expect(submissions).toHaveLength(0)
 })
@@ -410,8 +410,8 @@ test('an unreadable account says so and still links to it', async () => {
   await render({ provider: { account: 'caller', connection: 'unknown' } })
   const card = byLabel('Individual accounts')!
   expect(card.textContent).not.toMatch(/Connected|Not connected|Needs reconnect/)
-  expect(text()).toContain('Cannot read your account')
-  expect(text()).toContain('Open it to see its state.')
+  expect(text()).toContain("Couldn't load your account")
+  expect(text()).toContain('Open it to check its status.')
   expect(named('link', 'Manage your account')?.getAttribute('href')).toBe(yourAccountPath)
 })
 

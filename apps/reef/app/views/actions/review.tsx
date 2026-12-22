@@ -112,7 +112,7 @@ export function ActionReviewSession({
           <Dialog.Popup>
             <Dialog.Title>Discard your comment?</Dialog.Title>
             <Dialog.Description>
-              Your comment has not been submitted. Stay here to keep editing it.
+              You have an unsent comment. Leaving now will discard it.
             </Dialog.Description>
             <Dialog.Actions>
               <Button.TextButton
@@ -348,12 +348,14 @@ export function ApprovalReview({
                 invalid={commentInvalid || undefined}
               />
               <Typography.BodySmall id={`${id}-help`}>
-                {commentInvalid ? 'Use at most 1024 UTF-8 bytes. Remove null characters.' : ''}
+                {commentInvalid
+                  ? 'Comment is too long (1,024-byte limit) or contains unsupported characters.'
+                  : ''}
               </Typography.BodySmall>
             </Disclosure>
             {!connected && (
               <Banner variant="warning">
-                Reconnecting. Wait for the current approval state before you decide.
+                Reconnecting… Decisions are paused until the connection returns.
               </Banner>
             )}
           </>
@@ -544,7 +546,7 @@ export function CancelRun({
           <Dialog.Popup>
             <Dialog.Title>Cancel this run?</Dialog.Title>
             <Dialog.Description>
-              Cancellation stops the whole run. It does not undo completed external effects.
+              This stops the entire run. Actions already completed can't be undone.
             </Dialog.Description>
             <fetcher.Form
               method="post"

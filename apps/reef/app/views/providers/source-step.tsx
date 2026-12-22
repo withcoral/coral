@@ -35,7 +35,7 @@ const SOURCE_URL = {
   mcp: {
     label: 'MCP server URL',
     placeholder: 'https://example.com/mcp',
-    help: 'A streamable HTTP endpoint.',
+    help: 'URL of the remote MCP server.',
   },
   openapi: {
     label: 'OpenAPI URL',
@@ -48,7 +48,7 @@ const SOURCE_URL = {
 const BUNDLED_DOCUMENT = {
   label: 'OpenAPI document',
   placeholder: '',
-  help: 'A document that comes with this provider.',
+  help: 'Built-in OpenAPI document.',
 } as const
 
 function validUrl(value: string) {
@@ -265,7 +265,7 @@ function SourceForm({
   }
   const validate = () => {
     if (source === 'recipe') return ''
-    if (recipe?.sourceInputs?.length && !url) return 'Enter the source details.'
+    if (recipe?.sourceInputs?.length && !url) return 'Complete all required fields above.'
     if (source === 'mcp') return validUrl(url) ? '' : 'Enter the MCP server URL.'
     if (source === 'file')
       return file && file.size > OPENAPI_DOCUMENT_MAX_BYTES

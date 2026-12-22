@@ -24,19 +24,17 @@ export function AccountsPage({
       <ActionNotice result={result} />
       {!v.active && (
         <Banner variant="warning">
-          This workspace is archived. Restore it before you change account settings.
+          This workspace is archived. To change account settings, restore it first.
         </Banner>
       )}
       <Section
         title={v.scope === 'agent' ? 'Agent account' : 'Shared account'}
         description={
-          v.scope === 'agent'
-            ? 'You connect this account for the agent. The agent uses it for calls.'
-            : audience.sharedAccount
+          v.scope === 'agent' ? 'Connect an account for this agent to use.' : audience.sharedAccount
         }
       >
         <Typography.BodySmall as="p">
-          Upstream account name and identity are unavailable.
+          The provider doesn't share the account name or email.
         </Typography.BodySmall>
         {v.scopes.length > 0 && (
           <Typography.BodySmall as="p">
@@ -44,10 +42,16 @@ export function AccountsPage({
           </Typography.BodySmall>
         )}
         {!v.needsCredential && (
-          <Typography.BodySmall as="p">This provider needs no account.</Typography.BodySmall>
+          <Typography.BodySmall as="p">
+            This provider doesn't require an account.
+          </Typography.BodySmall>
         )}
         {v.needsCredential && !v.usesScope && (
-          <Banner variant="info">This provider does not use this account scope.</Banner>
+          <Banner variant="info">
+            {v.scope === 'agent'
+              ? "This provider doesn't use an agent account."
+              : "This provider doesn't use a shared account."}
+          </Banner>
         )}
         {(!account || account.state === 'disconnected') && (
           <Typography.BodySmall as="p">No connected account.</Typography.BodySmall>
@@ -69,7 +73,9 @@ export function AccountsPage({
               </Typography.BodySmall>
             ))}
             {!account.canManage && (
-              <Typography.BodySmall as="p">You cannot change this account.</Typography.BodySmall>
+              <Typography.BodySmall as="p">
+                You don't have permission to change this account.
+              </Typography.BodySmall>
             )}
             {account.canManage && account.state !== 'disconnected' && (
               <div className={styles.actions}>
@@ -79,7 +85,7 @@ export function AccountsPage({
                     form={v.form}
                     intent="reconnect"
                     action={v.path}
-                    description="Reconnect keeps your stored credentials until sign-in succeeds. Success replaces them and stops unsent calls that use the old authorization. Coral cannot verify the upstream account."
+                    description="Your current credentials stay active until sign-in succeeds. Reconnecting replaces them and cancels waiting calls."
                   >
                     <input type="hidden" name="account" value={account.id} />
                   </ActionDialog>
@@ -90,7 +96,7 @@ export function AccountsPage({
                   intent="disconnect"
                   action={v.path}
                   destructive
-                  description="Disconnect removes this account's stored credentials immediately. Coral stops unsent calls that use this account."
+                  description="Disconnecting removes saved credentials immediately and cancels waiting calls using this account."
                 >
                   <input type="hidden" name="account" value={account.id} />
                 </ActionDialog>
@@ -118,7 +124,7 @@ export function AccountSummary({
       </Typography.BodySmallStrong>
       <Pill color={account.state === 'ready' ? 'green' : 'amber'}>
         {
-          { ready: 'Ready', reconnect: 'Reconnect needed', disconnected: 'Disconnected' }[
+          { ready: 'Connected', reconnect: 'Needs reconnect', disconnected: 'Disconnected' }[
             account.state
           ]
         }
@@ -130,12 +136,12 @@ export function AccountSummary({
       )}
       {!personal && account.configuredByUser && (
         <Typography.BodySmall as="p" className={styles.reference}>
-          Configured by Coral user: {account.configuredByUser}
+          Connected by: {account.configuredByUser}
         </Typography.BodySmall>
       )}
       {account.state !== 'disconnected' && account.automaticRefresh === false && (
         <Typography.BodySmall as="p">
-          This account cannot refresh automatically. Reconnect when access expires.
+          Access doesn't renew automatically. Reconnect when it expires.
         </Typography.BodySmall>
       )}
       {account.grantedScope && (

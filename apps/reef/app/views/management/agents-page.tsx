@@ -160,7 +160,7 @@ export function AgentsPage({
       />
       {!active && (
         <ArchivedBanner workspace={w}>
-          You cannot create or change agents until you restore the workspace.
+          To create or edit agents, restore this workspace.
         </ArchivedBanner>
       )}
       {notice?.error && <ActionNotice result={notice} />}
@@ -219,7 +219,7 @@ export function AgentsPage({
               fullSize={false}
               iconName="Bot"
               title="No agents yet"
-              description="Create an agent to get its API key. Then connect the agent to this workspace."
+              description="Create an agent to run automations in this workspace with its own API key."
               action={active ? createButton() : undefined}
             />
           </Table.Status>

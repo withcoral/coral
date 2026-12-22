@@ -154,13 +154,13 @@ impl FormNotice {
     fn render(self) -> String {
         let text = match self {
             Self::None => return String::new(),
-            Self::WrongCurrentPassword => Cow::Borrowed("The current password is not correct."),
+            Self::WrongCurrentPassword => Cow::Borrowed("Your current password is incorrect."),
             Self::Wait(remaining) => Cow::Owned(wait_message(remaining)),
             Self::InvalidNewPassword(PasswordRefusal::TooShort) => {
-                Cow::Borrowed("Use at least 8 characters for the new password.")
+                Cow::Borrowed("New password must be at least 8 characters.")
             }
             Self::InvalidNewPassword(PasswordRefusal::TooLong) => {
-                Cow::Borrowed("Use at most 256 characters for the new password.")
+                Cow::Borrowed("New password must be 256 characters or fewer.")
             }
         };
         format!("\n      <p class=\"notice error\" role=\"alert\">{text}</p>")
@@ -266,7 +266,7 @@ fn render_form_response(
          \n        </div>\
          \n        <button class=\"primary\" type=\"submit\">Change password</button>\
          \n      </form>\
-         \n      <p class=\"recovery\">Forgot your password? Ask an organization owner for a new link.</p>",
+         \n      <p class=\"recovery\">Forgot your password? Ask an organization owner for a password reset link.</p>",
         escape_html(&ticket),
     );
     let body = render_page(
@@ -287,8 +287,8 @@ fn render_form_response(
 fn completed_response(state: &AuthorizationServerHttpState) -> Response {
     let action = back_to_coral_link(state);
     render_page(
-        "Password changed",
-        "Your password is changed",
+        "Password updated",
+        "Your password has been updated",
         "",
         "",
         &action,
@@ -302,9 +302,9 @@ fn completed_response(state: &AuthorizationServerHttpState) -> Response {
 fn invalid_ticket_response(state: &AuthorizationServerHttpState) -> Response {
     let action = back_to_coral_link(state);
     render_page(
-        "Cannot change password",
-        "This link cannot be used",
-        "\n        <p>Open Coral to try again.</p>",
+        "Link expired",
+        "This link has expired",
+        "\n        <p>Return to Coral to start changing your password again.</p>",
         "",
         &action,
     )
@@ -613,7 +613,7 @@ mod tests {
             "name=\"new_password\"",
             "autocomplete=\"new-password\"",
             "type=\"submit\">Change password</button>",
-            "Forgot your password? Ask an organization owner for a new link.",
+            "Forgot your password? Ask an organization owner for a password reset link.",
         ] {
             assert!(html.contains(expected), "{case}: missing {expected}");
         }
@@ -625,7 +625,8 @@ mod tests {
         let html = res.text().await.unwrap();
         assert_script_free_styled_html(&html, case);
         assert!(
-            html.contains("This link cannot be used") && html.contains("Open Coral to try again."),
+            html.contains("This link has expired")
+                && html.contains("Return to Coral to start changing your password again."),
             "{case}: {html}"
         );
     }
@@ -660,7 +661,7 @@ mod tests {
         assert_approval_page_headers(ok.headers(), "POST success");
         let html = ok.text().await.unwrap();
         assert_script_free_styled_html(&html, "completion");
-        assert!(html.contains("Your password is changed"));
+        assert!(html.contains("Your password has been updated"));
         assert!(html.contains(&format!(
             "<a class=\"connect\" href=\"{WEB}\">Back to Coral</a>"
         )));
@@ -723,7 +724,7 @@ mod tests {
         assert_eq!(wrong.status(), StatusCode::BAD_REQUEST);
         let html = wrong.text().await.unwrap();
         assert_form_html(&html, "wrong password");
-        assert!(html.contains("The current password is not correct."));
+        assert!(html.contains("Your current password is incorrect."));
         assert!(!html.contains("wrong-current-pw") && !html.contains(NEW_PW));
         form_ticket = ticket_from_page(&html);
 
@@ -746,11 +747,8 @@ mod tests {
 
         let too_long = "a".repeat(257);
         for (bad_new, expected) in [
-            ("short77", "Use at least 8 characters for the new password."),
-            (
-                &too_long,
-                "Use at most 256 characters for the new password.",
-            ),
+            ("short77", "New password must be at least 8 characters."),
+            (&too_long, "New password must be 256 characters or fewer."),
         ] {
             let res = h.submit(&cookie, &form_ticket, INITIAL_PW, bad_new).await;
             assert_eq!(res.status(), StatusCode::BAD_REQUEST);
@@ -991,7 +989,8 @@ mod tests {
         assert_eq!(ok.status(), StatusCode::OK);
         let done_html = ok.text().await.unwrap();
         assert!(
-            done_html.contains("Your password is changed") && !done_html.contains("Back to Coral")
+            done_html.contains("Your password has been updated")
+                && !done_html.contains("Back to Coral")
         );
 
         let telemetry = export.text();

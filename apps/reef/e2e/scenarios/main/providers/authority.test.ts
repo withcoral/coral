@@ -123,7 +123,7 @@ test('Members get 403 on Owner-only pages; malformed identifiers get 404', async
       await step('A Member reads the provider but cannot reach Owner-only pages', async () => {
         await page.goto(`/workspaces/${ws}/providers/${providerId}/settings`)
         await page.getByRole('heading', { level: 2, name: 'Team API', exact: true }).waitFor()
-        await page.getByText('No account is required.', { exact: true }).waitFor()
+        await page.getByText('No credentials required.', { exact: true }).waitFor()
         expect(await page.getByRole('link', { name: 'Add provider', exact: true }).count()).toBe(0)
         expect(
           await page.getByRole('button', { name: 'Edit provider name', exact: true }).count(),
@@ -132,9 +132,7 @@ test('Members get 403 on Owner-only pages; malformed identifiers get 404', async
         expect(await page.getByRole('complementary', { name: 'Source', exact: true }).count()).toBe(
           0,
         )
-        expect(
-          await page.getByRole('link', { name: 'Check for updates', exact: true }).count(),
-        ).toBe(0)
+        expect(await page.getByRole('link', { name: 'Refresh tools', exact: true }).count()).toBe(0)
         expect(
           await page.getByRole('button', { name: 'Edit configuration', exact: true }).count(),
         ).toBe(0)

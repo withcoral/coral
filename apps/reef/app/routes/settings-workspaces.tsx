@@ -83,8 +83,8 @@ const done: Record<string, string> = {
   restore: 'Workspace restored.',
 }
 const failed: Record<string, string> = {
-  archive: 'Coral could not archive the workspace. ',
-  restore: 'Coral could not restore the workspace. ',
+  archive: "Couldn't archive the workspace. ",
+  restore: "Couldn't restore the workspace. ",
 }
 
 /** Archives or restores one of your Workspaces. Coral refuses a member. */

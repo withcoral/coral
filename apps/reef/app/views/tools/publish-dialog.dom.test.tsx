@@ -169,10 +169,12 @@ test('opens on the original source, shows a labelled formatted view, and publish
   const { posted } = open({ reviews: [review({ source: ONE_LINE })] })
   await publishable()
   expect(sourcePanel()).toHaveTextContent(ONE_LINE)
-  expect(screen.queryByText(/^Formatted view/)).toBeNull()
+  expect(screen.queryByText(/^Showing formatted code/)).toBeNull()
   await user.click(await formattedButton())
   expect(
-    within(sourcePanel()).getByText('Formatted view. Publishing sends the original source.'),
+    within(sourcePanel()).getByText(
+      'Showing formatted code. Publishing saves the original source.',
+    ),
   ).toBeVisible()
   expect(sourcePanel()).toHaveTextContent('const t = 1;')
   await user.click(await publishable())
@@ -195,7 +197,7 @@ test('a restore formats the changes when only the replaced revision needs it, an
   await user.click(await formattedButton())
   expect(
     within(sourcePanel()).getByText(
-      'The formatted code is the same. Show the original source to see the exact changes.',
+      'Formatted versions match. To see exact differences, turn off formatted view.',
     ),
   ).toBeVisible()
   expect(screen.queryByText(/only the formatting/i)).toBeNull()
@@ -236,7 +238,7 @@ test('a review of another revision with the same text opens on the exact Changes
   await waitFor(() => expect(reviewed).toHaveLength(2))
   expect(await screen.findByText(refusal)).toBeVisible()
   expect(await screen.findByRole('radio', { name: 'Changes from revision 2' })).toBeChecked()
-  expect(screen.queryByText(/^Formatted view/)).toBeNull()
+  expect(screen.queryByText(/^Showing formatted code/)).toBeNull()
   expect(await formattedButton()).toHaveAttribute('aria-pressed', 'false')
 })
 
@@ -273,7 +275,7 @@ test('warns that each caller needs the private tools the source calls', async ()
   await publishable()
   expect(
     screen.getByText(
-      'Each caller runs their own coral.private.contacts.find, coral.private.contacts.list. A program that calls this shared tool fails for a caller who has none.',
+      "Uses each person's own coral.private.contacts.find, coral.private.contacts.list. Programs will fail for anyone without it.",
     ),
   ).toBeVisible()
 })
@@ -281,7 +283,7 @@ test('warns that each caller needs the private tools the source calls', async ()
 test('says nothing of private tools when the source calls none', async () => {
   open({ reviews: [review()] })
   await publishable()
-  expect(screen.queryByText(/Each caller runs their own/)).toBeNull()
+  expect(screen.queryByText(/Uses each person's own/)).toBeNull()
 })
 
 test('after a refused publish, says why and reviews again', async () => {
@@ -294,7 +296,7 @@ test('after a refused publish, says why and reviews again', async () => {
 
   expect(await screen.findByText(refusal)).toBeVisible()
   // The second review shows the other owner's revision as the one to replace.
-  expect(await screen.findByText(/replaces revision 1, published by Ada on/)).toBeVisible()
+  expect(await screen.findByText(/Replaces revision 1 \(by Ada on/)).toBeVisible()
   expect(reviewed).toHaveLength(2)
   expect(posted[0]!.get('expectedRevision')).toBe('0')
   expect(onOpenChange).not.toHaveBeenCalled()
@@ -321,7 +323,7 @@ test('reviews the path the owner enters before it publishes there', async () => 
   expect(path).toHaveValue('people.remind')
   await publishable()
   // A new shared tool needs no word on what is at its path.
-  expect(screen.queryByText(/This publish/)).toBeNull()
+  expect(screen.queryByText(/Replaces revision/)).toBeNull()
 
   // Enter reviews the path at once. The field drops the root a pasted call path starts with.
   await user.clear(path)
@@ -336,7 +338,7 @@ test('reviews the path the owner enters before it publishes there', async () => 
 
   // A pause in typing reviews the path, once for all the keys typed before it.
   await user.type(path, '.remind')
-  expect(await screen.findByText(/replaces revision 2, published by Ada on/)).toBeVisible()
+  expect(await screen.findByText(/Replaces revision 2 \(by Ada on/)).toBeVisible()
   await user.click(await publishable())
   await waitFor(() => expect(posted).toHaveLength(1))
   expect(reviewed.map((query) => query.get('path'))).toEqual([

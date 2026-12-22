@@ -57,8 +57,8 @@ export function MemberWorkspacesPage({
       title="Your workspaces"
       description={
         organizationOwner
-          ? 'Open the workspaces you are a member of. Archive or restore the ones you own. To manage every workspace in the organization, go to Organization > Workspaces.'
-          : 'Open the workspaces you are a member of. Archive or restore the ones you own.'
+          ? 'Workspaces you belong to. To manage every workspace in the organization, go to Organization > Workspaces.'
+          : 'Workspaces you belong to. You can archive or restore workspaces you own.'
       }
       docsUrl="https://withcoral.com/docs/guides/concepts#workspaces"
     >
@@ -67,7 +67,7 @@ export function MemberWorkspacesPage({
           fullSize={false}
           iconName="Folders"
           title="No workspaces yet"
-          description="Create a workspace. To join a workspace, ask its owner to add you."
+          description="Create your first workspace to get started, or ask a workspace owner to add you."
           action={<CreateWorkspaceDialog primary form={form} />}
         />
       ) : (
@@ -99,7 +99,7 @@ export function MemberWorkspacesPage({
                   Name
                 </Table.SortHeading>
                 <Table.SortHeading sort={sort} column="state">
-                  State
+                  Status
                 </Table.SortHeading>
                 {people && <Table.Heading>Owners</Table.Heading>}
                 <Table.Heading ariaLabel="Actions" />
@@ -171,8 +171,8 @@ function WorkspaceActions({
         title={title}
         description={
           archive
-            ? `After you archive ${w.displayName}, it takes no new runs, unsent tool calls or settings changes. Its activity stays. You can restore it here.`
-            : `Restore ${w.displayName} to allow new runs and settings changes. Other access restrictions still apply.`
+            ? `Archiving ${w.displayName} stops new runs, pending tool calls, and settings changes. Activity history stays available, and you can restore it anytime.`
+            : `Restoring ${w.displayName} re-enables runs and settings changes without changing existing access rules.`
         }
         intent={archive ? 'archive' : 'restore'}
         name={w.name}

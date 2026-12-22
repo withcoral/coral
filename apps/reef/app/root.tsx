@@ -152,15 +152,15 @@ export default function App() {
 }
 
 export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
-  let message = 'Coral cannot open this page'
-  let details = 'Coral encountered an unexpected error. Reload the page.'
+  let message = 'Something went wrong'
+  let details = 'Something unexpected happened. Reload the page to try again.'
   let stack: string | undefined
 
   if (isRouteErrorResponse(error)) {
-    message = error.status === 404 ? '404' : 'Error'
+    message = error.status === 404 ? 'Page not found' : 'Something went wrong'
     details =
       error.status === 404
-        ? 'This page does not exist. Check the URL.'
+        ? "We couldn't find this page. Check the web address and try again."
         : error.statusText || details
   } else if (import.meta.env.DEV && error && error instanceof Error) {
     details = error.message

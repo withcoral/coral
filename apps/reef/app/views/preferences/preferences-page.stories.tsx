@@ -67,7 +67,7 @@ export const Blocked: Story = {
       canvas.getByRole('switch', { name: 'Notifications in this browser' }),
     ).toHaveAttribute('aria-disabled', 'true')
     await expect(canvas.getByRole('status')).toHaveTextContent(
-      'Allow notifications in your browser settings.',
+      'This browser blocks notifications. To turn them on, allow notifications in your browser settings.',
     )
   },
 }

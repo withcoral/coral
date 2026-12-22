@@ -191,9 +191,9 @@ function main() {
       message: `Port ${failure.port} is already in use`,
       detail:
         failure.listener === 'mcp'
-          ? "Another app is using it. Coral can start on a different port, but you'll need to reconnect your apps to the new MCP endpoint."
-          : "Another app is using it. Coral can start on a different port, but links to earlier runs won't open anymore.",
-      buttons: ['Use Different Port', 'Quit'],
+          ? "Coral can switch to a different port, but you'll need to reconnect your apps to Coral's new address."
+          : "Coral can switch to a different port, but older links to Coral won't open.",
+      buttons: ['Use different port', 'Quit'],
       defaultId: 0,
       cancelId: 1,
     })
@@ -377,8 +377,8 @@ async function tellStillRunning(): Promise<void> {
     type: 'info',
     message: 'Coral is still running',
     detail: isMac
-      ? 'It stays in the menu bar so your apps can connect. To quit, use the Coral icon in the menu bar.'
-      : 'It keeps running so your apps can connect. To quit, open Coral and choose Quit from the File menu.',
+      ? 'Coral stays in the menu bar so your apps stay connected. To quit, use the Coral icon in the menu bar.'
+      : 'Coral keeps running so your apps stay connected. To quit, open Coral and choose Quit from the File menu.',
     buttons: ['OK'],
   })
 }
@@ -419,7 +419,7 @@ function installMenu(actions: {
   }
   // On macOS, Quit Coral only closes the windows. This one stops Coral.
   const quitCompletely: Electron.MenuItemConstructorOptions = {
-    label: 'Quit Completely',
+    label: 'Quit completely',
     click: actions.quitCompletely,
   }
   const { update: item } = actions

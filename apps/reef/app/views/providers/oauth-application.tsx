@@ -58,9 +58,9 @@ export function OAuthApplicationBlock({
   // An agent's addProvider can choose these endpoints and the servers, so
   // you see them before you sign in.
   const destination = [
-    signInHost && `You sign in at ${signInHost}.`,
-    tokenHost && `Coral gets the token from ${tokenHost}.`,
-    callHosts.length > 0 && `Coral sends the token to ${callHosts.join(', ')}.`,
+    signInHost && `Signs in at ${signInHost}.`,
+    tokenHost && `Gets credentials from ${tokenHost}.`,
+    callHosts.length > 0 && `Sends credentials to ${callHosts.join(', ')}.`,
   ]
     .filter(Boolean)
     .join(' ')
@@ -170,8 +170,8 @@ export function OAuthApplicationBlock({
                 alert={false}
                 message={
                   device
-                    ? `${registrar} did not accept automatic client registration. Register an OAuth application with it. Then enter its client ID here.`
-                    : `${registrar} did not accept automatic client registration. Register an OAuth application with it. Add the callback URL to its allowed redirect URLs. Then enter its client ID here.`
+                    ? `${registrar} requires a manual client ID. Register an OAuth app there and enter its client ID here.`
+                    : `${registrar} requires a manual client ID. Register an OAuth app there with the callback URL above, then enter its client ID here.`
                 }
               />
             ) : usesDefaultClient && clientConfigHintMarkdown ? (
@@ -182,9 +182,9 @@ export function OAuthApplicationBlock({
               <>
                 <Typography.BodySmall as="p" id={clientHelpId} variant="tertiary">
                   {automaticAllowed
-                    ? 'Leave empty to use automatic client setup.'
+                    ? 'For automatic setup, leave this blank.'
                     : usesDefaultClient
-                      ? "Keep this recipe's client ID. Enter your own client ID to use it instead."
+                      ? 'Uses the built-in client ID by default. To use your own app, enter its client ID.'
                       : `From your application's registration with ${registrar}.`}
                 </Typography.BodySmall>
                 {!defaultClientId && clientConfigHintMarkdown && (
@@ -214,7 +214,7 @@ export function OAuthApplicationBlock({
                   {clientSecretInput}
                   <Typography.BodySmall as="p" variant="tertiary">
                     {setup.clientSecretConfigured
-                      ? 'Leave this field empty to keep the saved secret for the same client ID.'
+                      ? 'To keep the saved secret for this client ID, leave this field empty.'
                       : `Enter the application secret from your registration with ${registrar}.`}
                   </Typography.BodySmall>
                 </div>
@@ -296,7 +296,7 @@ export function OAuthApplicationBlock({
               <div className={styles.field}>
                 {clientSecretInput}
                 <Typography.BodySmall as="p" variant="tertiary">
-                  Enter the secret of this OAuth application. Coral sends it only to {registrar}.
+                  Enter this app's client secret. Sent only to {registrar}.
                 </Typography.BodySmall>
               </div>
             )}
@@ -316,7 +316,7 @@ export function OAuthApplicationBlock({
         </>
       ) : (
         <Typography.BodySmall as="p" variant="tertiary">
-          Enter the client ID of your OAuth application in configuration before you sign in.
+          To sign in, enter your OAuth app's client ID in configuration first.
         </Typography.BodySmall>
       )}
     </div>

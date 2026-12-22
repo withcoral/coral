@@ -34,7 +34,7 @@ export function ScopesField({
     <div className={styles.scopesRow}>
       <div className={styles.scopesInput}>
         <Typography.BodySmallStrong as="label" htmlFor={id}>
-          Requested scopes
+          Requested permissions
         </Typography.BodySmallStrong>
         {prefixes.length > 0 && (
           <Typography.BodySmall as="p" id={`${id}-prefix`} variant="secondary">
@@ -58,7 +58,7 @@ export function ScopesField({
             const prefix = prefixes.find((p) => scope.startsWith(p) && scope !== p)
             return prefix ? `…/${scope.slice(prefix.length)}` : scope
           }}
-          placeholder="Add a scope"
+          placeholder="Add a permission"
           invalid={Boolean(error)}
           ariaDescribedBy={
             [prefixes.length > 0 && `${id}-prefix`, error && `${id}-error`]
@@ -69,10 +69,10 @@ export function ScopesField({
         {error && <FieldError id={`${id}-error`} message={error} />}
       </div>
       <div className={styles.scopesFormat}>
-        <Typography.BodySmallStrong as="span">Send scopes separated by</Typography.BodySmallStrong>
+        <Typography.BodySmallStrong as="span">Separate permissions with</Typography.BodySmallStrong>
         <div className={styles.inlineControl}>
           <Picker
-            ariaLabel="Send scopes separated by"
+            ariaLabel="Separate permissions with"
             value={format}
             options={[
               { value: 'space', label: 'Spaces' },

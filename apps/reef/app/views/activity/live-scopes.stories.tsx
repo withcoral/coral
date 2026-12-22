@@ -1065,13 +1065,16 @@ export const StopsAtTheExpansionLimit: Story = {
     // The tooltip itself, not the toggle's hidden description. It fades in.
     await waitFor(() =>
       expect(
-        screen.getByText('Too many records are open. Open a task or run from the list first.', {
-          selector: ':not([id])',
-        }),
+        screen.getByText(
+          'Too many items are expanded. Select a task or run from the list to follow live.',
+          {
+            selector: ':not([id])',
+          },
+        ),
       ).toBeVisible(),
     )
     await expect(latest()).toHaveAccessibleDescription(
-      'Too many records are open. Open a task or run from the list first.',
+      'Too many items are expanded. Select a task or run from the list to follow live.',
     )
     // Pressed, the toggle still turns live mode off.
     await expect(latest()).toHaveAttribute('aria-pressed', 'true')
@@ -1383,7 +1386,7 @@ const holdsWhileYouInspect = (
   },
 })
 export const HoldsWhileYouInspectAPayload = holdsWhileYouInspect('Provider response', 'x', false)
-export const HoldsWhileYouInspectTheSource = holdsWhileYouInspect('Accepted source', null, true)
+export const HoldsWhileYouInspectTheSource = holdsWhileYouInspect('Program source', null, true)
 
 // Catches: a close that turns live mode back on after you turned it off meanwhile.
 const staysOffWhenLiveEnds = (label: string, find: string | null): Story => ({
@@ -1422,7 +1425,7 @@ const staysOffWhenLiveEnds = (label: string, find: string | null): Story => ({
 })
 export const StaysOffWhenLiveEndsWhileYouInspect = staysOffWhenLiveEnds('Provider response', 'a')
 export const StaysOffWhenLiveEndsWhileYouInspectTheSource = staysOffWhenLiveEnds(
-  'Accepted source',
+  'Program source',
   null,
 )
 
@@ -1469,7 +1472,7 @@ export const ResumesWhenTheOpenViewerGoesAway = resumesWhenTheViewerGoesAway(
 )
 // The source stays for its Run, so the details close: its viewer unmounts with them.
 export const ResumesWhenTheOpenSourceGoesAway = resumesWhenTheViewerGoesAway(
-  'Accepted source',
+  'Program source',
   null,
   (address) => address.delete('record'),
 )
@@ -1509,4 +1512,4 @@ const holdsAnApproval = (label: string, find: string | null): Story => ({
   },
 })
 export const HoldsAnApprovalWhileYouInspect = holdsAnApproval('Provider response', 'x')
-export const HoldsAnApprovalWhileYouInspectTheSource = holdsAnApproval('Accepted source', null)
+export const HoldsAnApprovalWhileYouInspectTheSource = holdsAnApproval('Program source', null)

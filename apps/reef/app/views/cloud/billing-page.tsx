@@ -66,8 +66,8 @@ interface LimitState {
 function limitState(limitCents: number | null, overageCents: number, reached: boolean): LimitState {
   if (limitCents === null) {
     return {
-      summary: 'Overage has no limit. Set a limit to cap your monthly bill.',
-      rule: 'Set a limit to pause new runs when overage reaches it.',
+      summary: 'No overage limit. To cap your monthly bill, set a limit.',
+      rule: 'To pause new runs at a monthly cap, set a limit.',
       bar: { max: 1, value: 0, valueText: 'No limit', warning: false },
     }
   }
@@ -140,7 +140,7 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
       : null
 
   return (
-    <SettingsPage title="Billing & Usage" description="Manage your plan and your usage.">
+    <SettingsPage title="Billing & usage" description="Manage your plan and usage.">
       <Card.Container as="section" aria-label="Current plan">
         <div className={styles.currentPlan}>
           <div className={styles.currentPlanSummary}>
@@ -257,7 +257,7 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
                   <div className={styles.pausedNote}>
                     <Icon color="inherit" name="TriangleAlert" size="16" />
                     <Typography.BodySmallStrong as="span">
-                      The limit pauses new runs. Raise or remove the limit to resume.
+                      Monthly overage limit reached. To resume new runs, raise or remove the limit.
                     </Typography.BodySmallStrong>
                   </div>
                 )}
@@ -284,7 +284,7 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
                     disabled={pending}
                     triggerSize="32"
                     onSuccess={report}
-                    description="Set a monthly limit for runs above your plan allowance. Enter 0 to pause new runs at your plan allowance."
+                    description="Cap monthly spend above your plan allowance. To pause new runs at your allowance, enter 0."
                   >
                     <input type="hidden" name="limitMode" value="set" />
                     <div className={styles.dialogField}>

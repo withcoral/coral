@@ -505,7 +505,7 @@ export async function readTools(page: Page, secret: string) {
   const dialog = await openDialog(
     page,
     page.getByRole('button', {
-      name: 'Enter a token to read the tools',
+      name: 'Enter token to list tools',
       exact: true,
     }),
   )
@@ -560,12 +560,12 @@ export async function openDialog(page: Page, trigger: Locator) {
 export async function connectSharedAccount(
   page: Page,
   secret: string,
-  save: 'Save and add provider' | 'Save and share the account' = 'Save and add provider',
+  save: 'Save and add provider' | 'Save and share' = 'Save and add provider',
 ) {
   const dialog = await openDialog(
     page,
     page.getByRole('button', {
-      name: 'Connect the shared account',
+      name: 'Connect shared account',
       exact: true,
     }),
   )
@@ -588,7 +588,7 @@ export type SignInMethod =
   | 'Bearer token'
   | 'API keys in headers'
   | 'Username and password'
-  | 'API keys in the query'
+  | 'API keys in URL query'
   | 'OAuth authorization code'
   | 'OAuth device code'
 
@@ -634,7 +634,7 @@ export async function signInMethods(page: Page) {
 
 /** The Requested scopes input. Typed text becomes one chip per scope. */
 export function scopesField(page: Page) {
-  return page.getByRole('combobox', { name: 'Requested scopes', exact: true })
+  return page.getByRole('combobox', { name: 'Requested permissions', exact: true })
 }
 
 /** Each scope chip's remove button, named "Remove <scope>", beside the input. */

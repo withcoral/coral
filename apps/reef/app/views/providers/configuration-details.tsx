@@ -13,7 +13,7 @@ export const authenticationLabels: Record<CredentialMethod | '', string> = {
   bearer: 'Bearer token',
   header: 'API keys in headers',
   basic: 'Username and password',
-  query: 'API keys in the query',
+  query: 'API keys in URL query',
   device: 'OAuth device code',
   oauth: 'OAuth authorization code',
 }

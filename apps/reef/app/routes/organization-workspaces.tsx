@@ -52,12 +52,12 @@ export async function loader({ request, context }: Route.LoaderArgs) {
 const done: Record<string, string> = {
   assignOwner: 'Owner assigned.',
   archiveWorkspace: 'Workspace archived.',
-  restoreWorkspace: 'Workspace restored. Other access restrictions still apply.',
+  restoreWorkspace: 'Workspace restored.',
 }
 const failed: Record<string, string> = {
-  assignOwner: 'Coral could not assign this owner. ',
-  archiveWorkspace: 'Coral could not archive the workspace. ',
-  restoreWorkspace: 'Coral could not restore the workspace. ',
+  assignOwner: "Couldn't assign this owner. ",
+  archiveWorkspace: "Couldn't archive the workspace. ",
+  restoreWorkspace: "Couldn't restore the workspace. ",
 }
 
 export async function action({ request, context }: Route.ActionArgs) {
@@ -88,7 +88,7 @@ export async function action({ request, context }: Route.ActionArgs) {
         } catch (error) {
           const [status, message] =
             error instanceof ConnectError && error.rawMessage === 'WORKSPACE_ARCHIVED'
-              ? [409, 'This workspace is archived. Restore it before you assign an owner.']
+              ? [409, 'This workspace is archived. To assign an owner, restore it first.']
               : failureReason(error, failed.assignOwner)
           refused.push({ owner, status, message })
           // Only a refusal of this one person lets the others go ahead.
@@ -105,7 +105,7 @@ export async function action({ request, context }: Route.ActionArgs) {
               owners.length === 1
                 ? refused[0].message
                 : [
-                    `Coral could not assign ${refused.length} of ${owners.length} owners.`,
+                    `Couldn't assign ${refused.length} of ${owners.length} owners.`,
                     ...new Set(refused.map((r) => r.message)),
                   ].join(' '),
             refused: refused.map((r) => r.owner),

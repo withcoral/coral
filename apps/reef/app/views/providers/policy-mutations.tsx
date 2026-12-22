@@ -251,7 +251,8 @@ function requestedPolicy(access: FormDataEntryValue | null | undefined) {
     : undefined
 }
 
-const UNCONFIRMED = 'The response was lost. Verify the saved policy before you retry.'
+const UNCONFIRMED =
+  "Couldn't confirm whether this saved. Refresh to check the current policy before trying again."
 
 /**
  * Which of a request's targets Coral confirmed, so the page can drop them from

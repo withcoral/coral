@@ -67,7 +67,7 @@ export async function action({ request, context, params }: Route.ActionArgs) {
       agentDisplayName: created.agent?.displayName,
     })
   } catch (error) {
-    return actionFailure(error, 'Coral could not create the agent. ')
+    return actionFailure(error, "Couldn't create the agent. ")
   }
 }
 

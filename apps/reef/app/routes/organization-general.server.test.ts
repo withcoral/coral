@@ -84,7 +84,9 @@ it('rejects mismatched confirmation without deleting or clearing the session', a
     ),
   )
   expect(result).toMatchObject({
-    data: { error: 'Coral cannot delete this organization. Check the form fields.' },
+    data: {
+      error: "Couldn't delete this organization. Check the highlighted fields and try again.",
+    },
     init: { status: 400 },
   })
   expect(deleteOrg).not.toHaveBeenCalled()

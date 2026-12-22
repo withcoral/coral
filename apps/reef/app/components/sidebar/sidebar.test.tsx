@@ -274,7 +274,7 @@ test.each<[string, RenderOptions, [string, string][]]>([
     [
       ['Organization settings', '/organization/general'],
       ['Members', '/organization/members'],
-      ['Billing & Usage', '/organization/billing'],
+      ['Billing & usage', '/organization/billing'],
       ['Switch organization', `${consoleUrl}/organizations`],
     ],
   ],

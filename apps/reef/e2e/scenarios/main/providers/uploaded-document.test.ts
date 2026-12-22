@@ -72,7 +72,7 @@ test('Add and manage a Workspace Provider from an uploaded document', async (con
       await name.press('Enter')
       await page
         .getByText(
-          'This provider changed. Reload the page. Review the changes before you try again.',
+          'Someone else updated this provider. Reload the page to see the latest changes before trying again.',
           { exact: true },
         )
         .waitFor()

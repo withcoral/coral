@@ -142,7 +142,7 @@ test('Account inspection preserves User privacy and exact Agent targeting', asyn
         await page.getByRole('button', { name: 'Connect account', exact: true }).click()
         await page.getByText('Account connected.', { exact: true }).waitFor()
         await page.goto(agentPath)
-        await page.getByText('Ready', { exact: true }).waitFor()
+        await page.getByText('Connected', { exact: true }).waitFor()
         const account = (
           await api.accounts.getProviderAccount({
             parent: workspace.name,
@@ -154,9 +154,9 @@ test('Account inspection preserves User privacy and exact Agent targeting', asyn
         expect(account.state).toBe(ProviderAccountState.READY)
         expect(account.id).not.toBe(aliceAccount)
         expect(account.configuredByUser).toBe(owner.userId)
-        await page.getByText(`Configured by Coral user: ${owner.userId}`, { exact: true }).waitFor()
+        await page.getByText(`Connected by: ${owner.userId}`, { exact: true }).waitFor()
         await page
-          .getByText('Upstream account name and identity are unavailable.', { exact: true })
+          .getByText("The provider doesn't share the account name or email.", { exact: true })
           .waitFor()
         expect((await inspect(owner.accessToken)).account).toBeUndefined()
       })

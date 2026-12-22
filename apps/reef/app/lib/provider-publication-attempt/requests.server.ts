@@ -160,7 +160,7 @@ export async function attemptAction(
       )
       return redirect(attemptPath(target.basePath, attempt))
     } catch (error) {
-      return providerFailure(error, 'Coral could not read the document or server. ')
+      return providerFailure(error, "Couldn't read the document or server. ")
     }
   }
   if (intent === 'publish') return publishAttempt(api, target, form)
@@ -253,7 +253,7 @@ async function publishFrozen(
     // Action data can leave the browser at the draft URL. Redirect so reload and
     // Retry retain this request even when the Coral response (not Reef HTTP) is lost.
     if (isLostResponse(error)) return redirect(attemptPath(target.basePath, attempt))
-    return providerFailure(error, `Coral could not ${updating ? 'update' : 'add'} the provider. `)
+    return providerFailure(error, `Couldn't ${updating ? 'update' : 'add'} the provider. `)
   }
 }
 

@@ -526,7 +526,7 @@ it('deletes your own private tool as a member, and keeps a refused delete in pla
   const refused = await post({ intent: 'deletePrivateTool', path: 'gone' })
   expect(refused).toMatchObject({
     init: { status: 404 },
-    data: { error: expect.stringContaining('It no longer exists.') },
+    data: { error: expect.stringContaining('This private tool has already been deleted.') },
   })
 })
 
@@ -579,7 +579,7 @@ it.each([
     name: 'it is gone',
     fields: { path: 'mail.gone', expectedRevision: '1' },
     status: 404,
-    error: 'Coral could not remove this shared tool. It no longer exists. Close this panel.',
+    error: "Couldn't remove this shared tool. This shared tool has already been removed.",
   },
 ])('keeps a removal refused because $name in the dialog', async ({ fields, status, error }) => {
   serve(WorkspaceRole.OWNER)

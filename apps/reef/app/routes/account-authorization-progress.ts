@@ -4,7 +4,7 @@ import type { Route } from './+types/account-authorization-progress'
 import { accountHeaders, loadAuthorization } from '@/lib/accounts.server'
 import { failureReason } from '@/lib/management.server'
 
-const unchecked = 'Coral could not check the connection. '
+const unchecked = "Couldn't check the connection. "
 
 /**
  * An authorization's progress for the agent page's connect dialog. Every

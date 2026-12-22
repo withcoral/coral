@@ -196,7 +196,7 @@ export async function action({ request, context, params }: Route.ActionArgs) {
               emails.length === 1
                 ? refused[0].message
                 : [
-                    added.length > 0 && `Coral added ${added.join(', ')}.`,
+                    added.length > 0 && `Added ${added.join(', ')}.`,
                     ...refused.map((r) => `${r.email}: ${r.message}`),
                   ]
                     .filter(Boolean)
@@ -250,8 +250,8 @@ export async function action({ request, context, params }: Route.ActionArgs) {
   } catch (error) {
     const failures: Record<string, string> = {
       addMember: ADD_FAILED,
-      membership: "Coral could not change this person's access. ",
-      leave: 'Coral could not remove you from the workspace. ',
+      membership: "Couldn't change this person's access. ",
+      leave: "Couldn't remove you from the workspace. ",
     }
     return actionFailure(
       error,
@@ -261,10 +261,10 @@ export async function action({ request, context, params }: Route.ActionArgs) {
   }
 }
 
-const ADD_FAILED = 'Coral could not add this person. '
-const INVITE_FAILED = 'Coral could not invite this person. '
+const ADD_FAILED = "Couldn't add this person. "
+const INVITE_FAILED = "Couldn't invite this person. "
 const ADD_NOT_FOUND =
-  'Coral cannot find this person or workspace. Check the email address. Check that you can access the workspace.'
+  "Couldn't find this person or workspace. Check the email address and your workspace access."
 
 /**
  * What an organization owner adds people from: the people they can pick,
@@ -340,16 +340,16 @@ async function notFoundWarning(
       : []
   const outside = missing.filter((e) => !disabled?.some((d) => sameEmail(d.email, e)))
   return [
-    added.length > 0 && `Coral added ${added.join(', ')}.`,
+    added.length > 0 && `Added ${added.join(', ')}.`,
     disabled &&
       disabled.length > 0 &&
       (disabled.length === 1
-        ? `An external directory lists ${disabled[0].name} as disabled. You cannot add them.`
-        : `An external directory lists ${disabled.length} people as disabled. You cannot add them.`),
+        ? `${disabled[0].name} is disabled in your directory and can't be added.`
+        : `${disabled.length} people are disabled in your directory and can't be added.`),
     outside.length > 0 &&
       (outside.length === 1
-        ? `${outside[0]} is not in your organization. Check the email.`
-        : `${outside.length} people are not in your organization. Check their emails.`),
+        ? `${outside[0]} isn't in your organization. Check the email.`
+        : `${outside.length} people aren't in your organization. Check their emails.`),
     outside.length > 0 && current && disabled && addSomeoneNew(current, canResendInvitation),
   ]
     .filter(Boolean)

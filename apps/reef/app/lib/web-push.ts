@@ -38,15 +38,16 @@ export function unavailability(): { unavailable: string; homeScreenGuide: boolea
   if (!window.isSecureContext) return because('Notifications require a secure connection.')
   if (lacksWebPush()) {
     const apple = appleMobile()
-    if (apple === 'tab') return because('Add Coral to your Home Screen to get notifications.', true)
+    if (apple === 'tab')
+      return because('To get notifications, add Coral to your Home Screen.', true)
     if (apple === 'old')
-      return because('You need iOS or iPadOS 16.4 or later to get notifications.')
-    return because('This browser does not support Web Push.')
+      return because('To get notifications, update to iOS or iPadOS 16.4 or later.')
+    return because("This browser doesn't support notifications.")
   }
   try {
     localStorage.getItem(preference)
   } catch {
-    return because('Allow site storage to use notifications.')
+    return because('To use notifications, allow site storage.')
   }
 }
 
@@ -137,7 +138,7 @@ async function subscribe(pushManager: PushManager, key: Uint8Array<ArrayBuffer>)
       error instanceof DOMException &&
       (error.name === 'AbortError' || error.name === 'NotSupportedError')
     )
-      throw new PushRefusal('Web Push is unavailable in this browser. Try another browser.')
+      throw new PushRefusal("Notifications aren't available in this browser. Try another browser.")
     throw error
   }
 }
@@ -243,7 +244,7 @@ async function currentSubscription() {
 export async function sendTestNotification(user: string, csrf: string) {
   const subscription = await currentSubscription()
   if (!subscription || !enabledFor(user) || Notification.permission !== 'granted')
-    throw new PushRefusal('Check your browser notification settings. Reload the page.')
+    throw new PushRefusal('Check your browser notification settings and reload the page.')
   try {
     await post(csrf, 'test', { endpoint: subscription.endpoint })
   } catch (error) {

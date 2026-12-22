@@ -118,8 +118,8 @@ const saved: Record<string, string> = {
   restore: 'Workspace restored.',
 }
 const failed: Record<string, string> = {
-  rename: 'Coral could not save the workspace name. ',
-  restore: 'Coral could not restore the workspace. ',
+  rename: "Couldn't save the workspace name. ",
+  restore: "Couldn't restore the workspace. ",
 }
 
 /**

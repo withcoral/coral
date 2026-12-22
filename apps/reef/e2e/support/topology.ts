@@ -42,7 +42,9 @@ export async function withOwner(test: TestContext, body: (session: OwnerSession)
         await approve.click()
         if (remote) return
         if (!progress) throw new Error('Reef named no page to return to after consent')
-        await page.getByText(/Return to Coral to check your connection\./).waitFor()
+        await page
+          .getByText(/You're connected\. You can close this tab and return to Coral\./)
+          .waitFor()
         await page.goto(progress)
       },
     })

@@ -347,7 +347,7 @@ test('lists every provider in one table, and keeps an empty one with its setting
   renderPage({ providers: [github, empty] })
   expect(providerGroups()).toEqual(['Empty API', 'GitHub'])
   expect(within(table()).getByRole('rowgroup', { name: 'Empty API' })).toHaveTextContent(
-    'No tools yet. Settings remain available.',
+    'No tools available yet. Check provider settings to configure or refresh.',
   )
   expect(screen.getByLabelText('Empty API settings')).toBeInTheDocument()
 })
@@ -676,12 +676,12 @@ test('lists an agent’s private tool beside your own, and opens each at its own
   ])
   // Each control names the one tool it acts on.
   expect(checkbox('Select people.greet')).toBeInTheDocument()
-  expect(checkbox('Select people.greet of agent Worker')).toBeInTheDocument()
+  expect(checkbox('Select people.greet (Worker)')).toBeInTheDocument()
   expect(
-    within(rows[1]!).getByRole('radiogroup', { name: 'Policy for people.greet of agent Worker' }),
+    within(rows[1]!).getByRole('radiogroup', { name: 'Policy for people.greet (Worker)' }),
   ).toBeInTheDocument()
 
-  expect(within(rows[1]!).getByRole('link')).toHaveAccessibleName('people.greet of agent Worker')
+  expect(within(rows[1]!).getByRole('link')).toHaveAccessibleName('people.greet (Worker)')
 
   await user.click(rows[1]!)
   expect(router.state.location.pathname).toBe(
@@ -1046,7 +1046,7 @@ test('policy forms submit the workspace-local provider identifier, not an instal
   }
 })
 
-const rail = () => screen.getByRole('navigation', { name: 'installed providers' })
+const rail = () => screen.getByRole('navigation', { name: 'Installed providers' })
 
 /** The rail entries in its section `name`, among those the shared-tools test lists. */
 const railSection = (name: string) =>
@@ -1085,7 +1085,7 @@ test('each rail entry is a tab, and all tools lists every group', async () => {
 
 // The rail's message when its filter matches no provider, beside its entries.
 const railStatus = () =>
-  within(screen.getByRole('complementary', { name: 'installed providers' })).getByRole('status')
+  within(screen.getByRole('complementary', { name: 'Installed providers' })).getByRole('status')
 
 const recipe = (id: string, displayName: string): SourceChoice => ({
   id,
@@ -1144,7 +1144,7 @@ test.each([
   },
   {
     query: 'notion',
-    hint: 'It is not in the catalog.',
+    hint: 'Not in the catalog. Add it as a custom provider instead.',
     button: 'Add custom provider',
     opens: { tab: 'Add custom' },
   },
@@ -1160,7 +1160,7 @@ test.each([
     expect(empty).toHaveTextContent(`No providers match “${query}”${hint}`)
 
     await user.click(within(empty).getByRole('button', { name: button }))
-    const dialog = screen.getByRole('dialog', { name: 'Add a provider' })
+    const dialog = screen.getByRole('dialog', { name: 'Add provider' })
     expect(within(dialog).getByRole('tab', { name: opens.tab })).toHaveAttribute(
       'aria-selected',
       'true',
@@ -1241,7 +1241,7 @@ test('selection builds up across filters and the selected view shows all of it',
 
   await filterTools('nothing matches')
   expect(table()).toHaveTextContent(
-    'No tools match “nothing matches”. The filter hides 3 selected tools.',
+    'No tools match “nothing matches”. 3 selected tools are hidden by your filter.',
   )
   await filterProviders('Weather')
   await user.click(within(table()).getByRole('button', { name: 'Show all selected tools' }))
@@ -1277,10 +1277,14 @@ test.each([
   {
     by: 'search',
     selects: true,
-    status: 'No tools match “nothing”. The filter hides 2 selected tools.',
+    status: 'No tools match “nothing”. 2 selected tools are hidden by your filter.',
   },
   { by: 'policy', selects: false, status: 'No matching tools.' },
-  { by: 'policy', selects: true, status: 'No matching tools. The filter hides 1 selected tool.' },
+  {
+    by: 'policy',
+    selects: true,
+    status: 'No matching tools. 1 selected tool is hidden by your filter.',
+  },
 ])('a $by that leaves no provider says so once', async ({ by, selects, status }) => {
   const [list, get] = github.tools
   const mixed = { ...github, tools: [{ ...list!, policy: 'enabled' as const }, get!] }
@@ -2174,7 +2178,7 @@ test.each([
   await turnOn()
   let dialog = await consentDialog()
   expect(dialog).toHaveTextContent(
-    'Calling this tool sends a natural language query to a Coral agent. The agent sends workspace data to the model below.',
+    'Lets agents ask natural language questions. Workspace data will be sent to the model below.',
   )
   expect(await shownFacts(dialog)).toEqual({
     'Base URL': 'https://models.example.com/v1',
@@ -2213,7 +2217,7 @@ test.each([
     selectedTool: listed.tools.at(-1)!,
   })
   const note = within(screen.getByRole('dialog', { name: 'agent' })).queryByText(
-    'Ask a workspace owner to turn it on. A new base URL for its model blocks it again.',
+    'To turn on the sub-agent, set its policy to Allow or Ask.',
   )
   expect(note !== null).toBe(says)
 })
@@ -2342,7 +2346,7 @@ test.each([
   expect(vi.mocked(addToast).mock.calls).toEqual(
     Array.from({ length: toasts }, () => [
       'warning',
-      { title: 'Turn on the sub-agent separately.' },
+      { title: 'Turn on the sub-agent individually to confirm its model.' },
     ]),
   )
   // What was not sent stays selected.
@@ -2404,7 +2408,7 @@ test('a policy filter takes in the matching tools of a provider that arrives lat
 test.each([
   ['still loading', { ...weather, tools: [], toolsRead: 'loading' as const }, 'Loading tools…'],
   ['reading again', { ...weather, rereading: true as const }, 'Loading tools…'],
-  ['listed without it', weather, 'Could not load the policy of this tool.'],
+  ['listed without it', weather, "Couldn't load this tool's policy."],
 ])(
   'opens a found provider tool whose row is not listed, its provider %s',
   async (_, owner, status) => {
@@ -2474,10 +2478,10 @@ test('a provider whose tools did not arrive says so and reads the catalog again 
   renderPage({ providers: [github, { ...weather, tools: [], toolsRead: 'failed' }], loader })
   const weatherGroup = () => within(table()).getByRole('rowgroup', { name: 'Weather' })
   await screen.findByRole('table', { name: 'Tools' })
-  expect(weatherGroup()).toHaveTextContent('Could not load these tools.')
+  expect(weatherGroup()).toHaveTextContent("Couldn't load these tools.")
   expect(rowNames()).toEqual(['issues.list', 'repos.get'])
   await user.click(within(table()).getByRole('button', { name: 'Collapse all' }))
-  expect(weatherGroup()).toHaveTextContent('Could not load these tools.')
+  expect(weatherGroup()).toHaveTextContent("Couldn't load these tools.")
   const reads = loader.mock.calls.length
   await user.click(within(weatherGroup()).getByRole('button', { name: 'Retry' }))
   await waitFor(() => expect(loader.mock.calls.length).toBeGreaterThan(reads))

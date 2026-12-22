@@ -64,7 +64,7 @@ export async function action({ request, context }: Route.ActionArgs) {
         await activity.removeWebPush({ endpoint: field(form, 'endpoint') })
         break
       default:
-        return refused(400, 'Invalid notification request.')
+        return refused(400, 'Something went wrong with your notification request. Try again.')
     }
     return new Response(null, { status: 204 })
   } catch (error) {
@@ -73,19 +73,25 @@ export async function action({ request, context }: Route.ActionArgs) {
         return refused(503, 'Browser notifications are unavailable.')
       switch (error.rawMessage) {
         case 'WEB_PUSH_GONE':
-          return refused(410, 'This subscription has expired. Reload the page.')
+          return refused(410, 'Your browser notification connection expired. Reload the page.')
         case 'WEB_PUSH_NOT_REGISTERED':
-          return refused(409, 'Turn notifications off. Then turn them on again.')
+          return refused(409, 'Notifications are out of sync. Turn them off and back on.')
         case 'WEB_PUSH_REFUSED':
-          return refused(502, 'The push service cannot accept the test notification.')
+          return refused(
+            502,
+            "Your browser couldn't receive the test notification. Try again later.",
+          )
         case 'WEB_PUSH_UNCONFIRMED':
-          return refused(502, 'No confirmation from the push service.')
+          return refused(502, "Couldn't confirm the test notification was delivered. Try again.")
         case 'WEB_PUSH_HOST_NOT_ALLOWED':
-          return refused(400, 'Your organization does not allow this push service.')
+          return refused(
+            400,
+            "Your organization's network settings block notifications in this browser.",
+          )
         case 'INVALID_WEB_PUSH_ENDPOINT':
-          return refused(400, 'The push service needs a valid HTTPS address.')
+          return refused(400, 'Browser notifications require a secure connection.')
         case 'INVALID_WEB_PUSH_KEYS':
-          return refused(400, 'The browser notification keys are invalid.')
+          return refused(400, 'Browser notification setup failed. Reload the page and try again.')
       }
     }
     const [status, message] = failureReason(error, '')

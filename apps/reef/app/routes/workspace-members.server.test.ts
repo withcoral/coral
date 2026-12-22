@@ -192,7 +192,7 @@ it.each([
   expect(result).toMatchObject({
     init: { status: 409 },
     data: {
-      error: 'This workspace must keep one owner. Assign another owner first.',
+      error: 'This workspace needs at least one owner. Assign another owner first.',
     },
   })
 })
@@ -294,12 +294,8 @@ it('refuses to invite someone the form does not add', async () => {
 // Catches: an add tried after its invite failed, or a failed invite/pre-add
 // reported with the wrong verb.
 it.each([
-  ['invite', undefined, /^Coral added ben\. new@example\.com: Coral could not invite/],
-  [
-    'plain identity provider pre-add',
-    'add',
-    /^Coral added ben\. new@example\.com: Coral could not add/,
-  ],
+  ['invite', undefined, /^Added ben\. new@example\.com: Couldn't invite/],
+  ['plain identity provider pre-add', 'add', /^Added ben\. new@example\.com: Couldn't add/],
 ] as const)('does not add someone whose %s fails', async (_, mode, expectedError) => {
   refuseInvite = new Set(['new@example.com'])
   const result = await addAndInvite(
@@ -410,7 +406,7 @@ it.each([
   expect(result).toMatchObject({ init: null })
   expect(result).toMatchObject({
     data: {
-      error: `Coral added ben. 2 people are not in your organization. Check their emails. ${hint}`,
+      error: `Added ben. 2 people aren't in your organization. Check their emails. ${hint}`,
       warning: true,
       refused: ['ana@example.com', 'bo@example.com'],
       notFound: ['ana@example.com', 'bo@example.com'],
@@ -422,25 +418,21 @@ it.each([
 // organization, but whom an external directory disabled, or an enabled member
 // whom Coral cannot add called disabled.
 it.each([
-  [
-    'a disabled member',
-    ['cy@example.com'],
-    'An external directory lists cy as disabled. You cannot add them.',
-  ],
+  ['a disabled member', ['cy@example.com'], "cy is disabled in your directory and can't be added."],
   [
     'disabled members',
     ['cy@example.com', 'Dan@example.com'],
-    'An external directory lists 2 people as disabled. You cannot add them.',
+    "2 people are disabled in your directory and can't be added.",
   ],
   [
     'a disabled member and someone outside the organization',
     ['cy@example.com', 'ana@example.com'],
-    'An external directory lists cy as disabled. You cannot add them. ana@example.com is not in your organization. Check the email. To add someone new, invite them to your organization first.',
+    "cy is disabled in your directory and can't be added. ana@example.com isn't in your organization. Check the email. To add someone new, invite them to your organization first.",
   ],
   [
     'an enabled member Coral cannot add',
     ['ben@example.com'],
-    'ben@example.com is not in your organization. Check the email. To add someone new, invite them to your organization first.',
+    "ben@example.com isn't in your organization. Check the email. To add someone new, invite them to your organization first.",
   ],
 ])('names %s to an organization owner', async (_, emails, warning) => {
   currentRole = OrganizationRole.OWNER
@@ -465,7 +457,7 @@ it('names a disabled member beside the people Coral added', async () => {
   const result = await add('ben@example.com', 'cy@example.com')
   expect(result).toMatchObject({
     data: {
-      error: 'Coral added ben. An external directory lists cy as disabled. You cannot add them.',
+      error: "Added ben. cy is disabled in your directory and can't be added.",
     },
   })
 })
@@ -481,7 +473,7 @@ it('drops the hint about inviting when Reef cannot tell who is disabled', async 
   unknown = new Set(['cy@example.com'])
   const result = await add('cy@example.com')
   expect(result).toMatchObject({
-    data: { error: 'cy@example.com is not in your organization. Check the email.', warning: true },
+    data: { error: "cy@example.com isn't in your organization. Check the email.", warning: true },
   })
 })
 
@@ -494,7 +486,7 @@ it('warns a member about a disabled person as someone Coral cannot find', async 
   expect(result).toMatchObject({
     data: {
       error:
-        'cy@example.com is not in your organization. Check the email. To add someone new, ask an organization owner to invite them.',
+        "cy@example.com isn't in your organization. Check the email. To add someone new, ask an organization owner to invite them.",
       warning: true,
     },
   })
@@ -506,7 +498,7 @@ it('names the one person Coral cannot find', async () => {
   expect(result).toMatchObject({
     data: {
       error:
-        'ana@example.com is not in your organization. Check the email. To add someone new, ask them to sign in to Coral first.',
+        "ana@example.com isn't in your organization. Check the email. To add someone new, ask them to sign in to Coral first.",
       warning: true,
     },
   })
@@ -552,7 +544,7 @@ it.each([
     refused: ['cy@example.com'],
     expected: {
       error: expect.stringMatching(
-        /^Coral added ben\. cy@example\.com: Coral could not add this person\. This person is already/,
+        /^Added ben\. cy@example\.com: Couldn't add this person\. This person is already/,
       ),
       refused: ['cy@example.com'],
     },
@@ -562,9 +554,7 @@ it.each([
     emails: ['cy@example.com'],
     refused: ['cy@example.com'],
     expected: {
-      error: expect.stringMatching(
-        /^Coral could not add this person\. This person is already a member/,
-      ),
+      error: expect.stringMatching(/^Couldn't add this person\. This person is already a member/),
       refused: ['cy@example.com'],
     },
   },

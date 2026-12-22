@@ -29,7 +29,7 @@ export default function AuthCallback() {
 }
 
 export function ErrorBoundary() {
-  const title = 'Sign-in failed'
+  const title = "Couldn't sign you in"
   const error = useRouteError()
   // The loader puts a code and a time in the error only when they had their one form.
   const failed = isRouteErrorResponse(error) && isFailedSignIn(error.data) ? error.data : null
@@ -42,7 +42,9 @@ export function ErrorBoundary() {
         </Typography.HeadingLarge>
         {failed ? (
           <>
-            <Typography.Body>Give this code and time to your administrator.</Typography.Body>
+            <Typography.Body>
+              To get help, share this code and time with your administrator.
+            </Typography.Body>
             <DescriptionList.List>
               <DescriptionList.Row label="Code">{failed.code}</DescriptionList.Row>
               <DescriptionList.Row label="Time">{failed.time}</DescriptionList.Row>

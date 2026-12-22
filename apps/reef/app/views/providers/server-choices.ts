@@ -108,31 +108,32 @@ export function serverProblem(group: ServerGroup, selection: ServerSelection | u
   if (!selection) return group.required ? 'Choose a server for these tools.' : undefined
   if (selection.custom) return destinationProblem(selection.url)
   const option = group.options.find((choice) => choice.url === selection.url)
-  if (!option) return 'This document no longer declares this server. Choose another URL.'
+  if (!option) return 'This server is no longer listed in the document. Choose another URL.'
   if (
     Object.keys(selection.variables).some(
       (name) => !option.variables.some((variable) => variable.name === name),
     )
   )
-    return 'This document no longer declares these variables. Choose the server URL again.'
+    return 'These server options are no longer in the document. Choose a server URL again.'
   for (const variable of option.variables) {
     const value = selection.variables[variable.name]
     if (value === undefined) return `Enter a value for ${variable.name}.`
     // Match coral-catalog's safe_variable_value, including its UTF-8 byte limit.
     if (new TextEncoder().encode(value).length > 2048)
-      return `Enter at most 2048 bytes for ${variable.name}.`
+      return `${variable.name} is too long (maximum 2,048 bytes).`
     if (/[\p{Cc}{}?#@\\]/u.test(value))
-      return `Remove control characters and { } ? # @ \\ from ${variable.name}.`
+      return `${variable.name} can't contain special characters like { } ? # @ \\.`
     if (variable.enumerated && variable.values.length > 0 && !variable.values.includes(value))
-      return `Choose a value this document offers for ${variable.name}.`
+      return `Choose one of the allowed values for ${variable.name}.`
   }
   return destinationProblem(selectedUrl(selection))
 }
 
 /** Early field feedback; coral-catalog remains the authority for destination validation. */
 function destinationProblem(value: string): string | undefined {
-  const invalid = 'Enter a full HTTP or HTTPS URL without a query or fragment.'
-  if (new TextEncoder().encode(value).length > 2048) return 'Enter a server URL up to 2048 bytes.'
+  const invalid = 'Enter a full http:// or https:// URL without ? or # parameters.'
+  if (new TextEncoder().encode(value).length > 2048)
+    return 'Server URL is too long (maximum 2,048 bytes).'
   if (!/^https?:\/\//i.test(value) || /[\p{Cc}{}?#\\]/u.test(value)) return invalid
   try {
     const url = new URL(value)

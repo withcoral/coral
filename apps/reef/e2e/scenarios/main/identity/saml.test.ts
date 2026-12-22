@@ -188,9 +188,13 @@ test('SAML 2.0 sign-in provisions the first Owner and Members, preserves NameID 
             (url) => url.origin === target.baseURL && url.pathname === '/auth/callback',
             SIGN_IN_REDIRECT,
           )
-          await refusedPage.getByRole('heading', { name: 'Sign-in failed', exact: true }).waitFor()
           await refusedPage
-            .getByText('Give this code and time to your administrator.', { exact: true })
+            .getByRole('heading', { name: "Couldn't sign you in", exact: true })
+            .waitFor()
+          await refusedPage
+            .getByText('To get help, share this code and time with your administrator.', {
+              exact: true,
+            })
             .waitFor()
           await refusedPage.getByText('Code', { exact: true }).waitFor()
           await refusedPage.getByText('saml_status', { exact: true }).waitFor()

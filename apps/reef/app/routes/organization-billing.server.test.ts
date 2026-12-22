@@ -193,7 +193,7 @@ it('uses the offered terms even for a Plan unknown to Reef and submits only the 
   }
   expect((await load()).data.view).toMatchObject(billing.display)
   const updated = await post({ intent: 'switchPlan', changeId: 'opaque_411' })
-  expect(updated).toMatchObject({ data: { error: null, message: 'Updated subscription.' } })
+  expect(updated).toMatchObject({ data: { error: null, message: 'Subscription updated.' } })
   expect(switchPlan).toHaveBeenCalledExactlyOnceWith('opaque_411')
   await expect(post({ intent: 'switchPlan', changeId: '' })).rejects.toMatchObject({ status: 400 })
   await expect(post({ intent: 'switchPlan', plan: 'enterprise' })).rejects.toMatchObject({

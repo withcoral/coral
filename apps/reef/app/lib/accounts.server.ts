@@ -98,7 +98,7 @@ export function accountFailure(error: unknown): never {
   throw new Response(
     status === 404
       ? 'Not found'
-      : 'Coral could not complete this action. Reload the page. Check the current settings before you try again.',
+      : 'Something went wrong. Reload the page and check your settings before trying again.',
     { status, headers: accountHeaders },
   )
 }
@@ -703,7 +703,12 @@ export async function connectYourAccountAction(
       params,
     )
     if (!(current.canConnect || current.canReconnect))
-      return data({ error: 'You cannot connect this account now.' }, { headers: accountHeaders })
+      return data(
+        {
+          error: "This account can't be connected right now. Reload the page to check its status.",
+        },
+        { headers: accountHeaders },
+      )
     const authorization = await startYourAuthorization(
       api,
       workspace.name,
@@ -718,7 +723,7 @@ export async function connectYourAccountAction(
     )
   } catch (error) {
     if (error instanceof Response) throw error
-    return actionFailure(error, 'Coral could not connect your account. ')
+    return actionFailure(error, "Couldn't connect your account. ")
   }
 }
 

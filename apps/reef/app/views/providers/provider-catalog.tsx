@@ -209,7 +209,7 @@ export function ProviderCatalog({
             No providers match “{query.trim()}”
           </Typography.BodyStrong>
           <Typography.BodySmall as="p" variant="tertiary">
-            Try another name. You can also add any provider from its MCP server or OpenAPI URL.
+            Try another name, or add a custom provider by URL.
           </Typography.BodySmall>
           <div className={styles.catalogEmptyActions}>
             <Button.TextButton
@@ -233,7 +233,7 @@ export function ProviderCatalog({
         <Rows scroll={scroll}>
           {/* No visible heading: the rows are the default group, so the label is
               only worth the space for assistive technology. */}
-          <section className={styles.stack} aria-label="Recipes">
+          <section className={styles.stack} aria-label="Provider catalog">
             <ul className={styles.catalogList}>
               {serviceMatches.map(({ service, shown, choices }) => (
                 <ServiceRow

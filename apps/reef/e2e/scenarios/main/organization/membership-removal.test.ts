@@ -78,7 +78,7 @@ test('Organization owner removes current work across workspaces through Members 
           .filter({ has: page.getByTitle(bob.email) })
         for (let pages = 0; pages < 20 && (await row.count()) === 0; pages++) {
           const previous = page.url()
-          await page.getByRole('link', { name: 'Next members', exact: true }).click()
+          await page.getByRole('link', { name: 'Next page', exact: true }).click()
           await page.waitForURL((url) => url.href !== previous)
         }
         await row.getByRole('button', { name: `Actions for ${bob.label}`, exact: true }).click()

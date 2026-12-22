@@ -778,7 +778,7 @@ describe('secret entry', () => {
 
     expect(result).toMatchObject({
       data: {
-        error: 'The secret store has no secret at this reference. Check the path or variable name.',
+        error: "Couldn't find a secret at that location. Check the path or variable name.",
         connecting: 'fixed',
       },
     })
@@ -986,7 +986,7 @@ describe('consent issuance', () => {
         target,
       )
       expect(response).toMatchObject({
-        data: { error: expect.stringContaining('Coral cannot open this sign-in address.') },
+        data: { error: expect.stringContaining("Couldn't open this sign-in address.") },
         init: { status: 409 },
       })
     },

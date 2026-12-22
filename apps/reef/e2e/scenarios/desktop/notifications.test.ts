@@ -88,7 +88,7 @@ test('Desktop notifies with no windows, reconnects, opens the request and stops 
     await closeWindows(app)
     await expect.poll(async () => (await appWindows(app)).total).toBe(0)
     const first = await request()
-    const notice = { title: 'Approve a tool call', body: expect.stringContaining(name) }
+    const notice = { title: 'Approve tool call', body: expect.stringContaining(name) }
     await expect.poll(native.read, { timeout: 30000 }).toEqual({ shown: [notice], closed: [] })
     expect((await appWindows(app)).total).toBe(0)
 
@@ -161,7 +161,7 @@ test('Desktop opens the requested account and withdraws the notification after c
     })
     const request = await runner.exec('return await coral.providers.records.listRecords({});')
     expect(request.isError).not.toBe(true)
-    const notice = { title: 'Connect your Records account', body: name }
+    const notice = { title: 'Connect Records', body: `In ${name}` }
     await step('Click the notification to open the Records account in this workspace', async () => {
       await expect.poll(native.read, { timeout: 30000 }).toEqual({ shown: [notice], closed: [] })
       await native.click(0)

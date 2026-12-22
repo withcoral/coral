@@ -28,7 +28,7 @@ export function CreateWorkspaceDialog({ form, ...opening }: Opening & { form: Fo
     <ActionDialog
       {...opening}
       title="Create workspace"
-      description="Create a workspace to manage providers and run programs. You become its first owner."
+      description="Organize providers and run programs together. You'll start as the workspace owner."
       form={form}
       intent="createWorkspace"
       action="/workspaces"

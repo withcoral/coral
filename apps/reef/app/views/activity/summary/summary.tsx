@@ -178,7 +178,7 @@ export function ActivitySummary({
         </Card.Container>
       ) : (
         <Card.Container>
-          <Note>The summary is not available. Try again later.</Note>
+          <Note>Couldn't load activity summary. Try again later.</Note>
         </Card.Container>
       )}
     </section>

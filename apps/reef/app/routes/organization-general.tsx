@@ -46,7 +46,7 @@ export async function action({ request, context }: Route.ActionArgs) {
   const confirmName = field(form, 'confirmName', 256).trim()
   if (!confirmName) {
     return data(
-      { error: 'Enter the exact organization name to confirm deletion.' },
+      { error: 'To confirm deletion, enter the exact organization name.' },
       { status: 400 },
     )
   }
@@ -54,7 +54,7 @@ export async function action({ request, context }: Route.ActionArgs) {
   try {
     await management(context).cloud.deleteCloudOrganization({ confirmName })
   } catch (error) {
-    return cloudActionFailure(error, 'Coral cannot delete this organization. ')
+    return cloudActionFailure(error, "Couldn't delete this organization. ")
   }
 
   const runtimeConfig = context.get(runtimeConfigContext)

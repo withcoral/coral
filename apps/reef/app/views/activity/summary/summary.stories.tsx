@@ -212,7 +212,9 @@ export const ContextByCaller: Story = {
   play: async ({ canvas }) => {
     const callers = within(canvas.getByRole('table', { name: 'Context by caller' }))
     const you = callers.getAllByRole('row').find((row) => within(row).queryByText('You'))!
-    await expect(you.querySelector('[title^="51,230,977 bytes saved."]')).not.toBeNull()
+    await expect(
+      you.querySelector('[title^="51,230,977 bytes saved (bytes, not tokens)."]'),
+    ).not.toBeNull()
   },
 }
 
@@ -298,7 +300,7 @@ export const Unavailable: Story = {
   args: { summary: null, onDaysChange: () => {} },
   // Catches: an unavailable summary hiding the period picker, or showing zeros.
   play: async ({ canvas }) => {
-    await expect(canvas.getByText('The summary is not available. Try again later.')).toBeVisible()
+    await expect(canvas.getByText("Couldn't load activity summary. Try again later.")).toBeVisible()
     await expect(canvas.getByRole('radio', { name: '30 days' })).toBeChecked()
     await expect(canvas.queryByRole('tablist')).toBeNull()
   },

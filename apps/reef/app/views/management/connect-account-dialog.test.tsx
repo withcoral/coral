@@ -128,9 +128,9 @@ it('shows why Coral refused to start and tries again with a new request', async 
 
 // Catches: an ended authorization stranding you, or its retry reopening the ended one.
 it.each([
-  ['failed', 'The service rejected the sign-in code.', { failure: 'oauth_code_rejected' }],
-  ['expired', 'This connection expired.', {}],
-  ['canceled', 'This connection was canceled.', {}],
+  ['failed', 'The sign-in code was not accepted.', { failure: 'oauth_code_rejected' }],
+  ['expired', 'This connection timed out.', {}],
+  ['canceled', 'Connection canceled.', {}],
 ] as const)('says the authorization %s and starts a new one', async (state, message, extra) => {
   started = (attempt) => ({ error: null, progress: progress(`attempt-${attempt}`) })
   checks = (id) => ({

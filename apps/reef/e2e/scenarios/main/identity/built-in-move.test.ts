@@ -352,14 +352,16 @@ test('Moving a Built-in Sign-in deployment to an identity provider joins passwor
     async ({ page: adaPage, step }) => {
       await step('Claim the deployment as Owner and create a workspace', async () => {
         await gotoAndAssertOk(adaPage, claimURL)
-        await adaPage.getByRole('heading', { name: 'Claim Coral', exact: true }).waitFor()
+        await adaPage
+          .getByRole('heading', { name: 'Set up your Coral organization', exact: true })
+          .waitFor()
         await adaPage.getByLabel('Email', { exact: true }).fill(ada.email)
         await adaPage.getByLabel('Name', { exact: true }).fill(ada.name)
         await adaPage.getByLabel('Password', { exact: true }).fill(ada.password)
-        await adaPage.getByRole('button', { name: 'Create owner', exact: true }).click()
+        await adaPage.getByRole('button', { name: 'Create owner account', exact: true }).click()
 
         await adaPage
-          .getByRole('heading', { name: 'Your password is set', exact: true })
+          .getByRole('heading', { name: 'Your owner account is ready', exact: true })
           .waitFor(SIGN_IN_REDIRECT)
         await adaPage.getByRole('link', { name: 'Sign in', exact: true }).click(SIGN_IN_REDIRECT)
         await submitBuiltInSignIn(adaPage, builtInIssuerURL, ada.email, ada.password)

@@ -141,7 +141,7 @@ const region = () => screen.getByRole('region', { name: 'Activity summary' })
 const calls = () => within(region()).getByRole('tab', { name: /^Calls/ })
 const choose = (period: string) =>
   userEvent.click(within(region()).getByRole('radio', { name: period }))
-const unavailable = 'The summary is not available. Try again later.'
+const unavailable = "Couldn't load activity summary. Try again later."
 
 /** The page shows the workspace `name`, so the summary never replaced it. */
 const expectPage = (name = 'Demo') =>

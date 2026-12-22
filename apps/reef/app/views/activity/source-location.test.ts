@@ -83,7 +83,7 @@ it('lists the accepted program and every linked Private Tool as its own document
     ACCEPTED_PROGRAM_DOCUMENT_ID,
     'private-tool:private-tools/abc',
   ])
-  expect(documents[1]!.label).toBe('Private tool snapshot: billing.calculate')
+  expect(documents[1]!.label).toBe('Private tool: billing.calculate')
 })
 
 it('has no location for a Run that has not failed', () => {
@@ -125,7 +125,7 @@ it('maps a Shared Tool frame to the linked revision, and lists it as its own doc
   })
   expect(sourceDocumentsFor(context(linked)).at(-1)).toMatchObject({
     id: 'shared-tool:sharedTools/abc',
-    label: 'Shared tool snapshot: mail.remind, revision 3',
+    label: 'Shared tool: mail.remind (revision 3)',
   })
   expect(
     sourceLocationFor(

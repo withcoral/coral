@@ -21,12 +21,12 @@ it('keeps exact byte counts in the tooltip when compact context values are round
   render(<ContextImpact bytes="9223372036854775807" />)
   const title = screen.getByLabelText('9.22 EB added').getAttribute('title')
   expect(title).toContain('9,223,372,036,854,775,807 bytes added')
-  expect(title).toContain('Parent totals use exact byte counts.')
+  expect(title).toContain('Compares output sent to the model against tool results kept out.')
 })
 
 it('shows a partial total while work runs and says the total will change', () => {
   render(<ContextImpact bytes="1000" partial />)
   const impact = screen.getByLabelText('1 kB added so far')
   expect(impact.textContent).toBe('+1 kB')
-  expect(impact.getAttribute('title')).toMatch(/^Some work is still running\. This total changes/)
+  expect(impact.getAttribute('title')).toContain('Updates as running work finishes.')
 })

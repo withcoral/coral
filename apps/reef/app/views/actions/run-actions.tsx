@@ -83,7 +83,7 @@ export function RunActions({
       {!current && page && page.total !== '0' && (
         <nav className={styles.stack} aria-label="Actions in this run">
           <Typography.BodyStrong>
-            {`${page.total} ${page.total === '1' ? 'action needs' : 'actions need'} you.`}
+            {`${page.total} ${page.total === '1' ? 'action needs' : 'actions need'} your attention`}
           </Typography.BodyStrong>
           {/* This page of actions, in the cards a search result uses. */}
           <List.Container as="ul">
@@ -119,7 +119,7 @@ export function RunActions({
           {(page.after || shown.length < Number(page.total)) && (
             <Typography.BodySmall variant="secondary">
               {page.after
-                ? `Showing ${shown.length} later actions of ${page.total}.`
+                ? `Showing ${shown.length} more of ${page.total} actions.`
                 : `Showing ${shown.length} of ${page.total} actions.`}
             </Typography.BodySmall>
           )}
@@ -161,7 +161,7 @@ function MissingActions({ loaded, total }: { loaded: number; total: string }) {
   return (
     <div className={styles.controls}>
       <Typography.BodySmall role="status">
-        {loaded} of {total} actions loaded. The rest did not load.
+        Loaded {loaded} of {total} actions. Some couldn't be loaded.
       </Typography.BodySmall>
       <Button.TextButton
         variant="secondary"
@@ -176,12 +176,11 @@ function MissingActions({ loaded, total }: { loaded: number; total: string }) {
 }
 
 const settled: Record<Exclude<ConnectionState, 'pending'>, string> = {
-  connected: 'Account connected. Coral continues after its other checks.',
-  declined: 'Connection declined. Coral does not send the waiting calls.',
-  expired: 'This connection expired. Coral does not send the waiting calls.',
-  route_changed: 'The account setting changed. Coral does not switch accounts for waiting calls.',
-  authorization_changed:
-    'The account authorization changed. Coral does not switch accounts for waiting calls.',
+  connected: 'Account connected. The run will continue once any remaining checks pass.',
+  declined: 'Connection declined. Waiting tool calls were canceled.',
+  expired: 'Connection request expired. Waiting tool calls were canceled.',
+  route_changed: 'Account settings changed, so waiting tool calls were canceled.',
+  authorization_changed: 'Account sign-in settings changed, so waiting tool calls were canceled.',
 }
 
 /** A selected connection request leads the panel, as an approval does: its header with the
@@ -231,7 +230,7 @@ function ConnectionAction({
         </Typography.Body>
       ) : (
         <>
-          <Typography.BodySmall>Connect your {provider} account to continue.</Typography.BodySmall>
+          <Typography.BodySmall>To continue, connect your {provider} account.</Typography.BodySmall>
           {/* Like an approval: the secondary choice leads, the primary one ends. */}
           <PanelFooter>
             <DeclineConnection request={request.name} disabled={!connected} />

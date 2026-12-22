@@ -820,13 +820,12 @@ async fn own_notifications_use_only_safe_labels_and_the_assistants_link() {
             .unwrap();
         let (title, body) = match action.request {
             crate::RequiredActionRequest::InvocationApproval(_) => (
-                "Approve a tool call",
-                "Public weather: coral.providers.public.getForecast · Concurrent human actions",
+                "Approve tool call",
+                "Public weather: public.getForecast · Concurrent human actions",
             ),
-            crate::RequiredActionRequest::AccountConnection(_) => (
-                "Connect your Private weather account",
-                "Concurrent human actions",
-            ),
+            crate::RequiredActionRequest::AccountConnection(_) => {
+                ("Connect Private weather", "In Concurrent human actions")
+            }
         };
         let notification = queued.notification;
         assert_eq!(notification.title, title);
@@ -870,25 +869,16 @@ async fn notification_labels_keep_visible_text_and_fit_the_payload() {
     for (workspace, agent) in [("\u{202e}", "\u{2066}"), ("\u{200b}", "\u{200b}")] {
         let summary = notification(workspace, &format!("{}Worker", agent.repeat(64))).await;
         assert_eq!(summary.title, "Worker needs approval");
-        assert_eq!(
-            summary.body,
-            "Weather: coral.providers.weather.getForecast · Unavailable workspace"
-        );
+        assert_eq!(summary.body, "Weather: weather.getForecast · Workspace");
 
         let summary = notification(&format!("{}Sales", workspace.repeat(64)), agent).await;
-        assert_eq!(summary.title, "Unavailable agent needs approval");
-        assert_eq!(
-            summary.body,
-            "Weather: coral.providers.weather.getForecast · Sales"
-        );
+        assert_eq!(summary.title, "An agent needs approval");
+        assert_eq!(summary.body, "Weather: weather.getForecast · Sales");
     }
 
     let summary = notification("North\u{2028}Sales", "Report\u{2029}Worker").await;
     assert_eq!(summary.title, "Report Worker needs approval");
-    assert_eq!(
-        summary.body,
-        "Weather: coral.providers.weather.getForecast · North Sales"
-    );
+    assert_eq!(summary.body, "Weather: weather.getForecast · North Sales");
 
     let label = format!("\u{202e}{}", "🪸".repeat(600));
     let name = format!("Worker\u{2066}{}", "\"\\".repeat(1200));
@@ -896,11 +886,12 @@ async fn notification_labels_keep_visible_text_and_fit_the_payload() {
     assert!(
         summary
             .body
-            .starts_with("Weather: coral.providers.weather.getForecast · 🪸")
+            .starts_with("Weather: weather.getForecast · 🪸")
     );
     assert!(summary.body.ends_with('…'));
     assert!(summary.title.starts_with("Worker\"\\"));
     assert!(summary.title.ends_with("… needs approval"));
+    assert!(summary.title.chars().count() < 40);
     let payload = serde_json::json!({
         "title": summary.title, "body": summary.body, "tag": summary.id,
         "navigate": summary.action_path,
@@ -979,7 +970,7 @@ async fn the_queue_counts_each_shared_request_once_across_waiters_runs_and_pages
     assert_eq!(changed.run.id, *second.run_id());
     assert_eq!(changed.notification.id, original.id);
     assert_eq!(changed.notification.action_path, original.action_path);
-    assert_eq!(changed.notification.title, "Connect your Forecasts account");
+    assert_eq!(changed.notification.title, "Connect Forecasts");
     assert!(changed.notification.deadline < original.deadline);
     let bounded = runs.required_actions(user, None, None, 1).await.unwrap();
     assert_eq!(bounded.actions.len(), 1);
@@ -1524,7 +1515,7 @@ async fn required_actions_disclose_owner_work_to_agents_without_granting_approva
     assert_eq!(queued.notification.title, "Worker needs approval");
     assert_eq!(
         queued.notification.body,
-        "Weather: coral.providers.weather.getForecast · Agent required actions"
+        "Weather: weather.getForecast · Agent required actions"
     );
     assert_eq!(queued.notification.delay, Duration::ZERO);
     assert_eq!(queued.notification.action_path, action.action_path);
@@ -1892,7 +1883,7 @@ async fn an_agents_approval_names_each_current_owner_with_no_hold() {
         (&tool.user, &approval, Some("Worker needs approval")),
         (&second, &approval, Some("Worker needs approval")),
         (&member, &approval, None),
-        (&tool.user, &own, Some("Approve a tool call")),
+        (&tool.user, &own, Some("Approve tool call")),
         (&second, &own, None),
         (&member, &own, None),
     ] {

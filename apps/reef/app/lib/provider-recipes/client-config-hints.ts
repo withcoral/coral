@@ -25,19 +25,19 @@ function datadogMcpSettingsLink(signInUrl: string | undefined) {
 }
 
 const GOOGLE_WORKSPACE_MCP_AGENT_HINT =
-  'Open your OAuth client in [Google Auth Platform](https://console.cloud.google.com/auth/clients). Select **Use this client for an AI-powered agent**. See the [Google Workspace MCP setup guide](https://developers.google.com/workspace/guides/configure-mcp-servers) for the required APIs.'
+  'In [Google Auth Platform](https://console.cloud.google.com/auth/clients), enable **Use this client for an AI-powered agent** on your client. See the [Google Workspace MCP setup guide](https://developers.google.com/workspace/guides/configure-mcp-servers) for required APIs.'
 
 export const CLIENT_CONFIG_HINT_GENERATORS: Record<
   ClientConfigHintGenerator,
   (context: ClientConfigHintContext) => string
 > = {
   slack_app_create_link: ({ callbackUrl }) =>
-    `[Create a Slack app](${slackAppCreateLink(callbackUrl)}), then copy its client ID and client secret here. For help, read the [Slack setup guide](https://withcoral.com/docs/guides/providers/slack).`,
+    `[Create a Slack app](${slackAppCreateLink(callbackUrl)}) and paste its client ID and secret here. See the [Slack setup guide](https://withcoral.com/docs/guides/providers/slack) for help.`,
   datadog_mcp_redirect_allowlist: ({ signInUrl }) =>
     `Before you sign in, ask a Datadog admin to add the callback URL in ${datadogMcpSettingsLink(signInUrl)}.`,
   github_app_install_link: () =>
-    "[Install Coral's GitHub App](https://github.com/apps/coral) on your GitHub account or organization to grant repository access. Or enter your own GitHub App client ID.",
+    "To grant repository access, [install Coral's GitHub App](https://github.com/apps/coral), or enter your own GitHub App client ID.",
   google_workspace_mcp_agent: () => GOOGLE_WORKSPACE_MCP_AGENT_HINT,
   google_chat_mcp_agent: () =>
-    `${GOOGLE_WORKSPACE_MCP_AGENT_HINT} To send messages or make other changes, configure a Chat app in the Chat API's settings.`,
+    `${GOOGLE_WORKSPACE_MCP_AGENT_HINT} To send messages, also configure a Chat app in Chat API settings.`,
 }

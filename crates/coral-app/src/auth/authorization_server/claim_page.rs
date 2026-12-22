@@ -251,17 +251,17 @@ fn handle_claim_error(
 ) -> Response {
     let validation_message: Option<Cow<'static, str>> = match error {
         FirstOwnerError::Password(PasswordRefusal::TooShort) => Some(Cow::Owned(format!(
-            "Enter a password with at least {MIN_PASSWORD_CHARS} characters."
+            "Password must be at least {MIN_PASSWORD_CHARS} characters."
         ))),
         FirstOwnerError::Password(PasswordRefusal::TooLong) => Some(Cow::Owned(format!(
-            "Enter a password with at most {MAX_PASSWORD_CHARS} characters."
+            "Password must be {MAX_PASSWORD_CHARS} characters or fewer."
         ))),
         FirstOwnerError::Organization(coral_workspace::Error::InvalidInput(_)) => {
             if FirstOwnerProfile::parse(&submission.email, "a").is_err() {
                 Some(Cow::Borrowed("Enter a valid email address with no spaces."))
             } else {
                 Some(Cow::Owned(format!(
-                    "Enter a name with 1 to {MAX_PROFILE_NAME_CHARS} characters and no control characters."
+                    "Enter a valid name (up to {MAX_PROFILE_NAME_CHARS} characters)."
                 )))
             }
         }
@@ -424,9 +424,9 @@ fn success_page(fresh_sign_in_url: Option<&str>) -> Response {
     });
     message_page(
         StatusCode::OK,
-        "Your password is set",
-        "Your password is set",
-        "Sign in with your email and password.",
+        "Account created",
+        "Your owner account is ready",
+        "Sign in with your email and password to get started.",
         &action,
     )
 }
@@ -434,9 +434,9 @@ fn success_page(fresh_sign_in_url: Option<&str>) -> Response {
 fn refused_page() -> Response {
     message_page(
         StatusCode::BAD_REQUEST,
-        "Claim unavailable",
-        "This claim link is not valid",
-        "Check the link printed when Coral started, or sign in if an organization owner already exists.",
+        "Setup link invalid",
+        "This setup link isn't valid",
+        "Use the latest setup link from Coral's startup output. If an owner already exists, sign in instead.",
         "",
     )
 }
@@ -444,9 +444,9 @@ fn refused_page() -> Response {
 fn invalid_submission_page() -> Response {
     message_page(
         StatusCode::BAD_REQUEST,
-        "Claim unavailable",
-        "This form is invalid or expired",
-        "Open the claim link again to create the first organization owner.",
+        "Page expired",
+        "This page has expired",
+        "Open your setup link again to finish creating your owner account.",
         "",
     )
 }
@@ -454,9 +454,9 @@ fn invalid_submission_page() -> Response {
 fn unavailable_page(status: StatusCode) -> Response {
     message_page(
         status,
-        "Claim unavailable",
-        "Claim is unavailable",
-        "Try again in a moment.",
+        "Setup unavailable",
+        "Setup is temporarily unavailable",
+        "We couldn't finish creating your account. Try again in a moment.",
         "",
     )
 }
@@ -510,8 +510,8 @@ mod tests {
     const NOW: UnixNanos = UnixNanos::new(1_800_000_000 * 1_000_000_000);
     const WEB: &str = "https://reef.example.test";
     const PASSWORD: &str = "correct horse battery";
-    const CLAIM_LINK_REFUSED: &str = "This claim link is not valid";
-    const SUBMISSION_INVALID: &str = "This form is invalid or expired";
+    const CLAIM_LINK_REFUSED: &str = "This setup link isn&#39;t valid";
+    const SUBMISSION_INVALID: &str = "This page has expired";
 
     fn claim_value_from_url(claim_url: &str) -> String {
         let parsed = Url::parse(claim_url).expect("claim URL");
@@ -687,7 +687,10 @@ mod tests {
         );
         let done_html = post.text().await.expect("done HTML");
         assert_script_free_styled_html(&done_html, "done page");
-        assert!(done_html.contains("Your password is set"), "{done_html}");
+        assert!(
+            done_html.contains("Your owner account is ready"),
+            "{done_html}"
+        );
         assert!(
             done_html.contains(&format!("href=\"{WEB}/login?fresh=1\"")),
             "{done_html}"
@@ -771,7 +774,10 @@ mod tests {
         assert_eq!(post.status(), StatusCode::OK);
         let done_html = post.text().await.expect("done HTML");
         assert_script_free_styled_html(&done_html, "done page without web");
-        assert!(done_html.contains("Your password is set"), "{done_html}");
+        assert!(
+            done_html.contains("Your owner account is ready"),
+            "{done_html}"
+        );
         assert!(!done_html.contains("<a "), "{done_html}");
         assert_eq!(claim_rows(&fixture).await, expected_claim_delta(&before));
         assert!(matches!(
@@ -857,7 +863,7 @@ mod tests {
             ok.text()
                 .await
                 .expect("done")
-                .contains("Your password is set")
+                .contains("Your owner account is ready")
         );
         assert_eq!(claim_rows(&fixture).await, expected_claim_delta(&before));
 
@@ -914,7 +920,7 @@ mod tests {
                 .text()
                 .await
                 .expect("winner HTML")
-                .contains("Your password is set")
+                .contains("Your owner account is ready")
         );
         assert_refusal_page(loser, CLAIM_LINK_REFUSED, "concurrent loser").await;
         assert_eq!(server.first_owner_claim_url(), None);
@@ -1015,7 +1021,7 @@ mod tests {
                 "ada@example.test",
                 "Ada",
                 too_long_password.as_str(),
-                "at most 256 characters",
+                "256 characters or fewer",
                 "ada@example.test",
             ),
             (
@@ -1031,7 +1037,7 @@ mod tests {
                 "ada@example.test",
                 "   ",
                 PASSWORD,
-                "1 to 256 characters",
+                "up to 256 characters",
                 "ada@example.test",
             ),
         ] {
@@ -1074,7 +1080,7 @@ mod tests {
             ok.text()
                 .await
                 .expect("done")
-                .contains("Your password is set")
+                .contains("Your owner account is ready")
         );
         assert_eq!(claim_rows(&fixture).await, expected_claim_delta(&before));
 

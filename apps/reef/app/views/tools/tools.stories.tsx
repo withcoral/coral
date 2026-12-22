@@ -1107,7 +1107,13 @@ export const TreeSearchIndexFailureReason: Story = {
   ),
   play: async ({ canvasElement }) => {
     await userEvent.hover(within(canvasElement).getByText('Not in search', { exact: true }))
-    await waitFor(() => expect(screen.getByText(/Reason: Indexing took too long\./)).toBeVisible())
+    await waitFor(() =>
+      expect(
+        screen.getByText(
+          'Not searchable. Indexing took too long. Agents can still call these tools.',
+        ),
+      ).toBeVisible(),
+    )
   },
 }
 // Search has not finished indexing GitHub's active Generation yet.

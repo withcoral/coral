@@ -66,7 +66,9 @@ test("Device sign-in in a new tab connects an Agent's account while its page sta
         await approveDeviceInNewTab(page)
         await page.getByText('Account connected.', { exact: true }).waitFor()
         await page.getByRole('dialog').waitFor({ state: 'detached' })
-        await page.getByRole('link', { name: 'Manage account for device', exact: true }).waitFor()
+        await page
+          .getByRole('link', { name: 'Manage account for Device records', exact: true })
+          .waitFor()
         // The agent's page never left for the authorization page.
         expect(decodeURIComponent(new URL(page.url()).pathname)).toBe(`/${agent}`)
         expect((await inspect()).account!.state).toBe(ProviderAccountState.READY)

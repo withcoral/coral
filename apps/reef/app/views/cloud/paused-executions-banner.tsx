@@ -27,7 +27,7 @@ export function PausedExecutionsBanner({
     reason === 'payment_required' ? (
       <Banner
         variant="error"
-        title="Program runs are paused: payment required"
+        title="Runs are paused until you update your payment method"
         action={
           organizationOwner ? (
             <BillingPortalForm action={settingsPath.organizationBilling} csrf={form.csrf} size="32">
@@ -37,13 +37,13 @@ export function PausedExecutionsBanner({
         }
       >
         {organizationOwner
-          ? 'Update your payment method in Stripe to resume program runs.'
-          : 'Ask an organization owner to update the payment method in Billing & Usage.'}
+          ? 'To resume runs, update your payment method in Stripe.'
+          : 'To resume runs, ask an organization owner to update the payment method in Billing & usage.'}
       </Banner>
     ) : (
       <Banner
         variant="warning"
-        title="Program runs are paused: monthly overage limit reached"
+        title="Runs are paused because you reached your monthly overage limit"
         action={
           organizationOwner ? (
             <Button.InternalLink
@@ -57,8 +57,8 @@ export function PausedExecutionsBanner({
         }
       >
         {organizationOwner
-          ? 'Increase or remove your monthly overage limit to resume program runs.'
-          : 'Ask an organization owner to increase or remove the monthly overage limit.'}
+          ? 'To resume runs, raise or remove your monthly overage limit.'
+          : 'To resume runs, ask an organization owner to raise or remove the monthly overage limit.'}
       </Banner>
     )
 

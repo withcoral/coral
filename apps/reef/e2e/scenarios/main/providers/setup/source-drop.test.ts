@@ -20,7 +20,7 @@ async function dropFile(page: Page, name: string, contents: string, size?: numbe
   )
   try {
     await page
-      .getByText('Drop an OpenAPI document here, up to 64 MiB.', { exact: true })
+      .getByText('Drop an OpenAPI document here, up to 64 MB.', { exact: true })
       .dispatchEvent('drop', { dataTransfer: transfer })
   } finally {
     await transfer.dispose()
@@ -80,7 +80,7 @@ test('OpenAPI drops submit the native document file and source choices stay cons
     await step('Dropped files retain the OpenAPI size validation', async () => {
       await dropFile(page, 'oversized.json', '', 64 * 1024 * 1024 + 1)
       await page.getByRole('button', { name: 'Read', exact: true }).click()
-      await page.getByText('Choose a file up to 64 MiB.', { exact: true }).waitFor()
+      await page.getByText('Choose a file up to 64 MB.', { exact: true }).waitFor()
       expect(
         await page.getByLabel('OpenAPI file', { exact: true }).getAttribute('aria-invalid'),
       ).toBe('true')

@@ -48,7 +48,7 @@ test.each([
       ['Members', '/organization/members'],
       ['Workspaces', '/organization/workspaces'],
       ['Secret stores', '/organization/secret-stores'],
-      ['Billing & Usage', '/organization/billing'],
+      ['Billing & usage', '/organization/billing'],
       ['Usage data', '/usage-data'],
     ],
   ],

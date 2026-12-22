@@ -54,7 +54,7 @@ async function consentRead(api: Api, workspace: string): Promise<SubAgentConsent
     const [, problem] = failureReason(
       error,
       '',
-      'The organization has no model for the sub-agent now. Reload the page.',
+      'No sub-agent model is configured for this organization. Reload the page.',
     )
     return { model: null, problem }
   }
@@ -81,14 +81,14 @@ export async function action({ request, context, params }: Route.ActionArgs) {
       return data(
         {
           error:
-            'The model changed after you opened this dialog. Read the new values before you turn on the sub-agent.',
+            'The model settings changed. Review the updated details before turning on the sub-agent.',
         },
         { status: 409 },
       )
     return actionFailure(
       error,
-      'Coral could not turn on the sub-agent. ',
-      'This workspace does not have the tool now. Reload the page.',
+      "Couldn't turn on the sub-agent. ",
+      'This tool is no longer available in this workspace. Reload the page.',
     )
   }
 }
