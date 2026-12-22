@@ -243,11 +243,11 @@ const SEARCH_PARAMETERS: &str = r#"{
       "minimum": 0
     },
     "paths": {
-      "description": "1 to 10 complete call paths whose declarations to read. Pass it without query, provider, limit and offset.",
+      "description": "1 to 32 complete call paths whose declarations to read. Pass it without query, provider, limit and offset.",
       "type": "array",
       "items": { "type": "string", "maxLength": 1024 },
       "minItems": 1,
-      "maxItems": 10
+      "maxItems": 32
     },
     "types": {
       "description": "Type names from the declaration of the one path in paths, returned whole instead of the declaration.",
