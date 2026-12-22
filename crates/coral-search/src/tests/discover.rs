@@ -5,7 +5,15 @@
 
 use super::index::CapturedLogs;
 use super::{TestModules, TracerScope};
-use crate::{Discovery, DiscoveryRequest, EntityKind, Error, ExactLookup, ExactPaths};
+use crate::retriever::{
+    EntityRetriever, LexicalReason, QueryRequest, RequestContext, VisibilitySnapshot, begin_query,
+    end_query,
+};
+use crate::suggestion::{SUGGESTIONS_MAX, suggestions as suggest};
+use crate::{
+    Discovery, DiscoveryRequest, EntityKind, Error, ExactLookup, ExactPaths, ProviderCallRoot,
+    ProviderFilter, query_terms,
+};
 use coral_catalog::{SEARCH_PATH_MAX_BYTES, SEARCH_PATHS_MAX, ToolKey};
 use coral_policy::{ToolAccessState, ToolPolicyTarget};
 use coral_test_support::{change, trace};
@@ -14,6 +22,7 @@ use coral_tools::{
     PrivateToolSave,
 };
 use coral_workspace::AuthenticatedPrincipal;
+use serde_json::json;
 
 async fn look_up(fixture: &TestModules, scope: &TracerScope, paths: &[&str]) -> ExactLookup {
     let paths = ExactPaths::new(paths.iter().map(ToString::to_string).collect(), Vec::new())
@@ -31,6 +40,25 @@ async fn look_up(fixture: &TestModules, scope: &TracerScope, paths: &[&str]) -> 
         panic!("paths return an exact lookup: {found:?}");
     };
     lookup
+}
+
+/// [`look_up`], and the statements it sent.
+async fn counted_look_up(
+    fixture: &TestModules,
+    scope: &TracerScope,
+    paths: &[&str],
+) -> (ExactLookup, u64) {
+    let before = fixture.fixture.statements_sent();
+    let lookup = look_up(fixture, scope, paths).await;
+    (lookup, fixture.fixture.statements_sent() - before)
+}
+
+fn missing_paths(lookup: &ExactLookup) -> Vec<&str> {
+    lookup
+        .missing()
+        .iter()
+        .map(crate::MissingPath::call_path)
+        .collect()
 }
 
 // Catches: a lookup that fails as a whole for one path it cannot describe,
@@ -56,14 +84,7 @@ async fn a_lookup_describes_each_path_it_can_and_reports_the_rest_missing_in_ord
     .await;
 
     assert_eq!(lookup.descriptions(), [tool, function.clone()]);
-    assert_eq!(
-        lookup
-            .missing()
-            .iter()
-            .map(crate::MissingPath::call_path)
-            .collect::<Vec<_>>(),
-        [absent, malformed]
-    );
+    assert_eq!(missing_paths(&lookup), [absent, malformed]);
 
     fixture
         .policies
@@ -81,14 +102,7 @@ async fn a_lookup_describes_each_path_it_can_and_reports_the_rest_missing_in_ord
     )
     .await;
     assert_eq!(lookup.descriptions(), [function]);
-    assert_eq!(
-        lookup
-            .missing()
-            .iter()
-            .map(crate::MissingPath::call_path)
-            .collect::<Vec<_>>(),
-        [TracerScope::TOOL]
-    );
+    assert_eq!(missing_paths(&lookup), [TracerScope::TOOL]);
 }
 
 // Catches: a lookup bound that the Built-in Tool's contract states but the
@@ -513,4 +527,204 @@ async fn a_missing_private_path_names_the_callers_own_nearest_private_tools() {
         ],
         "only the caller's own Private Tools, never the Agent's"
     );
+}
+
+// Catches: a missing path under a Call Root the caller cannot search that
+// reads anything of its own, such as a check of every Provider.
+#[tokio::test]
+async fn missing_paths_under_unknown_call_roots_share_every_read() {
+    let fixture = TestModules::new().await;
+    let scope = TracerScope::new(&fixture).await;
+    let paths = (0..SEARCH_PATHS_MAX)
+        .map(|index| format!("coral.providers.absent_{index}.getForecast"))
+        .collect::<Vec<_>>();
+    let paths = paths.iter().map(String::as_str).collect::<Vec<_>>();
+
+    let (_one, one_sent) =
+        counted_look_up(&fixture, &scope, &["coral.providers.absent_0.getForecast"]).await;
+    let (all, all_sent) = counted_look_up(&fixture, &scope, &paths).await;
+
+    assert_eq!(missing_paths(&all), paths);
+    assert_eq!(all_sent, one_sent);
+}
+
+// Catches: a found path that reads the policy or its Provider again.
+#[tokio::test]
+async fn found_paths_share_the_policy_and_provider_reads() {
+    let fixture = TestModules::new().await;
+    let scope = TracerScope::new(&fixture).await;
+    for (path, at) in [("batch.one", 40), ("batch.two", 41), ("batch.three", 42)] {
+        fixture
+            .save_private_tool(
+                &scope.principal,
+                &scope.workspace_id,
+                path,
+                "Batch lookup fixture",
+                at,
+            )
+            .await;
+    }
+    let document = json!({
+        "openapi": "3.0.3",
+        "info": { "title": "Batch", "version": "1" },
+        "servers": [{ "url": "https://batch.example.test" }],
+        "paths": {
+            "/one": { "get": { "operationId": "one", "responses": { "200": { "description": "One" } } } },
+            "/two": { "get": { "operationId": "two", "responses": { "200": { "description": "Two" } } } },
+            "/three": { "get": { "operationId": "three", "responses": { "200": { "description": "Three" } } } }
+        }
+    });
+    fixture
+        .publish_openapi(
+            &scope.user,
+            &scope.workspace_id,
+            &document.to_string(),
+            "batch",
+            43,
+        )
+        .await;
+
+    // Each further path reads only its own Tool: one row for a Private Tool;
+    // for a Provider Tool, its Generation's credential contract and its row.
+    for (root, own_reads) in [("coral.private.batch", 1), ("coral.providers.batch", 2)] {
+        let paths = ["one", "two", "three"].map(|name| format!("{root}.{name}"));
+        let paths = paths.each_ref().map(String::as_str);
+
+        let (_found, one_sent) = counted_look_up(&fixture, &scope, &paths[..1]).await;
+        let (_found, two_sent) = counted_look_up(&fixture, &scope, &paths[..2]).await;
+        let (found, three_sent) = counted_look_up(&fixture, &scope, &paths).await;
+
+        assert_eq!(found.descriptions().len(), paths.len(), "{root}");
+        assert_eq!(two_sent - one_sent, own_reads, "{root}");
+        assert_eq!(three_sent - two_sent, own_reads, "{root}");
+    }
+}
+
+/// The statements that a query of `words` under `filter` sends. A query of no
+/// words sends only the owners' reads.
+async fn counted_query(
+    fixture: &TestModules,
+    transaction: &mut coral_db::Transaction<'_>,
+    context: RequestContext<'_>,
+    tools: &dyn EntityRetriever,
+    filter: &ProviderFilter,
+    words: &str,
+    visibility: &mut VisibilitySnapshot,
+) -> u64 {
+    let before = fixture.fixture.statements_sent();
+    let _answer = tools
+        .query(
+            transaction,
+            context,
+            &QueryRequest {
+                terms: &query_terms(words),
+                vector: Err(LexicalReason::Disabled),
+                provider_filter: filter,
+                window: SUGGESTIONS_MAX * 2,
+            },
+            visibility,
+        )
+        .await
+        .unwrap();
+    fixture.fixture.statements_sent() - before
+}
+
+// Catches: a missing path under a Call Root the caller searches that reads
+// the policy, the Providers, the Authored Tools or the active Generations
+// again to list or to rank the paths near it.
+#[tokio::test]
+async fn missing_paths_under_one_call_root_share_the_owners_reads() {
+    let fixture = TestModules::new().await;
+    let scope = TracerScope::new(&fixture).await;
+    fixture.converge().await;
+    let search = &fixture.search;
+    let sent = || fixture.fixture.statements_sent();
+    let mut transaction = search.database.begin_read_snapshot().await.unwrap();
+    let authority = search
+        .authorize(&mut transaction, &scope.principal, &scope.workspace_id)
+        .await
+        .unwrap();
+    let context = RequestContext {
+        actor: &scope.principal,
+        authority: &authority,
+        workspace_id: &scope.workspace_id,
+    };
+    let before = sent();
+    begin_query(&mut transaction).await.unwrap();
+    end_query(&mut transaction).await.unwrap();
+    let savepoint = sent() - before;
+
+    // Ranking Private Tools also reads the active Generations.
+    for (kind, written, words, ranking_reads) in [
+        (
+            EntityKind::ProviderTool,
+            "coral.providers.weather.getForecasts",
+            "get forecasts",
+            0,
+        ),
+        (
+            EntityKind::PrivateTool,
+            "coral.private.internal.formatForecasts",
+            "internal format forecasts",
+            1,
+        ),
+    ] {
+        let (call_root, _relative) = ProviderCallRoot::split_call_path(written).unwrap();
+        let filter = ProviderFilter::one(&call_root);
+        let tools = search
+            .retrievers
+            .iter()
+            .find(|retriever| retriever.kind() == kind)
+            .unwrap()
+            .as_ref();
+        let mut visibility = VisibilitySnapshot::default();
+        let mut query = async |words, visibility: &mut VisibilitySnapshot| {
+            counted_query(
+                &fixture,
+                &mut transaction,
+                context,
+                tools,
+                &filter,
+                words,
+                visibility,
+            )
+            .await
+        };
+
+        let owners = query("", &mut visibility).await;
+        assert!(owners > 0, "{written}");
+        assert_eq!(query("", &mut visibility).await, 0, "{written}");
+        let cold_query = query(words, &mut VisibilitySnapshot::default()).await;
+        let first_query = query(words, &mut visibility).await;
+        assert_eq!(first_query + owners, cold_query, "{written}");
+        let warm_query = query(words, &mut visibility).await;
+        assert_eq!(warm_query + ranking_reads, first_query, "{written}");
+
+        let before = sent();
+        tools
+            .list(&mut transaction, context, &filter, &mut visibility)
+            .await
+            .unwrap();
+        let warm_list = sent() - before;
+
+        // The first missing path lists the Call Root; the next one only ranks.
+        for listed in [warm_list, 0] {
+            let before = sent();
+            let near = suggest(
+                &mut transaction,
+                context,
+                &search.retrievers,
+                &mut visibility,
+                written,
+            )
+            .await
+            .unwrap();
+            assert_eq!(near.len(), 1, "{written}: {near:?}");
+            assert_eq!(
+                sent() - before,
+                listed + savepoint + warm_query,
+                "{written}"
+            );
+        }
+    }
 }

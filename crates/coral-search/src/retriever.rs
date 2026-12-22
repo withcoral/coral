@@ -21,9 +21,11 @@ pub(crate) mod vector_list;
 pub(crate) use repository::{abandon_query, begin_query, end_query};
 pub(crate) use vector_list::{Distance, LexicalReason, Semantic};
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use coral_catalog::AuthoredToolKind;
 use coral_db::Transaction;
 use coral_policy::ExactToolRules;
 use coral_provider::ActiveProvider;
@@ -31,8 +33,8 @@ use coral_tools::AuthoredToolSearchMaterial;
 use coral_workspace::{AuthenticatedPrincipal, PrincipalWorkspaceEvidence, WorkspaceId};
 
 use crate::{
-    CallPath, EntityKind, Error, ExactAuthoringDescription, ProviderFilter, RetrieverCoverage,
-    SearchHit,
+    CallPath, EntityKind, Error, ExactAuthoringDescription, ProviderCallRoot, ProviderFilter,
+    RetrieverCoverage, SearchHit,
 };
 
 /// The request one retriever call serves: who asks, and in which Workspace.
@@ -67,7 +69,7 @@ pub(crate) struct ToolRef {
 /// Private Tools or a Shared Tool of the Workspace.
 #[derive(Clone)]
 pub(crate) struct AuthoredToolRef {
-    material: AuthoredToolSearchMaterial,
+    material: Arc<AuthoredToolSearchMaterial>,
     call_path: CallPath,
 }
 
@@ -207,6 +209,147 @@ pub(crate) enum Hydrated {
     Unreadable,
 }
 
+/// What one caller can see in one Workspace, as one read snapshot holds it:
+/// the exact rules, the Active Providers and which of them the caller
+/// discovers, the Authored Tools the caller can call, and what suggesting and
+/// ranking them needs. Every retriever call of one request shares it. Each part
+/// is read on first use and kept, so it holds for that read snapshot and one
+/// [`RequestContext`] only.
+#[derive(Default)]
+pub(crate) struct VisibilitySnapshot {
+    rules: Option<Arc<ExactToolRules>>,
+    /// Each Active Provider, and whether the caller discovers it once checked.
+    active_providers: Option<Vec<(Arc<ActiveProvider>, Option<bool>)>>,
+    authored_providers: HashMap<AuthoredToolKind, Option<Arc<coral_provider::Provider>>>,
+    authored_tools: HashMap<AuthoredToolKind, Arc<[Arc<AuthoredToolSearchMaterial>]>>,
+    /// The active Generation of every Provider, disabled ones included.
+    generations: Option<Arc<[String]>>,
+    /// Every Call Path listed under a Call Root. `suggestion` fills it.
+    pub(crate) suggestion_paths: HashMap<ProviderCallRoot, Arc<[CallPath]>>,
+}
+
+impl VisibilitySnapshot {
+    /// The Workspace's exact Tool policy rules.
+    pub(crate) async fn rules(
+        &mut self,
+        transaction: &mut Transaction<'_>,
+        workspace_id: &WorkspaceId,
+    ) -> Result<Arc<ExactToolRules>, Error> {
+        if let Some(rules) = &self.rules {
+            return Ok(Arc::clone(rules));
+        }
+        let rules = Arc::new(
+            coral_policy::exact_tool_rules_in_transaction(transaction, workspace_id).await?,
+        );
+        self.rules = Some(Arc::clone(&rules));
+        Ok(rules)
+    }
+
+    /// The Workspace's Active Providers that are ready for the caller, cut to
+    /// the Call Root filter. Checks only the Providers the filter names. Reads
+    /// no Tool catalog, apart from the Built-in Provider's Tool identities
+    /// that reach is decided on.
+    pub(crate) async fn visible_providers(
+        &mut self,
+        transaction: &mut Transaction<'_>,
+        context: RequestContext<'_>,
+        provider_filter: &ProviderFilter,
+    ) -> Result<Vec<Arc<ActiveProvider>>, Error> {
+        let providers = match &mut self.active_providers {
+            Some(providers) => providers,
+            None => self.active_providers.insert(
+                coral_provider::active_providers_in_transaction(transaction, context.workspace_id)
+                    .await?
+                    .into_iter()
+                    .map(|provider| (Arc::new(provider), None))
+                    .collect(),
+            ),
+        };
+        let mut visible = Vec::new();
+        for (provider, discoverable) in providers {
+            if !provider_filter.admits(provider.provider().call_root()) {
+                continue;
+            }
+            let discoverable = if let Some(known) = *discoverable {
+                known
+            } else {
+                // Boxed: the check's future is large, and every caller of
+                // this method would hold it.
+                *discoverable.insert(
+                    Box::pin(coral_provider::account::discoverable_in_transaction(
+                        transaction,
+                        provider,
+                        context.actor.principal(),
+                        context.authority,
+                    ))
+                    .await?,
+                )
+            };
+            if discoverable {
+                visible.push(Arc::clone(provider));
+            }
+        }
+        Ok(visible)
+    }
+
+    /// The Active Provider at `call_root`, when it is ready for the caller.
+    pub(crate) async fn visible_provider(
+        &mut self,
+        transaction: &mut Transaction<'_>,
+        context: RequestContext<'_>,
+        call_root: &ProviderCallRoot,
+    ) -> Result<Option<Arc<ActiveProvider>>, Error> {
+        Ok(self
+            .visible_providers(transaction, context, &ProviderFilter::one(call_root))
+            .await?
+            .into_iter()
+            .next())
+    }
+
+    /// The active Generation ids of the Workspace's Providers, disabled ones
+    /// included.
+    async fn generations(
+        &mut self,
+        transaction: &mut Transaction<'_>,
+        workspace_id: &WorkspaceId,
+    ) -> Result<Arc<[String]>, Error> {
+        if let Some(generations) = &self.generations {
+            return Ok(Arc::clone(generations));
+        }
+        let generations = coral_provider::workspace_active_generations_in_transaction(
+            transaction,
+            workspace_id,
+            None,
+        )
+        .await?
+        .iter()
+        .map(|generation| generation.generation_id().to_string())
+        .collect::<Arc<[_]>>();
+        self.generations = Some(Arc::clone(&generations));
+        Ok(generations)
+    }
+
+    /// The Workspace's Provider of the Authored Tools of `kind`, `None` while
+    /// an Owner disables it.
+    pub(crate) async fn authored_provider(
+        &mut self,
+        transaction: &mut Transaction<'_>,
+        workspace_id: &WorkspaceId,
+        kind: AuthoredToolKind,
+    ) -> Result<Option<Arc<coral_provider::Provider>>, Error> {
+        if let Some(provider) = self.authored_providers.get(&kind) {
+            return Ok(provider.clone());
+        }
+        let provider =
+            coral_provider::authored_tool_provider_in_transaction(transaction, workspace_id, kind)
+                .await?
+                .filter(|provider| provider.state() == coral_provider::ProviderState::Active)
+                .map(Arc::new);
+        self.authored_providers.insert(kind, provider.clone());
+        Ok(provider)
+    }
+}
+
 /// Reads one Search Entity kind for Universal Search.
 #[async_trait]
 pub(crate) trait EntityRetriever: Send + Sync {
@@ -220,6 +363,7 @@ pub(crate) trait EntityRetriever: Send + Sync {
         transaction: &mut Transaction<'_>,
         context: RequestContext<'_>,
         provider_filter: &ProviderFilter,
+        visibility: &mut VisibilitySnapshot,
     ) -> Result<Listing, Error>;
 
     /// Applies the owners' visibility rules, runs this kind's ranked
@@ -229,6 +373,7 @@ pub(crate) trait EntityRetriever: Send + Sync {
         transaction: &mut Transaction<'_>,
         context: RequestContext<'_>,
         request: &QueryRequest<'_>,
+        visibility: &mut VisibilitySnapshot,
     ) -> Result<Answer, QueryError>;
 
     /// One page item from the entity's payload, in the same snapshot. The
@@ -247,6 +392,7 @@ pub(crate) trait EntityRetriever: Send + Sync {
         transaction: &mut Transaction<'_>,
         context: RequestContext<'_>,
         call_path: &CallPath,
+        visibility: &mut VisibilitySnapshot,
     ) -> Result<Option<ExactAuthoringDescription>, Error>;
 }
 

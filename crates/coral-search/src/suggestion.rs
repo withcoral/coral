@@ -12,10 +12,10 @@ use coral_db::Transaction;
 use coral_telemetry::safe;
 
 use crate::retriever::{
-    EntityRetriever, LexicalReason, QueryError, QueryRequest, RequestContext, abandon_query,
-    begin_query, end_query,
+    EntityRetriever, LexicalReason, QueryError, QueryRequest, RequestContext, VisibilitySnapshot,
+    abandon_query, begin_query, end_query,
 };
-use crate::{EntityKind, Error, ProviderCallRoot, ProviderFilter, query_terms};
+use crate::{CallPath, EntityKind, Error, ProviderCallRoot, ProviderFilter, query_terms};
 
 /// The most Call Paths one missing path names.
 pub const SUGGESTIONS_MAX: usize = 3;
@@ -44,6 +44,7 @@ pub(crate) async fn suggestions(
     transaction: &mut Transaction<'_>,
     context: RequestContext<'_>,
     retrievers: &[Arc<dyn EntityRetriever>],
+    visibility: &mut VisibilitySnapshot,
     written: &str,
 ) -> Result<Vec<String>, Error> {
     let Some((call_root, relative_path)) = ProviderCallRoot::split_call_path(written) else {
@@ -60,19 +61,15 @@ pub(crate) async fn suggestions(
     let Some(tools) = retrievers.iter().find(|retriever| retriever.kind() == kind) else {
         return Ok(Vec::new());
     };
-    let listing = match tools
-        .list(transaction, context, &ProviderFilter::one(&call_root))
-        .await
-    {
-        Ok(listing) => listing,
-        Err(Error::UnknownProviderCallRoot { .. }) => return Ok(Vec::new()),
-        Err(error) => return Err(error),
+    let Some(listed) =
+        listed_paths(transaction, context, tools.as_ref(), &call_root, visibility).await?
+    else {
+        return Ok(Vec::new());
     };
     let leaf = leaf_words(relative_path);
-    let mut exact = listing
-        .entities
+    let mut exact = listed
         .iter()
-        .map(|entity| entity.call_path().as_str())
+        .map(CallPath::as_str)
         .filter(|path| {
             *path != written
                 && ProviderCallRoot::split_call_path(path)
@@ -104,6 +101,7 @@ pub(crate) async fn suggestions(
                 provider_filter: &provider_filter,
                 window: SUGGESTIONS_MAX * 2,
             },
+            visibility,
         )
         .await
     {
@@ -143,6 +141,41 @@ pub(crate) async fn suggestions(
         }
     }
     Ok(suggested)
+}
+
+/// The Call Path of every Entity that `tools` lists under `call_root`, listed
+/// once per request. `None` when the caller cannot search the root.
+async fn listed_paths(
+    transaction: &mut Transaction<'_>,
+    context: RequestContext<'_>,
+    tools: &dyn EntityRetriever,
+    call_root: &ProviderCallRoot,
+    visibility: &mut VisibilitySnapshot,
+) -> Result<Option<Arc<[CallPath]>>, Error> {
+    if let Some(listed) = visibility.suggestion_paths.get(call_root) {
+        return Ok(Some(Arc::clone(listed)));
+    }
+    let listed = match tools
+        .list(
+            transaction,
+            context,
+            &ProviderFilter::one(call_root),
+            visibility,
+        )
+        .await
+    {
+        Ok(listing) => listing
+            .entities
+            .iter()
+            .map(|entity| entity.call_path().clone())
+            .collect::<Arc<[_]>>(),
+        Err(Error::UnknownProviderCallRoot { .. }) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    visibility
+        .suggestion_paths
+        .insert(call_root.clone(), Arc::clone(&listed));
+    Ok(Some(listed))
 }
 
 /// The distinct words of a Call Path's last segment, without filler words.
