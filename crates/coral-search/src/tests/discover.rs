@@ -6,7 +6,7 @@
 use super::index::CapturedLogs;
 use super::{TestModules, TracerScope};
 use crate::retriever::{
-    EntityRetriever, LexicalReason, QueryRequest, RequestCache, RequestContext, begin_query,
+    EntityRetriever, LexicalReason, QueryRequest, RequestContext, VisibilitySnapshot, begin_query,
     end_query,
 };
 use crate::suggestion::{SUGGESTIONS_MAX, suggestions as suggest};
@@ -609,7 +609,7 @@ async fn counted_query(
     tools: &dyn EntityRetriever,
     filter: &ProviderFilter,
     words: &str,
-    cache: &mut RequestCache,
+    visibility: &mut VisibilitySnapshot,
 ) -> u64 {
     let before = fixture.fixture.statements_sent();
     let _answer = tools
@@ -622,7 +622,7 @@ async fn counted_query(
                 provider_filter: filter,
                 window: SUGGESTIONS_MAX * 2,
             },
-            cache,
+            visibility,
         )
         .await
         .unwrap();
@@ -677,8 +677,8 @@ async fn missing_paths_under_one_call_root_share_the_owners_reads() {
             .find(|retriever| retriever.kind() == kind)
             .unwrap()
             .as_ref();
-        let mut cache = RequestCache::default();
-        let mut query = async |words, cache: &mut RequestCache| {
+        let mut visibility = VisibilitySnapshot::default();
+        let mut query = async |words, visibility: &mut VisibilitySnapshot| {
             counted_query(
                 &fixture,
                 &mut transaction,
@@ -686,23 +686,23 @@ async fn missing_paths_under_one_call_root_share_the_owners_reads() {
                 tools,
                 &filter,
                 words,
-                cache,
+                visibility,
             )
             .await
         };
 
-        let owners = query("", &mut cache).await;
+        let owners = query("", &mut visibility).await;
         assert!(owners > 0, "{written}");
-        assert_eq!(query("", &mut cache).await, 0, "{written}");
-        let cold_query = query(words, &mut RequestCache::default()).await;
-        let first_query = query(words, &mut cache).await;
+        assert_eq!(query("", &mut visibility).await, 0, "{written}");
+        let cold_query = query(words, &mut VisibilitySnapshot::default()).await;
+        let first_query = query(words, &mut visibility).await;
         assert_eq!(first_query + owners, cold_query, "{written}");
-        let warm_query = query(words, &mut cache).await;
+        let warm_query = query(words, &mut visibility).await;
         assert_eq!(warm_query + ranking_reads, first_query, "{written}");
 
         let before = sent();
         tools
-            .list(&mut transaction, context, &filter, &mut cache)
+            .list(&mut transaction, context, &filter, &mut visibility)
             .await
             .unwrap();
         let warm_list = sent() - before;
@@ -714,7 +714,7 @@ async fn missing_paths_under_one_call_root_share_the_owners_reads() {
                 &mut transaction,
                 context,
                 &search.retrievers,
-                &mut cache,
+                &mut visibility,
                 written,
             )
             .await

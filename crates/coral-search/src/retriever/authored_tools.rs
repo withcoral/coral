@@ -29,8 +29,8 @@ use super::repository;
 use super::vector_list::{self, Merged, VectorList};
 use super::{
     Answer, AuthoredToolRef, EntityRef, EntityRetriever, Hydrated, LexicalReason, Listing, Mark,
-    QueryError, QueryRequest, RequestCache, RequestContext, RetrievalError, Semantic, WindowEntry,
-    count,
+    QueryError, QueryRequest, RequestContext, RetrievalError, Semantic, VisibilitySnapshot,
+    WindowEntry, count,
 };
 use crate::hit::{HitMaterial, hit_text};
 use crate::signature::Callable;
@@ -72,10 +72,10 @@ impl EntityRetriever for AuthoredToolRetriever {
         transaction: &mut Transaction<'_>,
         context: RequestContext<'_>,
         _provider_filter: &ProviderFilter,
-        cache: &mut RequestCache,
+        visibility: &mut VisibilitySnapshot,
     ) -> Result<Listing, Error> {
         let entities = self
-            .current(transaction, context, cache)
+            .current(transaction, context, visibility)
             .await?
             .iter()
             .cloned()
@@ -92,9 +92,9 @@ impl EntityRetriever for AuthoredToolRetriever {
         transaction: &mut Transaction<'_>,
         context: RequestContext<'_>,
         request: &QueryRequest<'_>,
-        cache: &mut RequestCache,
+        visibility: &mut VisibilitySnapshot,
     ) -> Result<Answer, QueryError> {
-        let tools = self.current(transaction, context, cache).await?;
+        let tools = self.current(transaction, context, visibility).await?;
         let current = tools
             .iter()
             .map(|tool| (tool.id().clone(), tool))
@@ -171,7 +171,7 @@ impl EntityRetriever for AuthoredToolRetriever {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect::<Vec<_>>();
-        let rare = rare_path_words(transaction, context.workspace_id, &asked, cache).await?;
+        let rare = rare_path_words(transaction, context.workspace_id, &asked, visibility).await?;
         let window = marked
             .into_iter()
             .map(|(entry, words)| window_entry(entry, &words, &rare, &current))
@@ -233,7 +233,7 @@ impl EntityRetriever for AuthoredToolRetriever {
         transaction: &mut Transaction<'_>,
         context: RequestContext<'_>,
         call_path: &CallPath,
-        cache: &mut RequestCache,
+        visibility: &mut VisibilitySnapshot,
     ) -> Result<Option<ExactAuthoringDescription>, Error> {
         let Some(path) = call_path.authored_tool_path(self.kind) else {
             return Ok(None);
@@ -248,7 +248,8 @@ impl EntityRetriever for AuthoredToolRetriever {
         else {
             return Ok(None);
         };
-        let Some(policy) = AuthoredToolPolicy::load(transaction, context, self.kind, cache).await?
+        let Some(policy) =
+            AuthoredToolPolicy::load(transaction, context, self.kind, visibility).await?
         else {
             return Ok(None);
         };
@@ -284,12 +285,13 @@ impl AuthoredToolRetriever {
         &self,
         transaction: &mut Transaction<'_>,
         context: RequestContext<'_>,
-        cache: &mut RequestCache,
+        visibility: &mut VisibilitySnapshot,
     ) -> Result<Arc<[Arc<AuthoredToolSearchMaterial>]>, Error> {
-        if let Some(tools) = cache.authored_tools.get(&self.kind) {
+        if let Some(tools) = visibility.authored_tools.get(&self.kind) {
             return Ok(Arc::clone(tools));
         }
-        let Some(policy) = AuthoredToolPolicy::load(transaction, context, self.kind, cache).await?
+        let Some(policy) =
+            AuthoredToolPolicy::load(transaction, context, self.kind, visibility).await?
         else {
             return Ok(Arc::default());
         };
@@ -307,7 +309,9 @@ impl AuthoredToolRetriever {
         })
         .map(Arc::new)
         .collect::<Arc<[_]>>();
-        cache.authored_tools.insert(self.kind, Arc::clone(&tools));
+        visibility
+            .authored_tools
+            .insert(self.kind, Arc::clone(&tools));
         Ok(tools)
     }
 }
@@ -471,12 +475,12 @@ async fn rare_path_words(
     transaction: &mut Transaction<'_>,
     workspace_id: &WorkspaceId,
     words: &[&str],
-    cache: &mut RequestCache,
+    visibility: &mut VisibilitySnapshot,
 ) -> Result<HashSet<String>, QueryError> {
     if words.is_empty() {
         return Ok(HashSet::new());
     }
-    let generations = cache.generations(transaction, workspace_id).await?;
+    let generations = visibility.generations(transaction, workspace_id).await?;
     let counts = repository::path_word_counts(transaction, workspace_id, &generations, words)
         .await
         .map_err(QueryError::retrieval)?;
@@ -511,9 +515,9 @@ impl AuthoredToolPolicy {
         transaction: &mut Transaction<'_>,
         context: RequestContext<'_>,
         kind: AuthoredToolKind,
-        cache: &mut RequestCache,
+        visibility: &mut VisibilitySnapshot,
     ) -> Result<Option<Self>, Error> {
-        let Some(provider) = cache
+        let Some(provider) = visibility
             .authored_provider(transaction, context.workspace_id, kind)
             .await?
         else {
@@ -522,7 +526,7 @@ impl AuthoredToolPolicy {
         Ok(Some(Self {
             kind,
             provider,
-            rules: cache.rules(transaction, context.workspace_id).await?,
+            rules: visibility.rules(transaction, context.workspace_id).await?,
             caller: coral_policy::PrivateToolOwner::of(
                 context.actor.principal().kind(),
                 context.authority.effective_user_role(),

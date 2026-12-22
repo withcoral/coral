@@ -209,12 +209,14 @@ pub(crate) enum Hydrated {
     Unreadable,
 }
 
-/// The owners' answers that every retriever call of one request shares: the
-/// Workspace's exact rules, its Active Providers and which of them the caller
-/// discovers, and the Authored Tools the caller can call. Each is read at most
-/// once. It holds for one read snapshot and one [`RequestContext`] only.
+/// What one caller can see in one Workspace, as one read snapshot holds it:
+/// the exact rules, the Active Providers and which of them the caller
+/// discovers, the Authored Tools the caller can call, and what suggesting and
+/// ranking them needs. Every retriever call of one request shares it. Each part
+/// is read on first use and kept, so it holds for that read snapshot and one
+/// [`RequestContext`] only.
 #[derive(Default)]
-pub(crate) struct RequestCache {
+pub(crate) struct VisibilitySnapshot {
     rules: Option<Arc<ExactToolRules>>,
     /// Each Active Provider, and whether the caller discovers it once checked.
     active_providers: Option<Vec<(Arc<ActiveProvider>, Option<bool>)>>,
@@ -226,7 +228,7 @@ pub(crate) struct RequestCache {
     pub(crate) suggestion_paths: HashMap<ProviderCallRoot, Arc<[CallPath]>>,
 }
 
-impl RequestCache {
+impl VisibilitySnapshot {
     /// The Workspace's exact Tool policy rules.
     pub(crate) async fn rules(
         &mut self,
@@ -271,8 +273,8 @@ impl RequestCache {
             let discoverable = if let Some(known) = *discoverable {
                 known
             } else {
-                // Boxed: the check's future is large, and every caller of the
-                // cache would hold it.
+                // Boxed: the check's future is large, and every caller of
+                // this method would hold it.
                 *discoverable.insert(
                     Box::pin(coral_provider::account::discoverable_in_transaction(
                         transaction,
@@ -361,7 +363,7 @@ pub(crate) trait EntityRetriever: Send + Sync {
         transaction: &mut Transaction<'_>,
         context: RequestContext<'_>,
         provider_filter: &ProviderFilter,
-        cache: &mut RequestCache,
+        visibility: &mut VisibilitySnapshot,
     ) -> Result<Listing, Error>;
 
     /// Applies the owners' visibility rules, runs this kind's ranked
@@ -371,7 +373,7 @@ pub(crate) trait EntityRetriever: Send + Sync {
         transaction: &mut Transaction<'_>,
         context: RequestContext<'_>,
         request: &QueryRequest<'_>,
-        cache: &mut RequestCache,
+        visibility: &mut VisibilitySnapshot,
     ) -> Result<Answer, QueryError>;
 
     /// One page item from the entity's payload, in the same snapshot. The
@@ -390,7 +392,7 @@ pub(crate) trait EntityRetriever: Send + Sync {
         transaction: &mut Transaction<'_>,
         context: RequestContext<'_>,
         call_path: &CallPath,
-        cache: &mut RequestCache,
+        visibility: &mut VisibilitySnapshot,
     ) -> Result<Option<ExactAuthoringDescription>, Error>;
 }
 

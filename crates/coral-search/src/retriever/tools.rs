@@ -22,8 +22,8 @@ use super::repository;
 use super::vector_list::{self, Merged, VectorList};
 use super::{
     Answer, EntityRef, EntityRetriever, Hydrated, LexicalReason, Listing, Mark, QueryError,
-    QueryRequest, RequestCache, RequestContext, RetrievalError, Semantic, ToolRef, WindowEntry,
-    count,
+    QueryRequest, RequestContext, RetrievalError, Semantic, ToolRef, VisibilitySnapshot,
+    WindowEntry, count,
 };
 use crate::eligibility::tool_approval;
 use crate::hit::{HitMaterial, hit_text};
@@ -52,11 +52,12 @@ impl EntityRetriever for ToolRetriever {
         transaction: &mut Transaction<'_>,
         context: RequestContext<'_>,
         provider_filter: &ProviderFilter,
-        cache: &mut RequestCache,
+        visibility: &mut VisibilitySnapshot,
     ) -> Result<Listing, Error> {
-        let providers = filtered_providers(transaction, context, provider_filter, cache).await?;
+        let providers =
+            filtered_providers(transaction, context, provider_filter, visibility).await?;
         let units = providers.len();
-        let rules = cache.rules(transaction, context.workspace_id).await?;
+        let rules = visibility.rules(transaction, context.workspace_id).await?;
         let mut listed = Vec::new();
         for provider in providers {
             let targets = coral_catalog::available_search_targets_in_transaction(
@@ -98,11 +99,11 @@ impl EntityRetriever for ToolRetriever {
         transaction: &mut Transaction<'_>,
         context: RequestContext<'_>,
         request: &QueryRequest<'_>,
-        cache: &mut RequestCache,
+        visibility: &mut VisibilitySnapshot,
     ) -> Result<Answer, QueryError> {
         let providers =
-            filtered_providers(transaction, context, request.provider_filter, cache).await?;
-        let rules = cache.rules(transaction, context.workspace_id).await?;
+            filtered_providers(transaction, context, request.provider_filter, visibility).await?;
+        let rules = visibility.rules(transaction, context.workspace_id).await?;
         let eligible = providers.len();
         let Some(plan) = QueryPlan::build(request.terms) else {
             // No term can select anything, so no unit waits on the index.
@@ -237,9 +238,9 @@ impl EntityRetriever for ToolRetriever {
         transaction: &mut Transaction<'_>,
         context: RequestContext<'_>,
         call_path: &CallPath,
-        cache: &mut RequestCache,
+        visibility: &mut VisibilitySnapshot,
     ) -> Result<Option<ExactAuthoringDescription>, Error> {
-        Ok(describe_tool(transaction, context, call_path, cache)
+        Ok(describe_tool(transaction, context, call_path, visibility)
             .await?
             .map(ExactAuthoringDescription::tool))
     }
@@ -447,10 +448,10 @@ pub(crate) async fn describe_tools(
     context: RequestContext<'_>,
     call_paths: &[CallPath],
 ) -> Result<Vec<ToolAuthoringDescription>, Error> {
-    let mut cache = RequestCache::default();
+    let mut visibility = VisibilitySnapshot::default();
     let mut descriptions = Vec::new();
     for call_path in call_paths {
-        descriptions.extend(describe_tool(transaction, context, call_path, &mut cache).await?);
+        descriptions.extend(describe_tool(transaction, context, call_path, &mut visibility).await?);
     }
     Ok(descriptions)
 }
@@ -461,9 +462,9 @@ async fn describe_tool(
     transaction: &mut Transaction<'_>,
     context: RequestContext<'_>,
     call_path: &CallPath,
-    cache: &mut RequestCache,
+    visibility: &mut VisibilitySnapshot,
 ) -> Result<Option<ToolAuthoringDescription>, Error> {
-    let rules = cache.rules(transaction, context.workspace_id).await?;
+    let rules = visibility.rules(transaction, context.workspace_id).await?;
     let Some((call_root, relative_path)) = ProviderCallRoot::split_call_path(call_path.as_str())
     else {
         return Ok(None);
@@ -474,7 +475,7 @@ async fn describe_tool(
         // keeps them, and their own retriever describes them.
         ProviderCallRoot::Private | ProviderCallRoot::Shared => return Ok(None),
     }
-    let Some(provider) = cache
+    let Some(provider) = visibility
         .visible_provider(transaction, context, &call_root)
         .await?
     else {
@@ -497,10 +498,10 @@ async fn describe_tool(
 async fn searchable_call_roots(
     transaction: &mut Transaction<'_>,
     context: RequestContext<'_>,
-    cache: &mut RequestCache,
+    visibility: &mut VisibilitySnapshot,
 ) -> Result<Vec<ProviderCallRoot>, Error> {
     Ok(call_roots(
-        &cache
+        &visibility
             .visible_providers(transaction, context, &ProviderFilter::default())
             .await?,
     ))
@@ -512,7 +513,7 @@ pub(crate) async fn searchable_providers(
     transaction: &mut Transaction<'_>,
     context: RequestContext<'_>,
 ) -> Result<Vec<SearchableProvider>, Error> {
-    let mut searchable = RequestCache::default()
+    let mut searchable = VisibilitySnapshot::default()
         .visible_providers(transaction, context, &ProviderFilter::default())
         .await?
         .into_iter()
@@ -537,9 +538,9 @@ async fn filtered_providers(
     transaction: &mut Transaction<'_>,
     context: RequestContext<'_>,
     provider_filter: &ProviderFilter,
-    cache: &mut RequestCache,
+    visibility: &mut VisibilitySnapshot,
 ) -> Result<Vec<Arc<ActiveProvider>>, Error> {
-    let filtered = cache
+    let filtered = visibility
         .visible_providers(transaction, context, provider_filter)
         .await?;
     let unmatched = provider_filter.unmatched(
@@ -550,7 +551,7 @@ async fn filtered_providers(
     );
     if !unmatched.is_empty() {
         return Err(Error::UnknownProviderCallRoot {
-            searchable: searchable_call_roots(transaction, context, cache).await?,
+            searchable: searchable_call_roots(transaction, context, visibility).await?,
             unmatched,
         });
     }

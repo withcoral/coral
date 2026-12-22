@@ -1464,10 +1464,10 @@ impl EntityRetriever for LosesNearestTool {
         transaction: &mut Transaction<'_>,
         context: RequestContext<'_>,
         provider_filter: &ProviderFilter,
-        cache: &mut crate::retriever::RequestCache,
+        visibility: &mut crate::retriever::VisibilitySnapshot,
     ) -> Result<Listing, Error> {
         self.0
-            .list(transaction, context, provider_filter, cache)
+            .list(transaction, context, provider_filter, visibility)
             .await
     }
 
@@ -1476,9 +1476,12 @@ impl EntityRetriever for LosesNearestTool {
         transaction: &mut Transaction<'_>,
         context: RequestContext<'_>,
         request: &QueryRequest<'_>,
-        cache: &mut crate::retriever::RequestCache,
+        visibility: &mut crate::retriever::VisibilitySnapshot,
     ) -> Result<Answer, QueryError> {
-        let mut answer = self.0.query(transaction, context, request, cache).await?;
+        let mut answer = self
+            .0
+            .query(transaction, context, request, visibility)
+            .await?;
         let nearest = answer
             .window
             .iter()
@@ -1506,10 +1509,10 @@ impl EntityRetriever for LosesNearestTool {
         transaction: &mut Transaction<'_>,
         context: RequestContext<'_>,
         call_path: &CallPath,
-        cache: &mut crate::retriever::RequestCache,
+        visibility: &mut crate::retriever::VisibilitySnapshot,
     ) -> Result<Option<ExactAuthoringDescription>, Error> {
         self.0
-            .describe(transaction, context, call_path, cache)
+            .describe(transaction, context, call_path, visibility)
             .await
     }
 }
