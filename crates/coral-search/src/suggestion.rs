@@ -12,10 +12,10 @@ use coral_db::Transaction;
 use coral_telemetry::safe;
 
 use crate::retriever::{
-    EntityRetriever, LexicalReason, QueryError, QueryRequest, RequestContext, abandon_query,
-    begin_query, end_query,
+    EntityRetriever, LexicalReason, QueryError, QueryRequest, RequestCache, RequestContext,
+    abandon_query, begin_query, end_query,
 };
-use crate::{EntityKind, Error, ProviderCallRoot, ProviderFilter, query_terms};
+use crate::{CallPath, EntityKind, Error, ProviderCallRoot, ProviderFilter, query_terms};
 
 /// The most Call Paths one missing path names.
 pub const SUGGESTIONS_MAX: usize = 3;
@@ -26,6 +26,22 @@ const FILLER_WORDS: [&str; 3] = ["a", "an", "the"];
 
 /// The shortest word that matches a longer one it starts.
 const SHORTEST_WORD_STEM: usize = 3;
+
+/// A Call Path that a missing one can be near, and the words of its last
+/// segment.
+pub(crate) struct SuggestionPath {
+    path: String,
+    leaf: BTreeSet<String>,
+}
+
+impl SuggestionPath {
+    pub(crate) fn new(call_path: &CallPath) -> Self {
+        Self {
+            path: call_path.as_str().to_owned(),
+            leaf: leaf_words(call_path.leaf()),
+        }
+    }
+}
 
 /// Up to [`SUGGESTIONS_MAX`] Call Paths near `written`, nearest first:
 /// each Tool of its Call Root whose last segment has the same words, in
@@ -44,6 +60,7 @@ pub(crate) async fn suggestions(
     transaction: &mut Transaction<'_>,
     context: RequestContext<'_>,
     retrievers: &[Arc<dyn EntityRetriever>],
+    cache: &mut RequestCache,
     written: &str,
 ) -> Result<Vec<String>, Error> {
     let Some((call_root, relative_path)) = ProviderCallRoot::split_call_path(written) else {
@@ -60,25 +77,17 @@ pub(crate) async fn suggestions(
     let Some(tools) = retrievers.iter().find(|retriever| retriever.kind() == kind) else {
         return Ok(Vec::new());
     };
-    let listing = match tools
-        .list(transaction, context, &ProviderFilter::one(&call_root))
-        .await
-    {
-        Ok(listing) => listing,
-        Err(Error::UnknownProviderCallRoot { .. }) => return Ok(Vec::new()),
-        Err(error) => return Err(error),
+    let Some(listed_paths) = cache
+        .suggestion_paths(transaction, context, tools.as_ref(), &call_root)
+        .await?
+    else {
+        return Ok(Vec::new());
     };
     let leaf = leaf_words(relative_path);
-    let mut exact = listing
-        .entities
+    let mut exact = listed_paths
         .iter()
-        .map(|entity| entity.call_path().as_str())
-        .filter(|path| {
-            *path != written
-                && ProviderCallRoot::split_call_path(path)
-                    .is_some_and(|(_root, relative)| leaf_words(relative) == leaf)
-        })
-        .map(str::to_owned)
+        .filter(|listed| listed.path != written && listed.leaf == leaf)
+        .map(|listed| listed.path.clone())
         .collect::<Vec<_>>();
     exact.sort();
     let mut suggested = exact;
@@ -104,6 +113,7 @@ pub(crate) async fn suggestions(
                 provider_filter: &provider_filter,
                 window: SUGGESTIONS_MAX * 2,
             },
+            cache,
         )
         .await
     {
