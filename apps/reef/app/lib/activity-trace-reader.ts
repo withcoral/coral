@@ -145,10 +145,9 @@ export function useActivityTrace(
   const joining = useRef(false)
   const path = activityLoaderPath(page)
   const epoch = current?.epoch ?? null
-  const shownRoot = current?.store.root ?? null
-  const latest = useRef({ store, page, epoch, root: shownRoot, held: current })
+  const latest = useRef({ store, page, epoch, held: current })
   useEffect(() => {
-    latest.current = { store, page, epoch, root: shownRoot, held: current }
+    latest.current = { store, page, epoch, held: current }
     joining.current = false
   })
   // When this trace started to read. What it holds is no older than that.
