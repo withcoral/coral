@@ -116,14 +116,30 @@ export function coral(
       throw new Error('Expand at most 20 records at a time')
     const branches: ActivityPage['branches'] = {}
     const shown = () => Object.values(branches).flatMap((branch) => branch.rows)
+    const record = query.get('record')
+    const opened = new Map(
+      query.getAll('expand').map((parent) => [parent, Number(query.get(`offset.${parent}`) ?? 0)]),
+    )
+    // As the loader does, a request that names a record and no tree opens the records that hold
+    // it, each at the record inside it.
+    const holding: [string, number][] = []
+    for (let name = record; name && !query.has('tree') && !opened.size;) {
+      const place = Object.entries(children).flatMap(([parent, rows]) => {
+        const index = rows === 'unavailable' ? -1 : rows.findIndex((row) => row.name === name)
+        return index < 0 ? [] : [[parent, index] as [string, number]]
+      })[0]
+      if (place) holding.unshift(place)
+      name = place?.[0] ?? null
+    }
+    for (const [parent, offset] of holding) opened.set(parent, offset)
     // As the loader does, a tool call opens only once a window shows the call itself.
-    for (const parent of query.getAll('expand')) {
+    for (const [parent, offset] of opened) {
       if (parent.includes('/invocations/') && !shown().some((row) => row.name === parent)) continue
-      const branch = window(parent, Number(query.get(`offset.${parent}`) ?? 0))
+      const branch = window(parent, offset)
       if (branch) branches[parent] = branch
     }
     // As the loader does, the record the query selects comes with its detail.
-    const selected = [root].flat().find((row) => row.name === query.get('record'))
+    const selected = [root].flat().find((row) => row.name === record)
     return activityPage({
       rows: [root].flat(),
       branches,

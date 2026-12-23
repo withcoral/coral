@@ -5,6 +5,7 @@ import { activityPage } from './fixtures'
 import {
   recordParents,
   resolveStop,
+  rootOf,
   stepOperation,
   stepStop,
   stopPosition,
@@ -17,7 +18,6 @@ import {
   overview,
   pendingWaitReason,
   recordRows,
-  rootOf,
   spanOf,
   waitOf,
   waterfall,

@@ -35,12 +35,11 @@ const TICK = Symbol('heartbeat')
  * any part of an unfinished result. */
 export async function* withHeartbeats<Value>(
   snapshot: Promise<Value>,
-  intervalMs = LEASE_MS / 3,
 ): AsyncGenerator<{ kind: 'heartbeat' }, Value> {
   for (;;) {
     let timer: ReturnType<typeof setTimeout> | undefined
     const heartbeat = new Promise<typeof TICK>((resolve) => {
-      timer = setTimeout(() => resolve(TICK), intervalMs)
+      timer = setTimeout(() => resolve(TICK), LEASE_MS / 3)
     })
     try {
       const result = await Promise.race([snapshot, heartbeat])
