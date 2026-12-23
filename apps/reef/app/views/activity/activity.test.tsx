@@ -846,8 +846,8 @@ it.each([
   [59_999_999_999, '59s', '59s'],
   [263_001_000_000, '4m 23s', '4m 23s'],
   [3_600_000_000_000, '1h 0m', '1h 0m'],
-  [86_400_000_000_000, '1d 0h 0m', '1d 0h 0m'],
-  [407_100_000_000_000, '4d 17h 5m', '4d 17h 5m'],
+  [86_400_000_000_000, '1d 0h', '1d 0h'],
+  [407_100_000_000_000, '4d 17h', '4d 17h'],
 ])('shows %d ns as %s, or %s while it counts', (nanos, ended, counting) => {
   expect(duration(nanos)).toBe(ended)
   expect(duration(String(nanos))).toBe(ended)
@@ -1239,10 +1239,10 @@ it.each([
     '18 Dec 16:24:35.741 – 19 Dec 00:43:38.516 UTC · 8h 19m',
   ],
   [
-    'across days in days/hours/minutes',
+    'across days in days and hours',
     '2026-12-18T16:24:35.741Z',
     '2026-12-23T09:30:00.000Z',
-    '18 Dec 16:24:35.741 – 23 Dec 09:30:00.000 UTC · 4d 17h 5m',
+    '18 Dec 16:24:35.741 – 23 Dec 09:30:00.000 UTC · 4d 17h',
   ],
   [
     'across UTC year boundary',
@@ -1278,7 +1278,7 @@ it('shows elapsed span for an open Task with lastActivityAt and em-dash without 
     { entry: '/activity' },
   )
   const withRow = screen.getByRole('row', { name: new RegExp(openTask.intent) })
-  expect(within(withRow).getByRole('cell', { name: '4d 17h 5m' })).toBeInTheDocument()
+  expect(within(withRow).getByRole('cell', { name: '4d 17h' })).toBeInTheDocument()
 })
 
 // Catches: DUR column flooring durationNanos while bar timing text rounded ms difference.

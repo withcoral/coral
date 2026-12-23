@@ -723,7 +723,7 @@ export function Waterfall({
   // A Task at the root heads the waterfall from the header above it.
   const taskHeads = Boolean(header) && store.rootRow?.kind === 'task'
   // Only the rows near the view mount. A call that heads others mounts while any of them do.
-  const { items, virtual, scrollToRecord, isRecordVisible } = useVirtualWaterfall({
+  const { items, virtual, scrollToRecord, isRecordVisible, locateRecord } = useVirtualWaterfall({
     rows,
     taskHeads,
     port,
@@ -1059,6 +1059,7 @@ export function Waterfall({
           readingKey={store.root}
           readingPaused={paused}
           revealRecord={revealRow}
+          locateRecord={locateRecord}
           focusable
           rowHighlight="fill"
           density="compact"

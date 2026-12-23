@@ -299,19 +299,17 @@ export function waterfall(
   if (store.rootRow?.kind === 'task' && !store.rootRow.endedAt && store.rootRow.lastActivityAt) {
     instants.push(at(store.rootRow.lastActivityAt))
   }
-  // Include the selected record's timing immediately even if its window has not loaded yet.
+  // The selected record counts before its window loads. It has no row to count it above.
+  const selected = store.selectedRow
   if (
-    store.selectedRow &&
-    store.selectedRow.kind !== 'output' &&
-    !rows.some(showsRecord(store.selectedRow.name))
+    selected &&
+    (selected.kind === 'run' || selected.kind === 'invocation' || selected.kind === 'tool') &&
+    !rows.some(showsRecord(selected.name))
   ) {
-    const span = spanOf(store.selectedRow)
-    const interval = knownInterval(
-      span.start,
-      span.end,
-      store.selectedRow.kind === 'task' ? span.start : now,
-    )
+    const span = spanOf(selected)
+    const interval = knownInterval(span.start, span.end, now)
     instants.push(interval.from, interval.to)
+    if (span.end.kind === 'ongoing') ongoing = true
   }
   const known = instants.filter((value) => Number.isFinite(value))
   // One at a time: a long history has more instants than a call takes arguments.

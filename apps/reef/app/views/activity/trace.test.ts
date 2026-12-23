@@ -766,49 +766,47 @@ describe('the overview', () => {
   })
 })
 
-// Catches: waterfall axis under-reporting an open multi-day Task or unloaded selected Run as
-// only the first loaded prefix.
-it('extends the waterfall axis to an open task’s latest activity and an unloaded selected record', () => {
+describe('the axis before every record loads', () => {
+  const day = 24 * 60 * 60_000
   const open = traceTask({
     outcome: 'open',
-    startedAt: '2026-12-18T16:24:35.741Z',
     endedAt: null,
-    lastActivityAt: '2026-12-23T09:30:00.000Z',
+    lastActivityAt: new Date(T0 + 4 * day).toISOString(),
   })
-  const first = traceRun('r0', 0, 1_000, {
-    task: open.name,
-    startedAt: '2026-12-18T16:24:35.741Z',
-    endedAt: '2026-12-18T16:24:36.741Z',
-  })
-  const selected = traceRun('selected', 0, 1_000, {
-    task: open.name,
-    startedAt: '2026-12-19T03:51:34.916Z',
-    endedAt: '2026-12-19T03:51:35.304Z',
-    position: 1374,
-  })
-  const store = {
-    ...absorbPage(
+  const first = traceRun('r0', 0, 1_000, { task: open.name })
+  const opened = (rootRow: typeof open, selected?: ReturnType<typeof traceRun>) =>
+    absorbPage(
       openTrace(open.name),
       activityPage({
-        rows: [open],
+        rows: [rootRow],
         branches: {
-          [open.name]: {
-            rows: [first],
-            total: '13509',
-            offset: 0,
-            next: 'after',
-            unavailable: false,
-          },
+          [open.name]: { rows: [first], total: '13509', offset: 0, next: 'x', unavailable: false },
         },
-        selected: selected.name,
-        selectedRow: selected,
+        ...(selected && { selected: selected.name, selectedRow: selected }),
       }),
-    ),
-  }
-  const wf = waterfall(store, none, Date.parse('2026-12-23T09:30:00.000Z'))
-  expect(wf.to).toBe(Date.parse(open.lastActivityAt!))
+    )
 
-  const withoutLastActivity = { ...store, rootRow: { ...open, lastActivityAt: undefined } }
-  const wfSelected = waterfall(withoutLastActivity, none, Date.parse('2026-12-23T09:30:00.000Z'))
-  expect(wfSelected.to).toBe(Date.parse(selected.endedAt!))
+  // Intent: the timeline of a long open Task covers its days of work, and no idle time after.
+  // Catches: an axis that ends with the first loaded Runs, or that runs on to now.
+  it('reaches an open task’s latest activity', () => {
+    expect(waterfall(opened(open), none, T0 + 9 * day)).toMatchObject({
+      from: T0,
+      to: T0 + 4 * day,
+      ongoing: false,
+    })
+  })
+
+  // Intent: the record a link names shows on the timeline at once. Catches: an axis without
+  // it, and one that stops at the start of a Run that still runs.
+  it.each([
+    ['an ended run', 2 * day + 1_000, 2 * day + 1_000, false],
+    ['a run that still runs', null, 9 * day, true],
+  ])('reaches %s that is selected and not loaded', (_, ended, to, ongoing) => {
+    const selected = traceRun('selected', 2 * day, ended, { task: open.name, position: 1_374 })
+    const quiet = { ...open, lastActivityAt: undefined }
+    expect(waterfall(opened(quiet, selected), none, T0 + 9 * day)).toMatchObject({
+      to: T0 + to,
+      ongoing,
+    })
+  })
 })

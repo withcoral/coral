@@ -79,26 +79,27 @@ it('states no placeholder values while loading and announces loading only when n
   expect(screen.queryByRole('status')).not.toBeInTheDocument()
 })
 
-// Catches: an open multi-day Task showing no elapsed span at all while its records load.
-it('shows an open Task’s elapsed span to latest activity while the breakdown loads', () => {
-  render(
-    <TimeBreakdown
-      root="open"
-      summary={{ state: 'loading' }}
-      rootRow={traceTask({
-        outcome: 'open',
-        startedAt: '2026-12-18T16:24:35.741Z',
-        endedAt: null,
-        lastActivityAt: '2026-12-23T09:30:00.000Z',
-      })}
-      announced
-    />,
-  )
+// Intent: an open Task that ran for days says how long it has worked while its records load.
+// Catches: no time at all until the last record loads, a partial total in the chart, and a
+// line whose going moves the table under it.
+it('says how long an open Task has worked while its records load, then holds that place', () => {
+  const props = {
+    root: 'open',
+    rootRow: traceTask({
+      outcome: 'open',
+      startedAt: '2026-12-18T16:24:35.741Z',
+      endedAt: null,
+      lastActivityAt: '2026-12-23T09:30:00.000Z',
+    }),
+    announced: true,
+  }
+  const { rerender } = render(<TimeBreakdown {...props} summary={{ state: 'loading' }} />)
   const chart = screen.getByRole('group', { name: 'Time breakdown chart' })
   expect(chart.textContent).not.toMatch(/\d/)
-  expect(
-    screen.getByText('Elapsed to latest activity: 4d 17h 5m (still open).'),
-  ).toBeInTheDocument()
+  const note = 'Still open. 4d 17h from start to latest activity.'
+  expect(screen.getByText(note)).not.toHaveAttribute('aria-hidden')
+  rerender(<TimeBreakdown {...props} summary={empty} />)
+  expect(screen.getByText(note)).toHaveAttribute('aria-hidden', 'true')
 })
 
 it.each([

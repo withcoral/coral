@@ -1,11 +1,12 @@
 import { Elapsed } from '@/wax/components/elapsed'
+import type { ActivityRow } from './types'
 
 /**
  * A duration in the unit that reads best: milliseconds under a second, tenths of a second
- * under ten seconds, whole seconds under a minute, then minutes and seconds, then hours and
- * minutes. Each unit rounds down, so it never shows time that has not passed yet. A counting
- * duration ticks once a second, so it starts in whole seconds. The exact nanoseconds stay with
- * the caller.
+ * under ten seconds, whole seconds under a minute, then minutes and seconds, hours and
+ * minutes, or days and hours. Each unit rounds down, so it never shows time that has not
+ * passed yet. A counting duration ticks once a second, so it starts in whole seconds. The
+ * exact nanoseconds stay with the caller.
  */
 export function duration(nanos: string | number, { counting = false } = {}) {
   const ms = Math.max(0, Number(nanos) / 1_000_000)
@@ -15,7 +16,7 @@ export function duration(nanos: string | number, { counting = false } = {}) {
   if (ms < 60_000) return `${Math.floor(ms / 1000)}s`
   if (ms < 3_600_000) return `${Math.floor(ms / 60_000)}m ${Math.floor(ms / 1000) % 60}s`
   if (ms < 86_400_000) return `${Math.floor(ms / 3_600_000)}h ${Math.floor(ms / 60_000) % 60}m`
-  return `${Math.floor(ms / 86_400_000)}d ${Math.floor(ms / 3_600_000) % 24}h ${Math.floor(ms / 60_000) % 60}m`
+  return `${Math.floor(ms / 86_400_000)}d ${Math.floor(ms / 3_600_000) % 24}h`
 }
 
 /**
@@ -31,15 +32,11 @@ export function preciseDuration(milliseconds: number) {
 }
 
 /**
- * Milliseconds from an open Task's start to its latest recorded activity, when known and
- * positive. Returns null for ended Tasks, non-Tasks, or older servers without `lastActivityAt`.
+ * Milliseconds from an open Task's start to its latest recorded activity. Null for any other
+ * record, for a Task that has recorded nothing since it started, and for a server that does
+ * not say.
  */
-export function openTaskElapsed(row: {
-  kind: string
-  startedAt: string
-  endedAt?: string | null
-  lastActivityAt?: string
-}): number | null {
+export function openTaskElapsed(row: ActivityRow): number | null {
   if (row.kind !== 'task' || row.endedAt || !row.lastActivityAt) return null
   const span = Date.parse(row.lastActivityAt) - Date.parse(row.startedAt)
   return span > 0 ? span : null

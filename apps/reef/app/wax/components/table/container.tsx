@@ -140,6 +140,12 @@ interface ContainerScrollLayoutProps extends ContainerBaseProps {
   /** Reveal an explicitly selected record once, without moving it on each update. */
   revealRecord?: string
   /**
+   * Where a record starts in the scrolled rows, from `useVirtualRows`' `startOf`. A table
+   * that mounts only some of its rows needs it to keep your place when more rows come in
+   * above than it mounts.
+   */
+  locateRecord?: (key: string) => number | undefined
+  /**
    * Reports the `recordKey`s on screen, first to last, whenever they change. A
    * pinned heading counts while any row of its group is on screen. Needs `readingKey`.
    */
@@ -154,6 +160,7 @@ export type ContainerProps = PropsWithChildren<
       readingFollowStart?: never
       onReadingStartChange?: never
       revealRecord?: never
+      locateRecord?: never
       onVisibleRecordsChange?: never
     })
   | ContainerScrollLayoutProps
@@ -179,6 +186,7 @@ export function Container({
   readingFollowStart,
   onReadingStartChange,
   revealRecord,
+  locateRecord,
   onVisibleRecordsChange,
   rowHighlight = 'outline',
   staticRows = false,
@@ -214,6 +222,7 @@ export function Container({
         followStart: readingFollowStart,
         onStartChange: onReadingStartChange,
         reveal: revealRecord,
+        locate: locateRecord,
         onVisible: onVisibleRecordsChange,
       }}
     >

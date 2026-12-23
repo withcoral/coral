@@ -1034,16 +1034,20 @@ export interface TraceProgress {
   total: number
 }
 
-/** Whether the trace still has readable windows that no read has returned yet. */
-export function traceHasMissing(store: ActivityTraceStore): boolean {
+/**
+ * Whether more of the trace was never read than one request reads, so its first read is
+ * still far from its end. A live root always has a few new windows, which do not count.
+ */
+export function traceBehind(store: ActivityTraceStore): boolean {
   if (store.unavailable) return false
+  let windows = 0
   for (const parent of traceParents(store)) {
     const branch = store.branches[parent]
-    if (!branch) {
-      if (traceReadable(store, parent)) return true
-      continue
-    }
-    if (!branch.unavailable && missingWindows(branch).length) return true
+    if (branch)
+      for (const gap of missingWindows(branch))
+        windows += Math.ceil((gap.to - gap.from) / ACTIVITY_CHILD_WINDOW)
+    else if (traceReadable(store, parent)) windows += 1
+    if (windows > TRACE_WINDOWS_PER_REQUEST) return true
   }
   return false
 }

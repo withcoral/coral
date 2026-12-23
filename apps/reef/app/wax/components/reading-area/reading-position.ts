@@ -37,6 +37,11 @@ interface ReadingOptions {
   followStart?: boolean
   onStartChange?: (atStart: boolean) => void
   reveal?: string
+  /**
+   * Where a record starts in the scrolled content, in pixels, for an area that mounts only
+   * the records near its view. An estimate is enough: the record is measured once it mounts.
+   */
+  locate?: (key: string) => number | undefined
   /** Reports the record keys on screen, first to last, whenever they change. */
   onVisible?: (keys: string[]) => void
 }
@@ -65,8 +70,9 @@ export class ReadingPosition extends Component<ReadingPositionProps> {
   private revealed?: string
   private reported?: string
   private restoring = false
-  // Concealment can unmount the virtual window. Keep its identity and offset until
-  // the remounted rows have measured; intermediate scroll corrections are not intent.
+  // Concealment can unmount the virtual window, and so can more records coming in above it
+  // than it mounts. Keep its identity and offset until the remounted rows have measured;
+  // intermediate scroll corrections are not intent.
   private resuming?: { key: string; position: Position; geometry?: string }
   private frame = 0
   private intentFrame = 0
@@ -240,6 +246,20 @@ export class ReadingPosition extends Component<ReadingPositionProps> {
           Number(entry.dataset.windowCount))
     )
   }
+  /**
+   * The first anchor the content still holds. It wins over a later one that is mounted, so
+   * records that come in between two of them move the later one.
+   */
+  private anchorIn({ anchors }: Position) {
+    const mounted = new Map(this.rows().map((row) => [row.dataset.recordKey!, row]))
+    for (const { key, offset } of anchors) {
+      const row = mounted.get(key)
+      if (row) return { row, offset }
+      const start = this.props.options.locate?.(key)
+      if (start !== undefined) return { start, offset }
+    }
+    return undefined
+  }
   private restore(reset = false) {
     const port = this.props.element.current
     const { key, paused, followStart, reveal, onStartChange, onLost } = this.props.options
@@ -247,16 +267,16 @@ export class ReadingPosition extends Component<ReadingPositionProps> {
     this.restoring = true
     const saved = this.resuming?.key === key ? this.resuming.position : this.positions.get(key)
     if (saved) {
-      const available = new Map(this.rows().map((row) => [row.dataset.recordKey!, row]))
-      const anchor = saved.anchors.find((item) => available.has(item.key))
+      const anchor = this.anchorIn(saved)
       const gapTop = saved.gap && this.gapTop(saved.gap)
       if (followStart && saved.top <= 1) port.scrollTop = 0
-      else if (anchor)
+      else if (anchor?.row)
         port.scrollTop +=
-          this.anchorBox(available.get(anchor.key)!).top -
-          port.getBoundingClientRect().top -
-          anchor.offset
-      else if (gapTop !== undefined)
+          this.anchorBox(anchor.row).top - port.getBoundingClientRect().top - anchor.offset
+      else if (anchor) {
+        port.scrollTop = anchor.start - anchor.offset
+        this.resuming ??= { key, position: saved }
+      } else if (gapTop !== undefined)
         port.scrollTop += gapTop - port.getBoundingClientRect().top - saved.gap!.offset
       else {
         port.scrollTop = saved.top
@@ -409,14 +429,11 @@ export class ReadingPosition extends Component<ReadingPositionProps> {
       const pending = this.resuming
       if (pending && !this.props.options.paused && this.visible()) {
         this.restore()
-        const rows = this.rows()
         // Restoring the offset first mounts the virtual window on its next render.
         // Do not replace the retained identity while that window is still absent.
-        if (rows.length) {
+        if (this.rows().length) {
           const port = this.props.element.current!
-          const anchor = pending.position.anchors
-            .map(({ key }) => rows.find((row) => row.dataset.recordKey === key))
-            .find((row) => row !== undefined)
+          const anchor = this.anchorIn(pending.position)?.row
           const geometry = JSON.stringify([
             port.scrollTop,
             port.scrollHeight,

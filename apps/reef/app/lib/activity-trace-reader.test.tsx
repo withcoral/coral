@@ -1200,37 +1200,55 @@ it('re-absorbs a page whose availability and detail change with stable row refer
   expect(latest!.taskDetail).toBeUndefined()
 })
 
-// Catches: 60s revalidation firing while readable windows are still loading and diverting
-// requests into re-checking already-loaded ended child windows.
-it('waits until readable windows finish loading before revalidating on later evidence', async () => {
+// Intent: a long Task loads in one pass while its Runs keep reporting. Catches: a check of
+// everything each minute, which took every second request to read ended Runs again.
+it('reads each ended run once while a long first read goes on', async () => {
   usesFakeClock()
-  const a = runRow('a')
-  const runs = Array.from({ length: 150 }, (_, index) => (index === 0 ? a : runRow(`r${index}`)))
-  const children: Parameters<typeof coral>[0] = {
-    [task.name]: runs,
-    [a.name]: [call(a, 0)],
-    ...Object.fromEntries(runs.slice(1).map((run) => [run.name, []])),
-  }
-  const view = mount(coral(children), task.name, { listed: [task.name, a.name] })
-  // Hold the second window of the Task after `a` has loaded, so the read stays incomplete past 60s.
-  const release = view.hold((query) => query.get(`offset.${task.name}`) === '100')
-  await waitFor(() =>
-    expect(view.requests.some((q) => q.get(`offset.${task.name}`) === '100')).toBe(true),
+  const runs = Array.from({ length: 300 }, (_, index) => runRow(`r${index}`))
+  const view = mount(
+    coral(
+      {
+        [openTask.name]: runs,
+        ...Object.fromEntries(runs.map((run) => [run.name, [call(run, 0)]])),
+      },
+      openTask,
+    ),
+    openTask.name,
+    { answerMs: 6_000 },
   )
-  await waitFor(() => expect(traceChildren(view.reader().store, a.name)).toHaveLength(1))
-  const before = view.requests.length
-  children[a.name] = 'unavailable'
-  await advance(TRACE_REVALIDATE_INTERVAL_MS, TRACE_REVALIDATE_INTERVAL_MS)
-  await view.report()
-  await advance(TRACE_REFRESH_INTERVAL_MS)
-  // No revalidation runs while readable windows are still missing; `a` stays loaded.
-  expect(view.requests).toHaveLength(before)
-  expect(traceChildren(view.reader().store, a.name)).toHaveLength(1)
+  await advance(0)
+  // Thirty requests of ten Runs each, so two checks would come due before the end.
+  await evidenceFor(view, 170, () => {})
+  expect(traceProgress(view.reader().store).complete).toBe(false)
+  const reads = new Map<string, number>()
+  for (const query of view.requests)
+    for (const name of query.getAll('expand'))
+      if (name !== openTask.name) reads.set(name, (reads.get(name) ?? 0) + 1)
+  expect([...reads].filter(([, times]) => times > 1)).toEqual([])
+  expect(reads.size).toBeGreaterThan(200)
+}, 30_000)
 
-  await act(async () => release())
-  await waitFor(() => expect(traceProgress(view.reader().store).complete).toBe(true))
-  // Wait out the refresh debounce from the earlier report; later evidence then triggers revalidation.
-  await advance(TRACE_REFRESH_INTERVAL_MS)
-  await view.report()
-  await waitFor(() => expect(traceChildren(view.reader().store, a.name)).toEqual([]))
-})
+// Intent: a record Coral no longer returns leaves the trace of a Task that never pauses.
+// Catches: a check that waits for a moment with nothing new to read, which never comes
+// while each answer brings another Run.
+it('still checks what it holds while each answer brings a new run', async () => {
+  usesFakeClock()
+  const runs = Array.from({ length: 30 }, (_, index) => runRow(`r${index}`))
+  const lost = runs[5]!
+  const children: Parameters<typeof coral>[0] = {
+    [openTask.name]: runs,
+    ...Object.fromEntries(runs.map((run) => [run.name, [call(run, 0)]])),
+  }
+  const view = mount(coral(children, openTask), openTask.name, { answerMs: 2_100 })
+  await advance(30_000)
+  await view.shows('60/60 complete')
+  children[lost.name] = 'unavailable'
+  let gone: number | undefined
+  await evidenceFor(view, 180, (second, store) => {
+    const run = runRow(`later${second}`)
+    children[run.name] = [call(run, 0)]
+    runs.push(run)
+    if (!traceChildren(store, lost.name).length) gone ??= second
+  })
+  expect(gone).toBeLessThanOrEqual(120)
+}, 30_000)

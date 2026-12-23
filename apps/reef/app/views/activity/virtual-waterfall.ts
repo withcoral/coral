@@ -132,6 +132,10 @@ export function useVirtualWaterfall({
       const item = records.get(name)
       return item ? virtual.isIndexVisible(item.index, { depth: item.depth }) : false
     },
+    locateRecord: (name: string) => {
+      const item = records.get(name)
+      return item && virtual.startOf(item.index)
+    },
     scrollToRecord: (name: string, options?: { keepVisible?: boolean; reveal?: boolean }) => {
       const item = records.get(name)
       if (!item) return

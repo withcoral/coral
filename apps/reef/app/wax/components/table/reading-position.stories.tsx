@@ -31,12 +31,15 @@ function ReconnectingTable({
   const [grown, grow] = useState(false)
   const [selected, select] = useState<string>()
   const [refreshes, refresh] = useState(0)
-  const rows = Array.from({ length: concealed ? 0 : 200 }, (_, index) => ({ index }))
+  const [above, loadAbove] = useState(0)
+  const rows = Array.from({ length: concealed ? 0 : 200 + above }, (_, index) => ({ index }))
+  // The records that load above count down from -1, so the others keep their names.
+  const record = (index: number) => index - above
   const virtual = useVirtualRows({
     count: rows.length,
     enabled: rows.length > 80,
     estimateSize: () => 33,
-    getItemKey: (index) => `record-${index}`,
+    getItemKey: (index) => `record-${record(index)}`,
     density: 'compact',
     scrollRef: port,
     overscan: 12,
@@ -62,6 +65,7 @@ function ReconnectingTable({
       <Button.TextButton onClick={() => select('record-104')}>Select record 104</Button.TextButton>
       <Button.TextButton onClick={() => select('record-108')}>Select record 108</Button.TextButton>
       <Button.TextButton onClick={() => refresh(refreshes + 1)}>Refresh records</Button.TextButton>
+      <Button.TextButton onClick={() => loadAbove(above + 300)}>Load 300 above</Button.TextButton>
       <div style={{ display: 'flex', height: 200, width: sideways ? 300 : 500 }}>
         <Container
           ariaLabel="Reconnecting records"
@@ -72,6 +76,7 @@ function ReconnectingTable({
           readingKey={reading ? 'records' : undefined}
           readingPaused={concealed || measuring}
           revealRecord={selected}
+          locateRecord={(key) => virtual.startOf(Number(key.replace('record-', '')) + above)}
         >
           <Head />
           <Body>
@@ -79,13 +84,13 @@ function ReconnectingTable({
               {({ index }) => (
                 <Row
                   key={index}
-                  recordKey={`record-${index}`}
+                  recordKey={`record-${record(index)}`}
                   data-index={index}
                   ref={virtual.measureRow}
-                  style={{ height: grown && index === 100 ? 64 : 32, minHeight: 32 }}
+                  style={{ height: grown && record(index) === 100 ? 64 : 32, minHeight: 32 }}
                 >
                   <Cell>
-                    Record {index}
+                    Record {record(index)}
                     {refreshes > 0 && `, refresh ${refreshes}`}
                   </Cell>
                 </Row>
@@ -253,6 +258,31 @@ export const GrowthAboveViewportWithoutReadingPosition: Story = {
     const records = await readMiddle(canvasElement)
     await records.scrollBy(55)
     await resizeAbove(records)
+  },
+}
+
+/**
+ * A long list can load above the record you read, more of it at once than the table mounts,
+ * as an Activity trace opened on a late call does. That record stays where it is.
+ */
+export const LoadAboveKeepsReadingPlace: Story = {
+  render: () => <ReconnectingTable />,
+  play: async ({ canvasElement }) => {
+    const { canvas, row, top, scrollBy } = await readMiddle(canvasElement)
+    await scrollBy(9)
+    const reading = top(102)
+    for (const first of [-300, -600]) {
+      await userEvent.click(canvas.getByRole('button', { name: 'Load 300 above' }))
+      await waitFor(() => expect(row(102)).not.toBeNull())
+      await frames(6)
+      await expect(Math.abs(top(102) - reading)).toBeLessThan(0.5)
+      // The records that loaded lie above it, out of the mounted window.
+      await expect(row(first)).toBeNull()
+    }
+    // Once it is back, a scroll moves it as usual.
+    await scrollBy(64)
+    await frames(4)
+    await expect(Math.abs(top(102) - (reading - 64))).toBeLessThan(0.5)
   },
 }
 
