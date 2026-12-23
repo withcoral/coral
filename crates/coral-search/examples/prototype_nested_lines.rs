@@ -66,6 +66,10 @@ fn main() {
             ("links_last", Order::LinksLast),
             ("whole_first", Order::WholeFirst),
         ];
+        for (name, rule) in rules {
+            let line = line(&declaration, &leaf, &path, &query, Show::Marks, rule, Order::Declared, 512);
+            record[format!("marks_hidden:{name}")] = json!({ "paths": line.hidden });
+        }
         let mut extra = |key: String, show, order, cap| {
             let line = line(&declaration, &leaf, &path, &query, show, Rule::AllFold, order, cap);
             record[key] = json!({ "text": line.text, "complete": line.complete, "names_shown": line.names_shown });
