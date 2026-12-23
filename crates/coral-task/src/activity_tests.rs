@@ -51,6 +51,56 @@ async fn activity_observation_wakes_for_task_creation_interactions_and_ending() 
     );
 }
 
+/// Intent: Activity shows how long an open Task has worked, and no idle time after it.
+/// Catches: a read that leaves the Task's last activity at its start, and an end that
+/// answers with the Task as it was before the end.
+#[tokio::test]
+async fn a_task_reads_with_the_time_of_its_last_activity() {
+    let minutes = |count: u64| {
+        UnixNanos::new(978_307_200 * 1_000_000_000)
+            .saturating_add(std::time::Duration::from_mins(count))
+    };
+    let clock = coral_test_support::ManualClock::starting_at(minutes(0));
+    let f = Fixture::at(std::sync::Arc::new(clock.clone())).await;
+    let goal = f
+        .tasks
+        .start(
+            &f.actor,
+            &f.workspace,
+            TaskIntent::parse("Import the cards").unwrap(),
+            minutes(0),
+        )
+        .await
+        .unwrap();
+    assert_eq!(goal.last_activity_at(), minutes(0));
+
+    clock.set(minutes(3));
+    f.commands
+        .search(
+            &f.search,
+            &f.call(&goal, "Find tools"),
+            coral_search::SearchInput::default(),
+        )
+        .await
+        .unwrap();
+    clock.set(minutes(60));
+    assert_eq!(task_read(&f, &goal).await.last_activity_at(), minutes(3));
+
+    let ended = f
+        .tasks
+        .end(
+            &f.actor,
+            &f.workspace,
+            goal.id(),
+            TaskOutcome::Success,
+            None,
+            minutes(60),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ended.last_activity_at(), minutes(60));
+}
+
 /// A retained `save` Attempt's source.
 const REPORT: &str = "export default () => 42;";
 
