@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite'
 import { createRoutesStub, useSearchParams } from 'react-router'
 import { expect, waitFor, within } from 'storybook/test'
 import { PageLayout } from '@/wax/components/page-layout'
+import { press } from '@/wax/storybook/browser'
 import { trail } from '@/views/management/layout'
 import { Activity } from './activity'
 import { ActionReviewSession } from '../actions/review'
@@ -563,10 +564,17 @@ export const ConnectionFromCall: Story = {
     await expect(open.querySelector('svg, button')).toBeNull()
     const dialog = card.closest('[role="dialog"]') as HTMLElement
     await expect(dialog.scrollWidth).toBeLessThanOrEqual(dialog.clientWidth)
-    // Tab reaches the card, and it shows that it has focus.
+    // Tab reaches the card, and it shows that it has focus. Chromium gives script focus
+    // the last input's modality, so after another story's mouse click only a real Tab
+    // brings the focus outline.
     open.focus()
+    if (await press('{Shift>}{Tab}{/Shift}')) {
+      await expect(open).not.toHaveFocus()
+      await press('{Tab}')
+      await expect(open).toHaveFocus()
+      await expect(getComputedStyle(open).outlineStyle).not.toBe('none')
+    }
     await expect(open).toHaveFocus()
-    await expect(getComputedStyle(open).outlineStyle).not.toBe('none')
     await userEvent.keyboard('{Enter}')
     // The connection opens on its Run, with the controls to act on it.
     await waitFor(() =>
