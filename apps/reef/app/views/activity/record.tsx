@@ -155,7 +155,7 @@ export function rowDuration(row: ActivityRow) {
   const elapsed = openTaskElapsed(row)
   if (elapsed !== null)
     return (
-      <span title="Time from start to latest recorded activity (still open)">
+      <span title="Still open. Time from start to latest activity.">
         {duration(elapsed * 1_000_000)}
       </span>
     )

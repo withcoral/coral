@@ -370,8 +370,10 @@ it('rejects unbounded or invalid viewports before any domain query', async () =>
   expect(f.reads()).toBe(0)
 })
 
-// Catches: slow loadActivity snapshots starving the browser's 15s authorization lease.
-it('emits heartbeats while a slow snapshot read exceeds LEASE_MS', async () => {
+// Intent: Activity stays connected while Coral takes longer than the browser's lease to
+// answer. Catches: a stream silent until its snapshot, which the browser gives up on and
+// reopens for good.
+it('keeps the lease alive for as long as a snapshot takes', async () => {
   vi.useFakeTimers()
   let finish!: () => void
   let signal!: AbortSignal
@@ -394,12 +396,25 @@ it('emits heartbeats while a slow snapshot read exceeds LEASE_MS', async () => {
   })
   const reader = response.body!.getReader()
   try {
-    const first = reader.read()
-    await vi.advanceTimersByTimeAsync(LEASE_MS / 3 + 100)
-    const event = await first
-    expect(new TextDecoder().decode(event.value)).toContain('"kind":"heartbeat"')
+    const opened = Date.now()
+    const heard: { at: number; event: string }[] = []
+    const listen = async () => {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) return
+        heard.push({ at: Date.now() - opened, event: new TextDecoder().decode(value) })
+      }
+    }
+    const listening = listen()
+    await vi.advanceTimersByTimeAsync(3 * LEASE_MS)
+    expect(heard.length).toBeGreaterThan(0)
+    for (const { event } of heard) expect(event).toContain('"kind":"heartbeat"')
+    const times = [0, ...heard.map(({ at }) => at), 3 * LEASE_MS]
+    for (const [index, at] of times.slice(1).entries())
+      expect(at - times[index]!).toBeLessThan(LEASE_MS)
     expect(signal.aborted).toBe(false)
     await reader.cancel()
+    await listening
     expect(signal.aborted).toBe(true)
   } finally {
     finish()

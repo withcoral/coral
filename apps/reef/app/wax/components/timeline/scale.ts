@@ -90,9 +90,9 @@ export function wallScale(range: Interval): TimeScale {
 /**
  * Folded time: the axis is proportional inside `busy` intervals and compresses each long
  * gap between them to one narrow fold. A gap folds when it is longer than `minGap`, and a
- * fold is `foldWidth` wide. By default a fold takes 4% of the busy time, and a gap folds
- * when it is over three folds long, so a fold always makes the axis shorter. With no busy
- * time, nothing folds.
+ * fold is `foldWidth` wide. By default a fold takes 4% of the busy time, but at most half an
+ * average busy interval, and a gap folds when it is over three folds long, so a fold always
+ * makes the axis shorter. With no busy time, nothing folds.
  */
 export function foldedScale(
   range: Interval,
@@ -109,9 +109,9 @@ export function foldedScale(
   )
   const active = intervalsLength(clipped)
   if (!(active > 0)) return wall
-  // Cap the per-fold width against the average busy interval so many short runs do not
-  // inflate minGap past the idle gaps between them.
-  const foldWidth = options.foldWidth ?? Math.min(active * 0.04, (active / clipped.length) * 0.5)
+  // Without the cap, each busy interval widens every fold, until the gaps between hundreds
+  // of short ones are under three folds long and none of them folds.
+  const foldWidth = options.foldWidth ?? active * Math.min(0.04, 0.5 / clipped.length)
   const minGap = options.minGap ?? foldWidth * 3
   const time = [within.from]
   const axis = [0]
