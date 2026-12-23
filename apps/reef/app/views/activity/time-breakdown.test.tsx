@@ -81,8 +81,8 @@ it('states no placeholder values while loading and announces loading only when n
 
 // Intent: an open Task that ran for days says how long it has worked while its records load.
 // Catches: no time at all until the last record loads, a partial total in the chart, and a
-// line whose going moves the table under it.
-it('says how long an open Task has worked while its records load, then holds that place', () => {
+// second line under the empty place of the note of work in progress.
+it('says how long an open Task has worked in the place of its progress note', () => {
   const props = {
     root: 'open',
     rootRow: traceTask({
@@ -97,9 +97,12 @@ it('says how long an open Task has worked while its records load, then holds tha
   const chart = screen.getByRole('group', { name: 'Time breakdown chart' })
   expect(chart.textContent).not.toMatch(/\d/)
   const note = 'Still open. 4d 17h from start to latest activity.'
+  const progress = 'Still in progress. Updates automatically.'
   expect(screen.getByText(note)).not.toHaveAttribute('aria-hidden')
+  expect(screen.queryByText(progress)).not.toBeInTheDocument()
   rerender(<TimeBreakdown {...props} summary={empty} />)
-  expect(screen.getByText(note)).toHaveAttribute('aria-hidden', 'true')
+  expect(screen.queryByText(note)).not.toBeInTheDocument()
+  expect(screen.getByText(progress)).toHaveAttribute('aria-hidden', 'true')
 })
 
 it.each([
