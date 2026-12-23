@@ -4,7 +4,7 @@
 
 use std::io::{BufRead, Write};
 
-use coral_search::signature::nested::{Order, Rule, Show, line, main_line, tree_json};
+use coral_search::signature::nested::{Order, also, Rule, Show, line, main_line, tree_json};
 use serde_json::{Value, json};
 
 fn main() {
@@ -52,6 +52,12 @@ fn main() {
                     "top_shown": line.top_shown, "top_total": line.top_total,
                     "names_shown": line.names_shown,
                 });
+            }
+        }
+        if !query.is_empty() {
+            for (name, rule) in rules {
+                let (result, input) = also(&declaration, &leaf, &path, &query, rule);
+                record[format!("also:{name}")] = json!({ "result": result, "input": input });
             }
         }
         let orders = [

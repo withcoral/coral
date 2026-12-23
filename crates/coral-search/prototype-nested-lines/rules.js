@@ -21,6 +21,20 @@ function singular(word) {
   return word
 }
 
+const named = (name, wanted) => {
+  const field = wordsOf(name)
+  return field.size > 0 && [...field].every((word) => wanted.has(word))
+}
+/** `Also: ` and the paths that fit, or an empty text. */
+function alsoLine(paths, cap = 200) {
+  const kept = []
+  for (const path of paths) {
+    if (bytes(`Also: ${[...kept, path].join(', ')}`) > cap) break
+    kept.push(path)
+  }
+  return kept.length ? `Also: ${kept.join(', ')}` : ''
+}
+
 /** @param show 'marks' | 'matches' | 'declared' | 'both' */
 function signatureLine(tree, query, show, cap) {
   const nodes = tree.nodes.map(([name, optional, parent, object, prefix, suffix, literal], index) => ({
@@ -36,10 +50,7 @@ function signatureLine(tree, query, show, cap) {
   for (const word of FILLER) wanted.delete(word)
   const matched = nodes
     .filter((node) => node.parent !== null)
-    .filter((node) => {
-      const field = wordsOf(node.name)
-      return field.size > 0 && [...field].every((word) => wanted.has(word))
-    })
+    .filter((node) => named(node.name, wanted))
     .sort((a, b) => a.depth - b.depth || a.index - b.index)
 
   const body = (index, name) => {
@@ -95,13 +106,28 @@ function signatureLine(tree, query, show, cap) {
       if (!node.shown && nodes[node.parent].shown && !tryShow(node.index)) break
   }
   const kept = fits()
+  const fullPath = (index) => {
+    const names = []
+    for (let at = index; at !== null; at = nodes[at].parent) {
+      const list = at === index ? '' : nodes[at].prefix ? '[]' : nodes[at].suffix
+      names.unshift((nodes[at].parent === null ? tree.start : nodes[at].name) + list)
+    }
+    return names.join('.')
+  }
+  const hiddenInputs = tree.hiddenInputs
+    .filter(([name]) => named(name, wanted))
+    .sort((a, b) => a[1] - b[1])
+    .map(([, , path]) => path)
+  const hiddenResults = matched.filter((node) => !node.shown).map((node) => fullPath(node.index))
   return {
     text: `${tree.input}: ${kept ? result() : mainResult}`,
     marked: kept ? result((field) => {
       if (usesQuery && matched.includes(field)) return `\u0001${field.name}\u0003`
       return field.depth >= 2 ? `\u0002${field.name}\u0003` : field.name
     }) : mainResult,
-    matched: matched.filter((node) => node.depth >= 2).length,
+    hiddenInputs,
+    hiddenResults,
+    also: alsoLine([...hiddenInputs, ...hiddenResults]),
   }
 }
-if (typeof module !== 'undefined') module.exports = { signatureLine, bytes }
+if (typeof module !== 'undefined') module.exports = { signatureLine, alsoLine, bytes }

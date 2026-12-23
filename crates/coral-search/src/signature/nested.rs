@@ -69,6 +69,8 @@ pub struct Line {
     pub complete: bool,
     /// Paths of the nested fields the query names.
     pub matched: Vec<String>,
+    /// Those that the line does not show, as full paths.
+    pub hidden: Vec<String>,
     /// Those of `matched` that the line shows.
     pub matched_shown: Vec<String>,
     /// Nested fields the line shows.
@@ -131,6 +133,7 @@ pub fn line(
         text: main.text.clone(),
         complete: main.complete,
         matched: vec![],
+        hidden: vec![],
         matched_shown: vec![],
         nested_shown: 0,
         nested_total: 0,
@@ -256,6 +259,11 @@ pub fn line(
         text: format!("{}: {result}", main.input()),
         complete: main.complete,
         matched: matched_nested.iter().map(|node| tree.path(*node)).collect(),
+        hidden: matched
+            .iter()
+            .filter(|node| !tree.nodes[**node].shown)
+            .map(|node| tree.full_path(*node, tree.start()))
+            .collect(),
         matched_shown: matched_nested
             .iter()
             .filter(|node| tree.nodes[**node].shown)
@@ -268,6 +276,54 @@ pub fn line(
         nested_names: tree.names(false),
         names_shown: tree.names(true),
     }
+}
+
+/// The fields that the query names and the line does not show, as paths: those
+/// of the result under the declared-order line, and those of the input.
+pub fn also(
+    declaration: &str,
+    leaf: &str,
+    call_path: &str,
+    query: &str,
+    rule: Rule,
+) -> (Vec<String>, Vec<String>) {
+    let line = line(
+        declaration, leaf, call_path, query, Show::Declared, rule, Order::Declared, 512,
+    );
+    let result = line.hidden;
+    let mut input = Vec::new();
+    if let Some(declarations) = syntax::read(declaration)
+        && let Some(parameter) = declarations.callable.parameters.first()
+        && let Some(value) = &parameter.value
+    {
+        let renderer = Renderer::of(&declarations.aliases);
+        let mut tree = Tree {
+            nodes: Vec::new(),
+            roots: Vec::new(),
+            before: String::new(),
+            after: String::new(),
+        };
+        tree.grow(&renderer, vec![value]);
+        let shown = signature_line(declaration, Callable::Tool { leaf });
+        input = tree
+            .matched(query, call_path, rule)
+            .into_iter()
+            .filter(|node| {
+                // A top-level input field is on the line unless the line cut it.
+                tree.nodes[*node].depth >= 2
+                    || !words_in(shown.input()).contains(&tree.nodes[*node].name)
+            })
+            .map(|node| tree.full_path(node, "input"))
+            .collect();
+    }
+    (result, input)
+}
+
+/// The identifiers of a line.
+fn words_in(text: &str) -> HashSet<String> {
+    text.split(|character: char| !(character.is_alphanumeric() || character == '_' || character == '$'))
+        .map(ToString::to_string)
+        .collect()
 }
 
 /// What the demo page needs to build every line itself, as JSON.
@@ -288,7 +344,29 @@ pub fn tree_json(declaration: &str, leaf: &str) -> Option<serde_json::Value> {
             ])
         })
         .collect::<Vec<_>>();
+    let mut inputs = Vec::new();
+    if let Some(value) = declarations
+        .callable
+        .parameters
+        .first()
+        .and_then(|parameter| parameter.value.as_ref())
+    {
+        let mut tree = Tree {
+            nodes: Vec::new(),
+            roots: Vec::new(),
+            before: String::new(),
+            after: String::new(),
+        };
+        tree.grow(&renderer, vec![value]);
+        let shown = words_in(main.input());
+        for (index, node) in tree.nodes.iter().enumerate() {
+            if node.depth >= 2 || (node.depth == 1 && !shown.contains(&node.name)) {
+                inputs.push(serde_json::json!([node.name, node.depth, tree.full_path(index, "input")]));
+            }
+        }
+    }
     Some(serde_json::json!({
+        "start": tree.start(), "hiddenInputs": inputs,
         "input": main.input(), "main": main.text, "complete": main.complete,
         "left": SIGNATURE_LINE_MAX_BYTES.saturating_sub(leaf.len() + 4 + shown.parameters.whole.len()),
         "before": tree.before, "after": tree.after, "roots": tree.roots, "nodes": nodes,
@@ -342,45 +420,49 @@ impl Tree {
             before,
             after,
         };
+        tree.grow(renderer, data);
+        if tree.roots.iter().all(|root| !tree.nodes[*root].object) {
+            return None;
+        }
+        Some(tree)
+    }
+
+    fn grow<'t>(&mut self, renderer: &'t Renderer<'_>, data: Vec<&'t Type>) {
         let mut queue = std::collections::VecDeque::new();
         for value in data {
             let shape = shape(renderer, value, &HashSet::new());
-            let node = tree.push(None, "", false, &shape);
+            let node = self.push(None, "", false, &shape);
             // The root keeps the array form that `main` shows.
             let resolved = renderer.resolved(value);
             if matches!(resolved, Type::Named { name, .. } if name == "Array")
-                && tree.nodes[node].suffix == "[]"
+                && self.nodes[node].suffix == "[]"
             {
-                tree.nodes[node].prefix = "Array<".to_string();
-                tree.nodes[node].suffix = ">".to_string();
+                self.nodes[node].prefix = "Array<".to_string();
+                self.nodes[node].suffix = ">".to_string();
             }
             if matches!(shape, Shape::Leaf) {
-                tree.nodes[node].literal = Some(renderer.result(value, &mut HashSet::new()));
+                self.nodes[node].literal = Some(renderer.result(value, &mut HashSet::new()));
             }
-            tree.nodes[node].shown = true;
-            tree.roots.push(node);
+            self.nodes[node].shown = true;
+            self.roots.push(node);
             queue.push_back((node, shape));
-        }
-        if tree.roots.iter().all(|root| !tree.nodes[*root].object) {
-            return None;
         }
         while let Some((parent, shape_)) = queue.pop_front() {
             let Shape::Object { fields, seen, .. } = shape_ else {
                 continue;
             };
-            if tree.nodes[parent].depth >= MAX_DEPTH {
+            if self.nodes[parent].depth >= MAX_DEPTH {
                 continue;
             }
             for (name, optional, value) in fields {
-                if tree.nodes.len() >= MAX_NODES {
+                if self.nodes.len() >= MAX_NODES {
                     break;
                 }
                 let shape = shape(renderer, value, &seen);
-                let node = tree.push(Some(parent), name, optional, &shape);
+                let node = self.push(Some(parent), name, optional, &shape);
                 queue.push_back((node, shape));
             }
         }
-        Some(tree)
     }
 
     fn push(&mut self, parent: Option<usize>, name: &str, optional: bool, shape: &Shape<'_>) -> usize {
@@ -422,6 +504,14 @@ impl Tree {
             .into_iter()
             .map(ToString::to_string)
             .collect()
+    }
+
+    fn start(&self) -> &'static str {
+        if self.before.contains("structuredContent") {
+            "data.structuredContent"
+        } else {
+            "data"
+        }
     }
 
     fn top(&self) -> Vec<usize> {
@@ -516,6 +606,27 @@ impl Tree {
                 names.push(self.nodes[index].name.clone());
             }
             at = self.nodes[index].parent;
+        }
+        names.reverse();
+        names.join(".")
+    }
+
+    /// The path a Program would write, such as `data.jobs[].steps`.
+    fn full_path(&self, index: usize, start: &str) -> String {
+        let mut names = Vec::new();
+        let mut at = Some(index);
+        while let Some(current) = at {
+            let node = &self.nodes[current];
+            let list = if current == index {
+                String::new()
+            } else if node.prefix.is_empty() {
+                node.suffix.clone()
+            } else {
+                "[]".to_string()
+            };
+            let name = if node.parent.is_some() { &node.name } else { start };
+            names.push(format!("{name}{list}"));
+            at = node.parent;
         }
         names.reverse();
         names.join(".")
