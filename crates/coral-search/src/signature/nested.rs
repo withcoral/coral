@@ -106,7 +106,9 @@ enum Shape<'t> {
     Leaf,
     /// Holds fields the walk does not list: a map, a cycle, or a union of
     /// several objects.
-    Closed { wraps: usize },
+    Closed {
+        wraps: usize,
+    },
     Object {
         wraps: usize,
         fields: Vec<(&'t str, bool, &'t Type)>,
@@ -198,7 +200,10 @@ pub fn line(
             }
         }
     }
-    if matches!(show, Show::Declared | Show::MatchesThenDeclared | Show::OneLevel) {
+    if matches!(
+        show,
+        Show::Declared | Show::MatchesThenDeclared | Show::OneLevel
+    ) {
         if order == Order::WholeFirst {
             for node in 0..tree.nodes.len() {
                 if tree.nodes[node].shown && tree.nodes[node].depth >= 1 {
@@ -223,7 +228,12 @@ pub fn line(
                     .unwrap_or(0)
             });
             let name = node.name.to_ascii_lowercase();
-            let link = name == "url" || name.ends_with("_url") || name == "_links" || name == "href" || name == "links" || node.name.ends_with("Url");
+            let link = name == "url"
+                || name.ends_with("_url")
+                || name == "_links"
+                || name == "href"
+                || name == "links"
+                || node.name.ends_with("Url");
             match order {
                 Order::Declared | Order::WholeFirst => (node.depth, 0),
                 Order::Turns => (node.depth, place),
@@ -293,7 +303,14 @@ pub fn also(
     rule: Rule,
 ) -> (Vec<String>, Vec<String>) {
     let line = line(
-        declaration, leaf, call_path, query, Show::Declared, rule, Order::Declared, 512,
+        declaration,
+        leaf,
+        call_path,
+        query,
+        Show::Declared,
+        rule,
+        Order::Declared,
+        512,
     );
     let result = line.hidden;
     let mut input = Vec::new();
@@ -326,9 +343,11 @@ pub fn also(
 
 /// The identifiers of a line.
 fn words_in(text: &str) -> HashSet<String> {
-    text.split(|character: char| !(character.is_alphanumeric() || character == '_' || character == '$'))
-        .map(ToString::to_string)
-        .collect()
+    text.split(|character: char| {
+        !(character.is_alphanumeric() || character == '_' || character == '$')
+    })
+    .map(ToString::to_string)
+    .collect()
 }
 
 /// What the demo page needs to build every line itself, as JSON.
@@ -344,8 +363,13 @@ pub fn tree_json(declaration: &str, leaf: &str) -> Option<serde_json::Value> {
         .iter()
         .map(|node| {
             serde_json::json!([
-                node.name, u8::from(node.optional), node.parent, u8::from(node.object),
-                node.prefix, node.suffix, node.literal,
+                node.name,
+                u8::from(node.optional),
+                node.parent,
+                u8::from(node.object),
+                node.prefix,
+                node.suffix,
+                node.literal,
             ])
         })
         .collect::<Vec<_>>();
@@ -366,7 +390,11 @@ pub fn tree_json(declaration: &str, leaf: &str) -> Option<serde_json::Value> {
         let shown = words_in(main.input());
         for (index, node) in tree.nodes.iter().enumerate() {
             if node.depth >= 2 || (node.depth == 1 && !shown.contains(&node.name)) {
-                inputs.push(serde_json::json!([node.name, node.depth, tree.full_path(index, "input")]));
+                inputs.push(serde_json::json!([
+                    node.name,
+                    node.depth,
+                    tree.full_path(index, "input")
+                ]));
             }
         }
     }
@@ -470,7 +498,13 @@ impl Tree {
         }
     }
 
-    fn push(&mut self, parent: Option<usize>, name: &str, optional: bool, shape: &Shape<'_>) -> usize {
+    fn push(
+        &mut self,
+        parent: Option<usize>,
+        name: &str,
+        optional: bool,
+        shape: &Shape<'_>,
+    ) -> usize {
         let index = self.nodes.len();
         let wraps = match shape {
             Shape::Leaf => 0,
@@ -629,7 +663,11 @@ impl Tree {
             } else {
                 "[]".to_string()
             };
-            let name = if node.parent.is_some() { &node.name } else { start };
+            let name = if node.parent.is_some() {
+                &node.name
+            } else {
+                start
+            };
             names.push(format!("{name}{list}"));
             at = node.parent;
         }
@@ -647,7 +685,9 @@ impl Tree {
                 .collect::<BTreeSet<_>>()
         };
         let mut wanted = words(query);
-        for filler in ["a", "an", "the", "of", "in", "for", "to", "by", "and", "or", "with", "on"] {
+        for filler in [
+            "a", "an", "the", "of", "in", "for", "to", "by", "and", "or", "with", "on",
+        ] {
             wanted.remove(filler);
         }
         let path = words(call_path);
@@ -714,7 +754,10 @@ fn singular(word: &str) -> String {
             return word[..word.len() - 2].to_string();
         }
     }
-    if word.ends_with('s') && !word.ends_with("ss") && !word.ends_with("us") && !word.ends_with("is")
+    if word.ends_with('s')
+        && !word.ends_with("ss")
+        && !word.ends_with("us")
+        && !word.ends_with("is")
     {
         return word[..word.len() - 1].to_string();
     }

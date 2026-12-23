@@ -1,10 +1,16 @@
 //! PROTOTYPE, throwaway. Reads `{call_path, declaration, query}` JSON lines on
 //! stdin and writes each variant's line. Never merge this file.
-#![allow(clippy::all, clippy::pedantic, clippy::restriction, missing_docs, unused_crate_dependencies)]
+#![allow(
+    clippy::all,
+    clippy::pedantic,
+    clippy::restriction,
+    missing_docs,
+    unused_crate_dependencies
+)]
 
 use std::io::{BufRead, Write};
 
-use coral_search::signature::nested::{Order, also, Rule, Show, line, main_line, tree_json};
+use coral_search::signature::nested::{Order, Rule, Show, also, line, main_line, tree_json};
 use serde_json::{Value, json};
 
 fn main() {
@@ -15,7 +21,12 @@ fn main() {
         let (path, declaration, query) = (text("call_path"), text("declaration"), text("query"));
         let leaf = path.rsplit('.').next().unwrap().to_string();
         if std::env::args().any(|argument| argument == "--trees") {
-            writeln!(out, "{}", json!({ "call_path": path, "tree": tree_json(&declaration, &leaf) })).unwrap();
+            writeln!(
+                out,
+                "{}",
+                json!({ "call_path": path, "tree": tree_json(&declaration, &leaf) })
+            )
+            .unwrap();
             continue;
         }
         let (main, complete) = main_line(&declaration, &leaf);
@@ -42,9 +53,24 @@ fn main() {
                 if (query.is_empty() || show == Show::Marks) && rule_name != "all_exact" {
                     continue;
                 }
-                let line = line(&declaration, &leaf, &path, &query, show, rule, Order::Declared, 512);
-                let key = if uses_query || (show == Show::Declared && rule_name != "all_exact") { format!("{show_name}/{rule_name}") } else { show_name.to_string() };
-                if show == Show::Marks { record["nested_names"] = json!(line.nested_names); }
+                let line = line(
+                    &declaration,
+                    &leaf,
+                    &path,
+                    &query,
+                    show,
+                    rule,
+                    Order::Declared,
+                    512,
+                );
+                let key = if uses_query || (show == Show::Declared && rule_name != "all_exact") {
+                    format!("{show_name}/{rule_name}")
+                } else {
+                    show_name.to_string()
+                };
+                if show == Show::Marks {
+                    record["nested_names"] = json!(line.nested_names);
+                }
                 record[key] = json!({
                     "text": line.text, "complete": line.complete,
                     "matched": line.matched, "matched_shown": line.matched_shown,
@@ -67,21 +93,49 @@ fn main() {
             ("whole_first", Order::WholeFirst),
         ];
         for (name, rule) in rules {
-            let line = line(&declaration, &leaf, &path, &query, Show::Marks, rule, Order::Declared, 512);
+            let line = line(
+                &declaration,
+                &leaf,
+                &path,
+                &query,
+                Show::Marks,
+                rule,
+                Order::Declared,
+                512,
+            );
             record[format!("marks_hidden:{name}")] = json!({ "paths": line.hidden });
         }
         let mut extra = |key: String, show, order, cap| {
-            let line = line(&declaration, &leaf, &path, &query, show, Rule::AllFold, order, cap);
+            let line = line(
+                &declaration,
+                &leaf,
+                &path,
+                &query,
+                show,
+                Rule::AllFold,
+                order,
+                cap,
+            );
             record[key] = json!({ "text": line.text, "complete": line.complete, "names_shown": line.names_shown });
         };
         for (name, order) in orders {
             extra(format!("order:{name}"), Show::Declared, order, 512);
-            extra(format!("order+q:{name}"), Show::MatchesThenDeclared, order, 512);
+            extra(
+                format!("order+q:{name}"),
+                Show::MatchesThenDeclared,
+                order,
+                512,
+            );
         }
         for cap in [120, 160, 200, 250, 300] {
             extra(format!("cap:{cap}"), Show::Declared, Order::Declared, cap);
             extra(format!("one:{cap}"), Show::OneLevel, Order::Declared, cap);
-            extra(format!("cap+q:{cap}"), Show::MatchesThenDeclared, Order::Declared, cap);
+            extra(
+                format!("cap+q:{cap}"),
+                Show::MatchesThenDeclared,
+                Order::Declared,
+                cap,
+            );
         }
         writeln!(out, "{record}").unwrap();
     }
