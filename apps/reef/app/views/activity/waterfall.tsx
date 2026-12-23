@@ -25,9 +25,10 @@ import * as Table from '@/wax/components/table'
 import * as Timeline from '@/wax/components/timeline'
 import { filterQuery, type FilterQuery } from '@/wax/utils/filter-query'
 import { visuallyHidden } from '@/wax/components/visually-hidden.css'
+import { utcDay } from '@/lib/activity-list'
 import { ProviderMarksContext } from './call-tool'
 import { ContextImpact, describeContextImpact } from './context-impact'
-import { duration, preciseDuration } from './duration'
+import { axisOffset, duration, preciseDuration, recordNanos } from './duration'
 import { TimeBreakdown, useTimeSummary } from './time-breakdown'
 import { RecordLabel, recordIcon, rowDuration, rowLabel, rowStatus } from './record'
 import { RecordTooltip } from './record-tooltip'
@@ -61,7 +62,6 @@ const timeModes = [
 
 const NONE: ReadonlySet<string> = new Set()
 const utcClock = (time: number) => new Date(time).toISOString().slice(11, 23)
-const utcDayStamp = (time: number) => new Date(time).toISOString().slice(0, 10)
 const utcDateParts = new Intl.DateTimeFormat('en-US', {
   timeZone: 'UTC',
   day: 'numeric',
@@ -98,11 +98,7 @@ const starts = {
 function timingTitle({ row, start, end, wait }: WaterfallRecord) {
   const parts = [`${starts[row.kind]}: ${utcClock(start)} UTC.`]
   if (end.kind === 'ended') {
-    const formatted =
-      'durationNanos' in row
-        ? duration(row.durationNanos)
-        : duration(Math.max(0, end.at - start) * 1_000_000)
-    parts.push(`End: ${utcClock(end.at)} UTC.`, `Duration: ${formatted}.`)
+    parts.push(`End: ${utcClock(end.at)} UTC.`, `Duration: ${duration(recordNanos(row) ?? 0)}.`)
   } else parts.push(end.kind === 'ongoing' ? 'In progress.' : 'End time unknown.')
   if (wait)
     parts.push(
@@ -531,8 +527,9 @@ function RangeLabel({ controller }: { controller: Timeline.TimelineController })
 
 /** "14:00:01.200 – 14:00:09.800 UTC · 8.60s", or with UTC dates across calendar days. */
 export const rangeText = (from: number, to: number) => {
-  const sameDay = utcDayStamp(from) === utcDayStamp(to)
-  const sameYear = new Date(from).getUTCFullYear() === new Date(to).getUTCFullYear()
+  const [first, last] = [from, to].map((time) => utcDay(new Date(time).toISOString()))
+  const sameDay = first === last
+  const sameYear = first!.slice(0, 4) === last!.slice(0, 4)
   const format = (time: number) =>
     sameDay ? utcClock(time) : `${utcDate(time, !sameYear)} ${utcClock(time)}`
   return `${format(from)} – ${format(to)} UTC · ${preciseDuration(to - from)}`
@@ -545,7 +542,10 @@ export interface WaterfallProps {
   reader?: ActivityTraceReader
   /** The rows to show, as `waterfall` lays them out for the records you collapsed. */
   rows: readonly WaterfallRow[]
-  /** Uncollapsed layout computed by the caller, reused to skip a second `waterfall()` pass. */
+  /**
+   * The layout of every record, when you collapsed none, so a long trace is not laid out
+   * twice. The caller lays it out at time 0, so it stands only where no time runs to now.
+   */
   fullLayout?: WaterfallLayout
   selected: string | null
   /** The Run whose Event is selected. Its row shows the selection the Event has no row for. */
@@ -607,11 +607,10 @@ export function Waterfall({
   const [mode, setMode] = useState<TimeMode>('call')
   const [ticking, setTicking] = useState(false)
   const now = useNow(ticking)
-  // Every record counts for the axis, also the ones a collapsed record hides.
-  const timing = useMemo(
-    () => (fullLayout && !ticking ? fullLayout : waterfall(store, NONE, now)),
-    [fullLayout, ticking, store, now],
-  )
+  // Every record counts for the axis, also the ones a collapsed record hides. Without its
+  // root, the trace can hold no time at all, and the axis then stands at now.
+  const timeless = fullLayout && !ticking && store.rootRow ? fullLayout : undefined
+  const timing = useMemo(() => timeless ?? waterfall(store, NONE, now), [timeless, store, now])
   const recordsByName = useMemo(
     () =>
       new Map(
@@ -622,13 +621,15 @@ export function Waterfall({
     [timing.rows],
   )
   if (timing.ongoing !== ticking) setTicking(timing.ongoing)
-  // The axis only grows during a visit, so no bar jumps when a window loads.
-  const [bounds, setBounds] = useState({ root: store.root, from: timing.from, to: timing.to })
-  const known = bounds.root === store.root ? bounds : timing
+  // The axis only grows during a visit, so no bar jumps when a window loads. It holds nothing
+  // from before the root loads, when it can show a time that is not the root's.
+  const loaded = store.rootRow?.name
+  const [bounds, setBounds] = useState({ loaded, from: timing.from, to: timing.to })
+  const known = loaded && bounds.loaded === loaded ? bounds : timing
   const from = Math.min(known.from, timing.from)
   const to = Math.max(known.to, timing.to)
-  if (bounds.root !== store.root || bounds.from !== from || bounds.to !== to)
-    setBounds({ root: store.root, from, to })
+  if (bounds.loaded !== loaded || bounds.from !== from || bounds.to !== to)
+    setBounds({ loaded, from, to })
   const scale = useMemo(
     () =>
       mode === 'call'
@@ -1073,7 +1074,7 @@ export function Waterfall({
                 <Timeline.Track className={`${styles.headTrack} ${Timeline.bandedTrack}`}>
                   <Timeline.Axis
                     controller={controller}
-                    format={(time) => `+${preciseDuration(time - scale.from)}`}
+                    format={(time) => `+${axisOffset(time - scale.from)}`}
                   />
                 </Timeline.Track>
               ),

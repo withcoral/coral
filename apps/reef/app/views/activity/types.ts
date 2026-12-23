@@ -477,7 +477,7 @@ export interface TaskRow {
   outcome: string
   startedAt: string
   endedAt: string | null
-  /** When the Task last recorded an attempt or a Run submission. Older servers do not say. */
+  /** When the Task itself last recorded activity, not a Run it started. Older servers do not say. */
   lastActivityAt?: string
   actor: string
   agent: string

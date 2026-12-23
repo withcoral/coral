@@ -59,15 +59,20 @@ export function intervalGaps(within: Interval, covered: readonly Interval[]): In
 /** Linear interpolation of `value` from the ascending `from` points to the `to` points. */
 function interpolate(value: number, from: readonly number[], to: readonly number[]) {
   if (value <= from[0]!) return to[0]!
-  for (let index = 1; index < from.length; index++) {
-    const start = from[index - 1]!
-    const end = from[index]!
-    if (value > end) continue
-    // Two points at one place: the later one wins, so the mapping never steps back.
-    if (end === start) return to[index]!
-    return to[index - 1]! + ((value - start) / (end - start)) * (to[index]! - to[index - 1]!)
+  if (value > from.at(-1)!) return to.at(-1)!
+  // The first point at or after `value`, by halves: a long trace has thousands of folds, and
+  // each of its records asks for its place among them.
+  let index = 1
+  for (let last = from.length - 1; index < last;) {
+    const middle = (index + last) >> 1
+    if (from[middle]! < value) index = middle + 1
+    else last = middle
   }
-  return to.at(-1)!
+  const start = from[index - 1]!
+  const end = from[index]!
+  // Two points at one place: the later one wins, so the mapping never steps back.
+  if (end === start) return to[index]!
+  return to[index - 1]! + ((value - start) / (end - start)) * (to[index]! - to[index - 1]!)
 }
 
 function scaleOf(range: Interval, folds: Fold[], time: number[], axis: number[]): TimeScale {

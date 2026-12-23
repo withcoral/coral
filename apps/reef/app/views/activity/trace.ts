@@ -6,7 +6,7 @@ import {
   type ActivityTraceStore,
 } from '@/lib/activity-trace'
 import type { Interval } from '@/wax/components/timeline'
-import { expandable, recordParents, type ActivityStop } from './navigation'
+import { expandable, recordParents, rootOf, type ActivityStop } from './navigation'
 import { rowStatus } from './record'
 import type { ActivityPage, ActivityRow } from './types'
 
@@ -464,14 +464,6 @@ export function enclosingRecords(store: ActivityTraceStore | null, row: Activity
 /** The record rows of a waterfall, which Space and the marks act on. */
 export const recordRows = (rows: readonly WaterfallRow[]) =>
   rows.filter((row): row is WaterfallRecord => row.kind === 'record')
-
-/** The top-level record `row` sits under: its Task, else its Run, else itself. */
-export function rootOf(row: ActivityRow): string {
-  if (row.kind === 'task') return row.name
-  const task = row.task ?? ''
-  if (task) return task
-  return row.kind === 'invocation' || row.kind === 'output' ? row.run : row.name
-}
 
 /** Whether `name` is a Workspace Task resource name (`workspaces/{w}/tasks/{t}`). */
 export const isTaskName = (name: string) => /^workspaces\/[^/]+\/tasks\/[^/]+$/.test(name)

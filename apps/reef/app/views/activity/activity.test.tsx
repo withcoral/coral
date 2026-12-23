@@ -6,6 +6,7 @@ import { markupRoute, renderLivePage, renderRoute } from '@/test-support/route'
 import { Activity, duration } from './activity'
 import { ActivityArchivedContext } from './live'
 import { ProviderMarksContext } from './call-tool'
+import { axisOffset } from './duration'
 import { rowLabel } from './record'
 import { rangeText } from './waterfall'
 import { ActionReviewSession } from '../actions/review'
@@ -1224,6 +1225,17 @@ it('clears an open Task and its feedback once a merged snapshot reports it unava
   expect(screen.queryByText(goal.intent)).toBeNull()
 })
 
+// Intent: a long Task's timeline tells its times apart when you zoom in. Catches: ticks that all
+// read "+4d 17h" once an axis is longer than a day.
+it.each([
+  [8_600, '8.60s'],
+  [86_340_000, '23h 59m'],
+  [86_400_000, '1d 0h 0m'],
+  [407_100_000, '4d 17h 5m'],
+])('names a tick %d ms along the axis %s', (offset, expected) => {
+  expect(axisOffset(offset)).toBe(expected)
+})
+
 // Catches: rangeText hiding dates across UTC midnight or years, making the end read earlier.
 it.each([
   [
@@ -1279,6 +1291,37 @@ it('shows elapsed span for an open Task with lastActivityAt and em-dash without 
   )
   const withRow = screen.getByRole('row', { name: new RegExp(openTask.intent) })
   expect(within(withRow).getByRole('cell', { name: '4d 17h' })).toBeInTheDocument()
+})
+
+// Intent: a Task's timeline covers its own time. Catches: a link to an Event of a Task that the
+// list does not hold, which started the axis in 1970, or ended it at the current time, and
+// kept it there once the Task loaded.
+it('spans the Task once it loads behind a linked Event', async () => {
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-09-20T09:00:00.000Z') })
+  onTestFinished(() => {
+    vi.useRealTimers()
+  })
+  const long = { ...goal, endedAt: '2026-09-18T16:02:00.000Z' }
+  const log: ActivityRow = {
+    kind: 'output',
+    name: `${run.name}/events/2`,
+    workspace,
+    agent: '',
+    task: goal.name,
+    run: run.name,
+    label: 'log #2',
+    startedAt,
+    eventKind: 'program.logged',
+  }
+  const linked = { selected: log.name, selectedRow: log }
+  const { update } = renderLivePage(
+    (page: ActivityPage) => <Activity page={page} />,
+    activityPage(linked),
+    { entry: `/activity?record=${encodeURIComponent(log.name)}` },
+  )
+  expect(screen.getByText(/ UTC · /)).toHaveTextContent('09:00:00.000 – ')
+  await update({ ...waterfallPage(long, { [goal.name]: [run], [run.name]: [log] }), ...linked })
+  expect(screen.getByText(/ UTC · /)).toHaveTextContent('14:02:00.000 – 16:02:00.000 UTC · 2h 0m')
 })
 
 // Catches: DUR column flooring durationNanos while bar timing text rounded ms difference.

@@ -32,6 +32,27 @@ export function preciseDuration(milliseconds: number) {
 }
 
 /**
+ * A tick's time from the start of the axis. It keeps its minutes after a day, which `duration`
+ * drops, or every tick of a view inside one hour would read the same.
+ */
+export function axisOffset(milliseconds: number) {
+  const days = Math.floor(milliseconds / 86_400_000)
+  if (days < 1) return preciseDuration(milliseconds)
+  const minutes = Math.floor(milliseconds / 60_000)
+  return `${days}d ${Math.floor(minutes / 60) % 24}h ${minutes % 60}m`
+}
+
+/**
+ * How long `row` took, in nanoseconds: what Coral measured, else from its start to its end.
+ * Null for an Event, and for a record with neither.
+ */
+export function recordNanos(row: ActivityRow): number | null {
+  if ('durationNanos' in row) return Number(row.durationNanos)
+  const end = row.kind === 'task' ? row.endedAt : row.kind === 'tool' ? row.completedAt : null
+  return end ? Math.max(0, Date.parse(end) - Date.parse(row.startedAt)) * 1_000_000 : null
+}
+
+/**
  * Milliseconds from an open Task's start to its latest recorded activity. Null for any other
  * record, for a Task that has recorded nothing since it started, and for a server that does
  * not say.

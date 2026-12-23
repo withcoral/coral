@@ -866,7 +866,7 @@ const longSource = coral(
 )
 /** The page a link to the call at `ordinal` opens: the Run's window that starts at `offset`. */
 function longPage(ordinal: number, offset: number): ActivityPage {
-  const selected = { ...longCall(ordinal), position: ordinal }
+  const selected = longCall(ordinal)
   return {
     ...longSource.load(
       new URLSearchParams([

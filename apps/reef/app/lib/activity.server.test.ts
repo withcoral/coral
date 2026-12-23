@@ -27,6 +27,7 @@ import {
   traceChildren,
   traceProgress,
   traceQuery,
+  traceRecord,
 } from './activity-trace'
 import { approvalReading, loadActivity, loadRunActivity, pendingActions } from './activity.server'
 
@@ -728,6 +729,86 @@ function nestedCalls(): Handlers {
       },
       inspectInvocation: (input) => ({
         invocation: calls[input.name] ?? refuse('tool unavailable', Code.NotFound),
+        argumentsJson: '{}',
+        requests: [],
+      }),
+    },
+  }
+}
+/** A Run of 300 calls and then an emission. The body of call 250 made one call of its own. */
+const long = {
+  call: (index: number) =>
+    `${workspace}/invocations/00000000-0000-4000-8000-${String(1000 + index).padStart(12, '0')}`,
+  inner: `${workspace}/invocations/00000000-0000-4000-8000-000000002000`,
+  emission: `${run}/events/3`,
+}
+const longCall = (name: string, kind: ActivityToolKind, parent?: string) => ({
+  ...tool,
+  name,
+  requiresAction: false,
+  state: ActivityInvocationState.ENDED,
+  outcome: ActivityInvocationOutcome.UPSTREAM_OUTCOME,
+  toolKind: kind,
+  parent: parent
+    ? {
+        invocation: parent,
+        callPath: tool.callPath,
+        toolKind: ActivityToolKind.PRIVATE,
+        sharedToolRevision: 0n,
+      }
+    : undefined,
+})
+function longRun(): Handlers {
+  const calls = Array.from({ length: 300 }, (_, index) =>
+    longCall(
+      long.call(index),
+      index === 250 ? ActivityToolKind.PRIVATE : ActivityToolKind.PROVIDER,
+    ),
+  )
+  const inner = longCall(long.inner, ActivityToolKind.PROVIDER, long.call(250))
+  const records = (values: typeof calls) =>
+    values.map((value) => ({ record: { case: 'invocation' as const, value } }))
+  const emission = {
+    record: {
+      case: 'event' as const,
+      value: { sequence: 3n, kind: 'program.emitted', occurredAtUnixNanos: 3_000_000_000n },
+    },
+  }
+  return {
+    activity: {
+      // As Coral does, a page starts at its anchor.
+      browseRunEntries: (input) => {
+        const held =
+          input.level?.case === 'parent'
+            ? records(input.level.value === long.call(250) ? [inner] : [])
+            : [...records(calls), emission]
+        const names = held.map(({ record }) =>
+          record.case === 'invocation' ? record.value.name : long.emission,
+        )
+        const offset = input.anchor
+          ? names.indexOf(input.anchor)
+          : Number(input.viewport?.offset ?? 0)
+        const entries = held.slice(offset, offset + input.pageSize)
+        return {
+          run: execution,
+          submission: {
+            name: interaction,
+            kind: 'submit',
+            outcome: 'succeeded',
+            acceptedRun: run,
+            position: 0n,
+          },
+          entries,
+          total: BigInt(held.length),
+          offset: BigInt(offset),
+          nextAfter: 0n,
+          hasMore: offset + entries.length < held.length,
+        }
+      },
+      inspectInvocation: (input) => ({
+        invocation:
+          [...calls, inner].find((value) => value.name === input.name) ??
+          refuse('tool unavailable', Code.NotFound),
         argumentsJson: '{}',
         requests: [],
       }),
@@ -1800,6 +1881,28 @@ describe('hierarchical activity through the private server interface', () => {
     expect(calls.find((call) => call.method === 'entries')?.input).toMatchObject({
       anchor: `${run}/events/3`,
     })
+  })
+  // Intent: the record an address selects loads before the rest of a long Task. Catches: a trace that
+  // asks for it in a way the loader does not answer, so that it waits for every window before it.
+  it.each<[string, string]>([
+    ['a call', long.call(270)],
+    ['a call a tool made', long.inner],
+    ['an emission', long.emission],
+  ])('gives a trace the window that shows %s in its first read', async (_, record) => {
+    const { api } = coral(list(), taskDetail(), longRun(), runEvent(), runDetail())
+    // The address says what it expands, so its page brings the record and not its window.
+    const page = await loadActivity(request({ record, tree: '1', expand: [task, run] }), api, {
+      scope,
+    })
+    const opened = absorbPage(openTrace(task), page)
+    expect(traceRecord(opened, record)).toBeUndefined()
+    const next = nextTraceRequest(opened)!
+    const answer = await loadActivity(
+      new Request(`http://reef/activity?${traceQuery(opened, next)}`),
+      api,
+      { scope },
+    )
+    expect(traceRecord(receiveTrace(opened, next, answer), record)).toMatchObject({ name: record })
   })
   it('retains effective direct-link anchors after the observation route normalizes tree state', async () => {
     const page = await loadActivity(
