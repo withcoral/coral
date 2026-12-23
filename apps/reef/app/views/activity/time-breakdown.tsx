@@ -140,16 +140,6 @@ const noEndNote = (count: number, endedTask: boolean) => {
     : `${records} missing an end time and ${one ? 'is' : 'are'} measured up to ${one ? 'its' : 'their'} last activity.`
 }
 
-const elapsedNote = (milliseconds: number) =>
-  `Still open. ${duration(milliseconds * 1_000_000)} from start to latest activity.`
-
-interface HeldNotes {
-  root: string
-  ongoing: boolean
-  noEnd: string | null
-  elapsed: string | null
-}
-
 /** A note that showed for the root and does not now: it keeps its place, unseen. */
 const HeldNote = ({ text }: { text: string }) => (
   <Typography.BodySmall className={styles.placeholder} aria-hidden>
@@ -184,23 +174,16 @@ export function TimeBreakdown({
   const endedTask = rootRow?.kind === 'task' && Boolean(rootRow.endedAt)
   const noEnd = ready && summary.unknownEnds > 0 ? noEndNote(summary.unknownEnds, endedTask) : null
   // What an open Task's own record says of its time, until its parts can show.
-  const elapsedMs = summary.state === 'loading' && rootRow ? openTaskElapsed(rootRow) : null
-  const elapsed = elapsedMs === null ? null : elapsedNote(elapsedMs)
+  const elapsed = summary.state === 'loading' && rootRow ? openTaskElapsed(rootRow) : null
   // The notes the root has shown, or will: they keep their places while it shows.
-  const [held, setHeld] = useState<HeldNotes>({ root, ongoing: false, noEnd: null, elapsed: null })
-  const before = held.root === root ? held : { root, ongoing: false, noEnd: null, elapsed: null }
-  const notes: HeldNotes = {
+  const [held, setHeld] = useState({ root, ongoing: false, noEnd: null as string | null })
+  const before = held.root === root ? held : { root, ongoing: false, noEnd: null }
+  const notes = {
     root,
     ongoing: before.ongoing || live || (ready && summary.ongoing),
     noEnd: noEnd ?? before.noEnd,
-    elapsed: elapsed ?? before.elapsed,
   }
-  if (
-    notes.root !== held.root ||
-    notes.ongoing !== held.ongoing ||
-    notes.noEnd !== held.noEnd ||
-    notes.elapsed !== held.elapsed
-  )
+  if (notes.root !== held.root || notes.ongoing !== held.ongoing || notes.noEnd !== held.noEnd)
     setHeld(notes)
 
   if (summary.state === 'failed' || summary.state === 'unavailable')
@@ -229,6 +212,11 @@ export function TimeBreakdown({
       <TimeChart summary={summary} />
       {summary.state === 'ready' && summary.ongoing ? (
         <Typography.BodySmall role="status">{ongoingNote}</Typography.BodySmall>
+      ) : elapsed !== null ? (
+        // An open Task holds the place of its note of work in progress, so this takes it.
+        <Typography.BodySmall variant="secondary">
+          Still open. {duration(elapsed * 1_000_000)} from start to latest activity.
+        </Typography.BodySmall>
       ) : (
         notes.ongoing && <HeldNote text={ongoingNote} />
       )}
@@ -236,11 +224,6 @@ export function TimeBreakdown({
         <Typography.BodySmall>{noEnd}</Typography.BodySmall>
       ) : (
         notes.noEnd && <HeldNote text={notes.noEnd} />
-      )}
-      {elapsed ? (
-        <Typography.BodySmall variant="secondary">{elapsed}</Typography.BodySmall>
-      ) : (
-        notes.elapsed && <HeldNote text={notes.elapsed} />
       )}
       {summary.state === 'loading' && !announced && (
         <Typography.BodySmall role="status" className={visuallyHidden}>
