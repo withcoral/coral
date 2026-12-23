@@ -1524,6 +1524,7 @@ export function Activity({
         // A record Coral returns no history for has nothing left to read.
         reader={outsideScope && !looking ? undefined : trace}
         rows={layout?.rows ?? NO_ROWS}
+        fullLayout={collapsed.size === 0 ? (layout ?? undefined) : undefined}
         selected={selected}
         holder={markHolder}
         active={activeRecord}

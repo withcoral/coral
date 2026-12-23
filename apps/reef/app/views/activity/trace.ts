@@ -295,6 +295,24 @@ export function waterfall(
     }
   }
   if (store.rootRow && store.rootRow.kind !== 'output') visit(store.rootRow, 0, [], true)
+  // An open Task's latest recorded activity bounds its axis before every Run window loads.
+  if (store.rootRow?.kind === 'task' && !store.rootRow.endedAt && store.rootRow.lastActivityAt) {
+    instants.push(at(store.rootRow.lastActivityAt))
+  }
+  // Include the selected record's timing immediately even if its window has not loaded yet.
+  if (
+    store.selectedRow &&
+    store.selectedRow.kind !== 'output' &&
+    !rows.some(showsRecord(store.selectedRow.name))
+  ) {
+    const span = spanOf(store.selectedRow)
+    const interval = knownInterval(
+      span.start,
+      span.end,
+      store.selectedRow.kind === 'task' ? span.start : now,
+    )
+    instants.push(interval.from, interval.to)
+  }
   const known = instants.filter((value) => Number.isFinite(value))
   // One at a time: a long history has more instants than a call takes arguments.
   const from = known.reduce((least, value) => Math.min(least, value), known[0] ?? now)

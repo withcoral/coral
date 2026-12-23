@@ -57,6 +57,16 @@ export interface ActivityTraceStore {
   root: string
   rootRow: ActivityRow | null
   /**
+   * The selected record under `root` when a page names one that the trace does not yet
+   * hold, so its window is prioritized and the axis covers its timing immediately.
+   */
+  selectedRow?: ActivityRow
+  /**
+   * Selected Run already requested directly once without Coral placing it in the root
+   * branch (so an empty or unlinked Run never loops).
+   */
+  selectedTried?: string
+  /**
    * What the root Task's own detail said, once a read of it, or a page that selects the
    * Task, brings it: its feedback, or none. Undefined until then.
    */
@@ -139,14 +149,20 @@ export function loneTrace(row: ActivityRow, pending: boolean): ActivityTraceStor
 type RunRow = Extract<ActivityRow, { kind: 'run' }>
 type CallRow = Extract<ActivityRow, { kind: 'invocation' }>
 
+const branchChildren = new WeakMap<TraceBranch, ActivityRow[]>()
 /** The loaded children of `parent`, in Coral's order. */
 export function traceChildren(store: ActivityTraceStore, parent: string): ActivityRow[] {
   const branch = store.branches[parent]
   if (!branch) return []
-  return Object.keys(branch.rows)
-    .map(Number)
-    .toSorted((a, b) => a - b)
-    .map((position) => branch.rows[position]!)
+  let children = branchChildren.get(branch)
+  if (!children) {
+    children = Object.keys(branch.rows)
+      .map(Number)
+      .toSorted((a, b) => a - b)
+      .map((position) => branch.rows[position]!)
+    branchChildren.set(branch, children)
+  }
+  return children
 }
 
 /** The Runs the trace knows: the root itself, or the Runs among a Task's loaded children. */
@@ -204,20 +220,25 @@ function traceParents(store: ActivityTraceStore): string[] {
 }
 const parentLists = new WeakMap<ActivityTraceStore, string[]>()
 
+const branchGaps = new WeakMap<TraceBranch, { from: number; to: number }[]>()
 /** The spans of ordinals under `parent` that no read has returned yet, as [from, to). */
 export function missingWindows(branch: TraceBranch | undefined): { from: number; to: number }[] {
   if (!branch || branch.unavailable) return []
-  const gaps: { from: number; to: number }[] = []
-  let from = -1
-  for (let position = 0; position < branch.total; position++) {
-    const loaded = position in branch.rows
-    if (!loaded && from < 0) from = position
-    if (loaded && from >= 0) {
-      gaps.push({ from, to: position })
-      from = -1
+  let gaps = branchGaps.get(branch)
+  if (!gaps) {
+    gaps = []
+    let from = -1
+    for (let position = 0; position < branch.total; position++) {
+      const loaded = position in branch.rows
+      if (!loaded && from < 0) from = position
+      if (loaded && from >= 0) {
+        gaps.push({ from, to: position })
+        from = -1
+      }
     }
+    if (from >= 0) gaps.push({ from, to: branch.total })
+    branchGaps.set(branch, gaps)
   }
-  if (from >= 0) gaps.push({ from, to: branch.total })
   return gaps
 }
 
@@ -559,6 +580,28 @@ function withheldRoot(store: ActivityTraceStore, retry?: true): ActivityTraceSto
   }
 }
 
+function rowRoot(row: ActivityRow): string {
+  if (row.kind === 'task') return row.name
+  const task = row.task ?? ''
+  if (task) return task
+  return row.kind === 'invocation' || row.kind === 'output' ? row.run : row.name
+}
+
+function selectedPreference(store: ActivityTraceStore): TracePreference | undefined {
+  const row = store.selectedRow
+  if (!row || traceRows(store).has(row.name)) return undefined
+  if (row.kind === 'run' && row.task === store.root) {
+    if (row.position !== undefined) return { parent: store.root, at: row.position }
+    if (store.selectedTried === row.name) return undefined
+    // When Coral omits `position` (as inspectRun does), expand the Run directly so the
+    // loader resolves its ordinal and places it in the Task's branch immediately.
+    return { parent: row.name, at: 0 }
+  }
+  if (row.kind === 'invocation' && row.position !== undefined)
+    return { parent: row.parent?.invocation ?? row.run, at: row.position }
+  return undefined
+}
+
 function joinPage(
   store: ActivityTraceStore,
   page: ActivityPage,
@@ -583,6 +626,27 @@ function joinPage(
     next = { ...next, ...patch }
   }
   if (listed && !sameRow(store.rootRow ?? undefined, listed)) change({ rootRow: listed })
+  if (
+    page.selectedRow &&
+    page.selectedRow.name !== store.root &&
+    !page.listUnavailable &&
+    !page.unavailable &&
+    rowRoot(page.selectedRow) === store.root &&
+    !sameRow(store.selectedRow, page.selectedRow)
+  ) {
+    const changedName = store.selectedRow?.name !== page.selectedRow.name
+    change({
+      selectedRow: page.selectedRow,
+      ...(changedName ? { selectedTried: undefined } : {}),
+    })
+  } else if (
+    store.selectedRow &&
+    page.selected === store.selectedRow.name &&
+    (page.unavailable || page.listUnavailable)
+  ) {
+    const { selectedRow: _dropped, ...rest } = next
+    next = rest
+  }
   // A page that selects the root Task holds its detail, and so its feedback.
   if (
     page.detail?.kind === 'task' &&
@@ -646,6 +710,8 @@ export function nextTraceRequest(
     return store.retry ? { windows: [{ parent: store.root, offset: 0 }], ...left } : null
   const rootBranch = store.branches[store.root]
   if (!rootBranch) return { windows: [{ parent: store.root, offset: 0 }], ...left }
+  const selectedPref = selectedPreference(store)
+  const effectivePrefer = selectedPref ? [...prefer, selectedPref] : prefer
   const wanted = new Map<string, number>()
   const want = (parent: string, tier: 'missing' | 'changed' | 'check') => {
     if (wanted.has(parent)) return
@@ -656,7 +722,7 @@ export function nextTraceRequest(
       return void (branch?.check?.length && wanted.set(parent, branch.check[0]!))
     if (!branch) return void wanted.set(parent, 0)
     const gaps = missingWindows(branch)
-    const at = prefer.find((item) => item.parent === parent)?.at
+    const at = effectivePrefer.find((item) => item.parent === parent)?.at
     const near = at === undefined ? undefined : gaps.find((gap) => gap.from <= at && at < gap.to)
     // A window that holds the preferred ordinal, and as much of its gap as it can.
     if (near && at !== undefined)
@@ -672,8 +738,17 @@ export function nextTraceRequest(
     wanted.set(parent, next ?? branch.stale[0]!)
   }
   const parents = traceParents(store).filter((parent) => traceReadable(store, parent))
+  const readableParents = new Set(parents)
+  if (
+    selectedPref &&
+    store.selectedRow?.kind === 'run' &&
+    selectedPref.parent === store.selectedRow.name &&
+    !store.branches[selectedPref.parent]
+  ) {
+    readableParents.add(selectedPref.parent)
+  }
   const order = [
-    ...prefer.map((item) => item.parent).filter((name) => parents.includes(name)),
+    ...effectivePrefer.map((item) => item.parent).filter((name) => readableParents.has(name)),
     ...parents,
   ]
   // Missing children first, so a stale tail never delays the first full read. Then what
@@ -807,10 +882,15 @@ export function receiveTrace(
   for (const [parent, branch] of Object.entries(store.branches))
     if (branch.unavailable && branches[parent] && left < (store.toldAt?.[parent] ?? 0))
       branches[parent] = branch
+  let selectedTried = store.selectedTried
   for (const { parent, offset } of request.windows) {
     const branch = branches[parent]
-    // Coral returned no window for a record it was asked for: it withholds its children.
+    // Coral returned no window for a record it was asked for (or left an unlinked selected
+    // Run out of the Task branch): mark it withheld / tried so the trace stops looping.
     if (!page.branches[parent]) branches[parent] = withheld()
+    else if (!branches[parent] && parent === store.selectedRow?.name) {
+      selectedTried = parent
+    }
     // The answer does not hold the children it was asked for. Asking again would loop, so
     // the branch keeps what it has and says the rest is unavailable.
     else if (
@@ -849,6 +929,7 @@ export function receiveTrace(
     ...turned,
     ...(served ? { served } : {}),
     ...(turns ? { turns } : {}),
+    ...(selectedTried ? { selectedTried } : {}),
   })
 }
 
@@ -951,6 +1032,20 @@ export interface TraceProgress {
   stale: boolean
   loaded: number
   total: number
+}
+
+/** Whether the trace still has readable windows that no read has returned yet. */
+export function traceHasMissing(store: ActivityTraceStore): boolean {
+  if (store.unavailable) return false
+  for (const parent of traceParents(store)) {
+    const branch = store.branches[parent]
+    if (!branch) {
+      if (traceReadable(store, parent)) return true
+      continue
+    }
+    if (!branch.unavailable && missingWindows(branch).length) return true
+  }
+  return false
 }
 
 export function traceProgress(store: ActivityTraceStore): TraceProgress {

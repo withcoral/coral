@@ -14,7 +14,8 @@ export function duration(nanos: string | number, { counting = false } = {}) {
   if (!counting && ms < 10_000) return `${(Math.floor(ms / 100) / 10).toFixed(1)}s`
   if (ms < 60_000) return `${Math.floor(ms / 1000)}s`
   if (ms < 3_600_000) return `${Math.floor(ms / 60_000)}m ${Math.floor(ms / 1000) % 60}s`
-  return `${Math.floor(ms / 3_600_000)}h ${Math.floor(ms / 60_000) % 60}m`
+  if (ms < 86_400_000) return `${Math.floor(ms / 3_600_000)}h ${Math.floor(ms / 60_000) % 60}m`
+  return `${Math.floor(ms / 86_400_000)}d ${Math.floor(ms / 3_600_000) % 24}h ${Math.floor(ms / 60_000) % 60}m`
 }
 
 /**
@@ -27,6 +28,21 @@ export function preciseDuration(milliseconds: number) {
   if (ms < 1000) return `${Math.round(ms)}ms`
   if (ms < 60_000) return `${(ms / 1000).toFixed(ms < 10_000 ? 2 : 1)}s`
   return duration(ms * 1_000_000)
+}
+
+/**
+ * Milliseconds from an open Task's start to its latest recorded activity, when known and
+ * positive. Returns null for ended Tasks, non-Tasks, or older servers without `lastActivityAt`.
+ */
+export function openTaskElapsed(row: {
+  kind: string
+  startedAt: string
+  endedAt?: string | null
+  lastActivityAt?: string
+}): number | null {
+  if (row.kind !== 'task' || row.endedAt || !row.lastActivityAt) return null
+  const span = Date.parse(row.lastActivityAt) - Date.parse(row.startedAt)
+  return span > 0 ? span : null
 }
 
 /** A duration that counts up while its work runs. */

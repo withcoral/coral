@@ -135,6 +135,9 @@ function taskView(task: ActivityTask): TaskRow {
     outcome: task.outcome,
     startedAt: timestamp(task.startedAtUnixNanos),
     endedAt: task.endedAtUnixNanos === undefined ? null : timestamp(task.endedAtUnixNanos),
+    ...(task.lastActivityAtUnixNanos !== undefined && {
+      lastActivityAt: timestamp(task.lastActivityAtUnixNanos),
+    }),
     actor: task.actor,
     agent: task.agent,
     ...(task.intentMatches !== undefined && { intentMatches: task.intentMatches }),

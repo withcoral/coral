@@ -131,7 +131,7 @@ pub(crate) async fn task_context_totals(
     authority: &HistoryAuthority,
     tasks: &[TaskIdentity],
 ) -> Result<BTreeMap<TaskIdentity, ContextTotals>, Error> {
-    use sea_query::Func;
+    use sea_query::{Func, JoinType};
     let interaction = Alias::new("interaction");
     let Some(selected) = selected_tasks(
         &Expr::col((interaction.clone(), TaskInteractions::WorkspaceId)),
@@ -140,43 +140,62 @@ pub(crate) async fn task_context_totals(
     ) else {
         return Ok(BTreeMap::new());
     };
-    let measurement = coral_run::history_repository::context_measurement(
-        authority,
-        Expr::col((interaction.clone(), TaskInteractions::WorkspaceId)),
-        Expr::col((interaction.clone(), TaskInteractions::RunId)),
-    );
+    let kinds: Vec<_> = crate::activity::CONTEXT_IMPACT_ATTEMPTS
+        .into_iter()
+        .map(crate::interaction_repository::encode_kind)
+        .collect();
+    let target_runs = Query::select()
+        .column((interaction.clone(), TaskInteractions::WorkspaceId))
+        .column((interaction.clone(), TaskInteractions::RunId))
+        .from_as(TaskInteractions::Table, interaction.clone())
+        .cond_where(selected.clone())
+        .and_where(Expr::col((interaction.clone(), TaskInteractions::Kind)).is_in(kinds.clone()))
+        .and_where(Expr::col((interaction.clone(), TaskInteractions::RunId)).is_not_null())
+        .to_owned();
+    let (with_clause, measurements) =
+        coral_run::history_repository::context_measurements(authority, target_runs);
+    let rm = Alias::new("rm");
     let bytes = Expr::case(
         Expr::col((interaction.clone(), TaskInteractions::RunId)).is_null(),
         Expr::col((interaction.clone(), TaskInteractions::ResponseBytes)),
     )
-    .finally(measurement.bytes);
-    let running_child = Expr::case(measurement.running, Expr::val(1_i64));
-    let children = Query::select()
+    .finally(Expr::col((rm.clone(), Alias::new("bytes"))));
+    let running_child = Expr::case(
+        Expr::col((rm.clone(), Alias::new("running"))).eq(1_i64),
+        Expr::val(1_i64),
+    );
+    let query = Query::select()
         .column((interaction.clone(), TaskInteractions::WorkspaceId))
         .column((interaction.clone(), TaskInteractions::TaskId))
-        .expr_as(bytes, Alias::new("bytes"))
-        .expr_as(running_child, Alias::new("running_child"))
-        .from_as(TaskInteractions::Table, interaction.clone())
-        .cond_where(selected)
-        .and_where(
-            Expr::col((interaction, TaskInteractions::Kind)).is_in(
-                crate::activity::CONTEXT_IMPACT_ATTEMPTS
-                    .into_iter()
-                    .map(crate::interaction_repository::encode_kind),
-            ),
-        )
-        .to_owned();
-    let query = Query::select()
-        .columns([TaskInteractions::WorkspaceId, TaskInteractions::TaskId])
         .expr(Func::cast_as(
-            Func::coalesce([Expr::col(Alias::new("bytes")).sum(), Expr::val(0_i64)]),
+            Func::coalesce([Expr::expr(bytes).sum(), Expr::val(0_i64)]),
             Alias::new("bigint"),
         ))
-        .expr(Expr::col(Alias::new("running_child")).count())
-        .from_subquery(children, Alias::new("children"))
-        .group_by_columns([TaskInteractions::WorkspaceId, TaskInteractions::TaskId])
-        .to_owned();
-    let rows: Vec<(String, String, i64, i64)> = tx.fetch_all(query).await?;
+        .expr(Expr::expr(running_child).count())
+        .from_as(TaskInteractions::Table, interaction.clone())
+        .join_as(
+            JoinType::LeftJoin,
+            measurements,
+            rm.clone(),
+            Expr::col((rm.clone(), Alias::new("workspace_id")))
+                .eq(Expr::col((
+                    interaction.clone(),
+                    TaskInteractions::WorkspaceId,
+                )))
+                .and(
+                    Expr::col((rm, Alias::new("run_id")))
+                        .eq(Expr::col((interaction.clone(), TaskInteractions::RunId))),
+                ),
+        )
+        .cond_where(selected)
+        .and_where(Expr::col((interaction.clone(), TaskInteractions::Kind)).is_in(kinds))
+        .group_by_columns([
+            (interaction.clone(), TaskInteractions::WorkspaceId),
+            (interaction, TaskInteractions::TaskId),
+        ])
+        .take()
+        .with(with_clause);
+    let rows: Vec<(String, String, i64, i64)> = tx.fetch_all_with(query).await?;
     rows.into_iter()
         .map(|(workspace, task, bytes, running)| {
             Ok((

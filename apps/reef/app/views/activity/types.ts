@@ -477,6 +477,8 @@ export interface TaskRow {
   outcome: string
   startedAt: string
   endedAt: string | null
+  /** Latest activity recorded on the Task (absent from older servers). */
+  lastActivityAt?: string
   actor: string
   agent: string
 }

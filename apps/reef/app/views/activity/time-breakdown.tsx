@@ -8,7 +8,7 @@ import { SkeletonText } from '@/wax/components/skeleton'
 import { InfoTip } from '@/wax/components/tooltip'
 import { visuallyHidden } from '@/wax/components/visually-hidden.css'
 import { theme } from '@/wax/theme/theme.css'
-import { preciseDuration, RecordedDuration } from './duration'
+import { duration, openTaskElapsed, preciseDuration, RecordedDuration } from './duration'
 import { share } from './summary/format'
 import { isOngoing } from './trace'
 import { timeSummary, type TimeSummary } from './trace-summary'
@@ -218,6 +218,18 @@ export function TimeBreakdown({
       ) : (
         notes.noEnd && <HeldNote text={notes.noEnd} />
       )}
+      {summary.state === 'loading' &&
+        rootRow &&
+        (() => {
+          const elapsed = openTaskElapsed(rootRow)
+          return (
+            elapsed !== null && (
+              <Typography.BodySmall variant="secondary">
+                Elapsed to latest activity: {duration(elapsed * 1_000_000)} (still open).
+              </Typography.BodySmall>
+            )
+          )
+        })()}
       {summary.state === 'loading' && !announced && (
         <Typography.BodySmall role="status" className={visuallyHidden}>
           Loading records…

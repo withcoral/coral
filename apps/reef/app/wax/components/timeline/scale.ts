@@ -101,14 +101,17 @@ export function foldedScale(
 ): TimeScale {
   const wall = wallScale(range)
   const within = { from: wall.from, to: wall.to }
-  const active = intervalsLength(
-    unionIntervals(busy).map((interval) => ({
+  const clipped = unionIntervals(
+    busy.map((interval) => ({
       from: Math.max(interval.from, within.from),
       to: Math.min(interval.to, within.to),
     })),
   )
+  const active = intervalsLength(clipped)
   if (!(active > 0)) return wall
-  const foldWidth = options.foldWidth ?? active * 0.04
+  // Cap the per-fold width against the average busy interval so many short runs do not
+  // inflate minGap past the idle gaps between them.
+  const foldWidth = options.foldWidth ?? Math.min(active * 0.04, (active / clipped.length) * 0.5)
   const minGap = options.minGap ?? foldWidth * 3
   const time = [within.from]
   const axis = [0]

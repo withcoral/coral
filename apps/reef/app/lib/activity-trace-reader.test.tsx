@@ -1199,3 +1199,38 @@ it('re-absorbs a page whose availability and detail change with stable row refer
   expect(latest).toMatchObject({ unavailable: true, rootRow: null, branches: {} })
   expect(latest!.taskDetail).toBeUndefined()
 })
+
+// Catches: 60s revalidation firing while readable windows are still loading and diverting
+// requests into re-checking already-loaded ended child windows.
+it('waits until readable windows finish loading before revalidating on later evidence', async () => {
+  usesFakeClock()
+  const a = runRow('a')
+  const runs = Array.from({ length: 150 }, (_, index) => (index === 0 ? a : runRow(`r${index}`)))
+  const children: Parameters<typeof coral>[0] = {
+    [task.name]: runs,
+    [a.name]: [call(a, 0)],
+    ...Object.fromEntries(runs.slice(1).map((run) => [run.name, []])),
+  }
+  const view = mount(coral(children), task.name, { listed: [task.name, a.name] })
+  // Hold the second window of the Task after `a` has loaded, so the read stays incomplete past 60s.
+  const release = view.hold((query) => query.get(`offset.${task.name}`) === '100')
+  await waitFor(() =>
+    expect(view.requests.some((q) => q.get(`offset.${task.name}`) === '100')).toBe(true),
+  )
+  await waitFor(() => expect(traceChildren(view.reader().store, a.name)).toHaveLength(1))
+  const before = view.requests.length
+  children[a.name] = 'unavailable'
+  await advance(TRACE_REVALIDATE_INTERVAL_MS, TRACE_REVALIDATE_INTERVAL_MS)
+  await view.report()
+  await advance(TRACE_REFRESH_INTERVAL_MS)
+  // No revalidation runs while readable windows are still missing; `a` stays loaded.
+  expect(view.requests).toHaveLength(before)
+  expect(traceChildren(view.reader().store, a.name)).toHaveLength(1)
+
+  await act(async () => release())
+  await waitFor(() => expect(traceProgress(view.reader().store).complete).toBe(true))
+  // Wait out the refresh debounce from the earlier report; later evidence then triggers revalidation.
+  await advance(TRACE_REFRESH_INTERVAL_MS)
+  await view.report()
+  await waitFor(() => expect(traceChildren(view.reader().store, a.name)).toEqual([]))
+})
