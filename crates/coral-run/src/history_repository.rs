@@ -6,8 +6,8 @@ use coral_catalog::AuthoredToolKind;
 use coral_db::{Transaction, col};
 use coral_workspace::{HistoryAuthority, WorkspaceId};
 use sea_query::{
-    Alias, Cond, Expr, ExprTrait as _, Func, IntoColumnRef as _, JoinType, Query, SelectStatement,
-    SimpleExpr,
+    Alias, CommonTableExpression, Cond, Expr, ExprTrait as _, Func, IntoColumnRef as _, JoinType,
+    Query, SelectStatement, SimpleExpr, WithClause,
 };
 
 pub use crate::required_actions_repository::{
@@ -27,52 +27,163 @@ pub fn run_positions(authority: &HistoryAuthority) -> SelectStatement {
     restrict(&mut select, authority);
     select
 }
-/// One Run's context measurement, for each row of a Task-owned aggregate query.
-pub struct ContextMeasurement {
-    /// The Run's measured bytes. Null while it runs, when it is unmeasurable, or
-    /// when the authority cannot see it.
-    pub bytes: SimpleExpr,
-    /// Whether the Run is running. Null when the authority cannot see it.
-    pub running: SimpleExpr,
+fn run_events_cte(target: &Alias, name: &Alias) -> CommonTableExpression {
+    let query = Query::select()
+        .column((Alias::new("e"), Alias::new("workspace_id")))
+        .column((Alias::new("e"), Alias::new("run_id")))
+        .expr_as(
+            Func::cast_as(
+                Func::coalesce([col("e", "output_bytes").sum(), Expr::val(0_i64)]),
+                Alias::new("bigint"),
+            ),
+            Alias::new("output_bytes"),
+        )
+        .from_as(target.clone(), Alias::new("t"))
+        .join_as(
+            JoinType::InnerJoin,
+            Alias::new("program_run_events"),
+            Alias::new("e"),
+            col("e", "workspace_id")
+                .eq(col("t", "workspace_id"))
+                .and(col("e", "run_id").eq(col("t", "run_id"))),
+        )
+        .group_by_columns([
+            (Alias::new("e"), Alias::new("workspace_id")),
+            (Alias::new("e"), Alias::new("run_id")),
+        ])
+        .to_owned();
+    CommonTableExpression::new()
+        .table_name(name.clone())
+        .query(query)
+        .to_owned()
 }
 
-/// Measures the Run that `workspace` and `run` name in the enclosing row. Each
-/// value finds the Run by its primary key alone, then matches its Workspace and
-/// `authority` in the selected expression, so a Run in another Workspace reads as
-/// absent. A Workspace or principal filter would let a planner without fresh
-/// statistics pick a principal index and scan the Workspace's Runs for each row.
-/// With none, a query measures only the Runs its rows name.
-#[must_use]
-pub fn context_measurement(
-    authority: &HistoryAuthority,
-    workspace: SimpleExpr,
-    run: SimpleExpr,
-) -> ContextMeasurement {
-    let column = |field: &str| (Alias::new("r"), Alias::new(field)).into_column_ref();
-    let authorized = col("r", "workspace_id").eq(workspace).and(
-        coral_workspace::history_repository::authorizes(
-            authority,
-            column("workspace_id"),
-            column("principal_id"),
-            column("principal_kind"),
-        ),
-    );
-    let key = col("r", "id").eq(run);
-    let value = |expr: SimpleExpr| {
-        let select = Query::select()
-            .expr(Expr::case(authorized.clone(), expr))
-            .from_as(Alias::new("program_run_records"), Alias::new("r"))
-            .and_where(key.clone())
-            .to_owned();
-        Expr::SubQuery(
-            None,
-            Box::new(sea_query::SubQueryStatement::SelectStatement(select)),
+fn run_invocations_cte(target: &Alias, name: &Alias) -> CommonTableExpression {
+    let incomplete = Expr::case(
+        col("v", "state")
+            .ne("ended")
+            .or(col("v", "result_kind").eq("indeterminate")),
+        Expr::val(1_i64),
+    )
+    .finally(Expr::val(0_i64));
+    let query = Query::select()
+        .column((Alias::new("v"), Alias::new("workspace_id")))
+        .column((Alias::new("v"), Alias::new("run_id")))
+        .expr_as(
+            Func::cast_as(
+                Func::coalesce([col("v", "result_bytes").sum(), Expr::val(0_i64)]),
+                Alias::new("bigint"),
+            ),
+            Alias::new("result_bytes"),
         )
-    };
-    ContextMeasurement {
-        bytes: value(measured_context()),
-        running: value(running()),
-    }
+        .expr_as(Expr::expr(incomplete).max(), Alias::new("incomplete"))
+        .from_as(target.clone(), Alias::new("t"))
+        .join_as(
+            JoinType::InnerJoin,
+            Alias::new("tool_invocations"),
+            Alias::new("v"),
+            col("v", "workspace_id")
+                .eq(col("t", "workspace_id"))
+                .and(col("v", "run_id").eq(col("t", "run_id"))),
+        )
+        .group_by_columns([
+            (Alias::new("v"), Alias::new("workspace_id")),
+            (Alias::new("v"), Alias::new("run_id")),
+        ])
+        .to_owned();
+    CommonTableExpression::new()
+        .table_name(name.clone())
+        .query(query)
+        .to_owned()
+}
+
+/// Set-based context measurements for the `(workspace_id, run_id)` pairs yielded
+/// by `target_runs`. Returns a `WITH` clause containing those CTEs and the name of
+/// the measurement CTE exposing `(workspace_id, run_id, bytes, running)` for
+/// authorized Runs (`running` is `1` while running and `0` otherwise). A Run in
+/// another Workspace or hidden from `authority` yields no row.
+///
+/// Computing event totals and invocation completeness once per Run avoids the
+/// per-Run correlated subqueries that stall large Tasks.
+#[must_use]
+pub fn context_measurements(
+    authority: &HistoryAuthority,
+    target_runs: SelectStatement,
+) -> (WithClause, Alias) {
+    let target = Alias::new("context_target_runs");
+    let events = Alias::new("context_run_events");
+    let invocations = Alias::new("context_run_invocations");
+    let measurements = Alias::new("context_run_measurements");
+
+    let target_cte = CommonTableExpression::new()
+        .table_name(target.clone())
+        .query(target_runs)
+        .to_owned();
+    let events_cte = run_events_cte(&target, &events);
+    let invocations_cte = run_invocations_cte(&target, &invocations);
+
+    let bytes = Expr::case(
+        running()
+            .or(Expr::expr(Func::coalesce([col("inv", "incomplete"), Expr::val(0_i64)])).eq(1_i64)),
+        Expr::val(Option::<i64>::None),
+    )
+    .finally(
+        Expr::expr(Func::coalesce([
+            col("ev", "output_bytes"),
+            Expr::val(0_i64),
+        ]))
+        .sub(Func::coalesce([
+            col("inv", "result_bytes"),
+            Expr::val(0_i64),
+        ])),
+    );
+    let mut measurements_query = Query::select();
+    measurements_query
+        .expr_as(col("r", "workspace_id"), Alias::new("workspace_id"))
+        .expr_as(col("r", "id"), Alias::new("run_id"))
+        .expr_as(bytes, Alias::new("bytes"))
+        .expr_as(
+            Expr::case(running(), Expr::val(1_i64)).finally(Expr::val(0_i64)),
+            Alias::new("running"),
+        )
+        .from_as(target, Alias::new("t"))
+        .join_as(
+            JoinType::InnerJoin,
+            Alias::new("program_run_records"),
+            Alias::new("r"),
+            col("r", "id")
+                .eq(col("t", "run_id"))
+                .and(col("r", "workspace_id").eq(col("t", "workspace_id"))),
+        )
+        .join_as(
+            JoinType::LeftJoin,
+            events,
+            Alias::new("ev"),
+            col("ev", "workspace_id")
+                .eq(col("r", "workspace_id"))
+                .and(col("ev", "run_id").eq(col("r", "id"))),
+        )
+        .join_as(
+            JoinType::LeftJoin,
+            invocations,
+            Alias::new("inv"),
+            col("inv", "workspace_id")
+                .eq(col("r", "workspace_id"))
+                .and(col("inv", "run_id").eq(col("r", "id"))),
+        );
+    restrict(&mut measurements_query, authority);
+    let measurements_cte = CommonTableExpression::new()
+        .table_name(measurements.clone())
+        .query(measurements_query)
+        .to_owned();
+
+    let with_clause = WithClause::new()
+        .cte(target_cte)
+        .cte(events_cte)
+        .cte(invocations_cte)
+        .cte(measurements_cte)
+        .to_owned();
+    (with_clause, measurements)
 }
 
 /// Restricts Runs aliased `r` to `authority`, resolved in the same snapshot.

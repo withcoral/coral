@@ -1,5 +1,6 @@
 import { createClient, createRouterTransport, Code, ConnectError } from '@connectrpc/connect'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
+import { LEASE_MS } from './activity-events'
 import { ActivityService, ActivityRunState } from '@/generated/coral/management/v1/activity_pb'
 import { ProviderAccountService } from '@/generated/coral/management/v1/account_pb'
 import { ProviderService } from '@/generated/coral/management/v1/provider_pb'
@@ -367,4 +368,41 @@ it('rejects unbounded or invalid viewports before any domain query', async () =>
       status: 400,
     })
   expect(f.reads()).toBe(0)
+})
+
+// Catches: slow loadActivity snapshots starving the browser's 15s authorization lease.
+it('emits heartbeats while a slow snapshot read exceeds LEASE_MS', async () => {
+  vi.useFakeTimers()
+  let finish!: () => void
+  let signal!: AbortSignal
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  const transport = createRouterTransport(({ service }) => {
+    service(ActivityService, {
+      watchActivity: activityChanges().watch,
+      browseActivityRoots: async (_input, context) => {
+        signal = context.signal
+        await pending
+        return { roots: [] }
+      },
+    })
+  })
+  const response = await observeActivity(request(observation), {
+    ...fixture().api,
+    activity: createClient(ActivityService, transport),
+  })
+  const reader = response.body!.getReader()
+  try {
+    const first = reader.read()
+    await vi.advanceTimersByTimeAsync(LEASE_MS / 3 + 100)
+    const event = await first
+    expect(new TextDecoder().decode(event.value)).toContain('"kind":"heartbeat"')
+    expect(signal.aborted).toBe(false)
+    await reader.cancel()
+    expect(signal.aborted).toBe(true)
+  } finally {
+    finish()
+    vi.useRealTimers()
+  }
 })

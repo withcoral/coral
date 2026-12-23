@@ -7,6 +7,7 @@ import { Activity, duration } from './activity'
 import { ActivityArchivedContext } from './live'
 import { ProviderMarksContext } from './call-tool'
 import { rowLabel } from './record'
+import { rangeText } from './waterfall'
 import { ActionReviewSession } from '../actions/review'
 import { activityPage, approvalRequest, run as waiting, taskRow, workspace } from './fixtures'
 import { mergeActivityPage, openActivityList } from '@/lib/activity-list'
@@ -845,6 +846,8 @@ it.each([
   [59_999_999_999, '59s', '59s'],
   [263_001_000_000, '4m 23s', '4m 23s'],
   [3_600_000_000_000, '1h 0m', '1h 0m'],
+  [86_400_000_000_000, '1d 0h 0m', '1d 0h 0m'],
+  [407_100_000_000_000, '4d 17h 5m', '4d 17h 5m'],
 ])('shows %d ns as %s, or %s while it counts', (nanos, ended, counting) => {
   expect(duration(nanos)).toBe(ended)
   expect(duration(String(nanos))).toBe(ended)
@@ -1219,4 +1222,88 @@ it('clears an open Task and its feedback once a merged snapshot reports it unava
   expect(within(drawer).getAllByText('Activity history is unavailable.')).toHaveLength(1)
   expect(within(drawer).queryByText(feedback)).toBeNull()
   expect(screen.queryByText(goal.intent)).toBeNull()
+})
+
+// Catches: rangeText hiding dates across UTC midnight or years, making the end read earlier.
+it.each([
+  [
+    'same UTC day',
+    '2026-12-18T14:00:01.200Z',
+    '2026-12-18T14:00:09.800Z',
+    '14:00:01.200 – 14:00:09.800 UTC · 8.60s',
+  ],
+  [
+    'across UTC midnight',
+    '2026-12-18T16:24:35.741Z',
+    '2026-12-19T00:43:38.516Z',
+    '18 Dec 16:24:35.741 – 19 Dec 00:43:38.516 UTC · 8h 19m',
+  ],
+  [
+    'across days in days/hours/minutes',
+    '2026-12-18T16:24:35.741Z',
+    '2026-12-23T09:30:00.000Z',
+    '18 Dec 16:24:35.741 – 23 Dec 09:30:00.000 UTC · 4d 17h 5m',
+  ],
+  [
+    'across UTC year boundary',
+    '2026-12-31T23:59:00.000Z',
+    '2027-01-01T00:01:00.000Z',
+    '31 Dec 2026 23:59:00.000 – 1 Jan 2027 00:01:00.000 UTC · 2m 0s',
+  ],
+])('formats timeline ranges %s', (_, from, to, expected) => {
+  expect(rangeText(Date.parse(from), Date.parse(to))).toBe(expected)
+})
+
+// Catches: open multi-day Tasks showing em-dash when latest recorded activity is available.
+it('shows elapsed span for an open Task with lastActivityAt and em-dash without it', () => {
+  const openTask: ActivityRow & { kind: 'task' } = {
+    ...goal,
+    outcome: 'open',
+    startedAt: '2026-12-18T16:24:35.741Z',
+    endedAt: null,
+  }
+  const { unmount } = renderRoute(<Activity page={activityPage({ rows: [openTask] })} />, {
+    entry: '/activity',
+  })
+  const withoutRow = screen.getByRole('row', { name: new RegExp(openTask.intent) })
+  expect(within(withoutRow).getByRole('cell', { name: '—' })).toBeInTheDocument()
+  unmount()
+
+  renderRoute(
+    <Activity
+      page={activityPage({
+        rows: [{ ...openTask, lastActivityAt: '2026-12-23T09:30:00.000Z' }],
+      })}
+    />,
+    { entry: '/activity' },
+  )
+  const withRow = screen.getByRole('row', { name: new RegExp(openTask.intent) })
+  expect(within(withRow).getByRole('cell', { name: '4d 17h 5m' })).toBeInTheDocument()
+})
+
+// Catches: DUR column flooring durationNanos while bar timing text rounded ms difference.
+it('shows the same duration in the DUR cell and waterfall bar timing text', () => {
+  const subMsRun: ActivityRow & { kind: 'run' } = {
+    ...run,
+    startedAt: '2026-12-18T16:24:35.760Z',
+    endedAt: '2026-12-18T16:24:36.464Z',
+    durationNanos: '703900000',
+  }
+  const page = activityPage({
+    rows: [goal],
+    expanded: [goal.name],
+    branches: {
+      [goal.name]: { rows: [subMsRun], total: '1', offset: 0, next: '', unavailable: false },
+    },
+  })
+  renderRoute(<Activity page={page} />, {
+    entry: `/activity?expand=${encodeURIComponent(goal.name)}`,
+  })
+  const table = within(screen.getByRole('dialog', { name: 'Task activity' })).getByRole('table', {
+    name: 'Activity records',
+  })
+  const row = within(table).getAllByRole('row')[1]!
+  const cells = within(row).getAllByRole('cell')
+  expect(cells[2]).toHaveTextContent('703ms')
+  expect(cells[1]).toHaveTextContent('Duration: 703ms.')
 })

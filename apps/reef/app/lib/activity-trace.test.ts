@@ -1221,3 +1221,56 @@ it('clears cached root detail and branches when a snapshot withholds the root br
   expect(withheldByBranch).toMatchObject({ unavailable: true, rootRow: null, branches: none })
   expect(withheldByBranch.taskDetail).toBeUndefined()
 })
+
+// Catches: a deep selected Run staying unreachable behind sequential offset-0 crawl steps.
+it('prioritizes the selected record window ahead of earlier sequential windows', () => {
+  const runs = Array.from({ length: 500 }, (_, index) => runRow(`r${index}`))
+  const selected = { ...runs[490]!, position: 490 }
+  const source = coral({ [task.name]: runs })
+  const initial = {
+    ...source.load(new URLSearchParams({ tree: '1', anchor: task.name, expand: task.name })),
+    selected: selected.name,
+    selectedRow: selected,
+  }
+  const opened = absorbPage(openTrace(task.name), initial)
+  const request = nextTraceRequest(opened)!
+  expect(request.windows[0]).toEqual({ parent: task.name, offset: 400 })
+  const loaded = receiveTrace(opened, request, source.load(traceQuery(opened, request)))
+  expect(traceChildren(loaded, task.name).some((row) => row.name === selected.name)).toBe(true)
+})
+
+// Catches: inspectRun omitting `position` leaving the selected Run unprioritized.
+it('expands a selected Run directly when the initial page omits its position', () => {
+  const runs = Array.from({ length: 500 }, (_, index) => runRow(`r${index}`))
+  const selected = runs[490]!
+  const source = coral({ [task.name]: runs, [selected.name]: [call(selected, 0)] })
+  const initial = {
+    ...source.load(new URLSearchParams({ tree: '1', anchor: task.name, expand: task.name })),
+    selected: selected.name,
+    selectedRow: selected,
+  }
+  const opened = absorbPage(openTrace(task.name), initial)
+  const request = nextTraceRequest(opened)!
+  expect(request.windows).toContainEqual({ parent: selected.name, offset: 0 })
+})
+
+// Catches: an empty/unlinked selected Run with no position causing an infinite request loop.
+it('stops re-requesting a selected Run when Coral leaves it out of the Task branch', () => {
+  const selected = runRow('unlinked')
+  const source = coral({ [task.name]: [], [selected.name]: [] })
+  const initial = {
+    ...source.load(new URLSearchParams({ tree: '1', anchor: task.name, expand: task.name })),
+    selected: selected.name,
+    selectedRow: selected,
+  }
+  const opened = absorbPage(openTrace(task.name), initial)
+  const request = nextTraceRequest(opened)!
+  const after = receiveTrace(opened, request, {
+    ...source.load(traceQuery(opened, request)),
+    branches: {
+      [task.name]: { rows: [], total: '0', offset: 0, next: '', unavailable: false },
+      [selected.name]: { rows: [], total: '0', offset: 0, next: '', unavailable: false },
+    },
+  })
+  expect(nextTraceRequest(after)).toBeNull()
+})

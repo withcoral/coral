@@ -765,3 +765,50 @@ describe('the overview', () => {
     for (const span of spans) expect(span.to - span.from).toBe(50)
   })
 })
+
+// Catches: waterfall axis under-reporting an open multi-day Task or unloaded selected Run as
+// only the first loaded prefix.
+it('extends the waterfall axis to an open task’s latest activity and an unloaded selected record', () => {
+  const open = traceTask({
+    outcome: 'open',
+    startedAt: '2026-12-18T16:24:35.741Z',
+    endedAt: null,
+    lastActivityAt: '2026-12-23T09:30:00.000Z',
+  })
+  const first = traceRun('r0', 0, 1_000, {
+    task: open.name,
+    startedAt: '2026-12-18T16:24:35.741Z',
+    endedAt: '2026-12-18T16:24:36.741Z',
+  })
+  const selected = traceRun('selected', 0, 1_000, {
+    task: open.name,
+    startedAt: '2026-12-19T03:51:34.916Z',
+    endedAt: '2026-12-19T03:51:35.304Z',
+    position: 1374,
+  })
+  const store = {
+    ...absorbPage(
+      openTrace(open.name),
+      activityPage({
+        rows: [open],
+        branches: {
+          [open.name]: {
+            rows: [first],
+            total: '13509',
+            offset: 0,
+            next: 'after',
+            unavailable: false,
+          },
+        },
+        selected: selected.name,
+        selectedRow: selected,
+      }),
+    ),
+  }
+  const wf = waterfall(store, none, Date.parse('2026-12-23T09:30:00.000Z'))
+  expect(wf.to).toBe(Date.parse(open.lastActivityAt!))
+
+  const withoutLastActivity = { ...store, rootRow: { ...open, lastActivityAt: undefined } }
+  const wfSelected = waterfall(withoutLastActivity, none, Date.parse('2026-12-23T09:30:00.000Z'))
+  expect(wfSelected.to).toBe(Date.parse(selected.endedAt!))
+})

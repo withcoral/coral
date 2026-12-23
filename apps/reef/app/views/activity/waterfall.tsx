@@ -27,7 +27,7 @@ import { filterQuery, type FilterQuery } from '@/wax/utils/filter-query'
 import { visuallyHidden } from '@/wax/components/visually-hidden.css'
 import { ProviderMarksContext } from './call-tool'
 import { ContextImpact, describeContextImpact } from './context-impact'
-import { preciseDuration } from './duration'
+import { duration, preciseDuration } from './duration'
 import { TimeBreakdown, useTimeSummary } from './time-breakdown'
 import { RecordLabel, recordIcon, rowDuration, rowLabel, rowStatus } from './record'
 import { RecordTooltip } from './record-tooltip'
@@ -42,6 +42,7 @@ import {
   type OverviewCounts,
   type OverviewSpan,
   type SpanEnd,
+  type Waterfall as WaterfallLayout,
   type WaterfallGap,
   type WaterfallRecord,
   type WaterfallRow,
@@ -60,6 +61,20 @@ const timeModes = [
 
 const NONE: ReadonlySet<string> = new Set()
 const utcClock = (time: number) => new Date(time).toISOString().slice(11, 23)
+const utcDayStamp = (time: number) => new Date(time).toISOString().slice(0, 10)
+const utcDateParts = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'UTC',
+  day: 'numeric',
+  month: 'short',
+})
+const utcDate = (time: number, withYear: boolean) => {
+  const part = Object.fromEntries(
+    utcDateParts.formatToParts(time).map(({ type, value }) => [type, value]),
+  )
+  return withYear
+    ? `${part.day} ${part.month} ${new Date(time).getUTCFullYear()}`
+    : `${part.day} ${part.month}`
+}
 
 /** The current time, read again each second while `ticking`, so work in progress grows. */
 function useNow(ticking: boolean) {
@@ -83,7 +98,11 @@ const starts = {
 function timingTitle({ row, start, end, wait }: WaterfallRecord) {
   const parts = [`${starts[row.kind]}: ${utcClock(start)} UTC.`]
   if (end.kind === 'ended') {
-    parts.push(`End: ${utcClock(end.at)} UTC.`, `Duration: ${preciseDuration(end.at - start)}.`)
+    const formatted =
+      'durationNanos' in row
+        ? duration(row.durationNanos)
+        : duration(Math.max(0, end.at - start) * 1_000_000)
+    parts.push(`End: ${utcClock(end.at)} UTC.`, `Duration: ${formatted}.`)
   } else parts.push(end.kind === 'ongoing' ? 'In progress.' : 'End time unknown.')
   if (wait)
     parts.push(
@@ -510,9 +529,14 @@ function RangeLabel({ controller }: { controller: Timeline.TimelineController })
   return <Typography.BodySmall className={styles.range}>{rangeText(from, to)}</Typography.BodySmall>
 }
 
-/** "14:00:01.200 – 14:00:09.800 UTC · 8.60s". */
-export const rangeText = (from: number, to: number) =>
-  `${utcClock(from)} – ${utcClock(to)} UTC · ${preciseDuration(to - from)}`
+/** "14:00:01.200 – 14:00:09.800 UTC · 8.60s", or with UTC dates across calendar days. */
+export const rangeText = (from: number, to: number) => {
+  const sameDay = utcDayStamp(from) === utcDayStamp(to)
+  const sameYear = new Date(from).getUTCFullYear() === new Date(to).getUTCFullYear()
+  const format = (time: number) =>
+    sameDay ? utcClock(time) : `${utcDate(time, !sameYear)} ${utcClock(time)}`
+  return `${format(from)} – ${format(to)} UTC · ${preciseDuration(to - from)}`
+}
 
 export interface WaterfallProps {
   /** The records of the open top-level record. */
@@ -521,6 +545,8 @@ export interface WaterfallProps {
   reader?: ActivityTraceReader
   /** The rows to show, as `waterfall` lays them out for the records you collapsed. */
   rows: readonly WaterfallRow[]
+  /** Uncollapsed layout computed by the caller, reused to skip a second `waterfall()` pass. */
+  fullLayout?: WaterfallLayout
   selected: string | null
   /** The Run whose Event is selected. Its row shows the selection the Event has no row for. */
   holder: string | null
@@ -562,6 +588,7 @@ export function Waterfall({
   store,
   reader,
   rows,
+  fullLayout,
   selected,
   holder,
   active,
@@ -581,7 +608,10 @@ export function Waterfall({
   const [ticking, setTicking] = useState(false)
   const now = useNow(ticking)
   // Every record counts for the axis, also the ones a collapsed record hides.
-  const timing = useMemo(() => waterfall(store, NONE, now), [store, now])
+  const timing = useMemo(
+    () => (fullLayout && !ticking ? fullLayout : waterfall(store, NONE, now)),
+    [fullLayout, ticking, store, now],
+  )
   const recordsByName = useMemo(
     () =>
       new Map(

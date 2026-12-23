@@ -213,6 +213,9 @@ message ActivityTask {
   uint32 matching_run_count = 13;
   // The intent of the earliest such submission. Empty if there is none.
   string matching_run_intent = 14;
+  // When the Task last recorded activity, such as an attempt, Run submission or
+  // sub-agent turn. Absent from older servers.
+  optional int64 last_activity_at_unix_nanos = 15;
 }
 
 // A set of already-loaded records to refresh.

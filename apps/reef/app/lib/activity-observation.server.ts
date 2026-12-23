@@ -1,4 +1,4 @@
-import { activityStream, type StreamDeadlines } from './activity-stream.server'
+import { activityStream, withHeartbeats, type StreamDeadlines } from './activity-stream.server'
 import { loadActivity, type ActivityApi } from './activity.server'
 import { ACTIVITY_CHILD_WINDOW, type ActivityObservation } from './activity-live-types'
 import { agentName, workspaceName } from './management.server'
@@ -97,13 +97,13 @@ export async function observeActivity(
   return activityStream(
     request,
     api,
-    async (signal) => ({
-      kind: 'page',
-      page: await loadActivity(new Request(url, { signal }), api, {
-        ...options,
-        reading: input.window,
-      }),
-    }),
+    (signal) =>
+      withHeartbeats(
+        loadActivity(new Request(url, { signal }), api, {
+          ...options,
+          reading: input.window,
+        }).then((page) => ({ kind: 'page' as const, page })),
+      ),
     deadlines,
   )
 }

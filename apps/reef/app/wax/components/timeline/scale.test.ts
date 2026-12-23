@@ -85,3 +85,13 @@ it('folds idle time before the first and after the last busy interval', () => {
   expect(foldsIn(scale, { from: 0, to: 30 })).toHaveLength(1)
   expect(foldsIn(scale, { from: 100, to: 900 })).toHaveLength(0)
 })
+
+// Catches: foldWidth scaling with cumulative busy time until minGap exceeds idle gaps on long tasks.
+it('keeps folding idle gaps when many short busy intervals accumulate', () => {
+  const busy = Array.from({ length: 600 }, (_, index) => ({
+    from: index * 60_000,
+    to: index * 60_000 + 1_000,
+  }))
+  const scale = foldedScale({ from: busy[0]!.from, to: busy.at(-1)!.to }, busy)
+  expect(scale.folds).toHaveLength(599)
+})

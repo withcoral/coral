@@ -79,6 +79,28 @@ it('states no placeholder values while loading and announces loading only when n
   expect(screen.queryByRole('status')).not.toBeInTheDocument()
 })
 
+// Catches: an open multi-day Task showing no elapsed span at all while its records load.
+it('shows an open Task’s elapsed span to latest activity while the breakdown loads', () => {
+  render(
+    <TimeBreakdown
+      root="open"
+      summary={{ state: 'loading' }}
+      rootRow={traceTask({
+        outcome: 'open',
+        startedAt: '2026-12-18T16:24:35.741Z',
+        endedAt: null,
+        lastActivityAt: '2026-12-23T09:30:00.000Z',
+      })}
+      announced
+    />,
+  )
+  const chart = screen.getByRole('group', { name: 'Time breakdown chart' })
+  expect(chart.textContent).not.toMatch(/\d/)
+  expect(
+    screen.getByText('Elapsed to latest activity: 4d 17h 5m (still open).'),
+  ).toBeInTheDocument()
+})
+
 it.each([
   ['failed', "Couldn't calculate time because some records failed to load."],
   ['unavailable', 'Time breakdown unavailable because some records are missing.'],

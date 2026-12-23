@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use coral_telemetry::metric::{self, DbSystem, TransactionOutcome};
-use sea_query::SelectStatement;
+use sea_query::{SelectStatement, WithQuery};
 use sea_query_sqlx::SqlxBinder;
 use sqlx::postgres::PgRow;
 use sqlx::sqlite::SqliteRow;
@@ -622,6 +622,27 @@ impl Transaction<'_> {
     ///
     /// Returns a backend query or row-decoding error.
     pub async fn fetch_all<T>(&mut self, statement: SelectStatement) -> Result<Vec<T>, Error>
+    where
+        T: Send + Unpin,
+        for<'row> T: FromRow<'row, SqliteRow>,
+        for<'row> T: FromRow<'row, PgRow>,
+    {
+        self.statements.sent();
+        with_transaction!(&mut self.backend, |transaction, Db, builder| {
+            let (sql, values) = statement.build_sqlx(builder);
+            sqlx::query_as_with::<Db, T, _>(sqlx::AssertSqlSafe(sql), values)
+                .fetch_all(&mut **transaction)
+                .await
+                .map_err(Into::into)
+        })
+    }
+
+    /// Fetches and fully materializes all matching rows for a `WITH` query in this transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns a backend query or row-decoding error.
+    pub async fn fetch_all_with<T>(&mut self, statement: WithQuery) -> Result<Vec<T>, Error>
     where
         T: Send + Unpin,
         for<'row> T: FromRow<'row, SqliteRow>,
