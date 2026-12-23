@@ -35,7 +35,13 @@ function alsoLine(paths, cap = 200) {
   return kept.length ? `Also: ${kept.join(', ')}` : ''
 }
 
-/** @param show 'marks' | 'matches' | 'declared' | 'both' */
+/** The query's fields; if it names none that the line can open, nested fields within 200 bytes. */
+function shortLine(tree, query, fallback) {
+  const line = signatureLine(tree, query, 'matches', 512)
+  return line.text === signatureLine(tree, query, 'marks', 512).text ? signatureLine(tree, query, fallback, 200) : line
+}
+
+/** @param show 'marks' | 'matches' | 'declared' | 'one' | 'both' */
 function signatureLine(tree, query, show, cap) {
   const nodes = tree.nodes.map(([name, optional, parent, object, prefix, suffix, literal], index) => ({
     name, optional, parent, object, prefix, suffix, literal, index, children: [], shown: false, depth: 0,
@@ -100,8 +106,8 @@ function signatureLine(tree, query, show, cap) {
     for (const node of matched.slice(0, 400))
       if (node.shown) for (const child of node.children) if (!tryShow(child)) break
   }
-  if (show === 'declared' || show === 'both') {
-    const rest = nodes.filter((node) => node.depth >= 2).sort((a, b) => a.depth - b.depth || a.index - b.index)
+  if (show === 'declared' || show === 'both' || show === 'one') {
+    const rest = nodes.filter((node) => node.depth === 2 || (node.depth > 2 && show !== 'one')).sort((a, b) => a.depth - b.depth || a.index - b.index)
     for (const node of rest)
       if (!node.shown && nodes[node.parent].shown && !tryShow(node.index)) break
   }
@@ -130,4 +136,4 @@ function signatureLine(tree, query, show, cap) {
     also: alsoLine([...hiddenInputs, ...hiddenResults]),
   }
 }
-if (typeof module !== 'undefined') module.exports = { signatureLine, alsoLine, bytes }
+if (typeof module !== 'undefined') module.exports = { signatureLine, shortLine, alsoLine, bytes }

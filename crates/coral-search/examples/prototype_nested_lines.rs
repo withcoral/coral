@@ -80,6 +80,7 @@ fn main() {
         }
         for cap in [120, 160, 200, 250, 300] {
             extra(format!("cap:{cap}"), Show::Declared, Order::Declared, cap);
+            extra(format!("one:{cap}"), Show::OneLevel, Order::Declared, cap);
             extra(format!("cap+q:{cap}"), Show::MatchesThenDeclared, Order::Declared, cap);
         }
         writeln!(out, "{record}").unwrap();

@@ -30,8 +30,8 @@
 </style>
 <main>
   <h1>What should a signature line show of a nested result?</h1>
-  <p>A search hit shows an agent one line for each Tool, with at most 512 bytes. Today the line shows only the top-level names of the result. Pick a Tool, type a query, and compare five ways to use the free bytes.</p>
-  <p class="soft">Throwaway prototype. The declarations are real. The input half of the line and <code>complete</code> are the same in every version.</p>
+  <p>A search hit shows an agent one line for each Tool, with at most 512 bytes. Today the line shows only the top-level names of the result. Pick a Tool, type a query, and compare seven ways to use the free bytes.</p>
+  <p class="soft">Throwaway prototype. The declarations are real. The input half of the line and <code>complete</code> are the same in every version. The slider does not change versions 6 and 7.</p>
 
   <h2>Try it</h2>
   <div class="controls">
@@ -56,6 +56,8 @@ const VARIANTS = [
   ['main', 'Today'], ['marks', '1. Markers only'], ['matches', '2. Markers, then fields that the query names'],
   ['declared', '3. Markers, then nested fields in declared order'], ['both', '4. Markers, the query’s fields, then declared order'],
   ['also', '5. Version 3, and an “Also:” line for the query’s fields that it hides'],
+  ['one', '6. Shortest: the query’s fields; if it names none, one level of nested fields, 200 bytes'],
+  ['short', '7. Short: the same as 6, but with deeper levels'],
 ]
 const CASES = [
   ['Job steps', 'The source issue. The agent searched for job steps, and the line did not say that a job holds steps.', [
@@ -71,6 +73,9 @@ const CASES = [
     ['A useful path', { tool: 'github.search.issuesAndPullRequests', query: 'search issues and pull requests', cap: 512 }],
     ['An input path', { tool: 'datadog_v1.createMonitor', query: 'query metrics' }],
     ['Unrelated paths', { tool: 'github.pulls.list', query: 'list pull requests' }]]],
+  ['One level or more', 'The query names no nested field. Version 6 stops after one level, and version 7 goes deeper when bytes are left.', [
+    ['The same line', { tool: 'github.actions.listJobsForWorkflowRun', query: 'get failed CI logs', cap: 512 }],
+    ['Different lines', { tool: 'datadog_v1.listLogs', query: 'find errors' }]]],
   ['Long input', 'The input keeps its bytes, so little is left for the result.', [
     ['See the hit', { tool: 'github.actions.listWorkflowRunsForRepo', query: 'list workflow runs status', cap: 512 }]]],
   ['Wide result', 'The top-level names do not all fit. Today the line falls back to a type name. The new line shows the first names.', [
@@ -102,7 +107,7 @@ function draw() {
   }))
   const tree = TOOLS[state.tool], size = bytes(tree.main)
   $('lines').replaceChildren(...VARIANTS.map(([key, title]) => {
-    const line = key === 'main' ? { text: tree.main, marked: tree.main.slice(tree.input.length + 2), also: '' } : signatureLine(tree, state.query, key === 'also' ? 'declared' : key, state.cap)
+    const line = key === 'main' ? { text: tree.main, marked: tree.main.slice(tree.input.length + 2), also: '' } : key === 'one' ? shortLine(tree, state.query, 'one') : key === 'short' ? shortLine(tree, state.query, 'declared') : signatureLine(tree, state.query, key === 'also' ? 'declared' : key, state.cap)
     const section = document.createElement('section')
     section.className = 'variant'
     const also = key === 'also' ? line.also : ''

@@ -31,6 +31,8 @@ pub enum Show {
     Declared,
     /// Markers, then the fields the query names, then declared order.
     MatchesThenDeclared,
+    /// Markers, then one level of nested fields in declared order.
+    OneLevel,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -196,7 +198,7 @@ pub fn line(
             }
         }
     }
-    if matches!(show, Show::Declared | Show::MatchesThenDeclared) {
+    if matches!(show, Show::Declared | Show::MatchesThenDeclared | Show::OneLevel) {
         if order == Order::WholeFirst {
             for node in 0..tree.nodes.len() {
                 if tree.nodes[node].shown && tree.nodes[node].depth >= 1 {
@@ -206,7 +208,10 @@ pub fn line(
         }
         // Nodes are in breadth-first order; the sort is stable.
         let mut rest = (0..tree.nodes.len())
-            .filter(|node| tree.nodes[*node].depth >= 2)
+            .filter(|node| {
+                let depth = tree.nodes[*node].depth;
+                depth == 2 || (depth > 2 && show != Show::OneLevel)
+            })
             .collect::<Vec<_>>();
         rest.sort_by_key(|index| {
             let node = &tree.nodes[*index];
