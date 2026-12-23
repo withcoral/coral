@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prototype: nested result fields in a signature line</title>
+<style>
+  :root { color-scheme: light dark; --ink: #1d2126; --soft: #626b75; --line: #dfe3e7; --page: #fbfbfa; --card: #fff; --accent: #0b6e5f; --tint: #dff1ed; --hit: #ffe3a6; --hitink: #5b3d00 }
+  @media (prefers-color-scheme: dark) { :root { --ink: #e8eaed; --soft: #9aa4ae; --line: #343a41; --page: #16191c; --card: #1e2226; --accent: #62c9b6; --tint: #17403a; --hit: #6b4c0c; --hitink: #ffe9bd } }
+  * { box-sizing: border-box }
+  body { margin: 0; background: var(--page); color: var(--ink); font: 15px/1.55 system-ui, sans-serif }
+  main { max-width: 1040px; margin: 0 auto; padding: 40px 24px 80px }
+  h1 { font-size: 24px; margin: 0 0 8px; text-wrap: balance } h2 { font-size: 16px; margin: 40px 0 12px }
+  p { max-width: 72ch; margin: 0 0 12px } .soft { color: var(--soft) }
+  code, .text { font: 13px/1.6 ui-monospace, Menlo, monospace }
+  .controls { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 220px; gap: 16px; margin: 24px 0 8px }
+  @media (max-width: 760px) { .controls { grid-template-columns: minmax(0, 1fr) } }
+  label { display: block; font-size: 13px; color: var(--soft) }
+  select, input[type=text] { width: 100%; margin-top: 4px; padding: 8px 10px; font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 6px }
+  input[type=range] { width: 100%; margin-top: 12px; accent-color: var(--accent) }
+  button { font: inherit; font-size: 14px; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; cursor: pointer }
+  button:hover { border-color: var(--accent) } button[aria-selected=true], button.done { border-color: var(--accent); color: var(--accent) }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 }
+  .variant { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px 16px; margin: 12px 0 }
+  .variant header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; margin-bottom: 6px }
+  .variant header span { color: var(--soft); font-size: 13px; font-variant-numeric: tabular-nums }
+  .text { overflow-wrap: anywhere } .input { color: var(--soft) }
+  .nested { background: var(--tint); border-radius: 3px; padding: 1px 2px } .hit { background: var(--hit); color: var(--hitink); border-radius: 3px; padding: 1px 2px; font-weight: 600 }
+  .walk { border-left: 3px solid var(--accent); padding: 4px 0 4px 16px; margin: 12px 0 }
+</style>
+<main>
+  <h1>What should a signature line show of a nested result?</h1>
+  <p>A search hit shows an agent one line for each Tool, with at most 512 bytes. Today the line shows only the top-level names of the result. Pick a Tool, type a query, and compare four ways to use the free bytes.</p>
+  <p class="soft">Throwaway prototype. The declarations are real. The input half of the line and <code>complete</code> are the same in every version.</p>
+
+  <h2>Try it</h2>
+  <div class="controls">
+    <label>Tool<select id="tool"></select></label>
+    <label>Search query<input type="text" id="query" autocomplete="off"></label>
+    <label>Most bytes for the result: <b id="capText"></b><input type="range" id="cap" min="100" max="512" step="4"></label>
+  </div>
+  <div class="row" id="presets"></div>
+
+  <h2>Cases to look at</h2>
+  <div class="row" role="tablist" id="tabs"></div>
+  <div class="walk"><p id="story"></p><div class="row" id="steps"></div></div>
+
+  <h2>The line in each version</h2>
+  <p class="soft"><span class="nested">Tinted</span>: a nested field that today's line hides. <span class="hit">Marked</span>: a field that the query names. <code>{…}</code>: an object with fields that the line does not show. <code>…</code> at the end of an object: more fields.</p>
+  <div id="lines"></div>
+</main>
+<script>/*RULES*/</script>
+<script>
+const TOOLS = /*TOOLS*/, QUERIES = /*QUERIES*/
+const VARIANTS = [
+  ['main', 'Today'], ['marks', '1. Markers only'], ['matches', '2. Markers, then fields that the query names'],
+  ['declared', '3. Markers, then nested fields in declared order'], ['both', '4. Markers, the query’s fields, then declared order'],
+]
+const CASES = [
+  ['Job steps', 'The source issue. The agent searched for job steps, and the line did not say that a job holds steps.', [
+    ['See the hit', { tool: 'github.actions.listJobsForWorkflowRun', query: 'get job steps', cap: 512 }],
+    ['Change the query', { query: 'list workflow run jobs' }], ['Allow only 200 bytes', { query: 'get job steps', cap: 200 }]]],
+  ['The query helps', 'Declared order opens the first object. The query can reach a later field, here the pull_request of each item.', [
+    ['Plain query', { tool: 'github.search.issuesAndPullRequests', query: 'list issues', cap: 512 }],
+    ['Name a field', { query: 'search issues and pull requests' }]]],
+  ['The query misleads', 'A query names the action, and an unrelated nested field can hold the same word.', [
+    ['Commit ref', { tool: 'github.checks.listForRef', query: 'get file contents for a commit ref', cap: 512 }],
+    ['Slack context', { tool: 'github.repos.getBranch', query: 'get branch with Slack context' }]]],
+  ['Long input', 'The input keeps its bytes, so little is left for the result.', [
+    ['See the hit', { tool: 'github.actions.listWorkflowRunsForRepo', query: 'list workflow runs status', cap: 512 }]]],
+  ['Wide result', 'The top-level names do not all fit. Today the line falls back to a type name. The new line shows the first names.', [
+    ['See the hit', { tool: 'github.pulls.list', query: 'list pull requests', cap: 512 }],
+    ['Name top-level fields', { query: 'pull requests labels milestone' }]]],
+]
+const $ = (id) => document.getElementById(id)
+const state = { tool: 'github.actions.listJobsForWorkflowRun', query: 'get job steps', cap: 512, open: 0, step: -1 }
+const escape = (text) => text.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c])
+const paint = (text) => escape(text).replaceAll('\u0001', '<span class="hit">').replaceAll('\u0002', '<span class="nested">').replaceAll('\u0003', '</span>')
+function button(label, onclick, props = {}) {
+  const element = Object.assign(document.createElement('button'), { type: 'button', textContent: label, onclick })
+  for (const [name, value] of Object.entries(props)) element.setAttribute(name, value)
+  return element
+}
+function draw() {
+  $('tool').value = state.tool
+  if ($('query').value !== state.query) $('query').value = state.query
+  $('cap').value = state.cap
+  $('capText').textContent = state.cap === 512 ? 'all that is free' : state.cap
+  $('presets').replaceChildren(...QUERIES[state.tool].map((query) => button(query || '(no query)', () => { state.query = query; draw() })))
+  $('tabs').replaceChildren(...CASES.map(([title], index) => button(title, () => { state.open = index; state.step = 0; Object.assign(state, CASES[index][2][0][1]); draw() }, { role: 'tab', 'aria-selected': index === state.open })))
+  const [, story, steps] = CASES[state.open]
+  $('story').textContent = story
+  $('steps').replaceChildren(...steps.map(([label, change], index) => {
+    const element = button(`${index + 1}. ${label}`, () => { state.step = index; Object.assign(state, change); draw() })
+    if (index <= state.step) element.className = 'done'
+    return element
+  }))
+  const tree = TOOLS[state.tool], size = bytes(tree.main)
+  $('lines').replaceChildren(...VARIANTS.map(([key, title]) => {
+    const line = key === 'main' ? { text: tree.main, marked: tree.main.slice(tree.input.length + 2), matched: 0 } : signatureLine(tree, state.query, key, state.cap)
+    const section = document.createElement('section')
+    section.className = 'variant'
+    const gained = bytes(line.text) - size
+    section.innerHTML = `<header><b>${title}</b><span>${bytes(line.text)} of 512 bytes${key === 'main' ? '' : `, ${gained >= 0 ? '+' : ''}${gained}`}</span></header><div class="text"><span class="input">${escape(tree.input)}: </span>${paint(line.marked)}</div>`
+    return section
+  }))
+}
+$('tool').append(...Object.keys(TOOLS).map((name) => new Option(name, name)))
+$('tool').onchange = (event) => { state.tool = event.target.value; state.query = QUERIES[state.tool][0]; draw() }
+$('query').oninput = (event) => { state.query = event.target.value; draw() }
+$('cap').oninput = (event) => { state.cap = Number(event.target.value); draw() }
+draw()
+</script>
+</html>

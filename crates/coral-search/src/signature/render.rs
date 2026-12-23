@@ -135,6 +135,16 @@ pub(super) struct Renderer<'a> {
     named: Cell<bool>,
 }
 
+impl<'a> Renderer<'a> {
+    /// PROTOTYPE: a result renderer.
+    pub(super) fn of(aliases: &'a HashMap<String, Type>) -> Self {
+        Self {
+            aliases: Some(aliases),
+            ..Self::default()
+        }
+    }
+}
+
 impl Renderer<'_> {
     fn alias(&self, name: &str) -> Option<&Type> {
         self.aliases.and_then(|aliases| aliases.get(name))

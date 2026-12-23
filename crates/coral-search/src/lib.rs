@@ -72,7 +72,8 @@ pub mod projection;
 mod readiness;
 mod rerank;
 mod retriever;
-mod signature;
+/// PROTOTYPE, never merge: public so that the example can reach it.
+pub mod signature;
 mod snippet;
 mod storage;
 mod suggestion;

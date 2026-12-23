@@ -35,6 +35,9 @@
 
 mod abridge;
 mod envelope;
+// PROTOTYPE, never merge.
+#[allow(clippy::all, clippy::pedantic, clippy::restriction, missing_docs, unreachable_pub, dead_code)]
+pub mod nested;
 mod render;
 mod syntax;
 #[cfg(test)]

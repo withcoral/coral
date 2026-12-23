@@ -205,7 +205,7 @@ pub(super) fn response(envelope: &Type) -> Option<&Type> {
 }
 
 /// Whether the property `wanted` is optional, and its type.
-fn member<'t>(members: &'t [Member], wanted: &str) -> Option<(bool, &'t Type)> {
+pub(super) fn member<'t>(members: &'t [Member], wanted: &str) -> Option<(bool, &'t Type)> {
     members.iter().find_map(|member| match member {
         Member::Property {
             name,
