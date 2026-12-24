@@ -1,5 +1,38 @@
 # Changelog
 
+## [1.20.0](https://github.com/withcoral/coral/compare/v1.19.0...v1.20.0) (2026-12-24)
+
+
+### Features
+
+* **chart:** accept built-in sign-in and lead the docs with Built-in Sign-in ([#4055](https://github.com/withcoral/coral/issues/4055)) ([53169a4](https://github.com/withcoral/coral/commit/53169a43cdc612bb8c372bd95fe892355511ee60))
+* **history:** expire inactive task and standalone run history after 30 days ([#4083](https://github.com/withcoral/coral/issues/4083)) ([7f3cc4f](https://github.com/withcoral/coral/commit/7f3cc4f8dd6551c464a3dfd1caaf4b5f8ed22929))
+* **providers:** support upstream MCP protocol 2026-07-28 ([#4085](https://github.com/withcoral/coral/issues/4085)) ([d564886](https://github.com/withcoral/coral/commit/d564886ef5058beecea6f6e9f98c87cf4aa85571))
+* **release:** push each release to both AWS Marketplace listings in one run ([#4065](https://github.com/withcoral/coral/issues/4065)) ([f0d53ef](https://github.com/withcoral/coral/commit/f0d53eff00405e6607269e3248780a9643aaa20f))
+* **release:** sign the tested Helm chart and images as one Coral release ([#4043](https://github.com/withcoral/coral/issues/4043)) ([f77c08a](https://github.com/withcoral/coral/commit/f77c08a975549e4819d2c67ed55e6d1a01df9508))
+* **search:** raise coral.search paths cap to 32 ([#4098](https://github.com/withcoral/coral/issues/4098)) ([446d221](https://github.com/withcoral/coral/commit/446d22122aeffa8bb13481ff542b0aa71a4ab840))
+* **ui:** merge Appearance and Notifications into one Preferences page ([#4063](https://github.com/withcoral/coral/issues/4063)) ([f0a8ffb](https://github.com/withcoral/coral/commit/f0a8ffb766436f4d304093bb186923cb32a17e10))
+* **ui:** open the organization's menu from the top of the sidebar in Cloud ([#4064](https://github.com/withcoral/coral/issues/4064)) ([082f59c](https://github.com/withcoral/coral/commit/082f59c3178d79ff07d747f74b85fdeb4a957c55))
+
+
+### Bug Fixes
+
+* **auth:** protect the last Organization Owner from unjoined invitation removal ([#4076](https://github.com/withcoral/coral/issues/4076)) ([eed8840](https://github.com/withcoral/coral/commit/eed884085c1f8916c1b58dd1170b930c9326701d))
+* **auth:** refuse removed Members under invite-only admission ([#4077](https://github.com/withcoral/coral/issues/4077)) ([1b432e2](https://github.com/withcoral/coral/commit/1b432e2dc6fb89c239f8e398ac1870d7d556dfcc))
+* **mcp:** accept up to 200-char exec goal and intent during rolling-upgrade transition ([#4097](https://github.com/withcoral/coral/issues/4097)) ([54be27d](https://github.com/withcoral/coral/commit/54be27de9d4276b1bc9bfc4f3298a322ccf783e1))
+* **mcp:** return a Tool's description from the exec example's paths read ([#4117](https://github.com/withcoral/coral/issues/4117)) ([aa30b76](https://github.com/withcoral/coral/commit/aa30b76f35937a59006c94c4a342e3406fd45136))
+* **providers:** preserve discovered MCP OAuth metadata on current configuration edits ([#4061](https://github.com/withcoral/coral/issues/4061)) ([6f28db6](https://github.com/withcoral/coral/commit/6f28db6e703ee7e9f53bc5689b617437da1afe1d))
+* **recipes:** add Chat app setup requirement to Google Chat MCP ([#4071](https://github.com/withcoral/coral/issues/4071)) ([de57b7e](https://github.com/withcoral/coral/commit/de57b7ee6eea086c0ef58dbec2a4071d7a21a926)), closes [#3709](https://github.com/withcoral/coral/issues/3709)
+* **run:** expose upstream status and preview on V8 ToolError ([#4091](https://github.com/withcoral/coral/issues/4091)) ([d6e2124](https://github.com/withcoral/coral/commit/d6e2124a6f5a22e671d74d5a5ab20f78a1fc56c1))
+* **ui:** show the required OAuth agent setting for Google Workspace MCP ([#4092](https://github.com/withcoral/coral/issues/4092)) ([8f9b985](https://github.com/withcoral/coral/commit/8f9b9850d3b141bfe02d3eea1d42bbb0225780b2))
+* **ui:** tighten and standardize user-facing copy ([#4100](https://github.com/withcoral/coral/issues/4100)) ([27d9553](https://github.com/withcoral/coral/commit/27d95535dedf3c7c47a0ba993798e4d7dbbb11c8))
+* **ui:** use Add member copy when pre-adding identity provider members ([#3876](https://github.com/withcoral/coral/issues/3876)) ([10de07e](https://github.com/withcoral/coral/commit/10de07ed91ff0da74c0d2755bbafb0e7b24e55e2))
+
+
+### Performance Improvements
+
+* **search:** share policy, provider and tool reads within a search request ([#4101](https://github.com/withcoral/coral/issues/4101)) ([c4b091a](https://github.com/withcoral/coral/commit/c4b091a3a82043b914ee96552437429236421d27))
+
 ## [1.19.0](https://github.com/withcoral/coral/compare/v1.18.1...v1.19.0) (2026-12-18)
 
 
