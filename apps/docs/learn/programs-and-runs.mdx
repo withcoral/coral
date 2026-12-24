@@ -65,6 +65,16 @@ A **task** groups related runs toward one declared goal, identified by a task ID
 - Later [`exec`](/reference/mcp-tools#exec) calls pass that `task_id` to attach follow-up runs to the same task.
 - When finished, the agent calls [`end_task`](/reference/mcp-tools#end_task) with `outcome` (`"success"` or `"failure"`) and optional feedback. Closing a task blocks new runs on it without canceling runs already underway.
 
+## History retention {#history-retention}
+
+Coral deletes task and run history automatically after 30 days without activity. The period is fixed, and no organization, workspace, or `config.toml` setting changes it.
+
+- **Tasks** expire as one unit, together with their runs, tool invocations, approval requests, and completion feedback. The 30 days count from the last activity on the task or its runs, such as a new run, a run finishing or changing state, or the task ending. Reading history or polling with [`wait`](/reference/mcp-tools#wait) does not count as activity.
+- **Active runs protect a task.** Coral never expires a task while one of its runs is still active.
+- **Standalone runs** (runs not attached to a task) expire 30 days after they end.
+
+Expiry is permanent. Coral keeps no record of deleted history, so you can restore it only from a database backup. Expiry never removes workspace configuration, accounts, custom tools, shared account connection requests, or administrative lifecycle events. In the Coral UI, a link to expired history shows that the history is no longer available. The [`coral.history.expired`](/reference/metrics#output-and-operations) metric counts deleted tasks and standalone runs.
+
 ## MCP endpoints {#mcp-endpoints}
 
 An interactive AI app often needs one fixed MCP URL where each user picks a workspace at sign-in. Local mode and multi-workspace clients need the workspace fixed in the URL.

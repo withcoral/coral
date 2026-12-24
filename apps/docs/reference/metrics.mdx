@@ -126,5 +126,5 @@ Measures [program](/learn/programs-and-runs#programs) output budgets, [secret st
 | `coral.telemetry.dropped` | Counter | `signal.kind`, `drop.reason` |
 
 - No metric names an individual secret store; correlate slow or failing reads with structured logs carrying `coral.secret_store.name`, `coral.secret_store.kind`, and `error.type`.
-- `coral.history.expired` counts expired [task](/learn/programs-and-runs#tasks) groups (`task_group`) deleted 30 days after their last qualifying activity and terminal standalone [runs](/learn/programs-and-runs#runs) (`standalone_run`) deleted 30 days after becoming terminal.
+- `coral.history.expired` counts [expired](/learn/programs-and-runs#history-retention) [task](/learn/programs-and-runs#tasks) groups (`task_group`) deleted 30 days after their last qualifying activity and terminal standalone [runs](/learn/programs-and-runs#runs) (`standalone_run`) deleted 30 days after becoming terminal.
 - `coral.telemetry.dropped` reports `drop.reason` values `queue_full` and `export_failed`.
