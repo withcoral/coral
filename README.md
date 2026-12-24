@@ -2,6 +2,8 @@
 
 # Coral
 
+[![Spark](https://spark.entire.vc/badges/withcoral-coral/spark.svg?style=flat&theme=orange&metric=none)](https://spark.entire.vc/mcps/withcoral-coral?utm_source=github&utm_medium=readme&utm_campaign=badge&utm_content=flat-orange-none)
+
 **Execution rails for agents.**
 
 Coral is an open-source, self-hosted gateway that sits between your agents and
