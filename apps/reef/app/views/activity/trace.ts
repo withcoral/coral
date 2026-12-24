@@ -6,7 +6,7 @@ import {
   type ActivityTraceStore,
 } from '@/lib/activity-trace'
 import type { Interval } from '@/wax/components/timeline'
-import { expandable, recordParents, type ActivityStop } from './navigation'
+import { expandable, recordParents, rootOf, type ActivityStop } from './navigation'
 import { rowStatus } from './record'
 import type { ActivityPage, ActivityRow } from './types'
 
@@ -295,6 +295,22 @@ export function waterfall(
     }
   }
   if (store.rootRow && store.rootRow.kind !== 'output') visit(store.rootRow, 0, [], true)
+  // An open Task's latest recorded activity bounds its axis before every Run window loads.
+  if (store.rootRow?.kind === 'task' && !store.rootRow.endedAt && store.rootRow.lastActivityAt) {
+    instants.push(at(store.rootRow.lastActivityAt))
+  }
+  // The selected record counts before its window loads. It has no row to count it above.
+  const selected = store.selectedRow
+  if (
+    selected &&
+    (selected.kind === 'run' || selected.kind === 'invocation' || selected.kind === 'tool') &&
+    !rows.some(showsRecord(selected.name))
+  ) {
+    const span = spanOf(selected)
+    const interval = knownInterval(span.start, span.end, now)
+    instants.push(interval.from, interval.to)
+    if (span.end.kind === 'ongoing') ongoing = true
+  }
   const known = instants.filter((value) => Number.isFinite(value))
   // One at a time: a long history has more instants than a call takes arguments.
   const from = known.reduce((least, value) => Math.min(least, value), known[0] ?? now)
@@ -448,14 +464,6 @@ export function enclosingRecords(store: ActivityTraceStore | null, row: Activity
 /** The record rows of a waterfall, which Space and the marks act on. */
 export const recordRows = (rows: readonly WaterfallRow[]) =>
   rows.filter((row): row is WaterfallRecord => row.kind === 'record')
-
-/** The top-level record `row` sits under: its Task, else its Run, else itself. */
-export function rootOf(row: ActivityRow): string {
-  if (row.kind === 'task') return row.name
-  const task = row.task ?? ''
-  if (task) return task
-  return row.kind === 'invocation' || row.kind === 'output' ? row.run : row.name
-}
 
 /** Whether `name` is a Workspace Task resource name (`workspaces/{w}/tasks/{t}`). */
 export const isTaskName = (name: string) => /^workspaces\/[^/]+\/tasks\/[^/]+$/.test(name)

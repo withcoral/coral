@@ -231,6 +231,7 @@ pub struct Task {
     pub(crate) context_impact: Option<ContextImpact>,
     pub(crate) intent_match: Option<bool>,
     pub(crate) matching_runs: Option<MatchingRuns>,
+    last_activity_at: UnixNanos,
     id: TaskId,
     workspace_id: WorkspaceId,
     principal: Principal,
@@ -287,6 +288,7 @@ impl Task {
             context_impact: None,
             intent_match: None,
             matching_runs: None,
+            last_activity_at: started_at,
             id,
             workspace_id,
             principal,
@@ -328,6 +330,18 @@ impl Task {
     #[must_use]
     pub const fn matching_runs(&self) -> Option<&MatchingRuns> {
         self.matching_runs.as_ref()
+    }
+
+    /// When the Task last recorded activity of its own, such as an attempt or a Run
+    /// submission. A Run's later work does not move it.
+    #[must_use]
+    pub const fn last_activity_at(&self) -> UnixNanos {
+        self.last_activity_at
+    }
+
+    pub(crate) const fn with_last_activity_at(mut self, at: UnixNanos) -> Self {
+        self.last_activity_at = at;
+        self
     }
 
     /// Returns the Coral-generated stable identity.

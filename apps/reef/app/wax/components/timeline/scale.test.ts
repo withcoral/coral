@@ -85,3 +85,19 @@ it('folds idle time before the first and after the last busy interval', () => {
   expect(foldsIn(scale, { from: 0, to: 30 })).toHaveLength(1)
   expect(foldsIn(scale, { from: 100, to: 900 })).toHaveLength(0)
 })
+
+// Intent: Call time leaves out the idle time of a long Task. Catches: folds that widen with each
+// busy interval until no gap folds, and a time that lands among the wrong folds.
+it('keeps folding idle gaps when many short busy intervals accumulate', () => {
+  const busy = Array.from({ length: 600 }, (_, index) => ({
+    from: index * 60_000,
+    to: index * 60_000 + 1_000,
+  }))
+  const scale = foldedScale({ from: busy[0]!.from, to: busy.at(-1)!.to }, busy)
+  expect(scale.folds).toHaveLength(599)
+  // Each second of work and the fold after it take 1.5 seconds of the axis.
+  for (const index of [0, 1, 299, 598, 599]) {
+    expect(scale.toAxis(busy[index]!.from + 250)).toBeCloseTo(index * 1_500 + 250)
+    expect(scale.toTime(index * 1_500 + 250)).toBeCloseTo(busy[index]!.from + 250)
+  }
+})

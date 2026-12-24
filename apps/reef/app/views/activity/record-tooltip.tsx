@@ -5,7 +5,7 @@ import { Typography } from '@/wax/components/typography'
 import { ProviderMarksContext } from './call-tool'
 import { ContextImpact } from './context-impact'
 import { StatusPill } from './detail-header'
-import { duration, ElapsedDuration } from './duration'
+import { duration, ElapsedDuration, recordNanos } from './duration'
 import { RecordLabel, recordIcon, rowLabel, rowStatus } from './record'
 import { isOngoing, recordEnd } from './trace'
 import type { ActivityRow } from './types'
@@ -97,12 +97,7 @@ export function RecordTooltip({
   const ongoing = !end && row.kind !== 'output' && isOngoing(row)
   const waiting = row.kind === 'invocation' && ongoing && row.state === 'pending'
   const partial = row.kind === 'task' && Boolean(row.contextImpactPartial)
-  const nanos =
-    'durationNanos' in row
-      ? row.durationNanos
-      : end
-        ? String(Math.max(0, Date.parse(end) - Date.parse(row.startedAt)) * 1_000_000)
-        : undefined
+  const nanos = recordNanos(row)
   const parent = parents.find((record) => record.kind !== 'task')
   return (
     <div className={styles.card}>
@@ -148,17 +143,17 @@ export function RecordTooltip({
           {row.kind !== 'output' && (
             <DescriptionList.Row label="Duration">
               {ongoing ? (
-                nanos !== undefined ? (
-                  <ElapsedDuration milliseconds={Number(nanos) / 1_000_000} running />
+                nanos !== null ? (
+                  <ElapsedDuration milliseconds={nanos / 1_000_000} running />
                 ) : (
                   'In progress'
                 )
-              ) : nanos !== undefined ? (
+              ) : nanos !== null ? (
                 duration(nanos)
               ) : (
                 'Unavailable'
               )}
-              {ongoing && nanos !== undefined && (
+              {ongoing && nanos !== null && (
                 <span className={styles.secondary}> · in progress</span>
               )}
             </DescriptionList.Row>

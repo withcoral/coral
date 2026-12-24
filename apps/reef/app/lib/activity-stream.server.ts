@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { Code, ConnectError } from '@connectrpc/connect'
 import type { ActivityStreamEvent } from './activity-events'
+import { LEASE_MS } from './activity-events'
 import type { ActivityStreamValue } from './activity-live-types'
 import { markAuthResponsePrivate } from '@/auth/response.server'
 import type { RequestAuth } from '@/auth/types'
@@ -27,6 +28,28 @@ function evidence(value: ActivityStreamValue) {
  * first, so a large queue cannot restart at page one forever.
  */
 export const STREAM_LIFETIME_MS = 2 * 60_000
+
+const TICK = Symbol('heartbeat')
+
+/** Keeps a stream's lease alive while a snapshot read awaits Coral, without publishing
+ * any part of an unfinished result. */
+export async function* withHeartbeats<Value>(
+  snapshot: Promise<Value>,
+): AsyncGenerator<{ kind: 'heartbeat' }, Value> {
+  for (;;) {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const heartbeat = new Promise<typeof TICK>((resolve) => {
+      timer = setTimeout(() => resolve(TICK), LEASE_MS / 3)
+    })
+    try {
+      const result = await Promise.race([snapshot, heartbeat])
+      if (result !== TICK) return result
+    } finally {
+      clearTimeout(timer)
+    }
+    yield { kind: 'heartbeat' }
+  }
+}
 
 /** When a stream's credentials stop serving it, in Unix seconds. */
 export interface StreamDeadlines {

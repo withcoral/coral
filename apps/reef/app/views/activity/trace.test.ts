@@ -5,6 +5,7 @@ import { activityPage } from './fixtures'
 import {
   recordParents,
   resolveStop,
+  rootOf,
   stepOperation,
   stepStop,
   stopPosition,
@@ -17,7 +18,6 @@ import {
   overview,
   pendingWaitReason,
   recordRows,
-  rootOf,
   spanOf,
   waitOf,
   waterfall,
@@ -763,5 +763,50 @@ describe('the overview', () => {
     const { spans } = overview(rows, 80_000, 60)
     expect(spans).toHaveLength(80)
     for (const span of spans) expect(span.to - span.from).toBe(50)
+  })
+})
+
+describe('the axis before every record loads', () => {
+  const day = 24 * 60 * 60_000
+  const open = traceTask({
+    outcome: 'open',
+    endedAt: null,
+    lastActivityAt: new Date(T0 + 4 * day).toISOString(),
+  })
+  const first = traceRun('r0', 0, 1_000, { task: open.name })
+  const opened = (rootRow: typeof open, selected?: ReturnType<typeof traceRun>) =>
+    absorbPage(
+      openTrace(open.name),
+      activityPage({
+        rows: [rootRow],
+        branches: {
+          [open.name]: { rows: [first], total: '13509', offset: 0, next: 'x', unavailable: false },
+        },
+        ...(selected && { selected: selected.name, selectedRow: selected }),
+      }),
+    )
+
+  // Intent: the timeline of a long open Task covers its days of work, and no idle time after.
+  // Catches: an axis that ends with the first loaded Runs, or that runs on to now.
+  it('reaches an open task’s latest activity', () => {
+    expect(waterfall(opened(open), none, T0 + 9 * day)).toMatchObject({
+      from: T0,
+      to: T0 + 4 * day,
+      ongoing: false,
+    })
+  })
+
+  // Intent: the record a link names shows on the timeline at once. Catches: an axis without
+  // it, and one that stops at the start of a Run that still runs.
+  it.each([
+    ['an ended run', 2 * day + 1_000, 2 * day + 1_000, false],
+    ['a run that still runs', null, 9 * day, true],
+  ])('reaches %s that is selected and not loaded', (_, ended, to, ongoing) => {
+    const selected = traceRun('selected', 2 * day, ended, { task: open.name, position: 1_374 })
+    const quiet = { ...open, lastActivityAt: undefined }
+    expect(waterfall(opened(quiet, selected), none, T0 + 9 * day)).toMatchObject({
+      to: T0 + to,
+      ongoing,
+    })
   })
 })

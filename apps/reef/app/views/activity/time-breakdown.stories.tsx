@@ -117,7 +117,7 @@ export const LongTotal: Story = {
     const middle = label.parentElement!.getBoundingClientRect()
     const radius = donut.size / 2 - donut.inset - donut.thickness
     const lines = [...label.parentElement!.children]
-    await expect(lines[0]).toHaveTextContent('1846h 51m')
+    await expect(lines[0]).toHaveTextContent('76d 22h')
     for (const line of lines) {
       const box = line.getBoundingClientRect()
       // The corner of a line farthest from the middle stays inside the ring.

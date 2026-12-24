@@ -35,6 +35,7 @@ struct TaskRow {
     feedback: Option<String>,
     started_at_unix_nanos: UnixNanos,
     ended_at_unix_nanos: Option<UnixNanos>,
+    last_activity_at_unix_nanos: UnixNanos,
 }
 
 impl TaskRow {
@@ -77,7 +78,8 @@ impl TaskRow {
             self.feedback,
             self.started_at_unix_nanos,
             self.ended_at_unix_nanos,
-        ))
+        )
+        .with_last_activity_at(self.last_activity_at_unix_nanos))
     }
 }
 
@@ -169,14 +171,14 @@ pub(super) async fn complete_for_principal(
         .and_where(Expr::col(TaskRecords::StartedAtUnixNanos).lte(ended_at))
         .to_owned();
     let changed = transaction.execute_change(statement).await? == 1;
+    if changed {
+        touch(transaction, workspace_id, task_id, ended_at).await?;
+    }
     let task = find_attributed(&mut *transaction, workspace_id, task_id, principal).await?;
     if !changed && task.as_ref().is_some_and(|task| task.outcome().is_none()) {
         return Err(Error::InvalidInput(
             "Task end time cannot precede its start time".to_string(),
         ));
-    }
-    if changed {
-        touch(transaction, workspace_id, task_id, ended_at).await?;
     }
     Ok(task)
 }
@@ -454,23 +456,19 @@ pub(super) async fn retention_group(
     workspace: &WorkspaceId,
     task: &TaskId,
 ) -> Result<Option<(Task, UnixNanos)>, Error> {
-    #[derive(FromRow)]
-    struct RetentionGroupRow {
-        #[sqlx(flatten)]
-        task: TaskRow,
-        last_activity_at_unix_nanos: UnixNanos,
-    }
-    let row: Option<RetentionGroupRow> = transaction
+    let row: Option<TaskRow> = transaction
         .fetch_optional(
             base_select()
-                .column(TaskRecords::LastActivityAtUnixNanos)
                 .and_where(Expr::col(TaskRecords::WorkspaceId).eq(workspace.to_string()))
                 .and_where(Expr::col(TaskRecords::Id).eq(task.to_string()))
                 .to_owned(),
         )
         .await?;
-    row.map(|row| Ok((row.task.decode()?, row.last_activity_at_unix_nanos)))
-        .transpose()
+    row.map(|row| {
+        let last_activity_at = row.last_activity_at_unix_nanos;
+        Ok((row.decode()?, last_activity_at))
+    })
+    .transpose()
 }
 
 pub(super) async fn delete_group(
@@ -542,6 +540,7 @@ fn base_select() -> sea_query::SelectStatement {
             TaskRecords::Outcome,
             TaskRecords::StartedAtUnixNanos,
             TaskRecords::EndedAtUnixNanos,
+            TaskRecords::LastActivityAtUnixNanos,
             TaskRecords::Feedback,
         ])
         .from(TaskRecords::Table)

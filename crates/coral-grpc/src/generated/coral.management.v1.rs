@@ -5867,6 +5867,10 @@ pub struct ActivityTask {
     /// The intent of the earliest such submission. Empty if there is none.
     #[prost(string, tag = "14")]
     pub matching_run_intent: ::prost::alloc::string::String,
+    /// When the Task last recorded activity, such as an attempt, Run submission or
+    /// sub-agent turn. Absent from older servers.
+    #[prost(int64, optional, tag = "15")]
+    pub last_activity_at_unix_nanos: ::core::option::Option<i64>,
 }
 /// A set of already-loaded records to refresh.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]

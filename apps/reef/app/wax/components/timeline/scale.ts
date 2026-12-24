@@ -59,15 +59,20 @@ export function intervalGaps(within: Interval, covered: readonly Interval[]): In
 /** Linear interpolation of `value` from the ascending `from` points to the `to` points. */
 function interpolate(value: number, from: readonly number[], to: readonly number[]) {
   if (value <= from[0]!) return to[0]!
-  for (let index = 1; index < from.length; index++) {
-    const start = from[index - 1]!
-    const end = from[index]!
-    if (value > end) continue
-    // Two points at one place: the later one wins, so the mapping never steps back.
-    if (end === start) return to[index]!
-    return to[index - 1]! + ((value - start) / (end - start)) * (to[index]! - to[index - 1]!)
+  if (value > from.at(-1)!) return to.at(-1)!
+  // The first point at or after `value`, by halves: a long trace has thousands of folds, and
+  // each of its records asks for its place among them.
+  let index = 1
+  for (let last = from.length - 1; index < last;) {
+    const middle = (index + last) >> 1
+    if (from[middle]! < value) index = middle + 1
+    else last = middle
   }
-  return to.at(-1)!
+  const start = from[index - 1]!
+  const end = from[index]!
+  // Two points at one place: the later one wins, so the mapping never steps back.
+  if (end === start) return to[index]!
+  return to[index - 1]! + ((value - start) / (end - start)) * (to[index]! - to[index - 1]!)
 }
 
 function scaleOf(range: Interval, folds: Fold[], time: number[], axis: number[]): TimeScale {
@@ -90,9 +95,9 @@ export function wallScale(range: Interval): TimeScale {
 /**
  * Folded time: the axis is proportional inside `busy` intervals and compresses each long
  * gap between them to one narrow fold. A gap folds when it is longer than `minGap`, and a
- * fold is `foldWidth` wide. By default a fold takes 4% of the busy time, and a gap folds
- * when it is over three folds long, so a fold always makes the axis shorter. With no busy
- * time, nothing folds.
+ * fold is `foldWidth` wide. By default a fold takes 4% of the busy time, but at most half an
+ * average busy interval, and a gap folds when it is over three folds long, so a fold always
+ * makes the axis shorter. With no busy time, nothing folds.
  */
 export function foldedScale(
   range: Interval,
@@ -101,14 +106,17 @@ export function foldedScale(
 ): TimeScale {
   const wall = wallScale(range)
   const within = { from: wall.from, to: wall.to }
-  const active = intervalsLength(
-    unionIntervals(busy).map((interval) => ({
+  const clipped = unionIntervals(
+    busy.map((interval) => ({
       from: Math.max(interval.from, within.from),
       to: Math.min(interval.to, within.to),
     })),
   )
+  const active = intervalsLength(clipped)
   if (!(active > 0)) return wall
-  const foldWidth = options.foldWidth ?? active * 0.04
+  // Without the cap, each busy interval widens every fold, until the gaps between hundreds
+  // of short ones are under three folds long and none of them folds.
+  const foldWidth = options.foldWidth ?? active * Math.min(0.04, 0.5 / clipped.length)
   const minGap = options.minGap ?? foldWidth * 3
   const time = [within.from]
   const axis = [0]

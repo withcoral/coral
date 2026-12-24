@@ -4,7 +4,7 @@ import type * as Table from '@/wax/components/table'
 import { HighlightedMatches } from '@/wax/components/highlighted-matches'
 import type { FilterQuery } from '@/wax/utils/filter-query'
 import { CallTool, type ProviderMark } from './call-tool'
-import { duration, ElapsedDuration } from './duration'
+import { duration, ElapsedDuration, openTaskElapsed, recordNanos } from './duration'
 import { invocationOutcomeLabels, resultUnknown } from './labels'
 import type { ActivityRow, RunState } from './types'
 
@@ -150,6 +150,14 @@ export function rowDuration(row: ActivityRow) {
         running={['running', 'pending', 'dispatching'].includes(row.state)}
       />
     )
-  const end = row.kind === 'task' ? row.endedAt : row.kind === 'tool' ? row.completedAt : null
-  return end ? duration((Date.parse(end) - Date.parse(row.startedAt)) * 1_000_000) : '—'
+  const nanos = recordNanos(row)
+  if (nanos !== null) return duration(nanos)
+  const elapsed = openTaskElapsed(row)
+  if (elapsed !== null)
+    return (
+      <span title="Still open. Time from start to latest activity.">
+        {duration(elapsed * 1_000_000)}
+      </span>
+    )
+  return '—'
 }

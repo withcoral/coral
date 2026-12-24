@@ -140,7 +140,10 @@ pub(crate) async fn task_context_totals(
     ) else {
         return Ok(BTreeMap::new());
     };
-    let measurement = coral_run::history_repository::context_measurement(
+    let mut children = Query::select();
+    children.from_as(TaskInteractions::Table, interaction.clone());
+    let measurement = coral_run::history_repository::join_context_measurement(
+        &mut children,
         authority,
         Expr::col((interaction.clone(), TaskInteractions::WorkspaceId)),
         Expr::col((interaction.clone(), TaskInteractions::RunId)),
@@ -151,12 +154,11 @@ pub(crate) async fn task_context_totals(
     )
     .finally(measurement.bytes);
     let running_child = Expr::case(measurement.running, Expr::val(1_i64));
-    let children = Query::select()
+    children
         .column((interaction.clone(), TaskInteractions::WorkspaceId))
         .column((interaction.clone(), TaskInteractions::TaskId))
         .expr_as(bytes, Alias::new("bytes"))
         .expr_as(running_child, Alias::new("running_child"))
-        .from_as(TaskInteractions::Table, interaction.clone())
         .cond_where(selected)
         .and_where(
             Expr::col((interaction, TaskInteractions::Kind)).is_in(
@@ -164,8 +166,7 @@ pub(crate) async fn task_context_totals(
                     .into_iter()
                     .map(crate::interaction_repository::encode_kind),
             ),
-        )
-        .to_owned();
+        );
     let query = Query::select()
         .columns([TaskInteractions::WorkspaceId, TaskInteractions::TaskId])
         .expr(Func::cast_as(

@@ -1,11 +1,7 @@
 import { Code, ConnectError } from '@connectrpc/connect'
 import type { ActivityRequiredActionNotification } from '@/generated/coral/management/v1/activity_pb'
-import {
-  LEASE_MS,
-  type ActivityNotification,
-  type ActivityNotificationsValue,
-} from './activity-events'
-import { STREAM_LIFETIME_MS } from './activity-stream.server'
+import { type ActivityNotification, type ActivityNotificationsValue } from './activity-events'
+import { STREAM_LIFETIME_MS, withHeartbeats } from './activity-stream.server'
 import type { ManagementApi } from './management.server'
 
 /** Each stream is one snapshot. Only its successful end can remove requests. */
@@ -42,22 +38,14 @@ export async function readSnapshot(activity: ManagementApi['activity'], signal: 
 
 /** Coral releases its snapshot before sending anything. Keep Desktop's lease
  * alive during that read, without publishing any part of an unfinished list. */
-export async function* currentNotifications(
+export function currentNotifications(
   activity: ManagementApi['activity'],
   signal: AbortSignal,
 ): AsyncGenerator<{ kind: 'heartbeat' }, ActivityNotificationsValue> {
-  const snapshot = readSnapshot(activity, signal)
-  for (;;) {
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const heartbeat = new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, LEASE_MS / 3)
-    })
-    try {
-      const notifications = await Promise.race([snapshot, heartbeat])
-      if (notifications) return { kind: 'notifications', notifications }
-    } finally {
-      clearTimeout(timer)
-    }
-    yield { kind: 'heartbeat' }
-  }
+  return withHeartbeats(
+    readSnapshot(activity, signal).then((notifications) => ({
+      kind: 'notifications' as const,
+      notifications,
+    })),
+  )
 }

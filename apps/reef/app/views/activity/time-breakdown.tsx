@@ -8,7 +8,7 @@ import { SkeletonText } from '@/wax/components/skeleton'
 import { InfoTip } from '@/wax/components/tooltip'
 import { visuallyHidden } from '@/wax/components/visually-hidden.css'
 import { theme } from '@/wax/theme/theme.css'
-import { preciseDuration, RecordedDuration } from './duration'
+import { duration, openTaskElapsed, preciseDuration, RecordedDuration } from './duration'
 import { share } from './summary/format'
 import { isOngoing } from './trace'
 import { timeSummary, type TimeSummary } from './trace-summary'
@@ -173,6 +173,8 @@ export function TimeBreakdown({
   const live = Boolean(rootRow && rootRow.kind !== 'output' && isOngoing(rootRow))
   const endedTask = rootRow?.kind === 'task' && Boolean(rootRow.endedAt)
   const noEnd = ready && summary.unknownEnds > 0 ? noEndNote(summary.unknownEnds, endedTask) : null
+  // What an open Task's own record says of its time, until its parts can show.
+  const elapsed = summary.state === 'loading' && rootRow ? openTaskElapsed(rootRow) : null
   // The notes the root has shown, or will: they keep their places while it shows.
   const [held, setHeld] = useState({ root, ongoing: false, noEnd: null as string | null })
   const before = held.root === root ? held : { root, ongoing: false, noEnd: null }
@@ -210,6 +212,11 @@ export function TimeBreakdown({
       <TimeChart summary={summary} />
       {summary.state === 'ready' && summary.ongoing ? (
         <Typography.BodySmall role="status">{ongoingNote}</Typography.BodySmall>
+      ) : elapsed !== null ? (
+        // An open Task holds the place of its note of work in progress, so this takes it.
+        <Typography.BodySmall variant="secondary">
+          Still open. {duration(elapsed * 1_000_000)} from start to latest activity.
+        </Typography.BodySmall>
       ) : (
         notes.ongoing && <HeldNote text={ongoingNote} />
       )}

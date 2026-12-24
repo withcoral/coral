@@ -36,19 +36,27 @@ pub struct ContextMeasurement {
     pub running: SimpleExpr,
 }
 
-/// Measures the Run that `workspace` and `run` name in the enclosing row. Each
-/// value finds the Run by its primary key alone, then matches its Workspace and
-/// `authority` in the selected expression, so a Run in another Workspace reads as
-/// absent. A Workspace or principal filter would let a planner without fresh
-/// statistics pick a principal index and scan the Workspace's Runs for each row.
-/// With none, a query measures only the Runs its rows name.
+/// Joins the Run that `workspace` and `run` name to each row of `query`, and
+/// measures it. The join finds the Run by its primary key alone, then each value
+/// matches its Workspace and `authority` in the selected expression, so a Run in
+/// another Workspace reads as absent. A Workspace or principal filter would let a
+/// planner without fresh statistics pick a principal index and scan the Workspace's
+/// Runs for each row. Aggregating the Runs' Events and Invocations as sets, to join
+/// afterwards, lets that planner scan a whole set for each Run.
 #[must_use]
-pub fn context_measurement(
+pub fn join_context_measurement(
+    query: &mut SelectStatement,
     authority: &HistoryAuthority,
     workspace: SimpleExpr,
     run: SimpleExpr,
 ) -> ContextMeasurement {
     let column = |field: &str| (Alias::new("r"), Alias::new(field)).into_column_ref();
+    query.join_as(
+        JoinType::LeftJoin,
+        Alias::new("program_run_records"),
+        Alias::new("r"),
+        col("r", "id").eq(run),
+    );
     let authorized = col("r", "workspace_id").eq(workspace).and(
         coral_workspace::history_repository::authorizes(
             authority,
@@ -57,21 +65,9 @@ pub fn context_measurement(
             column("principal_kind"),
         ),
     );
-    let key = col("r", "id").eq(run);
-    let value = |expr: SimpleExpr| {
-        let select = Query::select()
-            .expr(Expr::case(authorized.clone(), expr))
-            .from_as(Alias::new("program_run_records"), Alias::new("r"))
-            .and_where(key.clone())
-            .to_owned();
-        Expr::SubQuery(
-            None,
-            Box::new(sea_query::SubQueryStatement::SelectStatement(select)),
-        )
-    };
     ContextMeasurement {
-        bytes: value(measured_context()),
-        running: value(running()),
+        bytes: Expr::case(authorized.clone(), measured_context()).into(),
+        running: Expr::case(authorized, running()).into(),
     }
 }
 
@@ -147,23 +143,45 @@ pub(super) fn active_run(now: i64) -> SimpleExpr {
 fn duration(table: &str, start: &str, end: &str, now: i64) -> SimpleExpr {
     Expr::expr(Func::coalesce([col(table, end), Expr::val(now)])).sub(col(table, start))
 }
+/// The bytes the Run `r` added to its caller's context, null while it runs or when
+/// an Invocation left incomplete evidence.
 pub(crate) fn measured_context() -> SimpleExpr {
-    Expr::case(
-        running().or(incomplete_context(col("r", "workspace_id"), col("r", "id"))),
-        Expr::val(Option::<i64>::None),
-    )
-    .finally(context_impact(&col("r", "workspace_id"), &col("r", "id")))
-    .into()
+    let (workspace, run) = (col("r", "workspace_id"), col("r", "id"));
+    Expr::case(running(), Expr::val(Option::<i64>::None))
+        .finally(
+            retained_bytes("program_run_events", "output_bytes", &workspace, &run, None)
+                .sub(measured_results(workspace, run)),
+        )
+        .into()
 }
 
-fn context_impact(workspace: &SimpleExpr, run: &SimpleExpr) -> SimpleExpr {
-    retained_bytes("program_run_events", "output_bytes", workspace, run, None).sub(retained_bytes(
-        "tool_invocations",
-        "result_bytes",
-        workspace,
-        run,
+/// The sum of one Run's retained Invocation results, null when any is incomplete.
+/// One read of the Invocations answers both, and this runs for every Run of a Task.
+/// No payloads leave the repository.
+fn measured_results(workspace: SimpleExpr, run: SimpleExpr) -> SimpleExpr {
+    let incomplete = col("v", "state")
+        .ne("ended")
+        .or(col("v", "result_kind").eq("indeterminate"));
+    let complete = Expr::expr(Expr::case(incomplete, Expr::val(1_i64)))
+        .count()
+        .eq(0_i64);
+    Expr::SubQuery(
         None,
-    ))
+        Box::new(sea_query::SubQueryStatement::SelectStatement(
+            Query::select()
+                .expr(Expr::case(
+                    complete,
+                    Func::cast_as(
+                        Func::coalesce([col("v", "result_bytes").sum(), Expr::val(0_i64)]),
+                        Alias::new("bigint"),
+                    ),
+                ))
+                .from_as(Alias::new("tool_invocations"), Alias::new("v"))
+                .and_where(col("v", "workspace_id").eq(workspace))
+                .and_where(col("v", "run_id").eq(run))
+                .to_owned(),
+        )),
+    )
 }
 
 /// The sum of one Run's retained payload bytes in `table`, zero when it has none. `only`
@@ -190,28 +208,6 @@ pub(crate) fn retained_bytes(
     Expr::SubQuery(
         None,
         Box::new(sea_query::SubQueryStatement::SelectStatement(query)),
-    )
-}
-
-/// Whether retained Invocation evidence is incomplete. No payloads leave the repository.
-fn incomplete_context(workspace: SimpleExpr, run: SimpleExpr) -> SimpleExpr {
-    Expr::exists(
-        Query::select()
-            .expr(Expr::val(1_i64))
-            .from_as(
-                Alias::new("tool_invocations"),
-                Alias::new("context_invocation"),
-            )
-            .and_where(col("context_invocation", "workspace_id").eq(workspace))
-            .and_where(col("context_invocation", "run_id").eq(run))
-            .and_where(
-                col("context_invocation", "state").ne("ended").or(col(
-                    "context_invocation",
-                    "result_kind",
-                )
-                .eq("indeterminate")),
-            )
-            .to_owned(),
     )
 }
 

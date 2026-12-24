@@ -729,6 +729,14 @@ export const stopPosition = (stop: RecordStop): StopPosition => ({
   parents: stop.parents,
 })
 
+/** The top-level record `row` sits under: its Task, else its Run, else itself. */
+export function rootOf(row: ActivityRow): string {
+  if (row.kind === 'task') return row.name
+  const task = row.task ?? ''
+  if (task) return task
+  return row.kind === 'invocation' || row.kind === 'output' ? row.run : row.name
+}
+
 /** The records that enclose a record, nearest first: the tool call whose body made it, if
  * any, then its Run and Task. */
 export function recordParents(row: ActivityRow): string[] {

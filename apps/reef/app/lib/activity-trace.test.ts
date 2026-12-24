@@ -1,7 +1,9 @@
-import { expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { activityPage, workspace } from '@/views/activity/fixtures'
+import { traceEvent } from '@/views/activity/trace-fixtures'
+import type { ActivityPage, ActivityRow } from '@/views/activity/types'
 import { ACTIVITY_CHILD_WINDOW } from './activity-live-types'
-import { call, coral, runRow, task, toolCall, type Row } from './activity-trace.test-support'
+import { call, coral, runRow, save, task, toolCall, type Row } from './activity-trace.test-support'
 import {
   absorbPage,
   coveredBy,
@@ -15,6 +17,7 @@ import {
   traceProgress,
   traceQuery,
   traceReadable,
+  traceRecord,
   TRACE_WINDOWS_PER_REQUEST,
   type ActivityTraceStore,
   type TracePreference,
@@ -741,7 +744,7 @@ it('keeps the records and stops when a revalidation read fails, and drops the ro
 })
 
 const open: Row<'task'> = { ...task, outcome: 'open', endedAt: null }
-const names = (rows: { name: string }[]) => rows.map((row) => row.name.split('/').at(-1))
+const names = (rows: readonly { name: string }[]) => rows.map((row) => row.name.split('/').at(-1))
 
 // Catches: an open Task that loses a Run showing the Runs after it twice, with the lost
 // Run's records still counted. An open Task's own window is never final, and the trace
@@ -1220,4 +1223,55 @@ it('clears cached root detail and branches when a snapshot withholds the root br
   )
   expect(withheldByBranch).toMatchObject({ unavailable: true, rootRow: null, branches: none })
   expect(withheldByBranch.taskDetail).toBeUndefined()
+})
+
+/** A page whose address expands the Task alone, and selects `row`. */
+const linked = (source: ReturnType<typeof coral>, row: ActivityRow): ActivityPage => ({
+  ...source.load(new URLSearchParams({ tree: '1', anchor: task.name, expand: task.name })),
+  selected: row.name,
+  selectedRow: row,
+})
+
+describe('a selected record that the page does not hold', () => {
+  const runs = Array.from({ length: 500 }, (_, index) => runRow(`r${index}`))
+  const run = runs[490]!
+  const calls = Array.from({ length: 300 }, (_, index) => call(run, index))
+  const tool = toolCall(run, 'nested')
+  const inner = { ...toolCall(run, 'inner', tool), toolKind: 'provider' as const }
+  const event = traceEvent(run, 1, 5)
+  const children = {
+    ...Object.fromEntries(runs.map((other) => [other.name, []])),
+    [task.name]: [...runs, save],
+    [run.name]: [...calls, tool, event],
+    [tool.name]: [inner],
+  }
+  // Intent: the record an address selects loads before the rest of a long Task. Catches: one that
+  // waits for every window before it, whatever its kind and depth.
+  it.each<[string, ActivityRow]>([
+    ['a run', run],
+    ['a call', calls[250]!],
+    ['a call that a tool made', inner],
+    ['an event', event],
+    ['a tool call of the task', save],
+  ])('loads %s with the first read', (_, row) => {
+    const source = coral(children)
+    const opened = absorbPage(openTrace(task.name), linked(source, row))
+    expect(traceRecord(opened, row.name)).toBeUndefined()
+    const request = nextTraceRequest(opened)!
+    const read = receiveTrace(opened, request, source.load(traceQuery(opened, request)))
+    expect(traceRecord(read, row.name)).toMatchObject({ name: row.name })
+    // The rest then loads as it does without a selection, and nothing is asked for twice.
+    expect(traceProgress(drain(read, source, [], 100))).toMatchObject({ complete: true })
+    expect(source.calls.filter((query) => query.get('record') === row.name)).toHaveLength(1)
+  })
+
+  // Catches: a request that repeats for ever when Coral returns the record and not its place.
+  it('asks once for a record that Coral does not place', () => {
+    const source = coral({ [task.name]: [run], [run.name]: [] })
+    const lost = runRow('lost')
+    const store = drain(absorbPage(openTrace(task.name), linked(source, lost)), source)
+    expect(traceProgress(store)).toMatchObject({ complete: true })
+    expect(traceRecord(store, lost.name)).toBeUndefined()
+    expect(source.calls.filter((query) => query.get('record') === lost.name)).toHaveLength(1)
+  })
 })
