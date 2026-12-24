@@ -7,11 +7,7 @@ use crate::{
     DesignateOwner, DesignatedOwner, LifecycleError, LifecycleTarget, MemberSyncOutcome,
     SyncMember, UpstreamLifecycleWorkflow,
 };
-use coral_auth::authorization_codes::{AuthorizationCodes, AuthorizationGrant, CodeRedemption};
-use coral_auth::oauth_clients::{
-    AuthenticatedClient, ClientMetadataError, ClientMetadataResolver, OAuthClientRegistration,
-    OAuthClients, PresentedCredential,
-};
+use coral_auth::oauth_clients::{AuthenticatedClient, OAuthClients, PresentedCredential};
 use coral_auth::user_tokens::{AccessTarget, RefreshRequest, TokenRefusal, UserTokens};
 use coral_auth::{
     AuthenticationError, LoginProvisioning, PrincipalAuthentication, PrivateAudience,
@@ -19,35 +15,20 @@ use coral_auth::{
     VerifiedLogin, WorkspaceFixedBy,
 };
 use coral_db::{Clock as _, UnixNanos};
-use coral_test_support::ManualClock;
+use coral_test_support::{ManualClock, trace};
 use coral_tools::{
     AuthoredToolDescription, AuthoredToolSource, PrivateToolChangeContext, PrivateToolModule,
     PrivateToolPath, PrivateToolSave,
 };
 use coral_workspace::{
     AuthenticatedPrincipal, AuthenticatedUser, IfMatch, OrganizationModule, OrganizationRole,
-    OwnerDesignationChange, TraceId, VerifiedUserProfile, WorkspaceDisplayName, WorkspaceId,
+    OwnerDesignationChange, VerifiedUserProfile, WorkspaceDisplayName, WorkspaceId,
     WorkspaceModule, WorkspaceRole,
 };
 
 const NOW: i64 = 1_800_000_000_000_000_000;
 const ISSUER: &str = "https://idp.example.test";
 const AUTH_ISSUER: &str = "https://auth.example.test";
-const CLIENT: &str = "https://client.example.test/oauth/client.json";
-const REEF_RESOURCE: &str = "https://reef.example.test";
-
-struct NoFetch;
-
-#[async_trait::async_trait]
-impl ClientMetadataResolver for NoFetch {
-    async fn resolve(&self, _: &str) -> Result<OAuthClientRegistration, ClientMetadataError> {
-        panic!("client authentication must never fetch URLs")
-    }
-}
-
-fn trace(ch: char) -> TraceId {
-    TraceId::parse(&ch.to_string().repeat(32)).unwrap()
-}
 
 struct LifecycleFixture {
     base: TestBase,
@@ -111,7 +92,7 @@ impl LifecycleFixture {
             .await
             .unwrap();
         let client = OAuthClients::new(database.clone(), Arc::new(NoFetch))
-            .authenticate(CLIENT, &PresentedCredential::None)
+            .authenticate(TEST_OAUTH_CLIENT, &PresentedCredential::None)
             .await
             .unwrap();
         Self {
@@ -135,45 +116,16 @@ impl LifecycleFixture {
         let index = self
             .sign_ins
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let resource = match &target {
-            AccessTarget::PrivateMcp(ws) | AccessTarget::WorkspaceResource(ws) => {
-                format!("https://mcp.example.test/workspaces/{ws}/mcp")
-            }
-            _ => REEF_RESOURCE.to_owned(),
-        };
-        let grant = AuthorizationGrant {
-            user_id: user.to_string(),
-            client_id: CLIENT.into(),
-            redirect_uri: "http://127.0.0.1/callback".into(),
-            code_challenge: "challenge".into(),
-            resource: resource.clone(),
-            workspace_id: None,
-            refresh_eligible: true,
-        };
-        let code = format!("lifecycle-code-{index}");
-        AuthorizationCodes::new(self.base.database.clone())
-            .issue(&code, &format!("sign-in-{index}"), &grant, self.clock.now())
-            .await
-            .unwrap();
-        let issued = self
-            .tokens
-            .redeem_code(
-                &code,
-                CodeRedemption {
-                    client: &self.client,
-                    redirect_uri: &grant.redirect_uri,
-                    code_challenge: "challenge",
-                    resource: &resource,
-                },
-                target,
-                self.clock.now(),
-            )
-            .await
-            .unwrap();
-        (
-            issued.access_token.access_token,
-            issued.refresh_token.unwrap().expose().to_owned(),
+        issue_user_tokens(
+            &self.base.database,
+            &self.tokens,
+            &self.client,
+            self.clock.now(),
+            &format!("lifecycle-code-{index}"),
+            user,
+            target,
         )
+        .await
     }
 
     async fn member_membership(
