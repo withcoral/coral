@@ -1968,13 +1968,16 @@ async fn the_exec_example_type_checks_and_reads_a_real_search() {
     }
     // The search finds `createPullRequest`, whose line names its body type
     // without showing it. So the example reads that declaration by its path,
-    // and every path it read exists.
+    // and every path it read exists. It keeps the Tool's description beside the
+    // declaration, because only the description can hold rules for an input.
     let declarations = found["declarations"].as_array().expect("declarations");
     assert!(
-        declarations
-            .iter()
-            .filter_map(Value::as_str)
-            .any(|declaration| declaration.contains("type PostPullsBodyInput =")),
+        declarations.iter().any(|tool| {
+            let field = |index: usize| tool[index].as_str().unwrap_or_default();
+            field(0).starts_with("coral.providers.acme_code.")
+                && field(1) == "Create a pull request"
+                && field(2).contains("type PostPullsBodyInput =")
+        }),
         "{found}"
     );
     assert_eq!(found["missing"], json!([]), "{found}");

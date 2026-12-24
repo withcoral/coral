@@ -29,7 +29,7 @@ const paths = data.hits.filter((hit) => !hit.complete).map((hit) => hit.call_pat
 const read = paths.length ? (await coral.search({ paths })).data : undefined;
 return {
   hits: data.hits.map((hit) => [hit.call_path, hit.signature_line, hit.description_snippet]),
-  declarations: read?.descriptions.map((description) => description.typescript_declaration),
+  declarations: read?.descriptions.map((tool) => [tool.call_path, tool.description, tool.typescript_declaration]),
   missing: read?.missing.map((path) => [path.call_path, path.suggestions]),
 };
 ```
