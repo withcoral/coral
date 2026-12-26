@@ -74,10 +74,22 @@ interface ToolError extends Error {
   readonly data?: unknown;
   readonly metadata?: unknown;
   readonly suggestions?: readonly string[];
+  toJSON(): {
+    name: string;
+    message: string;
+    code: string;
+    traceId?: string;
+    status?: number;
+    data?: unknown;
+    metadata?: unknown;
+    suggestions?: readonly string[];
+  };
 }
 ```
 
 - `data` and `metadata` (plus `status` for HTTP) are present when Coral rejected an upstream response. When absent, the failure occurred in Coral (such as policy denial or an incomplete upstream call).
+- For a rejected upstream response, `message` appends the HTTP status and a preview of the response body, capped at 256 bytes: `The upstream service returned an error (HTTP 400): {"error":"bad query"}`. Failures that occur in Coral keep their message unchanged.
+- `JSON.stringify(err)`, `coral.emit(err)`, and returning `err` from a program serialize `name`, `message`, `code`, and the optional fields that are present. The stack is omitted.
 - `suggestions` lists nearby callable paths when `code` is `"tool_not_found"`.
 
 Learn more: [Tools](/learn/workspaces-and-providers#tools), [Programs](/learn/programs-and-runs#programs).
