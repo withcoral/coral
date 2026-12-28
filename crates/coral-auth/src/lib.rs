@@ -71,8 +71,9 @@ use coral_db::{Database, Transaction, UnixNanos};
 use coral_telemetry::safe;
 pub use coral_workspace::UserId;
 use coral_workspace::{
-    AuthenticatedUser, ChangeContext, EmailAdmission, FirstOwnerProfile, OrganizationMembership,
-    OrganizationModule, OrganizationRole, RequestId, TraceId,
+    AuthenticatedUser, ChangeContext, EmailAdmission, EmailChanges, FirstOwnerProfile, IfMatch,
+    OrganizationMembership, OrganizationModule, OrganizationRole, ProfileNameChanges, RequestId,
+    TraceId,
 };
 use sign_in_credentials::{NewPassword, PasswordRefusal, SignInCredentialError};
 use user_identifiers::LinkOutcome;
@@ -667,9 +668,43 @@ pub struct DirectoryUserFilter {
     pub active: Option<bool>,
 }
 
-/// One current Organization Membership alongside its safe profile and
-/// authentication directory presence for Owner directory inspection.
+/// Deployment-wide sign-in context for computing per-Membership management
+/// capabilities.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OrganizationMemberCapabilityContext {
+    /// Whether `[auth]` is configured (`false` in auth-disabled local mode).
+    pub signs_in: bool,
+    /// Whether `[auth.provider]` selects Built-in Sign-in (`mode = "built-in"`).
+    pub built_in_sign_in: bool,
+}
+
+/// Per-Membership management capabilities projected onto `OrganizationMembership`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "five independent per-Membership management capabilities projected onto OrganizationMembership"
+)]
+pub struct OrganizationMemberCapabilities {
+    /// Whether the User can change their own Built-in Sign-in password.
+    pub can_change_password: bool,
+    /// Whether the User can change their own display name on the profile page.
+    pub can_change_profile_name: bool,
+    /// Whether an Organization Owner can issue a one-time Credential Link for this Member.
+    pub can_make_credential_link: bool,
+    /// Whether an Organization Owner can change this Member's email address.
+    pub can_change_email: bool,
+    /// Whether an Organization Owner can remove this Member from the Organization.
+    pub can_remove: bool,
+}
+
+/// One current Organization Membership alongside its safe profile,
+/// authentication directory presence, Directory lock state, and sole-Owner
+/// state for management projections.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "four independent Membership directory and lock facts hydrated in one snapshot"
+)]
 pub struct ListedOrganizationMember {
     /// Current Organization Membership role, state, and concurrency version.
     pub membership: OrganizationMembership,
@@ -679,6 +714,46 @@ pub struct ListedOrganizationMember {
     pub has_sign_in_credential: bool,
     /// Whether the User holds a User Identifier from an identity provider.
     pub has_user_identifier: bool,
+    /// Whether Directory provisioning is configured and the User holds a
+    /// Directory identifier (`directory_user_name` or `directory_external_id`).
+    pub is_directory_managed: bool,
+    /// Whether this Member is the sole enabled Organization Owner.
+    pub is_last_enabled_owner: bool,
+}
+
+impl ListedOrganizationMember {
+    /// Computes the per-Membership management capabilities for this Member
+    /// under `context` (ADR 0045, ADR 0049).
+    #[must_use]
+    pub const fn capabilities(
+        &self,
+        context: OrganizationMemberCapabilityContext,
+    ) -> OrganizationMemberCapabilities {
+        let built_in = context.signs_in && context.built_in_sign_in;
+        let enabled = self.membership.enabled();
+        let issuance = crate::credential_links::CredentialLinkIssuance::for_sign_in(
+            context.signs_in,
+            built_in,
+        );
+        let can_make_credential_link = match issuance {
+            crate::credential_links::CredentialLinkIssuance::BuiltIn => {
+                enabled && !self.has_user_identifier
+            }
+            crate::credential_links::CredentialLinkIssuance::UnjoinedCredentialHolders => {
+                enabled && self.has_sign_in_credential && !self.has_user_identifier
+            }
+            crate::credential_links::CredentialLinkIssuance::Off => false,
+        };
+        let local_built_in_profile = built_in && !self.is_directory_managed;
+        let can_remove = !(self.is_last_enabled_owner || self.is_directory_managed && enabled);
+        OrganizationMemberCapabilities {
+            can_change_password: built_in,
+            can_change_profile_name: local_built_in_profile,
+            can_make_credential_link,
+            can_change_email: local_built_in_profile,
+            can_remove,
+        }
+    }
 }
 
 /// A failure to make the first Organization Owner. It never holds a password or
@@ -797,6 +872,12 @@ impl UserDirectory {
             self.directory_join = None;
         }
         self
+    }
+
+    /// Whether a Directory provisioning mode is configured on this directory.
+    #[must_use]
+    pub const fn directory_provisioning(&self) -> coral_workspace::DirectoryProvisioning {
+        self.directory_provisioning
     }
 
     /// Enables Directory-first sign-in matching for Identity Provider sign-ins
@@ -1835,12 +1916,143 @@ impl UserDirectory {
             profile,
             has_sign_in_credential: false,
             has_user_identifier: false,
+            is_directory_managed: false,
+            is_last_enabled_owner: false,
         })
     }
 
+    /// Inspects the requesting User's own current Organization Membership,
+    /// safe profile, and capability facts in one read snapshot without reading
+    /// the administration directory.
+    ///
+    /// # Errors
+    ///
+    /// Denies absent or disabled Membership with [`Error::Organization`], or
+    /// returns a persistence or corrupt-data failure.
+    pub async fn inspect_current_organization_membership(
+        &self,
+        actor: &AuthenticatedUser,
+    ) -> Result<ListedOrganizationMember, Error> {
+        let mut tx = self.database.begin_read_snapshot().await?;
+        let (membership, profile) =
+            OrganizationModule::inspect_current_membership_in_transaction(&mut tx, actor).await?;
+        let member = hydrate_member_in_transaction(
+            &mut tx,
+            membership,
+            profile,
+            self.directory_provisioning,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(member)
+    }
+
+    /// Changes `user`'s email under current Organization Owner authority and
+    /// `changes`, returning the updated Membership and hydrated capability
+    /// facts from the same transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns the refusals of [`OrganizationModule::change_email`] as
+    /// [`Error::Organization`], or a persistence or corrupt-data failure.
+    pub async fn change_email(
+        &self,
+        context: &ChangeContext,
+        user: &UserId,
+        if_match: &IfMatch,
+        email: &str,
+        changes: EmailChanges,
+    ) -> Result<ListedOrganizationMember, Error> {
+        let organization = OrganizationModule::new(self.database.clone())
+            .with_directory_provisioning(self.directory_provisioning);
+        let mut tx = if changes == EmailChanges::Off {
+            self.database.begin_read_snapshot().await?
+        } else {
+            self.database.begin().await?
+        };
+        let (membership, profile) = organization
+            .change_email_in_transaction(&mut tx, context, user, if_match, email, changes)
+            .await?;
+        let member = hydrate_member_in_transaction(
+            &mut tx,
+            membership,
+            profile,
+            self.directory_provisioning,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(member)
+    }
+
+    /// Sets the requesting User's own profile name when `changes` allows it,
+    /// returning their current Membership and hydrated capability facts from
+    /// the same transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns the refusals of [`OrganizationModule::set_own_profile_name`] as
+    /// [`Error::Organization`], or a persistence or corrupt-data failure.
+    pub async fn set_own_profile_name(
+        &self,
+        actor: &AuthenticatedUser,
+        display_name: &str,
+        changes: ProfileNameChanges,
+    ) -> Result<ListedOrganizationMember, Error> {
+        let organization = OrganizationModule::new(self.database.clone())
+            .with_directory_provisioning(self.directory_provisioning);
+        let mut tx = if changes == ProfileNameChanges::Off {
+            self.database.begin_read_snapshot().await?
+        } else {
+            self.database.begin().await?
+        };
+        let (membership, profile) = organization
+            .set_own_profile_name_in_transaction(&mut tx, actor, display_name, changes)
+            .await?;
+        let member = hydrate_member_in_transaction(
+            &mut tx,
+            membership,
+            profile,
+            self.directory_provisioning,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(member)
+    }
+
+    /// Changes `user`'s Organization role at `if_match` under current
+    /// Organization Owner authority, returning the updated Membership and
+    /// hydrated capability facts from the same transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns the refusals of [`OrganizationModule::set_role`] as
+    /// [`Error::Organization`], or a persistence or corrupt-data failure.
+    pub async fn set_organization_membership_role(
+        &self,
+        context: &ChangeContext,
+        user: &UserId,
+        if_match: &IfMatch,
+        role: OrganizationRole,
+    ) -> Result<ListedOrganizationMember, Error> {
+        let mut tx = self.database.begin().await?;
+        let (membership, profile) =
+            OrganizationModule::set_role_in_transaction(&mut tx, context, user, if_match, role)
+                .await?;
+        let member = hydrate_member_in_transaction(
+            &mut tx,
+            membership,
+            profile,
+            self.directory_provisioning,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(member)
+    }
+
     /// Reads one forward page of current Organization Memberships, ordered by
-    /// User in byte order, with their safe profiles and whether each User holds
-    /// a Sign-in Credential or a User Identifier.
+    /// User in byte order, with their safe profiles, credential/identifier
+    /// presence, Directory lock state, and sole-Owner state in one read
+    /// snapshot.
     ///
     /// # Errors
     ///
@@ -1856,28 +2068,10 @@ impl UserDirectory {
         let page =
             OrganizationModule::list_memberships_page_in_transaction(&mut tx, actor, request)
                 .await?;
-        let users: Vec<&UserId> = page
-            .items
-            .iter()
-            .map(|(membership, _profile)| membership.user_id())
-            .collect();
-        let credentials = sign_in_credentials::holders_among(&mut tx, &users).await?;
-        let identifiers = repository::identifier_holders_among(&mut tx, &users).await?;
+        let items =
+            hydrate_members_in_transaction(&mut tx, page.items, self.directory_provisioning)
+                .await?;
         tx.commit().await?;
-        let items = page
-            .items
-            .into_iter()
-            .map(|(membership, profile)| {
-                let has_sign_in_credential = credentials.contains(membership.user_id());
-                let has_user_identifier = identifiers.contains(membership.user_id());
-                ListedOrganizationMember {
-                    membership,
-                    profile,
-                    has_sign_in_credential,
-                    has_user_identifier,
-                }
-            })
-            .collect();
         Ok(coral_db::Page {
             items,
             next_after: page.next_after,
@@ -1885,8 +2079,9 @@ impl UserDirectory {
     }
 
     /// Reads one sorted, filtered forward page of current Organization
-    /// Memberships with safe profile evidence and credential/identifier flags
-    /// in one Owner-authorized read snapshot.
+    /// Memberships with safe profile evidence, credential/identifier flags,
+    /// Directory lock state, and sole-Owner state in one Owner-authorized read
+    /// snapshot.
     ///
     /// # Errors
     ///
@@ -1897,50 +2092,41 @@ impl UserDirectory {
         &self,
         actor: &AuthenticatedUser,
         invite_mode: coral_workspace::InviteMode,
+        built_in_sign_in: bool,
         query: &coral_workspace::OrganizationMembershipQuery,
     ) -> Result<coral_db::Page<ListedOrganizationMember, coral_workspace::MemberCursor>, Error>
     {
         let mut tx = self.database.begin_read_snapshot().await?;
         OrganizationModule::require_owner_directory_page_in_transaction(&mut tx, actor, query.size)
             .await?;
-        let mut memberships =
-            repository::list_organization_memberships_query(&mut tx, invite_mode, query).await?;
+        let mut memberships = repository::list_organization_memberships_query(
+            &mut tx,
+            invite_mode,
+            built_in_sign_in,
+            query,
+        )
+        .await?;
         let size = usize::try_from(query.size.get()).unwrap_or(usize::MAX);
         let has_more = memberships.len() > size;
         memberships.truncate(size);
         let rows =
             OrganizationModule::hydrate_memberships_in_transaction(&mut tx, memberships).await?;
-        let users: Vec<&UserId> = rows
-            .iter()
-            .map(|(membership, _profile)| membership.user_id())
-            .collect();
-        let credentials = sign_in_credentials::holders_among(&mut tx, &users).await?;
-        let identifiers = repository::identifier_holders_among(&mut tx, &users).await?;
+        let items =
+            hydrate_members_in_transaction(&mut tx, rows, self.directory_provisioning).await?;
         tx.commit().await?;
-        let items: Vec<ListedOrganizationMember> = rows
-            .into_iter()
-            .map(|(membership, profile)| {
-                let has_sign_in_credential = credentials.contains(membership.user_id());
-                let has_user_identifier = identifiers.contains(membership.user_id());
-                ListedOrganizationMember {
-                    membership,
-                    profile,
-                    has_sign_in_credential,
-                    has_user_identifier,
-                }
-            })
-            .collect();
         let unjoined = coral_workspace::OrganizationMemberState::unjoined(
             invite_mode,
             query.can_resend_invitation,
         );
         let next_after = items.last().filter(|_| has_more).map(|item| {
-            let joined = match invite_mode {
-                coral_workspace::InviteMode::CredentialLink => item.has_sign_in_credential,
-                coral_workspace::InviteMode::IdentityProvider => {
+            let joined = match (built_in_sign_in, invite_mode) {
+                (true, _) | (_, coral_workspace::InviteMode::CredentialLink) => {
+                    item.has_sign_in_credential
+                }
+                (false, coral_workspace::InviteMode::IdentityProvider) => {
                     item.has_user_identifier || query.active_in_directory(&item.profile)
                 }
-                coral_workspace::InviteMode::None => item.has_user_identifier,
+                (false, coral_workspace::InviteMode::None) => item.has_user_identifier,
             };
             let state = coral_workspace::OrganizationMemberState::classify(
                 !item.membership.enabled(),
@@ -2021,6 +2207,70 @@ impl UserDirectory {
         transaction.commit().await?;
         Ok(membership)
     }
+}
+
+/// Hydrates one Member's credential, sign-in identifier, Directory lock, and
+/// sole-Owner facts inside the caller's transaction using the same hydration
+/// rules as page reads.
+async fn hydrate_member_in_transaction(
+    tx: &mut Transaction<'_>,
+    membership: OrganizationMembership,
+    profile: coral_workspace::UserProfile,
+    directory_provisioning: coral_workspace::DirectoryProvisioning,
+) -> Result<ListedOrganizationMember, Error> {
+    let mut items =
+        hydrate_members_in_transaction(tx, vec![(membership, profile)], directory_provisioning)
+            .await?;
+    items
+        .pop()
+        .ok_or_else(|| Error::CorruptData("hydrated single membership vanished".into()))
+}
+
+/// Hydrates a page of Members' credential, sign-in identifier, Directory lock,
+/// and sole-Owner facts in a constant number of SQL statements inside the
+/// caller's read snapshot.
+async fn hydrate_members_in_transaction(
+    tx: &mut Transaction<'_>,
+    rows: Vec<(OrganizationMembership, coral_workspace::UserProfile)>,
+    directory_provisioning: coral_workspace::DirectoryProvisioning,
+) -> Result<Vec<ListedOrganizationMember>, Error> {
+    let users: Vec<&UserId> = rows
+        .iter()
+        .map(|(membership, _profile)| membership.user_id())
+        .collect();
+    let credentials = sign_in_credentials::holders_among(tx, &users).await?;
+    let identifiers = repository::identifier_holders_among(tx, &users).await?;
+    let directory_managed =
+        if directory_provisioning == coral_workspace::DirectoryProvisioning::Configured {
+            user_identifiers::directory_holders_among(tx, &users).await?
+        } else {
+            std::collections::HashSet::new()
+        };
+    let enabled_owner_count = if rows.is_empty() {
+        0
+    } else {
+        OrganizationModule::enabled_owner_count_in_transaction(tx).await?
+    };
+    Ok(rows
+        .into_iter()
+        .map(|(membership, profile)| {
+            let user_id = membership.user_id();
+            let has_sign_in_credential = credentials.contains(user_id);
+            let has_user_identifier = identifiers.contains(user_id);
+            let is_directory_managed = directory_managed.contains(user_id);
+            let is_last_enabled_owner = membership.role() == OrganizationRole::Owner
+                && membership.enabled()
+                && enabled_owner_count <= 1;
+            ListedOrganizationMember {
+                membership,
+                profile,
+                has_sign_in_credential,
+                has_user_identifier,
+                is_directory_managed,
+                is_last_enabled_owner,
+            }
+        })
+        .collect())
 }
 
 /// The User of a login, and whether this login joined or made it.

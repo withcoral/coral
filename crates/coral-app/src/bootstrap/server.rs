@@ -447,6 +447,16 @@ impl PreparedServerBuilder {
             coral_workspace::InviteMode::None,
             SessionAuthSettings::invite_mode,
         );
+        let built_in_sign_in = deployment_config.is_built_in_sign_in();
+        let directory_provisioning = if session_auth
+            .as_ref()
+            .and_then(SessionAuthSettings::provisioning_mode)
+            .is_some()
+        {
+            coral_workspace::DirectoryProvisioning::Configured
+        } else {
+            coral_workspace::DirectoryProvisioning::Unconfigured
+        };
         let directory_hook = directory_hook(session_auth.as_ref(), policy)?;
         // One readiness for every listener, so shutdown takes them all out of
         // rotation at once.
@@ -498,6 +508,7 @@ impl PreparedServerBuilder {
             edition: launcher.extensions.inspection(),
             usage,
             directory_hook,
+            directory_provisioning,
             cloud,
         })
         .await?;
@@ -510,6 +521,7 @@ impl PreparedServerBuilder {
                 authentication,
                 clock: clock.clone(),
                 invite_mode,
+                built_in_sign_in,
                 run_executors,
                 held_authorization_server: None,
                 license_notices,
@@ -544,6 +556,7 @@ pub(crate) struct PrivateListeners {
     /// The instance's one clock, the one `authentication` reads.
     clock: Arc<dyn coral_db::Clock>,
     pub(super) invite_mode: coral_workspace::InviteMode,
+    pub(super) built_in_sign_in: bool,
     run_executors: RunExecutorLink,
     held_authorization_server: Option<Box<CoralAuthorizationServer>>,
     /// What startup made of the configured License, for the launcher to show.
@@ -586,6 +599,7 @@ impl PrivateListeners {
                 clock: self.clock,
                 mcp_origin: mcp_origin.clone(),
                 invite_mode: self.invite_mode,
+                built_in_sign_in: self.built_in_sign_in,
                 readiness: engine.readiness().probe(),
                 stopping: stopping.clone(),
             },
@@ -1291,5 +1305,112 @@ mod tests {
         assert!(server.search_model().is_none());
 
         server.shutdown_inner().await.unwrap();
+    }
+
+    // Catches: bootstrap failing to wire `built_in_sign_in` into `TransportContext`
+    // or `DirectoryProvisioning::Configured` into `Engine::grpc_dependencies` when
+    // `[auth.provisioning]` is configured with `allow_owner_invitations = false`.
+    #[test]
+    fn bootstrap_wires_built_in_sign_in_and_directory_provisioning_into_grpc() {
+        const CHILD_MARKER: &str = "CORAL_BOOTSTRAP_GRPC_WIRING_TEST_CHILD";
+        const PROV_TOKEN_ENV: &str = "CORAL_TEST_BOOTSTRAP_PROV_TOKEN";
+        const TEST_NAME: &str = "bootstrap::server::tests::bootstrap_wires_built_in_sign_in_and_directory_provisioning_into_grpc";
+
+        if super::AppEnvironment::env_var(CHILD_MARKER)
+            .ok()
+            .flatten()
+            .is_none()
+        {
+            let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args(["--exact", TEST_NAME, "--nocapture"])
+                .env(CHILD_MARKER, "1")
+                .env(PROV_TOKEN_ENV, "bootstrap-provisioning-token-0123456789")
+                .output()
+                .expect("spawn child test process");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success(),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(stdout.contains("1 passed"), "child did not run:\n{stdout}");
+            return;
+        }
+
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                use coral_auth::{DirectoryIdentifierKind as DirKind, UserDirectory};
+                use coral_db::{Clock as _, UnixNanos};
+                use coral_grpc::coral::management::v1::{
+                    GetCurrentOrganizationMembershipRequest as OwnReq,
+                    organization_membership_service_client::OrganizationMembershipServiceClient as Client,
+                };
+                use coral_test_support::ManualClock;
+                use coral_workspace::{
+                    AuthenticatedUser, ChangeContext, DirectoryProvisioning as Prov, InviteMode,
+                    OrganizationModule, OrganizationRole, TraceId, UserId,
+                };
+                use std::sync::Arc;
+
+                let clock = Arc::new(ManualClock::starting_at(UnixNanos::new(1_700_000_000_000_000_000)));
+                let prov_cfg = format!("[auth.provisioning]\nmode = 'test-directory'\ntoken_env = '{PROV_TOKEN_ENV}'\n");
+                let auth_base = "[listeners.web]\npublic_url = 'https://reef.example.test'\n\
+                                 [listeners.mcp]\npublic_url = 'https://mcp.example.test'\n\
+                                 [listeners.auth]\npublic_url = 'https://auth.example.test'\n\
+                                 [auth.session]\nsigning_key_file = 'session.key'\n[auth.provider]\n";
+                let extensions = || crate::Extensions {
+                    provisioning_modes: coral_provisioning::ProvisioningModes::default().with(
+                        Arc::new(coral_provisioning::testing::TestProvisioningModeFactory::new()),
+                    ),
+                    ..crate::Extensions::default()
+                };
+
+                for (label, cfg, want_bi, want_inv, want_prov, check_live) in [
+                    ("local", "[listeners.web]\npublic_url = 'http://127.0.0.1:5173'\n".to_owned(), false, InviteMode::None, Prov::Unconfigured, false),
+                    ("built-in+prov", format!("{auth_base}mode = 'built-in'\n{prov_cfg}allow_owner_invitations = false\n"), true, InviteMode::None, Prov::Configured, true),
+                    ("oidc+prov", format!("{auth_base}issuer = 'https://idp.example.test'\nclient_id = 'c'\nclient_secret = 's'\n{prov_cfg}link_by = 'external_id'\n"), false, InviteMode::None, Prov::Configured, false),
+                ] {
+                    let dir = TempDir::new().unwrap();
+                    if cfg.contains("session.key") {
+                        std::fs::write(dir.path().join("session.key"), coral_test_support::p256_pkcs8()).unwrap();
+                    }
+                    coral_test_support::write_server_config(dir.path(), &cfg);
+                    let prep = ServerBuilder::new().with_config_dir(dir.path()).with_clock(clock.clone()).with_extensions(extensions()).prepare().await.unwrap();
+                    let auth = prep.serve_settings().unwrap().take_session_auth();
+                    let owner_id = UserId::parse("dir-owner").unwrap();
+                    let token = auth.as_ref().map(|a| {
+                        a.session_tokens.issue_access_token(owner_id.as_str(), "test", "reef", clock.now()).unwrap().access_token
+                    });
+                    let comp = prep.compose(auth).await.unwrap();
+                    assert_eq!((comp.private_listeners.built_in_sign_in, comp.private_listeners.invite_mode), (want_bi, want_inv), "{label}");
+                    let srv = comp.private_listeners.serve(comp.engine).await.unwrap();
+                    let deps = srv.engine().grpc_dependencies();
+                    assert_eq!(
+                        (deps.organization.directory_provisioning(), deps.user_directory.directory_provisioning(), deps.access_lifecycle.directory_provisioning()),
+                        (want_prov, want_prov, want_prov),
+                        "{label}"
+                    );
+                    if check_live {
+                        let db = srv.database();
+                        let owner = AuthenticatedUser::organization_member(owner_id.clone(), OrganizationRole::Owner);
+                        let ctx = ChangeContext::new(owner, UnixNanos::new(1), TraceId::current_or_new());
+                        OrganizationModule::new(db.clone()).provision_login(&ctx).await.unwrap();
+                        let mut tx = db.begin().await.unwrap();
+                        UserDirectory::set_directory_identifier_in_transaction(&mut tx, &owner_id, DirKind::UserName, "dir-owner@example.test", UnixNanos::new(2)).await.unwrap();
+                        tx.commit().await.unwrap();
+                        let mut client = Client::connect(srv.endpoint_uri().to_owned()).await.unwrap();
+                        let mut req = tonic::Request::new(OwnReq {});
+                        req.metadata_mut().insert("authorization", format!("Bearer {}", token.unwrap()).parse().unwrap());
+                        req.metadata_mut().insert("coral-audience", "reef".parse().unwrap());
+                        let cur = client.get_current_organization_membership(req).await.unwrap().into_inner();
+                        let got = [cur.can_change_password, cur.can_change_profile_name, cur.can_make_credential_link, cur.can_change_email, cur.can_remove];
+                        assert_eq!(got, [true, false, true, false, false].map(Some));
+                    }
+                    srv.shutdown_inner().await.unwrap();
+                }
+            });
     }
 }

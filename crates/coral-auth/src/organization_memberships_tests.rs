@@ -219,6 +219,8 @@ async fn listing_organization_memberships_requires_an_owner_and_reports_director
 async fn sent_for_member_count(member_count: usize) -> (usize, u64) {
     let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
     let (directory, owner, _owner_id) = bootstrap_owner(&fixture).await;
+    let directory =
+        directory.with_directory_provisioning(coral_workspace::DirectoryProvisioning::Configured);
     let hash = NewPassword::parse("correct horse battery")
         .unwrap()
         .hash()
@@ -252,7 +254,7 @@ async fn sent_for_member_count(member_count: usize) -> (usize, u64) {
                 create_legacy_subject_member(&fixture, &format!("legacy-{index}"), at).await;
             }
             _ => {
-                directory
+                let uid = directory
                     .create_from_email(
                         &change(owner.clone(), at, 'c'),
                         &RequestId::generate(),
@@ -260,7 +262,19 @@ async fn sent_for_member_count(member_count: usize) -> (usize, u64) {
                         EmailAdmission::On,
                     )
                     .await
-                    .unwrap();
+                    .unwrap()
+                    .membership
+                    .user_id()
+                    .clone();
+                let db = fixture.database();
+                link_directory_id(
+                    &db,
+                    &uid,
+                    crate::DirectoryIdentifierKind::ExternalId,
+                    &format!("ext-{index}"),
+                    at,
+                )
+                .await;
             }
         }
     }
@@ -316,7 +330,12 @@ async fn walk_org_members_query(
     let mut out = Vec::new();
     loop {
         let page = directory
-            .list_organization_memberships_query(owner, invite_mode, &query)
+            .list_organization_memberships_query(
+                owner,
+                invite_mode,
+                invite_mode == coral_workspace::InviteMode::CredentialLink,
+                &query,
+            )
             .await
             .unwrap();
         out.extend(
@@ -578,7 +597,12 @@ async fn accepted_invitation_is_active_before_first_sign_in() {
     loop {
         let page = f
             .directory
-            .list_organization_memberships_query(&f.owner, InviteMode::IdentityProvider, &query)
+            .list_organization_memberships_query(
+                &f.owner,
+                InviteMode::IdentityProvider,
+                false,
+                &query,
+            )
             .await
             .unwrap();
         for item in page.items {
@@ -612,7 +636,12 @@ async fn accepted_invitation_is_active_before_first_sign_in() {
         query.state = Some(state);
         let page = f
             .directory
-            .list_organization_memberships_query(&f.owner, InviteMode::IdentityProvider, &query)
+            .list_organization_memberships_query(
+                &f.owner,
+                InviteMode::IdentityProvider,
+                false,
+                &query,
+            )
             .await
             .unwrap();
         let contains = |id: &UserId| {
@@ -723,6 +752,7 @@ async fn organization_memberships_query_filters_and_rejects_mismatched_cursors()
             .list_organization_memberships_query(
                 &f.owner,
                 Mode::CredentialLink,
+                true,
                 &OrganizationMembershipQuery {
                     active_directory_emails: HashSet::new(),
                     can_resend_invitation: false,
@@ -1305,4 +1335,195 @@ async fn directory_listing_metadata_batch_and_active_sign_in_primitives() {
         );
         tx.commit().await.unwrap();
     }
+}
+
+async fn link_directory_id(
+    db: &coral_db::Database,
+    user: &UserId,
+    kind: crate::DirectoryIdentifierKind,
+    val: &str,
+    at: i64,
+) {
+    let mut tx = db.begin().await.unwrap();
+    let t = UnixNanos::new(at);
+    UserDirectory::set_directory_identifier_in_transaction(&mut tx, user, kind, val, t)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+}
+
+// Catches: `UserDirectory` failing to hydrate `is_directory_managed` or
+// `is_last_enabled_owner` across list/query/inspect/mutations, allowing
+// `EmailChanges::Off` / `ProfileNameChanges::Off`, ignoring `signs_in` in
+// `capabilities`, or misclassifying Built-in Sign-in state under `InviteMode::None`.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies capability hydration, policy refusals, and Built-in InviteMode::None state filtering"
+)]
+async fn organization_member_capability_hydration_and_built_in_none_state_filter() {
+    use crate::{DirectoryIdentifierKind as DirKind, OrganizationMemberCapabilityContext as Ctx};
+    use coral_workspace::{
+        DirectoryProvisioning as Prov, EmailChanges, InviteMode, MemberOrder,
+        OrganizationMemberState as State, OrganizationMembershipQuery as Query, ProfileNameChanges,
+    };
+
+    let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let db = fixture.database();
+    let (base_dir, owner, owner_id) = bootstrap_owner(&fixture).await;
+    let cfg = base_dir
+        .clone()
+        .with_directory_provisioning(Prov::Configured);
+    let pw = NewPassword::parse("correct horse battery")
+        .unwrap()
+        .hash()
+        .await
+        .unwrap();
+    let local = create_credentialed_member(&fixture, &cfg, &owner, "l@x.test", &pw, 10).await;
+    let dir_on = seed_directory_only_members(&db, &cfg, &owner)
+        .await
+        .into_iter()
+        .next()
+        .unwrap();
+    let dir_off = create_credentialed_member(&fixture, &cfg, &owner, "ds@x.test", &pw, 12).await;
+    link_directory_id(&db, &dir_off, DirKind::UserName, "ds@x.test", 20).await;
+    coral_test_support::set_upstream_disabled(&db, &dir_off, true).await;
+
+    let mut q = Query {
+        active_directory_emails: HashSet::new(),
+        can_resend_invitation: false,
+        order: MemberOrder::StateAsc,
+        after: None,
+        size: coral_db::PageSize::new(20).unwrap(),
+        role: None,
+        state: None,
+        query: None,
+    };
+    let page = cfg
+        .list_organization_memberships_query(&owner, InviteMode::None, true, &q)
+        .await
+        .unwrap();
+    let by_id = |id: &UserId| {
+        page.items
+            .iter()
+            .find(|i| i.membership.user_id() == id)
+            .unwrap()
+    };
+    let ctx = |signs_in, built_in_sign_in| Ctx {
+        signs_in,
+        built_in_sign_in,
+    };
+    let bi = ctx(true, true);
+    let caps = |m: &ListedOrganizationMember, c: Ctx| {
+        let f = m.capabilities(c);
+        [
+            f.can_change_password,
+            f.can_change_profile_name,
+            f.can_make_credential_link,
+            f.can_change_email,
+            f.can_remove,
+        ]
+    };
+    assert_eq!(caps(by_id(&owner_id), bi), [true, true, false, true, false]);
+    assert_eq!(caps(by_id(&local), bi), [true, true, true, true, true]);
+    assert_eq!(
+        caps(by_id(&local), ctx(true, false)),
+        [false, false, true, false, true]
+    );
+    assert_eq!(
+        caps(by_id(&local), ctx(false, true)),
+        [false, false, false, false, true]
+    );
+    assert_eq!(caps(by_id(&dir_on), bi), [true, false, true, false, false]);
+    assert_eq!(caps(by_id(&dir_off), bi), [true, false, false, false, true]);
+
+    let dir_actor =
+        AuthenticatedUser::organization_member(dir_on.clone(), OrganizationRole::Member);
+    assert!(
+        cfg.inspect_current_organization_membership(&owner)
+            .await
+            .unwrap()
+            .is_last_enabled_owner
+    );
+    assert_eq!(
+        cfg.inspect_current_organization_membership(&dir_actor)
+            .await
+            .unwrap(),
+        *by_id(&dir_on)
+    );
+    let c30 = change(owner.clone(), 30, '2');
+    let email_off = cfg
+        .change_email(
+            &c30,
+            &local,
+            &IfMatch::any(),
+            "no@x.test",
+            EmailChanges::Off,
+        )
+        .await;
+    assert!(matches!(
+        email_off,
+        Err(Error::Organization(Workspace::EmailChangesOff))
+    ));
+    let name_off = cfg
+        .set_own_profile_name(&owner, "No", ProfileNameChanges::Off)
+        .await;
+    assert!(matches!(
+        name_off,
+        Err(Error::Organization(Workspace::ProfileNameChangesOff))
+    ));
+
+    let emailed = cfg
+        .change_email(
+            &c30,
+            &owner_id,
+            &IfMatch::any(),
+            "o@x.test",
+            EmailChanges::On,
+        )
+        .await
+        .unwrap();
+    let named = cfg
+        .set_own_profile_name(&owner, "Sole Owner", ProfileNameChanges::On)
+        .await
+        .unwrap();
+    assert!(emailed.is_last_enabled_owner && named.is_last_enabled_owner);
+    assert!(!emailed.is_directory_managed && !named.is_directory_managed);
+    let c31 = change(owner.clone(), 31, '3');
+    let promoted = cfg
+        .set_organization_membership_role(&c31, &dir_on, &IfMatch::any(), OrganizationRole::Owner)
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            promoted.is_directory_managed,
+            promoted.is_last_enabled_owner,
+            promoted.capabilities(bi).can_remove
+        ),
+        (true, false, false)
+    );
+    assert!(
+        !cfg.inspect_current_organization_membership(&owner)
+            .await
+            .unwrap()
+            .is_last_enabled_owner
+    );
+
+    let uncfg = base_dir
+        .list_organization_memberships_query(&owner, InviteMode::CredentialLink, true, &q)
+        .await
+        .unwrap();
+    assert!(uncfg.items.iter().all(|item| !item.is_directory_managed));
+    q.state = Some(State::Enabled);
+    let on = cfg
+        .list_organization_memberships_query(&owner, InviteMode::None, true, &q)
+        .await
+        .unwrap();
+    assert_eq!(
+        on.items
+            .iter()
+            .map(|m| m.membership.user_id())
+            .collect::<Vec<_>>(),
+        vec![&local]
+    );
 }

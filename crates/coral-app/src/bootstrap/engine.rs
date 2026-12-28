@@ -78,6 +78,9 @@ pub(crate) struct EngineParts {
     pub(crate) usage: Option<UsageReporting>,
     /// Optional outbound directory synchronization hook (`[auth.directory]`).
     pub(crate) directory_hook: Option<coral_administration::DirectoryHook>,
+    /// Whether an inbound Directory provisioning mode (`[auth.provisioning]`)
+    /// is configured.
+    pub(crate) directory_provisioning: coral_workspace::DirectoryProvisioning,
     /// Optional managed Cloud Control Plane client and state (`[cloud]`).
     pub(crate) cloud: Option<coral_cloud::CloudModule>,
 }
@@ -326,6 +329,7 @@ struct Modules {
     web_push: coral_notifications::WebPush,
     agent_models: coral_agent_model::AgentModels,
     directory_hook: Option<coral_administration::DirectoryHook>,
+    directory_provisioning: coral_workspace::DirectoryProvisioning,
     cloud: Option<coral_cloud::CloudModule>,
     readiness: EngineReadiness,
     /// The instance's one clock, which the periodic passes and the modules
@@ -471,6 +475,7 @@ impl Engine {
             edition,
             usage,
             directory_hook,
+            directory_provisioning,
             cloud,
         } = parts;
         let workspaces = coral_workspace::WorkspaceModule::new(database.clone());
@@ -584,6 +589,7 @@ impl Engine {
                 web_push,
                 agent_models,
                 directory_hook,
+                directory_provisioning,
                 cloud,
                 readiness,
                 clock,
@@ -655,10 +661,14 @@ impl Engine {
             self.modules.runtime_limits.compilation_timeout(),
         )
         .with_clock(Arc::clone(clock));
-        let organization = coral_workspace::OrganizationModule::new(database.clone());
-        let user_directory = coral_auth::UserDirectory::new(database.clone());
+        let directory_provisioning = self.modules.directory_provisioning;
+        let organization = coral_workspace::OrganizationModule::new(database.clone())
+            .with_directory_provisioning(directory_provisioning);
+        let user_directory = coral_auth::UserDirectory::new(database.clone())
+            .with_directory_provisioning(directory_provisioning);
         let access_lifecycle =
-            coral_administration::AccessLifecycleModule::new(database.clone(), workspaces.clone());
+            coral_administration::AccessLifecycleModule::new(database.clone(), workspaces.clone())
+                .with_directory_provisioning(directory_provisioning);
         let organization_people = coral_administration::OrganizationPeopleWorkflow::new(
             database.clone(),
             organization.clone(),

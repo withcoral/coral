@@ -14925,6 +14925,21 @@ pub struct OrganizationMembership {
     /// Display only. This does not link a sign-in identity or grant access.
     #[prost(bool, optional, tag = "11")]
     pub active_in_directory: ::core::option::Option<bool>,
+    /// Whether the User can change their own Built-in Sign-in password.
+    #[prost(bool, optional, tag = "12")]
+    pub can_change_password: ::core::option::Option<bool>,
+    /// Whether the User can change their own display name on the profile page.
+    #[prost(bool, optional, tag = "13")]
+    pub can_change_profile_name: ::core::option::Option<bool>,
+    /// Whether an Organization Owner can issue a one-time Credential Link for this Member.
+    #[prost(bool, optional, tag = "14")]
+    pub can_make_credential_link: ::core::option::Option<bool>,
+    /// Whether an Organization Owner can change this Member's email address.
+    #[prost(bool, optional, tag = "15")]
+    pub can_change_email: ::core::option::Option<bool>,
+    /// Whether an Organization Owner can remove this Member from the Organization.
+    #[prost(bool, optional, tag = "16")]
+    pub can_remove: ::core::option::Option<bool>,
 }
 /// Inspects the authenticated User's own current Membership and profile.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]

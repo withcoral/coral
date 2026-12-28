@@ -966,23 +966,16 @@ async fn issue_enforces_owner_issuance_policy_and_request_id_once() {
 // Catches: `CredentialLinkIssuance::for_sign_in` allowing Credential Links when
 // sign-in is off or confusing Built-in Sign-in with post-IdP-move recovery.
 #[test]
-fn credential_link_issuance_follows_sign_in_and_invite_mode() {
+fn credential_link_issuance_follows_sign_in_and_built_in_mode() {
     use super::CredentialLinkIssuance as Policy;
-    use coral_workspace::InviteMode;
 
-    for (signs_in, mode, expected) in [
-        (false, InviteMode::None, Policy::Off),
-        (false, InviteMode::IdentityProvider, Policy::Off),
-        (false, InviteMode::CredentialLink, Policy::Off),
-        (true, InviteMode::CredentialLink, Policy::BuiltIn),
-        (
-            true,
-            InviteMode::IdentityProvider,
-            Policy::UnjoinedCredentialHolders,
-        ),
-        (true, InviteMode::None, Policy::UnjoinedCredentialHolders),
+    for (signs_in, built_in_sign_in, expected) in [
+        (false, false, Policy::Off),
+        (false, true, Policy::Off),
+        (true, true, Policy::BuiltIn),
+        (true, false, Policy::UnjoinedCredentialHolders),
     ] {
-        assert_eq!(Policy::for_sign_in(signs_in, mode), expected);
+        assert_eq!(Policy::for_sign_in(signs_in, built_in_sign_in), expected);
     }
 }
 
