@@ -16,8 +16,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use coral_db::{Database, Transaction, UnixNanos};
 use coral_workspace::{
-    AuthenticatedUser, AuthorityRefusal, ChangeContext, Denial, EmailAdmission, InviteMode,
-    OrganizationModule, PreparedAccessRemoval, ProfileName, RequestId,
+    AuthenticatedUser, AuthorityRefusal, ChangeContext, Denial, EmailAdmission, OrganizationModule,
+    PreparedAccessRemoval, ProfileName, RequestId,
 };
 use ring::rand::{SecureRandom as _, SystemRandom};
 use sha2::{Digest as _, Sha256};
@@ -134,12 +134,12 @@ pub enum CredentialLinkIssuance {
 
 impl CredentialLinkIssuance {
     /// Selects the Credential Link issuance policy for a deployment's sign-in
-    /// mode and [`InviteMode`].
+    /// mode.
     #[must_use]
-    pub const fn for_sign_in(signs_in: bool, invite_mode: InviteMode) -> Self {
+    pub const fn for_sign_in(signs_in: bool, built_in_sign_in: bool) -> Self {
         if !signs_in {
             Self::Off
-        } else if matches!(invite_mode, InviteMode::CredentialLink) {
+        } else if built_in_sign_in {
             Self::BuiltIn
         } else {
             Self::UnjoinedCredentialHolders
@@ -438,6 +438,8 @@ pub async fn invite(
             profile,
             has_sign_in_credential: false,
             has_user_identifier: false,
+            is_directory_managed: false,
+            is_last_enabled_owner: false,
         },
         issued,
     ))

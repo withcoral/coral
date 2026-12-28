@@ -67,6 +67,16 @@ message OrganizationMembership {
   // Unset when directory status was not requested or was unavailable.
   // Display only. This does not link a sign-in identity or grant access.
   optional bool active_in_directory = 11;
+  // Whether the User can change their own Built-in Sign-in password.
+  optional bool can_change_password = 12;
+  // Whether the User can change their own display name on the profile page.
+  optional bool can_change_profile_name = 13;
+  // Whether an Organization Owner can issue a one-time Credential Link for this Member.
+  optional bool can_make_credential_link = 14;
+  // Whether an Organization Owner can change this Member's email address.
+  optional bool can_change_email = 15;
+  // Whether an Organization Owner can remove this Member from the Organization.
+  optional bool can_remove = 16;
 }
 
 // Inspects the authenticated User's own current Membership and profile.

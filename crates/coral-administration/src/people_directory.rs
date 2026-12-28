@@ -328,6 +328,9 @@ impl OrganizationPeopleWorkflow {
         self.organization = self
             .organization
             .with_directory_provisioning(directory_provisioning);
+        self.user_directory = self
+            .user_directory
+            .with_directory_provisioning(directory_provisioning);
         self.access_lifecycle = self
             .access_lifecycle
             .with_directory_provisioning(directory_provisioning);

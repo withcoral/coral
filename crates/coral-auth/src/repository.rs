@@ -333,13 +333,13 @@ async fn upstream_identity_holders(
 pub(super) async fn list_organization_memberships_query(
     tx: &mut Transaction<'_>,
     invite_mode: coral_workspace::InviteMode,
+    built_in_sign_in: bool,
     query: &coral_workspace::OrganizationMembershipQuery,
 ) -> Result<Vec<coral_workspace::OrganizationMembership>, Error> {
-    let joined_predicate = |member_user_id: Expr| match invite_mode {
-        coral_workspace::InviteMode::CredentialLink => {
+    let joined_predicate = |member_user_id: Expr| {
+        if built_in_sign_in || invite_mode == coral_workspace::InviteMode::CredentialLink {
             crate::sign_in_credentials::repository::has_credential_expr(member_user_id)
-        }
-        coral_workspace::InviteMode::IdentityProvider | coral_workspace::InviteMode::None => {
+        } else {
             has_sign_in_identifier_expr(member_user_id)
         }
     };

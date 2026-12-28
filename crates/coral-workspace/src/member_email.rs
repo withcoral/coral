@@ -83,6 +83,19 @@ pub enum EmailChanges {
     Off,
 }
 
+impl EmailChanges {
+    /// Selects whether email changes are enabled from whether the deployment
+    /// uses Built-in Sign-in.
+    #[must_use]
+    pub const fn for_built_in_sign_in(built_in_sign_in: bool) -> Self {
+        if built_in_sign_in {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+}
+
 /// Validated email and display name for the first Organization Owner.
 /// Intentionally not `Debug` so raw profile input stays out of debug logs.
 pub struct FirstOwnerProfile<'a> {
@@ -127,6 +140,19 @@ pub enum ProfileNameChanges {
     On,
     /// No one may change their own profile name: [`Error::ProfileNameChangesOff`].
     Off,
+}
+
+impl ProfileNameChanges {
+    /// Selects whether self-service profile name changes are enabled from
+    /// whether the deployment uses Built-in Sign-in.
+    #[must_use]
+    pub const fn for_built_in_sign_in(built_in_sign_in: bool) -> Self {
+        if built_in_sign_in {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
 }
 
 impl OrganizationModule {
@@ -310,43 +336,60 @@ impl OrganizationModule {
             return Err(Error::EmailChangesOff);
         }
         let mut tx = self.database.begin().await?;
-        repository::hold_administration(&mut tx).await?;
-        require_owner(&mut tx, context.actor()).await?;
+        let updated = self
+            .change_email_in_transaction(&mut tx, context, user, if_match, email)
+            .await?;
+        tx.commit().await?;
+        Ok(updated)
+    }
+
+    /// Changes `user`'s email inside the caller's transaction when email
+    /// changes are enabled, returning the updated Membership and safe profile
+    /// from the same transaction.
+    ///
+    /// Callers must check [`EmailChanges`] beforehand.
+    ///
+    /// # Errors
+    /// Denies a caller who is not a current enabled Owner, refuses with
+    /// [`Error::InvalidInput`], [`Error::OrganizationMembershipNotFound`],
+    /// [`Error::OrganizationAuthorityConflict`],
+    /// [`Error::ProfileManagedByDirectory`], and [`Error::EmailHeld`]; never
+    /// commits independently.
+    pub async fn change_email_in_transaction(
+        &self,
+        tx: &mut Transaction<'_>,
+        context: &ChangeContext,
+        user: &UserId,
+        if_match: &IfMatch,
+        email: &str,
+    ) -> Result<(OrganizationMembership, crate::UserProfile), Error> {
+        repository::hold_administration(tx).await?;
+        require_owner(tx, context.actor()).await?;
         let email = OwnerEmail::parse(email)?;
-        hold_target(&mut tx, context.actor(), user).await?;
-        let mut membership = read_membership(&mut tx, user)
-            .await
-            .map_err(absent_target)?;
+        hold_target(tx, context.actor(), user).await?;
+        let mut membership = read_membership(tx, user).await.map_err(absent_target)?;
         if !if_match.admits(membership.version) {
             return Err(Error::OrganizationAuthorityConflict);
         }
-        if self
-            .is_directory_managed_in_transaction(&mut tx, user)
-            .await?
-        {
+        if self.is_directory_managed_in_transaction(tx, user).await? {
             return Err(Error::ProfileManagedByDirectory);
         }
-        refuse_held(&mut tx, &email, Some(user)).await?;
-        if crate::profile::stored_email(&mut tx, user)
-            .await?
-            .as_deref()
-            == Some(email.text)
-        {
-            let profile = crate::profile::read_profile(&mut tx, user).await?;
+        refuse_held(tx, &email, Some(user)).await?;
+        if crate::profile::stored_email(tx, user).await?.as_deref() == Some(email.text) {
+            let profile = crate::profile::read_profile(tx, user).await?;
             return Ok((membership, profile));
         }
         let version = next_version(membership.version)?;
-        repository::update_membership(&mut tx, user, membership.role, version.get()).await?;
-        crate::profile::write_owner_email(&mut tx, user, email.text, email.key).await?;
+        repository::update_membership(tx, user, membership.role, version.get()).await?;
+        crate::profile::write_owner_email(tx, user, email.text, email.key).await?;
         repository::record_event(
-            &mut tx,
+            tx,
             context,
             user,
             &OrganizationLifecycleAction::EmailUpdated,
         )
         .await?;
-        let profile = crate::profile::read_profile(&mut tx, user).await?;
-        tx.commit().await?;
+        let profile = crate::profile::read_profile(tx, user).await?;
         membership.version = version;
         Ok((membership, profile))
     }

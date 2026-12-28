@@ -50,7 +50,7 @@ use tonic::transport::Channel;
 
 struct Fixture {
     /// Serves the Runs on a Run Executor in this process.
-    _serving: coral_run::testing::Serving,
+    serving: Option<coral_run::testing::Serving>,
     database: TestDatabase,
     _vault_dir: tempfile::TempDir,
     _server: TestServer,
@@ -145,6 +145,8 @@ struct FixtureOptions {
     clock: Arc<dyn coral_db::Clock>,
     edition: coral_edition::EditionInspection,
     invite_mode: coral_workspace::InviteMode,
+    built_in_sign_in: Option<bool>,
+    directory_provisioning: coral_workspace::DirectoryProvisioning,
     directory_hook: Option<coral_administration::DirectoryHook>,
     cloud_boot: Option<CloudFixtureBoot>,
 }
@@ -159,6 +161,8 @@ impl Default for FixtureOptions {
             clock: Arc::new(coral_db::SystemClock),
             edition: coral_edition::EditionInspection::default(),
             invite_mode: coral_workspace::InviteMode::None,
+            built_in_sign_in: None,
+            directory_provisioning: coral_workspace::DirectoryProvisioning::Unconfigured,
             directory_hook: None,
             cloud_boot: None,
         }
@@ -276,9 +280,13 @@ impl Fixture {
             clock,
             edition,
             invite_mode,
+            built_in_sign_in,
+            directory_provisioning,
             directory_hook,
             cloud_boot,
         } = options;
+        let built_in_sign_in = built_in_sign_in
+            .unwrap_or(enabled && invite_mode == coral_workspace::InviteMode::CredentialLink);
         let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
         let database = fixture.database();
         let cloud = match cloud_boot {
@@ -428,12 +436,16 @@ impl Fixture {
         let ready = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let readiness = ready.clone();
         let (stop, stopping) = tokio::sync::watch::channel(false);
-        let user_directory = coral_auth::UserDirectory::new(database.clone());
+        let org_module = OrganizationModule::new(database.clone())
+            .with_directory_provisioning(directory_provisioning);
+        let user_directory = coral_auth::UserDirectory::new(database.clone())
+            .with_directory_provisioning(directory_provisioning);
         let access_lifecycle =
-            coral_administration::AccessLifecycleModule::new(database.clone(), workspaces.clone());
+            coral_administration::AccessLifecycleModule::new(database.clone(), workspaces.clone())
+                .with_directory_provisioning(directory_provisioning);
         let organization_people = coral_administration::OrganizationPeopleWorkflow::new(
             database.clone(),
-            OrganizationModule::new(database.clone()),
+            org_module.clone(),
             workspaces.clone(),
             user_directory.clone(),
             access_lifecycle.clone(),
@@ -442,7 +454,7 @@ impl Fixture {
         let server = TestServer::start(coral_grpc::routes(
             coral_grpc::Dependencies {
                 web_push,
-                organization: OrganizationModule::new(database.clone()),
+                organization: org_module,
                 user_directory,
                 organization_people,
                 sub_agent_models: coral_administration::SubAgentModelWorkflow::new(
@@ -511,6 +523,7 @@ impl Fixture {
                 clock: clock.clone(),
                 mcp_origin: mcp_origin.clone(),
                 invite_mode,
+                built_in_sign_in,
                 readiness: Arc::new(move || {
                     Box::pin(std::future::ready(
                         readiness.load(std::sync::atomic::Ordering::SeqCst),
@@ -522,7 +535,7 @@ impl Fixture {
         .await;
         Self {
             database: fixture,
-            _serving: serving,
+            serving: Some(serving),
             _vault_dir: vault_dir,
             channel: server.channel(),
             _server: server,
@@ -541,6 +554,14 @@ impl Fixture {
             private_tools,
             agent_models,
             cloud,
+        }
+    }
+
+    /// Stops the background Run Executor take loop so database statement counts
+    /// reflect only the RPC under test.
+    async fn stop_background_serving(&mut self) {
+        if let Some(serving) = self.serving.take() {
+            serving.stop().await;
         }
     }
 

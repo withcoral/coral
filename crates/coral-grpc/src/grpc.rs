@@ -101,6 +101,9 @@ pub struct TransportContext {
     pub mcp_origin: Arc<std::sync::OnceLock<String>>,
     /// How an Organization Owner invites people in this deployment.
     pub invite_mode: coral_workspace::InviteMode,
+    /// Whether `[auth.provider]` selects Built-in Sign-in (`mode = "built-in"`).
+    /// Remains `true` even when `[auth.provisioning]` sets `invite_mode` to `None`.
+    pub built_in_sign_in: bool,
     /// Application-owned readiness calculation, including caching and bounded waiting.
     pub readiness: crate::ReadinessProbe,
     /// True once the application stops the listener; a dropped sender reads

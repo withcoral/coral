@@ -4,10 +4,12 @@ use super::{GrpcServices, ResourcePath, management as wire};
 use coral_auth::credential_links::{
     CredentialLinkIssuance, IssuedCredentialLink, credential_link_url,
 };
+use coral_auth::{ListedOrganizationMember, OrganizationMemberCapabilityContext};
 use coral_telemetry::safe;
 use coral_workspace::{
-    IfMatch, InviteMode, MemberCursor, MemberOrder, OrganizationMemberState,
-    OrganizationMembershipQuery, OrganizationRole, RequestId, UserId, parse_list_query,
+    EmailChanges, IfMatch, InviteMode, MemberCursor, MemberOrder, OrganizationMemberState,
+    OrganizationMembershipQuery, OrganizationRole, ProfileNameChanges, RequestId, UserId,
+    parse_list_query,
 };
 use tonic::{Request, Response, Status};
 use url::Url;
@@ -55,16 +57,29 @@ fn people_error(error: coral_administration::PeopleError) -> Status {
 }
 
 impl GrpcServices {
-    fn membership(
+    fn capability_context(&self) -> OrganizationMemberCapabilityContext {
+        OrganizationMemberCapabilityContext {
+            signs_in: self.context.authentication.signs_in(),
+            built_in_sign_in: self.context.built_in_sign_in,
+        }
+    }
+
+    fn project_membership(
         &self,
-        (membership, user): (
-            coral_workspace::OrganizationMembership,
-            coral_workspace::UserProfile,
-        ),
+        listed: ListedOrganizationMember,
+        include_directory_flags: bool,
     ) -> wire::OrganizationMembership {
+        let capabilities = listed.capabilities(self.capability_context());
+        let ListedOrganizationMember {
+            membership,
+            profile: user_profile,
+            has_sign_in_credential,
+            has_user_identifier,
+            ..
+        } = listed;
         wire::OrganizationMembership {
             name: member_name(membership.user_id()),
-            profile: Some(profile(user)),
+            profile: Some(profile(user_profile)),
             role: match membership.role() {
                 OrganizationRole::Owner => wire::OrganizationRole::Owner,
                 OrganizationRole::Member => wire::OrganizationRole::Member,
@@ -73,21 +88,24 @@ impl GrpcServices {
             enabled: membership.enabled(),
             etag: membership.version().to_string(),
             upstream_disabled: Some(membership.upstream_disabled()),
-            has_sign_in_credential: None,
-            has_user_identifier: None,
+            has_sign_in_credential: include_directory_flags.then_some(has_sign_in_credential),
+            has_user_identifier: include_directory_flags.then_some(has_user_identifier),
             active_in_directory: None,
             invite_mode: invite_mode(self.context.invite_mode).into(),
+            can_change_password: Some(capabilities.can_change_password),
+            can_change_profile_name: Some(capabilities.can_change_profile_name),
+            can_make_credential_link: Some(capabilities.can_make_credential_link),
+            can_change_email: Some(capabilities.can_change_email),
+            can_remove: Some(capabilities.can_remove),
         }
     }
 
-    fn listed_membership(
-        &self,
-        listed: coral_auth::ListedOrganizationMember,
-    ) -> wire::OrganizationMembership {
-        let mut view = self.membership((listed.membership, listed.profile));
-        view.has_sign_in_credential = Some(listed.has_sign_in_credential);
-        view.has_user_identifier = Some(listed.has_user_identifier);
-        view
+    fn own_membership(&self, listed: ListedOrganizationMember) -> wire::OrganizationMembership {
+        self.project_membership(listed, false)
+    }
+
+    fn listed_membership(&self, listed: ListedOrganizationMember) -> wire::OrganizationMembership {
+        self.project_membership(listed, true)
     }
 
     fn credential_link_base_url(&self, needed: bool) -> Result<Option<Url>, Status> {
@@ -196,14 +214,12 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
         request: Request<wire::GetCurrentOrganizationMembershipRequest>,
     ) -> Result<Response<wire::OrganizationMembership>, Status> {
         let actor = self.management_user(&request).await?;
-        Ok(Response::new(
-            self.membership(
-                self.organization
-                    .inspect_current_membership(&actor)
-                    .await
-                    .map_err(error)?,
-            ),
-        ))
+        let current = self
+            .user_directory
+            .inspect_current_organization_membership(&actor)
+            .await
+            .map_err(auth_error)?;
+        Ok(Response::new(self.own_membership(current)))
     }
 
     async fn list_organization_memberships(
@@ -261,7 +277,12 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
         };
         let page = self
             .user_directory
-            .list_organization_memberships_query(&actor, self.context.invite_mode, &query)
+            .list_organization_memberships_query(
+                &actor,
+                self.context.invite_mode,
+                self.context.built_in_sign_in,
+                &query,
+            )
             .await
             .map_err(auth_error)?;
         let memberships = page
@@ -288,7 +309,7 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
             memberships,
             next_page_token,
             invite_mode: invite_mode(self.context.invite_mode).into(),
-            can_change_email: self.context.invite_mode.can_change_email(),
+            can_change_email: self.context.built_in_sign_in,
             can_resend_invitation,
             applied_order: wire_order.into(),
         }))
@@ -349,7 +370,7 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
         let request_id = RequestId::parse(&input.request_id).map_err(error)?;
         let issuance = CredentialLinkIssuance::for_sign_in(
             self.context.authentication.signs_in(),
-            self.context.invite_mode,
+            self.context.built_in_sign_in,
         );
         let auth_public_url =
             self.credential_link_base_url(issuance != CredentialLinkIssuance::Off)?;
@@ -372,17 +393,17 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
         let user = member_id(&input.name)?;
         let if_match = IfMatch::parse(&input.etag).map_err(error)?;
         let updated = self
-            .organization
+            .user_directory
             .change_email(
                 &change(actor),
                 &user,
                 &if_match,
                 &input.email,
-                self.context.invite_mode.email_changes(),
+                EmailChanges::for_built_in_sign_in(self.context.built_in_sign_in),
             )
             .await
-            .map_err(error)?;
-        Ok(Response::new(self.membership(updated)))
+            .map_err(auth_error)?;
+        Ok(Response::new(self.listed_membership(updated)))
     }
 
     async fn set_current_user_profile_name(
@@ -392,15 +413,15 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
         let actor = self.management_user(&request).await?;
         let input = request.into_inner();
         let updated = self
-            .organization
+            .user_directory
             .set_own_profile_name(
                 &actor,
                 &input.display_name,
-                self.context.invite_mode.profile_name_changes(),
+                ProfileNameChanges::for_built_in_sign_in(self.context.built_in_sign_in),
             )
             .await
-            .map_err(error)?;
-        Ok(Response::new(self.membership(updated)))
+            .map_err(auth_error)?;
+        Ok(Response::new(self.own_membership(updated)))
     }
 
     async fn set_organization_membership_role(
@@ -413,11 +434,11 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
         let if_match = IfMatch::parse(&input.etag).map_err(error)?;
         let role = parse_role(input.role)?;
         let updated = self
-            .organization
-            .set_role(&change(actor), &user, &if_match, role)
+            .user_directory
+            .set_organization_membership_role(&change(actor), &user, &if_match, role)
             .await
-            .map_err(error)?;
-        Ok(Response::new(self.membership(updated)))
+            .map_err(auth_error)?;
+        Ok(Response::new(self.listed_membership(updated)))
     }
 
     async fn delete_organization_membership(

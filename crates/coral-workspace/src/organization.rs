@@ -701,7 +701,15 @@ impl OrganizationModule {
         Ok(updated)
     }
 
-    async fn set_role_in_transaction(
+    /// Changes the role of the Organization Membership that the caller read
+    /// at `if_match`, under current Organization Owner authority, inside the
+    /// caller's transaction, returning the updated Membership and safe profile
+    /// from the same transaction.
+    /// # Errors
+    /// Denies a Membership that changed since with
+    /// [`Error::OrganizationAuthorityConflict`], absent authority, and loss of
+    /// the last enabled Owner; never commits independently.
+    pub async fn set_role_in_transaction(
         tx: &mut Transaction<'_>,
         context: &ChangeContext,
         user_id: &UserId,
@@ -914,15 +922,39 @@ impl OrganizationModule {
         actor: &AuthenticatedUser,
     ) -> Result<(OrganizationMembership, crate::UserProfile), Error> {
         let mut tx = self.database.begin_read_snapshot().await?;
-        let membership = read_membership(&mut tx, actor.user_id()).await?;
+        let current = Self::inspect_current_membership_in_transaction(&mut tx, actor).await?;
+        tx.commit().await?;
+        Ok(current)
+    }
+
+    /// Inspects the requesting User's current enabled Membership and own safe
+    /// profile inside the caller's read snapshot without reading the
+    /// Organization directory.
+    /// # Errors
+    /// Denies absent or disabled Membership and persistence failures; never
+    /// writes or commits.
+    pub async fn inspect_current_membership_in_transaction(
+        tx: &mut Transaction<'_>,
+        actor: &AuthenticatedUser,
+    ) -> Result<(OrganizationMembership, crate::UserProfile), Error> {
+        let membership = read_membership(tx, actor.user_id()).await?;
         if !membership.enabled() {
             return Err(Error::PermissionDenied(
                 crate::Denial::OrganizationMembershipRequired,
             ));
         }
-        let profile = crate::profile::read_profile(&mut tx, actor.user_id()).await?;
-        tx.commit().await?;
+        let profile = crate::profile::read_profile(tx, actor.user_id()).await?;
         Ok((membership, profile))
+    }
+
+    /// Counts current enabled Organization Owners inside the caller's
+    /// transaction.
+    /// # Errors
+    /// Returns persistence or corrupt-data failures; never writes or commits.
+    pub async fn enabled_owner_count_in_transaction(
+        tx: &mut Transaction<'_>,
+    ) -> Result<i64, Error> {
+        repository::enabled_owner_count(tx).await
     }
 
     /// Reads one forward page of current Membership and safe profile evidence
