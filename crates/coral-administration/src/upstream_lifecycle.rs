@@ -261,9 +261,7 @@ impl UpstreamLifecycleWorkflow {
         };
 
         if input.upstream_disabled {
-            coral_auth::user_tokens::retire_user_grants_in_transaction(&mut tx, &user_id).await?;
-            coral_notifications::remove_user_subscriptions_in_transaction(&mut tx, &user_id)
-                .await?;
+            retire_user_sessions_and_notifications_in_transaction(&mut tx, &user_id).await?;
         }
         tx.commit().await?;
 
@@ -526,4 +524,15 @@ async fn resolve_or_create_owner_target(
     )
     .await?;
     Ok(user_id)
+}
+
+/// Retires all Refresh Grants / Web Sessions and Notification Subscriptions for
+/// `user_id` inside the caller's open transaction.
+pub(crate) async fn retire_user_sessions_and_notifications_in_transaction(
+    tx: &mut Transaction<'_>,
+    user_id: &UserId,
+) -> Result<(), coral_db::Error> {
+    coral_auth::user_tokens::retire_user_grants_in_transaction(tx, user_id).await?;
+    coral_notifications::remove_user_subscriptions_in_transaction(tx, user_id).await?;
+    Ok(())
 }
