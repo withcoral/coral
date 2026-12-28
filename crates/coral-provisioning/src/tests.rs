@@ -7,7 +7,8 @@ use zeroize::Zeroizing;
 use super::testing::TestProvisioningModeFactory;
 use super::{
     DirectoryLinkAttribute, InvalidName, ProvisioningCredentials, ProvisioningModeFactory,
-    ProvisioningModeName, ProvisioningModes, ProvisioningSettings, ProvisioningTokenError,
+    ProvisioningModeName, ProvisioningModes, ProvisioningSettings, ProvisioningSignInTarget,
+    ProvisioningTokenError,
 };
 
 #[test]
@@ -279,4 +280,25 @@ fn provisioning_settings_check_scrubs_values_and_marks_unknown_fields() {
     assert!(unknown.is_unknown());
     assert_eq!(unknown.field(), "secret");
     assert!(!unknown.to_string().contains(SECRET));
+}
+
+#[test]
+fn provisioning_sign_in_target_distinguishes_oidc_issuer_and_name_id() {
+    let oidc_a = ProvisioningSignInTarget::OidcSubject {
+        issuer: "https://idp-a.example.test".to_owned(),
+    };
+    let oidc_b = ProvisioningSignInTarget::OidcSubject {
+        issuer: "https://idp-b.example.test".to_owned(),
+    };
+    assert_ne!(oidc_a, oidc_b);
+    assert_ne!(oidc_a, ProvisioningSignInTarget::NameId);
+    assert_eq!(
+        oidc_a.clone(),
+        ProvisioningSignInTarget::OidcSubject {
+            issuer: "https://idp-a.example.test".to_owned(),
+        }
+    );
+
+    let factory = TestProvisioningModeFactory::new();
+    assert_eq!(factory.captured_sign_in_target(), None);
 }

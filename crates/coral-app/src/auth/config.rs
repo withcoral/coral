@@ -23,7 +23,7 @@ use coral_outbound::{Configured, EndpointUrl};
 use coral_provisioning::{
     DirectoryLinkAttribute, ProvisioningCredentials, ProvisioningEnvironment, ProvisioningMode,
     ProvisioningModeFactory, ProvisioningModeName, ProvisioningModes, ProvisioningSettings,
-    SettingError as ProvisioningSettingError,
+    ProvisioningSignInTarget, SettingError as ProvisioningSettingError,
 };
 use coral_sign_in::{
     Admission, ModeEnvironment, ModeName, ModeSettings, SettingError, SignInMode, SignInModes,
@@ -362,9 +362,10 @@ impl ResolvedAuthSettings {
                 )
                 .map_err(|error| AuthServerError::ProviderClient(error.to_string()))?,
             ),
-            SignIn::BuiltIn(sign_in_url) => {
-                Arc::new(BuiltInMode::new(sign_in_url.clone(), user_directory))
-            }
+            SignIn::BuiltIn(sign_in_url) => Arc::new(BuiltInMode::new(
+                sign_in_url.clone(),
+                user_directory.with_directory_provisioning(self.directory_provisioning()),
+            )),
             SignIn::Mode(_, mode) => Arc::clone(mode),
         };
         Ok((name, mode))
@@ -388,13 +389,34 @@ impl ResolvedAuthSettings {
         }
     }
 
+    /// Whether `[auth.provisioning]` is configured on this deployment.
+    pub(super) const fn directory_provisioning(&self) -> coral_workspace::DirectoryProvisioning {
+        if self.provisioning.is_some() {
+            coral_workspace::DirectoryProvisioning::Configured
+        } else {
+            coral_workspace::DirectoryProvisioning::Unconfigured
+        }
+    }
+
+    /// Builds [`coral_workspace::OrganizationModule`] with the deployment's
+    /// Directory provisioning state applied.
+    pub(super) fn organization_module(
+        &self,
+        database: Arc<coral_db::Database>,
+    ) -> coral_workspace::OrganizationModule {
+        coral_workspace::OrganizationModule::new(database)
+            .with_directory_provisioning(self.directory_provisioning())
+    }
+
     /// Builds [`coral_auth::UserDirectory`] with the admission rule, provider
-    /// email trust, and first Owner configured for `(mode_name, mode)`.
+    /// email trust, Directory provisioning state, live Directory join policy,
+    /// and first Owner configured for `(mode_name, mode)`.
     pub(super) fn user_directory(
         &self,
         database: Arc<coral_db::Database>,
         mode_name: ModeName,
         mode: &dyn SignInMode,
+        provisioning_mode: Option<&Arc<dyn ProvisioningMode>>,
     ) -> coral_auth::UserDirectory {
         let admission = match mode.admission() {
             Admission::Open => coral_auth::LoginAdmission::Open,
@@ -404,9 +426,20 @@ impl ResolvedAuthSettings {
             SignIn::Oidc(provider) if mode_name == oidc_mode::NAME => provider.trust_emails,
             SignIn::Oidc(_) | SignIn::BuiltIn(_) | SignIn::Mode(_, _) => false,
         };
-        let directory = coral_auth::UserDirectory::new(database)
+        let mut directory = coral_auth::UserDirectory::new(database)
             .with_login_admission(admission)
-            .with_trusted_provider_emails(trust_emails);
+            .with_trusted_provider_emails(trust_emails)
+            .with_directory_provisioning(self.directory_provisioning());
+        if let Some(provisioning) = &self.provisioning
+            && let Some(link_by) = provisioning.link_by
+            && let Some(provisioning_mode) = provisioning_mode
+        {
+            let provisioning_mode = Arc::clone(provisioning_mode);
+            directory = directory.with_directory_join(
+                link_by.into(),
+                Arc::new(move || provisioning_mode.is_enabled()),
+            );
+        }
         let Some(person) = mode.first_owner() else {
             return directory;
         };
@@ -462,6 +495,18 @@ impl ResolvedAuthSettings {
         self.provisioning.as_ref()
     }
 
+    /// The active Identity Provider sign-in target channel for inbound
+    /// Directory provisioning adoption, or `None` under Built-in Sign-in.
+    fn provisioning_sign_in_target(&self) -> Option<ProvisioningSignInTarget> {
+        match &self.sign_in {
+            SignIn::Oidc(provider) => Some(ProvisioningSignInTarget::OidcSubject {
+                issuer: provider.issuer.clone(),
+            }),
+            SignIn::Mode(_, _) => Some(ProvisioningSignInTarget::NameId),
+            SignIn::BuiltIn(_) => None,
+        }
+    }
+
     /// Builds the configured inbound provisioning mode over `database` and
     /// `clock`, or returns `Ok(None)` when `[auth.provisioning]` is absent.
     ///
@@ -477,7 +522,14 @@ impl ResolvedAuthSettings {
             return Ok(None);
         };
         let coral_url = parse_coral_url(&self.authorization_server.issuer)?;
-        provisioning.build(coral_url, database, clock).map(Some)
+        provisioning
+            .build(
+                coral_url,
+                self.provisioning_sign_in_target(),
+                database,
+                clock,
+            )
+            .map(Some)
     }
 
     pub(super) fn matches_session_token_issuer(&self, issuer: &SessionTokenIssuer) -> bool {
@@ -1055,6 +1107,7 @@ impl ResolvedProvisioningSettings {
     fn build(
         &self,
         coral_url: Url,
+        sign_in_target: Option<ProvisioningSignInTarget>,
         database: Arc<coral_db::Database>,
         clock: Arc<dyn coral_db::Clock>,
     ) -> Result<Arc<dyn ProvisioningMode>, AuthServerError> {
@@ -1062,6 +1115,7 @@ impl ResolvedProvisioningSettings {
             coral_url,
             credentials: self.credentials.clone(),
             link_by: self.link_by,
+            sign_in_target,
             allow_owner_invitations: self.allow_owner_invitations,
             database,
             clock,
@@ -2618,6 +2672,18 @@ mod tests {
         let sign_in = test_modes();
         let provisioning = test_provisioning_modes();
 
+        assert_eq!(
+            resolve_with_modes(&oidc_open, &sign_in, &provisioning, &env)
+                .expect("unconfigured provisioning")
+                .directory_provisioning(),
+            coral_workspace::DirectoryProvisioning::Unconfigured
+        );
+
+        let oidc_target = Some(ProvisioningSignInTarget::OidcSubject {
+            issuer: "https://accounts.example.test".to_owned(),
+        });
+        let name_id_target = Some(ProvisioningSignInTarget::NameId);
+
         for (
             case,
             base,
@@ -2626,6 +2692,7 @@ mod tests {
             expected_allow,
             expected_invite,
             expected_tokens,
+            expected_target,
         ) in [
             (
                 "OIDC open + external_id + default allow_owner_invitations",
@@ -2635,6 +2702,7 @@ mod tests {
                 false,
                 InviteMode::None,
                 1,
+                oidc_target.clone(),
             ),
             (
                 "OIDC open + user_name + allow_owner_invitations = true + rotated tokens",
@@ -2644,6 +2712,7 @@ mod tests {
                 true,
                 InviteMode::IdentityProvider,
                 2,
+                oidc_target.clone(),
             ),
             (
                 "OIDC invited + allow_owner_invitations = false suppresses invites",
@@ -2653,6 +2722,7 @@ mod tests {
                 false,
                 InviteMode::None,
                 1,
+                oidc_target.clone(),
             ),
             (
                 "OIDC invited + allow_owner_invitations = true keeps IdentityProvider",
@@ -2662,6 +2732,7 @@ mod tests {
                 true,
                 InviteMode::IdentityProvider,
                 1,
+                oidc_target,
             ),
             (
                 "registered IdP mode + external_id + default allow_owner_invitations",
@@ -2671,6 +2742,7 @@ mod tests {
                 false,
                 InviteMode::None,
                 1,
+                name_id_target.clone(),
             ),
             (
                 "registered IdP mode + user_name + allow_owner_invitations = true",
@@ -2680,6 +2752,7 @@ mod tests {
                 true,
                 InviteMode::IdentityProvider,
                 1,
+                name_id_target,
             ),
             (
                 "built-in without link_by + default allow_owner_invitations",
@@ -2689,6 +2762,7 @@ mod tests {
                 false,
                 InviteMode::None,
                 1,
+                None,
             ),
             (
                 "built-in without link_by + allow_owner_invitations = true",
@@ -2698,11 +2772,22 @@ mod tests {
                 true,
                 InviteMode::CredentialLink,
                 2,
+                None,
             ),
         ] {
             let raw = format!("{base}\n[auth.provisioning]\n{prov_toml}");
             let settings = resolve_with_modes(&raw, &sign_in, &provisioning, &env)
                 .unwrap_or_else(|error| panic!("{case}: {error}"));
+            assert_eq!(
+                settings.directory_provisioning(),
+                coral_workspace::DirectoryProvisioning::Configured,
+                "{case}"
+            );
+            assert_eq!(
+                settings.provisioning_sign_in_target(),
+                expected_target,
+                "{case}"
+            );
             assert_eq!(settings.invite_mode(), expected_invite, "{case}");
             let resolved_prov = settings.provisioning().expect("provisioning settings");
             assert_eq!(

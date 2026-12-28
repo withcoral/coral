@@ -168,6 +168,7 @@ async fn test_environment(
         coral_url: Url::parse(coral_url).expect("valid coral_url"),
         credentials,
         link_by: None,
+        sign_in_target: None,
         allow_owner_invitations: false,
         database: db.database(),
         clock: Arc::new(ManualClock::starting_at(instant())),
