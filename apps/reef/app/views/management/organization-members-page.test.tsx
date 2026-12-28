@@ -33,6 +33,9 @@ function member(
   role: OrganizationMembershipView['role'] = 'Member',
   flags: {
     canMakeCredentialLink?: boolean
+    canChangeEmail?: boolean
+    canRemove?: boolean
+    isLastEnabledOwner?: boolean
     hasSignInCredential?: boolean
   } = {},
 ): OrganizationMembershipView {
@@ -44,6 +47,9 @@ function member(
     state,
     upstreamDisabled: state === 'Disabled',
     canMakeCredentialLink: flags.canMakeCredentialLink,
+    canChangeEmail: flags.canChangeEmail,
+    canRemove: flags.canRemove,
+    isLastEnabledOwner: flags.isLastEnabledOwner,
     hasSignInCredential: flags.hasSignInCredential,
     soleOwnerOf: [],
   }
@@ -928,4 +934,135 @@ it('preserves server order, keeps params on Next members, and updates URL on sor
   const user = userEvent.setup()
   await user.click(screen.getByRole('button', { name: 'Sort by role' }))
   expect(screen.getByTestId('location-search')).toHaveTextContent('?sort=role&role=owner')
+})
+
+// Catches: applying page-level canChangeEmail to directory-managed rows in a
+// mixed Built-in Sign-in organization, or blocking Set up password for a
+// directory-provisioned member when invite_mode is none.
+it('gates Change email per row in a mixed Built-in Sign-in table and offers Set up password when invite_mode is none', async () => {
+  const memberships = [
+    member('local', 'Local Member', 'Enabled', 'Member', {
+      canMakeCredentialLink: true,
+      canChangeEmail: true,
+      canRemove: true,
+      hasSignInCredential: true,
+    }),
+    member('managed', 'Managed Member', 'Not joined', 'Member', {
+      canMakeCredentialLink: true,
+      canChangeEmail: false,
+      canRemove: false,
+      hasSignInCredential: false,
+    }),
+  ]
+  renderRoute(
+    <OrganizationMembersPage
+      inviteMode="none"
+      canChangeEmail
+      memberships={memberships}
+      candidates={[]}
+      currentUser="users/owner"
+      nextPage=""
+      form={form}
+    />,
+    { entry: '/organization/members', wrapper: WithToasts },
+  )
+
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Actions for Local Member' }))
+  expect(await screen.findByRole('menuitem', { name: 'Change email' })).toBeVisible()
+  expect(screen.getByRole('menuitem', { name: 'Reset password' })).toBeVisible()
+  await user.keyboard('{Escape}')
+
+  await user.click(screen.getByRole('button', { name: 'Actions for Managed Member' }))
+  expect(await screen.findByRole('menuitem', { name: 'Set up password' })).toBeVisible()
+  expect(screen.queryByRole('menuitem', { name: 'Change email' })).toBeNull()
+})
+
+// Catches: hiding Remove from organization on active directory-managed members,
+// allowing clicks on it, failing to explain the directory suspension rule
+// accessibly (WCAG 1.4.1), misclassifying an active directory-managed owner
+// when 2+ enabled owners exist, or showing the directory-suspension message on
+// the sole enabled organization owner or a suspended member.
+it('disables Remove from organization with directory-suspension copy until suspended while keeping sole-owner handling intact', async () => {
+  const suspensionReason = 'To remove this member, suspend them in your directory first.'
+  const user = userEvent.setup()
+
+  // Two enabled owners: an active directory-managed owner and an active
+  // directory-managed member are both blocked by the directory; a suspended
+  // directory-managed member can be removed.
+  const twoOwners = renderRoute(
+    <OrganizationMembersPage
+      inviteMode="none"
+      memberships={[
+        member('ownerLocal', 'Local Owner', 'Enabled', 'Owner', {
+          canRemove: true,
+          isLastEnabledOwner: false,
+        }),
+        member('ownerManaged', 'Managed Owner', 'Enabled', 'Owner', {
+          canRemove: false,
+          isLastEnabledOwner: false,
+        }),
+        member('memberManaged', 'Managed Member', 'Enabled', 'Member', {
+          canRemove: false,
+          isLastEnabledOwner: false,
+        }),
+        member('memberSuspended', 'Suspended Member', 'Disabled', 'Member', {
+          canRemove: true,
+          isLastEnabledOwner: false,
+        }),
+      ]}
+      candidates={[]}
+      currentUser="users/ownerLocal"
+      nextPage=""
+      form={form}
+    />,
+    { entry: '/organization/members', wrapper: WithToasts },
+  )
+
+  for (const label of ['Actions for Managed Owner', 'Actions for Managed Member']) {
+    await user.click(screen.getByRole('button', { name: label }))
+    const remove = await screen.findByRole('menuitem', { name: 'Remove from organization' })
+    expect(remove).toHaveAttribute('aria-disabled', 'true')
+    expect(remove).toHaveAccessibleDescription(suspensionReason)
+    expect(screen.getByText(suspensionReason)).toBeVisible()
+    await user.click(remove)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    await user.keyboard('{Escape}')
+  }
+
+  // Once suspended, Remove from organization is enabled and opens the dialog.
+  await user.click(screen.getByRole('button', { name: 'Actions for Suspended Member' }))
+  const suspendedRemove = await screen.findByRole('menuitem', {
+    name: 'Remove from organization',
+  })
+  expect(suspendedRemove).not.toHaveAttribute('aria-disabled', 'true')
+  expect(screen.queryByText(suspensionReason)).toBeNull()
+  await user.click(suspendedRemove)
+  expect(await screen.findByRole('dialog', { name: 'Remove from organization' })).toBeVisible()
+  twoOwners.unmount()
+
+  // Sole enabled organization owner (canRemove: false, isLastEnabledOwner: true)
+  // keeps existing last-enabled-owner handling rather than showing directory copy.
+  renderRoute(
+    <OrganizationMembersPage
+      inviteMode="credential_link"
+      memberships={[
+        member('soleOwner', 'Sole Owner', 'Enabled', 'Owner', {
+          canRemove: false,
+          isLastEnabledOwner: true,
+        }),
+      ]}
+      candidates={[]}
+      currentUser="users/soleOwner"
+      nextPage=""
+      form={form}
+    />,
+    { entry: '/organization/members', wrapper: WithToasts },
+  )
+  await user.click(screen.getByRole('button', { name: 'Actions for Sole Owner' }))
+  const soleOwnerRemove = await screen.findByRole('menuitem', {
+    name: 'Remove from organization',
+  })
+  expect(soleOwnerRemove).not.toHaveAttribute('aria-disabled', 'true')
+  expect(screen.queryByText(suspensionReason)).toBeNull()
 })

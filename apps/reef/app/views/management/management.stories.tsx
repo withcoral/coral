@@ -1356,6 +1356,59 @@ export const OrganizationMemberActions: Story = {
     }
   },
 }
+export const OrganizationMemberDirectoryLocked: Story = {
+  parameters: { chromatic: { viewports: [390, 1280] } },
+  render: () => (
+    <OrganizationMembersPage
+      {...organizationMembers}
+      inviteMode="none"
+      canChangeEmail
+      memberships={[
+        {
+          name: 'organizationMemberships/jordan',
+          etag: jordan.user,
+          profile: jordan,
+          role: 'Owner',
+          state: 'Enabled',
+          upstreamDisabled: false,
+          canMakeCredentialLink: true,
+          canChangeEmail: true,
+          canRemove: false,
+          isLastEnabledOwner: true,
+          hasSignInCredential: true,
+          soleOwnerOf: [],
+        },
+        {
+          name: 'organizationMemberships/sam',
+          etag: sam.user,
+          profile: sam,
+          role: 'Member',
+          state: 'Not joined',
+          upstreamDisabled: false,
+          canMakeCredentialLink: true,
+          canChangeEmail: false,
+          canRemove: false,
+          isLastEnabledOwner: false,
+          hasSignInCredential: false,
+          soleOwnerOf: [],
+        },
+      ]}
+    />
+  ),
+  play: async ({ canvas, canvasElement }) => {
+    await resizeViewport(390, 844)
+    await userEvent.click(canvas.getByRole('button', { name: 'Actions for Sam Rivera' }))
+    const body = within(canvasElement.ownerDocument.body)
+    const remove = await body.findByRole('menuitem', { name: 'Remove from organization' })
+    const label = within(remove).getByText('Remove from organization')
+    await waitFor(() => {
+      expect(label.scrollWidth).toBeLessThanOrEqual(label.clientWidth)
+      expect(
+        within(remove).getByText('To remove this member, suspend them in your directory first.'),
+      ).toBeVisible()
+    })
+  },
+}
 export const InviteOrganizationMemberDialog: Story = {
   render: OrganizationMemberStates.render,
   play: async ({ canvas, canvasElement }) => {

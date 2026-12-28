@@ -10,6 +10,8 @@ import * as styles from './management.css'
 import type { ActionResult, FormContext } from './types'
 
 export interface ProfilePageProps {
+  /** Whether the user can change their own name. False when managed by a directory. */
+  canChangeProfileName?: boolean
   displayName: string
   email: string
   form: FormContext
@@ -19,10 +21,17 @@ export interface ProfilePageProps {
 
 /**
  * Built-in Sign-in profile page (`/profile`) for every signed-in person.
- * Lets the person edit their name, read their email, and open Coral's
- * authorization-server password-change page via a fresh server-minted ticket.
+ * Lets the person edit their name when not directory-managed, read their email,
+ * and open Coral's authorization-server password-change page via a fresh
+ * server-minted ticket.
  */
-export function ProfilePage({ displayName, email, form, result }: ProfilePageProps) {
+export function ProfilePage({
+  canChangeProfileName = true,
+  displayName,
+  email,
+  form,
+  result,
+}: ProfilePageProps) {
   const nameFetcher = useFetcher<ActionResult>()
   const nameErrorId = useId()
   const [draft, setDraft] = useState(displayName)
@@ -50,52 +59,75 @@ export function ProfilePage({ displayName, email, form, result }: ProfilePagePro
     }
   }, [nameFetcher.data, nameFetcher.state])
 
+  const trimmedDisplayName = displayName.trim()
   return (
     <PageLayout breadcrumbs={[{ id: 'current', type: 'text', text: 'Profile' }]} titled compact>
       <CatalogToolbar title="Profile" />
       <ActionNotice result={result} />
+      {!canChangeProfileName && (
+        <Banner variant="info">
+          Your organization&apos;s directory manages your name and email.
+        </Banner>
+      )}
 
       <Card.Card title="Name" description="Other members see this name in Coral.">
-        <nameFetcher.Form
-          method="post"
-          className={styles.stack}
-          aria-busy={saving}
-          onSubmit={(event) => {
-            if (saving || !canSave) event.preventDefault()
-          }}
-        >
-          <input type="hidden" name="csrf" value={form.csrf} />
-          <input type="hidden" name="intent" value="setProfileName" />
-          <div className={styles.formRow}>
-            <div className={styles.field}>
-              <Inputs.TextInput
-                ariaLabel="Name"
-                ariaDescribedBy={nameError ? nameErrorId : undefined}
-                autoComplete="name"
-                invalid={Boolean(nameError)}
-                name="displayName"
-                onChange={(next) => {
-                  setDraft(next)
-                  if (nameFetcher.data?.error) setDismissedError(nameFetcher.data)
-                }}
-                readOnly={saving}
-                required
-                value={draft}
-              />
+        {canChangeProfileName ? (
+          <nameFetcher.Form
+            method="post"
+            className={styles.stack}
+            aria-busy={saving}
+            onSubmit={(event) => {
+              if (saving || !canSave) event.preventDefault()
+            }}
+          >
+            <input type="hidden" name="csrf" value={form.csrf} />
+            <input type="hidden" name="intent" value="setProfileName" />
+            <div className={styles.formRow}>
+              <div className={styles.field}>
+                <Inputs.TextInput
+                  ariaLabel="Name"
+                  ariaDescribedBy={nameError ? nameErrorId : undefined}
+                  autoComplete="name"
+                  invalid={Boolean(nameError)}
+                  name="displayName"
+                  onChange={(next) => {
+                    setDraft(next)
+                    if (nameFetcher.data?.error) setDismissedError(nameFetcher.data)
+                  }}
+                  readOnly={saving}
+                  required
+                  value={draft}
+                />
+              </div>
+              <Button.TextButton type="submit" disabled={saving || !canSave} busy={saving}>
+                Save
+              </Button.TextButton>
             </div>
-            <Button.TextButton type="submit" disabled={saving || !canSave} busy={saving}>
-              Save
-            </Button.TextButton>
-          </div>
-          {nameError && (
-            <Banner id={nameErrorId} variant="error">
-              {nameError}
-            </Banner>
-          )}
-        </nameFetcher.Form>
+            {nameError && (
+              <Banner id={nameErrorId} variant="error">
+                {nameError}
+              </Banner>
+            )}
+          </nameFetcher.Form>
+        ) : (
+          <Typography.Body
+            as="p"
+            className={styles.identity}
+            variant={trimmedDisplayName ? undefined : 'tertiary'}
+          >
+            {trimmedDisplayName || 'No name'}
+          </Typography.Body>
+        )}
       </Card.Card>
 
-      <Card.Card title="Email" description="To change your email, ask an organization owner.">
+      <Card.Card
+        title="Email"
+        description={
+          canChangeProfileName
+            ? 'To change your email, ask an organization owner.'
+            : 'You use this email to sign in.'
+        }
+      >
         <Typography.Body as="p" className={styles.identity}>
           {email}
         </Typography.Body>

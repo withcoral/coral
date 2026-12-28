@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite'
 
 import { useState } from 'react'
 import { MemoryRouter } from 'react-router'
-import { expect, screen, waitFor } from 'storybook/test'
+import { expect, fn, screen, waitFor } from 'storybook/test'
 
 import { Button, Menu } from '@/wax/components'
 
@@ -450,5 +450,48 @@ export const ClosingMenuHidesItsItems: Story = {
         'false',
       ),
     )
+  },
+}
+
+const disabledRemove = fn()
+
+// Catches: keyboard navigation skipping a disabled item that explains why it is
+// locked, or Enter activating a disabled item.
+export const DisabledWithDescription: Story = {
+  render: () => (
+    <div style={{ padding: '100px' }}>
+      <Menu.Container>
+        <Menu.Trigger render={<Button.Container variant="secondary" />}>
+          <Button.Icon name="Ellipsis" />
+        </Menu.Trigger>
+        <Menu.Content fitContent>
+          <Menu.Item>Change role</Menu.Item>
+          <Menu.Item
+            disabled
+            description="To remove this member, suspend them in your directory first."
+            onClick={disabledRemove}
+          >
+            Remove from organization
+          </Menu.Item>
+        </Menu.Content>
+      </Menu.Container>
+    </div>
+  ),
+  play: async ({ canvas, userEvent }) => {
+    disabledRemove.mockClear()
+    await userEvent.click(canvas.getByRole('button'))
+    const first = await screen.findByRole('menuitem', { name: 'Change role' })
+    const locked = screen.getByRole('menuitem', { name: 'Remove from organization' })
+    await waitFor(() =>
+      expect(first.closest('[role="menu"]')).toContainElement(
+        document.activeElement as HTMLElement,
+      ),
+    )
+    await userEvent.keyboard('{ArrowDown}')
+    await userEvent.keyboard('{ArrowDown}')
+    await waitFor(() => expect(locked).toHaveFocus())
+    await userEvent.keyboard('{Enter}')
+    await expect(disabledRemove).not.toHaveBeenCalled()
+    await expect(locked).toBeVisible()
   },
 }

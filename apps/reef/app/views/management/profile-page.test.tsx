@@ -134,3 +134,45 @@ it('saves a changed name, handles refusals without wiping input, and syncs to th
     { csrf: 'test-csrf', intent: 'setProfileName', displayName: '  Grace Hopper  ' },
   ])
 })
+
+// Catches: showing an editable name form or stale owner-change email copy for
+// a directory-managed user, or disabling Password changes when only profile
+// fields are locked by the directory.
+it.each([
+  ['a named directory-managed user', 'Ada Lovelace', 'Ada Lovelace'],
+  ['an unnamed directory-managed user', '   ', 'No name'],
+] as const)(
+  'renders Name as read-only with directory copy while keeping Password active for %s',
+  (_, displayName, expectedName) => {
+    renderRoute(
+      <ProfilePage
+        canChangeProfileName={false}
+        displayName={displayName}
+        email="ada@example.test"
+        form={form}
+      />,
+      { entry: '/profile', wrapper: WithToasts },
+    )
+
+    expect(
+      screen
+        .getByText("Your organization's directory manages your name and email.")
+        .closest('[role="status"]'),
+    ).toBeTruthy()
+    expect(screen.getByText(expectedName)).toBeTruthy()
+    expect(screen.queryByRole('textbox', { name: 'Name' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+    expect(screen.getByText('ada@example.test')).toBeTruthy()
+    expect(screen.getByText('You use this email to sign in.')).toBeTruthy()
+    expect(screen.queryByText(/ask an organization owner/i)).toBeNull()
+
+    const passwordButton = screen.getByRole<HTMLButtonElement>('button', {
+      name: 'Change password',
+    })
+    expect(passwordButton).toBeEnabled()
+    expect(Object.fromEntries(new FormData(passwordButton.form!))).toMatchObject({
+      csrf: form.csrf,
+      intent: 'changePassword',
+    })
+  },
+)

@@ -265,6 +265,9 @@ export function failureReason(
       'This secret store is no longer configured. Reload the page to see current stores.',
     NOT_ALLOWED_BY_SIGN_IN:
       "This action isn't available with your current sign-in settings. Reload the page.",
+    PROFILE_MANAGED_BY_DIRECTORY:
+      "Your organization's directory manages this profile. Reload the page.",
+    DIRECTORY_MANAGED_USER_ACTIVE: 'To remove this member, suspend them in your directory first.',
     DIRECTORY_RATE_LIMITED: 'Your directory is busy right now. Wait a moment and try again.',
     REQUEST_ALREADY_APPLIED: 'This change was already applied. Check the list before trying again.',
     CLOUD_BILLING_CONFLICT: 'Billing settings changed. Reload the page to see the latest details.',

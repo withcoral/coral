@@ -55,8 +55,10 @@ export async function loader({ request, context }: Route.LoaderArgs) {
         : false,
     ])
     const auth = browserAuth(context.get(requestAuthContext))
+    // Fall back to inviteMode when talking to a previous-release Coral Instance (ADR 0046).
     const builtInSignIn =
-      auth.mode === 'required' && membership?.inviteMode === InviteMode.CREDENTIAL_LINK
+      auth.mode === 'required' &&
+      (membership?.canChangePassword ?? membership?.inviteMode === InviteMode.CREDENTIAL_LINK)
     return data({
       actionCounts,
       builtInSignIn,
