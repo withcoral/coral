@@ -729,10 +729,11 @@ impl ListedOrganizationMember {
         &self,
         context: OrganizationMemberCapabilityContext,
     ) -> OrganizationMemberCapabilities {
+        let built_in = context.signs_in && context.built_in_sign_in;
         let enabled = self.membership.enabled();
         let issuance = crate::credential_links::CredentialLinkIssuance::for_sign_in(
             context.signs_in,
-            context.built_in_sign_in,
+            built_in,
         );
         let can_make_credential_link = match issuance {
             crate::credential_links::CredentialLinkIssuance::BuiltIn => {
@@ -743,10 +744,10 @@ impl ListedOrganizationMember {
             }
             crate::credential_links::CredentialLinkIssuance::Off => false,
         };
-        let local_built_in_profile = context.built_in_sign_in && !self.is_directory_managed;
+        let local_built_in_profile = built_in && !self.is_directory_managed;
         let can_remove = !(self.is_last_enabled_owner || self.is_directory_managed && enabled);
         OrganizationMemberCapabilities {
-            can_change_password: context.built_in_sign_in,
+            can_change_password: built_in,
             can_change_profile_name: local_built_in_profile,
             can_make_credential_link,
             can_change_email: local_built_in_profile,
@@ -1964,13 +1965,13 @@ impl UserDirectory {
     ) -> Result<ListedOrganizationMember, Error> {
         let organization = OrganizationModule::new(self.database.clone())
             .with_directory_provisioning(self.directory_provisioning);
-        if changes == EmailChanges::Off {
-            organization.check_owner(context.actor()).await?;
-            return Err(Error::Organization(coral_workspace::Error::EmailChangesOff));
-        }
-        let mut tx = self.database.begin().await?;
+        let mut tx = if changes == EmailChanges::Off {
+            self.database.begin_read_snapshot().await?
+        } else {
+            self.database.begin().await?
+        };
         let (membership, profile) = organization
-            .change_email_in_transaction(&mut tx, context, user, if_match, email)
+            .change_email_in_transaction(&mut tx, context, user, if_match, email, changes)
             .await?;
         let member = hydrate_member_in_transaction(
             &mut tx,
@@ -1999,15 +2000,13 @@ impl UserDirectory {
     ) -> Result<ListedOrganizationMember, Error> {
         let organization = OrganizationModule::new(self.database.clone())
             .with_directory_provisioning(self.directory_provisioning);
-        if changes == ProfileNameChanges::Off {
-            organization.inspect_current_membership(actor).await?;
-            return Err(Error::Organization(
-                coral_workspace::Error::ProfileNameChangesOff,
-            ));
-        }
-        let mut tx = self.database.begin().await?;
+        let mut tx = if changes == ProfileNameChanges::Off {
+            self.database.begin_read_snapshot().await?
+        } else {
+            self.database.begin().await?
+        };
         let (membership, profile) = organization
-            .set_own_profile_name_in_transaction(&mut tx, actor, display_name)
+            .set_own_profile_name_in_transaction(&mut tx, actor, display_name, changes)
             .await?;
         let member = hydrate_member_in_transaction(
             &mut tx,
@@ -2120,18 +2119,15 @@ impl UserDirectory {
             query.can_resend_invitation,
         );
         let next_after = items.last().filter(|_| has_more).map(|item| {
-            let joined =
-                if built_in_sign_in || invite_mode == coral_workspace::InviteMode::CredentialLink {
+            let joined = match (built_in_sign_in, invite_mode) {
+                (true, _) | (_, coral_workspace::InviteMode::CredentialLink) => {
                     item.has_sign_in_credential
-                } else {
-                    match invite_mode {
-                        coral_workspace::InviteMode::IdentityProvider => {
-                            item.has_user_identifier || query.active_in_directory(&item.profile)
-                        }
-                        coral_workspace::InviteMode::None
-                        | coral_workspace::InviteMode::CredentialLink => item.has_user_identifier,
-                    }
-                };
+                }
+                (false, coral_workspace::InviteMode::IdentityProvider) => {
+                    item.has_user_identifier || query.active_in_directory(&item.profile)
+                }
+                (false, coral_workspace::InviteMode::None) => item.has_user_identifier,
+            };
             let state = coral_workspace::OrganizationMemberState::classify(
                 !item.membership.enabled(),
                 joined,

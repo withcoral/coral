@@ -1345,25 +1345,21 @@ async fn link_directory_id(
     at: i64,
 ) {
     let mut tx = db.begin().await.unwrap();
-    UserDirectory::set_directory_identifier_in_transaction(
-        &mut tx,
-        user,
-        kind,
-        val,
-        UnixNanos::new(at),
-    )
-    .await
-    .unwrap();
+    let t = UnixNanos::new(at);
+    UserDirectory::set_directory_identifier_in_transaction(&mut tx, user, kind, val, t)
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
 }
 
 // Catches: `UserDirectory` failing to hydrate `is_directory_managed` or
-// `is_last_enabled_owner` across list/query/inspect/mutations, or misclassifying
-// Built-in Sign-in state under `InviteMode::None`.
+// `is_last_enabled_owner` across list/query/inspect/mutations, allowing
+// `EmailChanges::Off` / `ProfileNameChanges::Off`, ignoring `signs_in` in
+// `capabilities`, or misclassifying Built-in Sign-in state under `InviteMode::None`.
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
-    reason = "verifies capability hydration, mutations, and Built-in InviteMode::None state filtering"
+    reason = "verifies capability hydration, policy refusals, and Built-in InviteMode::None state filtering"
 )]
 async fn organization_member_capability_hydration_and_built_in_none_state_filter() {
     use crate::{DirectoryIdentifierKind as DirKind, OrganizationMemberCapabilityContext as Ctx};
@@ -1413,28 +1409,42 @@ async fn organization_member_capability_hydration_and_built_in_none_state_filter
             .find(|i| i.membership.user_id() == id)
             .unwrap()
     };
-    let bi = Ctx {
-        signs_in: true,
-        built_in_sign_in: true,
+    let ctx = |signs_in, built_in_sign_in| Ctx {
+        signs_in,
+        built_in_sign_in,
     };
-    let caps = |m: &ListedOrganizationMember| {
-        let c = m.capabilities(bi);
+    let bi = ctx(true, true);
+    let caps = |m: &ListedOrganizationMember, c: Ctx| {
+        let f = m.capabilities(c);
         [
-            c.can_change_password,
-            c.can_change_profile_name,
-            c.can_make_credential_link,
-            c.can_change_email,
-            c.can_remove,
+            f.can_change_password,
+            f.can_change_profile_name,
+            f.can_make_credential_link,
+            f.can_change_email,
+            f.can_remove,
         ]
     };
-    assert_eq!(caps(by_id(&owner_id)), [true, true, false, true, false]);
-    assert_eq!(caps(by_id(&local)), [true, true, true, true, true]);
-    assert_eq!(caps(by_id(&dir_on)), [true, false, true, false, false]);
-    assert_eq!(caps(by_id(&dir_off)), [true, false, false, false, true]);
+    assert_eq!(caps(by_id(&owner_id), bi), [true, true, false, true, false]);
+    assert_eq!(caps(by_id(&local), bi), [true, true, true, true, true]);
+    assert_eq!(
+        caps(by_id(&local), ctx(true, false)),
+        [false, false, true, false, true]
+    );
+    assert_eq!(
+        caps(by_id(&local), ctx(false, true)),
+        [false, false, false, false, true]
+    );
+    assert_eq!(caps(by_id(&dir_on), bi), [true, false, true, false, false]);
+    assert_eq!(caps(by_id(&dir_off), bi), [true, false, false, false, true]);
 
     let dir_actor =
         AuthenticatedUser::organization_member(dir_on.clone(), OrganizationRole::Member);
-    let loc_actor = AuthenticatedUser::organization_member(local.clone(), OrganizationRole::Member);
+    assert!(
+        cfg.inspect_current_organization_membership(&owner)
+            .await
+            .unwrap()
+            .is_last_enabled_owner
+    );
     assert_eq!(
         cfg.inspect_current_organization_membership(&dir_actor)
             .await
@@ -1442,26 +1452,61 @@ async fn organization_member_capability_hydration_and_built_in_none_state_filter
         *by_id(&dir_on)
     );
     let c30 = change(owner.clone(), 30, '2');
+    let email_off = cfg
+        .change_email(
+            &c30,
+            &local,
+            &IfMatch::any(),
+            "no@x.test",
+            EmailChanges::Off,
+        )
+        .await;
+    assert!(matches!(
+        email_off,
+        Err(Error::Organization(Workspace::EmailChangesOff))
+    ));
+    let name_off = cfg
+        .set_own_profile_name(&owner, "No", ProfileNameChanges::Off)
+        .await;
+    assert!(matches!(
+        name_off,
+        Err(Error::Organization(Workspace::ProfileNameChangesOff))
+    ));
+
     let emailed = cfg
-        .change_email(&c30, &local, &IfMatch::any(), "l2@x.test", EmailChanges::On)
+        .change_email(
+            &c30,
+            &owner_id,
+            &IfMatch::any(),
+            "o@x.test",
+            EmailChanges::On,
+        )
         .await
         .unwrap();
     let named = cfg
-        .set_own_profile_name(&loc_actor, "Local", ProfileNameChanges::On)
+        .set_own_profile_name(&owner, "Sole Owner", ProfileNameChanges::On)
         .await
         .unwrap();
+    assert!(emailed.is_last_enabled_owner && named.is_last_enabled_owner);
+    assert!(!emailed.is_directory_managed && !named.is_directory_managed);
     let c31 = change(owner.clone(), 31, '3');
     let promoted = cfg
         .set_organization_membership_role(&c31, &dir_on, &IfMatch::any(), OrganizationRole::Owner)
         .await
         .unwrap();
-    assert!(!emailed.is_directory_managed && !named.is_directory_managed);
     assert_eq!(
         (
             promoted.is_directory_managed,
+            promoted.is_last_enabled_owner,
             promoted.capabilities(bi).can_remove
         ),
-        (true, false)
+        (true, false, false)
+    );
+    assert!(
+        !cfg.inspect_current_organization_membership(&owner)
+            .await
+            .unwrap()
+            .is_last_enabled_owner
     );
 
     let uncfg = base_dir

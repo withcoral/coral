@@ -331,27 +331,26 @@ impl OrganizationModule {
         email: &str,
         changes: EmailChanges,
     ) -> Result<(OrganizationMembership, crate::UserProfile), Error> {
-        if changes == EmailChanges::Off {
-            self.check_owner(context.actor()).await?;
-            return Err(Error::EmailChangesOff);
-        }
-        let mut tx = self.database.begin().await?;
+        let mut tx = if changes == EmailChanges::Off {
+            self.database.begin_read_snapshot().await?
+        } else {
+            self.database.begin().await?
+        };
         let updated = self
-            .change_email_in_transaction(&mut tx, context, user, if_match, email)
+            .change_email_in_transaction(&mut tx, context, user, if_match, email, changes)
             .await?;
         tx.commit().await?;
         Ok(updated)
     }
 
-    /// Changes `user`'s email inside the caller's transaction when email
-    /// changes are enabled, returning the updated Membership and safe profile
-    /// from the same transaction.
-    ///
-    /// Callers must check [`EmailChanges`] beforehand.
+    /// Changes `user`'s email inside the caller's transaction when `changes`
+    /// allows it, returning the updated Membership and safe profile from the
+    /// same transaction.
     ///
     /// # Errors
     /// Denies a caller who is not a current enabled Owner, refuses with
-    /// [`Error::InvalidInput`], [`Error::OrganizationMembershipNotFound`],
+    /// [`Error::EmailChangesOff`], [`Error::InvalidInput`],
+    /// [`Error::OrganizationMembershipNotFound`],
     /// [`Error::OrganizationAuthorityConflict`],
     /// [`Error::ProfileManagedByDirectory`], and [`Error::EmailHeld`]; never
     /// commits independently.
@@ -362,7 +361,12 @@ impl OrganizationModule {
         user: &UserId,
         if_match: &IfMatch,
         email: &str,
+        changes: EmailChanges,
     ) -> Result<(OrganizationMembership, crate::UserProfile), Error> {
+        if changes == EmailChanges::Off {
+            require_owner(tx, context.actor()).await?;
+            return Err(Error::EmailChangesOff);
+        }
         repository::hold_administration(tx).await?;
         require_owner(tx, context.actor()).await?;
         let email = OwnerEmail::parse(email)?;

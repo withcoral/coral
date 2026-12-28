@@ -399,27 +399,26 @@ impl OrganizationModule {
         display_name: &str,
         changes: crate::ProfileNameChanges,
     ) -> Result<(crate::OrganizationMembership, UserProfile), Error> {
-        if changes == crate::ProfileNameChanges::Off {
-            self.inspect_current_membership(actor).await?;
-            return Err(Error::ProfileNameChangesOff);
-        }
-        let mut tx = self.database.begin().await?;
+        let mut tx = if changes == crate::ProfileNameChanges::Off {
+            self.database.begin_read_snapshot().await?
+        } else {
+            self.database.begin().await?
+        };
         let updated = self
-            .set_own_profile_name_in_transaction(&mut tx, actor, display_name)
+            .set_own_profile_name_in_transaction(&mut tx, actor, display_name, changes)
             .await?;
         tx.commit().await?;
         Ok(updated)
     }
 
     /// Sets the requesting User's own profile name inside the caller's
-    /// transaction when profile name changes are enabled, returning their
-    /// current Membership and updated profile from the same transaction.
-    ///
-    /// Callers must check [`crate::ProfileNameChanges`] beforehand.
+    /// transaction when `changes` allows it, returning their current
+    /// Membership and updated profile from the same transaction.
     ///
     /// # Errors
     /// Denies absent or disabled Organization Membership with
-    /// [`Error::PermissionDenied`], refuses with
+    /// [`Error::PermissionDenied`], refuses with [`Error::ProfileNameChangesOff`]
+    /// when `changes` is [`crate::ProfileNameChanges::Off`], refuses with
     /// [`Error::ProfileManagedByDirectory`] when Directory provisioning is
     /// configured and the caller holds a Directory identifier, and rejects
     /// invalid names with [`Error::InvalidInput`]; never commits independently.
@@ -428,7 +427,12 @@ impl OrganizationModule {
         tx: &mut Transaction<'_>,
         actor: &AuthenticatedUser,
         display_name: &str,
+        changes: crate::ProfileNameChanges,
     ) -> Result<(crate::OrganizationMembership, UserProfile), Error> {
+        if changes == crate::ProfileNameChanges::Off {
+            let _ = Self::inspect_current_membership_in_transaction(tx, actor).await?;
+            return Err(Error::ProfileNameChangesOff);
+        }
         crate::organization::hold_administration(tx).await?;
         let membership = crate::organization::hold_enabled_membership(tx, actor.user_id()).await?;
         if self

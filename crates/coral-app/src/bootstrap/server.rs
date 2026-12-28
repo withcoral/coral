@@ -1343,17 +1343,19 @@ mod tests {
             .unwrap()
             .block_on(async {
                 use coral_auth::{DirectoryIdentifierKind as DirKind, UserDirectory};
-                use coral_db::{Clock as _, SystemClock, UnixNanos};
+                use coral_db::{Clock as _, UnixNanos};
                 use coral_grpc::coral::management::v1::{
                     GetCurrentOrganizationMembershipRequest as OwnReq,
                     organization_membership_service_client::OrganizationMembershipServiceClient as Client,
                 };
+                use coral_test_support::ManualClock;
                 use coral_workspace::{
                     AuthenticatedUser, ChangeContext, DirectoryProvisioning as Prov, InviteMode,
                     OrganizationModule, OrganizationRole, TraceId, UserId,
                 };
                 use std::sync::Arc;
 
+                let clock = Arc::new(ManualClock::starting_at(UnixNanos::new(1_700_000_000_000_000_000)));
                 let prov_cfg = format!("[auth.provisioning]\nmode = 'test-directory'\ntoken_env = '{PROV_TOKEN_ENV}'\n");
                 let auth_base = "[listeners.web]\npublic_url = 'https://reef.example.test'\n\
                                  [listeners.mcp]\npublic_url = 'https://mcp.example.test'\n\
@@ -1376,11 +1378,11 @@ mod tests {
                         std::fs::write(dir.path().join("session.key"), coral_test_support::p256_pkcs8()).unwrap();
                     }
                     coral_test_support::write_server_config(dir.path(), &cfg);
-                    let prep = ServerBuilder::new().with_config_dir(dir.path()).with_extensions(extensions()).prepare().await.unwrap();
+                    let prep = ServerBuilder::new().with_config_dir(dir.path()).with_clock(clock.clone()).with_extensions(extensions()).prepare().await.unwrap();
                     let auth = prep.serve_settings().unwrap().take_session_auth();
                     let owner_id = UserId::parse("dir-owner").unwrap();
                     let token = auth.as_ref().map(|a| {
-                        a.session_tokens.issue_access_token(owner_id.as_str(), "test", "reef", SystemClock.now()).unwrap().access_token
+                        a.session_tokens.issue_access_token(owner_id.as_str(), "test", "reef", clock.now()).unwrap().access_token
                     });
                     let comp = prep.compose(auth).await.unwrap();
                     assert_eq!((comp.private_listeners.built_in_sign_in, comp.private_listeners.invite_mode), (want_bi, want_inv), "{label}");

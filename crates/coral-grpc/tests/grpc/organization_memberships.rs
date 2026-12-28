@@ -2176,6 +2176,7 @@ async fn built_in_with_directory_provisioning_decouples_mutations_enforces_locks
     let noop = set_role_call(&mut org, &owner, o_name, "1", WireRole::Owner).await;
     assert_eq!(caps(&noop), [true, true, true, true, false].map(Some));
 
+    let before_dir = current_own(&mut org, &dir_tok).await;
     let locked_email = change_email_call(&mut org, &owner, &dir_name, "1", "no@x.test")
         .await
         .unwrap_err();
@@ -2183,6 +2184,7 @@ async fn built_in_with_directory_provisioning_decouples_mutations_enforces_locks
     assert_precondition(&locked_email, "PROFILE_MANAGED_BY_DIRECTORY");
     assert_precondition(&locked_name, "PROFILE_MANAGED_BY_DIRECTORY");
     let dir_own = current_own(&mut org, &dir_tok).await;
+    assert_eq!(dir_own, before_dir);
     assert_eq!(caps(&dir_own), [true, false, true, false, false].map(Some));
 
     let promoted = set_role_call(&mut org, &owner, &dir_name, "1", WireRole::Owner).await;
@@ -2197,6 +2199,11 @@ async fn built_in_with_directory_provisioning_decouples_mutations_enforces_locks
         .await
         .unwrap_err();
     assert_precondition(&del_err, "DIRECTORY_MANAGED_USER_ACTIVE");
+    assert!(
+        current_memberships(&mut org, &owner)
+            .await
+            .contains(&promoted)
+    );
 
     let suspended = coral_test_support::set_upstream_disabled(&db, &dir_u, true).await;
     let listed = current_memberships(&mut org, &owner).await;

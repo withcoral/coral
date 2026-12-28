@@ -57,11 +57,8 @@ fn people_error(error: coral_administration::PeopleError) -> Status {
 }
 
 impl GrpcServices {
-    fn capability_context(&self) -> OrganizationMemberCapabilityContext {
-        OrganizationMemberCapabilityContext {
-            signs_in: self.context.authentication.signs_in(),
-            built_in_sign_in: self.context.built_in_sign_in,
-        }
+    fn built_in_sign_in_active(&self) -> bool {
+        self.context.authentication.signs_in() && self.context.built_in_sign_in
     }
 
     fn project_membership(
@@ -69,7 +66,10 @@ impl GrpcServices {
         listed: ListedOrganizationMember,
         include_directory_flags: bool,
     ) -> wire::OrganizationMembership {
-        let capabilities = listed.capabilities(self.capability_context());
+        let capabilities = listed.capabilities(OrganizationMemberCapabilityContext {
+            signs_in: self.context.authentication.signs_in(),
+            built_in_sign_in: self.context.built_in_sign_in,
+        });
         let ListedOrganizationMember {
             membership,
             profile: user_profile,
@@ -275,12 +275,13 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
             state: state_filter,
             query: text_query,
         };
+        let built_in_sign_in = self.built_in_sign_in_active();
         let page = self
             .user_directory
             .list_organization_memberships_query(
                 &actor,
                 self.context.invite_mode,
-                self.context.built_in_sign_in,
+                built_in_sign_in,
                 &query,
             )
             .await
@@ -309,7 +310,7 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
             memberships,
             next_page_token,
             invite_mode: invite_mode(self.context.invite_mode).into(),
-            can_change_email: self.context.built_in_sign_in,
+            can_change_email: built_in_sign_in,
             can_resend_invitation,
             applied_order: wire_order.into(),
         }))
@@ -399,7 +400,7 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
                 &user,
                 &if_match,
                 &input.email,
-                EmailChanges::for_built_in_sign_in(self.context.built_in_sign_in),
+                EmailChanges::for_built_in_sign_in(self.built_in_sign_in_active()),
             )
             .await
             .map_err(auth_error)?;
@@ -417,7 +418,7 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
             .set_own_profile_name(
                 &actor,
                 &input.display_name,
-                ProfileNameChanges::for_built_in_sign_in(self.context.built_in_sign_in),
+                ProfileNameChanges::for_built_in_sign_in(self.built_in_sign_in_active()),
             )
             .await
             .map_err(auth_error)?;
