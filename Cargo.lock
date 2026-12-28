@@ -1538,11 +1538,15 @@ name = "coral-ee-scim"
 version = "1.19.0"
 dependencies = [
  "axum",
+ "chrono",
+ "coral-administration",
+ "coral-auth",
  "coral-db",
  "coral-edition",
  "coral-provisioning",
  "coral-telemetry",
  "coral-test-support",
+ "coral-workspace",
  "http-body",
  "serde",
  "serde_json",

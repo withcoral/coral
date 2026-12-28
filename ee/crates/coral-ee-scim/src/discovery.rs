@@ -11,13 +11,12 @@ use axum::routing::get;
 use serde::Serialize;
 
 use crate::ScimState;
-use crate::protocol::{ListResponse, ScimError, ScimJson, ScimPath};
+use crate::protocol::{ListResponse, ScimError, ScimJson, ScimPath, USER_SCHEMA as USER_SCHEMA_ID};
 
 const SERVICE_PROVIDER_CONFIG_SCHEMA: &str =
     "urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig";
 const SCHEMA_SCHEMA: &str = "urn:ietf:params:scim:schemas:core:2.0:Schema";
 const RESOURCE_TYPE_SCHEMA: &str = "urn:ietf:params:scim:schemas:core:2.0:ResourceType";
-const USER_SCHEMA_ID: &str = "urn:ietf:params:scim:schemas:core:2.0:User";
 const USER_RESOURCE_TYPE_ID: &str = "User";
 const FILTER_MAX_RESULTS: usize = 200;
 

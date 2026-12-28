@@ -19,16 +19,21 @@ use axum::http::header::{self, HeaderName};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::any;
-use coral_db::UnixNanos;
+use coral_administration::{
+    DirectoryLinkMapping, DirectoryProvisioningWorkflow, DirectorySignInTarget,
+};
+use coral_db::{Clock, UnixNanos};
 use coral_edition::{EditionCheck, EnterpriseFeature, EnterpriseFeatureId};
 use coral_provisioning::{
-    ProvisioningCredentials, ProvisioningEnvironment, ProvisioningMode, ProvisioningModeFactory,
-    ProvisioningModeName, ProvisioningSettings, SettingError,
+    DirectoryLinkAttribute, ProvisioningCredentials, ProvisioningEnvironment, ProvisioningMode,
+    ProvisioningModeFactory, ProvisioningModeName, ProvisioningSettings, ProvisioningSignInTarget,
+    SettingError,
 };
 use url::Url;
 
 mod discovery;
 pub mod protocol;
+mod users;
 
 use protocol::{MAX_BODY_BYTES, ScimError};
 
@@ -72,14 +77,38 @@ impl ProvisioningModeFactory for ScimProvisioningFactory {
         environment: ProvisioningEnvironment,
     ) -> Result<Arc<dyn ProvisioningMode>, SettingError> {
         self.validate(settings)?;
+        let link_mapping = build_link_mapping(environment.link_by, environment.sign_in_target);
+        let workflow = DirectoryProvisioningWorkflow::new(environment.database)
+            .with_link_mapping(link_mapping);
         Ok(Arc::new(ScimProvisioningMode {
             state: ScimState {
                 edition: self.edition.clone(),
                 credentials: environment.credentials,
                 scim_base_url: scim_base_url(&environment.coral_url),
+                workflow,
+                clock: environment.clock,
             },
         }))
     }
+}
+
+fn build_link_mapping(
+    link_by: Option<DirectoryLinkAttribute>,
+    sign_in_target: Option<ProvisioningSignInTarget>,
+) -> Option<DirectoryLinkMapping> {
+    let (Some(link_by), Some(target)) = (link_by, sign_in_target) else {
+        return None;
+    };
+    let target = match target {
+        ProvisioningSignInTarget::OidcSubject { issuer } => {
+            DirectorySignInTarget::OidcSubject { issuer }
+        }
+        ProvisioningSignInTarget::NameId => DirectorySignInTarget::NameId,
+    };
+    Some(DirectoryLinkMapping {
+        directory_kind: link_by.into_directory_identifier_kind(),
+        target,
+    })
 }
 
 #[derive(Clone)]
@@ -87,6 +116,8 @@ pub(crate) struct ScimState {
     edition: EditionCheck,
     credentials: ProvisioningCredentials,
     scim_base_url: String,
+    pub(crate) workflow: DirectoryProvisioningWorkflow,
+    pub(crate) clock: Arc<dyn Clock>,
 }
 
 impl ScimState {
@@ -105,7 +136,10 @@ struct ScimProvisioningMode {
 
 impl ProvisioningMode for ScimProvisioningMode {
     fn router(&self) -> Router {
-        scim_router(self.state.clone(), discovery::routes())
+        scim_router(
+            self.state.clone(),
+            discovery::routes().merge(users::routes()),
+        )
     }
 
     fn started(&self, _now: UnixNanos) {
