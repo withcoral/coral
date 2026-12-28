@@ -9,7 +9,7 @@ use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::http::{HeaderValue, Method, Request, StatusCode, header};
 use axum::routing::{get, post};
-use coral_db::UnixNanos;
+use coral_db::{Clock as _, UnixNanos};
 use coral_edition::test_fixtures::SwitchedEdition;
 use coral_edition::{CloudEdition, Edition, EditionCheck, EditionSource};
 use coral_provisioning::{
@@ -188,6 +188,18 @@ impl ScimHarness {
         scim_json_body(
             self.send_json(Method::PUT, &format!("/scim/v2/Users/{id}"), body)
                 .await,
+        )
+        .await
+    }
+
+    async fn delete_user(&self, id: &str) -> axum::response::Response {
+        self.send(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(format!("/scim/v2/Users/{id}"))
+                .header(header::AUTHORIZATION, format!("Bearer {TOKEN_A}"))
+                .body(Body::empty())
+                .unwrap(),
         )
         .await
     }
@@ -1667,6 +1679,297 @@ async fn users_post_rejects_invalid_payloads_and_maps_uniqueness_conflicts_witho
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
+    reason = "table test covering GET /Users pagination, supported eq/and filters, contradictions, and 400 invalidFilter cases"
+)]
+async fn users_list_pagination_and_rfc7644_filters_cover_supported_and_rejected_cases() {
+    use coral_workspace::OrganizationRole;
+
+    let harness = ScimHarness::new("https://auth.example.test", &[TOKEN_A]).await;
+    harness.switch.set(Edition::Enterprise);
+    // Non-Directory Owner must never appear in SCIM /Users list.
+    let _owner = coral_test_support::provision_user(
+        harness.db.database(),
+        "user:owner",
+        OrganizationRole::Owner,
+    )
+    .await;
+
+    let mut created_ids = Vec::new();
+    for payload in [
+        json!({
+            "userName": "Ada@Example.Test",
+            "externalId": "Ext-Case",
+            "emails": [{ "value": "ada@example.test", "primary": true }],
+            "active": true
+        }),
+        json!({
+            "userName": "bea@example.test",
+            "externalId": "ext-bea",
+            "emails": [{ "value": "bea@example.test", "primary": true }],
+            "active": false
+        }),
+        json!({
+            "userName": "quote\"slash\\@example.test",
+            "externalId": "ext-cam",
+            "emails": [{ "value": "cam@example.test", "primary": true }],
+            "active": true
+        }),
+    ] {
+        let (status, _headers, created) = harness.post_user(&payload).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        created_ids.push(field(&created, "id").as_str().unwrap().to_owned());
+    }
+    let [ada_id, bea_id, cam_id] = <[String; 3]>::try_from(created_ids).unwrap();
+    let mut sorted_ids = vec![ada_id.clone(), bea_id.clone(), cam_id.clone()];
+    sorted_ids.sort();
+    let [first_sorted, second_sorted, _] = <[String; 3]>::try_from(sorted_ids.clone()).unwrap();
+
+    let list_ids = |json: &Value| -> Vec<String> {
+        field(json, "Resources")
+            .as_array()
+            .expect("Resources array")
+            .iter()
+            .map(|item| field(item, "id").as_str().unwrap().to_owned())
+            .collect()
+    };
+    let get_list = |query: &str| {
+        let uri = if query.is_empty() {
+            "/scim/v2/Users".to_owned()
+        } else {
+            format!("/scim/v2/Users?{query}")
+        };
+        let harness_ref = &harness;
+        async move { scim_json_body(harness_ref.get_authorized(&uri).await).await }
+    };
+
+    // Default pagination returns all 3 in UserId byte order.
+    let (status, _headers, all) = get_list("").await;
+    assert_eq!(status, StatusCode::OK, "{all}");
+    assert_eq!(
+        field(&all, "schemas"),
+        &json!(["urn:ietf:params:scim:api:messages:2.0:ListResponse"])
+    );
+    assert_eq!(field(&all, "totalResults"), 3);
+    assert_eq!(field(&all, "startIndex"), 1);
+    assert_eq!(field(&all, "itemsPerPage"), 3);
+    assert_eq!(list_ids(&all), sorted_ids);
+
+    // Offset, startIndex < 1 clamping, count=0 / negative clamping, and count capping.
+    let (status, _, page2) = get_list("startIndex=2&count=1").await;
+    assert_eq!(status, StatusCode::OK, "{page2}");
+    assert_eq!(field(&page2, "totalResults"), 3);
+    assert_eq!(field(&page2, "startIndex"), 2);
+    assert_eq!(field(&page2, "itemsPerPage"), 1);
+    assert_eq!(list_ids(&page2), vec![second_sorted]);
+
+    for query in ["startIndex=0&count=1", "startIndex=-5&count=1"] {
+        let (status, _, clamped) = get_list(query).await;
+        assert_eq!(status, StatusCode::OK, "{query}: {clamped}");
+        assert_eq!(field(&clamped, "startIndex"), 1, "{query}");
+        assert_eq!(list_ids(&clamped), vec![first_sorted.clone()], "{query}");
+    }
+    for query in ["count=0", "count=-3"] {
+        let (status, _, empty_page) = get_list(query).await;
+        assert_eq!(status, StatusCode::OK, "{query}: {empty_page}");
+        assert_eq!(field(&empty_page, "totalResults"), 3, "{query}");
+        assert_eq!(field(&empty_page, "itemsPerPage"), 0, "{query}");
+        assert_eq!(list_ids(&empty_page), Vec::<String>::new(), "{query}");
+    }
+    let (status, _, capped) = get_list("count=500").await;
+    assert_eq!(status, StatusCode::OK, "{capped}");
+    assert_eq!(field(&capped, "itemsPerPage"), 3);
+
+    // Invalid pagination query parameters -> 400 invalidValue.
+    for bad_query in [
+        "startIndex=abc",
+        "startIndex=",
+        "count=abc",
+        "count=",
+        "startIndex=1&startIndex=2",
+        "count=1&count=2",
+    ] {
+        let (status, _, json) = get_list(bad_query).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad_query}: {json}");
+        assert_scim_error(&json, "400", Some("invalidValue"));
+    }
+
+    // Supported filters: eq, parenthesized/top-level and, schema prefix, escapes, contradictions.
+    let mut active_true_ids = vec![ada_id.clone(), cam_id.clone()];
+    active_true_ids.sort();
+    let filter_cases: [(&str, String, Vec<String>); 22] = [
+        (
+            "userName_ci",
+            r#"userName eq "ada@example.test""#.into(),
+            vec![ada_id.clone()],
+        ),
+        (
+            "userName_upper_op",
+            r#"USERNAME EQ "ADA@EXAMPLE.TEST""#.into(),
+            vec![ada_id.clone()],
+        ),
+        (
+            "schema_prefixed_userName",
+            r#"urn:ietf:params:scim:schemas:core:2.0:User:userName eq "ada@example.test""#.into(),
+            vec![ada_id.clone()],
+        ),
+        (
+            "emails_value_ci",
+            r#"emails.value eq "BEA@EXAMPLE.TEST""#.into(),
+            vec![bea_id.clone()],
+        ),
+        (
+            "externalId_exact_hit",
+            r#"externalId eq "Ext-Case""#.into(),
+            vec![ada_id.clone()],
+        ),
+        (
+            "externalId_exact_miss_case",
+            r#"externalId eq "ext-case""#.into(),
+            vec![],
+        ),
+        (
+            "id_exact_hit",
+            format!(r#"id eq "{ada_id}""#),
+            vec![ada_id.clone()],
+        ),
+        ("id_non_uuid_miss", r#"id eq "not-a-uuid""#.into(), vec![]),
+        (
+            "active_true_bool",
+            "active eq true".into(),
+            active_true_ids.clone(),
+        ),
+        (
+            "active_false_bool",
+            "active eq false".into(),
+            vec![bea_id.clone()],
+        ),
+        (
+            "active_true_entra_str",
+            r#"active eq "True""#.into(),
+            active_true_ids,
+        ),
+        (
+            "active_false_entra_str",
+            r#"active eq "False""#.into(),
+            vec![bea_id.clone()],
+        ),
+        (
+            "parenthesized_and",
+            r#"(userName eq "ada@example.test") and (active eq true)"#.into(),
+            vec![ada_id.clone()],
+        ),
+        (
+            "escaped_string",
+            r#"userName eq "quote\"slash\\@example.test""#.into(),
+            vec![cam_id.clone()],
+        ),
+        (
+            "consistent_duplicate_and",
+            r#"userName eq "ada@example.test" and userName eq "ADA@EXAMPLE.TEST""#.into(),
+            vec![ada_id.clone()],
+        ),
+        (
+            "contradiction_id",
+            format!(r#"id eq "{ada_id}" and id eq "{bea_id}""#),
+            vec![],
+        ),
+        (
+            "contradiction_active",
+            "active eq true and active eq false".into(),
+            vec![],
+        ),
+        (
+            "contradiction_external_id_case",
+            r#"externalId eq "Ext-Case" and externalId eq "ext-case""#.into(),
+            vec![],
+        ),
+        (
+            "nul_byte_user_name",
+            r#"userName eq "ada\u0000""#.into(),
+            vec![],
+        ),
+        (
+            "nul_byte_email",
+            r#"emails.value eq "ada\u0000@example.test""#.into(),
+            vec![],
+        ),
+        (
+            "nul_byte_external_id",
+            r#"externalId eq "Ext-Case\u0000""#.into(),
+            vec![],
+        ),
+        ("nul_byte_id", r#"id eq "id\u0000""#.into(), vec![]),
+    ];
+    for (case, filter_expr, expected_ids) in filter_cases {
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("filter", &filter_expr)
+            .finish();
+        let (status, _, json) = get_list(&query).await;
+        assert_eq!(status, StatusCode::OK, "{case} ({filter_expr}): {json}");
+        assert_eq!(
+            field(&json, "totalResults"),
+            expected_ids.len(),
+            "{case}: {json}"
+        );
+        assert_eq!(list_ids(&json), expected_ids, "{case}: {json}");
+    }
+
+    // Unsupported operators, unsupported attributes, wrong value types, and syntax errors -> 400 invalidFilter.
+    let deep_parens = format!("{}active eq true{}", "(".repeat(40), ")".repeat(40));
+    let bad_filters: [(&str, &str); 26] = [
+        ("empty", ""),
+        ("whitespace", "   "),
+        ("op_ne", r#"userName ne "ada@example.test""#),
+        ("op_co", r#"userName co "ada""#),
+        ("op_sw", r#"userName sw "ada""#),
+        ("op_ew", r#"userName ew "test""#),
+        ("op_pr", "userName pr"),
+        ("op_gt", r#"userName gt "a""#),
+        ("op_ge", r#"userName ge "a""#),
+        ("op_lt", r#"userName lt "z""#),
+        ("op_le", r#"userName le "z""#),
+        ("op_or", r#"userName eq "a" or active eq true"#),
+        ("op_not", "not (active eq true)"),
+        ("value_path", r#"emails[type eq "work"]"#),
+        ("unsupported_attr_displayName", r#"displayName eq "Ada""#),
+        ("unsupported_attr_groups", r#"groups.display eq "Eng""#),
+        (
+            "unsupported_schema_prefix",
+            r#"urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department eq "Eng""#,
+        ),
+        ("non_string_for_userName", "userName eq true"),
+        ("non_string_for_id", "id eq 123"),
+        ("invalid_active_value", r#"active eq "maybe""#),
+        ("unclosed_paren", r#"(userName eq "a""#),
+        ("extra_close_paren", r#"userName eq "a")"#),
+        ("trailing_and", r#"userName eq "a" and"#),
+        (
+            "contradiction_followed_by_invalid",
+            r#"id eq "a" and id eq "b" and displayName eq "x""#,
+        ),
+        (
+            "nul_byte_followed_by_invalid",
+            r#"userName eq "ada\u0000" and displayName eq "x""#,
+        ),
+        ("excessive_nesting", &deep_parens),
+    ];
+    for (case, filter_expr) in bad_filters {
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("filter", filter_expr)
+            .finish();
+        let (status, _, json) = get_list(&query).await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "{case} ({filter_expr}): {json}"
+        );
+        assert_scim_error(&json, "400", Some("invalidFilter"));
+    }
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
     reason = "covers PUT /Users/{id} replacement, mutability, 404/never-adopt, 409 uniqueness, and lifecycle method"
 )]
 async fn users_put_replaces_attributes_checks_mutability_never_adopts_and_records_put_event() {
@@ -1905,4 +2208,486 @@ async fn users_put_replaces_attributes_checks_mutability_never_adopts_and_record
         }),
         "expected SCIM PUT lifecycle event: {events:?}"
     );
+}
+
+#[tokio::test]
+async fn users_list_enforces_default_100_and_max_200_count_caps() {
+    use coral_administration::{
+        DirectoryProvisioningWorkflow, DirectoryRequestContext, DirectoryUserInput,
+    };
+    use coral_workspace::TraceId;
+
+    let harness = ScimHarness::new("https://auth.example.test", &[TOKEN_A]).await;
+    harness.switch.set(Edition::Enterprise);
+    let workflow = DirectoryProvisioningWorkflow::new(harness.db.database());
+    let trace_id = TraceId::current_or_new();
+    let ctx = DirectoryRequestContext {
+        channel: "scim",
+        request_method: Some("POST"),
+        occurred_at: harness.clock.now(),
+        trace_id: &trace_id,
+    };
+    for i in 0..205 {
+        let email = format!("user-{i:03}@example.test");
+        workflow
+            .create_user(
+                DirectoryUserInput {
+                    user_name: &email,
+                    external_id: None,
+                    display_name: None,
+                    given_name: None,
+                    family_name: None,
+                    email: Some(&email),
+                    active: true,
+                },
+                ctx,
+            )
+            .await
+            .unwrap();
+    }
+
+    let (status, _, default_page) =
+        scim_json_body(harness.get_authorized("/scim/v2/Users").await).await;
+    assert_eq!(status, StatusCode::OK, "{default_page}");
+    assert_eq!(field(&default_page, "totalResults"), 205);
+    assert_eq!(field(&default_page, "startIndex"), 1);
+    assert_eq!(field(&default_page, "itemsPerPage"), 100);
+    assert_eq!(
+        field(&default_page, "Resources").as_array().unwrap().len(),
+        100
+    );
+
+    let (status, _, capped_page) =
+        scim_json_body(harness.get_authorized("/scim/v2/Users?count=500").await).await;
+    assert_eq!(status, StatusCode::OK, "{capped_page}");
+    assert_eq!(field(&capped_page, "totalResults"), 205);
+    assert_eq!(field(&capped_page, "startIndex"), 1);
+    assert_eq!(field(&capped_page, "itemsPerPage"), 200);
+    assert_eq!(
+        field(&capped_page, "Resources").as_array().unwrap().len(),
+        200
+    );
+
+    let (status, _, tail_page) = scim_json_body(
+        harness
+            .get_authorized("/scim/v2/Users?startIndex=201&count=50")
+            .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{tail_page}");
+    assert_eq!(field(&tail_page, "totalResults"), 205);
+    assert_eq!(field(&tail_page, "startIndex"), 201);
+    assert_eq!(field(&tail_page, "itemsPerPage"), 5);
+    assert_eq!(field(&tail_page, "Resources").as_array().unwrap().len(), 5);
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies DELETE suspension, readable active: false, Owner-removed 404s, and POST re-add onto preserved UserId"
+)]
+async fn users_delete_suspends_keeps_readable_and_owner_removed_readds_on_preserved_id() {
+    use std::time::Duration;
+
+    use coral_administration::AccessLifecycleModule;
+    use coral_workspace::{
+        DirectoryProvisioning, IfMatch, OrganizationModule, OrganizationRole, UserId,
+        WorkspaceModule,
+    };
+
+    let harness = ScimHarness::new("https://auth.example.test", &[TOKEN_A]).await;
+    harness.switch.set(Edition::Enterprise);
+    let db = harness.db.database();
+    let owner =
+        coral_test_support::provision_user(db.clone(), "user:owner", OrganizationRole::Owner).await;
+
+    let (status, _, created) = harness
+        .post_user(&json!({
+            "userName": "ada@example.test",
+            "externalId": "ext-ada",
+            "displayName": "Ada Lovelace",
+            "emails": [{ "value": "ada@example.test", "primary": true }],
+            "active": true
+        }))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let ada_id = field(&created, "id").as_str().unwrap().to_owned();
+    let ada_user_id = UserId::parse(&ada_id).unwrap();
+
+    // DELETE suspends Ada (204 No Content) while leaving GET /Users/{id} readable with active: false.
+    harness.clock.advance(Duration::from_secs(30));
+    let response = harness.delete_user(&ada_id).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let body = to_bytes(response.into_body(), 1024).await.unwrap();
+    assert!(body.is_empty());
+
+    let (status, _, fetched) = scim_json_body(
+        harness
+            .get_authorized(&format!("/scim/v2/Users/{ada_id}"))
+            .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{fetched}");
+    assert_eq!(field(&fetched, "id"), ada_id.as_str());
+    assert_eq!(field(&fetched, "active"), false);
+
+    // Second DELETE is idempotent (204). Unknown / non-Directory DELETE returns 404.
+    assert_eq!(
+        harness.delete_user(&ada_id).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    for missing in [
+        "00000000-0000-4000-8000-000000000099",
+        owner.user_id().as_str(),
+    ] {
+        let (status, _, json) = scim_json_body(harness.delete_user(missing).await).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{missing}: {json}");
+        assert_scim_error(&json, "404", None);
+    }
+
+    let events = OrganizationModule::new(db.clone())
+        .list_lifecycle_events(&owner)
+        .await
+        .unwrap();
+    assert!(
+        events.iter().any(|event| {
+            event.target_user_id == ada_user_id
+                && event.action.channel() == Some("scim")
+                && event.action.request_method() == Some("DELETE")
+        }),
+        "expected SCIM DELETE lifecycle event: {events:?}"
+    );
+
+    // Organization Owner removes suspended Ada (removed = 1).
+    harness.clock.advance(Duration::from_secs(10));
+    AccessLifecycleModule::new(db.clone(), WorkspaceModule::new(db.clone()))
+        .with_directory_provisioning(DirectoryProvisioning::Configured)
+        .remove_organization_member(
+            &coral_test_support::change(owner.clone(), harness.clock.now().get(), '4'),
+            &ada_user_id,
+            &IfMatch::any(),
+            None,
+        )
+        .await
+        .unwrap();
+
+    // Owner-removed User returns 404 on GET/PUT/DELETE and is omitted from GET /Users.
+    let (status, _, get_404) = scim_json_body(
+        harness
+            .get_authorized(&format!("/scim/v2/Users/{ada_id}"))
+            .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{get_404}");
+    let (status, _, put_404) = harness
+        .put_user(
+            &ada_id,
+            &json!({
+                "userName": "ada@example.test",
+                "externalId": "ext-ada",
+                "emails": [{ "value": "ada@example.test" }]
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{put_404}");
+    let (status, _, del_404) = scim_json_body(harness.delete_user(&ada_id).await).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{del_404}");
+    let (status, _, listed) = scim_json_body(harness.get_authorized("/scim/v2/Users").await).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(field(&listed, "totalResults"), 0);
+
+    // Subsequent POST matching preserved identifier returns 201 Created on preserved UserId!
+    harness.clock.advance(Duration::from_secs(60));
+    let (status, headers, readded) = harness
+        .post_user(&json!({
+            "userName": "ada@example.test",
+            "externalId": "ext-ada",
+            "displayName": "Ada Returned",
+            "emails": [{ "value": "ada@example.test", "primary": true }],
+            "active": true
+        }))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{readded}");
+    assert_eq!(field(&readded, "id"), ada_id.as_str());
+    assert_eq!(field(&readded, "active"), true);
+    assert_eq!(field(&readded, "displayName"), "Ada Returned");
+    assert_eq!(
+        headers.get(header::LOCATION).and_then(|v| v.to_str().ok()),
+        Some(format!("https://auth.example.test/scim/v2/Users/{ada_id}").as_str())
+    );
+    let (status, _, fetched_again) = scim_json_body(
+        harness
+            .get_authorized(&format!("/scim/v2/Users/{ada_id}"))
+            .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{fetched_again}");
+    assert_eq!(field(&fetched_again, "id"), ada_id.as_str());
+}
+
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "re-executes this exact test in a child process so token_env can be supplied without mutating process environment"
+)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end AuthorizationServer + ScimProvisioningFactory test verifying live SwitchedEdition join enable/pause/resume"
+)]
+fn scim_authorization_server_end_to_end_sign_in_joins_when_enabled_and_pauses_when_disabled() {
+    const CHILD_MARKER: &str = "CORAL_SCIM_E2E_AUTH_TEST_CHILD";
+    const TOKEN_ENV: &str = "CORAL_TEST_SCIM_E2E_TOKEN";
+    const TEST_NAME: &str = "tests::scim_authorization_server_end_to_end_sign_in_joins_when_enabled_and_pauses_when_disabled";
+
+    if std::env::var_os(CHILD_MARKER).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args(["--exact", TEST_NAME, "--nocapture"])
+            .env(CHILD_MARKER, "1")
+            .env(TOKEN_ENV, TOKEN_A)
+            .output()
+            .expect("spawn child test process");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            stdout.contains("1 passed"),
+            "child process did not run {TEST_NAME}:\n{stdout}"
+        );
+        return;
+    }
+
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+            use sha2::{Digest as _, Sha256};
+
+            const CALLBACK: &str = "http://127.0.0.1:55557/callback";
+            const RESOURCE: &str = "https://resource.example.test";
+            const VERIFIER: &str = "scim-e2e-pkce-verifier-0123456789abcdefghijk";
+
+            let dir = tempfile::TempDir::new().unwrap();
+            std::fs::write(dir.path().join("session.key"), coral_test_support::p256_pkcs8())
+                .unwrap();
+            coral_test_support::write_server_config(
+                dir.path(),
+                &format!(
+                    "[listeners.auth]\nbind = '127.0.0.1:0'\npublic_url = 'http://localhost:9080'\n\
+                     [listeners.mcp]\npublic_url = 'https://mcp.example.test'\n\
+                     [listeners.web]\npublic_url = 'https://reef.example.test'\n\
+                     [auth]\nallowed_audiences = ['{RESOURCE}']\n\
+                     [auth.session]\nsigning_key_file = 'session.key'\n\
+                     [auth.provider]\nmode = 'test'\nsign_in_url = 'https://idp.example.test/start'\n\
+                     [auth.provisioning]\nmode = 'scim'\ntoken_env = '{TOKEN_ENV}'\nlink_by = 'external_id'\n"
+                ),
+            );
+
+            let switch = Arc::new(SwitchedEdition::default());
+            switch.set(Edition::Enterprise);
+            let check = EditionCheck::new(Arc::clone(&switch) as Arc<dyn EditionSource>);
+            let clock = Arc::new(ManualClock::starting_at(instant()));
+            let mut grpc = coral_app::ServerBuilder::ephemeral_grpc()
+                .with_config_dir(dir.path())
+                .with_clock(clock)
+                .with_extensions(coral_app::Extensions {
+                    edition: check.clone(),
+                    sign_in_modes: coral_sign_in::SignInModes::default()
+                        .with(Arc::new(coral_sign_in::testing::TestModeFactory)),
+                    provisioning_modes: coral_provisioning::ProvisioningModes::default()
+                        .with(Arc::new(ScimProvisioningFactory::new(check))),
+                    enterprise_features: coral_edition::EnterpriseFeatures::default()
+                        .with(SCIM_PROVISIONING),
+                    ..coral_app::Extensions::default()
+                })
+                .start()
+                .await
+                .unwrap();
+            let auth_server = grpc
+                .take_authorization_server()
+                .expect("authorization server")
+                .start()
+                .await
+                .unwrap();
+            let endpoint = auth_server.endpoint_uri().to_owned();
+            let http = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap();
+
+            let registered: Value = http
+                .post(format!("{endpoint}/oauth/register"))
+                .json(&json!({ "redirect_uris": [CALLBACK] }))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let client_id = registered
+                .get("client_id")
+                .and_then(Value::as_str)
+                .unwrap()
+                .to_owned();
+            let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(VERIFIER.as_bytes()));
+
+            let create_scim_user = |user_name: &str, ext_id: &str, email: &str| {
+                let http = http.clone();
+                let endpoint = endpoint.clone();
+                let payload = json!({
+                    "userName": user_name,
+                    "externalId": ext_id,
+                    "displayName": format!("SCIM {ext_id}"),
+                    "emails": [{ "value": email, "primary": true }],
+                    "active": true
+                });
+                async move {
+                    let resp = http
+                        .post(format!("{endpoint}/scim/v2/Users"))
+                        .bearer_auth(TOKEN_A)
+                        .header(reqwest::header::CONTENT_TYPE, SCIM_MEDIA_TYPE)
+                        .body(payload.to_string())
+                        .send()
+                        .await
+                        .unwrap();
+                    assert_eq!(resp.status(), reqwest::StatusCode::CREATED);
+                    let json: Value = resp.json().await.unwrap();
+                    field(&json, "id").as_str().unwrap().to_owned()
+                }
+            };
+
+            let cookie_pair = |resp: &reqwest::Response, prefix: &str| -> String {
+                resp.headers()
+                    .get_all(reqwest::header::SET_COOKIE)
+                    .iter()
+                    .filter_map(|v| v.to_str().ok().and_then(|s| s.split(';').next()))
+                    .find(|p| p.starts_with(prefix))
+                    .unwrap()
+                    .to_owned()
+            };
+            let redirect_param = |resp: &reqwest::Response, key: &str| -> String {
+                let loc = resp.headers().get(reqwest::header::LOCATION).unwrap();
+                Url::parse(loc.to_str().unwrap())
+                    .unwrap()
+                    .query_pairs()
+                    .find(|(k, _)| k == key)
+                    .unwrap()
+                    .1
+                    .into_owned()
+            };
+
+            let sign_in_as = |person: &str| {
+                let (http, endpoint, client_id, challenge, person) = (
+                    http.clone(),
+                    endpoint.clone(),
+                    client_id.clone(),
+                    challenge.clone(),
+                    person.to_owned(),
+                );
+                async move {
+                    let page = http
+                        .get(format!("{endpoint}/oauth/authorize"))
+                        .query(&[
+                            ("client_id", client_id.as_str()),
+                            ("redirect_uri", CALLBACK),
+                            ("response_type", "code"),
+                            ("code_challenge_method", "S256"),
+                            ("code_challenge", challenge.as_str()),
+                            ("resource", RESOURCE),
+                        ])
+                        .send()
+                        .await
+                        .unwrap();
+                    let approval_cookie = cookie_pair(&page, "coral_oauth_approval=");
+                    let html = page.text().await.unwrap();
+                    let ticket = html
+                        .split("name=\"ticket\" value=\"")
+                        .nth(1)
+                        .and_then(|tail| tail.split('"').next())
+                        .unwrap()
+                        .to_owned();
+                    let begin = http
+                        .post(format!("{endpoint}/oauth/authorize"))
+                        .header(reqwest::header::ORIGIN, "http://localhost:9080")
+                        .header(reqwest::header::COOKIE, &approval_cookie)
+                        .header(reqwest::header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                        .body(format!("ticket={ticket}&decision=continue"))
+                        .send()
+                        .await
+                        .unwrap();
+                    let sign_in = redirect_param(&begin, "sign_in");
+                    let sign_in_cookie = cookie_pair(&begin, "coral_oauth_signin_");
+                    let answer = http
+                        .get(format!("{endpoint}/auth/test/answer"))
+                        .header(reqwest::header::COOKIE, &sign_in_cookie)
+                        .query(&[("sign_in", sign_in.as_str()), ("person", person.as_str())])
+                        .send()
+                        .await
+                        .unwrap();
+                    let code = redirect_param(&answer, "code");
+                    let token_json: Value = http
+                        .post(format!("{endpoint}/oauth/token"))
+                        .form(&[
+                            ("grant_type", "authorization_code"),
+                            ("code", code.as_str()),
+                            ("client_id", client_id.as_str()),
+                            ("redirect_uri", CALLBACK),
+                            ("code_verifier", VERIFIER),
+                            ("resource", RESOURCE),
+                        ])
+                        .send()
+                        .await
+                        .unwrap()
+                        .json()
+                        .await
+                        .unwrap();
+                    let payload_b64 = token_json
+                        .get("access_token")
+                        .and_then(Value::as_str)
+                        .unwrap()
+                        .split('.')
+                        .nth(1)
+                        .unwrap();
+                    let claims: Value =
+                        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload_b64).unwrap())
+                            .unwrap();
+                    claims.get("sub").and_then(Value::as_str).unwrap().to_owned()
+                }
+            };
+
+            // 1. Enterprise enabled: POST /Users provisions Ada and Bea; Ada joins cleanly on sign-in.
+            let ada_id = create_scim_user("ada@example.test", "scim-e2e-ada", "ada@example.test").await;
+            let bea_id = create_scim_user("bea@example.test", "scim-e2e-bea", "bea@example.test").await;
+            assert_eq!(sign_in_as("scim-e2e-ada").await, ada_id);
+
+            // 2. Disable SCIM_PROVISIONING live via SwitchedEdition: SCIM endpoint refuses 403
+            //    and new Directory join for Bea pauses.
+            switch.set(Edition::Community);
+            assert!(!auth_server.is_provisioning_enabled());
+            let refused = http
+                .get(format!("{endpoint}/scim/v2/Users"))
+                .bearer_auth(TOKEN_A)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(refused.status(), reqwest::StatusCode::FORBIDDEN);
+            assert_ne!(sign_in_as("scim-e2e-bea").await, bea_id);
+
+            // 3. Re-enable live: Cam provisions and joins immediately; sign-in-first Dan adopts cleanly.
+            switch.set(Edition::Enterprise);
+            assert!(auth_server.is_provisioning_enabled());
+            let cam_id = create_scim_user("cam@example.test", "scim-e2e-cam", "cam@example.test").await;
+            assert_eq!(sign_in_as("scim-e2e-cam").await, cam_id);
+            let dan_sign_in_id = sign_in_as("scim-e2e-dan").await;
+            let dan_scim_id = create_scim_user("dan@example.test", "scim-e2e-dan", "dan@example.test").await;
+            assert_eq!(dan_scim_id, dan_sign_in_id);
+
+            auth_server.shutdown().await.unwrap();
+            grpc.shutdown().await.unwrap();
+        });
 }

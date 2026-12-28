@@ -118,6 +118,18 @@ impl ScimError {
     }
 
     /// Returns a `400 Bad Request` SCIM error response with
+    /// `scimType: "invalidFilter"`.
+    #[must_use]
+    pub fn invalid_filter(detail: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            scim_type: Some("invalidFilter"),
+            detail: detail.into(),
+            www_authenticate: None,
+        }
+    }
+
+    /// Returns a `400 Bad Request` SCIM error response with
     /// `scimType: "mutability"`.
     #[must_use]
     pub fn mutability(detail: impl Into<Cow<'static, str>>) -> Self {
@@ -374,8 +386,8 @@ impl<T: Serialize> IntoResponse for ScimCreated<T> {
 #[serde(rename_all = "camelCase")]
 pub struct ListResponse<T> {
     schemas: [&'static str; 1],
-    total_results: usize,
-    start_index: usize,
+    total_results: u64,
+    start_index: u64,
     items_per_page: usize,
     #[serde(rename = "Resources")]
     resources: Vec<T>,
@@ -384,7 +396,7 @@ pub struct ListResponse<T> {
 impl<T> ListResponse<T> {
     /// Builds a SCIM `ListResponse` envelope around `resources`.
     #[must_use]
-    pub fn new(total_results: usize, start_index: usize, resources: Vec<T>) -> Self {
+    pub fn new(total_results: u64, start_index: u64, resources: Vec<T>) -> Self {
         let items_per_page = resources.len();
         Self {
             schemas: [LIST_RESPONSE_SCHEMA],

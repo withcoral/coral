@@ -32,6 +32,7 @@ use coral_provisioning::{
 use url::Url;
 
 mod discovery;
+mod filter;
 pub mod protocol;
 mod users;
 

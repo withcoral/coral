@@ -6,11 +6,13 @@
 use std::fmt;
 
 use axum::Router;
-use axum::extract::State;
-use axum::routing::{get, post};
+use axum::extract::{RawQuery, State};
+use axum::http::StatusCode;
+use axum::routing::get;
 use chrono::{DateTime, SecondsFormat};
 use coral_administration::{
-    DirectoryProvisioningError, DirectoryRequestContext, DirectoryUserInput, DirectoryUserRecord,
+    DirectoryProvisioningError, DirectoryRequestContext, DirectoryUserFilter, DirectoryUserInput,
+    DirectoryUserRecord, MAX_DIRECTORY_LIST_COUNT,
 };
 use coral_db::UnixNanos;
 use coral_telemetry::{TraceId, safe};
@@ -20,14 +22,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Number, Value};
 
 use crate::ScimState;
-use crate::protocol::{ScimCreated, ScimError, ScimJson, ScimPath, USER_SCHEMA};
+use crate::filter::{ParsedFilter, parse_filter};
+use crate::protocol::{ListResponse, ScimCreated, ScimError, ScimJson, ScimPath, USER_SCHEMA};
 
 const CHANNEL: &str = "scim";
+const DEFAULT_LIST_COUNT: usize = 100;
 
 pub(crate) fn routes() -> Router<ScimState> {
     Router::new()
-        .route("/Users", post(create_user))
-        .route("/Users/{id}", get(get_user).put(replace_user))
+        .route("/Users", get(list_users).post(create_user))
+        .route(
+            "/Users/{id}",
+            get(get_user).put(replace_user).delete(delete_user),
+        )
 }
 
 #[derive(Serialize)]
@@ -260,6 +267,120 @@ async fn replace_user(
         .await
         .map_err(map_provisioning_error)?;
     Ok(ScimJson(ScimUserResource::from_record(&state, record)))
+}
+
+async fn delete_user(
+    State(state): State<ScimState>,
+    ScimPath(raw_id): ScimPath<String>,
+) -> Result<StatusCode, ScimError> {
+    let Ok(user_id) = UserId::parse(&raw_id) else {
+        return Err(ScimError::not_found("SCIM User not found."));
+    };
+    let trace_id = TraceId::current_or_new();
+    let _suspended = state
+        .workflow
+        .suspend_user(&user_id, scim_context(&state, "DELETE", &trace_id))
+        .await
+        .map_err(map_provisioning_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+struct ListUsersQuery {
+    start_index: u64,
+    count: usize,
+    filter: ParsedFilter,
+}
+
+fn parse_unique_i64_param(
+    slot: &mut Option<i64>,
+    value: &str,
+    name: &'static str,
+) -> Result<(), ScimError> {
+    if slot.is_some() {
+        return Err(ScimError::invalid_value(format!(
+            "SCIM {name} query parameter must not be repeated."
+        )));
+    }
+    let parsed = value
+        .parse::<i64>()
+        .map_err(|_err| ScimError::invalid_value(format!("SCIM {name} must be an integer.")))?;
+    *slot = Some(parsed);
+    Ok(())
+}
+
+fn parse_list_query(raw_query: Option<&str>) -> Result<ListUsersQuery, ScimError> {
+    let mut raw_start_index: Option<i64> = None;
+    let mut raw_count: Option<i64> = None;
+    let mut raw_filter: Option<String> = None;
+
+    if let Some(raw) = raw_query {
+        for (key, value) in url::form_urlencoded::parse(raw.as_bytes()) {
+            if key.eq_ignore_ascii_case("startIndex") {
+                parse_unique_i64_param(&mut raw_start_index, &value, "startIndex")?;
+            } else if key.eq_ignore_ascii_case("count") {
+                parse_unique_i64_param(&mut raw_count, &value, "count")?;
+            } else if key.eq_ignore_ascii_case("filter") {
+                if raw_filter.is_some() {
+                    return Err(ScimError::invalid_filter(
+                        "SCIM filter query parameter must not be repeated.",
+                    ));
+                }
+                raw_filter = Some(value.into_owned());
+            }
+        }
+    }
+
+    let start_index = match raw_start_index {
+        None => 1,
+        Some(value) if value < 1 => 1,
+        Some(value) => u64::try_from(value).unwrap_or(1),
+    };
+    let count = match raw_count {
+        None => DEFAULT_LIST_COUNT,
+        Some(value) if value <= 0 => 0,
+        Some(value) => usize::try_from(value)
+            .unwrap_or(MAX_DIRECTORY_LIST_COUNT)
+            .min(MAX_DIRECTORY_LIST_COUNT),
+    };
+    let filter = match raw_filter.as_deref() {
+        None => ParsedFilter::Match(DirectoryUserFilter::default()),
+        Some(expr) => parse_filter(expr)?,
+    };
+    Ok(ListUsersQuery {
+        start_index,
+        count,
+        filter,
+    })
+}
+
+async fn list_users(
+    State(state): State<ScimState>,
+    RawQuery(raw_query): RawQuery,
+) -> Result<ScimJson<ListResponse<ScimUserResource>>, ScimError> {
+    let query = parse_list_query(raw_query.as_deref())?;
+    let ParsedFilter::Match(filter) = query.filter else {
+        return Ok(ScimJson(ListResponse::new(
+            0,
+            query.start_index,
+            Vec::new(),
+        )));
+    };
+    let offset = query.start_index.saturating_sub(1);
+    let listed = state
+        .workflow
+        .list_users(&filter, offset, query.count)
+        .await
+        .map_err(map_provisioning_error)?;
+    let resources = listed
+        .users
+        .into_iter()
+        .map(|record| ScimUserResource::from_record(&state, record))
+        .collect();
+    Ok(ScimJson(ListResponse::new(
+        listed.total_results,
+        query.start_index,
+        resources,
+    )))
 }
 
 struct ParsedScimUser<'a> {
