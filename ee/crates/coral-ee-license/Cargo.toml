@@ -31,7 +31,7 @@ uuid.workspace = true
 [dev-dependencies]
 coral-credentials.workspace = true
 coral-test-support.workspace = true
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["macros", "net", "rt"] }
 wiremock.workspace = true
 
 [build-dependencies]

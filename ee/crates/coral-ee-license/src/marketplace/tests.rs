@@ -282,10 +282,34 @@ fn failure(status: u16, code: &str, message: &str) -> ResponseTemplate {
         .set_body_json(json!({"__type": code, "message": message}))
 }
 
-/// A port nothing listens on.
-fn closed_origin() -> String {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    format!("http://{}/", listener.local_addr().unwrap())
+/// A loopback origin that holds its port and closes every connection without
+/// answering, so no other listener can bind the port while a test uses it.
+struct ClosedOrigin {
+    uri: String,
+    accept: tokio::task::JoinHandle<()>,
+}
+
+impl ClosedOrigin {
+    async fn start() -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let uri = format!("http://{}/", listener.local_addr().unwrap());
+        let accept = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                drop(stream);
+            }
+        });
+        Self { uri, accept }
+    }
+
+    fn uri(&self) -> &str {
+        &self.uri
+    }
+}
+
+impl Drop for ClosedOrigin {
+    fn drop(&mut self) {
+        self.accept.abort();
+    }
 }
 
 async fn apply(
@@ -492,8 +516,9 @@ async fn a_saved_end_that_covers_the_build_starts_enterprise_while_aws_is_unreac
         .await
         .unwrap();
     let edition = build("2027-01-15", &Signer::new());
+    let unreachable = ClosedOrigin::start().await;
 
-    let notices = apply(&edition, None, Some(deployment.check_at(&closed_origin())))
+    let notices = apply(&edition, None, Some(deployment.check_at(unreachable.uri())))
         .await
         .expect("a covering saved end");
 
@@ -514,7 +539,7 @@ async fn a_saved_end_that_covers_the_build_starts_enterprise_while_aws_is_unreac
 // does not point a buyer who won't let Coral call AWS to a direct contract.
 #[tokio::test]
 async fn with_no_covering_end_coral_refuses_to_start_and_names_the_fix() {
-    let unreachable = closed_origin();
+    let unreachable = ClosedOrigin::start().await;
     let is_unreachable: fn(&Failure) -> bool =
         |failure| matches!(failure, Failure::Unreachable { .. });
     let saved_before = SavedEnd::Before(date("2027-01-14"));
@@ -544,7 +569,7 @@ async fn with_no_covering_end_coral_refuses_to_start_and_names_the_fix() {
         (
             "no network route",
             None,
-            Some(unreachable.as_str()),
+            Some(unreachable.uri()),
             None,
             is_unreachable,
             &SavedEnd::Missing,
@@ -566,7 +591,7 @@ async fn with_no_covering_end_coral_refuses_to_start_and_names_the_fix() {
         (
             "a saved end before the build",
             None,
-            Some(unreachable.as_str()),
+            Some(unreachable.uri()),
             Some("2027-01-14T23:59:59Z"),
             is_unreachable,
             &saved_before,
@@ -656,8 +681,9 @@ async fn a_saved_end_that_cannot_be_read_refuses_and_says_so() {
         .await
         .unwrap();
     let edition = build("2027-01-15", &Signer::new());
+    let unreachable = ClosedOrigin::start().await;
 
-    let refusal = apply(&edition, None, Some(deployment.check_at(&closed_origin())))
+    let refusal = apply(&edition, None, Some(deployment.check_at(unreachable.uri())))
         .await
         .expect_err("no end to start on");
 
