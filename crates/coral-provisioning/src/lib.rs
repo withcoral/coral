@@ -387,6 +387,19 @@ impl ProvisioningSettings {
     }
 }
 
+/// Target sign-in identifier channel matched when inbound Directory
+/// provisioning adopts an existing Identity Provider User (ADR 0049).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ProvisioningSignInTarget {
+    /// OIDC `sub` bound to the deployment's configured OIDC issuer URL.
+    OidcSubject {
+        /// Configured OIDC issuer URL that owns the sign-in channel.
+        issuer: String,
+    },
+    /// Non-Subject `NameID` sign-in identifier.
+    NameId,
+}
+
 /// What core gives a provisioning mode factory beside its remaining settings.
 #[derive(Clone)]
 pub struct ProvisioningEnvironment {
@@ -397,6 +410,9 @@ pub struct ProvisioningEnvironment {
     /// Directory attribute mapped to Identity Provider sign-in identifiers, or
     /// `None` under Built-in Sign-in.
     pub link_by: Option<DirectoryLinkAttribute>,
+    /// Active Identity Provider sign-in identifier channel for cross-channel
+    /// adoption, or `None` under Built-in Sign-in.
+    pub sign_in_target: Option<ProvisioningSignInTarget>,
     /// Whether Organization Owners may still send invitations while this
     /// provisioning mode is configured.
     pub allow_owner_invitations: bool,
@@ -412,6 +428,7 @@ impl fmt::Debug for ProvisioningEnvironment {
             .field("coral_url", &self.coral_url)
             .field("credentials", &self.credentials)
             .field("link_by", &self.link_by)
+            .field("sign_in_target", &self.sign_in_target)
             .field("allow_owner_invitations", &self.allow_owner_invitations)
             .finish_non_exhaustive()
     }

@@ -19,7 +19,8 @@ use coral_db::UnixNanos;
 
 use crate::{
     DirectoryLinkAttribute, ProvisioningCredentials, ProvisioningEnvironment, ProvisioningMode,
-    ProvisioningModeFactory, ProvisioningModeName, ProvisioningSettings, SettingError,
+    ProvisioningModeFactory, ProvisioningModeName, ProvisioningSettings, ProvisioningSignInTarget,
+    SettingError,
 };
 
 /// The mode name registered by [`TestProvisioningModeFactory`].
@@ -51,6 +52,7 @@ struct SharedState {
     started_calls: AtomicUsize,
     started_at: Mutex<Option<UnixNanos>>,
     environment: Mutex<Option<CapturedEnvironment>>,
+    sign_in_target: Mutex<Option<ProvisioningSignInTarget>>,
 }
 
 /// Builds the test provisioning mode (`mode = "test-directory"`), letting tests
@@ -84,6 +86,7 @@ impl TestProvisioningModeFactory {
                 started_calls: AtomicUsize::new(0),
                 started_at: Mutex::new(None),
                 environment: Mutex::new(None),
+                sign_in_target: Mutex::new(None),
             }),
         }
     }
@@ -118,6 +121,17 @@ impl TestProvisioningModeFactory {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
+
+    /// The sign-in target passed to [`Self::build`], or `None` if not yet
+    /// built or built under Built-in Sign-in.
+    #[must_use]
+    pub fn captured_sign_in_target(&self) -> Option<ProvisioningSignInTarget> {
+        self.state
+            .sign_in_target
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
 }
 
 impl ProvisioningModeFactory for TestProvisioningModeFactory {
@@ -141,6 +155,11 @@ impl ProvisioningModeFactory for TestProvisioningModeFactory {
             link_by: environment.link_by,
             allow_owner_invitations: environment.allow_owner_invitations,
         });
+        *self
+            .state
+            .sign_in_target
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = environment.sign_in_target;
         Ok(Arc::new(TestProvisioningMode {
             credentials: environment.credentials,
             state: Arc::clone(&self.state),
