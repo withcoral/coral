@@ -4,6 +4,7 @@ import {
   type Agent,
   type AgentRegistration,
 } from '@/generated/coral/management/v1/agent_pb'
+import type { OrganizationMembership } from '@/generated/coral/management/v1/organization_membership_pb'
 import {
   InviteMode,
   WorkspaceState,
@@ -30,6 +31,22 @@ export function inviteModeView(mode: InviteMode): InviteModeView {
   if (mode === InviteMode.IDENTITY_PROVIDER) return 'identity_provider'
   // InviteMode.NONE and any unspecified or newer invite mode offer no invitation action.
   return 'none'
+}
+
+/**
+ * Whether Built-in Sign-in password changes are available for `membership`,
+ * falling back to `inviteMode` when talking to a previous-release Coral
+ * Instance that omits `canChangePassword` (ADR 0046).
+ */
+export function canChangePassword(
+  membership: Pick<OrganizationMembership, 'canChangePassword' | 'inviteMode'> | null | undefined,
+  fallbackInviteMode?: InviteMode,
+): boolean {
+  if (!membership) return false
+  return (
+    membership.canChangePassword ??
+    (fallbackInviteMode ?? membership.inviteMode) === InviteMode.CREDENTIAL_LINK
+  )
 }
 
 export function workspaceView(w: Workspace) {

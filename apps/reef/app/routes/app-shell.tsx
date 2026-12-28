@@ -20,14 +20,14 @@ import { editionView } from '@/lib/edition.server'
 import { runtimeConfigContext } from '@/lib/runtime-config.server'
 import { ActionSignalContext, useActionSignal } from '@/lib/use-action-signal'
 import { memberWorkspaces } from '@/lib/workspace-route.server'
-import { InviteMode, WorkspaceState } from '@/generated/coral/management/v1/workspace_pb'
+import { WorkspaceState } from '@/generated/coral/management/v1/workspace_pb'
 import { ShellFormContext } from '@/views/management/forms'
 import { PausedExecutionsBanner } from '@/views/cloud/paused-executions-banner'
 import { ToastContainer } from '@/wax/components/toast'
 import { BreadcrumbRoot } from '@/wax/components/breadcrumbs/breadcrumbs'
 import { AppFrame } from '@/wax/components/app-frame'
 import { formContext, management, managementFailure } from '@/lib/management.server'
-import { sidebarWorkspaceView } from '@/lib/management-views.server'
+import { canChangePassword, sidebarWorkspaceView } from '@/lib/management-views.server'
 import { toolGroupAddress } from '@/views/tools/addresses'
 import type { SidebarWorkspace } from '@/components/sidebar/sidebar'
 import type { handle as settingsHandle } from './settings'
@@ -55,10 +55,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
         : false,
     ])
     const auth = browserAuth(context.get(requestAuthContext))
-    // Fall back to inviteMode when talking to a previous-release Coral Instance (ADR 0046).
-    const builtInSignIn =
-      auth.mode === 'required' &&
-      (membership?.canChangePassword ?? membership?.inviteMode === InviteMode.CREDENTIAL_LINK)
+    const builtInSignIn = auth.mode === 'required' && canChangePassword(membership)
     return data({
       actionCounts,
       builtInSignIn,

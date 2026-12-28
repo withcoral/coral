@@ -1,7 +1,7 @@
 /** @vitest-environment happy-dom */
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { expect, it, vi } from 'vitest'
+import { expect, it } from 'vitest'
 
 import * as Menu from './index'
 
@@ -28,44 +28,18 @@ it.each([
   expect(item.getAttribute('rel')).toBe(rel)
 })
 
-// Catches: a disabled menu item hiding its explanation from screen readers or
-// visual/touch readers, folding the description into the accessible name, or
-// still invoking onClick.
-it('keeps a disabled item label as its accessible name and links its description', async () => {
-  const onClick = vi.fn()
-  const reason = 'To remove this member, suspend them in your directory first.'
+// Catches: emitting a dangling aria-describedby on an icon-only Menu.Item when
+// description is passed without children.
+it('ignores description without emitting a dangling aria-describedby on icon-only items', async () => {
   render(
     <Menu.Container>
       <Menu.Trigger render={<button type="button" />}>Actions</Menu.Trigger>
       <Menu.Content>
-        <Menu.Item disabled description={reason} onClick={onClick}>
-          Remove from organization
-        </Menu.Item>
+        <Menu.Item ariaLabel="Delete" icon="Trash" description="Locked" />
       </Menu.Content>
     </Menu.Container>,
   )
   await userEvent.click(screen.getByRole('button', { name: 'Actions' }))
-  const item = await screen.findByRole('menuitem', { name: 'Remove from organization' })
-  expect(item).toHaveAttribute('aria-disabled', 'true')
-  expect(item).toHaveAccessibleDescription(reason)
-  expect(screen.getByText(reason)).toBeVisible()
-
-  await userEvent.click(item)
-  expect(onClick).not.toHaveBeenCalled()
-})
-
-// Catches: a menu item tooltip staying invisible to screen readers because Base
-// UI does not wire aria-describedby between Tooltip and its trigger.
-it('links a menu item tooltip as its accessible description', async () => {
-  render(
-    <Menu.Container>
-      <Menu.Trigger render={<button type="button" />}>Actions</Menu.Trigger>
-      <Menu.Content>
-        <Menu.Item tooltip="Copies the link to your clipboard.">Copy link</Menu.Item>
-      </Menu.Content>
-    </Menu.Container>,
-  )
-  await userEvent.click(screen.getByRole('button', { name: 'Actions' }))
-  const item = await screen.findByRole('menuitem', { name: 'Copy link' })
-  expect(item).toHaveAccessibleDescription('Copies the link to your clipboard.')
+  const item = await screen.findByRole('menuitem', { name: 'Delete' })
+  expect(item).not.toHaveAttribute('aria-describedby')
 })

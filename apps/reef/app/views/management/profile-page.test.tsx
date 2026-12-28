@@ -156,9 +156,12 @@ it.each([
 
     expect(
       screen
-        .getByText("Your organization's directory manages your name and email.")
-        .closest('[role="status"]'),
-    ).toBeTruthy()
+        .getAllByRole('status')
+        .some(
+          (status) =>
+            status.textContent === "Your organization's directory manages your name and email.",
+        ),
+    ).toBe(true)
     expect(screen.getByText(expectedName)).toBeTruthy()
     expect(screen.queryByRole('textbox', { name: 'Name' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()

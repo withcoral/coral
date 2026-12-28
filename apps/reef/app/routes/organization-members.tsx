@@ -16,11 +16,12 @@ import {
   OrganizationMembershipOrder,
   OrganizationRole,
 } from '@/generated/coral/management/v1/organization_membership_pb'
+import type { InviteMode } from '@/generated/coral/management/v1/workspace_pb'
 import { OrganizationMembersPage } from '@/views/management/organization-members-page'
 import type { InviteModeView, MemberState } from '@/views/management/types'
 import { refusalMetadata } from '@/lib/error-info.server'
 import { parseOrganizationMembersListParams } from '@/lib/management-list.server'
-import { inviteModeView, profileView } from '@/lib/management-views.server'
+import { canChangePassword, inviteModeView, profileView } from '@/lib/management-views.server'
 import {
   enabledPeople,
   organizationMember,
@@ -69,7 +70,12 @@ export async function loader({ request, context }: Route.LoaderArgs) {
           etag: m.etag,
           profile,
           role: organizationRoleLabel(m.role),
-          state: organizationMemberState(m, inviteMode, result.canResendInvitation),
+          state: organizationMemberState(
+            m,
+            inviteMode,
+            result.inviteMode,
+            result.canResendInvitation,
+          ),
           upstreamDisabled: m.upstreamDisabled ?? false,
           canMakeCredentialLink: canMakeCredentialLink(m, inviteMode),
           // Fall back to response-level canChangeEmail / last-enabled-Owner logic for
@@ -105,12 +111,11 @@ function organizationRoleLabel(role: OrganizationRole): 'Owner' | 'Member' | 'Un
 function organizationMemberState(
   membership: OrganizationMembership,
   inviteMode: InviteModeView,
+  rawInviteMode: InviteMode,
   canResendInvitation: boolean,
 ): MemberState {
   if (!membership.enabled) return 'Disabled'
-  // Fall back to inviteMode when talking to a previous-release Coral Instance (ADR 0046).
-  const builtInSignIn = membership.canChangePassword ?? inviteMode === 'credential_link'
-  if (builtInSignIn) {
+  if (canChangePassword(membership, rawInviteMode) || inviteMode === 'credential_link') {
     if (membership.hasSignInCredential === false) {
       return inviteMode === 'credential_link' ? 'Invited' : 'Not joined'
     }

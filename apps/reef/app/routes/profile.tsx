@@ -3,8 +3,6 @@ import { data, redirect } from 'react-router'
 import type { Route } from './+types/profile'
 import { markAuthResponsePrivate } from '@/auth/response.server'
 import { requestCoralPasswordChangeUrl } from '@/auth/session.server'
-import type { OrganizationMembership } from '@/generated/coral/management/v1/organization_membership_pb'
-import { InviteMode } from '@/generated/coral/management/v1/workspace_pb'
 import {
   actionFailure,
   assertPeopleManagement,
@@ -15,7 +13,7 @@ import {
   managementFailure,
   mutationForm,
 } from '@/lib/management.server'
-import { profileView } from '@/lib/management-views.server'
+import { canChangePassword, profileView } from '@/lib/management-views.server'
 import { runtimeConfigContext } from '@/lib/runtime-config.server'
 import { ProfilePage } from '@/views/management/profile-page'
 
@@ -27,11 +25,6 @@ const CONTROL_CHAR = /\p{Cc}/u
 const NAME_SAVE_FAILURE_PREFIX = "Couldn't save your name. "
 const PASSWORD_PAGE_UNAVAILABLE =
   "Couldn't open the password page right now. Try again in a moment."
-
-// Fall back to inviteMode when talking to a previous-release Coral Instance (ADR 0046).
-function canChangePassword(membership: OrganizationMembership): boolean {
-  return membership.canChangePassword ?? membership.inviteMode === InviteMode.CREDENTIAL_LINK
-}
 
 async function assertBuiltInSignIn(context: Route.LoaderArgs['context']) {
   const membership = await management(

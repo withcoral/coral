@@ -259,7 +259,7 @@ describe('actionFailure', () => {
     ],
     [
       'PROFILE_MANAGED_BY_DIRECTORY',
-      "Your organization's directory manages this profile. Reload the page.",
+      "Your organization's directory manages this profile. To see the latest settings, reload the page.",
     ],
     [
       'DIRECTORY_MANAGED_USER_ACTIVE',

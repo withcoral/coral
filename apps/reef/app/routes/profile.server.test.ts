@@ -406,7 +406,7 @@ it.each([
     'directory-managed profile submitted from a stale tab',
     coralRefusal(Code.FailedPrecondition, 'PROFILE_MANAGED_BY_DIRECTORY'),
     409,
-    "Your organization's directory manages this profile. Reload the page.",
+    "Your organization's directory manages this profile. To see the latest settings, reload the page.",
   ],
   [
     'older Coral Instance during rolling upgrade',

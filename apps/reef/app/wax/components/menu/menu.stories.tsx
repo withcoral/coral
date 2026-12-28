@@ -454,23 +454,22 @@ export const ClosingMenuHidesItsItems: Story = {
 }
 
 const disabledRemove = fn()
+const disabledReason = 'To remove this member, suspend them in your directory first.'
 
-// Catches: keyboard navigation skipping a disabled item that explains why it is
-// locked, or Enter activating a disabled item.
+// Catches: a disabled item folding its description into its accessible name,
+// skipping keyboard focus, or firing onClick on click or Enter.
 export const DisabledWithDescription: Story = {
   render: () => (
     <div style={{ padding: '100px' }}>
       <Menu.Container>
-        <Menu.Trigger render={<Button.Container variant="secondary" />}>
-          <Button.Icon name="Ellipsis" />
+        <Menu.Trigger
+          render={<Button.IconButton name="Ellipsis" ariaLabel="Actions" variant="secondary" />}
+        >
+          {null}
         </Menu.Trigger>
         <Menu.Content fitContent>
           <Menu.Item>Change role</Menu.Item>
-          <Menu.Item
-            disabled
-            description="To remove this member, suspend them in your directory first."
-            onClick={disabledRemove}
-          >
+          <Menu.Item disabled description={disabledReason} onClick={disabledRemove}>
             Remove from organization
           </Menu.Item>
         </Menu.Content>
@@ -479,14 +478,18 @@ export const DisabledWithDescription: Story = {
   ),
   play: async ({ canvas, userEvent }) => {
     disabledRemove.mockClear()
-    await userEvent.click(canvas.getByRole('button'))
-    const first = await screen.findByRole('menuitem', { name: 'Change role' })
+    await userEvent.click(canvas.getByRole('button', { name: 'Actions' }))
+    const menu = await screen.findByRole('menu')
     const locked = screen.getByRole('menuitem', { name: 'Remove from organization' })
-    await waitFor(() =>
-      expect(first.closest('[role="menu"]')).toContainElement(
-        document.activeElement as HTMLElement,
-      ),
-    )
+    await waitFor(() => {
+      expect(menu).toContainElement(document.activeElement as HTMLElement)
+      expect(locked).toBeVisible()
+    })
+    await expect(locked).toHaveAttribute('aria-disabled', 'true')
+    await expect(locked).toHaveAccessibleDescription(disabledReason)
+    await expect(screen.getByText(disabledReason)).toBeVisible()
+    await userEvent.click(locked)
+    await expect(disabledRemove).not.toHaveBeenCalled()
     await userEvent.keyboard('{ArrowDown}')
     await userEvent.keyboard('{ArrowDown}')
     await waitFor(() => expect(locked).toHaveFocus())

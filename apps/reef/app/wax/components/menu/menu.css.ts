@@ -147,6 +147,7 @@ export const itemLabelStacked = style({
 export const itemDescription = style({
   color: theme.content.tertiary,
   maxWidth: '240px',
+  overflowWrap: 'anywhere',
   whiteSpace: 'normal',
   ...theme.typography.bodySmall,
 })

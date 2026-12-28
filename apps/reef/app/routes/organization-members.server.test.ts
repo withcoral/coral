@@ -333,6 +333,14 @@ it.each([
         { state: 'Invited', canMakeCredentialLink: true, hasSignInCredential: false },
       ],
       [
+        member('invitedNoPasswordCap', true, OrganizationRole.MEMBER, {
+          hasSignInCredential: false,
+          hasUserIdentifier: false,
+          canChangePassword: false,
+        }),
+        { state: 'Invited', canMakeCredentialLink: true, hasSignInCredential: false },
+      ],
+      [
         member('suspended', false, OrganizationRole.MEMBER, {
           upstreamDisabled: true,
           hasSignInCredential: false,
@@ -1142,7 +1150,7 @@ it.each([
     'a directory-managed member submitted from a stale tab',
     coralRefusal(Code.FailedPrecondition, 'PROFILE_MANAGED_BY_DIRECTORY'),
     409,
-    "Your organization's directory manages this profile. Reload the page.",
+    "Your organization's directory manages this profile. To see the latest settings, reload the page.",
   ],
   [
     'a caller without owner permission',
