@@ -18,6 +18,9 @@ pub const SCIM_MEDIA_TYPE: &str = "application/scim+json";
 /// Maximum request body size accepted on `/scim/v2` routes (64 KiB).
 pub const MAX_BODY_BYTES: usize = 64 * 1024;
 
+/// RFC 7643 Section 4.1 core User schema URI.
+pub const USER_SCHEMA: &str = "urn:ietf:params:scim:schemas:core:2.0:User";
+
 /// RFC 7644 Section 3.12 error schema URI.
 pub const ERROR_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:Error";
 
@@ -25,6 +28,15 @@ pub const ERROR_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:Error";
 pub const LIST_RESPONSE_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:ListResponse";
 
 const INTERNAL_ERROR_BODY: &str = r#"{"schemas":["urn:ietf:params:scim:api:messages:2.0:Error"],"status":"500","detail":"Internal server error."}"#;
+
+fn internal_error_response() -> Response {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        [(header::CONTENT_TYPE, SCIM_MEDIA_TYPE)],
+        INTERNAL_ERROR_BODY,
+    )
+        .into_response()
+}
 
 /// An RFC 7644 Section 3.12 SCIM error response.
 #[derive(Debug, Clone)]
@@ -93,6 +105,53 @@ impl ScimError {
         }
     }
 
+    /// Returns a `400 Bad Request` SCIM error response with
+    /// `scimType: "invalidValue"`.
+    #[must_use]
+    pub fn invalid_value(detail: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            scim_type: Some("invalidValue"),
+            detail: detail.into(),
+            www_authenticate: None,
+        }
+    }
+
+    /// Returns a `400 Bad Request` SCIM error response with
+    /// `scimType: "mutability"`.
+    #[must_use]
+    pub fn mutability(detail: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            scim_type: Some("mutability"),
+            detail: detail.into(),
+            www_authenticate: None,
+        }
+    }
+
+    /// Returns a `409 Conflict` SCIM error response with
+    /// `scimType: "uniqueness"`.
+    #[must_use]
+    pub fn uniqueness(detail: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            scim_type: Some("uniqueness"),
+            detail: detail.into(),
+            www_authenticate: None,
+        }
+    }
+
+    /// Returns a `500 Internal Server Error` SCIM error response.
+    #[must_use]
+    pub fn internal(detail: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            scim_type: None,
+            detail: detail.into(),
+            www_authenticate: None,
+        }
+    }
+
     /// Returns a `413 Payload Too Large` SCIM error response.
     #[must_use]
     pub fn payload_too_large(detail: impl Into<Cow<'static, str>>) -> Self {
@@ -138,12 +197,7 @@ impl IntoResponse for ScimError {
             Ok(body) => {
                 (self.status, [(header::CONTENT_TYPE, SCIM_MEDIA_TYPE)], body).into_response()
             }
-            Err(_) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                [(header::CONTENT_TYPE, SCIM_MEDIA_TYPE)],
-                INTERNAL_ERROR_BODY,
-            )
-                .into_response(),
+            Err(_) => internal_error_response(),
         };
         if let Some(challenge) = self.www_authenticate {
             response.headers_mut().insert(
@@ -175,12 +229,7 @@ impl<T: Serialize> IntoResponse for ScimJson<T> {
                 body,
             )
                 .into_response(),
-            Err(_) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                [(header::CONTENT_TYPE, SCIM_MEDIA_TYPE)],
-                INTERNAL_ERROR_BODY,
-            )
-                .into_response(),
+            Err(_) => internal_error_response(),
         }
     }
 }
@@ -280,6 +329,44 @@ fn is_scim_json_content_type(headers: &HeaderMap) -> bool {
         }
     }
     true
+}
+
+/// A `201 Created` SCIM JSON response with a `Location` header.
+#[derive(Debug, Clone)]
+pub struct ScimCreated<T> {
+    location: String,
+    body: T,
+}
+
+impl<T> ScimCreated<T> {
+    /// Builds a `201 Created` SCIM response carrying `Location: location`.
+    #[must_use]
+    pub const fn new(location: String, body: T) -> Self {
+        Self { location, body }
+    }
+}
+
+impl<T: Serialize> IntoResponse for ScimCreated<T> {
+    fn into_response(self) -> Response {
+        let Ok(location) = HeaderValue::from_str(&self.location) else {
+            return internal_error_response();
+        };
+        match serde_json::to_vec(&self.body) {
+            Ok(body) => (
+                StatusCode::CREATED,
+                [
+                    (
+                        header::CONTENT_TYPE,
+                        HeaderValue::from_static(SCIM_MEDIA_TYPE),
+                    ),
+                    (header::LOCATION, location),
+                ],
+                body,
+            )
+                .into_response(),
+            Err(_) => internal_error_response(),
+        }
+    }
 }
 
 /// RFC 7644 Section 3.4.2 list response envelope.

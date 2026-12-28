@@ -13,8 +13,8 @@ use coral_db::UnixNanos;
 use coral_edition::test_fixtures::SwitchedEdition;
 use coral_edition::{CloudEdition, Edition, EditionCheck, EditionSource};
 use coral_provisioning::{
-    ProvisioningCredentials, ProvisioningEnvironment, ProvisioningMode,
-    ProvisioningModeFactory as _, ProvisioningSettings,
+    DirectoryLinkAttribute, ProvisioningCredentials, ProvisioningEnvironment, ProvisioningMode,
+    ProvisioningModeFactory as _, ProvisioningSettings, ProvisioningSignInTarget,
 };
 use coral_test_support::{ManualClock, TestDatabase};
 use serde_json::{Value, json};
@@ -102,7 +102,8 @@ fn assert_scim_error(json: &Value, expected_status: &str, expected_scim_type: Op
 }
 
 struct ScimHarness {
-    _db: TestDatabase,
+    db: TestDatabase,
+    clock: Arc<ManualClock>,
     switch: Arc<SwitchedEdition>,
     check: EditionCheck,
     mode: Arc<dyn ProvisioningMode>,
@@ -111,15 +112,26 @@ struct ScimHarness {
 
 impl ScimHarness {
     async fn new(coral_url: &str, tokens: &[&str]) -> Self {
+        Self::with_link(coral_url, tokens, None, None).await
+    }
+
+    async fn with_link(
+        coral_url: &str,
+        tokens: &[&str],
+        link_by: Option<DirectoryLinkAttribute>,
+        sign_in_target: Option<ProvisioningSignInTarget>,
+    ) -> Self {
         let switch = Arc::new(SwitchedEdition::default());
         let check = EditionCheck::new(Arc::clone(&switch) as Arc<dyn EditionSource>);
-        let (db, env) = test_environment(coral_url, tokens).await;
+        let (db, clock, env) =
+            test_environment_with(coral_url, tokens, link_by, sign_in_target).await;
         let mode = ScimProvisioningFactory::new(check.clone())
             .build(&ProvisioningSettings::default(), env)
             .expect("build SCIM mode");
         let router = mode.router();
         Self {
-            _db: db,
+            db,
+            clock,
             switch,
             check,
             mode,
@@ -145,6 +157,40 @@ impl ScimHarness {
         )
         .await
     }
+
+    async fn send_raw_json(
+        &self,
+        method: Method,
+        uri: &str,
+        raw_body: &str,
+    ) -> axum::response::Response {
+        self.send(
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(header::AUTHORIZATION, format!("Bearer {TOKEN_A}"))
+                .header(header::CONTENT_TYPE, SCIM_MEDIA_TYPE)
+                .body(Body::from(raw_body.to_owned()))
+                .unwrap(),
+        )
+        .await
+    }
+
+    async fn send_json(&self, method: Method, uri: &str, body: &Value) -> axum::response::Response {
+        self.send_raw_json(method, uri, &body.to_string()).await
+    }
+
+    async fn post_user(&self, body: &Value) -> (StatusCode, axum::http::HeaderMap, Value) {
+        scim_json_body(self.send_json(Method::POST, "/scim/v2/Users", body).await).await
+    }
+
+    async fn put_user(&self, id: &str, body: &Value) -> (StatusCode, axum::http::HeaderMap, Value) {
+        scim_json_body(
+            self.send_json(Method::PUT, &format!("/scim/v2/Users/{id}"), body)
+                .await,
+        )
+        .await
+    }
 }
 
 fn instant() -> UnixNanos {
@@ -155,6 +201,16 @@ async fn test_environment(
     coral_url: &str,
     tokens: &[&str],
 ) -> (TestDatabase, ProvisioningEnvironment) {
+    let (db, _clock, env) = test_environment_with(coral_url, tokens, None, None).await;
+    (db, env)
+}
+
+async fn test_environment_with(
+    coral_url: &str,
+    tokens: &[&str],
+    link_by: Option<DirectoryLinkAttribute>,
+    sign_in_target: Option<ProvisioningSignInTarget>,
+) -> (TestDatabase, Arc<ManualClock>, ProvisioningEnvironment) {
     let credentials = ProvisioningCredentials::from_tokens(
         tokens
             .iter()
@@ -164,16 +220,17 @@ async fn test_environment(
     let db = TestDatabase::new(coral_db::migration_plan())
         .await
         .expect("test database");
+    let clock = Arc::new(ManualClock::starting_at(instant()));
     let environment = ProvisioningEnvironment {
         coral_url: Url::parse(coral_url).expect("valid coral_url"),
         credentials,
-        link_by: None,
-        sign_in_target: None,
+        link_by,
+        sign_in_target,
         allow_owner_invitations: false,
         database: db.database(),
-        clock: Arc::new(ManualClock::starting_at(instant())),
+        clock: clock.clone(),
     };
-    (db, environment)
+    (db, clock, environment)
 }
 
 fn settings(raw: &str) -> ProvisioningSettings {
@@ -652,6 +709,8 @@ async fn echo_router() -> (TestDatabase, Arc<SwitchedEdition>, Router) {
         edition: check,
         credentials: env.credentials,
         scim_base_url: scim_base_url(&env.coral_url),
+        workflow: coral_administration::DirectoryProvisioningWorkflow::new(env.database),
+        clock: env.clock,
     };
     let router = scim_router(state, Router::new().route("/echo", post(echo)));
     (db, switch, router)
@@ -1130,9 +1189,720 @@ async fn malformed_utf8_path_segments_return_400_scim_error_json() {
     let harness = ScimHarness::new("https://auth.example.test", &[TOKEN_A]).await;
     harness.switch.set(Edition::Enterprise);
 
-    for uri in ["/scim/v2/Schemas/%FF", "/scim/v2/ResourceTypes/%FF"] {
+    for uri in [
+        "/scim/v2/Schemas/%FF",
+        "/scim/v2/ResourceTypes/%FF",
+        "/scim/v2/Users/%FF",
+    ] {
         let (status, _headers, json) = scim_json_body(harness.get_authorized(uri).await).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {json}");
         assert_scim_error(&json, "400", Some("invalidSyntax"));
     }
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies Okta and Entra POST/GET payloads, name fallbacks, unadvertised attributes, 404s, and POST lifecycle events"
+)]
+async fn users_post_and_get_contract_covers_okta_entra_names_emails_and_unadvertised_attrs() {
+    use coral_workspace::{OrganizationModule, OrganizationRole};
+
+    let harness = ScimHarness::new("https://auth.example.test", &[TOKEN_A]).await;
+    harness.switch.set(Edition::Enterprise);
+    let owner = coral_test_support::provision_user(
+        harness.db.database(),
+        "user:owner",
+        OrganizationRole::Owner,
+    )
+    .await;
+
+    // 1. Okta payload: structured name + explicit displayName + primary email + unadvertised fields.
+    let okta_payload = json!({
+        "schemas": [
+            "urn:ietf:params:scim:schemas:core:2.0:User",
+            "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"
+        ],
+        "userName": "Ada.Lovelace@Example.Test",
+        "externalId": "okta-00u1234",
+        "name": {
+            "givenName": "Ada",
+            "familyName": "Lovelace",
+            "middleName": "Augusta"
+        },
+        "displayName": "Ada L.",
+        "emails": [
+            { "value": "ada@example.test", "type": "work", "primary": true },
+            { "type": "home", "primary": false }
+        ],
+        "active": true,
+        "locale": "en-US",
+        "groups": [],
+        "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User": { "department": "Eng" }
+    });
+    let (status, headers, created) = harness.post_user(&okta_payload).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let ada_id = field(&created, "id")
+        .as_str()
+        .expect("id string")
+        .to_owned();
+    let expected_location = format!("https://auth.example.test/scim/v2/Users/{ada_id}");
+    assert_eq!(
+        headers
+            .get(header::LOCATION)
+            .and_then(|value| value.to_str().ok()),
+        Some(expected_location.as_str())
+    );
+    assert_eq!(
+        created,
+        json!({
+            "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"],
+            "id": ada_id,
+            "externalId": "okta-00u1234",
+            "userName": "Ada.Lovelace@Example.Test",
+            "name": {
+                "formatted": "Ada L.",
+                "familyName": "Lovelace",
+                "givenName": "Ada"
+            },
+            "displayName": "Ada L.",
+            "emails": [{ "value": "ada@example.test", "type": "work", "primary": true }],
+            "active": true,
+            "meta": {
+                "resourceType": "User",
+                "created": "2027-01-15T08:00:00Z",
+                "lastModified": "2027-01-15T08:00:00Z",
+                "location": expected_location
+            }
+        })
+    );
+    let (status, _headers, fetched) = scim_json_body(
+        harness
+            .get_authorized(&format!("/scim/v2/Users/{ada_id}"))
+            .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{fetched}");
+    assert_eq!(fetched, created);
+
+    // 2. Microsoft Entra ID payload: string boolean active ("False"), sole email without primary,
+    //    blank displayName falling back to "givenName familyName", unadvertised title/phoneNumbers.
+    let entra_payload = json!({
+        "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"],
+        "userName": "bea@example.test",
+        "externalId": "entra-guid-2",
+        "displayName": "   ",
+        "name": { "givenName": "Bea", "familyName": "Hopper", "formatted": "  " },
+        "emails": [{ "value": "bea@example.test", "type": "work" }],
+        "active": "False",
+        "title": "Engineer",
+        "phoneNumbers": [{ "value": "+1-555-0100", "type": "work" }]
+    });
+    let (status, _headers, bea) = harness.post_user(&entra_payload).await;
+    assert_eq!(status, StatusCode::CREATED, "{bea}");
+    assert_eq!(field(&bea, "active"), false);
+    assert_eq!(field(&bea, "displayName"), "Bea Hopper");
+    assert_eq!(
+        field(&bea, "name"),
+        &json!({ "formatted": "Bea Hopper", "familyName": "Hopper", "givenName": "Bea" })
+    );
+
+    // 3. Fallback to name.formatted when displayName omitted; omitted active defaults to true;
+    //    empty externalId treated as absent; omitted name omits `name` and `displayName`.
+    let formatted_payload = json!({
+        "userName": "cam@example.test",
+        "externalId": "",
+        "name": { "formatted": "Dr. Cam" },
+        "emails": [{ "value": "cam@example.test", "primary": false }]
+    });
+    let (status, _headers, cam) = harness.post_user(&formatted_payload).await;
+    assert_eq!(status, StatusCode::CREATED, "{cam}");
+    assert_eq!(field(&cam, "active"), true);
+    assert!(cam.get("externalId").is_none(), "{cam}");
+    assert_eq!(field(&cam, "displayName"), "Dr. Cam");
+    assert_eq!(field(&cam, "name"), &json!({ "formatted": "Dr. Cam" }));
+
+    let minimal_payload = json!({
+        "userName": "dan@example.test",
+        "emails": [{ "value": "dan@example.test" }]
+    });
+    let (status, _headers, dan) = harness.post_user(&minimal_payload).await;
+    assert_eq!(status, StatusCode::CREATED, "{dan}");
+    assert!(dan.get("name").is_none(), "{dan}");
+    assert!(dan.get("displayName").is_none(), "{dan}");
+    assert!(dan.get("externalId").is_none(), "{dan}");
+
+    // Unknown, malformed, and non-Directory User IDs return 404 SCIM Error.
+    for missing in [
+        "00000000-0000-4000-8000-000000000099",
+        "not-a-user",
+        owner.user_id().as_str(),
+    ] {
+        let (status, _headers, json) = scim_json_body(
+            harness
+                .get_authorized(&format!("/scim/v2/Users/{missing}"))
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{missing}: {json}");
+        assert_scim_error(&json, "404", None);
+    }
+
+    // Lifecycle events record channel="scim" and request_method="POST".
+    let events = OrganizationModule::new(harness.db.database())
+        .list_lifecycle_events(&owner)
+        .await
+        .expect("list lifecycle events");
+    let ada_event = events
+        .iter()
+        .find(|event| {
+            event.target_user_id.as_str() == ada_id && event.action.channel() == Some("scim")
+        })
+        .expect("SCIM POST lifecycle event for Ada");
+    assert_eq!(ada_event.action.request_method(), Some("POST"));
+}
+
+fn scim_user_body(user_name: &str, external_id: Option<&str>, email: &str) -> Value {
+    let mut obj = json!({
+        "userName": user_name,
+        "emails": [{ "value": email, "primary": true }],
+    });
+    if let Some(ext) = external_id {
+        obj.as_object_mut()
+            .unwrap()
+            .insert("externalId".to_owned(), json!(ext));
+    }
+    obj
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "table test covering POST 400 invalidValue, matching-issuer adoption, and 409 uniqueness conflicts"
+)]
+async fn users_post_rejects_invalid_payloads_and_maps_uniqueness_conflicts_without_partial_writes()
+{
+    use coral_auth::{UserDirectory, VerifiedLogin};
+    use coral_workspace::VerifiedUserProfile;
+
+    let harness = ScimHarness::with_link(
+        "https://auth.example.test",
+        &[TOKEN_A],
+        Some(DirectoryLinkAttribute::ExternalId),
+        Some(ProvisioningSignInTarget::OidcSubject {
+            issuer: "https://idp.example.test".to_owned(),
+        }),
+    )
+    .await;
+    harness.switch.set(Edition::Enterprise);
+
+    // Invalid payloads -> 400 invalidValue (or invalidSyntax for non-object) without echoing secrets.
+    let invalid_cases: [(&str, Value, &str); 14] = [
+        ("non_object_array", json!([]), "invalidSyntax"),
+        (
+            "schemas_missing_core",
+            json!({"schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"], "userName": "x@example.test", "emails": [{"value": "x@example.test", "primary": true}]}),
+            "invalidValue",
+        ),
+        (
+            "schemas_empty",
+            json!({"schemas": [], "userName": "x@example.test", "emails": [{"value": "x@example.test", "primary": true}]}),
+            "invalidValue",
+        ),
+        (
+            "missing_user_name",
+            json!({"emails": [{"value": "x@example.test", "primary": true}]}),
+            "invalidValue",
+        ),
+        (
+            "blank_user_name",
+            scim_user_body("   ", None, "x@example.test"),
+            "invalidValue",
+        ),
+        (
+            "missing_emails",
+            json!({"userName": "x@example.test"}),
+            "invalidValue",
+        ),
+        (
+            "empty_emails",
+            json!({"userName": "x@example.test", "emails": []}),
+            "invalidValue",
+        ),
+        (
+            "invalid_email",
+            json!({"userName": "x@example.test", "emails": [{"value": "not-an-email-secret"}]}),
+            "invalidValue",
+        ),
+        (
+            "two_primary_emails",
+            json!({"userName": "x@example.test", "emails": [{"value": "a@example.test", "primary": true}, {"value": "b@example.test", "primary": true}]}),
+            "invalidValue",
+        ),
+        (
+            "multiple_no_primary",
+            json!({"userName": "x@example.test", "emails": [{"value": "a@example.test"}, {"value": "b@example.test", "primary": false}]}),
+            "invalidValue",
+        ),
+        (
+            "invalid_active_str",
+            json!({"userName": "x@example.test", "emails": [{"value": "x@example.test"}], "active": "maybe-secret"}),
+            "invalidValue",
+        ),
+        (
+            "invalid_active_null",
+            json!({"userName": "x@example.test", "emails": [{"value": "x@example.test"}], "active": null}),
+            "invalidValue",
+        ),
+        (
+            "blank_external_id",
+            scim_user_body("x@example.test", Some("   "), "x@example.test"),
+            "invalidValue",
+        ),
+        (
+            "ctrl_display_name",
+            json!({"userName": "x@example.test", "displayName": "Bad\nName", "emails": [{"value": "x@example.test"}]}),
+            "invalidValue",
+        ),
+    ];
+    for (case, payload, expected_scim_type) in invalid_cases {
+        let (status, _headers, json) = harness.post_user(&payload).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{case}: {json}");
+        assert_scim_error(&json, "400", Some(expected_scim_type));
+        assert!(!json.to_string().contains("secret"), "{case}: {json}");
+    }
+
+    // Duplicate JSON object keys (both exact-case and case-variant) -> 400 invalidSyntax.
+    for (case, raw_body) in [
+        (
+            "exact_dup_user_name",
+            r#"{"userName":"a@example.test","userName":"b@example.test","emails":[{"value":"a@example.test"}]}"#,
+        ),
+        (
+            "exact_dup_active",
+            r#"{"userName":"a@example.test","active":true,"active":false,"emails":[{"value":"a@example.test"}]}"#,
+        ),
+        (
+            "exact_dup_nested_name",
+            r#"{"userName":"a@example.test","name":{"givenName":"A","givenName":"B"},"emails":[{"value":"a@example.test"}]}"#,
+        ),
+        (
+            "case_variant_dup_user_name",
+            r#"{"userName":"a@example.test","USERNAME":"b@example.test","emails":[{"value":"a@example.test"}]}"#,
+        ),
+    ] {
+        let (status, _headers, json) = scim_json_body(
+            harness
+                .send_raw_json(Method::POST, "/scim/v2/Users", raw_body)
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{case}: {json}");
+        assert_scim_error(&json, "400", Some("invalidSyntax"));
+    }
+
+    // Seed one Directory User + one matching-issuer OIDC User + one foreign-issuer OIDC User.
+    let (status, _, first) = harness
+        .post_user(&scim_user_body(
+            "ada@example.test",
+            Some("ext-ada"),
+            "ada@example.test",
+        ))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{first}");
+
+    let dir = UserDirectory::new(harness.db.database());
+    let provision_oidc = |iss: &'static str, sub: &'static str, email: &'static str| {
+        let dir = dir.clone();
+        async move {
+            let coral_auth::LoginProvisioning::Provisioned(id) = dir
+                .provision_login(
+                    VerifiedLogin::oidc(iss, sub, Some(sub), instant()).with_profile(
+                        VerifiedUserProfile::new(Some(sub), Some(email), Some(true), None),
+                    ),
+                )
+                .await
+                .unwrap()
+            else {
+                panic!("expected provisioned {sub}");
+            };
+            id
+        }
+    };
+    let oidc_same = provision_oidc(
+        "https://idp.example.test",
+        "sub-adopt-me",
+        "pre@example.test",
+    )
+    .await;
+    let _oidc_foreign = provision_oidc(
+        "https://foreign-idp.example.test",
+        "sub-foreign",
+        "foreign@example.test",
+    )
+    .await;
+
+    // Matching-issuer OIDC User is adopted cleanly with 201 Created on preserved UserId.
+    let (status, headers, adopted) = harness
+        .post_user(&scim_user_body(
+            "adopted@example.test",
+            Some("sub-adopt-me"),
+            "adopted@example.test",
+        ))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{adopted}");
+    assert_eq!(field(&adopted, "id"), oidc_same.as_str());
+    assert_eq!(
+        headers.get(header::LOCATION).and_then(|v| v.to_str().ok()),
+        Some(format!("https://auth.example.test/scim/v2/Users/{oidc_same}").as_str())
+    );
+
+    // 409 uniqueness conflicts: duplicate userName (CI), externalId, primary email (CI),
+    // foreign OIDC issuer, and case-mismatched OIDC subject — each leaves zero partial writes.
+    let ada_id = field(&first, "id").as_str().unwrap().to_owned();
+    let before_ada = scim_json_body(
+        harness
+            .get_authorized(&format!("/scim/v2/Users/{ada_id}"))
+            .await,
+    )
+    .await
+    .2;
+    let before_adopted = scim_json_body(
+        harness
+            .get_authorized(&format!("/scim/v2/Users/{oidc_same}"))
+            .await,
+    )
+    .await
+    .2;
+    for (case, payload) in [
+        (
+            "dup_user_name_ci",
+            scim_user_body("ADA@EXAMPLE.TEST", Some("ext-new-1"), "u1@example.test"),
+        ),
+        (
+            "dup_external_id",
+            scim_user_body("u2@example.test", Some("ext-ada"), "u2@example.test"),
+        ),
+        (
+            "dup_email_ci",
+            scim_user_body("u3@example.test", Some("ext-new-3"), "ADA@EXAMPLE.TEST"),
+        ),
+        (
+            "foreign_oidc_issuer",
+            scim_user_body(
+                "foreign-try@example.test",
+                Some("sub-foreign"),
+                "foreign-try@example.test",
+            ),
+        ),
+        (
+            "case_mismatch_oidc_sub",
+            scim_user_body(
+                "case-try@example.test",
+                Some("SUB-ADOPT-ME"),
+                "case-try@example.test",
+            ),
+        ),
+    ] {
+        let (status, _, json) = harness.post_user(&payload).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{case}: {json}");
+        assert_scim_error(&json, "409", Some("uniqueness"));
+    }
+    let db = harness.db.database();
+    let listed = coral_administration::DirectoryProvisioningWorkflow::new(db.clone())
+        .list_users(&coral_administration::DirectoryUserFilter::default(), 0, 20)
+        .await
+        .unwrap();
+    assert_eq!(
+        listed.total_results, 2,
+        "no conflict created a Directory User"
+    );
+    let mut tx = db.begin_read_snapshot().await.unwrap();
+    for rejected_user_name in [
+        "u2@example.test",
+        "u3@example.test",
+        "foreign-try@example.test",
+        "case-try@example.test",
+    ] {
+        assert!(
+            UserDirectory::find_by_directory_user_name_in_transaction(&mut tx, rejected_user_name)
+                .await
+                .unwrap()
+                .is_none(),
+            "{rejected_user_name} must not be written partially"
+        );
+    }
+    for rejected_ext in ["ext-new-1", "ext-new-3", "sub-foreign", "SUB-ADOPT-ME"] {
+        assert!(
+            UserDirectory::find_by_directory_external_id_in_transaction(&mut tx, rejected_ext)
+                .await
+                .unwrap()
+                .is_none(),
+            "{rejected_ext} must not be written partially"
+        );
+    }
+    tx.commit().await.unwrap();
+    assert_eq!(
+        scim_json_body(
+            harness
+                .get_authorized(&format!("/scim/v2/Users/{ada_id}"))
+                .await,
+        )
+        .await
+        .2,
+        before_ada
+    );
+    assert_eq!(
+        scim_json_body(
+            harness
+                .get_authorized(&format!("/scim/v2/Users/{oidc_same}"))
+                .await,
+        )
+        .await
+        .2,
+        before_adopted
+    );
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "covers PUT /Users/{id} replacement, mutability, 404/never-adopt, 409 uniqueness, and lifecycle method"
+)]
+async fn users_put_replaces_attributes_checks_mutability_never_adopts_and_records_put_event() {
+    use std::time::Duration;
+
+    use coral_auth::{LoginProvisioning, UserDirectory, VerifiedLogin};
+    use coral_workspace::{OrganizationModule, OrganizationRole, VerifiedUserProfile};
+
+    let harness = ScimHarness::with_link(
+        "https://auth.example.test",
+        &[TOKEN_A],
+        Some(DirectoryLinkAttribute::ExternalId),
+        Some(ProvisioningSignInTarget::NameId),
+    )
+    .await;
+    harness.switch.set(Edition::Enterprise);
+    let owner = coral_test_support::provision_user(
+        harness.db.database(),
+        "user:owner",
+        OrganizationRole::Owner,
+    )
+    .await;
+
+    let (status, _, created) = harness
+        .post_user(&json!({
+            "userName": "ada@example.test",
+            "externalId": "ext-ada-1",
+            "displayName": "Ada L.",
+            "name": { "givenName": "Ada", "familyName": "Lovelace" },
+            "emails": [{ "value": "ada@example.test", "primary": true }],
+            "active": true
+        }))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let ada_id = field(&created, "id").as_str().unwrap().to_owned();
+    let created_ts = field(field(&created, "meta"), "created")
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let (status, _, other) = harness
+        .post_user(&scim_user_body(
+            "bea@example.test",
+            Some("ext-bea"),
+            "bea@example.test",
+        ))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{other}");
+
+    // Advance clock and PUT full replacement: matching id, clears omitted externalId/name/displayName, suspends.
+    harness.clock.advance(Duration::from_secs(10));
+    let (status, _, replaced) = harness
+        .put_user(
+            &ada_id,
+            &json!({
+                "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"],
+                "id": ada_id,
+                "userName": "ada.renamed@example.test",
+                "emails": [{ "value": "ada.new@example.test", "primary": true }],
+                "active": "False"
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{replaced}");
+    assert_eq!(field(&replaced, "id"), ada_id.as_str());
+    assert_eq!(field(&replaced, "userName"), "ada.renamed@example.test");
+    assert_eq!(field(&replaced, "active"), false);
+    assert!(replaced.get("externalId").is_none(), "{replaced}");
+    assert!(replaced.get("name").is_none(), "{replaced}");
+    assert!(replaced.get("displayName").is_none(), "{replaced}");
+    assert_eq!(
+        field(&replaced, "emails"),
+        &json!([{ "value": "ada.new@example.test", "type": "work", "primary": true }])
+    );
+    assert_eq!(
+        field(field(&replaced, "meta"), "created"),
+        created_ts.as_str()
+    );
+    assert_eq!(
+        field(field(&replaced, "meta"), "lastModified"),
+        "2027-01-15T08:00:10Z"
+    );
+
+    // Omitted `active` defaults to true, reactivating the User and restoring structured names.
+    harness.clock.advance(Duration::from_secs(5));
+    let (status, _, reactivated) = harness
+        .put_user(
+            &ada_id,
+            &json!({
+                "userName": "ada.renamed@example.test",
+                "externalId": "ext-ada-2",
+                "name": { "givenName": "Ada", "familyName": "Byron" },
+                "emails": [{ "value": "ada.new@example.test" }]
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{reactivated}");
+    assert_eq!(field(&reactivated, "active"), true);
+    assert_eq!(field(&reactivated, "externalId"), "ext-ada-2");
+    assert_eq!(field(&reactivated, "displayName"), "Ada Byron");
+
+    // Mismatched body `id` -> 400 mutability.
+    let (status, _, mutability) = harness
+        .put_user(
+            &ada_id,
+            &json!({
+                "id": "00000000-0000-4000-8000-000000000001",
+                "userName": "ada.renamed@example.test",
+                "emails": [{ "value": "ada.new@example.test" }]
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{mutability}");
+    assert_scim_error(&mutability, "400", Some("mutability"));
+
+    // Collisions on userName, externalId, or email -> 409 uniqueness.
+    for (case, payload) in [
+        (
+            "userName",
+            scim_user_body("BEA@EXAMPLE.TEST", None, "ada.new@example.test"),
+        ),
+        (
+            "externalId",
+            scim_user_body(
+                "ada.renamed@example.test",
+                Some("ext-bea"),
+                "ada.new@example.test",
+            ),
+        ),
+        (
+            "email",
+            scim_user_body("ada.renamed@example.test", None, "BEA@EXAMPLE.TEST"),
+        ),
+    ] {
+        let (status, _, conflict) = harness.put_user(&ada_id, &payload).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{case}: {conflict}");
+        assert_scim_error(&conflict, "409", Some("uniqueness"));
+    }
+
+    // PUT on unknown ID or unadopted NameID User returns 404 (never adopts).
+    let unadopted_id = match UserDirectory::new(harness.db.database())
+        .provision_login(
+            VerifiedLogin::name_id("unadopted-name-id", Some("Unadopted"), instant()).with_profile(
+                VerifiedUserProfile::new(
+                    Some("Unadopted"),
+                    Some("unadopted@example.test"),
+                    Some(true),
+                    None,
+                ),
+            ),
+        )
+        .await
+        .unwrap()
+    {
+        LoginProvisioning::Provisioned(id) => id,
+        other => panic!("unexpected {other:?}"),
+    };
+    let read_unadopted = || {
+        let db = harness.db.database();
+        let owner = owner.clone();
+        let unadopted_id = unadopted_id.clone();
+        async move {
+            let mut tx = db.begin_read_snapshot().await.unwrap();
+            let page = OrganizationModule::list_memberships_page_in_transaction(
+                &mut tx,
+                &owner,
+                &coral_db::PageRequest {
+                    size: coral_db::PageSize::new(50).unwrap(),
+                    after: None,
+                },
+            )
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+            page.items
+                .into_iter()
+                .find(|(membership, _)| membership.user_id() == &unadopted_id)
+                .expect("unadopted user membership present")
+        }
+    };
+    let before_unadopted = read_unadopted().await;
+    for missing_id in [
+        "00000000-0000-4000-8000-000000000099",
+        "not-a-user",
+        unadopted_id.as_str(),
+    ] {
+        let (status, _, not_found) = harness
+            .put_user(
+                missing_id,
+                &json!({
+                    "userName": "try@example.test",
+                    "externalId": "unadopted-name-id",
+                    "emails": [{ "value": "try@example.test" }]
+                }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{missing_id}: {not_found}");
+        assert_scim_error(&not_found, "404", None);
+    }
+    // Confirm PUT neither adopted nor mutated the unadopted NameID User.
+    let (get_status, _, get_missing) = scim_json_body(
+        harness
+            .get_authorized(&format!("/scim/v2/Users/{unadopted_id}"))
+            .await,
+    )
+    .await;
+    assert_eq!(get_status, StatusCode::NOT_FOUND, "{get_missing}");
+    let after_unadopted = read_unadopted().await;
+    assert_eq!(after_unadopted.0, before_unadopted.0);
+    assert_eq!(after_unadopted.1, before_unadopted.1);
+    let db = harness.db.database();
+    let mut tx = db.begin_read_snapshot().await.unwrap();
+    assert!(
+        UserDirectory::find_by_directory_user_name_in_transaction(&mut tx, "try@example.test")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        UserDirectory::find_by_directory_external_id_in_transaction(&mut tx, "unadopted-name-id")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    tx.commit().await.unwrap();
+
+    let events = OrganizationModule::new(harness.db.database())
+        .list_lifecycle_events(&owner)
+        .await
+        .unwrap();
+    assert!(
+        events.iter().any(|event| {
+            event.target_user_id.as_str() == ada_id
+                && event.action.channel() == Some("scim")
+                && event.action.request_method() == Some("PUT")
+        }),
+        "expected SCIM PUT lifecycle event: {events:?}"
+    );
 }
