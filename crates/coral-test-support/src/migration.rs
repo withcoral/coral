@@ -134,6 +134,7 @@ pub async fn add_resource_version_columns(fixture: &TestDatabase) {
             .await
             .expect("add a post-snapshot fixture column");
     }
+    refresh_sqlite_reader_schema(fixture).await;
 }
 
 /// Drops the columns that [`add_resource_version_columns`] added, with what
@@ -150,4 +151,33 @@ pub async fn drop_resource_version_columns(fixture: &TestDatabase) {
             .await
             .expect("drop a post-snapshot fixture column");
     }
+    refresh_sqlite_reader_schema(fixture).await;
+}
+
+/// Forces `SQLite`'s read-snapshot pool to reload `sqlite_schema` after
+/// out-of-band `ALTER TABLE` statements on a separate connection.
+///
+/// When `TestDatabase` opens a pre-migrated template, the read pool loads the
+/// template's schema at connect time. Without a reload before the first query
+/// against an altered table, `SQLite` compiles double-quoted names of newly
+/// added columns as string literals during `sqlite3_prepare_v3` (under
+/// `DQS_DML`), `sqlx` caches those quoted column names, and `sqlite3_step`
+/// then re-prepares transparently—leaving `sqlx` with stale column metadata.
+async fn refresh_sqlite_reader_schema(fixture: &TestDatabase) {
+    if !matches!(fixture.options(), coral_db::DatabaseOptions::Sqlite { .. }) {
+        return;
+    }
+    let database = fixture.database();
+    let mut snapshot = database
+        .begin_read_snapshot()
+        .await
+        .expect("open SQLite read snapshot to refresh schema");
+    snapshot
+        .execute_script("SELECT 1 FROM sqlite_master LIMIT 1")
+        .await
+        .expect("reload SQLite reader schema");
+    snapshot
+        .rollback()
+        .await
+        .expect("close SQLite schema-refresh snapshot");
 }
