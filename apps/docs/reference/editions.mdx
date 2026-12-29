@@ -67,7 +67,7 @@ Without a license or marketplace agreement, official builds run as the Community
 
 - **[Secret stores](/learn/access-control#secret-stores):** `kv-v2` and `aws-secrets-manager` stores appear as **Needs Enterprise** and fail reads while preserving grants and references.
 - **[SAML sign-in](/learn/access-control#sign-in):** `mode = "saml"` starts with a warning, returns `404` on `/auth/saml/metadata`, and refuses sign-ins with `saml_needs_enterprise`.
-- **[SCIM provisioning](/learn/access-control#directory-provisioning):** `mode = "scim"` starts with a warning, returns `403` on `/scim/v2`, pauses new directory joins at sign-in without deleting stored identifiers or suspensions, and keeps directory profile and removal locks in place until [`[auth.provisioning]`](/reference/configuration#auth-provisioning) is removed.
+- **[SCIM provisioning](/learn/access-control#directory-provisioning):** `mode = "scim"` starts with a warning and returns `403` on `/scim/v2`. Sign-in pauses new directory joins without deleting stored identifiers or suspensions. Directory profile and removal locks stay in place until you remove [`[auth.provisioning]`](/reference/configuration#auth-provisioning).
 
 Adding a valid license and restarting restores these features.
 

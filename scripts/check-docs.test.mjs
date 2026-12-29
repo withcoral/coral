@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   buildUrlList,
+  checkCoverage,
   checkCrossLinks,
   checkExamples,
   checkLinks,
@@ -88,7 +89,19 @@ test('examples check fails on TS errors, unknown TOML keys, and bad embedded COR
   });
 });
 
-test('coverage check is bidirectional for MCP tools and table-scoped config.toml keys', () => {
+test('coverage check is bidirectional for MCP tools, table-scoped config.toml keys, and Enterprise features', () => {
+  const surface = extractSourceSurface(REPO_ROOT);
+  assert.deepEqual(surface.configKeysByTable['auth.provisioning'], [
+    'mode',
+    'token_env',
+    'link_by',
+    'allow_owner_invitations',
+  ]);
+  assert.ok(
+    surface.eeFeatures.includes('SCIM_PROVISIONING'),
+    `expected SCIM_PROVISIONING in eeFeatures, got: ${surface.eeFeatures}`,
+  );
+
   withTempDocs((docsCopy) => {
     const mcpPath = join(docsCopy, 'reference/mcp-tools.mdx');
     writeFileSync(
@@ -98,10 +111,17 @@ test('coverage check is bidirectional for MCP tools and table-scoped config.toml
     const cfgPath = join(docsCopy, 'reference/configuration.mdx');
     writeFileSync(
       cfgPath,
-      readFileSync(cfgPath, 'utf8').replace(
-        '| `bind` | Bind address and port for Coral\'s gRPC API. | No | `127.0.0.1:0` |',
-        '| `stale_grpc_key` | Stale key. | No | `127.0.0.1:0` |',
-      ),
+      readFileSync(cfgPath, 'utf8')
+        .replace(
+          '| `bind` | Bind address and port for Coral\'s gRPC API. | No | `127.0.0.1:0` |',
+          '| `stale_grpc_key` | Stale key. | No | `127.0.0.1:0` |',
+        )
+        .replace('| `link_by` |', '| `stale_provisioning_key` |'),
+    );
+    const editionsPath = join(docsCopy, 'reference/editions.mdx');
+    writeFileSync(
+      editionsPath,
+      readFileSync(editionsPath, 'utf8').replaceAll('mode = "scim"', 'mode = "removed"'),
     );
 
     const results = runAllChecks(REPO_ROOT, docsCopy, { baselineUrls: [] });
@@ -123,40 +143,6 @@ test('coverage check is bidirectional for MCP tools and table-scoped config.toml
       ),
       `expected stale config key, got: ${results.coverage}`,
     );
-  });
-});
-
-test('coverage and cross-links checks enforce [auth.provisioning] and SCIM_PROVISIONING', () => {
-  const surface = extractSourceSurface(REPO_ROOT);
-  assert.deepEqual(surface.configKeysByTable['auth.provisioning'], [
-    'mode',
-    'token_env',
-    'link_by',
-    'allow_owner_invitations',
-  ]);
-  assert.ok(
-    surface.eeFeatures.includes('SCIM_PROVISIONING'),
-    `expected SCIM_PROVISIONING in eeFeatures, got: ${surface.eeFeatures}`,
-  );
-
-  withTempDocs((docsCopy) => {
-    const cfgPath = join(docsCopy, 'reference/configuration.mdx');
-    writeFileSync(
-      cfgPath,
-      readFileSync(cfgPath, 'utf8').replace('| `link_by` |', '| `stale_provisioning_key` |'),
-    );
-    const editionsPath = join(docsCopy, 'reference/editions.mdx');
-    writeFileSync(
-      editionsPath,
-      readFileSync(editionsPath, 'utf8').replaceAll('mode = "scim"', 'mode = "removed"'),
-    );
-    const learnPath = join(docsCopy, 'learn/why-coral.mdx');
-    writeFileSync(
-      learnPath,
-      readFileSync(learnPath, 'utf8') + '\nConfigure `[auth.provisioning]` in config.toml.\n',
-    );
-
-    const results = runAllChecks(REPO_ROOT, docsCopy, { baselineUrls: [] });
     assert.ok(
       results.coverage.some((e) =>
         e.includes('missing key "link_by" in section #auth-provisioning'),
@@ -173,11 +159,33 @@ test('coverage and cross-links checks enforce [auth.provisioning] and SCIM_PROVI
       results.coverage.some((e) => e.includes('missing Enterprise Feature "SCIM_PROVISIONING"')),
       `expected missing SCIM_PROVISIONING feature error, got: ${results.coverage}`,
     );
-    assert.ok(
-      results.crossLinks.some((e) => e.includes('unlinked export `[auth.provisioning]`')),
-      `expected unlinked [auth.provisioning] export error, got: ${results.crossLinks}`,
-    );
   });
+
+  // Reverse direction: removing an Enterprise Feature from source leaves a stale Editions entry.
+  const livePages = collectMdxFiles(DOCS_ROOT).map((filePath) => {
+    const content = readFileSync(filePath, 'utf8');
+    return {
+      filePath,
+      route: routeForFile(DOCS_ROOT, filePath),
+      content,
+      parsed: parseMdx(content),
+    };
+  });
+  const staleSurface = {
+    ...surface,
+    eeFeatures: surface.eeFeatures.filter((f) => f !== 'SCIM_PROVISIONING'),
+  };
+  const reverseErrors = checkCoverage(
+    REPO_ROOT,
+    new Map(livePages.map((p) => [p.route, p])),
+    staleSurface,
+  );
+  assert.ok(
+    reverseErrors.some((e) =>
+      e.includes('stale Enterprise Feature "SCIM_PROVISIONING" (mode = "scim")'),
+    ),
+    `expected stale SCIM_PROVISIONING feature error, got: ${reverseErrors}`,
+  );
 });
 
 test('cross-links check fails on unlinked exports, wrong link targets, and unlinked metrics', () => {
@@ -187,7 +195,7 @@ test('cross-links check fails on unlinked exports, wrong link targets, and unlin
     writeFileSync(
       learnFile,
       readFileSync(learnFile, 'utf8') +
-        '\nCall `coral.search` directly or watch `coral.run.ended`.\nWrong link: [`coral.emit`](/learn/programs-and-runs#programs).\n',
+        '\nCall `coral.search` directly, watch `coral.run.ended`, or configure `[auth.provisioning]`.\nWrong link: [`coral.emit`](/learn/programs-and-runs#programs).\n',
     );
 
     const pages = collectMdxFiles(docsCopy).map((filePath) => {
@@ -207,6 +215,10 @@ test('cross-links check fails on unlinked exports, wrong link targets, and unlin
     assert.ok(
       errors.some((e) => e.includes('unlinked export `coral.run.ended`')),
       `expected unlinked metric error, got: ${errors}`,
+    );
+    assert.ok(
+      errors.some((e) => e.includes('unlinked export `[auth.provisioning]`')),
+      `expected unlinked [auth.provisioning] error, got: ${errors}`,
     );
     assert.ok(
       errors.some((e) => e.includes('export `coral.emit` links to "/learn/programs-and-runs#programs"')),

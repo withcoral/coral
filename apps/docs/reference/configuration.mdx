@@ -383,7 +383,7 @@ Optional OIDC-only section requiring claims on the upstream OIDC access token. S
 
 <EnterpriseBadge />
 
-Enables inbound [directory provisioning](/learn/access-control#directory-provisioning) over SCIM 2.0 at `<listeners.auth.public_url>/scim/v2`. Mutually exclusive with `[auth.directory]`—Coral refuses to start if both tables are configured. See [Provision users with SCIM](/guides/provision-users-with-scim).
+Enables inbound [directory provisioning](/learn/access-control#directory-provisioning) over SCIM 2.0 at `<listeners.auth.public_url>/scim/v2`. Mutually exclusive with `[auth.directory]`—configuring both tables prevents startup. See [Provision users with SCIM](/guides/provision-users-with-scim).
 
 ```toml
 [auth.provisioning]

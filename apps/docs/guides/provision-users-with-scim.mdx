@@ -41,9 +41,12 @@ Configure [`[auth.provisioning]`](/reference/configuration#auth-provisioning) to
     <Tabs>
       <Tab title="Docker Compose">
         1. Set `CORAL_SCIM_TOKEN` (and `CORAL_LICENSE`, if not already configured) in `.env` and pass them under `coral.environment`.
-        2. Add [`[auth.provisioning]`](/reference/configuration#auth-provisioning) to `CORAL_CONFIG`:
+        2. Add [`[license]`](/reference/configuration#license) (if not already configured) and [`[auth.provisioning]`](/reference/configuration#auth-provisioning) to `CORAL_CONFIG`:
 
            ```toml
+           [license]
+           key_env = "CORAL_LICENSE"
+
            [auth.provisioning]
            mode = "scim"
            token_env = "CORAL_SCIM_TOKEN"
@@ -149,7 +152,7 @@ When [`[auth.provider]`](/reference/configuration#auth-provider) uses `mode = "b
    token_env = "CORAL_SCIM_TOKEN"
    ```
 
-2. Provision members from your directory first. Because Built-in Sign-in has no external sign-in identifier, SCIM cannot adopt an existing local user.
+2. Provision members from your directory first. Because Built-in Sign-in has no external sign-in identifier, SCIM cannot adopt an existing user.
 3. In the Coral UI, open **Settings → Members**, open the member's actions menu, select **Set up password** (or **Reset password** if they already have one), and choose **Create one-time link**.
 4. Share the one-time **credential link** with the member (Coral sends no email). Setting a password leaves their directory-controlled name and email intact.
 5. On `/profile`, directory-managed members see their name and email as read-only while **Change password** remains available.
@@ -186,17 +189,19 @@ Coral stores OIDC `sub` and SAML `NameID` separately. Before switching [`[auth.p
 
 ### Suspension vs. owner removal {#suspension-vs-removal}
 
-- **SCIM deactivation or deletion suspends the user.** `PATCH /scim/v2/Users/{id}` or `PUT /scim/v2/Users/{id}` with `active: false`, as well as `DELETE /scim/v2/Users/{id}` (`204 No Content`), suspend the member (`Disabled` in **Settings → Members**). Suspension retires all refresh grants, web sessions, and notification subscriptions and blocks new requests and upstream dispatches, while keeping the user's Coral user ID, workspace memberships, connected accounts, private tools, and run history.
+See [Directory provisioning](/learn/access-control#directory-provisioning) for what suspension preserves and what removal deletes. On the SCIM wire and in the Coral UI:
+
+- **SCIM deactivation or deletion suspends the user.** `PATCH /scim/v2/Users/{id}` or `PUT /scim/v2/Users/{id}` with `active: false`, as well as `DELETE /scim/v2/Users/{id}` (`204 No Content`), suspend the user's organization membership (`Disabled` in **Settings → Members**) rather than removing it—including when the directory created the user before their first sign-in.
 - **Reactivation without data loss.** Unlike RFC 7644 Section 3.6, a user suspended via `DELETE` remains readable through `GET /scim/v2/Users/{id}` with `active: false` so your directory can reactivate them later with `PATCH` or `PUT` (`active: true`).
-- **Owner removal requires suspension first.** In **Settings → Members**, **Remove from organization** is disabled for active directory-managed members and becomes enabled once the directory suspends them. Removing a suspended member deletes their workspace memberships, connected accounts, private tools, and password (requiring you to transfer any workspaces they solely own), while preserving their Coral user ID and stored identifiers.
-- **Re-adding an owner-removed user.** After an owner removes a member, `GET /scim/v2/Users/{id}` returns `404 Not Found` and `GET /scim/v2/Users` omits them. If the directory later sends `POST /scim/v2/Users` matching their preserved `userName`, `externalId`, or mapped sign-in identifier, Coral re-adds them as a fresh member with `201 Created` and the **same Coral user ID** (without restoring deleted workspace memberships, accounts, or private tools).
+- **Owner removal requires suspension first.** In **Settings → Members**, **Remove from organization** is disabled for active directory-managed members and becomes enabled once the directory suspends them.
+- **Re-adding an owner-removed user.** After an organization owner removes a suspended member (preserving their Coral user ID and stored identifiers), `GET /scim/v2/Users/{id}` returns `404 Not Found` and `GET /scim/v2/Users` omits them. If the directory later sends `POST /scim/v2/Users` matching their preserved `userName`, `externalId`, or mapped sign-in identifier, Coral re-adds them as a fresh member with `201 Created` and the **same Coral user ID** (without restoring deleted workspace memberships, accounts, or private tools).
 
 ### Turning off provisioning vs. running without a license {#turning-off-vs-unlicensed}
 
 | State | `/scim/v2` requests | Sign-in directory joins | Directory profile & removal locks | Stored identifiers & suspensions |
 | --- | --- | --- | --- | --- |
-| Remove [`[auth.provisioning]`](/reference/configuration#auth-provisioning) and restart | `404` | Off (existing sign-in links keep working) | Released (local profile, email, and removal rules resume) | Preserved |
-| Keep [`[auth.provisioning]`](/reference/configuration#auth-provisioning) without an active [Enterprise Edition](/reference/editions#run-without-a-license) license | `403` (startup warning logged) | Paused (existing sign-in links keep working) | Kept in place until a license is restored or the section is removed | Preserved |
+| Remove [`[auth.provisioning]`](/reference/configuration#auth-provisioning) and restart | `404` | Off (existing sign-in links keep working) | Released (ordinary profile and removal rules resume) | Preserved |
+| Keep [`[auth.provisioning]`](/reference/configuration#auth-provisioning) without an active [Enterprise Edition](/reference/editions#run-without-a-license) license | `403` (startup warning logged) | Paused (existing sign-in links keep working) | Stay in place until [`[auth.provisioning]`](/reference/configuration#auth-provisioning) is removed (restoring a license resumes SCIM while keeping locks active) | Preserved |
 
 When re-enabling SCIM provisioning after an outage or license lapse, hold first-time sign-ins until you finish reconciling missed directory changes.
 
@@ -208,7 +213,7 @@ When re-enabling SCIM provisioning after an outage or license lapse, hold first-
 
 | Status | `scimType` | Cause | Fix |
 | --- | --- | --- | --- |
-| `400` | `invalidSyntax` | Malformed JSON, duplicate (including case-variant) object keys, non-object payload, or invalid path segment. | Send valid JSON with unique keys and a valid UTF-8 user ID in the path. |
+| `400` | `invalidSyntax` | Malformed JSON, duplicate (including case-variant) object keys, non-object payload, invalid UTF-8 path parameter, or path-parameter deserialization failure. | Send valid JSON with unique keys and a properly encoded UTF-8 path parameter. |
 | `400` | `invalidFilter` | Empty, oversized (over 4,096 bytes), deeply nested (more than 32 levels), or repeated `filter`, unsupported operator (only `eq` and `and`), unsupported attribute (only `userName`, `emails.value`, `externalId`, `id`, `active`), or wrong value type. | Restrict `GET /scim/v2/Users` filters to `eq` and `and` over supported attributes. |
 | `400` | `invalidPath` | Malformed, empty, whitespace-padded, or oversized (over 4,096 bytes) `PATCH` `path`, value filter on a single-valued attribute, or sub-attribute on a scalar attribute. | Use valid SCIM core paths such as `active`, `name.givenName`, or `emails[type eq "work"].value`. |
 | `400` | `invalidValue` | Missing or invalid `schemas`, `userName`, `emails` (empty or multiple `primary: true`), `active`, `externalId`, `Operations`, `op`, `value`, `startIndex`/`count`, control characters, or overlength identifiers (over 512 characters). | Send required `userName` and one primary email, valid SCIM `schemas` URNs, and non-empty `Operations`. |
@@ -230,4 +235,4 @@ When an OIDC or SAML sign-in conflicts with a directory-managed user instead of 
 | `directory_external_id_case_mismatch` | Incoming sign-in identifier differs only in letter case from the user's `externalId`. | Align exact casing between the directory `externalId` and the identity provider identifier. |
 | `directory_external_id_ambiguous` | Multiple directory-managed users hold case-equivalent `externalId` values matching the sign-in identifier. | Disambiguate `externalId` values in your directory. |
 | `directory_existing_sign_in_identifier` | The matched directory user already holds a different sign-in identifier of the same protocol kind. | Reconcile the directory mapping so one person maps to one identifier. |
-| `directory_conflicting_upstream_subject` | The matched directory user is bound to a different upstream OIDC subject or issuer. | Reconcile the user's OIDC mapping before signing in again. |
+| `directory_conflicting_upstream_subject` | The matched directory user already holds a different upstream OIDC subject. | Reconcile the user's OIDC subject mapping before signing in again. |

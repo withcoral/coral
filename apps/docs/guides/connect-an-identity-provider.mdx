@@ -10,7 +10,7 @@ Configure [`[auth.provider]`](/reference/configuration#auth-provider) to sign us
 **What this assumes:** You have a running shared server ([Docker Compose](/guides/deploy-with-docker-compose) or [Kubernetes](/guides/deploy-on-kubernetes)) and understand [sign-in modes](/learn/access-control#sign-in) and [editions](/reference/editions).
 
 <Warning>
-  There is no way back after the first user joins. Once any user holds an identity provider identifier, Coral refuses to start with `mode = "built-in"`. Do not switch an existing OIDC deployment to SAML without reconciling identifiers first: OIDC `sub` and SAML `NameID` are stored separately and do not merge (with [SCIM provisioning](/guides/provision-users-with-scim#switching-sign-in-protocols), verify `link_by` matches under both protocols first).
+  There is no way back after the first user joins. Once any user holds an identity provider identifier, Coral refuses to start with `mode = "built-in"`. OIDC `sub` and SAML `NameID` are stored separately and never merge. If you switch between OIDC and SAML with [SCIM provisioning](/guides/provision-users-with-scim#switching-sign-in-protocols), verify `link_by` matches under both protocols first.
 </Warning>
 
 <Tip>
