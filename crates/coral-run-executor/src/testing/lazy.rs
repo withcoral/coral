@@ -178,7 +178,7 @@ impl CompilerClient for LazyTestCompiler {
         builtin_tools: &BuiltinTools,
         callable: Option<&[String]>,
     ) -> Result<CompiledProgram, CompileError> {
-        let cacheable = self.uses_disk_cache(time_left);
+        let cacheable = self.uses_disk_cache(time_left) && callable.is_none();
         if cacheable
             && let Some(cached) =
                 super::cache::get_compile(source, linked_tools, builtin_tools, callable)
@@ -478,6 +478,55 @@ mod tests {
         assert!(
             !second.is_started(),
             "cache hits must not start a V8 compiler isolate"
+        );
+    }
+
+    #[tokio::test]
+    async fn checked_compile_is_not_poisoned_by_short_deadline_skipping_validation() {
+        let source = "return await coral.providers.github.unknown.call({});";
+        let callable = vec!["coral.providers.github.repos.get".to_owned()];
+        let builtins = BuiltinTools::default();
+
+        // Warm the compiler first so the 1 s deadline leaves <= 1 s for
+        // `unknown_tool_calls` (which skips validation under its 1 s reserve),
+        // while still allowing the compilation itself to succeed.
+        let first = LazyTestCompiler::client();
+        first
+            .compile(TEST_COMPILATION_TIMEOUT, "return 1;", &[], &builtins, None)
+            .await
+            .expect("warm first compiler");
+        let short = first
+            .compile(
+                Duration::from_secs(1),
+                source,
+                &[],
+                &builtins,
+                Some(&callable),
+            )
+            .await;
+        assert!(
+            short.is_ok(),
+            "1 s checked compile skips unknown-Tool validation under the 1 s reserve: {short:?}"
+        );
+
+        let second = LazyTestCompiler::client();
+        let checked = second
+            .compile(
+                TEST_COMPILATION_TIMEOUT,
+                source,
+                &[],
+                &builtins,
+                Some(&callable),
+            )
+            .await;
+        assert!(
+            matches!(
+                checked,
+                Err(CompileError::Diagnostics(
+                    crate::Diagnostics::UnknownTools { .. }
+                ))
+            ),
+            "30 s checked compile must still reject unknown Tool calls: {checked:?}"
         );
     }
 }

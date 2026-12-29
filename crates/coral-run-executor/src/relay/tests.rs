@@ -219,8 +219,11 @@ async fn a_row_nobody_serves_fails_at_the_requesters_bound_and_is_gone() {
     let (_stream, mut sent) = open_busy(&server.streams);
 
     let request = tracing::info_span!("a request whose row nobody serves");
-    let call = compiling_under(request, &requester.compiler, Duration::from_millis(250));
+    let call = compiling_under(request, &requester.compiler, Duration::from_secs(2));
     rows_reach(&database.database(), 1).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(2)).await;
+    tokio::time::resume();
     assert_eq!(
         call.await.unwrap(),
         Err(CompileError::Unavailable(Unavailable::NoCompiler))
@@ -244,15 +247,15 @@ async fn a_row_nobody_serves_fails_at_the_requesters_bound_and_is_gone() {
 async fn a_row_served_whose_compile_runs_out_of_time_fails_as_timed_out_and_is_gone() {
     process_spans();
     let database = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
-    // The served compile ends 250 ms early, so its timed-out answer is
+    // The served compile ends a second early, so its timed-out answer is
     // read well before the requester gives up on the taker.
-    let (requester, [server]) = instances_answering(&database, Duration::from_millis(250)).await;
+    let (requester, [server]) = instances_answering(&database, Duration::from_secs(1)).await;
     // A Run Executor that a span could name, busy until the row waits.
     let (stream, mut sent) = server.streams.scripted(RUN_EXECUTOR, 0);
     fill_compile(&server.streams, stream);
 
     let request = tracing::info_span!("a request whose served row runs out of time");
-    let call = compiling_under(request, &requester.compiler, Duration::from_millis(500));
+    let call = compiling_under(request, &requester.compiler, Duration::from_secs(3));
     rows_reach(&database.database(), 1).await;
     server.streams.let_go(stream);
     let sent = tokio::time::timeout(Duration::from_secs(5), sent.recv()).await;
@@ -260,6 +263,9 @@ async fn a_row_served_whose_compile_runs_out_of_time_fails_as_timed_out_and_is_g
         matches!(sent, Ok(Some(Ok(_)))),
         "the call went down the stream"
     );
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(2)).await;
+    tokio::time::resume();
     assert_eq!(call.await.unwrap(), Err(CompileError::TimedOut));
     assert_eq!(
         count(&database.database()).await.unwrap(),
@@ -500,9 +506,10 @@ async fn a_row_whose_taker_stopped_fails_as_a_stopped_compiler_and_is_gone() {
     let database = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
     let requester = instance(database.database(), "requester");
 
-    // Long enough for the simulated taker to take the row well before
-    // UNTAKEN_RESERVE (100 ms), short enough to finish quickly once taken.
-    let call = compiling(&requester.compiler, Duration::from_millis(220));
+    // Generous headroom so database insert, observe, and claim always complete
+    // before UNTAKEN_RESERVE (100 ms); once the requester has observed the
+    // committed take, advance Tokio time past the deadline explicitly.
+    let call = compiling(&requester.compiler, Duration::from_secs(30));
     rows_reach(&database.database(), 1).await;
 
     let db = database.database();
@@ -517,8 +524,40 @@ async fn a_row_whose_taker_stopped_fails_as_a_stopped_compiler_and_is_gone() {
     )
     .await
     .unwrap();
+    let before_commit = database.statements_sent();
     tx.commit().await.unwrap();
     assert!(taken.is_some(), "the simulated taker claimed the row");
+
+    // Wait for the requester to start a post-commit status read (woken by
+    // `take_oldest`'s change signal), then advance one LOOK_AGAIN tick and
+    // observe a subsequent status read so we know the first read completed and
+    // recorded `taken = true` before advancing past `taken_until`.
+    let wait_for_read = |baseline: u64| {
+        let database = &database;
+        async move {
+            while database.statements_sent() <= baseline {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), wait_for_read(before_commit))
+        .await
+        .expect("requester wakes after take commit");
+    let after_first_read = database.statements_sent();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while database.statements_sent() <= after_first_read {
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_millis(1_100)).await;
+            tokio::time::resume();
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("requester completes post-take status read and re-enters wait");
+
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(30)).await;
+    tokio::time::resume();
 
     assert_eq!(
         call.await.unwrap(),

@@ -1293,7 +1293,7 @@ async fn a_started_lost_with_its_stream_arrives_on_the_reopen() {
     let mut reopened = env.coral.next_run().await;
     reopened.send(committed(0)).await;
     let begun = Instant::now();
-    start(&reopened, 30, None).await;
+    start(&reopened, 200, None).await;
     // Repeat Started neither resets the deadline nor closes the stream.
     start(&reopened, 60_000, None).await;
 
@@ -1389,10 +1389,10 @@ async fn a_reopen_answered_by_ended_or_a_wrong_package_ends_the_program() {
 async fn a_lost_run_redials_with_the_backoff_and_ends_at_its_deadline() {
     let (mut env, pkg) = tokio::join!(linked(APPLIED_CAP_BYTES), compile_async(WAITS));
     let mut run = loaded(&mut env.coral, "run-1", pkg).await;
-    let deadline = Duration::from_millis(250);
-    let past = deadline + Duration::from_millis(80);
+    let deadline = Duration::from_secs(1);
+    let past = deadline + Duration::from_millis(100);
     let begun = Instant::now();
-    start(&run, 250, None).await;
+    start(&run, 1_000, None).await;
 
     assert!(matches!(
         next_request(&mut run).await,

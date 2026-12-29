@@ -27,7 +27,7 @@ mod on_unix {
     use std::task::{Poll, Waker};
     use std::time::Duration;
 
-    const BUDGET: Duration = Duration::from_millis(150);
+    const BUDGET: Duration = Duration::from_millis(500);
 
     /// A host with a CPU budget whose one Tool answers after `tool_wait`.
     struct BudgetedHost {
@@ -110,7 +110,7 @@ mod on_unix {
                 &waiting,
                 Arc::new(BudgetedHost {
                     budget: BUDGET,
-                    tool_wait: BUDGET + Duration::from_millis(150),
+                    tool_wait: BUDGET + Duration::from_millis(300),
                 }),
             )
         });

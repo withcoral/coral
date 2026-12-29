@@ -1644,19 +1644,7 @@ async fn assert_submission_races(fixture: &Fixture, clock: &ManualClock, pass_ti
     reason = "verifies O(bound) statement scaling, resume past skipped rows, oldest-first ordering, and bytewise ID tie-breaking on one shared fixture"
 )]
 async fn bounded_pass_caps_statements_resumes_past_skipped_rows_and_orders_ids_bytewise() {
-    use sea_query::{Alias, Expr, ExprTrait as _, Query};
-
-    type RunTemplate = (
-        i64,
-        Option<i64>,
-        Option<String>,
-        Option<i64>,
-        Option<String>,
-        i64,
-        i64,
-        i64,
-        String,
-    );
+    use sea_query::{Alias, Expr, Query};
 
     let clock = ManualClock::starting_at(START);
     let fixture = Fixture::at(Arc::new(clock.clone())).await;
@@ -1705,86 +1693,7 @@ async fn bounded_pass_caps_statements_resumes_past_skipped_rows_and_orders_ids_b
         .clone();
     fixture.wait_for_terminal(&template_run).await;
 
-    // Read template columns for portable cloning of remaining associated Runs.
-    let (
-        tpl_accepted,
-        tpl_deadline,
-        tpl_claim,
-        tpl_exec_started,
-        tpl_final_value,
-        tpl_next_seq,
-        tpl_output_bytes,
-        tpl_grace,
-        tpl_limits,
-    ): RunTemplate = fixture
-        .tasks
-        .database
-        .fetch_all(
-            Query::select()
-                .columns([
-                    Alias::new("accepted_at_unix_nanos"),
-                    Alias::new("deadline_at_unix_nanos"),
-                    Alias::new("execution_claim_id"),
-                    Alias::new("execution_started_at_unix_nanos"),
-                    Alias::new("final_value_json"),
-                    Alias::new("next_event_sequence"),
-                    Alias::new("accumulated_output_bytes"),
-                    Alias::new("shutdown_grace_nanos"),
-                    Alias::new("value_limits_json"),
-                ])
-                .from(Alias::new("program_run_records"))
-                .and_where(Expr::col(Alias::new("id")).eq(template_run.to_string()))
-                .to_owned(),
-        )
-        .await
-        .unwrap()
-        .into_iter()
-        .next()
-        .unwrap();
-
-    let (tpl_evidence_json,): (String,) = fixture
-        .tasks
-        .database
-        .fetch_all(
-            Query::select()
-                .column(Alias::new("evidence_json"))
-                .from(Alias::new("task_interactions"))
-                .and_where(Expr::col(Alias::new("run_id")).eq(template_run.to_string()))
-                .to_owned(),
-        )
-        .await
-        .unwrap()
-        .into_iter()
-        .next()
-        .unwrap();
-
-    let (tpl_event_seq, tpl_event_type, tpl_event_state, tpl_event_bytes): (
-        i64,
-        String,
-        Option<String>,
-        i64,
-    ) = fixture
-        .tasks
-        .database
-        .fetch_all(
-            Query::select()
-                .columns([
-                    Alias::new("sequence"),
-                    Alias::new("event_type"),
-                    Alias::new("terminal_state"),
-                    Alias::new("output_bytes"),
-                ])
-                .from(Alias::new("program_run_events"))
-                .and_where(Expr::col(Alias::new("run_id")).eq(template_run.to_string()))
-                .order_by(Alias::new("sequence"), sea_query::Order::Desc)
-                .limit(1)
-                .to_owned(),
-        )
-        .await
-        .unwrap()
-        .into_iter()
-        .next()
-        .unwrap();
+    let run_template = ClonedRunTemplate::capture(&fixture.tasks.database, &template_run).await;
 
     let insert_skipped_range = async |range: std::ops::RangeInclusive<u64>,
                                       skip_first_run: bool| {
@@ -1799,57 +1708,7 @@ async fn bounded_pass_caps_statements_resumes_past_skipped_rows_and_orders_ids_b
             Alias::new("started_at_unix_nanos"),
             Alias::new("last_activity_at_unix_nanos"),
         ]);
-        let mut run_insert = Query::insert();
-        run_insert
-            .into_table(Alias::new("program_run_records"))
-            .columns([
-                Alias::new("id"),
-                Alias::new("workspace_id"),
-                Alias::new("principal_id"),
-                Alias::new("principal_kind"),
-                Alias::new("state"),
-                Alias::new("accepted_at_unix_nanos"),
-                Alias::new("deadline_at_unix_nanos"),
-                Alias::new("execution_claim_id"),
-                Alias::new("execution_started_at_unix_nanos"),
-                Alias::new("terminal_at_unix_nanos"),
-                Alias::new("final_value_json"),
-                Alias::new("next_event_sequence"),
-                Alias::new("accumulated_output_bytes"),
-                Alias::new("shutdown_grace_nanos"),
-                Alias::new("value_limits_json"),
-            ]);
-        let mut event_insert = Query::insert();
-        event_insert
-            .into_table(Alias::new("program_run_events"))
-            .columns([
-                Alias::new("workspace_id"),
-                Alias::new("run_id"),
-                Alias::new("sequence"),
-                Alias::new("event_type"),
-                Alias::new("occurred_at_unix_nanos"),
-                Alias::new("terminal_state"),
-                Alias::new("output_bytes"),
-            ]);
-        let mut interaction_insert = Query::insert();
-        interaction_insert
-            .into_table(Alias::new("task_interactions"))
-            .columns([
-                Alias::new("id"),
-                Alias::new("workspace_id"),
-                Alias::new("task_id"),
-                Alias::new("principal_id"),
-                Alias::new("principal_kind"),
-                Alias::new("kind"),
-                Alias::new("intent"),
-                Alias::new("started_at_unix_nanos"),
-                Alias::new("completed_at_unix_nanos"),
-                Alias::new("outcome"),
-                Alias::new("evidence_json"),
-                Alias::new("response_bytes"),
-                Alias::new("run_id"),
-            ]);
-        let mut inserted_runs = false;
+        let mut run_specs = Vec::new();
         for index in range {
             let at = START.checked_add(Duration::from_secs(index)).unwrap().get();
             bad_tasks.values_panic([
@@ -1864,57 +1723,23 @@ async fn bounded_pass_caps_statements_resumes_past_skipped_rows_and_orders_ids_b
             if skip_first_run && index == 1 {
                 continue;
             }
-            inserted_runs = true;
-            let run_id = uuid::Uuid::new_v4().to_string();
-            let evidence = tpl_evidence_json.replace(&template_run.to_string(), &run_id);
-            run_insert.values_panic([
-                Expr::val(run_id.clone()),
-                Expr::val(fixture.workspace.to_string()),
-                Expr::val(fixture.actor.principal().id().as_str()),
-                Expr::val(fixture.actor.principal().kind().as_storage_str()),
-                Expr::val("succeeded"),
-                Expr::val(at),
-                Expr::val(tpl_deadline.map(|d| at + Ord::max(d - tpl_accepted, 1))),
-                Expr::val(tpl_claim.clone()),
-                Expr::val(tpl_exec_started.map(|_| at)),
-                Expr::val(Some(at)),
-                Expr::val(tpl_final_value.clone()),
-                Expr::val(tpl_next_seq),
-                Expr::val(tpl_output_bytes),
-                Expr::val(tpl_grace),
-                Expr::val(tpl_limits.clone()),
-            ]);
-            event_insert.values_panic([
-                Expr::val(fixture.workspace.to_string()),
-                Expr::val(run_id.clone()),
-                Expr::val(tpl_event_seq),
-                Expr::val(tpl_event_type.as_str()),
-                Expr::val(at),
-                Expr::val(tpl_event_state.clone()),
-                Expr::val(tpl_event_bytes),
-            ]);
-            interaction_insert.values_panic([
-                Expr::val(uuid::Uuid::new_v4().to_string()),
-                Expr::val(fixture.workspace.to_string()),
-                Expr::val(host_task.id().to_string()),
-                Expr::val(fixture.actor.principal().id().as_str()),
-                Expr::val(fixture.actor.principal().kind().as_storage_str()),
-                Expr::val("submit"),
-                Expr::val(format!("Associated Run {index}")),
-                Expr::val(at),
-                Expr::val(Some(at)),
-                Expr::val("succeeded"),
-                Expr::val(Some(evidence)),
-                Expr::val(Some(0_i64)),
-                Expr::val(Some(run_id)),
-            ]);
+            run_specs.push(ClonedRunSpec {
+                started_at: at,
+                completed_at: at,
+                intent: format!("Associated Run {index}"),
+                response_bytes: Some(0_i64),
+            });
         }
         tx.execute(bad_tasks).await.unwrap();
-        if inserted_runs {
-            tx.execute(run_insert).await.unwrap();
-            tx.execute(event_insert).await.unwrap();
-            tx.execute(interaction_insert).await.unwrap();
-        }
+        run_template
+            .insert_in_transaction(
+                &mut tx,
+                &fixture.workspace,
+                &fixture.actor,
+                host_task.id(),
+                &run_specs,
+            )
+            .await;
         tx.commit().await.unwrap();
     };
 

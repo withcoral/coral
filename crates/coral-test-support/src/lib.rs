@@ -479,13 +479,12 @@ async fn copy_sqlite_template(
     plan: &MigrationPlan,
     destination: &std::path::Path,
 ) -> Result<bool, TestDatabaseError> {
-    let cache_dir = std::env::temp_dir().join("coral-test-sqlite-templates");
-    if std::fs::create_dir_all(&cache_dir).is_err() {
+    let Some(cache_dir) = sqlite_template_cache_dir() else {
         return Ok(false);
-    }
-    let template_path = cache_dir.join(format!("v1-{}.sqlite", sqlite_plan_digest(plan)));
+    };
+    let template_path = cache_dir.join(format!("v2-{}.sqlite", sqlite_plan_digest(plan)));
 
-    if copy_existing_template(&template_path, destination)? {
+    if copy_existing_template(&template_path, destination) {
         return Ok(true);
     }
 
@@ -516,48 +515,79 @@ async fn copy_sqlite_template(
         connection.close().await?;
     }
 
-    // Publish atomically; if another process won the race on Windows
-    // (`AlreadyExists`), keep their file. Copy from the published path (or
-    // directly from `staging_path` if publishing failed for any reason).
+    // Publish atomically; if another process won the race or a stale
+    // unreadable file sits at `template_path`, fall back to copying our fresh
+    // `staging_path` or returning `Ok(false)` for direct migration.
     match std::fs::rename(&staging_path, &template_path) {
-        Ok(()) => {
-            if copy_existing_template(&template_path, destination)? {
-                return Ok(true);
-            }
-            std::fs::copy(&template_path, destination)?;
-            Ok(true)
-        }
+        Ok(()) => Ok(copy_existing_template(&template_path, destination)),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            if copy_existing_template(&template_path, destination)? {
+            if copy_existing_template(&template_path, destination) {
                 return Ok(true);
             }
-            std::fs::copy(&staging_path, destination)?;
-            Ok(true)
+            Ok(copy_existing_template(&staging_path, destination))
         }
-        Err(_) => {
-            std::fs::copy(&staging_path, destination)?;
-            Ok(true)
-        }
+        Err(_) => Ok(copy_existing_template(&staging_path, destination)),
     }
 }
 
-fn copy_existing_template(
-    template_path: &std::path::Path,
-    destination: &std::path::Path,
-) -> Result<bool, std::io::Error> {
-    match std::fs::copy(template_path, destination) {
-        Ok(_) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
+/// Copies `source` into `destination`, returning `false` on any I/O error
+/// (including `NotFound` or `PermissionDenied`) and removing any partial file
+/// at `destination` so the caller can fall back cleanly to direct migration.
+fn copy_existing_template(source: &std::path::Path, destination: &std::path::Path) -> bool {
+    if std::fs::copy(source, destination).is_ok() {
+        return true;
     }
+    let _ignored = std::fs::remove_file(destination);
+    false
+}
+
+/// Returns a private per-user template cache directory (`0o700` on Unix),
+/// returning `None` if it cannot be created or is owned by another user.
+fn sqlite_template_cache_dir() -> Option<std::path::PathBuf> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
+
+        let uid = current_unix_uid()?;
+        let dir = std::env::temp_dir().join(format!("coral-test-sqlite-templates-{uid}"));
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        builder.create(&dir).ok()?;
+        let meta = std::fs::symlink_metadata(&dir).ok()?;
+        if !meta.file_type().is_dir() || meta.uid() != uid {
+            return None;
+        }
+        if meta.permissions().mode() & 0o077 != 0 {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).ok()?;
+        }
+        Some(dir)
+    }
+    #[cfg(not(unix))]
+    {
+        let dir = std::env::temp_dir().join("coral-test-sqlite-templates");
+        std::fs::create_dir_all(&dir).ok()?;
+        Some(dir)
+    }
+}
+
+#[cfg(unix)]
+fn current_unix_uid() -> Option<u32> {
+    use std::os::unix::fs::MetadataExt as _;
+    use std::sync::OnceLock;
+
+    static UID: OnceLock<Option<u32>> = OnceLock::new();
+    *UID.get_or_init(|| {
+        let probe = tempfile::tempdir().ok()?;
+        Some(std::fs::metadata(probe.path()).ok()?.uid())
+    })
 }
 
 /// Deterministic SHA-256 hex digest of both halves of `plan`, ensuring any
-/// change to SQL, ordering, table name, or rolling-upgrade annotations yields
-/// a distinct template file.
+/// change to SQL, ordering, migration type, table name, or rolling-upgrade
+/// annotations yields a distinct template file.
 fn sqlite_plan_digest(plan: &MigrationPlan) -> String {
     let mut context = ring::digest::Context::new(&ring::digest::SHA256);
-    context.update(b"coral-sqlite-template-v1\0");
+    context.update(b"coral-sqlite-template-v2\0");
     for (tag, system) in [
         (b"sqlite\0" as &[u8], DatabaseSystem::Sqlite),
         (b"postgres\0", DatabaseSystem::Postgres),
@@ -567,6 +597,12 @@ fn sqlite_plan_digest(plan: &MigrationPlan) -> String {
         update_len_prefixed(&mut context, migrator.table_name.as_bytes());
         for migration in migrator.iter() {
             context.update(&migration.version.to_le_bytes());
+            let type_tag: u8 = match migration.migration_type {
+                sqlx::migrate::MigrationType::Simple => 0,
+                sqlx::migrate::MigrationType::ReversibleUp => 1,
+                sqlx::migrate::MigrationType::ReversibleDown => 2,
+            };
+            context.update(&[type_tag]);
             update_len_prefixed(&mut context, migration.description.as_bytes());
             update_len_prefixed(&mut context, migration.sql.as_str().as_bytes());
             update_len_prefixed(&mut context, migration.checksum.as_ref());
@@ -909,5 +945,63 @@ mod tests {
             .await
             .err()
             .expect("broken migration plan must fail");
+
+        // Plans differing only in `migration_type` (e.g. Simple vs ReversibleDown)
+        // must produce distinct digests so down-only steps never collide with up steps.
+        let simple_plan = migration_plan_with([sqlx::migrate::Migration::new(
+            999_998,
+            "same_sql_different_type".into(),
+            sqlx::migrate::MigrationType::Simple,
+            sqlx::SqlStr::from_static("CREATE TABLE template_type_probe (id INTEGER PRIMARY KEY);"),
+            false,
+        )]);
+        let down_plan = migration_plan_with([sqlx::migrate::Migration::new(
+            999_998,
+            "same_sql_different_type".into(),
+            sqlx::migrate::MigrationType::ReversibleDown,
+            sqlx::SqlStr::from_static("CREATE TABLE template_type_probe (id INTEGER PRIMARY KEY);"),
+            false,
+        )]);
+        assert_ne!(
+            sqlite_plan_digest(&simple_plan),
+            sqlite_plan_digest(&down_plan)
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sqlite_template_unreadable_cache_entry_falls_back_to_direct_migration() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        database_only!(Sqlite);
+        let unreadable_plan = migration_plan_with([sqlx::migrate::Migration::new(
+            999_997,
+            "unreadable_template_fallback".into(),
+            sqlx::migrate::MigrationType::Simple,
+            sqlx::SqlStr::from_static(
+                "CREATE TABLE unreadable_template_probe (id INTEGER PRIMARY KEY);",
+            ),
+            false,
+        )]);
+        let cache_dir = sqlite_template_cache_dir().expect("private template cache dir");
+        let blocked_path = cache_dir.join(format!(
+            "v2-{}.sqlite",
+            sqlite_plan_digest(&unreadable_plan)
+        ));
+        std::fs::write(&blocked_path, b"not readable").expect("seed blocked file");
+        std::fs::set_permissions(&blocked_path, std::fs::Permissions::from_mode(0o000))
+            .expect("make template unreadable");
+        let fallback = TestDatabase::new(&unreadable_plan).await;
+        let _restore =
+            std::fs::set_permissions(&blocked_path, std::fs::Permissions::from_mode(0o600));
+        let _cleanup = std::fs::remove_file(&blocked_path);
+        let fallback = fallback.expect("unreadable cached template falls back cleanly");
+        assert_eq!(
+            fallback
+                .execute_fixture_sql("INSERT INTO unreadable_template_probe (id) VALUES (1)")
+                .await
+                .expect("migrated table exists after fallback"),
+            1
+        );
     }
 }

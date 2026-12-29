@@ -1205,8 +1205,14 @@ fn the_linked_gauge_counts_each_held_stream_by_kind() {
 
 async fn assert_stream_drain_case(database: Arc<TestDatabase>, at_age: bool, answered: bool) {
     let label = format!("at_age={at_age}, answered={answered}");
+    // Keep connection_age far longer than any database/lease setup so the
+    // stream never expires before `held()` observes it, yet strictly below
+    // KEEPALIVE (10 s) and RENEWAL (20 s) so advancing past `connection_age`
+    // and the compile deadline never trips HTTP/2 keepalive or lease renewal
+    // timers. Keep `time_left_ms` larger than `connection_age` so advancing to
+    // `connection_age` triggers draining without expiring the in-flight compile.
     let connection_age = if at_age {
-        Duration::from_millis(80)
+        Duration::from_secs(5)
     } else {
         CONNECTION_AGE
     };
@@ -1227,11 +1233,12 @@ async fn assert_stream_drain_case(database: Arc<TestDatabase>, at_age: bool, ans
     let stream = link.held(&id, |_| true).await.stream;
 
     let time_left_ms = match (at_age, answered) {
-        (_, true) => TIME_LEFT_MS,
-        (true, false) => 180,
-        (false, false) => 100,
+        (true, true) => 30_000,
+        (true, false) => 6_000,
+        (false, true) => TIME_LEFT_MS,
+        (false, false) => 1_000,
     };
-    let before_compile = Instant::now();
+    let before_compile = tokio::time::Instant::now();
     let due = before_compile + Duration::from_millis(u64::from(time_left_ms));
     let answer = link
         .streams
@@ -1241,12 +1248,16 @@ async fn assert_stream_drain_case(database: Arc<TestDatabase>, at_age: bool, ans
         panic!("{label}: expected Down::Compile");
     };
 
-    if !at_age {
+    if at_age {
+        tokio::time::pause();
+        tokio::time::advance(connection_age + Duration::from_millis(50)).await;
+        tokio::time::resume();
+    } else {
         drop(link.stop.take());
     }
     let drained = async {
         while !link.streams.held().is_empty() {
-            sleep(Duration::from_millis(10)).await;
+            sleep(Duration::from_millis(1)).await;
         }
     };
     timeout(Duration::from_secs(5), drained)
@@ -1266,12 +1277,19 @@ async fn assert_stream_drain_case(database: Arc<TestDatabase>, at_age: bool, ans
             "{label}"
         );
     } else {
+        // Advance Tokio time just past the unanswered compile's remaining
+        // deadline (staying inside Tonic's connection-age grace window so the
+        // HTTP/2 stream closes cleanly rather than resetting the connection).
+        tokio::time::pause();
+        let remaining = due.saturating_duration_since(tokio::time::Instant::now());
+        tokio::time::advance(remaining + Duration::from_millis(50)).await;
+        tokio::time::resume();
         assert!(
             answer_within(answer).await.is_err(),
             "{label}: unanswered compile must resolve to RecvError"
         );
         assert!(
-            Instant::now() >= due,
+            tokio::time::Instant::now() >= due,
             "{label}: unanswered compile must hold the stream until its deadline"
         );
     }
@@ -1297,10 +1315,8 @@ async fn assert_stream_drain_case(database: Arc<TestDatabase>, at_age: bool, ans
 #[tokio::test]
 async fn at_the_age_or_shutdown_the_stream_ends_cleanly_once_its_compiles_are_answered_or_due() {
     let database = Arc::new(TestDatabase::new(coral_db::migration_plan()).await.unwrap());
-    tokio::join!(
-        assert_stream_drain_case(Arc::clone(&database), true, true),
-        assert_stream_drain_case(Arc::clone(&database), false, true),
-        assert_stream_drain_case(Arc::clone(&database), true, false),
-        assert_stream_drain_case(database, false, false),
-    );
+    // Run sequentially because `tokio::time::pause()` is runtime-global.
+    for (at_age, answered) in [(true, true), (false, true), (true, false), (false, false)] {
+        assert_stream_drain_case(Arc::clone(&database), at_age, answered).await;
+    }
 }

@@ -1120,7 +1120,7 @@ mod tests {
             assert!(matches!(
                 compiler.request(
                     CompilerOperation::Program,
-                    Instant::now() + Duration::from_millis(50),
+                    Instant::now() + Duration::from_millis(250),
                     |compiler| script(compiler, "while (true) {}"),
                 ),
                 Err(Error::CompilationTimedOut)

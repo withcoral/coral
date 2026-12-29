@@ -14,6 +14,19 @@ async fn offboarding_and_initial_publication_never_leave_a_departed_users_accoun
     }
 }
 
+fn assert_offboarding_publish_refusal(err: &coral_provider::Error, label: &str) {
+    assert!(
+        err.workspace_refusal()
+            .is_some_and(coral_workspace::AuthorityRefusal::denies_access)
+            || matches!(
+                err,
+                coral_provider::Error::ProviderSetupNotReady
+                    | coral_provider::Error::ProviderSetupNotApplicable
+            ),
+        "{label}: expected offboarding refusal (Workspace access or canceled setup), got {err:?}"
+    );
+}
+
 async fn assert_initial_publication_case(
     env: &SharedAccountEnv,
     index: usize,
@@ -75,7 +88,8 @@ async fn assert_initial_publication_case(
             async { gate.proceed.notify_one(); },
         );
         removal_task.await.unwrap().unwrap();
-        assert!(result.is_err(), "{label}: publish must fail");
+        let err = result.expect_err("publish must be refused after offboarding");
+        assert_offboarding_publish_refusal(&err, &label);
         None
     } else {
         let result = env
@@ -185,12 +199,14 @@ async fn assert_post_rejoin_initial_publication(
             .skip_search();
         assert_eq!(replay, published, "{label}");
     } else {
+        let err = env
+            .providers
+            .publish_workspace_provider(&context, publication)
+            .await
+            .expect_err("canceled setup cannot publish after rejoin");
         assert!(
-            env.providers
-                .publish_workspace_provider(&context, publication)
-                .await
-                .is_err(),
-            "{label}"
+            matches!(err, coral_provider::Error::ProviderSetupNotReady),
+            "{label}: expected ProviderSetupNotReady, got {err:?}"
         );
     }
 

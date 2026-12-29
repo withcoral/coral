@@ -398,7 +398,12 @@ async fn assert_offboarding_race_case(
         async { gate.proceed.notify_one(); },
     );
     removal_task.await.unwrap().unwrap();
-    assert!(regenerated.is_err(), "{label}");
+    let err = regenerated.expect_err("regeneration must be refused after offboarding");
+    assert!(
+        err.workspace_refusal()
+            .is_some_and(coral_workspace::AuthorityRefusal::denies_access),
+        "{label}: expected Workspace access refusal, got {err:?}"
+    );
     assert_eq!(
         env.providers
             .inspect_provider(&env.owner, scope.workspace.id(), &scope.provider)
@@ -477,12 +482,14 @@ async fn assert_rejoined_race_state(
         AuthorizationState::Canceled,
         "{label}"
     );
+    let err = env
+        .providers
+        .regenerate_provider(&context, &IfMatch::any(), update)
+        .await
+        .expect_err("canceled setup cannot regenerate after rejoin");
     assert!(
-        env.providers
-            .regenerate_provider(&context, &IfMatch::any(), update)
-            .await
-            .is_err(),
-        "{label}"
+        matches!(err, coral_provider::Error::ProviderSetupNotReady),
+        "{label}: expected ProviderSetupNotReady, got {err:?}"
     );
     if initially_shared {
         let shared_account = env

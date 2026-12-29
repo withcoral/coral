@@ -410,9 +410,16 @@ async fn configure_oauth_on(
     complete_oauth(accounts, &context, workspace, &authorization).await;
 }
 
-/// Waits until the second Run has admitted its Invocation and entered the
-/// refresh-claim wait, staying `Running`.
-async fn wait_for_refresh_waiter(runs: &RunModule, tool: &ToolFixture, run: &crate::RunId) {
+/// Waits until the second Run has admitted its Invocation and actively polled
+/// `provider_accounts` inside `CredentialResolution::Refreshing` (observed
+/// directly via database statement counts on this case's isolated fixture
+/// while the first Run is parked at the token endpoint doing zero DB work).
+async fn wait_for_refresh_waiter(
+    fixture: &TestModules,
+    runs: &RunModule,
+    tool: &ToolFixture,
+    run: &crate::RunId,
+) {
     wait_until_async(async || {
         retained_events(runs, &tool.principal, &tool.workspace_id, run)
             .await
@@ -420,7 +427,10 @@ async fn wait_for_refresh_waiter(runs: &RunModule, tool: &ToolFixture, run: &cra
             .any(|event| matches!(event.kind(), RunEventKind::InvocationStarted { .. }))
     })
     .await;
-    tokio::time::sleep(Duration::from_millis(25)).await;
+    // Wait for at least two subsequent `read_retained` polls on the isolated
+    // database (the first Invocation is blocked on HTTP and issues no queries).
+    let after_start = fixture.test_database.statements_sent();
+    wait_until(|| fixture.test_database.statements_sent() >= after_start + 3).await;
     let update = runs
         .observe(
             &tool.principal,
@@ -439,12 +449,12 @@ async fn wait_for_refresh_waiter(runs: &RunModule, tool: &ToolFixture, run: &cra
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_waiting_invocations_cancellation_or_deadline_does_not_cancel_the_refresh() {
-    let fixture = TestModules::new(Arc::new(ImmediateEngine)).await;
-    let (_directory, accounts) = fixture.accounts();
-    let runs = fixture.live(Some(accounts.clone())).await;
     let source = "return await coral.providers.weather.getForecast({});";
 
     let run_case = async |index: usize, use_deadline: bool| {
+        let fixture = TestModules::new(Arc::new(ImmediateEngine)).await;
+        let (_directory, accounts) = fixture.accounts();
+        let runs = fixture.live(Some(accounts.clone())).await;
         let endpoint = TokenEndpoint::new(StatusCode::OK).await;
         let server = MockServer::start().await;
         Mock::given(method("GET"))
@@ -481,7 +491,7 @@ async fn a_waiting_invocations_cancellation_or_deadline_does_not_cancel_the_refr
             .start(&tool.principal, &tool.workspace_id, submission(source))
             .await
             .unwrap();
-        wait_for_refresh_waiter(&runs, &tool, second.run_id()).await;
+        wait_for_refresh_waiter(&fixture, &runs, &tool, second.run_id()).await;
 
         if use_deadline {
             super::run_streams::fire(
@@ -535,16 +545,16 @@ async fn a_waiting_invocations_cancellation_or_deadline_does_not_cancel_the_refr
 #[tokio::test(flavor = "multi_thread")]
 #[expect(
     clippy::too_many_lines,
-    reason = "verifies reconnect, disconnect, and account-setting mutations concurrently on one shared warm fixture"
+    reason = "verifies reconnect, disconnect, and account-setting mutations concurrently across isolated fixtures"
 )]
 async fn reconnect_disconnect_and_setting_changes_block_invocations_waiting_on_a_refresh_claim() {
     let server = MockServer::start().await;
-    let fixture = TestModules::new(Arc::new(ImmediateEngine)).await;
-    let (_directory, accounts) = fixture.accounts();
-    let runs = fixture.live(Some(accounts.clone())).await;
     let source = "try { await coral.providers.weather.getForecast({}); } catch (error) { return error.code; }";
 
     let run_mutation = async |index: usize, mutation: &'static str| {
+        let fixture = TestModules::new(Arc::new(ImmediateEngine)).await;
+        let (_directory, accounts) = fixture.accounts();
+        let runs = fixture.live(Some(accounts.clone())).await;
         let endpoint = TokenEndpoint::new(StatusCode::OK).await;
         let tool = fixture
             .user_tool_at(
@@ -568,7 +578,7 @@ async fn reconnect_disconnect_and_setting_changes_block_invocations_waiting_on_a
             .start(&tool.principal, &tool.workspace_id, submission(source))
             .await
             .unwrap();
-        wait_for_refresh_waiter(&runs, &tool, second.run_id()).await;
+        wait_for_refresh_waiter(&fixture, &runs, &tool, second.run_id()).await;
 
         match mutation {
             "reconnect" => {

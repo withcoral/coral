@@ -6138,10 +6138,10 @@ async fn the_client_bootstrap_policy_decides_the_automatic_method_before_any_han
 
         let regs_before = upstream.knobs.registrations.load(Ordering::SeqCst);
         let result = if policy == Automatic && resolver_answer.is_none() {
-            // Advance the 3-second DNS assessment bound on a paused clock so
-            // the test exercises the real timeout without sleeping wall time.
+            // Let database writes and setup loading finish under real time
+            // before pausing Tokio's clock; otherwise virtual time advances
+            // while waiting on SQLite's writer lock and trips WriterBusy.
             notify_silent.store(true, Ordering::SeqCst);
-            tokio::time::pause();
             let start_ctx = change_context(owner.clone(), now + 1, '2');
             let fut = harness.accounts.start_setup_authorization(
                 &start_ctx,
@@ -6157,6 +6157,7 @@ async fn the_client_bootstrap_policy_decides_the_automatic_method_before_any_han
                 res = &mut fut => panic!("{label}: completed before hitting silent DNS: {res:?}"),
             }
             notify_silent.store(false, Ordering::SeqCst);
+            tokio::time::pause();
             tokio::time::advance(std::time::Duration::from_secs(4)).await;
             tokio::time::resume();
             fut.await

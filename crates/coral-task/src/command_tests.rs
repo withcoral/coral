@@ -19,6 +19,330 @@ mod search_index_tests;
 #[path = "typed_surface_tests.rs"]
 mod typed_surface_tests;
 
+/// A completed Run's persisted columns across `program_run_records`,
+/// `program_run_events`, and `task_interactions`, captured once from a real
+/// Run so large-backlog tests can batch-insert portable rows without compiling
+/// and executing hundreds of identical V8 Programs.
+struct ClonedRunTemplate {
+    source_run_id: String,
+    accepted_at: i64,
+    deadline_at: Option<i64>,
+    claim_id: Option<String>,
+    exec_started_at: Option<i64>,
+    terminal_at: Option<i64>,
+    final_value_json: Option<String>,
+    next_event_seq: i64,
+    accum_bytes: i64,
+    shutdown_grace: i64,
+    value_limits_json: String,
+    evidence_json: String,
+    event_seq: i64,
+    event_type: String,
+    event_state: Option<String>,
+    event_output_bytes: i64,
+}
+
+struct ClonedRunSpec {
+    started_at: i64,
+    completed_at: i64,
+    intent: String,
+    response_bytes: Option<i64>,
+}
+
+type ClonedRecordRow = (
+    i64,
+    Option<i64>,
+    Option<String>,
+    Option<i64>,
+    Option<i64>,
+    Option<String>,
+    i64,
+    i64,
+    i64,
+    String,
+);
+
+impl ClonedRunTemplate {
+    async fn capture(database: &coral_db::Database, run_id: &coral_run::RunId) -> Self {
+        let source_run_id = run_id.to_string();
+        let record = Self::capture_record(database, &source_run_id).await;
+        let (evidence_json, event) =
+            Self::capture_evidence_and_event(database, &source_run_id).await;
+        Self {
+            source_run_id,
+            accepted_at: record.0,
+            deadline_at: record.1,
+            claim_id: record.2,
+            exec_started_at: record.3,
+            terminal_at: record.4,
+            final_value_json: record.5,
+            next_event_seq: record.6,
+            accum_bytes: record.7,
+            shutdown_grace: record.8,
+            value_limits_json: record.9,
+            evidence_json,
+            event_seq: event.0,
+            event_type: event.1,
+            event_state: event.2,
+            event_output_bytes: event.3,
+        }
+    }
+
+    async fn capture_record(database: &coral_db::Database, source_run_id: &str) -> ClonedRecordRow {
+        use sea_query::{Alias, Expr, ExprTrait as _, Query};
+
+        database
+            .fetch_all(
+                Query::select()
+                    .columns([
+                        Alias::new("accepted_at_unix_nanos"),
+                        Alias::new("deadline_at_unix_nanos"),
+                        Alias::new("execution_claim_id"),
+                        Alias::new("execution_started_at_unix_nanos"),
+                        Alias::new("terminal_at_unix_nanos"),
+                        Alias::new("final_value_json"),
+                        Alias::new("next_event_sequence"),
+                        Alias::new("accumulated_output_bytes"),
+                        Alias::new("shutdown_grace_nanos"),
+                        Alias::new("value_limits_json"),
+                    ])
+                    .from(Alias::new("program_run_records"))
+                    .and_where(Expr::col(Alias::new("id")).eq(source_run_id))
+                    .to_owned(),
+            )
+            .await
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap()
+    }
+
+    async fn capture_evidence_and_event(
+        database: &coral_db::Database,
+        source_run_id: &str,
+    ) -> (String, (i64, String, Option<String>, i64)) {
+        use sea_query::{Alias, Expr, ExprTrait as _, Query};
+
+        let (evidence_json,): (String,) = database
+            .fetch_all(
+                Query::select()
+                    .column(Alias::new("evidence_json"))
+                    .from(Alias::new("task_interactions"))
+                    .and_where(Expr::col(Alias::new("run_id")).eq(source_run_id))
+                    .to_owned(),
+            )
+            .await
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+
+        let event = database
+            .fetch_all(
+                Query::select()
+                    .columns([
+                        Alias::new("sequence"),
+                        Alias::new("event_type"),
+                        Alias::new("terminal_state"),
+                        Alias::new("output_bytes"),
+                    ])
+                    .from(Alias::new("program_run_events"))
+                    .and_where(Expr::col(Alias::new("run_id")).eq(source_run_id))
+                    .order_by(Alias::new("output_bytes"), sea_query::Order::Desc)
+                    .order_by(Alias::new("sequence"), sea_query::Order::Desc)
+                    .limit(1)
+                    .to_owned(),
+            )
+            .await
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+
+        (evidence_json, event)
+    }
+
+    async fn insert_in_transaction(
+        &self,
+        tx: &mut coral_db::Transaction<'_>,
+        workspace: &coral_workspace::WorkspaceId,
+        actor: &AuthenticatedPrincipal,
+        task_id: &TaskId,
+        specs: &[ClonedRunSpec],
+    ) {
+        if specs.is_empty() {
+            return;
+        }
+        let workspace_str = workspace.to_string();
+        let principal_id = actor.principal().id().as_str();
+        let principal_kind = actor.principal().kind().as_storage_str();
+        let task_str = task_id.to_string();
+        let run_ids: Vec<String> = (0..specs.len())
+            .map(|_| uuid::Uuid::new_v4().to_string())
+            .collect();
+
+        tx.execute(self.build_run_insert(
+            &workspace_str,
+            principal_id,
+            principal_kind,
+            &run_ids,
+            specs,
+        ))
+        .await
+        .unwrap();
+        tx.execute(self.build_event_insert(&workspace_str, &run_ids, specs))
+            .await
+            .unwrap();
+        tx.execute(self.build_interaction_insert(
+            &workspace_str,
+            &task_str,
+            principal_id,
+            principal_kind,
+            &run_ids,
+            specs,
+        ))
+        .await
+        .unwrap();
+    }
+
+    fn build_run_insert(
+        &self,
+        workspace: &str,
+        principal_id: &str,
+        principal_kind: &str,
+        run_ids: &[String],
+        specs: &[ClonedRunSpec],
+    ) -> sea_query::InsertStatement {
+        use sea_query::{Alias, Expr, Query};
+
+        let mut insert = Query::insert();
+        insert
+            .into_table(Alias::new("program_run_records"))
+            .columns([
+                Alias::new("id"),
+                Alias::new("workspace_id"),
+                Alias::new("principal_id"),
+                Alias::new("principal_kind"),
+                Alias::new("state"),
+                Alias::new("accepted_at_unix_nanos"),
+                Alias::new("deadline_at_unix_nanos"),
+                Alias::new("execution_claim_id"),
+                Alias::new("execution_started_at_unix_nanos"),
+                Alias::new("terminal_at_unix_nanos"),
+                Alias::new("final_value_json"),
+                Alias::new("next_event_sequence"),
+                Alias::new("accumulated_output_bytes"),
+                Alias::new("shutdown_grace_nanos"),
+                Alias::new("value_limits_json"),
+            ]);
+        for (run_id, spec) in run_ids.iter().zip(specs) {
+            insert.values_panic([
+                Expr::val(run_id.as_str()),
+                Expr::val(workspace),
+                Expr::val(principal_id),
+                Expr::val(principal_kind),
+                Expr::val("succeeded"),
+                Expr::val(spec.started_at),
+                Expr::val(
+                    self.deadline_at
+                        .map(|d| spec.started_at + Ord::max(d - self.accepted_at, 1)),
+                ),
+                Expr::val(self.claim_id.clone()),
+                Expr::val(self.exec_started_at.map(|_| spec.started_at)),
+                Expr::val(self.terminal_at.map(|_| spec.completed_at)),
+                Expr::val(self.final_value_json.clone()),
+                Expr::val(self.next_event_seq),
+                Expr::val(self.accum_bytes),
+                Expr::val(self.shutdown_grace),
+                Expr::val(self.value_limits_json.clone()),
+            ]);
+        }
+        insert
+    }
+
+    fn build_event_insert(
+        &self,
+        workspace: &str,
+        run_ids: &[String],
+        specs: &[ClonedRunSpec],
+    ) -> sea_query::InsertStatement {
+        use sea_query::{Alias, Expr, Query};
+
+        let mut insert = Query::insert();
+        insert
+            .into_table(Alias::new("program_run_events"))
+            .columns([
+                Alias::new("workspace_id"),
+                Alias::new("run_id"),
+                Alias::new("sequence"),
+                Alias::new("event_type"),
+                Alias::new("occurred_at_unix_nanos"),
+                Alias::new("terminal_state"),
+                Alias::new("output_bytes"),
+            ]);
+        for (run_id, spec) in run_ids.iter().zip(specs) {
+            insert.values_panic([
+                Expr::val(workspace),
+                Expr::val(run_id.as_str()),
+                Expr::val(self.event_seq),
+                Expr::val(self.event_type.as_str()),
+                Expr::val(spec.completed_at),
+                Expr::val(self.event_state.clone()),
+                Expr::val(self.event_output_bytes),
+            ]);
+        }
+        insert
+    }
+
+    fn build_interaction_insert(
+        &self,
+        workspace: &str,
+        task_id: &str,
+        principal_id: &str,
+        principal_kind: &str,
+        run_ids: &[String],
+        specs: &[ClonedRunSpec],
+    ) -> sea_query::InsertStatement {
+        use sea_query::{Alias, Expr, Query};
+
+        let mut insert = Query::insert();
+        insert.into_table(Alias::new("task_interactions")).columns([
+            Alias::new("id"),
+            Alias::new("workspace_id"),
+            Alias::new("task_id"),
+            Alias::new("principal_id"),
+            Alias::new("principal_kind"),
+            Alias::new("kind"),
+            Alias::new("intent"),
+            Alias::new("started_at_unix_nanos"),
+            Alias::new("completed_at_unix_nanos"),
+            Alias::new("outcome"),
+            Alias::new("evidence_json"),
+            Alias::new("response_bytes"),
+            Alias::new("run_id"),
+        ]);
+        for (run_id, spec) in run_ids.iter().zip(specs) {
+            let evidence = self.evidence_json.replace(&self.source_run_id, run_id);
+            insert.values_panic([
+                Expr::val(uuid::Uuid::new_v4().to_string()),
+                Expr::val(workspace),
+                Expr::val(task_id),
+                Expr::val(principal_id),
+                Expr::val(principal_kind),
+                Expr::val("submit"),
+                Expr::val(spec.intent.as_str()),
+                Expr::val(spec.started_at),
+                Expr::val(spec.completed_at),
+                Expr::val("succeeded"),
+                Expr::val(evidence),
+                Expr::val(spec.response_bytes),
+                Expr::val(Some(run_id.as_str())),
+            ]);
+        }
+        insert
+    }
+}
+
 /// The reconcile interval of the fixture's index: long enough that a
 /// `failed` state a test just wrote is newer than it.
 const RECONCILE_INTERVAL: std::time::Duration = std::time::Duration::from_mins(5);

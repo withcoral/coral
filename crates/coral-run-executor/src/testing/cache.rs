@@ -58,14 +58,22 @@ pub(super) fn put_analyze(
     write_cached(&compile_wire::analyze_call(sources), read);
 }
 
-/// Returns a cached `compile` answer, if present and valid.
+/// Stores a deterministic `compile` answer (unchecked compilations only).
+///
+/// Checked compilations (`callable.is_some()`) are intentionally excluded
+/// because the compiler skips unknown-Tool validation when `time_left` falls
+/// within its 1 s reserve, so caching them could let a short-deadline compile
+/// poison a longer-deadline checked compile.
 pub(super) fn get_compile(
     source: &str,
     linked_tools: &[LinkedToolSource],
     builtin_tools: &BuiltinTools,
     callable: Option<&[String]>,
 ) -> Option<Result<CompiledProgram, CompileError>> {
-    let call = compile_wire::compile_call(source, linked_tools, builtin_tools, callable);
+    if callable.is_some() {
+        return None;
+    }
+    let call = compile_wire::compile_call(source, linked_tools, builtin_tools, None);
     let takes = Takes::of(&call);
     match read_cached(&call, takes)? {
         Read::Package(program) => Some(Ok(program)),
@@ -74,7 +82,7 @@ pub(super) fn get_compile(
     }
 }
 
-/// Stores a deterministic `compile` answer.
+/// Stores a deterministic `compile` answer (unchecked compilations only).
 pub(super) fn put_compile(
     source: &str,
     linked_tools: &[LinkedToolSource],
@@ -82,13 +90,16 @@ pub(super) fn put_compile(
     callable: Option<&[String]>,
     result: &Result<CompiledProgram, CompileError>,
 ) {
+    if callable.is_some() {
+        return;
+    }
     let read = match result {
         Ok(program) => Read::Package(program.clone()),
         Err(error @ CompileError::Diagnostics(_)) => Read::Failure(error.clone()),
         Err(_) => return,
     };
     write_cached(
-        &compile_wire::compile_call(source, linked_tools, builtin_tools, callable),
+        &compile_wire::compile_call(source, linked_tools, builtin_tools, None),
         read,
     );
 }
@@ -141,9 +152,6 @@ fn write_cached(call: &wire::compile::Call, read: Read) {
     let Some(dir) = path.parent() else {
         return;
     };
-    if std::fs::create_dir_all(dir).is_err() {
-        return;
-    }
     let bytes = Compiled {
         number: 0,
         answer: Some(read.into_answer()),
@@ -162,6 +170,7 @@ fn write_cached(call: &wire::compile::Call, read: Read) {
 
 fn entry_path(call: &wire::compile::Call) -> Option<PathBuf> {
     let fingerprint = compiler_fingerprint()?;
+    let dir = private_cache_dir()?;
     let request = Compile {
         number: 0,
         time_left_ms: 0,
@@ -178,11 +187,37 @@ fn entry_path(call: &wire::compile::Call) -> Option<PathBuf> {
         hex.push(hex_nibble(byte >> 4));
         hex.push(hex_nibble(byte & 0x0f));
     }
-    Some(
-        std::env::temp_dir()
-            .join("coral-test-compile-cache")
-            .join(format!("v1-{hex}.bin")),
-    )
+    Some(dir.join(format!("v1-{hex}.bin")))
+}
+
+/// Returns a private per-user cache directory (`0o700` on Unix), refusing any
+/// shared or differently-owned directory so test caching never fails or leaks
+/// across users in a shared `$TMPDIR`.
+fn private_cache_dir() -> Option<PathBuf> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
+
+        let uid = rustix::process::getuid().as_raw();
+        let dir = std::env::temp_dir().join(format!("coral-test-compile-cache-{uid}"));
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        builder.create(&dir).ok()?;
+        let meta = std::fs::symlink_metadata(&dir).ok()?;
+        if !meta.file_type().is_dir() || meta.uid() != uid {
+            return None;
+        }
+        if meta.permissions().mode() & 0o077 != 0 {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).ok()?;
+        }
+        Some(dir)
+    }
+    #[cfg(not(unix))]
+    {
+        let dir = std::env::temp_dir().join("coral-test-compile-cache");
+        std::fs::create_dir_all(&dir).ok()?;
+        Some(dir)
+    }
 }
 
 const fn hex_nibble(nibble: u8) -> char {
