@@ -1,7 +1,5 @@
-use std::time::Duration;
-
 use coral_telemetry::testing::{MetricCapture, SpanCapture, attribute, process_spans};
-use coral_test_support::EVENTUALLY;
+use coral_test_support::eventually;
 use opentelemetry::trace::SpanId;
 use serde_json::{Value, json};
 use tracing::Instrument as _;
@@ -23,19 +21,6 @@ fn answer(message: &Value, finish_reason: &str) -> ResponseTemplate {
     let choice = json!({"message": message, "finish_reason": finish_reason});
     let completion = json!({"model": "served-name", "choices": [choice], "usage": usage});
     ResponseTemplate::new(200).set_body_json(completion)
-}
-
-/// What `found` returns once it returns something.
-async fn eventually<T>(mut found: impl FnMut() -> Option<T>) -> T {
-    let polled = async {
-        loop {
-            if let Some(value) = found() {
-                return value;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    };
-    tokio::time::timeout(EVENTUALLY, polled).await.unwrap()
 }
 
 // Catches: a Turn that joins the trace of the `agent` call or loses its link
@@ -63,7 +48,7 @@ async fn a_turn_is_a_trace_of_its_own_with_counts_and_no_text() {
     let agent_call = tracing::info_span!("agent call");
     let (sub_agent_id, _) = lead.turn(&*tools, &task_id).instrument(agent_call).await;
 
-    let (agent_call, turn, spans) = eventually(|| {
+    let (agent_call, turn, spans) = eventually(async || {
         let spans = capture.finished();
         let agent_call = spans.iter().find(|span| span.name == "agent call")?;
         let turn = spans.iter().find(|span| {
@@ -164,7 +149,7 @@ async fn a_compacting_turn_records_bounded_metrics_and_its_compaction() {
     lead.turn(&*tools, &lead.task().await).await;
 
     // The Turn's span finishes after its metrics are recorded.
-    let ended = || {
+    let ended = async || {
         let running = metrics.values("coral.sub_agent.turn.active");
         let ended = metrics.named("coral.sub_agent.turn.ended");
         let traced = spans

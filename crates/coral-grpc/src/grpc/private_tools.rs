@@ -32,7 +32,6 @@ fn private_tool(function: &PrivateTool) -> wire::PrivateTool {
 
 #[tonic::async_trait]
 impl wire::private_tool_service_server::PrivateToolService for GrpcServices {
-    #[tracing::instrument(skip_all, name = "coral.private.list_private_tools")]
     async fn list_private_tools(
         &self,
         request: Request<wire::ListPrivateToolsRequest>,
@@ -58,7 +57,6 @@ impl wire::private_tool_service_server::PrivateToolService for GrpcServices {
         }))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.get_private_tool")]
     async fn get_private_tool(
         &self,
         request: Request<wire::GetPrivateToolRequest>,
@@ -80,7 +78,6 @@ impl wire::private_tool_service_server::PrivateToolService for GrpcServices {
         Ok(Response::new(private_tool(&tool)))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.delete_private_tool")]
     async fn delete_private_tool(
         &self,
         request: Request<wire::DeletePrivateToolRequest>,

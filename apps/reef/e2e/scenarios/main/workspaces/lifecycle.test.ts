@@ -8,15 +8,16 @@ import {
   openSettings,
 } from '../../../support/settings.ts'
 import {
-  copyWorkspaceMcpUrl,
   readSwitcher,
+  showEveryWorkspace,
   openCreateWorkspace,
+  openYourWorkspaces,
   switcherWorkspace,
   workspaceSwitcher,
 } from '../../../support/sidebar.ts'
 
-test('Workspace creation, MCP endpoint copy, rename, archive from the organization and restoration', async (context) => {
-  await withOwnerSession(context, async ({ page, target, step, actor }) => {
+test('Workspace creation, rename, archive from the organization and from your workspaces, and restoration', async (context) => {
+  await withOwnerSession(context, async ({ page, step, actor }) => {
     const name = `Lifecycle ${crypto.randomUUID()}`
     const nav = page.getByRole('navigation', { name: 'Coral', exact: true })
     /** The switcher, once it names this workspace as the current one. */
@@ -37,23 +38,6 @@ test('Workspace creation, MCP endpoint copy, rename, archive from the organizati
       await breadcrumb(page, name).waitFor()
       await page.getByText(`${actor.label} (You)`, { exact: true }).waitFor()
       overview = page.url()
-    })
-    await step('Copy the workspace MCP URL from the switcher', async () => {
-      await page.evaluate(() => {
-        Object.defineProperty(navigator, 'clipboard', {
-          configurable: true,
-          value: {
-            writeText: async (text: string) => {
-              ;(window as unknown as { copied: string }).copied = text
-            },
-          },
-        })
-      })
-      await copyWorkspaceMcpUrl(page, name)
-      const workspace = new URL(overview).pathname.split('/')[2]
-      expect(await page.evaluate(() => (window as unknown as { copied: string }).copied)).toBe(
-        `${target.mcpURL}/workspaces/${workspace}/mcp`,
-      )
     })
     const renamed = `${name} renamed`
     await step('Rename from the Overview heading without changing identity', async () => {
@@ -146,6 +130,7 @@ test('Workspace creation, MCP endpoint copy, rename, archive from the organizati
         await page
           .getByRole('menuitemradio', { name: `${name} second`, exact: true, checked: true })
           .waitFor()
+        await showEveryWorkspace(page)
         await switcherWorkspace(page, renamed).click()
         await page.waitForURL(overview)
         await breadcrumb(page, renamed).waitFor()
@@ -160,5 +145,31 @@ test('Workspace creation, MCP endpoint copy, rename, archive from the organizati
         await current(renamed).waitFor()
       },
     )
+    await step('Archive and restore from your workspaces, which the switcher opens', async () => {
+      await openYourWorkspaces(page)
+      expect(new URL(page.url()).pathname).toBe('/settings/workspaces')
+      const row = page
+        .getByRole('row')
+        .filter({ has: page.getByRole('link', { name: renamed, exact: true }) })
+      // You own it, so its owners mark you.
+      await row.getByText(`${actor.label} (You)`, { exact: true }).waitFor()
+      await row.getByRole('button', { name: `Actions for ${renamed}`, exact: true }).click()
+      await page.getByRole('menuitem', { name: 'Archive workspace', exact: true }).click()
+      await archive.getByRole('button', { name: 'Archive workspace', exact: true }).click()
+      await row.getByText('Archived', { exact: true }).waitFor()
+      // The archived workspace stays in your list, where its row opens its history.
+      await row.getByRole('link', { name: renamed, exact: true }).click()
+      await page.waitForURL(`${overview}/activity`)
+      await banner.waitFor()
+      await archivedCurrent.waitFor()
+      await openYourWorkspaces(page)
+      await row.getByRole('button', { name: `Actions for ${renamed}`, exact: true }).click()
+      await page.getByRole('menuitem', { name: 'Restore workspace', exact: true }).click()
+      await page
+        .getByRole('dialog', { name: 'Restore workspace', exact: true })
+        .getByRole('button', { name: 'Restore workspace', exact: true })
+        .click()
+      await row.getByText('Active', { exact: true }).waitFor()
+    })
   })
 })

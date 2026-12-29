@@ -1,7 +1,7 @@
 import classNames from 'classnames'
 import { useId } from 'react'
 import { Banner, Button, List, Typography } from '@/wax/components'
-import { CodeBlock } from '@/wax/components/code-block'
+import { CodeBlock, PrettyCodeBlock, usePrettySource } from '@/wax/components/code-block'
 import { CodeChip } from '@/wax/components/code-chip'
 import * as DescriptionList from '@/wax/components/description-list'
 import { Disclosure } from '@/wax/components/disclosure'
@@ -20,7 +20,7 @@ import type {
   SearchHit,
   SearchPage,
 } from '../types'
-import { coverageLine, worstTone, type CoverageTone } from './coverage'
+import { coverageLine, worstTone, type CoverageLine } from './coverage'
 import * as styles from './discovery.css'
 
 /** A declaration or a source stays open, but takes less than one screen. */
@@ -50,11 +50,10 @@ export function DiscoveryEvidence({
       )}
       {view.kind === 'raw' &&
         (context.kind === 'unknown' ? (
-          <Typography.Body>The request context is unavailable.</Typography.Body>
+          <Typography.Body>Request details are unavailable.</Typography.Body>
         ) : (
-          <Banner variant="info" title="Stored in an earlier shape">
-            Reef cannot show this response in the current layout.
-            {raw && ' The stored response follows.'}
+          <Banner variant="info" title="Older response format">
+            This response uses an older format{raw ? ' and is shown as raw data below.' : '.'}
           </Banner>
         ))}
       {raw && <RawResponse response={response} />}
@@ -65,9 +64,7 @@ export function DiscoveryEvidence({
 function RawResponse({ response }: { response: string }) {
   return (
     <>
-      <Typography.BodySmall>
-        This is what the agent received then. Coral does not repeat the request.
-      </Typography.BodySmall>
+      <Typography.BodySmall>Showing the saved response from this search.</Typography.BodySmall>
       <CodeBlock value={response} format="json" />
     </>
   )
@@ -84,7 +81,7 @@ export function SearchParameters({
     <DescriptionList.List title="Search" heading="h3">
       <DescriptionList.Row label="Query">
         {context.query === null ? (
-          'None. The agent listed without a query.'
+          'None (listed all tools)'
         ) : (
           <Typography.BodySmallStrong>“{context.query}”</Typography.BodySmallStrong>
         )}
@@ -158,17 +155,7 @@ function CoverageStrip({ page }: { page: SearchPage }) {
     </div>
   )
 }
-function CoverageRow({
-  subject,
-  label,
-  tone,
-  detail,
-}: {
-  subject: string
-  label: string
-  tone: CoverageTone
-  detail: string | null
-}) {
+function CoverageRow({ subject, label, tone, detail }: CoverageLine) {
   return (
     <>
       <Typography.BodySmallStrong>{subject}</Typography.BodySmallStrong>
@@ -451,6 +438,55 @@ function DescriptionResult({
   )
 }
 
+/** The source a describe retained, formatted when Prettier changes it, and its diagnostics. */
+function DescribeSource({
+  authoredTool,
+}: {
+  authoredTool: NonNullable<Description['authoredTool']>
+}) {
+  const source = usePrettySource(authoredTool.source)
+  return (
+    <>
+      <PrettyCodeBlock
+        view={source}
+        maxLines={DECLARATION_LINES}
+        heading={<Typography.HeadingXSmall as="h4">Source</Typography.HeadingXSmall>}
+      />
+      {(authoredTool.diagnostics.length > 0 || authoredTool.diagnosticsTruncated) && (
+        <>
+          <Typography.HeadingXSmall as="h4">Diagnostics</Typography.HeadingXSmall>
+          {source.pretty && (
+            <Typography.BodySmall variant="tertiary">
+              Lines and columns refer to the original source.
+            </Typography.BodySmall>
+          )}
+          <ul className={styles.diagnostics}>
+            {authoredTool.diagnostics.map((diagnostic, index) => (
+              <li key={index} className={styles.row}>
+                <Pill color={diagnosticColors[diagnostic.category]} size="small">
+                  {diagnostic.category} TS{diagnostic.code}
+                </Pill>
+                {diagnostic.line !== null && (
+                  <Typography.BodySmall>
+                    {diagnostic.line}
+                    {diagnostic.column !== null && `:${diagnostic.column}`}
+                  </Typography.BodySmall>
+                )}
+                <Typography.Body>{diagnostic.message}</Typography.Body>
+              </li>
+            ))}
+          </ul>
+          {authoredTool.diagnosticsTruncated && (
+            <Typography.BodySmall variant="tertiary">
+              Showing only the first warnings and errors.
+            </Typography.BodySmall>
+          )}
+        </>
+      )}
+    </>
+  )
+}
+
 /** Everything a describe retained beyond its Result, closed until you open it. */
 function DescribeDetails({
   description,
@@ -475,43 +511,7 @@ function DescribeDetails({
         framed
         maxLines={DECLARATION_LINES}
       />
-      {authoredTool && (
-        <>
-          <Typography.HeadingXSmall as="h4">Source</Typography.HeadingXSmall>
-          <CodeBlock
-            value={authoredTool.source}
-            format="typescript"
-            framed
-            maxLines={DECLARATION_LINES}
-          />
-          {(authoredTool.diagnostics.length > 0 || authoredTool.diagnosticsTruncated) && (
-            <>
-              <Typography.HeadingXSmall as="h4">Diagnostics</Typography.HeadingXSmall>
-              <ul className={styles.diagnostics}>
-                {authoredTool.diagnostics.map((diagnostic, index) => (
-                  <li key={index} className={styles.row}>
-                    <Pill color={diagnosticColors[diagnostic.category]} size="small">
-                      {diagnostic.category} TS{diagnostic.code}
-                    </Pill>
-                    {diagnostic.line !== null && (
-                      <Typography.BodySmall>
-                        {diagnostic.line}
-                        {diagnostic.column !== null && `:${diagnostic.column}`}
-                      </Typography.BodySmall>
-                    )}
-                    <Typography.Body>{diagnostic.message}</Typography.Body>
-                  </li>
-                ))}
-              </ul>
-              {authoredTool.diagnosticsTruncated && (
-                <Typography.BodySmall variant="tertiary">
-                  Coral kept only the first diagnostics.
-                </Typography.BodySmall>
-              )}
-            </>
-          )}
-        </>
-      )}
+      {authoredTool && <DescribeSource authoredTool={authoredTool} />}
       {record && (
         <dl className={styles.facts}>
           <Fact label="Record">

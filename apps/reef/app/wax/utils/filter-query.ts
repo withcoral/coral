@@ -1,3 +1,5 @@
+export type Range = [start: number, end: number]
+
 /**
  * What someone types in a filter field. A query matches a text that contains
  * it, ignoring case. Every character stands for itself, so a name with `.` or
@@ -9,9 +11,9 @@ export interface FilterQuery {
   /** Whether any of `texts` matches. An empty query matches everything. */
   matches(...texts: readonly (string | null | undefined)[]): boolean
   /** The `[start, end)` ranges of `marked` that the query matched, to mark them. */
-  ranges(marked: string): [start: number, end: number][]
+  ranges(marked: string): Range[]
   /** Each match in `marked`, as the ranges its characters matched, to count and step through. */
-  hits(marked: string): [start: number, end: number][][]
+  hits(marked: string): Range[][]
 }
 
 /** The literal pieces between unescaped `*`s, with `\*` and `\\` read. */
@@ -29,8 +31,6 @@ function pieces(pattern: string) {
   }
   return found
 }
-
-type Range = [start: number, end: number]
 
 const EVERYTHING: FilterQuery = { text: '', matches: () => true, ranges: () => [], hits: () => [] }
 

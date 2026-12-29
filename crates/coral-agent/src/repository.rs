@@ -72,7 +72,11 @@ enum SubAgentRuns {
 }
 
 const RUNNING: &str = "running";
+const COMPLETED: &str = "completed";
+const FAILED: &str = "failed";
+const CANCELED: &str = "canceled";
 const INTERRUPTED: &str = "interrupted";
+const RUNNING_TURN_PAGE_SIZE: u32 = 64;
 
 /// Inserts the Sub-agent of `principal` in its Task. `false` means that `id`
 /// is in use and nothing was written.
@@ -572,9 +576,9 @@ impl TurnRow {
     fn decode(self) -> Result<Turn, Error> {
         let state = match (self.state.as_str(), self.answer, self.failure) {
             (RUNNING, None, None) => TurnState::Running,
-            ("completed", Some(answer), None) => TurnState::Completed { answer },
-            ("failed", None, Some(failure)) => TurnState::Failed { failure },
-            ("canceled", None, None) => TurnState::Canceled,
+            (COMPLETED, Some(answer), None) => TurnState::Completed { answer },
+            (FAILED, None, Some(failure)) => TurnState::Failed { failure },
+            (CANCELED, None, None) => TurnState::Canceled,
             (INTERRUPTED, None, None) => TurnState::Interrupted,
             _ => return Err(Error::CorruptData),
         };
@@ -590,9 +594,194 @@ impl TurnRow {
 fn stored(state: &TurnState) -> (&'static str, Option<&str>, Option<&str>) {
     match state {
         TurnState::Running => (RUNNING, None, None),
-        TurnState::Completed { answer } => ("completed", Some(answer), None),
-        TurnState::Failed { failure } => ("failed", None, Some(failure)),
-        TurnState::Canceled => ("canceled", None, None),
+        TurnState::Completed { answer } => (COMPLETED, Some(answer), None),
+        TurnState::Failed { failure } => (FAILED, None, Some(failure)),
+        TurnState::Canceled => (CANCELED, None, None),
         TurnState::Interrupted => (INTERRUPTED, None, None),
     }
+}
+
+fn sub_agent_turns_join() -> sea_query::SimpleExpr {
+    Expr::col((SubAgentTurns::Table, SubAgentTurns::WorkspaceId))
+        .equals((SubAgentRecords::Table, SubAgentRecords::WorkspaceId))
+        .and(
+            Expr::col((SubAgentTurns::Table, SubAgentTurns::SubAgentId))
+                .equals((SubAgentRecords::Table, SubAgentRecords::Id)),
+        )
+}
+
+/// Matches the persisted `(state, answer, failure)` combinations [`TurnRow::decode`] accepts.
+fn valid_turn_state() -> sea_query::Condition {
+    let state = Expr::col((SubAgentTurns::Table, SubAgentTurns::State));
+    let answer = Expr::col((SubAgentTurns::Table, SubAgentTurns::Answer));
+    let failure = Expr::col((SubAgentTurns::Table, SubAgentTurns::Failure));
+    sea_query::Condition::any()
+        .add(
+            state
+                .clone()
+                .is_in([RUNNING, CANCELED, INTERRUPTED])
+                .and(answer.clone().is_null())
+                .and(failure.clone().is_null()),
+        )
+        .add(
+            state
+                .clone()
+                .eq(COMPLETED)
+                .and(answer.clone().is_not_null())
+                .and(failure.clone().is_null()),
+        )
+        .add(
+            state
+                .eq(FAILED)
+                .and(answer.is_null())
+                .and(failure.is_not_null()),
+        )
+}
+
+async fn reject_corrupt_task_turns(
+    transaction: &mut Transaction<'_>,
+    workspace_id: &WorkspaceId,
+    task_id: &TaskId,
+) -> Result<(), coral_task::Error> {
+    let corrupt: Option<(i32,)> = transaction
+        .fetch_optional(
+            Query::select()
+                .expr(Expr::val(1_i32))
+                .from(SubAgentTurns::Table)
+                .inner_join(SubAgentRecords::Table, sub_agent_turns_join())
+                .and_where(
+                    Expr::col((SubAgentRecords::Table, SubAgentRecords::WorkspaceId))
+                        .eq(workspace_id.to_string()),
+                )
+                .and_where(
+                    Expr::col((SubAgentRecords::Table, SubAgentRecords::TaskId))
+                        .eq(task_id.to_string()),
+                )
+                .cond_where(valid_turn_state().not())
+                .limit(1)
+                .to_owned(),
+        )
+        .await?;
+    if corrupt.is_some() {
+        return Err(coral_task::Error::CorruptData(
+            "Sub-agent Turn has invalid persisted state".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn observe_max(slot: &mut Option<UnixNanos>, instant: Option<UnixNanos>) {
+    if let Some(instant) = instant {
+        *slot = Some(slot.map_or(instant, |prev| Ord::max(prev, instant)));
+    }
+}
+
+async fn hold_running_task_turns(
+    transaction: &mut Transaction<'_>,
+    workspace_id: &WorkspaceId,
+    task_id: &TaskId,
+) -> Result<(Option<UnixNanos>, Option<UnixNanos>), coral_task::Error> {
+    let size =
+        coral_db::PageSize::new(RUNNING_TURN_PAGE_SIZE).expect("non-zero running turn page size");
+    let lookahead = size.lookahead_limit();
+    let system = transaction.system();
+    let mut after_id: Option<String> = None;
+    let mut latest_lease_expires_at: Option<UnixNanos> = None;
+    let mut latest_started_at: Option<UnixNanos> = None;
+
+    loop {
+        let id_order = coral_db::text_key_order(system, (SubAgentTurns::Table, SubAgentTurns::Id));
+        let mut query = Query::select();
+        query
+            .column((SubAgentTurns::Table, SubAgentTurns::Id))
+            .column((SubAgentTurns::Table, SubAgentTurns::StartedAtUnixNanos))
+            .column((SubAgentTurns::Table, SubAgentTurns::LeaseExpiresAtUnixNanos))
+            .from(SubAgentTurns::Table)
+            .inner_join(SubAgentRecords::Table, sub_agent_turns_join())
+            .and_where(
+                Expr::col((SubAgentRecords::Table, SubAgentRecords::WorkspaceId))
+                    .eq(workspace_id.to_string()),
+            )
+            .and_where(
+                Expr::col((SubAgentRecords::Table, SubAgentRecords::TaskId))
+                    .eq(task_id.to_string()),
+            )
+            .and_where(Expr::col((SubAgentTurns::Table, SubAgentTurns::State)).eq(RUNNING));
+        if let Some(ref after) = after_id {
+            query.and_where(coral_db::keyset_after(&[(
+                id_order.clone(),
+                after.as_str().into(),
+                Order::Asc,
+            )]));
+        }
+        query.order_by_expr(id_order, Order::Asc).limit(lookahead);
+        let rows: Vec<(String, Option<UnixNanos>, UnixNanos)> = transaction
+            .fetch_all_locked(query, coral_db::RowLock::Exclusive)
+            .await?;
+        let page = coral_db::Page::from_lookahead(rows, size, |(id, _, _)| id.clone());
+        for (_id, started_at, lease_expires_at) in page.items {
+            observe_max(&mut latest_lease_expires_at, Some(lease_expires_at));
+            observe_max(&mut latest_started_at, started_at);
+        }
+        match page.next_after {
+            Some(next) => after_id = Some(next),
+            None => break,
+        }
+    }
+    Ok((latest_lease_expires_at, latest_started_at))
+}
+
+/// Validates persisted Turn state encoding for `task_id`, holds its `running`
+/// Turn rows exclusively in bounded keyset pages, and summarizes historical
+/// Turn timestamps in one aggregate query without loading ended Turn rows.
+pub(crate) async fn hold_task_turn_evidence(
+    transaction: &mut Transaction<'_>,
+    workspace_id: &WorkspaceId,
+    task_id: &TaskId,
+) -> Result<coral_task::SubAgentTurnEvidence, coral_task::Error> {
+    reject_corrupt_task_turns(transaction, workspace_id, task_id).await?;
+    let (latest_running_lease_expires_at, mut latest_turn_timestamp) =
+        hold_running_task_turns(transaction, workspace_id, task_id).await?;
+
+    // A passive poll that notices a lapsed Turn marks it `interrupted` at poll
+    // time (`ended_at > lease_expires_at`), whereas active endings happen while
+    // the Turn holds its lease. Cap passive interruptions at `lease_expires_at`
+    // so history reads cannot extend Task retention.
+    let ended_at_col = Expr::col((SubAgentTurns::Table, SubAgentTurns::EndedAtUnixNanos));
+    let lease_col = Expr::col((SubAgentTurns::Table, SubAgentTurns::LeaseExpiresAtUnixNanos));
+    let active_ended_at: Expr = Expr::case(
+        Expr::col((SubAgentTurns::Table, SubAgentTurns::State))
+            .eq(INTERRUPTED)
+            .and(ended_at_col.clone().gt(lease_col.clone())),
+        lease_col,
+    )
+    .finally(ended_at_col)
+    .into();
+    let ended: Option<(Option<UnixNanos>, Option<UnixNanos>)> = transaction
+        .fetch_optional(
+            Query::select()
+                .expr(Expr::col((SubAgentTurns::Table, SubAgentTurns::StartedAtUnixNanos)).max())
+                .expr(active_ended_at.max())
+                .from(SubAgentTurns::Table)
+                .inner_join(SubAgentRecords::Table, sub_agent_turns_join())
+                .and_where(
+                    Expr::col((SubAgentRecords::Table, SubAgentRecords::WorkspaceId))
+                        .eq(workspace_id.to_string()),
+                )
+                .and_where(
+                    Expr::col((SubAgentRecords::Table, SubAgentRecords::TaskId))
+                        .eq(task_id.to_string()),
+                )
+                .and_where(Expr::col((SubAgentTurns::Table, SubAgentTurns::State)).ne(RUNNING))
+                .to_owned(),
+        )
+        .await?;
+    if let Some((max_started, max_ended)) = ended {
+        observe_max(&mut latest_turn_timestamp, max_started);
+        observe_max(&mut latest_turn_timestamp, max_ended);
+    }
+    Ok(coral_task::SubAgentTurnEvidence {
+        latest_running_lease_expires_at,
+        latest_turn_timestamp,
+    })
 }

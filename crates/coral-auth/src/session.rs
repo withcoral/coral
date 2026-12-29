@@ -81,6 +81,12 @@ pub(crate) struct SessionTokenVerifier {
     access_token_ttl: Duration,
 }
 
+impl SessionTokenVerifier {
+    pub(crate) fn issuer(&self) -> &str {
+        &self.issuer
+    }
+}
+
 impl fmt::Debug for SessionTokenVerifier {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SessionTokenVerifier")
@@ -248,16 +254,18 @@ impl SessionTokenIssuer {
             return Err(config_error("access token would expire as it is issued"));
         }
         let claims = SessionTokenClaims {
-            iss: self.issuer.clone(),
-            aud: audience.to_string(),
-            sub: user_id.to_string(),
-            jti: Uuid::new_v4().to_string(),
-            client_id: client_id.to_string(),
-            exp: expires_at,
-            iat: issued_at,
-            nbf: issued_at,
-            principal_kind: PrincipalKind::User.into(),
-            workspace_id: workspace.map(ToString::to_string),
+            core: VerifiedTokenClaims {
+                iss: self.issuer.clone(),
+                aud: audience.to_string(),
+                sub: user_id.to_string(),
+                jti: Uuid::new_v4().to_string(),
+                client_id: client_id.to_string(),
+                exp: expires_at,
+                iat: issued_at,
+                nbf: issued_at,
+                principal_kind: PrincipalKind::User.into(),
+                workspace_id: workspace.map(ToString::to_string),
+            },
             idp_iss: upstream.map(|subject| subject.issuer.clone()),
             idp_sub: upstream.map(|subject| subject.subject.clone()),
         };
@@ -556,17 +564,8 @@ impl From<PrincipalKind> for ActorKindClaim {
 
 #[derive(Debug, Clone, Serialize)]
 struct SessionTokenClaims {
-    iss: String,
-    aud: String,
-    sub: String,
-    jti: String,
-    client_id: String,
-    exp: u64,
-    iat: u64,
-    nbf: u64,
-    principal_kind: ActorKindClaim,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    workspace_id: Option<String>,
+    #[serde(flatten)]
+    core: VerifiedTokenClaims,
     #[serde(skip_serializing_if = "Option::is_none")]
     idp_iss: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -577,10 +576,9 @@ struct SessionTokenClaims {
 ///
 /// `idp_iss` and `idp_sub` are omitted here on purpose: Coral never
 /// authenticates on an upstream identifier, so verification ignores both.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct VerifiedTokenClaims {
-    #[serde(rename = "iss")]
-    _iss: String,
+    iss: String,
     aud: String,
     sub: String,
     jti: String,
@@ -595,7 +593,7 @@ struct VerifiedTokenClaims {
     /// default reproduces their behaviour exactly rather than widening it.
     #[serde(default)]
     principal_kind: ActorKindClaim,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     workspace_id: Option<String>,
 }
 
@@ -641,16 +639,18 @@ pub(crate) mod test_tokens {
     ) -> SessionTokenClaims {
         let now = now.whole_seconds();
         SessionTokenClaims {
-            iss: issuer.issuer.clone(),
-            aud: audience.to_string(),
-            sub: user_id.to_string(),
-            jti: Uuid::new_v4().to_string(),
-            client_id: client_id.to_string(),
-            exp: now + issuer.access_token_ttl.as_secs(),
-            iat: now,
-            nbf: now,
-            principal_kind: ActorKindClaim::User,
-            workspace_id: None,
+            core: VerifiedTokenClaims {
+                iss: issuer.issuer.clone(),
+                aud: audience.to_string(),
+                sub: user_id.to_string(),
+                jti: Uuid::new_v4().to_string(),
+                client_id: client_id.to_string(),
+                exp: now + issuer.access_token_ttl.as_secs(),
+                iat: now,
+                nbf: now,
+                principal_kind: ActorKindClaim::User,
+                workspace_id: None,
+            },
             idp_iss: None,
             idp_sub: None,
         }
@@ -687,7 +687,7 @@ pub(crate) mod test_tokens {
         let claims = changed(
             claims(issuer, user_id, client_id, audience, now),
             |claims| {
-                claims.principal_kind = ActorKindClaim::Agent;
+                claims.core.principal_kind = ActorKindClaim::Agent;
             },
         );
         sign(issuer, &claims, Some(&issuer.signing_key_id))
@@ -706,8 +706,8 @@ pub(crate) mod test_tokens {
         let claims = changed(
             claims(issuer, user_id, client_id, audience, now),
             |claims| {
-                claims.principal_kind = ActorKindClaim::Agent;
-                claims.workspace_id = Some(workspace_id.to_string());
+                claims.core.principal_kind = ActorKindClaim::Agent;
+                claims.core.workspace_id = Some(workspace_id.to_string());
             },
         );
         sign(issuer, &claims, Some(&issuer.signing_key_id))
@@ -724,7 +724,7 @@ pub(crate) mod test_tokens {
         now: UnixNanos,
     ) -> String {
         let claims = changed(claims(issuer, user_id, "client", audience, now), |claims| {
-            claims.workspace_id = workspace_id.map(str::to_string);
+            claims.core.workspace_id = workspace_id.map(str::to_string);
             claims.idp_iss = idp_iss.map(str::to_string);
             claims.idp_sub = idp_sub.map(str::to_string);
         });
@@ -920,16 +920,18 @@ mod tests {
         let verifier = issuer.verifier();
         let original = claims(&issuer);
         let invalid = [
-            changed(original.clone(), |c| c.iss = "other".into()),
-            changed(original.clone(), |c| c.aud = "other".into()),
-            changed(original.clone(), |c| c.sub = " ".into()),
+            changed(original.clone(), |c| c.core.iss = "other".into()),
+            changed(original.clone(), |c| c.core.aud = "other".into()),
+            changed(original.clone(), |c| c.core.sub = " ".into()),
             // Issuance refuses these two, so verification must refuse them as
             // well: a signed token is not a reason to admit a subject no
             // request principal could be built from.
-            changed(original.clone(), |c| c.sub = LOCAL_PRINCIPAL_ID.into()),
-            changed(original.clone(), |c| c.sub = "user\u{7f}id".into()),
-            changed(original.clone(), |c| c.client_id = " ".into()),
-            changed(original.clone(), |c| c.jti = " ".into()),
+            changed(original.clone(), |c| {
+                c.core.sub = LOCAL_PRINCIPAL_ID.into();
+            }),
+            changed(original.clone(), |c| c.core.sub = "user\u{7f}id".into()),
+            changed(original.clone(), |c| c.core.client_id = " ".into()),
+            changed(original.clone(), |c| c.core.jti = " ".into()),
         ];
         for claims in &invalid {
             assert_invalid(&issuer, claims);
@@ -1010,31 +1012,31 @@ mod tests {
         let cases: [(&str, Result<(), &str>, Change); 11] = [
             ("issued this second", Ok(()), |_claims, _now, _ttl| {}),
             ("expired as long ago as the skew", Ok(()), |c, now, ttl| {
-                c.exp = now - SKEW;
-                c.iat = c.exp - ttl;
-                c.nbf = c.iat;
+                c.core.exp = now - SKEW;
+                c.core.iat = c.core.exp - ttl;
+                c.core.nbf = c.core.iat;
             }),
             (
                 "expired a second longer ago than the skew",
                 EXPIRED,
                 |c, now, ttl| {
-                    c.exp = now - SKEW - 1;
-                    c.iat = c.exp - ttl;
-                    c.nbf = c.iat;
+                    c.core.exp = now - SKEW - 1;
+                    c.core.iat = c.core.exp - ttl;
+                    c.core.nbf = c.core.iat;
                 },
             ),
             ("starts as far ahead as the skew", Ok(()), |c, now, _ttl| {
-                c.nbf = now + SKEW;
+                c.core.nbf = now + SKEW;
             }),
             (
                 "starts a second further ahead than the skew",
                 Err("token is not valid yet"),
-                |c, now, _ttl| c.nbf = now + SKEW + 1,
+                |c, now, _ttl| c.core.nbf = now + SKEW + 1,
             ),
             ("issued as far ahead as the skew", Ok(()), |c, now, ttl| {
-                c.iat = now + SKEW;
-                c.nbf = c.iat;
-                c.exp = c.iat + ttl;
+                c.core.iat = now + SKEW;
+                c.core.nbf = c.core.iat;
+                c.core.exp = c.core.iat + ttl;
             }),
             (
                 "issued a second further ahead than the skew",
@@ -1042,31 +1044,31 @@ mod tests {
                 // It starts and expires as the case above does: only its
                 // issue time is too far ahead.
                 |c, now, ttl| {
-                    c.iat = now + SKEW + 1;
-                    c.nbf = now + SKEW;
-                    c.exp = now + SKEW + ttl;
+                    c.core.iat = now + SKEW + 1;
+                    c.core.nbf = now + SKEW;
+                    c.core.exp = now + SKEW + ttl;
                 },
             ),
             (
                 "lasts a second longer than the lifetime",
                 Err("token lifetime exceeds configured access token TTL"),
-                |c, _now, ttl| c.exp = c.iat + ttl + 1,
+                |c, _now, ttl| c.core.exp = c.core.iat + ttl + 1,
             ),
             (
                 "issued ahead and expires later than a token issued now can",
                 TOO_LONG,
                 |c, now, ttl| {
-                    c.iat = now + SKEW;
-                    c.exp = c.iat + ttl + 2;
+                    c.core.iat = now + SKEW;
+                    c.core.exp = c.core.iat + ttl + 2;
                 },
             ),
             (
                 "expires before it is issued",
                 Err("expiration is earlier than issued-at timestamp"),
-                |c, _now, _ttl| c.exp = c.iat - 1,
+                |c, _now, _ttl| c.core.exp = c.core.iat - 1,
             ),
             ("expires at the end of time", TOO_LONG, |c, _now, _ttl| {
-                c.exp = u64::MAX;
+                c.core.exp = u64::MAX;
             }),
         ];
         for (case, expected, change) in cases {

@@ -558,6 +558,7 @@ fn a_region_has_aws_s_endpoint_unless_its_partition_is_isolated() {
         ("us-iso-east-1", None),
         ("us-isob-east-1", None),
         ("eu-isoe-west-1", None),
+        ("eusc-de-east-1", None),
     ] {
         assert_eq!(
             regional_endpoint(region).map(|address| address.0.to_string()),

@@ -95,9 +95,12 @@ test('Ambiguous email grants keep the dialog and values, allowing a safe correct
           .click()
         await page
           .getByRole('dialog')
-          .getByText('More than one person matches this email. Coral granted no access.', {
-            exact: true,
-          })
+          .getByText(
+            'Multiple people share this email, so no access was granted. Contact your administrator.',
+            {
+              exact: true,
+            },
+          )
           .waitFor()
         await page
           .getByRole('dialog')

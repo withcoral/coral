@@ -1,6 +1,7 @@
 import { redirect } from 'react-router'
 import { Code, ConnectError } from '@connectrpc/connect'
-import { privateHeaders, type ManagementApi } from './management.server'
+import { markAuthResponsePrivate } from '@/auth/response.server'
+import type { ManagementApi } from './management.server'
 
 /**
  * The only Provider consent redirect interface: references in, HTTP response out.
@@ -18,10 +19,8 @@ export async function redirectToProviderConsent(
   if (issued?.consentRejected)
     throw new ConnectError('CONSENT_DESTINATION_REJECTED', Code.FailedPrecondition)
   const address = issued?.consentNavigation?.url
-  if (!address)
-    throw new Response('This sign-in is no longer pending.', {
-      status: 409,
-      headers: privateHeaders,
-    })
-  return redirect(address, { headers: { ...privateHeaders, 'Referrer-Policy': 'no-referrer' } })
+  if (!address) throw new Response('This sign-in is no longer pending.', { status: 409 })
+  return markAuthResponsePrivate(
+    redirect(address, { headers: { 'Referrer-Policy': 'no-referrer' } }),
+  )
 }

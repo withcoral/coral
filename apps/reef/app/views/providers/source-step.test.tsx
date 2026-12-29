@@ -13,7 +13,6 @@ import type { SourceChoice } from '@/lib/provider-recipes/choice'
 
 const refused = (): StepperResult => ({
   error: 'Coral could not read the document or server.',
-  credential: null,
 })
 
 // Stands in for the next read that Coral refuses.
@@ -62,7 +61,7 @@ test('an instance recipe waits for a valid address and reads the filled source U
   const read = vi.fn(async ({ request }: { request: Request }) => {
     const form = await request.formData()
     expect(form.get('namespace')).toBe('instance')
-    return { error: String(form.get('sourceUrl')), credential: null }
+    return { error: String(form.get('sourceUrl')) }
   })
   const recipe: SourceChoice = {
     id: 'instance_mcp',
@@ -100,7 +99,9 @@ test('an instance recipe waits for a valid address and reads the filled source U
   render(<Stub initialEntries={['/']} />)
   const details = await screen.findByRole('dialog', { name: 'Add Instance' })
   await user.click(within(details).getByRole('button', { name: 'Connect' }))
-  expect(within(details).getByRole('alert')).toHaveTextContent('Enter the source details.')
+  expect(within(details).getByRole('alert')).toHaveTextContent(
+    'Complete all required fields above.',
+  )
   expect(read).not.toHaveBeenCalled()
   await user.type(within(details).getByLabelText('Instance URL'), 'https://tenant.example.test')
   expect(within(details).getByLabelText('MCP server URL')).toHaveValue(
@@ -115,7 +116,7 @@ test('an instance recipe waits for a valid address and reads the filled source U
 
 test('choosing an instance recipe in the catalog asks for its source details before reading', async () => {
   const user = userEvent.setup()
-  const read = vi.fn(() => ({ error: 'Unexpected read', credential: null }))
+  const read = vi.fn(() => ({ error: 'Unexpected read' }))
   const recipe: SourceChoice = {
     id: 'tenant',
     displayName: 'Tenant service',

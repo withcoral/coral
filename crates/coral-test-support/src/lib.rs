@@ -20,7 +20,7 @@ pub use migration::{
     add_resource_version_columns, drop_resource_version_columns, edited_migration_plan,
     migration_plan_before, migration_plan_with,
 };
-pub use organization::provision_user;
+pub use organization::{provision_user, set_upstream_disabled};
 pub use paging::{page_request, read_pages};
 pub use provider::fixture_request_id;
 pub use secret_store::{InMemorySecretStore, secret_stores};
@@ -38,6 +38,59 @@ pub const TEST_COMPILATION_TIMEOUT: Duration = Duration::from_secs(30);
 /// condition holds, so only a broken test waits this long, and a starved
 /// runner still passes. A test whose subject is a duration sets its own.
 pub const EVENTUALLY: Duration = Duration::from_secs(60);
+
+/// Polls `ready` every 10 ms until it returns `Some`, or returns `None` once
+/// `limit` passes.
+///
+/// Uses [`tokio::time::sleep`] so callers under
+/// `#[tokio::test(start_paused = true)]` advance Tokio's fake timer without
+/// wall-clock delay. Reserve this helper for background worker convergence
+/// (such as the Universal Search supervisor or Run Executor link tasks) where
+/// no synchronous observer or database change signal exists; prefer
+/// [`ManualClock`] and explicit observer/change signals elsewhere.
+pub async fn eventually_within<T>(
+    limit: Duration,
+    mut ready: impl AsyncFnMut() -> Option<T>,
+) -> Option<T> {
+    tokio::time::timeout(limit, async {
+        loop {
+            if let Some(value) = ready().await {
+                return value;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .ok()
+}
+
+/// Polls `ready` every 10 ms until it holds, or returns `false` once `limit`
+/// passes.
+///
+/// See [`eventually_within`] for fake-timer behavior under
+/// `#[tokio::test(start_paused = true)]` and when to prefer an observer signal
+/// instead of background-worker polling.
+pub async fn eventually_holds(limit: Duration, mut ready: impl AsyncFnMut() -> bool) -> bool {
+    eventually_within(limit, async || ready().await.then_some(()))
+        .await
+        .is_some()
+}
+
+/// Polls `ready` every 10 ms until it returns `Some`, failing after
+/// [`EVENTUALLY`].
+///
+/// See [`eventually_within`] for fake-timer behavior under
+/// `#[tokio::test(start_paused = true)]` and when to prefer an observer signal
+/// instead of background-worker polling.
+///
+/// # Panics
+///
+/// Panics when `ready` does not return `Some` within [`EVENTUALLY`].
+pub async fn eventually<T>(ready: impl AsyncFnMut() -> Option<T>) -> T {
+    eventually_within(EVENTUALLY, ready)
+        .await
+        .expect("condition did not hold within EVENTUALLY")
+}
 
 /// A `config.toml` table that turns semantic search off, for a test server
 /// whose subject is not semantic search. With the default on, a start whose
@@ -127,8 +180,60 @@ impl coral_db::Clock for ManualClock {
     }
 }
 
-pub use coral_credentials::CredentialValues as FixtureCredentialValues;
-pub use coral_credentials::Secret as FixtureSecret;
+/// A [`coral_db::Clock`] that advances by a fixed step on each reading.
+///
+/// Panics in [`coral_db::Clock::now`] if a reading would cross [`i64::MAX`],
+/// matching [`ManualClock::advance`] rather than wrapping negative.
+#[derive(Debug, Clone)]
+pub struct TickingClock {
+    start: i64,
+    step_nanos: u128,
+    reads: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl TickingClock {
+    /// A clock whose first reading is `start` and each reading after it is
+    /// `step` later.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `step` does not fit in a signed 64-bit nanosecond step.
+    #[must_use]
+    pub fn starting_at(start: coral_db::UnixNanos, step: Duration) -> Self {
+        let _ = i64::try_from(step.as_nanos()).expect("nanosecond step fits in i64");
+        Self {
+            start: start.get(),
+            step_nanos: step.as_nanos(),
+            reads: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        }
+    }
+
+    fn reading_at(&self, reads: u64) -> Option<coral_db::UnixNanos> {
+        let delta = i128::try_from(u128::from(reads).checked_mul(self.step_nanos)?).ok()?;
+        i128::from(self.start)
+            .checked_add(delta)
+            .and_then(|value| i64::try_from(value).ok())
+            .map(coral_db::UnixNanos::new)
+    }
+}
+
+impl coral_db::Clock for TickingClock {
+    fn now(&self) -> coral_db::UnixNanos {
+        let reads = self
+            .reads
+            .try_update(
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+                |reads| {
+                    let _ = self.reading_at(reads)?;
+                    reads.checked_add(1)
+                },
+            )
+            .expect("an instant a row can hold");
+        self.reading_at(reads).expect("checked in try_update")
+    }
+}
+
 pub use coral_db::DatabaseSystem;
 use coral_db::{Database, DatabaseOptions, MigrationPlan};
 use tempfile::TempDir;
@@ -332,11 +437,15 @@ impl TestDatabase {
 
     async fn sqlite(plan: &MigrationPlan) -> Result<Self, TestDatabaseError> {
         let directory = tempfile::tempdir()?;
-        let options = DatabaseOptions::Sqlite {
-            path: directory.path().join("coral.sqlite"),
+        let path = directory.path().join("coral.sqlite");
+        let options = DatabaseOptions::Sqlite { path: path.clone() };
+        let database = if copy_sqlite_template(plan, &path).await? {
+            Arc::new(Database::connect(options.clone()).await?)
+        } else {
+            let database = Arc::new(Database::connect(options.clone()).await?);
+            database.migrate(plan).await?;
+            database
         };
-        let database = Arc::new(Database::connect(options.clone()).await?);
-        database.migrate(plan).await?;
         connect_virtual_tables(&database, &options).await?;
         Ok(Self {
             database,
@@ -355,6 +464,169 @@ impl TestDatabase {
             _sqlite_directory: None,
         })
     }
+}
+
+/// Copies a pre-migrated `SQLite` template for `plan` into `destination`,
+/// building and atomically caching the template on first use across test
+/// processes (including `cargo nextest` per-test subprocesses).
+///
+/// Returns `Ok(true)` when `destination` was populated from a migrated
+/// template (so callers need not re-run `plan`), or `Ok(false)` if the cache
+/// directory could not be used and the caller should migrate directly.
+/// Migration errors from `plan` itself are returned directly so tests of
+/// failing plans observe the exact error.
+async fn copy_sqlite_template(
+    plan: &MigrationPlan,
+    destination: &std::path::Path,
+) -> Result<bool, TestDatabaseError> {
+    let Some(cache_dir) = sqlite_template_cache_dir() else {
+        return Ok(false);
+    };
+    let template_path = cache_dir.join(format!("v2-{}.sqlite", sqlite_plan_digest(plan)));
+
+    if copy_existing_template(&template_path, destination) {
+        return Ok(true);
+    }
+
+    // Build in a sibling temp directory on the same filesystem so the final
+    // rename into `template_path` is atomic across concurrent test processes.
+    let Ok(staging_dir) = tempfile::tempdir_in(&cache_dir) else {
+        return Ok(false);
+    };
+    let staging_path = staging_dir.path().join("template.sqlite");
+    let staging_db = Database::connect(DatabaseOptions::Sqlite {
+        path: staging_path.clone(),
+    })
+    .await?;
+    staging_db.migrate(plan).await?;
+    staging_db.close().await;
+
+    // Flush the WAL and switch back to DELETE journal mode so the entire
+    // migrated database lives in one self-contained `.sqlite` file.
+    {
+        use sqlx::Connection as _;
+        let mut connection = sqlx::SqliteConnection::connect_with(
+            &sqlx::sqlite::SqliteConnectOptions::new().filename(&staging_path),
+        )
+        .await?;
+        sqlx::raw_sql("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;")
+            .execute(&mut connection)
+            .await?;
+        connection.close().await?;
+    }
+
+    // Publish atomically; if another process won the race or a stale
+    // unreadable file sits at `template_path`, fall back to copying our fresh
+    // `staging_path` or returning `Ok(false)` for direct migration.
+    match std::fs::rename(&staging_path, &template_path) {
+        Ok(()) => Ok(copy_existing_template(&template_path, destination)),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            if copy_existing_template(&template_path, destination) {
+                return Ok(true);
+            }
+            Ok(copy_existing_template(&staging_path, destination))
+        }
+        Err(_) => Ok(copy_existing_template(&staging_path, destination)),
+    }
+}
+
+/// Copies `source` into `destination`, returning `false` on any I/O error
+/// (including `NotFound` or `PermissionDenied`) and removing any partial file
+/// at `destination` so the caller can fall back cleanly to direct migration.
+fn copy_existing_template(source: &std::path::Path, destination: &std::path::Path) -> bool {
+    if std::fs::copy(source, destination).is_ok() {
+        return true;
+    }
+    let _ignored = std::fs::remove_file(destination);
+    false
+}
+
+/// Returns a private per-user template cache directory (`0o700` on Unix),
+/// returning `None` if it cannot be created or is owned by another user.
+fn sqlite_template_cache_dir() -> Option<std::path::PathBuf> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
+
+        let uid = current_unix_uid()?;
+        let dir = std::env::temp_dir().join(format!("coral-test-sqlite-templates-{uid}"));
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        builder.create(&dir).ok()?;
+        let meta = std::fs::symlink_metadata(&dir).ok()?;
+        if !meta.file_type().is_dir() || meta.uid() != uid {
+            return None;
+        }
+        if meta.permissions().mode() & 0o077 != 0 {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).ok()?;
+        }
+        Some(dir)
+    }
+    #[cfg(not(unix))]
+    {
+        let dir = std::env::temp_dir().join("coral-test-sqlite-templates");
+        std::fs::create_dir_all(&dir).ok()?;
+        Some(dir)
+    }
+}
+
+#[cfg(unix)]
+fn current_unix_uid() -> Option<u32> {
+    use std::os::unix::fs::MetadataExt as _;
+    use std::sync::OnceLock;
+
+    static UID: OnceLock<Option<u32>> = OnceLock::new();
+    *UID.get_or_init(|| {
+        let probe = tempfile::tempdir().ok()?;
+        Some(std::fs::metadata(probe.path()).ok()?.uid())
+    })
+}
+
+/// Deterministic SHA-256 hex digest of both halves of `plan`, ensuring any
+/// change to SQL, ordering, migration type, table name, or rolling-upgrade
+/// annotations yields a distinct template file.
+fn sqlite_plan_digest(plan: &MigrationPlan) -> String {
+    let mut context = ring::digest::Context::new(&ring::digest::SHA256);
+    context.update(b"coral-sqlite-template-v2\0");
+    for (tag, system) in [
+        (b"sqlite\0" as &[u8], DatabaseSystem::Sqlite),
+        (b"postgres\0", DatabaseSystem::Postgres),
+    ] {
+        let migrator = plan.for_system(system);
+        context.update(tag);
+        update_len_prefixed(&mut context, migrator.table_name.as_bytes());
+        for migration in migrator.iter() {
+            context.update(&migration.version.to_le_bytes());
+            let type_tag: u8 = match migration.migration_type {
+                sqlx::migrate::MigrationType::Simple => 0,
+                sqlx::migrate::MigrationType::ReversibleUp => 1,
+                sqlx::migrate::MigrationType::ReversibleDown => 2,
+            };
+            context.update(&[type_tag]);
+            update_len_prefixed(&mut context, migration.description.as_bytes());
+            update_len_prefixed(&mut context, migration.sql.as_str().as_bytes());
+            update_len_prefixed(&mut context, migration.checksum.as_ref());
+        }
+    }
+    let digest = context.finish();
+    let mut hex = String::with_capacity(digest.as_ref().len() * 2);
+    for &byte in digest.as_ref() {
+        hex.push(hex_nibble(byte >> 4));
+        hex.push(hex_nibble(byte & 0x0f));
+    }
+    hex
+}
+
+const fn hex_nibble(nibble: u8) -> char {
+    match nibble {
+        0..=9 => (b'0' + nibble) as char,
+        _ => (b'a' + (nibble - 10)) as char,
+    }
+}
+
+fn update_len_prefixed(context: &mut ring::digest::Context, bytes: &[u8]) {
+    context.update(&(bytes.len() as u64).to_le_bytes());
+    context.update(bytes);
 }
 
 /// Connects every virtual table on the `SQLite` writer, as a production writer
@@ -548,32 +820,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_clone_of_a_manual_clock_reads_what_one_of_them_set() {
-        use coral_db::Clock as _;
+    fn ticking_clock_shares_progress_across_clones_and_never_wraps() {
+        use coral_db::{Clock as _, UnixNanos};
 
-        let clock = ManualClock::starting_at(coral_db::UnixNanos::new(1_000));
-        let held_by_the_subject = clock.clone();
-
-        clock.advance(Duration::from_nanos(500));
-        assert_eq!(held_by_the_subject.now(), coral_db::UnixNanos::new(1_500));
-
-        held_by_the_subject.set(coral_db::UnixNanos::new(40));
-        assert_eq!(clock.now(), coral_db::UnixNanos::new(40));
+        let clock =
+            TickingClock::starting_at(UnixNanos::new(i64::MAX - 10), Duration::from_nanos(5));
+        let clone = clock.clone();
+        assert_eq!(clock.now(), UnixNanos::new(i64::MAX - 10));
+        assert_eq!(clone.now(), UnixNanos::new(i64::MAX - 5));
+        assert_eq!(clock.now(), UnixNanos::new(i64::MAX));
+        std::panic::catch_unwind(|| clock.now()).expect_err("reading past i64::MAX must panic");
     }
 
-    static MIGRATOR: std::sync::LazyLock<coral_db::MigrationPlan> =
-        std::sync::LazyLock::new(|| {
-            coral_db::MigrationPlan::shared(&sqlx::migrate!("./tests/migrations").migrations)
-        });
-
-    #[tokio::test]
-    async fn selected_database_is_live_and_shareable() {
-        let fixture = TestDatabase::new(&MIGRATOR)
-            .await
-            .expect("create selected test database");
-        fixture.database().ping().await.expect("ping database");
-        let second = fixture.connect_peer().await.expect("connect peer");
-        second.ping().await.expect("ping peer");
+    #[tokio::test(start_paused = true)]
+    async fn eventually_helpers_poll_until_ready_or_limit() {
+        let mut attempts = 0_u8;
+        let resolved = eventually(async || {
+            attempts += 1;
+            (attempts == 2).then_some(42)
+        })
+        .await;
+        assert_eq!(resolved, 42);
+        assert!(!eventually_holds(Duration::from_millis(15), async || false).await);
     }
 
     #[test]
@@ -616,6 +884,124 @@ mod tests {
         assert_eq!(
             select_database(Some(""), None).expect_err("empty selection must fail"),
             "CORAL_TEST_DATABASE must be sqlite or postgres, got an empty value"
+        );
+    }
+
+    #[tokio::test]
+    async fn sqlite_template_isolates_instances_and_distinct_plans() {
+        database_only!(Sqlite);
+        let plan = coral_db::migration_plan();
+        let first = TestDatabase::new(plan).await.expect("first fixture");
+        let second = TestDatabase::new(plan).await.expect("second fixture");
+        let (
+            DatabaseOptions::Sqlite { path: first_path },
+            DatabaseOptions::Sqlite { path: second_path },
+        ) = (first.options(), second.options())
+        else {
+            panic!("expected SQLite options");
+        };
+        assert_ne!(
+            first_path, second_path,
+            "each fixture owns its own isolated file"
+        );
+
+        // Mutating the first database must never leak into the second or into
+        // the cached template.
+        provision_user(
+            first.database(),
+            "user:template-isolation",
+            coral_workspace::OrganizationRole::Owner,
+        )
+        .await;
+        assert!(
+            coral_workspace::OrganizationModule::new(first.database())
+                .has_owner()
+                .await
+                .expect("check owner on first fixture")
+        );
+        let third = TestDatabase::new(plan).await.expect("third fixture");
+        for fixture in [&second, &third] {
+            assert!(
+                !coral_workspace::OrganizationModule::new(fixture.database())
+                    .has_owner()
+                    .await
+                    .expect("check owner isolation"),
+                "template must remain clean and isolated"
+            );
+        }
+
+        // Different migration plans produce distinct template digests, and a
+        // failing migration returns its error without caching a broken template.
+        let earlier = migration_plan_before(10);
+        assert_ne!(sqlite_plan_digest(plan), sqlite_plan_digest(&earlier));
+        let broken = migration_plan_with([sqlx::migrate::Migration::new(
+            999_999,
+            "broken_template_test".into(),
+            sqlx::migrate::MigrationType::Simple,
+            sqlx::SqlStr::from_static("NOT VALID SQL;"),
+            false,
+        )]);
+        TestDatabase::new(&broken)
+            .await
+            .err()
+            .expect("broken migration plan must fail");
+
+        // Plans differing only in `migration_type` (e.g. Simple vs ReversibleDown)
+        // must produce distinct digests so down-only steps never collide with up steps.
+        let simple_plan = migration_plan_with([sqlx::migrate::Migration::new(
+            999_998,
+            "same_sql_different_type".into(),
+            sqlx::migrate::MigrationType::Simple,
+            sqlx::SqlStr::from_static("CREATE TABLE template_type_probe (id INTEGER PRIMARY KEY);"),
+            false,
+        )]);
+        let down_plan = migration_plan_with([sqlx::migrate::Migration::new(
+            999_998,
+            "same_sql_different_type".into(),
+            sqlx::migrate::MigrationType::ReversibleDown,
+            sqlx::SqlStr::from_static("CREATE TABLE template_type_probe (id INTEGER PRIMARY KEY);"),
+            false,
+        )]);
+        assert_ne!(
+            sqlite_plan_digest(&simple_plan),
+            sqlite_plan_digest(&down_plan)
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sqlite_template_unreadable_cache_entry_falls_back_to_direct_migration() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        database_only!(Sqlite);
+        let unreadable_plan = migration_plan_with([sqlx::migrate::Migration::new(
+            999_997,
+            "unreadable_template_fallback".into(),
+            sqlx::migrate::MigrationType::Simple,
+            sqlx::SqlStr::from_static(
+                "CREATE TABLE unreadable_template_probe (id INTEGER PRIMARY KEY);",
+            ),
+            false,
+        )]);
+        let cache_dir = sqlite_template_cache_dir().expect("private template cache dir");
+        let blocked_path = cache_dir.join(format!(
+            "v2-{}.sqlite",
+            sqlite_plan_digest(&unreadable_plan)
+        ));
+        std::fs::write(&blocked_path, b"not readable").expect("seed blocked file");
+        std::fs::set_permissions(&blocked_path, std::fs::Permissions::from_mode(0o000))
+            .expect("make template unreadable");
+        let fallback = TestDatabase::new(&unreadable_plan).await;
+        let _restore =
+            std::fs::set_permissions(&blocked_path, std::fs::Permissions::from_mode(0o600));
+        let _cleanup = std::fs::remove_file(&blocked_path);
+        let fallback = fallback.expect("unreadable cached template falls back cleanly");
+        assert_eq!(
+            fallback
+                .execute_fixture_sql("INSERT INTO unreadable_template_probe (id) VALUES (1)")
+                .await
+                .expect("migrated table exists after fallback"),
+            1
         );
     }
 }

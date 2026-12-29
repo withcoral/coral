@@ -2,18 +2,16 @@ import { Combobox as BaseCombobox } from '@base-ui/react/combobox'
 import classNames from 'classnames'
 import { ComponentProps, RefObject } from 'react'
 
+import type { PositioningProps } from '@/wax/utils/positioning'
+
 import { useAnchorContext } from './anchor-context'
 import * as styles from './combobox.css'
 
-export interface ContentProps {
-  align?: 'center' | 'end' | 'start'
-  alignOffset?: number
+export interface ContentProps extends PositioningProps {
   anchor?: ComponentProps<typeof BaseCombobox.Positioner>['anchor']
   children: React.ReactNode
   className?: string
   container?: HTMLElement | null | RefObject<HTMLElement | null>
-  side?: 'bottom' | 'left' | 'right' | 'top'
-  sideOffset?: number
 }
 
 export function Content({

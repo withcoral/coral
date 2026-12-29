@@ -21,7 +21,7 @@ async fn user_authentication_reloads_authority_without_provisioning_or_local_fal
         principal.authenticated_user().unwrap().organization_role(),
         Some(OrganizationRole::Owner)
     );
-    let (changed, _) = fixture
+    fixture
         .organization
         .set_role(
             &fixture.other,
@@ -36,16 +36,12 @@ async fn user_authentication_reloads_authority_without_provisioning_or_local_fal
         principal.authenticated_user().unwrap().organization_role(),
         Some(OrganizationRole::Member)
     );
-    fixture
-        .organization
-        .set_enabled(
-            &fixture.other,
-            fixture.owner.actor().user_id(),
-            &IfMatch::version(changed.version()),
-            false,
-        )
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(
+        &fixture.database.database(),
+        fixture.owner.actor().user_id(),
+        true,
+    )
+    .await;
     assert_eq!(
         fixture.authenticate(Some(&token)).await,
         Err(AuthenticationError::Unauthenticated)
@@ -273,7 +269,7 @@ async fn the_credential_alone_fixes_the_workspace_at_the_organization_endpoint()
             .await
             .unwrap();
         assert_eq!(&accepted.1, chosen);
-        assert_eq!(accepted.0.principal(), agent.agent.principal());
+        assert_eq!(accepted.0.principal(), agent.inspection.agent.principal());
     }
 
     let agent_kind = crate::session::test_tokens::scoped_agent_kind_token(
@@ -323,7 +319,7 @@ async fn agent_authentication_uses_workspace_registration_not_user_authority() {
     let issued = fixture.agent(&fixture.workspace).await;
     let token = issued.credential.expose();
     let principal = fixture.authenticate(Some(token)).await.unwrap();
-    assert_eq!(principal.principal(), issued.agent.principal());
+    assert_eq!(principal.principal(), issued.inspection.agent.principal());
     assert_eq!(principal.agent_workspace_id(), Some(&fixture.workspace));
     let other_workspace = WorkspaceId::parse("11234567-89ab-4cde-8fab-0123456789ab").unwrap();
     assert_eq!(
@@ -337,16 +333,12 @@ async fn agent_authentication_uses_workspace_registration_not_user_authority() {
             .await,
         Err(AuthenticationError::Unauthenticated)
     );
-    fixture
-        .organization
-        .set_enabled(
-            &fixture.other,
-            fixture.owner.actor().user_id(),
-            &IfMatch::any(),
-            false,
-        )
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(
+        &fixture.database.database(),
+        fixture.owner.actor().user_id(),
+        true,
+    )
+    .await;
     assert_eq!(fixture.authenticate(Some(token)).await.unwrap(), principal);
     let rotated = fixture
         .workspaces
@@ -354,7 +346,7 @@ async fn agent_authentication_uses_workspace_registration_not_user_authority() {
             &fixture.other,
             &RequestId::generate(),
             &fixture.workspace,
-            issued.registration.id(),
+            issued.inspection.registration.id(),
             &IfMatch::any(),
         )
         .await
@@ -374,7 +366,7 @@ async fn agent_authentication_uses_workspace_registration_not_user_authority() {
             .update_agent_registration(
                 &fixture.other,
                 &fixture.workspace,
-                issued.registration.id(),
+                issued.inspection.registration.id(),
                 &IfMatch::any(),
                 enabled,
                 expiry.map(UnixNanos::new),
@@ -403,7 +395,7 @@ async fn a_credential_expires_when_the_clock_passes_its_expiry() {
         .update_agent_registration(
             &fixture.other,
             &fixture.workspace,
-            agent.registration.id(),
+            agent.inspection.registration.id(),
             &IfMatch::any(),
             true,
             Some(UnixNanos::new(fixture.clock.now().get() + 30 * SECOND)),
@@ -509,8 +501,8 @@ async fn local_mode_admits_the_local_owner_without_a_credential_and_agents_with_
     let owner = AuthenticatedPrincipal::user(coral_workspace::local_organization_owner())
         .principal()
         .clone();
-    let own_agent = here.agent.principal().clone();
-    let foreign_agent = there.agent.principal().clone();
+    let own_agent = here.inspection.agent.principal().clone();
+    let foreign_agent = there.inspection.agent.principal().clone();
     let accepted = |principal: &Principal, workspace: Option<&WorkspaceId>| {
         Ok((principal.clone(), workspace.cloned()))
     };
@@ -714,4 +706,15 @@ fn change(id: &str) -> ChangeContext {
         UnixNanos::new(1),
         TraceId::current_or_new(),
     )
+}
+
+#[tokio::test]
+async fn issuer_is_present_when_signed_in_and_absent_in_local_mode() {
+    let fixture = Fixture::new().await;
+    assert_eq!(
+        fixture.authentication.issuer(),
+        Some("https://auth.example")
+    );
+    let local = PrincipalAuthentication::local(fixture.workspaces, Arc::new(fixture.clock));
+    assert_eq!(local.issuer(), None);
 }

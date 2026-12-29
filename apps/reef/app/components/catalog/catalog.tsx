@@ -10,8 +10,7 @@ import {
 } from 'react'
 import { Link } from 'react-router'
 
-import { Button, Inputs, Menu, ScrollArea, Typography } from '@/wax/components'
-import type { IconName } from '@/wax/components/icon'
+import { Button, Inputs, ScrollArea, Typography } from '@/wax/components'
 import { KeyboardShortcut } from '@/wax/components/keyboard-shortcut'
 
 import * as styles from './catalog.css'
@@ -205,35 +204,41 @@ const TOOLBAR_GAP = 12
 function usePickerPlacement(enabled: boolean) {
   const toolbar = useRef<HTMLDivElement>(null)
   const titleItem = useRef<HTMLDivElement>(null)
-  const pickerItem = useRef<HTMLDivElement>(null)
+  const [pickerNode, setPickerNode] = useState<HTMLDivElement | null>(null)
   const actionItem = useRef<HTMLDivElement>(null)
   const [pickerBelow, setPickerBelow] = useState(false)
   const place = useCallback(() => {
     const row = toolbar.current
-    const picker = pickerItem.current
-    if (!row || !picker) return
+    if (!row || !pickerNode) return
     const needed =
       (titleItem.current?.scrollWidth ?? 0) +
-      (picker.firstElementChild?.scrollWidth ?? picker.scrollWidth) +
+      (pickerNode.firstElementChild?.scrollWidth ?? pickerNode.scrollWidth) +
       FILTER_ROOM +
       (actionItem.current?.offsetWidth ?? 0) +
       3 * TOOLBAR_GAP
     setPickerBelow(needed > row.clientWidth)
-  }, [])
+  }, [pickerNode])
   useEffect(() => {
     const row = toolbar.current
     if (!enabled || !row || typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(place)
-    observer.observe(row)
+    for (const element of [
+      row,
+      titleItem.current,
+      pickerNode,
+      pickerNode?.firstElementChild,
+      actionItem.current,
+    ]) {
+      if (element) observer.observe(element)
+    }
     return () => observer.disconnect()
-  }, [enabled, place])
-  // The picker's own width changes with what it shows, such as a count that gains
-  // a digit, without the toolbar resizing, so each render measures it again. An
-  // unchanged answer does not render again.
+  }, [enabled, pickerNode, place])
+  // Measure on mount and when the picker arrives; ResizeObserver re-measures as
+  // the toolbar or its controls change width.
   useEffect(() => {
     if (enabled) place()
-  })
-  return { toolbar, titleItem, pickerItem, actionItem, pickerBelow }
+  }, [enabled, place])
+  return { toolbar, titleItem, pickerItem: setPickerNode, actionItem, pickerBelow }
 }
 
 /**
@@ -354,58 +359,5 @@ export function CatalogToolbar({
       )}
       {pickerBelow && pickerSlot}
     </div>
-  )
-}
-
-export interface CatalogFilterOption<T extends string> {
-  value: T
-  label: string
-  icon: IconName
-}
-
-/** The menu's choices. The first shows every row, so there is always one. */
-export type CatalogFilterOptions<T extends string> = readonly [
-  CatalogFilterOption<T>,
-  ...CatalogFilterOption<T>[],
-]
-
-/**
- * A menu beside the filter that narrows the table to one value, such as a
- * status. The first option shows every row; the button names the choice.
- */
-export function CatalogFilterMenu<T extends string>({
-  ariaLabel,
-  options,
-  value,
-  onChange,
-}: {
-  ariaLabel: string
-  options: CatalogFilterOptions<T>
-  value: T
-  onChange: (value: T) => void
-}) {
-  const active = options.find((option) => option.value === value) ?? options[0]
-  return (
-    <Menu.Container>
-      <Menu.Trigger
-        render={
-          // The name keeps the visible choice, so a screen reader hears it too (WCAG 2.5.3).
-          <Button.Container variant="secondary" ariaLabel={`${ariaLabel}: ${active.label}`} />
-        }
-      >
-        <Button.Icon name={active.icon} />
-        <Button.Text>{active.label}</Button.Text>
-        <Button.Icon name="ChevronDown" />
-      </Menu.Trigger>
-      <Menu.Content>
-        <Menu.RadioGroup value={value} onValueChange={(next: string) => onChange(next as T)}>
-          {options.map((option) => (
-            <Menu.RadioItem key={option.value} value={option.value} iconName={option.icon}>
-              {option.label}
-            </Menu.RadioItem>
-          ))}
-        </Menu.RadioGroup>
-      </Menu.Content>
-    </Menu.Container>
   )
 }

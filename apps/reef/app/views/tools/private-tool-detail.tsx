@@ -83,7 +83,7 @@ export function PrivateToolActions({
             form={form}
             intent="deletePrivateTool"
             destructive
-            description={`After you delete it, programs that call ${callPath} fail. You cannot undo this.`}
+            description={`Programs that call ${callPath} will fail. You can't undo this.`}
           >
             <input type="hidden" name="path" value={detail.relativePath} />
             {detail.agent && <input type="hidden" name="agent" value={detail.agent} />}
@@ -99,7 +99,7 @@ export function PrivateToolDetail({ detail }: { detail: PrivateToolDetailView })
   return (
     <ToolSource
       source={detail}
-      diagnosticsNote="These are from the last save. They do not stop the private tool from running."
+      diagnosticsNote="Captured when this tool was last saved. They don't prevent the tool from running."
     />
   )
 }

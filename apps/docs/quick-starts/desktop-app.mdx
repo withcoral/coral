@@ -1,0 +1,119 @@
+---
+title: "Quick start: Desktop app"
+sidebarTitle: "Desktop app"
+description: "Run Coral locally for personal use on macOS, Linux, or Windows."
+---
+
+Install Coral Desktop on macOS, Linux, or Windows, add a [provider](/learn/workspaces-and-providers#providers), connect your MCP client, and run your first [program](/learn/programs-and-runs#programs).
+
+<Note>
+  Coral Desktop is for personal, local use—there is no sign-in, sharing, or team roles. To share workspaces or agents across a team, deploy a [shared server](/quick-starts/shared-server).
+</Note>
+
+<Steps>
+  <Step title="Install Coral Desktop" id="install-coral">
+    Download the newest release from the [releases page](https://github.com/withcoral/coral-releases/releases). Open its **Assets** list and download the file for your platform.
+
+    <Tabs>
+      <Tab title="macOS">
+        The macOS app runs on Apple silicon only.
+
+        1. Download `coral-app-mac-arm64.dmg` from the [newest release](https://github.com/withcoral/coral-releases/releases).
+        2. Open the DMG and drag **Coral** into your Applications folder.
+        3. Open **Coral** from Applications.
+      </Tab>
+
+      <Tab title="Linux">
+        On Linux, Coral is an `x86_64` AppImage.
+
+        1. Download `coral-app-linux-x86_64.AppImage` from the [newest release](https://github.com/withcoral/coral-releases/releases).
+        2. Make it executable and start it:
+
+           ```shell
+           chmod +x coral-app-linux-x86_64.AppImage
+           ./coral-app-linux-x86_64.AppImage
+           ```
+      </Tab>
+
+      <Tab title="Windows">
+        The Windows app is `x64` only.
+
+        1. Download `coral-app-win-x64.exe` from the [newest release](https://github.com/withcoral/coral-releases/releases).
+        2. Run the installer. It needs no administrator rights.
+        3. Open **Coral** from the Start menu.
+      </Tab>
+    </Tabs>
+
+    Coral Desktop keeps running in the background after you close its window, so your agents can still reach it. It also shows desktop [notifications](/learn/access-control#notifications) when an [approval](/learn/access-control#approvals) or account connection needs you.
+  </Step>
+
+  <Step title="Add a provider" id="add-a-provider">
+    In the [Coral UI](/learn/programs-and-runs#coral-ui), open **Tools** and select **Add provider**.
+
+    Pick a [provider](/learn/workspaces-and-providers#providers) from Coral's catalog (such as GitHub or Linear), or select **Add custom** for an OpenAPI document or MCP server URL. Follow the setup steps and connect your [account](/learn/access-control#account-setting).
+
+    Review each tool's default [tool policy](/learn/access-control#tool-policy) on the provider's page.
+  </Step>
+
+  <Step title="Connect your MCP client" id="connect-an-mcp-client">
+    Copy your [workspace](/learn/workspaces-and-providers#workspaces)'s [MCP endpoint](/learn/programs-and-runs#mcp-endpoints) setup from the Coral UI and add it to your client.
+
+    For Claude Code or Codex, run the command with your workspace URL:
+
+    ```shell
+    claude mcp add --scope user --transport http coral <your-mcp-url>
+    ```
+
+    ```shell
+    codex mcp add coral --url <your-mcp-url>
+    ```
+  </Step>
+
+  <Step title="Ask your first question">
+    Ask your agent a question that uses the provider you added. For example, with GitHub connected:
+
+    ```text
+    What are the open pull requests on withcoral/coral?
+    ```
+
+    Your agent calls [`exec`](/reference/mcp-tools#exec) on the Coral MCP server with a short TypeScript program that discovers and calls your provider's tools.
+  </Step>
+</Steps>
+
+## Complete result
+
+After step 4, your agent submits a program like this through [`exec`](/reference/mcp-tools#exec):
+
+```ts
+const pulls = await coral.providers.github.pulls.list({
+  owner: "withcoral",
+  repo: "coral",
+  state: "open",
+});
+
+return pulls.data.map((pull: { number: number; title: string }) => ({
+  number: pull.number,
+  title: pull.title,
+}));
+```
+
+The program calls the GitHub tool under [`coral.providers`](/reference/program-runtime#coral.providers), filters the payload down to just the fields needed, and returns a compact list to your agent.
+
+<Accordion title="Uninstall Coral Desktop" id="uninstall">
+  - **macOS:** Select **Coral → Quit Completely**, then move Coral to the Trash. (**Quit Coral** closes only the window.)
+  - **Linux:** Quit Coral and delete the AppImage file.
+  - **Windows:** Quit Coral, then remove it from **Settings → Apps → Installed apps** (or run `Uninstall Coral.exe`).
+
+  Uninstalling keeps your local data folder, so your providers and accounts remain if you reinstall. To upgrade Coral Desktop, see [Upgrade Coral](/guides/upgrade-coral#desktop-app).
+</Accordion>
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Learn Coral" icon="book-open" href="/learn/why-coral">
+    Build a complete mental model of workspaces, programs, access control, and custom tools.
+  </Card>
+  <Card title="Add a provider" icon="plug" href="/guides/add-a-provider">
+    Connect databases, AWS, Slack, or your own OpenAPI and MCP services.
+  </Card>
+</CardGroup>

@@ -105,7 +105,7 @@ export function SubAgentConsent({
         open={open}
         onOpenChange={setOpen}
         title="Turn on the sub-agent?"
-        description="Calling this tool sends a natural language query to a Coral agent. The agent sends workspace data to the model below."
+        description="Lets agents ask natural language questions. Workspace data will be sent to the model below."
         submit="Turn on"
         form={form}
         intent="turnOn"
@@ -133,8 +133,8 @@ export function SubAgentConsent({
               </DescriptionList.Row>
             </DescriptionList.List>
             <Typography.BodySmall as="p" variant="tertiary">
-              Your organization owner set this model. If its base URL changes, the sub-agent turns
-              off until you turn it on again.
+              Set by your organization owner. If the base URL changes, the sub-agent turns off
+              automatically.
             </Typography.BodySmall>
           </>
         ) : (

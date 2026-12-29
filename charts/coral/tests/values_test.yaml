@@ -46,6 +46,39 @@ tests:
       - failedTemplate:
           errorPattern: /host
 
+  - it: accepts an account for coral that the install brings
+    set:
+      coral.serviceAccount.create: false
+      coral.serviceAccount.name: coral-marketplace
+    asserts:
+      - hasDocuments:
+          count: 1
+
+  - it: fails when coral brings its own account but names none
+    set:
+      coral.serviceAccount.create: false
+    asserts:
+      - failedTemplate:
+          errorPattern: /coral/serviceAccount/name
+
+  # The chart makes no account to put them on.
+  - it: fails on annotations for an account that coral brings
+    set:
+      coral.serviceAccount.create: false
+      coral.serviceAccount.name: coral-marketplace
+      coral.serviceAccount.annotations:
+        eks.amazonaws.com/role-arn: arn:aws:iam::111122223333:role/coral
+    asserts:
+      - failedTemplate:
+          errorPattern: /coral/serviceAccount/annotations
+
+  - it: fails on an account name that Kubernetes refuses
+    set:
+      coral.serviceAccount.name: Coral_Marketplace
+    asserts:
+      - failedTemplate:
+          errorPattern: /coral/serviceAccount/name
+
   - it: fails on an issuer that is not a string
     set:
       config.auth.provider.issuer: 5

@@ -58,6 +58,6 @@ export function RecordedDuration({
   /** Coral's record says the work goes on. */
   ongoing: boolean
 }) {
-  if (!endedAt) return ongoing ? 'In progress' : 'No recorded end'
+  if (!endedAt) return ongoing ? 'In progress' : 'End time unknown'
   return duration(Math.max(0, Date.parse(endedAt) - Date.parse(startedAt)) * 1_000_000)
 }

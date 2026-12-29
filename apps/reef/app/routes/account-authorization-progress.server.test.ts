@@ -41,13 +41,16 @@ it.each([
   [
     'a Coral outage',
     new ConnectError('down', Code.Unavailable),
-    { error: 'Coral could not check the connection. Coral is not available.' },
+    {
+      error:
+        "Couldn't check the connection. Coral is temporarily unavailable. Try again in a moment.",
+    },
   ],
   ['a lapsed sign-in', new ConnectError('signed out', Code.Unauthenticated), { signedOut: true }],
   [
     'a malformed authorization',
     new Response('Invalid authorization', { status: 503 }),
-    { error: 'Coral could not check the connection.' },
+    { error: "Couldn't check the connection." },
   ],
 ])('answers %s as data', async (_case, thrown, answer) => {
   loadAuthorization.mockRejectedValue(thrown)

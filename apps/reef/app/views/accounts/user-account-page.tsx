@@ -33,8 +33,8 @@ export function UserAccountPage({
   const returns = v.returnTo && v.returnTo !== v.accountsPath
   // A provider's settings and a run both open this page; the button names which.
   const returnLabel = v.returnTo?.split('?')[0].endsWith('/settings')
-    ? 'Return to settings'
-    : 'Return to run'
+    ? 'Back to settings'
+    : 'Back to run'
   const blocked = !v.canConnect && !connected
   const stored = v.account && v.account.state !== 'disconnected' ? v.account : undefined
   const permissions = permissionRows(v.scopes)
@@ -87,7 +87,7 @@ export function UserAccountPage({
           v.account && (
             <SettingsRemoval
               title="Disconnect"
-              description="Remove your stored credentials. Coral stops unsent calls that use this account."
+              description="Remove your saved credentials and cancel waiting calls using this account."
               action={<DisconnectAccount form={v.form} action={v.path} />}
             />
           )
@@ -95,7 +95,8 @@ export function UserAccountPage({
       >
         {blocked && (
           <Banner variant="info">
-            You cannot connect this account now. Check the workspace and provider state.
+            This account can't be connected right now. Check the workspace and provider settings,
+            then try again.
           </Banner>
         )}
         {!blocked && !v.oauth && !connected && (
@@ -121,8 +122,8 @@ export function UserAccountPage({
             title="Permissions"
             description={
               permissions.length > 0
-                ? `Coral asks for ${permissions.length} ${permissions.length === 1 ? 'permission' : 'permissions'}.`
-                : `Coral asks for no permissions. ${v.providerName} decides what this account can access.`
+                ? `This connection requests ${permissions.length} ${permissions.length === 1 ? 'permission' : 'permissions'}.`
+                : `No specific permissions are requested. ${v.providerName} controls what this account can access.`
             }
           >
             {permissions.length > 0 && <PermissionsTable rows={permissions} />}
@@ -143,9 +144,10 @@ export function UserAccountPage({
 /** What you do next. A working account needs nothing, so it gets no sentence. */
 function guidance(v: UserAccountView): string | undefined {
   if (v.state === 'connected') return undefined
-  const lead = v.state === 'needs_reconnect' ? 'Coral cannot use this account. ' : ''
+  const reconnect = v.state === 'needs_reconnect'
+  const lead = reconnect ? 'This account needs to be reconnected. ' : ''
   return v.oauth
-    ? `${lead}Sign in to ${v.providerName} to ${v.state === 'needs_reconnect' ? 'reconnect' : 'connect'} it.`
+    ? `${lead}To ${reconnect ? 'reconnect' : 'connect'}, sign in to ${v.providerName}.`
     : `${lead}Enter the credentials from ${v.providerName}.`
 }
 
@@ -182,7 +184,10 @@ function AccountDetails({ account }: { account: AccountView }) {
 /** Names what Coral stores for a secret account. Coral never shows the values. */
 function StoredCredentials({ fields }: { fields: CredentialFieldView[] }) {
   return (
-    <Section title="Credentials" description="Reconnect to replace these credentials.">
+    <Section
+      title="Credentials"
+      description="To replace these credentials, reconnect this account."
+    >
       <Table.Container
         ariaLabel="Credentials"
         variant="card"

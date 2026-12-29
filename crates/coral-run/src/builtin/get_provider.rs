@@ -62,17 +62,24 @@ impl GetProvider {
             }
         };
         let provider = inspected.provider;
+        let configuration = inspected.configuration;
+        let Some(authentication) = configuration.authentication else {
+            return Err(coral_provider::Error::CorruptData(
+                "a published Provider has no confirmed configuration".into(),
+            )
+            .into());
+        };
         Ok(GetProviderResult {
             namespace: self.namespace.as_str().to_owned(),
             state: provider.state().into(),
             source,
             credential_route: provider.access().credential_route().into(),
             configuration: ConfigurationOutput::new(
-                provider.display_name().to_owned(),
-                inspected.servers,
-                inspected.authentication,
-                inspected.request_headers,
-                inspected.credential_fields,
+                configuration.display_name,
+                configuration.servers,
+                authentication,
+                configuration.request_headers,
+                configuration.credential_fields,
             ),
         })
     }

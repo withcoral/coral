@@ -99,7 +99,7 @@ test('Large OpenAPI documents work by upload and URL; oversized documents explai
       await page.getByRole('button', { name: 'Read', exact: true }).click()
       await page
         .getByRole('form', { name: 'New source', exact: true })
-        .getByText('This OpenAPI document is larger than 64 MiB. Select a smaller document.', {
+        .getByText('This OpenAPI document is larger than 64 MiB. Choose a smaller document.', {
           exact: true,
         })
         .waitFor()

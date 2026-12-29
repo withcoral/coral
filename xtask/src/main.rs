@@ -2,9 +2,9 @@
 //!
 //! This binary exposes subcommands that share workspace conventions but serve
 //! different workflows:
+//!   - `generate-proto` generates private Rust protobuf bindings.
 //!   - `release-desktop-*` check, package, sign, and publish Desktop releases
 //!     to the v1 update feed.
-//!   - `openapi-hydrate` produces a self-contained JSON OpenAPI descriptor.
 
 #![allow(
     clippy::print_stderr,
@@ -17,12 +17,8 @@ use std::process::ExitCode;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 
-#[cfg(test)]
-use assert_cmd as _;
-
 mod desktop_release;
 mod env;
-mod openapi;
 mod proto;
 mod release;
 
@@ -53,8 +49,6 @@ enum Command {
     ReleaseDesktopPublish(desktop_release::PublishArgs),
     /// Publish the complete draft, so updaters see it.
     ReleaseDesktopPromote(desktop_release::FeedReleaseArgs),
-    /// Hydrate reachable external OpenAPI references into JSON.
-    OpenapiHydrate(openapi::HydrateArgs),
 }
 
 fn main() -> ExitCode {
@@ -77,6 +71,5 @@ fn run(command: &Command) -> Result<bool> {
         Command::ReleaseDesktopPackage(args) => desktop_release::package(args),
         Command::ReleaseDesktopPublish(args) => desktop_release::publish(args),
         Command::ReleaseDesktopPromote(args) => desktop_release::promote(args),
-        Command::OpenapiHydrate(args) => openapi::hydrate(args),
     }
 }

@@ -1,9 +1,10 @@
 /** @vitest-environment happy-dom */
 
-import { act } from 'react'
+import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { createMemoryRouter, RouterProvider } from 'react-router'
 import { screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { ConfigurationStep } from './configuration-step'
@@ -328,7 +329,7 @@ it('marks a saved server and method that the source dropped on their fields', as
   const server = field('Server for /removed')
   expect(server.getAttribute('aria-invalid')).toBe('true')
   expect(describedBy(server)).toBe(
-    'The source does not have this saved server. Remove it to continue.',
+    'This saved server is no longer in the source. To continue, remove it.',
   )
   // The menu offers only supported methods, so it shows its placeholder.
   const method = signIn()
@@ -410,7 +411,7 @@ it.each<[string, ConfigurationReviewView, string[], string[]]>([
   expect(serverFields(false)).toEqual(shown)
   expect(serverFields(true)).toEqual(boxed)
   expect(document.body.textContent).toContain(
-    'Each tool sends its requests to one of these URLs. Based on the Site config above.',
+    'Tools send requests to these URLs, based on your Site setting above.',
   )
 })
 
@@ -429,8 +430,8 @@ it('names no question when a boxed server does not use it', async () => {
   }
   await renderStep(mixed, siteReview)
   expect(serverFields(true)).toEqual(['Server for /v2/logs', 'Server for /v2/metrics'])
-  expect(document.body.textContent).toContain('Each tool sends its requests to one of these URLs.')
-  expect(document.body.textContent).not.toContain('Based on')
+  expect(document.body.textContent).toContain('Tools send requests to these URLs.')
+  expect(document.body.textContent).not.toContain('based on')
 })
 
 // Catches: a link to the question the URLs come from that leaves focus where it
@@ -469,9 +470,8 @@ it('keeps an edited server in the box', async () => {
 // on how to get a client ID.
 it('shows a refused automatic client setup on Client ID, in place of its hint', async () => {
   const message =
-    'auth.example.test did not accept automatic client registration. ' +
-    'Register an OAuth application with it. ' +
-    'Add the callback URL to its allowed redirect URLs. Then enter its client ID here.'
+    'auth.example.test requires a manual client ID. ' +
+    'Register an OAuth application there with the callback URL above, then enter its client ID here.'
   await renderStep(
     null,
     {
@@ -487,7 +487,6 @@ it('shows a refused automatic client setup on Client ID, in place of its hint', 
     },
     {
       error: null,
-      credential: null,
       configurationErrors: {
         'application.client_id':
           'The service did not accept automatic client registration. ' +
@@ -507,7 +506,221 @@ it('shows a refused automatic client setup on Client ID, in place of its hint', 
   ).toEqual([message])
   // Said once, as the focused field's description: not also an alert, no hint
   // beside it, and no banner repeating it.
-  expect(document.body.textContent).not.toContain('Leave empty to use automatic client setup.')
+  expect(document.body.textContent).not.toContain('For automatic setup, leave this blank.')
   expect(alerts()).toEqual([])
   expect(document.body.textContent?.split(message).length).toBe(2)
+})
+
+// Catches: dirty tracking that relies on DOM input events and misses React-controlled
+// hidden fields updated by Picker menus, recipe refills, namespace state, or secret entry.
+it('tracks dirty state across Picker choices, recipe refills, namespace changes, and client secrets', async () => {
+  const user = userEvent.setup()
+  const onDirtyChange = vi.fn()
+  const choiceRecipe: RecipeConfigurationView = {
+    id: 'datadog_choice',
+    inputs: [
+      {
+        name: 'region',
+        label: 'Region',
+        description: '',
+        type: 'string',
+        defaultValue: 'datadoghq.com',
+        choices: ['datadoghq.com', 'datadoghq.eu'],
+      },
+    ],
+    suggestedMethods: ['oauth'],
+    values: {
+      authentication: 'oauth',
+      servers: [
+        {
+          declaration: '#/servers',
+          url: 'https://api.{{input.region}}/v1',
+          custom: true,
+          variables: {},
+        },
+      ],
+    },
+    application: {
+      mode: 'manual',
+      clientId: 'recipe-client',
+      authentication: 'post',
+      pkce: 's256',
+    },
+  }
+  function Harness() {
+    const [namespace, setNamespace] = useState('datadog')
+    return (
+      <>
+        <button type="button" onClick={() => setNamespace('datadog_eu')}>
+          Use EU namespace
+        </button>
+        <button type="button" onClick={() => setNamespace('datadog')}>
+          Reset namespace
+        </button>
+        <ConfigurationStep
+          setup={{
+            ...setup,
+            configuration: {
+              ...review,
+              authenticationMethods: ['oauth', 'none'],
+              values: {
+                ...review.values,
+                authentication: 'oauth',
+                authorizationUrl: 'https://auth.example.test/authorize',
+                tokenUrl: 'https://auth.example.test/token',
+              },
+            },
+          }}
+          form={{ csrf: 'test-csrf', requestId: 'test-request' }}
+          pending={false}
+          recipe={choiceRecipe}
+          namespace={namespace}
+          onNamespace={setNamespace}
+          onDirtyChange={onDirtyChange}
+        />
+      </>
+    )
+  }
+  const router = createMemoryRouter([{ path: '*', Component: Harness }], {
+    initialEntries: ['/workspaces/demo/providers/new'],
+  })
+  const container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+  roots.push(root)
+  routers.push(router)
+  await act(async () => root.render(<RouterProvider router={router} />))
+
+  expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+
+  // Recipe Picker choice updates hidden recipeInputs and refills server URLs without a DOM input event.
+  await user.click(screen.getByRole('button', { name: 'datadoghq.com' }))
+  await user.click(await screen.findByRole('menuitemradio', { name: 'datadoghq.eu' }))
+  expect(onDirtyChange).toHaveBeenLastCalledWith(true)
+
+  // Reverting the Picker choice returns the step to clean.
+  await user.click(screen.getByRole('button', { name: 'datadoghq.eu' }))
+  await user.click(await screen.findByRole('menuitemradio', { name: 'datadoghq.com' }))
+  expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+
+  // Sign-in method Picker updates the serialized configuration hidden input.
+  await user.click(screen.getByRole('button', { name: 'Sign-in method: OAuth authorization code' }))
+  await user.click(await screen.findByRole('menuitemradio', { name: 'No authentication' }))
+  expect(onDirtyChange).toHaveBeenLastCalledWith(true)
+
+  await user.click(screen.getByRole('button', { name: 'Sign-in method: No authentication' }))
+  await user.click(await screen.findByRole('menuitemradio', { name: 'OAuth authorization code' }))
+  expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+
+  // Programmatic namespace state update marks dirty and reverts cleanly.
+  await user.click(screen.getByRole('button', { name: 'Use EU namespace' }))
+  expect(onDirtyChange).toHaveBeenLastCalledWith(true)
+  await user.click(screen.getByRole('button', { name: 'Reset namespace' }))
+  expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+
+  // Uncontrolled write-only client secret input marks dirty and reverts when cleared or unmounted.
+  const secretInput = screen.getByLabelText('Client secret')
+  await user.type(secretInput, 's3cr3t')
+  expect(onDirtyChange).toHaveBeenLastCalledWith(true)
+  await user.clear(secretInput)
+  expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+
+  await user.type(secretInput, 's3cr3t')
+  expect(onDirtyChange).toHaveBeenLastCalledWith(true)
+  await user.click(screen.getByRole('radio', { name: 'Public client' }))
+  expect(onDirtyChange).toHaveBeenLastCalledWith(true)
+  await user.click(screen.getByRole('radio', { name: 'Secret in request body' }))
+  expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+})
+
+// Catches: a password manager mutating clientSecret's native value without firing
+// a React change event, leaving dirty state false and Save disabled.
+it('reconciles eventless clientSecret autofills so dirty state updates and Save enables', async () => {
+  const onDirtyChange = vi.fn()
+  let submitted = false
+  function SaveHarness() {
+    const [dirty, setDirty] = useState(false)
+    return (
+      <ConfigurationStep
+        setup={{
+          ...setup,
+          clientSecretConfigured: true,
+          configuration: {
+            ...review,
+            confirmed: true,
+            authenticationMethods: ['oauth'],
+            servers: [],
+            values: {
+              ...review.values,
+              authentication: 'oauth',
+              authorizationUrl: 'https://auth.example.test/authorize',
+              tokenUrl: 'https://auth.example.test/token',
+            },
+            application: {
+              mode: 'manual',
+              clientId: 'saved-client',
+              authentication: 'post',
+              pkce: 's256',
+              parameters: '',
+            },
+          },
+        }}
+        form={{ csrf: 'test-csrf', requestId: 'test-request' }}
+        pending={false}
+        confirmLabel="Save"
+        unchanged={!dirty}
+        onDirtyChange={(isDirty) => {
+          setDirty(isDirty)
+          onDirtyChange(isDirty)
+        }}
+      />
+    )
+  }
+  const router = createMemoryRouter([{ path: '*', Component: SaveHarness }], {
+    initialEntries: ['/workspaces/demo/providers/unifi/edit'],
+  })
+  const container = document.createElement('div')
+  document.body.append(container)
+  container.addEventListener('submit', () => (submitted = true), { capture: true })
+  const root = createRoot(container)
+  roots.push(root)
+  routers.push(router)
+  await act(async () => root.render(<RouterProvider router={router} />))
+
+  const secretInput = screen.getByLabelText('Client secret') as HTMLInputElement
+  const setNativeValue = (val: string) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+      secretInput,
+      val,
+    )
+  }
+
+  expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+  expect(button('Save')).toHaveAttribute('aria-disabled', 'true')
+
+  // Mutate the native input value directly without firing input or change, then blur/focusout.
+  setNativeValue('autofilled-secret')
+  await act(async () => {
+    secretInput.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+  })
+  expect(onDirtyChange).toHaveBeenLastCalledWith(true)
+  expect(button('Save').getAttribute('aria-disabled')).toBeNull()
+
+  // Clearing without change and blurring returns the step to clean and disables Save again.
+  setNativeValue('')
+  await act(async () => {
+    secretInput.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+  })
+  expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+  expect(button('Save')).toHaveAttribute('aria-disabled', 'true')
+
+  // Eventless fill followed by reaching Save reconciles dirty state and allows submission.
+  setNativeValue('extension-injected-secret')
+  await act(async () => {
+    button('Save').focus()
+  })
+  expect(onDirtyChange).toHaveBeenLastCalledWith(true)
+  expect(button('Save').getAttribute('aria-disabled')).toBeNull()
+  await act(async () => button('Save').click())
+  expect(submitted).toBe(true)
 })

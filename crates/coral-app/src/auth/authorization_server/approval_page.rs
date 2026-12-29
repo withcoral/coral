@@ -105,14 +105,16 @@ pub(super) fn browser_binding_for_page(
 }
 
 /// Verified browser-bound POST form envelope shared by authorization-server
-/// HTML pages (approval, Workspace choice, and first-owner claim).
+/// HTML pages (approval, Workspace choice, first-owner claim, password join,
+/// and Credential Link).
 pub(super) struct BrowserBoundForm {
     pub(super) browser_binding: BrowserBinding,
-    pub(super) body: axum::body::Bytes,
+    pub(super) body: Zeroizing<Vec<u8>>,
 }
 
 /// Checks exact `Origin`, the browser-binding cookie, and
-/// `application/x-www-form-urlencoded`, and reads at most `MAX_FORM_BYTES`.
+/// `application/x-www-form-urlencoded`, and reads at most `MAX_FORM_BYTES`
+/// into a zeroizing buffer.
 pub(super) async fn read_browser_bound_form(
     request: Request,
     expected_origin: &str,
@@ -135,7 +137,7 @@ pub(super) async fn read_browser_bound_form(
     let body = to_bytes(body, MAX_FORM_BYTES).await.map_err(|_error| ())?;
     Ok(BrowserBoundForm {
         browser_binding,
-        body,
+        body: Zeroizing::new(Vec::from(body)),
     })
 }
 
@@ -143,22 +145,42 @@ pub(super) async fn read_browser_bound_form(
 ///
 /// A sealed ticket is base64url; anything else cannot open, so it is rejected
 /// with the rest of the malformed form.
-pub(super) fn parse_base64url_ticket(ticket: Option<String>) -> Result<Zeroizing<String>, ()> {
+pub(super) fn parse_base64url_ticket(
+    ticket: Option<impl Into<Zeroizing<String>>>,
+) -> Result<Zeroizing<String>, ()> {
     ticket
+        .map(Into::into)
         .filter(|ticket| {
             !ticket.is_empty()
                 && ticket
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
         })
-        .map(Zeroizing::new)
         .ok_or(())
+}
+
+/// A validated base64url form ticket paired with the browser-binding cookie
+/// that submitted it.
+pub(super) struct SealedTicket {
+    pub(super) ticket: Zeroizing<String>,
+    pub(super) browser_binding: BrowserBinding,
+}
+
+impl SealedTicket {
+    pub(super) fn parse(
+        ticket: Option<impl Into<Zeroizing<String>>>,
+        browser_binding: BrowserBinding,
+    ) -> Result<Self, ()> {
+        Ok(Self {
+            ticket: parse_base64url_ticket(ticket)?,
+            browser_binding,
+        })
+    }
 }
 
 /// The fields of an approval page's submission.
 pub(super) struct Submission {
-    pub(super) ticket: Zeroizing<String>,
-    pub(super) browser_binding: BrowserBinding,
+    pub(super) sealed: SealedTicket,
     pub(super) decision: ApprovalDecision,
     /// The Workspace picked at the Organization MCP Endpoint. Only that page
     /// sends one, and only when a row was picked.
@@ -194,8 +216,7 @@ pub(super) async fn parse_submission(
         }
     }
     Ok(Submission {
-        ticket: parse_base64url_ticket(ticket)?,
-        browser_binding: form.browser_binding,
+        sealed: SealedTicket::parse(ticket, form.browser_binding)?,
         decision: decision.ok_or(())?,
         workspace,
     })
@@ -281,7 +302,7 @@ impl ScopeSlots {
                 signed_in_as,
                 coral_url,
             } => Self {
-                decision_title: "No workspace to choose",
+                decision_title: "No workspaces available",
                 form_action: WORKSPACE_CHOICE_PATH,
                 access_scope: "the workspace you choose",
                 account: account(*signed_in_as),
@@ -436,8 +457,8 @@ pub(in crate::auth) fn render_template<'a>(
 }
 
 /// What a person with no Workspace reads in place of the choices.
-const NO_CHOICE: &str = "\n        <div class=\"empty\"><p>You are not a member of a workspace.</p>\
-                         <p>Create a workspace in Coral. Then sign in again.</p></div>";
+const NO_CHOICE: &str = "\n        <div class=\"empty\"><p>You aren't a member of any workspace yet.</p>\
+                         <p>Create or join a workspace in Coral, then return here to connect.</p></div>";
 
 pub(super) fn approval_cookie_header(
     browser_binding: &BrowserBinding,

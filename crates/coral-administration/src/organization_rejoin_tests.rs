@@ -1,27 +1,16 @@
-use crate::tests::at_version;
-use crate::{AccessLifecycleModule, Error};
-use coral_test_support::{TestDatabase, provision_user};
+use crate::Error;
+use crate::tests::{TestBase, at_version, change, join_as_owner};
 use coral_tools::{
-    AuthoredToolDescription, AuthoredToolSource, PrivateToolChangeContext, PrivateToolModule,
-    PrivateToolPath, PrivateToolSave,
+    AuthoredToolDescription, AuthoredToolSource, PrivateToolChangeContext, PrivateToolPath,
+    PrivateToolSave,
 };
 use coral_workspace::{
-    AuthenticatedPrincipal, AuthenticatedUser, ChangeContext, IfMatch, OrganizationModule,
-    OrganizationRole, RequestId, WorkspaceDisplayName, WorkspaceModule, WorkspaceRole,
+    AuthenticatedPrincipal, AuthenticatedUser, IfMatch, OrganizationRole, WorkspaceRole,
 };
-
-async fn fixture() -> TestDatabase {
-    TestDatabase::new(coral_db::migration_plan()).await.unwrap()
-}
-
-fn change(user: &AuthenticatedUser) -> ChangeContext {
-    coral_test_support::change(user.clone(), 100, '1')
-}
 
 enum StaleCommand {
     Remove,
     Role,
-    Enabled,
 }
 
 #[expect(
@@ -29,34 +18,18 @@ enum StaleCommand {
     reason = "one public offboarding and rejoin journey proves stale commands preserve fresh work"
 )]
 async fn stale_command_preserves_rejoined_membership_and_work(command: StaleCommand) {
-    let db = fixture().await;
-    let database = db.database();
-    let organization = OrganizationModule::new(database.clone());
-    let workspaces = WorkspaceModule::new(database.clone());
-    let administration = AccessLifecycleModule::new(database.clone(), workspaces.clone());
-    let owner = provision_user(database.clone(), "user:owner", OrganizationRole::Owner).await;
-    let member = provision_user(database.clone(), "user:member", OrganizationRole::Member).await;
+    let base = TestBase::new().await;
+    let organization = base.organization();
+    let administration = base.lifecycle();
+    let owner = base.user("user:owner", OrganizationRole::Owner).await;
+    let member = base.user("user:member", OrganizationRole::Member).await;
     let original = organization
         .provision_login(&change(&member))
         .await
         .unwrap();
-    let workspace = workspaces
-        .create(
-            &change(&member),
-            WorkspaceDisplayName::parse("Work").unwrap(),
-        )
-        .await
-        .unwrap();
+    let workspace = base.create_workspace(&member, "Work").await;
     // A second designated Owner, so removal needs no transfer target.
-    workspaces
-        .assign_owner(
-            &change(&owner),
-            &RequestId::generate(),
-            workspace.id(),
-            owner.user_id(),
-        )
-        .await
-        .unwrap();
+    join_as_owner(&base.workspaces, &owner, workspace.id()).await;
     administration
         .remove_organization_member(
             &change(&owner),
@@ -74,7 +47,7 @@ async fn stale_command_preserves_rejoined_membership_and_work(command: StaleComm
         "removed Membership must have no current authority"
     );
     assert!(
-        workspaces
+        base.workspaces
             .list_memberships(&owner, workspace.id())
             .await
             .unwrap()
@@ -102,7 +75,7 @@ async fn stale_command_preserves_rejoined_membership_and_work(command: StaleComm
         .resolve_user_authority(member.user_id())
         .await
         .unwrap();
-    workspaces
+    base.workspaces
         .set_membership(
             &change(&owner),
             workspace.id(),
@@ -112,13 +85,7 @@ async fn stale_command_preserves_rejoined_membership_and_work(command: StaleComm
         .await
         .unwrap();
     let author = AuthenticatedPrincipal::user(returned);
-    let private_tools = PrivateToolModule::new(
-        database,
-        workspaces.clone(),
-        coral_tools::IsolateLimits::default(),
-        coral_test_support::TEST_COMPILATION_TIMEOUT,
-    )
-    .unwrap();
+    let private_tools = base.private_tools();
     let path = PrivateToolPath::parse("fresh").unwrap();
     let saved = private_tools
         .save(
@@ -158,16 +125,6 @@ async fn stale_command_preserves_rejoined_membership_and_work(command: StaleComm
                 member.user_id(),
                 &IfMatch::version(original.version()),
                 OrganizationRole::Owner,
-            )
-            .await
-            .map(|_| ())
-            .map_err(Error::Workspace),
-        StaleCommand::Enabled => organization
-            .set_enabled(
-                &change(&owner),
-                member.user_id(),
-                &IfMatch::version(original.version()),
-                false,
             )
             .await
             .map(|_| ())
@@ -234,35 +191,28 @@ async fn old_role_change_cannot_promote_rejoined_membership() {
 }
 
 #[tokio::test]
-async fn old_disablement_cannot_disable_rejoined_membership() {
-    stale_command_preserves_rejoined_membership_and_work(StaleCommand::Enabled).await;
-}
-
-#[tokio::test]
 async fn removed_owner_is_absent_and_cannot_satisfy_last_owner_protection() {
-    let db = fixture().await;
-    let database = db.database();
-    let organization = OrganizationModule::new(database.clone());
-    let workspaces = WorkspaceModule::new(database.clone());
-    let owner = provision_user(database.clone(), "user:owner", OrganizationRole::Owner).await;
-    let departed = provision_user(database.clone(), "user:departed", OrganizationRole::Owner).await;
-    let workspace = workspaces
-        .create(
-            &change(&owner),
-            WorkspaceDisplayName::parse("Work").unwrap(),
-        )
-        .await
-        .unwrap();
-    let administration = AccessLifecycleModule::new(database, workspaces.clone());
+    let base = TestBase::new().await;
+    let organization = base.organization();
+    let owner = base.user("user:owner", OrganizationRole::Owner).await;
+    let departed = base.user("user:departed", OrganizationRole::Owner).await;
+    let workspace = base.create_workspace(&owner, "Work").await;
+    let administration = base.lifecycle();
     administration
         .remove_organization_member(&change(&owner), departed.user_id(), &at_version(1), None)
         .await
         .unwrap();
     assert!(organization.check_owner(&departed).await.is_err());
-    let owners = workspaces
-        .list_owners(&owner, workspace.id())
+    let owners = base
+        .workspaces
+        .list_owners(
+            &owner,
+            workspace.id(),
+            &coral_test_support::page_request(None, 100),
+        )
         .await
-        .unwrap();
+        .unwrap()
+        .items;
     assert_eq!(owners.len(), 1);
     assert_eq!(&owners.first().unwrap().profile.user_id, owner.user_id());
     assert!(matches!(
@@ -278,24 +228,12 @@ async fn removed_owner_is_absent_and_cannot_satisfy_last_owner_protection() {
     ));
     assert!(matches!(
         organization
-            .set_enabled(&change(&owner), departed.user_id(), &at_version(1), true)
-            .await,
-        Err(coral_workspace::Error::OrganizationMembershipNotFound)
-    ));
-    assert!(matches!(
-        organization
             .set_role(
                 &change(&owner),
                 owner.user_id(),
                 &at_version(1),
                 OrganizationRole::Member
             )
-            .await,
-        Err(coral_workspace::Error::LastOrganizationOwner)
-    ));
-    assert!(matches!(
-        organization
-            .set_enabled(&change(&owner), owner.user_id(), &at_version(1), false)
             .await,
         Err(coral_workspace::Error::LastOrganizationOwner)
     ));

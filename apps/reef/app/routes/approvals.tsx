@@ -3,7 +3,7 @@ import type { Route } from './+types/approvals'
 import { ActivityRequiredActionKind } from '@/generated/coral/management/v1/activity_pb'
 import { loadRevision } from '@/lib/action-count.server'
 import { approvalReading, pendingActions, settledApprovals, transient } from '@/lib/activity.server'
-import { managementFailure, privateHeaders } from '@/lib/management.server'
+import { managementFailure } from '@/lib/management.server'
 import { providerMarks } from '@/lib/providers.server'
 import { authorizedWorkspace } from '@/lib/workspace-route.server'
 import { REVIEW_PARAM } from '@/views/actions/review'
@@ -14,8 +14,7 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
   try {
     const { api, workspace } = await authorizedWorkspace(context, params.workspace)
     // An archived Workspace takes no decisions. Run detail keeps its past approvals.
-    if (workspace.state === 'archived')
-      throw new Response('Not found', { status: 404, headers: privateHeaders })
+    if (workspace.state === 'archived') throw new Response('Not found', { status: 404 })
     const revision = await loadRevision(api, workspace, 'approvals', request.signal)
     // A request reaches history only by leaving the pending set, so the same revision covers
     // the newest settled page. Older pages load on request and stay as they are.
@@ -33,10 +32,7 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
     const review = selected
       ? await approvalReading(api, workspace.name, selected, request.signal)
       : null
-    return data(
-      { workspace, approvals, settled, providers, revision, selected, review },
-      { headers: privateHeaders },
-    )
+    return data({ workspace, approvals, settled, providers, revision, selected, review })
   } catch (error) {
     managementFailure(error)
   }

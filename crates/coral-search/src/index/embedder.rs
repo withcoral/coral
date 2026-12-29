@@ -60,7 +60,7 @@ use crate::indexer::{self, IndexError};
 
 #[cfg(test)]
 pub(crate) use repository::entity_kind;
-use repository::{EntityText, EntityVector, StaleEntity, StampMove, TextSha256};
+use repository::{EntityStamp, EntityText, EntityVector, StaleEntity, TextSha256};
 
 /// Embeds `texts` on the model threads, skipping the round trip when empty and
 /// rejecting model errors or non-finite vectors.
@@ -546,9 +546,7 @@ impl SearchIndex {
             .iter()
             .zip(&model_vectors)
             .map(|((row, digest), vector)| EntityVector {
-                doc_id: &row.doc_id,
-                indexed_at: row.indexed_at,
-                text_sha256: digest,
+                stamp: EntityStamp::for_row(row, digest),
                 vector,
             })
             .collect::<Vec<_>>();
@@ -681,7 +679,7 @@ impl SearchIndex {
         workspace_id: &WorkspaceId,
         revision: &str,
         reusable_revisions: &[&str],
-        moves: &[StampMove<'_>],
+        moves: &[EntityStamp<'_>],
         copies: &[EntityVector<'_>],
         model_vectors: &[EntityVector<'_>],
     ) -> Result<BatchWritten, IndexError> {
@@ -852,19 +850,15 @@ impl Reusable {
             texts: Vec::new(),
         };
         for ((row, text), digest) in rows.iter().zip(texts).zip(digests) {
+            let stamp = EntityStamp {
+                doc_id: &row.doc_id,
+                indexed_at: row.indexed_at,
+                text_sha256: digest,
+            };
             if self.own_matches.contains(&row.doc_id) {
-                plan.moves.push(StampMove {
-                    doc_id: &row.doc_id,
-                    indexed_at: row.indexed_at,
-                    text_sha256: digest,
-                });
+                plan.moves.push(stamp);
             } else if let Some(vector) = self.by_text.get(digest) {
-                plan.copies.push(EntityVector {
-                    doc_id: &row.doc_id,
-                    indexed_at: row.indexed_at,
-                    text_sha256: digest,
-                    vector,
-                });
+                plan.copies.push(EntityVector { stamp, vector });
             } else {
                 plan.embedded.push((row, digest));
                 plan.texts.push(text);
@@ -877,7 +871,7 @@ impl Reusable {
 /// Where each row of one batch gets its vector.
 struct BatchPlan<'a> {
     /// The rows whose own vector stays and takes the row's stamp.
-    moves: Vec<StampMove<'a>>,
+    moves: Vec<EntityStamp<'a>>,
     /// The rows that take another row's stored vector.
     copies: Vec<EntityVector<'a>>,
     /// The rows the model embeds, with their digests, in the order of

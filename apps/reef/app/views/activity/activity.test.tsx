@@ -3,13 +3,13 @@ import { act, fireEvent, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { markupRoute, renderLivePage, renderRoute } from '@/test-support/route'
-import * as animations from '@/wax/animations/animations.css'
 import { Activity, duration } from './activity'
 import { ActivityArchivedContext } from './live'
 import { ProviderMarksContext } from './call-tool'
 import { rowLabel } from './record'
 import { ActionReviewSession } from '../actions/review'
 import { activityPage, approvalRequest, run as waiting, taskRow, workspace } from './fixtures'
+import { mergeActivityPage, openActivityList } from '@/lib/activity-list'
 import { absorbPage, openTrace, receiveTrace, type ActivityTraceStore } from '@/lib/activity-trace'
 import type { ActivityPage, ActivityRow, ActivityViewProps } from './types'
 
@@ -82,7 +82,7 @@ it.each<[string, ActivityRow, string]>([
   [
     'accepted but unavailable execution',
     { ...tool, tool: 'exec', acceptedRun: run.name },
-    'accepted · run unavailable',
+    'accepted · run details unavailable',
   ],
   [
     'tool call that needs action',
@@ -92,7 +92,7 @@ it.each<[string, ActivityRow, string]>([
       outcome: 'unknown',
       requiresAction: true,
     },
-    'pending',
+    'waiting',
   ],
   ['a response received, not inferred success', invocation, 'completed'],
   ['uncertain dispatch', { ...invocation, outcome: 'indeterminate' }, 'result unknown'],
@@ -244,13 +244,13 @@ it('retains the selected review and draft across a live refresh, but conceals ac
 
 // Catches: a Workspace without an advertised endpoint showing a button that
 // copies nothing, or agent history telling an Agent to connect as a person.
-const PERSON = 'Connect an MCP client to this workspace. Its calls show here.'
+const PERSON = 'Connect an MCP client to this workspace to see its activity here.'
 it.each<[string, ActivityViewProps['connect'], boolean, string]>([
   ['workspace activity', { endpoint: 'https://coral.example.com/mcp' }, true, PERSON],
   ['workspace without an endpoint', { endpoint: '' }, false, PERSON],
-  ['agent history', undefined, false, "The agent's calls show here."],
+  ['agent history', undefined, false, "This agent's activity will appear here."],
   // The Overview's own setup card shows how to connect.
-  ['overview activity', undefined, false, 'Your calls show here.'],
+  ['overview activity', undefined, false, 'Your activity will appear here.'],
 ])('empty %s says what fills it', (kind, connect, offered, description) => {
   const page = activityPage({
     agent: kind === 'agent history' ? `${workspace}/agents/a` : null,
@@ -266,8 +266,8 @@ it.each<[string, ActivityViewProps['connect'], boolean, string]>([
 // Catches: an archived workspace offering an endpoint that takes no calls, or
 // telling an owner to ask an owner.
 it.each<['owner' | 'member', string]>([
-  ['owner', 'Restore this workspace to start new runs.'],
-  ['member', 'Ask a workspace owner to restore this workspace. Then start new runs.'],
+  ['owner', 'To start new runs, restore this workspace first.'],
+  ['member', 'To start new runs, ask a workspace owner to restore this workspace.'],
 ])('empty archived activity tells the %s how to start new runs', (role, description) => {
   renderRoute(
     <ActivityArchivedContext value={role}>
@@ -435,9 +435,11 @@ it('says that the history of an open record is unavailable, under that record', 
   ).toBeInTheDocument()
   const rows = within(records()).getAllByRole('row')
   expect(rows).toHaveLength(2)
-  expect(rows[1]).toHaveTextContent('This history is unavailable.')
+  expect(rows[1]).toHaveTextContent("Couldn't load these records.")
   // No summary states a value from a history it cannot read.
-  expect(screen.getByText('Time is unavailable. Some records are unavailable.')).toBeVisible()
+  expect(
+    screen.getByText('Time breakdown unavailable because some records are missing.'),
+  ).toBeVisible()
 })
 
 const dayRecords = (label: string) =>
@@ -472,7 +474,7 @@ it('names the day of an open record that sits outside every day group', () => {
   })
   const row = within(screen.getByRole('table', { name: 'Tasks and runs' }))
     .getAllByRole('row')
-    .find((candidate) => within(candidate).queryByText('Outside this workspace or page:'))!
+    .find((candidate) => within(candidate).queryByText('From another workspace or page:'))!
   expect(within(row).getByText('Fri 18 Sep 2026')).toBeInTheDocument()
 })
 
@@ -589,8 +591,8 @@ it('↑ and ↓ reach marks in row order, and Enter opens the focused mark', asy
   expect(records()).toHaveFocus()
 })
 
-// Catches: a click on a mark opening its Run, or a hidden mark still taking clicks.
-it('opens a mark you click, and hides every mark when you turn marks off', async () => {
+// Catches: a click on a mark opening its Run.
+it('opens a mark you click', async () => {
   const user = userEvent.setup()
   const log: ActivityRow = {
     kind: 'output',
@@ -609,20 +611,6 @@ it('opens a mark you click, and hides every mark when you turn marks off', async
   )
   await user.click(within(records()).getByRole('link', { name: 'log #2' }))
   expect(new URLSearchParams(router.state.location.search).get('record')).toBe(log.name)
-  const toggle = screen.getByRole('button', { name: 'Marks' })
-  expect(toggle).toHaveAttribute('aria-pressed', 'true')
-  // Its icon has one shape for on and another for off: the pressed fill is not the only cue.
-  const shape = () => toggle.querySelector('svg')!.innerHTML
-  const on = shape()
-  await user.click(toggle)
-  expect(toggle).toHaveAttribute('aria-pressed', 'false')
-  expect(toggle).toHaveAccessibleName('Marks')
-  expect(shape()).not.toBe(on)
-  expect(within(records()).queryByRole('link', { name: 'log #2' })).toBeNull()
-  await user.click(toggle)
-  expect(toggle).toHaveAttribute('aria-pressed', 'true')
-  expect(shape()).toBe(on)
-  expect(within(records()).getByRole('link', { name: 'log #2' })).toBeVisible()
 })
 
 const foreignCall = { ...invocation, task: `${workspace}/tasks/of-an-agent` }
@@ -650,9 +638,11 @@ it('shows a selected record alone when Coral returns no top-level record for it'
   expect(rows[0]).toHaveAttribute('data-record-key', foreign.name)
   // Only the record and the line that says its history is unavailable.
   expect(rows).toHaveLength(1)
-  expect(screen.getByText('Time is unavailable. Some records are unavailable.')).toBeVisible()
+  expect(
+    screen.getByText('Time breakdown unavailable because some records are missing.'),
+  ).toBeVisible()
   // The list offers no row that would open a call as if it were a Task or a Run.
-  expect(screen.queryByText('Outside this workspace or page:')).toBeNull()
+  expect(screen.queryByText('From another workspace or page:')).toBeNull()
 })
 
 const reader = (store: ActivityTraceStore) => ({ store, retry: vi.fn(), prefer: vi.fn() })
@@ -695,7 +685,6 @@ it('says a history loads until Coral answers, and that it did not load when a re
   )
   // The selected record shows meanwhile, alone.
   expect(within(records()).getAllByRole('row').slice(1)).toHaveLength(1)
-  expect(screen.getAllByText(/^Loading records…/).length).toBeGreaterThan(0)
   // One status announces the load, not one for the timeline and one for its time.
   expect(
     screen
@@ -706,7 +695,9 @@ it('says a history loads until Coral answers, and that it did not load when a re
 
   const failed = reader({ ...looking, failed: true })
   await view.update(failed)
-  expect(screen.getByText('Time is unavailable. The records did not load.')).toBeVisible()
+  expect(
+    screen.getByText("Couldn't calculate time because some records failed to load."),
+  ).toBeVisible()
   expect(screen.queryByText(/^Loading records…/)).toBeNull()
   await userEvent.click(
     within(screen.getByRole('alert')).getByRole('button', { name: 'Try again' }),
@@ -715,25 +706,11 @@ it('says a history loads until Coral answers, and that it did not load when a re
 
   // Coral answers that it returns no such top-level record.
   await view.update(reader({ ...looking, unavailable: true }))
-  expect(screen.getByText('Time is unavailable. Some records are unavailable.')).toBeVisible()
+  expect(
+    screen.getByText('Time breakdown unavailable because some records are missing.'),
+  ).toBeVisible()
   expect(screen.queryByText(/^Loading records…/)).toBeNull()
   expect(within(records()).getAllByRole('row').slice(1)).toHaveLength(1)
-})
-
-// Intent: the count in Find reads plainly and pulses while records load. Catches: it
-// standing still while it can still grow, or pulsing on after the load failed.
-it('pulses the count in Find only while records load', async () => {
-  const looking = openTrace(foreignCall.task)
-  const view = renderLivePage(
-    (trace: ReturnType<typeof reader>) => <Activity page={foreignPage} trace={trace} />,
-    reader(looking),
-    { entry: '/activity?record=x' },
-  )
-  await userEvent.type(screen.getByRole('searchbox', { name: 'Find in task' }), 'zebra')
-  expect(screen.getByText('No matches')).toHaveClass(animations.pulseAnimation)
-
-  await view.update(reader({ ...looking, failed: true }))
-  expect(screen.getByText('No matches')).not.toHaveClass(animations.pulseAnimation)
 })
 
 /** A call of the Run at child ordinal `position`. */
@@ -800,7 +777,7 @@ it('counts the time of work in progress in the breakdown as the clock moves', as
     entry: '/activity',
   })
   const before = timeParts()
-  expect(screen.getByText('Work is in progress. These values change.')).toBeVisible()
+  expect(screen.getByText('Still in progress. Updates automatically.')).toBeVisible()
   await act(async () => {
     await vi.advanceTimersByTimeAsync(5_000)
   })
@@ -851,9 +828,7 @@ it('keeps a child that started after midnight out of the list of days', () => {
   expect(recordNames()).toEqual(['you', undefined])
   expect(within(records()).getAllByRole('row')[2]).toHaveTextContent('Not loaded.')
   // The child still states its own time, on its row.
-  expect(within(records()).getAllByRole('row')[1]).toHaveTextContent(
-    'Start (acceptance): 00:04:00.000 UTC.',
-  )
+  expect(within(records()).getAllByRole('row')[1]).toHaveTextContent('Accepted: 00:04:00.000 UTC.')
 })
 
 // Catches: a short call that reads "0s", a unit that shows time that has not passed yet, or
@@ -1035,7 +1010,7 @@ it.each([
       { entry: '/activity?record=one' },
     )
     const drawer = screen.getByRole('region', { name: 'Activity details' })
-    expect(within(drawer).getByRole('region', { name: 'Accepted source' })).toBeInTheDocument()
+    expect(within(drawer).getByRole('region', { name: 'Program source' })).toBeInTheDocument()
     const selected = within(drawer).getByRole('region', {
       name: 'Selected record',
     })
@@ -1099,3 +1074,149 @@ it.each(['a link opens a record under the Task', 'the Task itself is selected'] 
     expect(within(header).getByText(/^Found 3 invoices\./).textContent).toBe(feedback)
   },
 )
+
+// Catches: Task history lists omitting the 30-day retention rule, or repeating it when the
+// list itself is unavailable.
+it.each([
+  ['the full Task history list', {}, undefined, true],
+  [
+    'an Agent recent-activity glimpse',
+    { agent: `${workspace}/agents/worker` },
+    { to: `/${workspace}/agents/worker?view=activity`, label: 'View all activity', roots: 5 },
+    true,
+  ],
+  ['an unavailable list', { listUnavailable: true }, undefined, false],
+] as const)('states the 30-day retention notice on %s', (_, patch, more, shown) => {
+  renderRoute(<Activity page={activityPage({ rows: [goal], ...patch })} more={more} />, {
+    entry: '/activity',
+  })
+  const notice = screen.queryByText('History expires after 30 days without activity.')
+  if (shown) expect(notice).toBeVisible()
+  else expect(notice).toBeNull()
+})
+
+// Catches: a link to an expired Task or standalone Run opening a blank drawer, showing a
+// tombstone, or substituting current list rows inside the drawer.
+it.each([
+  [
+    'a direct link to an expired Task',
+    `/activity?record=${encodeURIComponent(`${workspace}/tasks/expired`)}`,
+    { selected: `${workspace}/tasks/expired`, unavailable: true },
+    "Couldn't load activity details.",
+  ],
+  [
+    'an expanded link to an expired Task',
+    `/activity?expand=${encodeURIComponent(`${workspace}/tasks/expired`)}&record=${encodeURIComponent(`${workspace}/tasks/expired`)}`,
+    {
+      expanded: [`${workspace}/tasks/expired`],
+      selected: `${workspace}/tasks/expired`,
+      unavailable: true,
+    },
+    'Activity history is unavailable.',
+  ],
+  [
+    'a link to an expired Task that also expands an existing Task',
+    `/activity?expand=${encodeURIComponent(`${workspace}/tasks/expired`)}&expand=${encodeURIComponent(goal.name)}&record=${encodeURIComponent(`${workspace}/tasks/expired`)}`,
+    {
+      expanded: [`${workspace}/tasks/expired`, goal.name],
+      selected: `${workspace}/tasks/expired`,
+      unavailable: true,
+    },
+    'Activity history is unavailable.',
+  ],
+  [
+    'a direct link to an expired Task beside another expanded Task',
+    `/activity?expand=${encodeURIComponent(goal.name)}&record=${encodeURIComponent(`${workspace}/tasks/expired`)}`,
+    {
+      expanded: [goal.name],
+      selected: `${workspace}/tasks/expired`,
+      unavailable: true,
+    },
+    "Couldn't load activity details.",
+  ],
+  [
+    'a direct link to an expired standalone Run',
+    `/activity?record=${encodeURIComponent(`${workspace}/runs/expired`)}`,
+    { selected: `${workspace}/runs/expired`, unavailable: true },
+    "Couldn't load activity details.",
+  ],
+  [
+    'a direct link to an expired standalone Run beside an expanded Task',
+    `/activity?expand=${encodeURIComponent(goal.name)}&record=${encodeURIComponent(`${workspace}/runs/expired`)}`,
+    { expanded: [goal.name], selected: `${workspace}/runs/expired`, unavailable: true },
+    "Couldn't load activity details.",
+  ],
+  [
+    'an expanded link to an expired standalone Run beside an expanded Task',
+    `/activity?expand=${encodeURIComponent(`${workspace}/runs/expired`)}&expand=${encodeURIComponent(goal.name)}&record=${encodeURIComponent(`${workspace}/runs/expired`)}`,
+    {
+      expanded: [`${workspace}/runs/expired`, goal.name],
+      selected: `${workspace}/runs/expired`,
+      unavailable: true,
+    },
+    "Couldn't load activity details.",
+  ],
+  [
+    'a direct link to an expired Invocation beside an expanded Task',
+    `/activity?expand=${encodeURIComponent(goal.name)}&record=${encodeURIComponent(`${workspace}/runs/expired/invocations/1`)}`,
+    {
+      expanded: [goal.name],
+      selected: `${workspace}/runs/expired/invocations/1`,
+      unavailable: true,
+    },
+    "Couldn't load activity details.",
+  ],
+] satisfies [string, string, Partial<ActivityPage>, string][])(
+  'answers %s as unavailable without substituting current history',
+  (_, entry, patch, expectedMessage) => {
+    renderRoute(<Activity page={activityPage({ rows: [goal], ...patch })} />, { entry })
+    const drawer = screen.getByRole('dialog', { name: 'Task activity' })
+    expect(within(drawer).getAllByText(expectedMessage)).toHaveLength(1)
+    expect(within(drawer).queryByText(goal.intent)).toBeNull()
+  },
+)
+
+// Catches: `mergeActivityPage` retaining the previously loaded Task row in `rows` and
+// keeping an expired Task's feedback or header visible after Coral reports it unavailable.
+it('clears an open Task and its feedback once a merged snapshot reports it unavailable', () => {
+  const feedback = 'Paid 3 invoices.'
+  const initial = activityPage({
+    rows: [goal],
+    expanded: [goal.name],
+    selected: goal.name,
+    selectedRow: goal,
+    detail: { kind: 'task', task: goal, feedback },
+  })
+  const initialStore = absorbPage(openTrace(goal.name), initial)
+  expect(initialStore.taskDetail?.feedback).toBe(feedback)
+
+  const snapshot = activityPage({
+    rows: [],
+    expanded: [goal.name],
+    selected: goal.name,
+    selectedRow: null,
+    detail: null,
+    unavailable: true,
+  })
+  const list = mergeActivityPage(openActivityList(initial), snapshot, { retained: false })!
+  const mergedPage: ActivityPage = { ...snapshot, rows: list.rows, branches: list.branches }
+  const nextStore = absorbPage(initialStore, mergedPage)
+
+  renderRoute(
+    <Activity
+      page={mergedPage}
+      trace={{
+        store: nextStore,
+        retry: () => {},
+        prefer: () => {},
+      }}
+    />,
+    {
+      entry: `/activity?expand=${encodeURIComponent(goal.name)}&record=${encodeURIComponent(goal.name)}`,
+    },
+  )
+  const drawer = screen.getByRole('dialog', { name: 'Task activity' })
+  expect(within(drawer).getAllByText('Activity history is unavailable.')).toHaveLength(1)
+  expect(within(drawer).queryByText(feedback)).toBeNull()
+  expect(screen.queryByText(goal.intent)).toBeNull()
+})

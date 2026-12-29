@@ -470,9 +470,6 @@ pub enum Error {
     /// A worker thread stopped before returning its result.
     #[error("Program worker stopped unexpectedly")]
     ProgramWorkerStopped,
-    /// The Run clock could not provide safe durable time evidence.
-    #[error("Program Run clock failed: {0}")]
-    Clock(String),
     /// Coral could not issue an unused Run identifier.
     #[error("Program Run identifier could not be issued: {0}")]
     IdentifierIssuance(String),
@@ -511,9 +508,8 @@ pub enum Error {
     #[error("Program Run stream stopped before recording the request")]
     OwnerLost,
     /// An outside Run Request was not recorded: other writers moved the Run
-    /// under every attempt, or an older release's Run Owner still holds the
-    /// Run. Retry: the retry finds it recorded, or the Run ended without it,
-    /// when the record answers.
+    /// under every attempt. Retry: the retry finds it recorded, or the Run
+    /// ended without it, when the record answers.
     #[error("Program Run request is not yet recorded; retry")]
     RunRequestNotYetRecorded,
     /// The process is shutting down and accepts no new Run: its Shutdown
@@ -524,7 +520,7 @@ pub enum Error {
     #[error("the server is shutting down and accepts no new Program Run; retry")]
     ShuttingDown,
     /// Managed-service (`[cloud]`) Executions are paused due to overdue payment
-    /// or a reached monthly spend limit.
+    /// or a reached monthly overage limit.
     #[error("{}", executions_paused_message(*reason, billing_url))]
     ExecutionsPaused {
         /// Why Executions are paused.
@@ -574,7 +570,6 @@ impl Error {
             Self::PackageTooLarge { .. } => "package_too_large",
             Self::ProgramRuntimeUnavailable { .. } => "program_runtime_unavailable",
             Self::ProgramWorkerStopped { .. } => "program_worker_stopped",
-            Self::Clock { .. } => "clock",
             Self::IdentifierIssuance { .. } => "identifier_issuance",
             Self::ProgramValueTooLarge { .. } => "program_value_too_large",
             Self::InvalidProgramValue { .. } => "invalid_program_value",
@@ -635,7 +630,6 @@ impl Error {
             | Self::PackageTooLarge { .. }
             | Self::ProgramRuntimeUnavailable(_)
             | Self::ProgramWorkerStopped
-            | Self::Clock(_)
             | Self::IdentifierIssuance(_)
             | Self::ProgramValueTooLarge
             | Self::InvalidProgramValue
@@ -700,7 +694,6 @@ impl Error {
             | Self::PackageTooLarge { .. }
             | Self::ProgramRuntimeUnavailable(_)
             | Self::ProgramWorkerStopped
-            | Self::Clock(_)
             | Self::IdentifierIssuance(_)
             | Self::ProgramValueTooLarge
             | Self::InvalidProgramValue
@@ -766,7 +759,7 @@ fn executions_paused_message(
             "Executions are paused because a payment is overdue. Ask an organization owner to update the payment method at {billing_url}."
         ),
         coral_cloud::ExecutionsPausedReason::SpendLimitReached => format!(
-            "Executions are paused because this organization reached its monthly spend limit. Ask an organization owner to adjust the spend limit at {billing_url}."
+            "Executions are paused because this organization reached its monthly overage limit. Ask an organization owner to adjust the overage limit at {billing_url}."
         ),
     }
 }

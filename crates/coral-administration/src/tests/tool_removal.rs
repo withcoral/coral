@@ -6,18 +6,19 @@
 //! compose around them.
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::TestBase;
 use super::agents::registered_agent;
-use super::repository::{EventFault, fixture};
+use super::repository::EventFault;
 use crate::{AccessLifecycleModule, PrivateToolWorkflow, SharedToolWorkflow};
 use coral_catalog::{AuthoredToolKind, ToolAccessState, ToolKey, ToolPolicyFacts};
 use coral_policy::{ToolPolicyModule, ToolPolicyTarget};
 use coral_provider::ProviderId;
 use coral_search::{SearchIndex, SearchQuery, SearchRequest, UniversalSearchModule};
-use coral_test_support::{TEST_COMPILATION_TIMEOUT, TestDatabase, change, provision_user, trace};
+use coral_test_support::{change, trace};
 use coral_tools::{
-    AuthoredToolDescription, AuthoredToolSource, IsolateLimits, PrivateToolChangeContext,
-    PrivateToolDeletion, PrivateToolModule, PrivateToolPath, PrivateToolSave, SharedToolModule,
-    SharedToolOrigin, SharedToolPath, SharedToolPublish,
+    AuthoredToolDescription, AuthoredToolSource, PrivateToolChangeContext, PrivateToolDeletion,
+    PrivateToolModule, PrivateToolPath, PrivateToolSave, SharedToolOrigin, SharedToolPath,
+    SharedToolPublish,
 };
 use coral_workspace::{
     AuthenticatedPrincipal, AuthenticatedUser, IfMatch, OrganizationRole, WorkspaceId,
@@ -32,7 +33,7 @@ const SOURCE: &str = "export default async function tide() { return 'high at noo
 /// Tool. Each ruled Tool has a name: `<whose>.gone` for a Tool a test
 /// removes, `<whose>.kept` for the other Tool beside it.
 struct Fixture {
-    db: TestDatabase,
+    base: TestBase,
     index: SearchIndex,
     search: UniversalSearchModule,
     private_tools: PrivateToolWorkflow,
@@ -52,40 +53,27 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
-        let db = fixture().await;
-        let database = db.database();
-        let workspaces = WorkspaceModule::new(database.clone());
-        let index = SearchIndex::new(database.clone(), std::time::Duration::from_mins(5));
-        let owner = provision_user(database.clone(), "user:owner", OrganizationRole::Member).await;
-        let workspace =
-            super::workspace_with_coral_defined_providers(&database, &workspaces, &index, &owner)
-                .await;
-        let member = member_with_role(
-            &database,
-            &workspaces,
+        let base = TestBase::with_faults().await;
+        let index = SearchIndex::new(base.database.clone(), std::time::Duration::from_mins(5));
+        let owner = base.user("user:owner", OrganizationRole::Member).await;
+        let workspace = super::workspace_with_coral_defined_providers(
+            &base.database,
+            &base.workspaces,
+            &index,
             &owner,
-            &workspace,
-            "member",
-            WorkspaceRole::Member,
         )
         .await;
-        let co_owner = member_with_role(
-            &database,
-            &workspaces,
-            &owner,
-            &workspace,
-            "co-owner",
-            WorkspaceRole::Owner,
-        )
-        .await;
-        let worker = registered_agent(&workspaces, &owner, &workspace).await;
-        let leaver = registered_agent(&workspaces, &owner, &workspace).await;
+        let member =
+            member_with_role(&base, &owner, &workspace, "member", WorkspaceRole::Member).await;
+        let co_owner =
+            member_with_role(&base, &owner, &workspace, "co-owner", WorkspaceRole::Owner).await;
+        let worker = registered_agent(&base.workspaces, &owner, &workspace).await;
+        let leaver = registered_agent(&base.workspaces, &owner, &workspace).await;
 
         let owner_principal = AuthenticatedPrincipal::user(owner.clone());
         let co_owner_principal = AuthenticatedPrincipal::user(co_owner.clone());
         let mut private_tool_keys = save_private_tools(
-            &database,
-            &workspaces,
+            &base.private_tools(),
             &index,
             &workspace,
             &[
@@ -102,24 +90,18 @@ impl Fixture {
         // User's.
         let co_owner_keys = private_tool_keys.split_off(5);
 
-        let search = UniversalSearchModule::new(database.clone(), workspaces.clone());
+        let search = UniversalSearchModule::new(base.database.clone(), base.workspaces.clone());
         let shared_tools = SharedToolWorkflow::new(
-            database.clone(),
-            SharedToolModule::new(
-                database.clone(),
-                workspaces.clone(),
-                IsolateLimits::default(),
-                TEST_COMPILATION_TIMEOUT,
-            )
-            .expect("start the Shared Tool compiler"),
+            base.database.clone(),
+            base.shared_tools(),
             search.clone(),
             index.clone(),
         );
         let shared_tool_keys = publish_shared_tools(&shared_tools, &owner, &workspace).await;
 
         let ruled = set_rules(
-            &database,
-            &workspaces,
+            &base.database,
+            &base.workspaces,
             &workspace,
             vec![
                 (&owner, AuthoredToolKind::Private, private_tool_keys),
@@ -132,12 +114,12 @@ impl Fixture {
 
         Self {
             private_tools: PrivateToolWorkflow::new(
-                database.clone(),
-                PrivateToolDeletion::new(workspaces.clone()),
+                base.database.clone(),
+                PrivateToolDeletion::new(base.workspaces.clone()),
                 index.clone(),
             ),
-            access: AccessLifecycleModule::new(database, workspaces),
-            db,
+            access: base.lifecycle(),
+            base,
             index,
             search,
             shared_tools,
@@ -153,8 +135,7 @@ impl Fixture {
 
     /// The names of the Tools that an exact rule of the Workspace names.
     async fn ruled(&self) -> BTreeSet<&'static str> {
-        let database = self.db.database();
-        let mut transaction = database.begin_read_snapshot().await.unwrap();
+        let mut transaction = self.base.database.begin_read_snapshot().await.unwrap();
         let rules =
             coral_policy::exact_tool_rules_in_transaction(&mut transaction, &self.workspace)
                 .await
@@ -189,7 +170,7 @@ impl Fixture {
 
     /// How many Private Tool rows the search index holds in the Workspace.
     async fn indexed_private_tools(&self) -> usize {
-        super::indexed_rows(&self.db.database(), &self.workspace, "private_tool").await
+        super::indexed_rows(&self.base.database, &self.workspace, "private_tool").await
     }
 
     /// Attempts one removal as this crate composes it.
@@ -262,20 +243,16 @@ impl Fixture {
 
 /// A new User whom `owner` gives `role` in the Workspace.
 async fn member_with_role(
-    database: &std::sync::Arc<coral_db::Database>,
-    workspaces: &WorkspaceModule,
+    base: &TestBase,
     owner: &AuthenticatedUser,
     workspace: &WorkspaceId,
     name: &str,
     role: WorkspaceRole,
 ) -> AuthenticatedUser {
-    let user = provision_user(
-        database.clone(),
-        &format!("user:{name}"),
-        OrganizationRole::Member,
-    )
-    .await;
-    workspaces
+    let user = base
+        .user(&format!("user:{name}"), OrganizationRole::Member)
+        .await;
+    base.workspaces
         .set_membership(&change(owner.clone(), 11, '1'), workspace, &user, role)
         .await
         .expect("add the Workspace Member");
@@ -320,19 +297,11 @@ async fn publish_shared_tools(
 /// Saves each named Private Tool at its path as its author, tells search of
 /// it, and returns its Tool Key by its name.
 async fn save_private_tools(
-    database: &std::sync::Arc<coral_db::Database>,
-    workspaces: &WorkspaceModule,
+    private_tools: &PrivateToolModule,
     index: &SearchIndex,
     workspace: &WorkspaceId,
     tools: &[(&'static str, &AuthenticatedPrincipal, &str)],
 ) -> NamedTools {
-    let private_tools = PrivateToolModule::new(
-        database.clone(),
-        workspaces.clone(),
-        IsolateLimits::default(),
-        TEST_COMPILATION_TIMEOUT,
-    )
-    .expect("start the Private Tool compiler");
     let mut keys = Vec::new();
     for &(name, author, path) in tools {
         let saved = private_tools
@@ -563,7 +532,11 @@ async fn each_removal_of_a_tool_removes_its_rule_and_a_refused_or_failed_one_kee
 
     // While the rule delete fails, each removal fails with it and keeps its
     // Tool: the removal below still finds the Tool it removes.
-    f.db.fail_deletes("tool_access_rules", true).await.unwrap();
+    f.base
+        .db
+        .fail_deletes("tool_access_rules", true)
+        .await
+        .unwrap();
     for (label, removal, _gone) in removals {
         let failed = f.attempt(removal).await;
         assert!(
@@ -576,7 +549,11 @@ async fn each_removal_of_a_tool_removes_its_rule_and_a_refused_or_failed_one_kee
         );
         assert_eq!(f.ruled().await, before, "{label}");
     }
-    f.db.fail_deletes("tool_access_rules", false).await.unwrap();
+    f.base
+        .db
+        .fail_deletes("tool_access_rules", false)
+        .await
+        .unwrap();
 
     for (label, removal, gone) in removals {
         let mut expected = f.ruled().await;

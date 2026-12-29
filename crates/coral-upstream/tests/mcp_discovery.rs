@@ -54,6 +54,14 @@ fn envelope(request: &Request, result: &Value) -> ResponseTemplate {
     }))
 }
 
+fn method_not_found(request: &Request) -> ResponseTemplate {
+    let request: Value = request.body_json().expect("json-rpc request");
+    ResponseTemplate::new(200).set_body_json(json!({
+        "jsonrpc": "2.0", "id": request["id"],
+        "error": {"code": -32601, "message": "Method not found"}
+    }))
+}
+
 async fn authenticated_server() -> MockServer {
     let server = MockServer::start().await;
     let bearer = format!("Bearer {TOKEN}");
@@ -87,6 +95,12 @@ async fn authenticated_server() -> MockServer {
             };
             envelope(request, &result)
         })
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(header("authorization", bearer.as_str()))
+        .and(body_partial_json(json!({"method": "server/discover"})))
+        .respond_with(method_not_found)
         .mount(&server)
         .await;
     Mock::given(method("POST"))
@@ -145,55 +159,117 @@ async fn authenticated_discovery_pins_every_page_and_stamps_the_supplied_contrac
     assert_eq!(methods.iter().filter(|m| *m == "tools/list").count(), 2);
 }
 
+async fn mount_modern_version_server(server: &MockServer) {
+    Mock::given(method("POST"))
+        .and(header("mcp-protocol-version", "2026-07-28"))
+        .and(header("mcp-method", "server/discover"))
+        .and(body_partial_json(json!({"method": "server/discover"})))
+        .respond_with(|request: &Request| {
+            envelope(
+                request,
+                &json!({
+                    "resultType": "complete",
+                    "supportedVersions": ["2026-07-28"],
+                    "capabilities": {"tools": {}},
+                    "ttlMs": 0,
+                    "cacheScope": "private",
+                    "_meta": {
+                        "io.modelcontextprotocol/serverInfo": {"name": "fixture", "version": "1"}
+                    }
+                }),
+            )
+        })
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(header("mcp-protocol-version", "2026-07-28"))
+        .and(header("mcp-method", "tools/list"))
+        .and(body_partial_json(json!({"method": "tools/list"})))
+        .respond_with(|request: &Request| {
+            envelope(
+                request,
+                &json!({
+                    "tools": [{"name": "query", "inputSchema": {"type": "object"}}],
+                    "ttlMs": 0,
+                    "cacheScope": "private"
+                }),
+            )
+        })
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(header("mcp-protocol-version", "2026-07-28"))
+        .and(header("mcp-method", "tools/call"))
+        .and(header("mcp-name", "query"))
+        .and(body_partial_json(json!({"method": "tools/call"})))
+        .respond_with(|request: &Request| {
+            envelope(
+                request,
+                &json!({"resultType": "complete", "content": [{"type": "text", "text": "42"}]}),
+            )
+        })
+        .expect(1)
+        .mount(server)
+        .await;
+}
+
+async fn mount_legacy_version_server(server: &MockServer, version: &'static str) {
+    Mock::given(method("POST"))
+        .and(body_partial_json(json!({"method": "initialize"})))
+        .respond_with(move |request: &Request| {
+            envelope(
+                request,
+                &json!({
+                    "protocolVersion": version,
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "fixture", "version": "1"}
+                }),
+            )
+        })
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            json!({"method": "notifications/initialized"}),
+        ))
+        .respond_with(ResponseTemplate::new(202))
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(json!({"method": "tools/list"})))
+        .respond_with(|request: &Request| {
+            envelope(
+                request,
+                &json!({"tools": [{"name": "query", "inputSchema": {"type": "object"}}]}),
+            )
+        })
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(json!({"method": "tools/call"})))
+        .respond_with(|request: &Request| {
+            envelope(
+                request,
+                &json!({"content": [{"type": "text", "text": "42"}]}),
+            )
+        })
+        .expect(1)
+        .mount(server)
+        .await;
+}
+
 /// Every protocol version that Coral speaks reaches a Tool call. A server
 /// names one version and answers it to every client, as Metabase answers
 /// 2025-03-26, so Coral must discover, materialize and call at that version.
 #[tokio::test]
 async fn a_server_at_each_supported_protocol_version_is_discovered_materialized_and_called() {
-    for version in ["2025-03-26", "2025-06-18", "2025-11-25"] {
+    for version in ["2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"] {
         let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(body_partial_json(json!({"method": "initialize"})))
-            .respond_with(move |request: &Request| {
-                envelope(
-                    request,
-                    &json!({
-                        "protocolVersion": version,
-                        "capabilities": {"tools": {}},
-                        "serverInfo": {"name": "fixture", "version": "1"}
-                    }),
-                )
-            })
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .and(body_partial_json(
-                json!({"method": "notifications/initialized"}),
-            ))
-            .respond_with(ResponseTemplate::new(202))
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .and(body_partial_json(json!({"method": "tools/list"})))
-            .respond_with(|request: &Request| {
-                envelope(
-                    request,
-                    &json!({"tools": [{"name": "query", "inputSchema": {"type": "object"}}]}),
-                )
-            })
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .and(body_partial_json(json!({"method": "tools/call"})))
-            .respond_with(|request: &Request| {
-                envelope(
-                    request,
-                    &json!({"content": [{"type": "text", "text": "42"}]}),
-                )
-            })
-            .expect(1)
-            .mount(&server)
-            .await;
+        if version == "2026-07-28" {
+            mount_modern_version_server(&server).await;
+        } else {
+            mount_legacy_version_server(&server, version).await;
+        }
 
         let snapshot = discover_catalog(
             &format!("{}/mcp", server.uri()),
@@ -517,5 +593,385 @@ async fn discovery_never_sends_attribution_headers() {
         assert_eq!(request.headers.get("x-tenant").unwrap(), "example");
         assert!(!request.headers.contains_key("coral-run-id"));
         assert!(!request.headers.contains_key("coral-invocation-id"));
+    }
+}
+
+#[tokio::test]
+async fn discovery_uses_server_discover_for_2026_07_28_without_initialize() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(header("mcp-protocol-version", "2026-07-28"))
+        .and(header("mcp-method", "server/discover"))
+        .and(body_partial_json(json!({"method": "server/discover"})))
+        .respond_with(|request: &Request| {
+            envelope(
+                request,
+                &json!({
+                    "resultType": "complete",
+                    "supportedVersions": ["2025-11-25", "2026-07-28"],
+                    "capabilities": {"tools": {}},
+                    "ttlMs": 0,
+                    "cacheScope": "private",
+                    "_meta": {
+                        "io.modelcontextprotocol/serverInfo": {
+                            "name": "modern",
+                            "title": "Modern MCP",
+                            "version": "1.0.0"
+                        }
+                    }
+                }),
+            )
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(header("mcp-protocol-version", "2026-07-28"))
+        .and(header("mcp-method", "tools/list"))
+        .and(body_partial_json(json!({"method": "tools/list"})))
+        .respond_with(|request: &Request| {
+            envelope(
+                request,
+                &json!({
+                    "tools": [{"name": "lookup", "inputSchema": {"type": "object"}}],
+                    "ttlMs": 0,
+                    "cacheScope": "private"
+                }),
+            )
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let url = format!("{}/mcp", server.uri());
+    let snapshot = discover_catalog(&url, None, &ProviderCredentialContract::NONE)
+        .await
+        .expect("2026-07-28 discovery");
+    assert_eq!(snapshot.server_name().as_deref(), Some("Modern MCP"));
+    let pinned: Value = serde_json::from_str(snapshot.as_str()).unwrap();
+    assert_eq!(pinned["protocolVersion"], "2026-07-28");
+    assert_eq!(pinned["tools"][0]["name"], "lookup");
+    let methods: Vec<String> = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .map(|request| {
+            request.body_json::<Value>().unwrap()["method"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(methods, ["server/discover", "tools/list"]);
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn legacy_discovery_falls_back_from_server_discover_rejections() {
+    for rejection in [
+        // Legacy JSON-RPC method-not-found on HTTP 200.
+        ResponseTemplate::new(200).set_body_json(json!({
+            "jsonrpc": "2.0",
+            "id": 0,
+            "error": {"code": -32601, "message": "Method not found"}
+        })),
+        // Legacy HTTP 400 with uncorrelated id (Python SDK middleware pattern).
+        ResponseTemplate::new(400).set_body_json(json!({
+            "jsonrpc": "2.0",
+            "id": "server-error",
+            "error": {"code": -32000, "message": "Bad Request: No valid session ID provided"}
+        })),
+        // Legacy HTTP 400 plain-text rejection.
+        ResponseTemplate::new(400).set_body_string("Missing Mcp-Session-Id"),
+        // JSON-RPC -32600 with null id on HTTP 200.
+        ResponseTemplate::new(200).set_body_json(json!({
+            "jsonrpc": "2.0",
+            "id": null,
+            "error": {"code": -32600, "message": "Invalid Request"}
+        })),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(body_partial_json(json!({"method": "server/discover"})))
+            .respond_with(rejection)
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(body_partial_json(json!({"method": "initialize"})))
+            .respond_with(|request: &Request| envelope(request, &initialize_result()))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(body_partial_json(
+                json!({"method": "notifications/initialized"}),
+            ))
+            .respond_with(ResponseTemplate::new(202))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(body_partial_json(json!({"method": "tools/list"})))
+            .respond_with(|request: &Request| {
+                envelope(
+                    request,
+                    &json!({"tools": [{"name": "legacy_tool", "inputSchema": {"type": "object"}}]}),
+                )
+            })
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let snapshot = discover_catalog(
+            &format!("{}/mcp", server.uri()),
+            None,
+            &ProviderCredentialContract::NONE,
+        )
+        .await
+        .expect("legacy fallback should succeed");
+        let pinned: Value = serde_json::from_str(snapshot.as_str()).unwrap();
+        assert_eq!(pinned["protocolVersion"], "2025-11-25");
+        assert_eq!(pinned["tools"][0]["name"], "legacy_tool");
+        server.verify().await;
+    }
+}
+
+#[tokio::test]
+async fn discovery_rejects_incompatible_2026_07_28_server_versions_without_falling_back() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(json!({"method": "server/discover"})))
+        .respond_with(|request: &Request| {
+            envelope(
+                request,
+                &json!({
+                    "resultType": "complete",
+                    "supportedVersions": ["2099-01-01"],
+                    "capabilities": {"tools": {}},
+                    "ttlMs": 0,
+                    "cacheScope": "private"
+                }),
+            )
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let error = discover_catalog(
+        &format!("{}/mcp", server.uri()),
+        None,
+        &ProviderCredentialContract::NONE,
+    )
+    .await
+    .expect_err("incompatible supportedVersions must fail");
+    assert!(
+        matches!(error, McpDiscoveryError::UnsupportedProtocol),
+        "{error:?}"
+    );
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn legacy_fallback_to_unsupported_protocol_version_reports_unsupported_protocol() {
+    // Reject both pre-2025 versions and modern versions negotiated through
+    // legacy `initialize` (which cannot succeed on `server/discover` dispatch).
+    for version in ["2024-11-05", "2020-01-01", "2026-07-28"] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(body_partial_json(json!({"method": "server/discover"})))
+            .respond_with(method_not_found)
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(body_partial_json(json!({"method": "initialize"})))
+            .respond_with(move |request: &Request| {
+                envelope(
+                    request,
+                    &json!({
+                        "protocolVersion": version,
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "ancient", "version": "1"}
+                    }),
+                )
+            })
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(body_partial_json(
+                json!({"method": "notifications/initialized"}),
+            ))
+            .respond_with(ResponseTemplate::new(202))
+            .mount(&server)
+            .await;
+
+        let error = discover_catalog(
+            &format!("{}/mcp", server.uri()),
+            None,
+            &ProviderCredentialContract::NONE,
+        )
+        .await
+        .expect_err("unsupported legacy version must fail");
+        assert!(
+            matches!(error, McpDiscoveryError::UnsupportedProtocol),
+            "{version}: {error:?}"
+        );
+        server.verify().await;
+    }
+}
+
+#[tokio::test]
+async fn initial_403_on_server_discover_fails_in_one_request_without_fallback() {
+    for (case, response, expected_scopes) in [
+        (
+            "403_with_bearer_challenge",
+            ResponseTemplate::new(403).insert_header(
+                "www-authenticate",
+                r#"Bearer error="insufficient_scope", scope="read write""#,
+            ),
+            Some(vec!["read", "write"]),
+        ),
+        ("403_without_challenge", ResponseTemplate::new(403), None),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(body_partial_json(json!({"method": "server/discover"})))
+            .respond_with(response)
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let error = discover_catalog(
+            &format!("{}/mcp", server.uri()),
+            Some(TOKEN),
+            &AuthenticationConfiguration::Bearer.into(),
+        )
+        .await
+        .expect_err(case);
+        match (error, expected_scopes) {
+            (McpDiscoveryError::Unauthorized(Some(challenge)), Some(scopes)) => {
+                assert_eq!(challenge.scopes(), scopes, "{case}");
+            }
+            (McpDiscoveryError::Unauthorized(None), None) => {}
+            (other, _) => panic!("{case}: unexpected {other:?}"),
+        }
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            1,
+            "{case}: must not fall back to initialize"
+        );
+        server.verify().await;
+    }
+}
+
+#[tokio::test]
+async fn rate_limited_server_discover_fails_in_one_request_without_fallback() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(json!({"method": "server/discover"})))
+        .respond_with(ResponseTemplate::new(429).set_body_json(json!({
+            "jsonrpc": "2.0",
+            "id": 0,
+            "error": {"code": -32603, "message": "Rate limited"}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let error = discover_catalog(
+        &format!("{}/mcp", server.uri()),
+        None,
+        &ProviderCredentialContract::NONE,
+    )
+    .await
+    .expect_err("429 must fail without falling back");
+    assert!(
+        matches!(error, McpDiscoveryError::Request),
+        "expected Request, got {error:?}"
+    );
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn discovery_never_duplicates_sdk_mcp_method_or_name_headers() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(json!({"method": "server/discover"})))
+        .respond_with(|request: &Request| {
+            envelope(
+                request,
+                &json!({
+                    "resultType": "complete",
+                    "supportedVersions": ["2026-07-28"],
+                    "capabilities": {"tools": {}},
+                    "ttlMs": 0,
+                    "cacheScope": "private"
+                }),
+            )
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(json!({"method": "tools/list"})))
+        .respond_with(|request: &Request| {
+            envelope(
+                request,
+                &json!({
+                    "tools": [{"name": "query", "inputSchema": {"type": "object"}}],
+                    "ttlMs": 0,
+                    "cacheScope": "private"
+                }),
+            )
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut headers = std::collections::BTreeMap::new();
+    headers.insert("x-tenant".to_string(), "acme".to_string());
+    headers.insert("mcp-method".to_string(), "tools/call".to_string());
+    headers.insert("mcp-name".to_string(), "forged".to_string());
+
+    let snapshot = coral_upstream::discover_mcp(
+        DestinationPolicy::default().with_loopback(coral_outbound::NetworkAccess::HttpAndHttps),
+        &format!("{}/mcp", server.uri()),
+        None,
+        &ProviderCredentialContract::NONE,
+        &headers,
+    )
+    .await
+    .expect("discovery should succeed with SDK headers intact");
+    let pinned: Value = serde_json::from_str(snapshot.as_str()).unwrap();
+    assert_eq!(pinned["protocolVersion"], "2026-07-28");
+
+    for request in server.received_requests().await.unwrap() {
+        let method_values: Vec<_> = request
+            .headers
+            .get_all("mcp-method")
+            .iter()
+            .map(|v| v.to_str().unwrap())
+            .collect();
+        assert_eq!(
+            method_values.len(),
+            1,
+            "expected single mcp-method header, got {method_values:?}"
+        );
+        assert!(
+            request.headers.get("mcp-name").is_none(),
+            "persisted mcp-name must not leak onto discovery requests"
+        );
+        assert_eq!(
+            request
+                .headers
+                .get("x-tenant")
+                .and_then(|v| v.to_str().ok()),
+            Some("acme")
+        );
     }
 }

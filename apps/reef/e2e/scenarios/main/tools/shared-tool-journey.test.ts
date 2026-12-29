@@ -41,7 +41,7 @@ async function publishPrivateTool(page: Page, workspace: string, replaces: numbe
   // The review is ready once it shows the policy, and the revision Coral has at the path.
   await review.getByRole('radio', { name: 'Allow', exact: true }).waitFor()
   if (replaces !== null)
-    await review.getByText(`This publish replaces revision ${replaces}`, { exact: false }).waitFor()
+    await review.getByText(`Replaces revision ${replaces}`, { exact: false }).waitFor()
   await checkRadio(review.getByRole('radio', { name: 'Allow', exact: true }))
   await expectArrivalToast(
     page,
@@ -233,7 +233,7 @@ test('An owner publishes a private tool, a member’s agent finds and calls it, 
       await drawer.getByRole('tab', { name: /^Revisions/ }).click()
       await drawer.getByRole('button', { name: 'Restore revision 1', exact: true }).click()
       const review = page.getByRole('dialog', { name: 'Restore revision 1', exact: true })
-      await review.getByText('This publish replaces revision 2', { exact: false }).waitFor()
+      await review.getByText('Replaces revision 2', { exact: false }).waitFor()
       await expectArrivalToast(
         page,
         { flag: 'sharedToolPublished', title: 'Shared tool published' },

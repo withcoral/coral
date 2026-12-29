@@ -97,27 +97,46 @@ mod agent;
 pub use access_removal::{AccessRemovalTarget, LostWorkspaceAccess, PreparedAccessRemoval};
 mod governance;
 pub use governance::{OrganizationWorkspace, WorkspaceOwner};
+mod list_query;
+pub use list_query::{
+    AgentCursor, AgentOrder, AgentQuery, AgentStatusFilter, ListQuery, MAX_LIST_QUERY_BYTES,
+    MemberCursor, MemberOrder, OrganizationMemberState, OrganizationMembershipQuery,
+    OrganizationWorkspaceCursor, OrganizationWorkspaceOrder, OrganizationWorkspaceQuery,
+    WorkspaceMembershipQuery, WorkspaceOwnerQuery, parse_list_query,
+};
 mod list_repository;
 mod management;
 mod management_repository;
 mod profile;
 mod profile_repository;
-pub use management::{AgentAccessBlocker, AgentInspection, ResourceMetadata, WorkspaceInspections};
-pub use profile::{MAX_PROFILE_NAME_CHARS, ProfileName, UserProfile, VerifiedUserProfile};
+pub use management::{
+    AgentAccessBlocker, AgentInspection, MAX_LIST_PAGE_SIZE, ResourceMetadata, WorkspaceInspections,
+};
+pub use profile::{
+    DirectoryUserProfile, MAX_PROFILE_NAME_CHARS, ProfileName, UserProfile, VerifiedUserProfile,
+};
 mod agent_repository;
 mod agent_types;
 mod error;
 mod organization;
 pub use organization::{
-    EmailAdmission, EmailChanges, FirstOwnerProfile, InviteMode, OrganizationLifecycleAction,
-    OrganizationLifecycleEvent, OrganizationMembership, OrganizationModule, OwnerDesignationChange,
+    DirectoryProvisioning, DirectoryUserChange, EmailAdmission, EmailChanges, FirstOwnerClaim,
+    FirstOwnerClaimInput, FirstOwnerProfile, InviteMode, OrganizationLifecycleAction,
+    OrganizationLifecycleEvent, OrganizationMembership, OrganizationMembershipState,
+    OrganizationModule, OwnerDesignationChange, PendingFirstOwnerPromotion, ProfileNameChanges,
     UpstreamSyncState,
 };
 /// Narrow repository facet for authorized Organization Member directory reads.
 /// Only owning repositories compose SQL with this facet; domain callers receive typed records.
 pub mod organization_member_repository {
-    pub use crate::organization::restrict_current_members;
+    pub use crate::organization::{
+        DirectoryMembershipFilter, current_memberships_query, directory_memberships_page_query,
+        restrict_current_members,
+    };
+    pub use crate::profile_repository::restrict_current_members_with_email;
 }
+#[cfg(test)]
+mod directory_tests;
 #[cfg(test)]
 mod member_email_tests;
 #[cfg(test)]
@@ -1079,21 +1098,7 @@ async fn record_event(
     workspace_id: &WorkspaceId,
     detail: EventDetail<'_>,
 ) -> Result<(), Error> {
-    repository::insert_lifecycle_event(
-        transaction,
-        repository::NewLifecycleEvent {
-            workspace_id,
-            actor_user_id: context.actor().user_id(),
-            authority_source: detail.authority_source,
-            action: detail.action,
-            target_kind: detail.target_kind,
-            target_id: detail.target_id,
-            changed_field_paths: detail.changed_field_paths,
-            occurred_at: context.occurred_at(),
-            trace_id: context.trace_id(),
-        },
-    )
-    .await
+    repository::insert_lifecycle_event(transaction, context, workspace_id, detail).await
 }
 
 #[cfg(test)]

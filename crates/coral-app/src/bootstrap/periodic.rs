@@ -16,6 +16,10 @@
 //! - A pass keeps a fixed cadence anchored at its first run. A run that went
 //!   through later ticks gets one run as soon as it ends, and the ticks it
 //!   went through are skipped, not replayed.
+//! - A pass may ask to run again after a short wait ([`Next::After`]), before
+//!   the next cadence tick. When the cadence tick and the short wait come due
+//!   together, the tick is taken first, so the anchored cadence never drifts
+//!   or fires twice.
 //! - A failed or panicked run is logged, and the next one starts at the
 //!   cadence.
 //! - Stopping a pass cancels a run in flight at its next await.
@@ -46,10 +50,27 @@ impl Schedule {
     }
 
     /// The first pass after `delay`, and the cadence from there: for a pass
-    /// that bootstrap already ran once.
+    /// that bootstrap already ran once, or one that waits until after boot.
     pub(crate) const fn first_after(mut self, delay: Duration) -> Self {
         self.first_after = delay;
         self
+    }
+}
+
+/// When a pass that succeeded wants its next run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Next {
+    /// At the schedule's next anchored cadence tick.
+    #[default]
+    Cadence,
+    /// After this short wait, or at the next cadence tick when that comes due
+    /// at or before it.
+    After(Duration),
+}
+
+impl From<()> for Next {
+    fn from((): ()) -> Self {
+        Self::Cadence
     }
 }
 
@@ -67,7 +88,7 @@ impl Passes {
     /// # Panics
     ///
     /// Panics when the schedule's cadence is zero.
-    pub(crate) fn start<P, F>(
+    pub(crate) fn start<P, F, N>(
         &mut self,
         name: &'static str,
         schedule: Schedule,
@@ -75,7 +96,8 @@ impl Passes {
     ) -> AbortHandle
     where
         P: FnMut() -> F + Send + 'static,
-        F: Future<Output = Result<(), &'static str>> + Send + 'static,
+        F: Future<Output = Result<N, &'static str>> + Send + 'static,
+        N: Into<Next> + Send + 'static,
     {
         assert!(
             !schedule.cadence.is_zero(),
@@ -85,9 +107,21 @@ impl Passes {
         let handle = tokio::spawn(async move {
             let mut ticks = tokio::time::interval_at(first, schedule.cadence);
             ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut soon: Option<tokio::time::Instant> = None;
             loop {
-                ticks.tick().await;
-                run(name, &mut pass).await;
+                if let Some(deadline) = soon.take() {
+                    tokio::select! {
+                        biased;
+                        _ = ticks.tick() => {}
+                        () = tokio::time::sleep_until(deadline) => {}
+                    }
+                } else {
+                    ticks.tick().await;
+                }
+                soon = match run(name, &mut pass).await {
+                    Next::Cadence => None,
+                    Next::After(delay) => Some(tokio::time::Instant::now() + delay),
+                };
             }
         })
         .abort_handle();
@@ -112,26 +146,33 @@ impl Drop for Passes {
 
 /// One run of `pass`, to its end. A failure or a panic is logged here, and
 /// the schedule goes on at the cadence.
-async fn run<P, F>(name: &'static str, pass: &mut P)
+async fn run<P, F, N>(name: &'static str, pass: &mut P) -> Next
 where
     P: FnMut() -> F,
-    F: Future<Output = Result<(), &'static str>>,
+    F: Future<Output = Result<N, &'static str>>,
+    N: Into<Next>,
 {
     // The call is inside the caught future too: a pass may panic before it
     // returns its future.
-    let outcome = CaughtPanic(Box::pin(async { pass().await })).await;
+    let outcome = CaughtPanic(Box::pin(async { pass().await.map(Into::into) })).await;
     match outcome {
-        Some(Ok(())) => {}
-        Some(Err(code)) => tracing::warn!(
-            coral.periodic.pass = safe::kind(name),
-            error.type = safe::kind(code),
-            "periodic pass failed; the next one runs at the cadence"
-        ),
-        None => tracing::error!(
-            coral.periodic.pass = safe::kind(name),
-            error.type = safe::kind("panicked"),
-            "periodic pass panicked; the next one runs at the cadence"
-        ),
+        Some(Ok(next)) => next,
+        Some(Err(code)) => {
+            tracing::warn!(
+                coral.periodic.pass = safe::kind(name),
+                error.type = safe::kind(code),
+                "periodic pass failed; the next one runs at the cadence"
+            );
+            Next::Cadence
+        }
+        None => {
+            tracing::error!(
+                coral.periodic.pass = safe::kind(name),
+                error.type = safe::kind("panicked"),
+                "periodic pass panicked; the next one runs at the cadence"
+            );
+            Next::Cadence
+        }
     }
 }
 
@@ -164,17 +205,30 @@ mod tests {
 
     use tokio::task::AbortHandle;
 
-    use super::{Passes, Schedule};
+    use super::{Next, Passes, Schedule};
 
     const HOUR: Duration = Duration::from_hours(1);
+    const MINUTE: Duration = Duration::from_mins(1);
     const SECOND: Duration = Duration::from_secs(1);
+
+    /// Serializes the tests that exercise failure and panic logging: a
+    /// thread-scoped `tracing::subscriber::set_default` misses a callsite that
+    /// a concurrent `NoSubscriber` thread is registering at the same instant.
+    static FAILURE_CALLSITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     /// What one scripted run does.
     #[derive(Debug, Clone, Copy)]
     enum Step {
         Done,
+        /// Asks to run again after this short wait.
+        Again(Duration),
         /// Takes this long, then ends.
         Slow(Duration),
+        /// Takes `took`, then asks to run again after `again`.
+        SlowAgain {
+            took: Duration,
+            again: Duration,
+        },
         Fail,
         Panic,
         /// Panics as it is called, before it returns a future.
@@ -199,10 +253,15 @@ mod tests {
             );
             async move {
                 match step {
-                    Step::Done => Ok(()),
+                    Step::Done => Ok(Next::Cadence),
+                    Step::Again(delay) => Ok(Next::After(delay)),
                     Step::Slow(took) => {
                         tokio::time::sleep(took).await;
-                        Ok(())
+                        Ok(Next::Cadence)
+                    }
+                    Step::SlowAgain { took, again } => {
+                        tokio::time::sleep(took).await;
+                        Ok(Next::After(again))
                     }
                     Step::Fail => Err("refused"),
                     Step::Panic | Step::PanicAtTheCall => panic!("scripted panic"),
@@ -261,60 +320,135 @@ mod tests {
         assert_eq!(*starts.lock().unwrap(), [Duration::ZERO]);
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_pass_runs_on_its_schedule() {
-        struct Case {
-            name: &'static str,
-            schedule: Schedule,
-            script: Vec<Step>,
-            watch: Duration,
-            starts: Vec<Duration>,
-        }
-        let cases = [
-            Case {
+    struct ScheduleCase {
+        name: &'static str,
+        schedule: Schedule,
+        script: Vec<Step>,
+        watch: Duration,
+        starts: Vec<Duration>,
+    }
+
+    fn cadence_cases() -> [ScheduleCase; 6] {
+        [
+            ScheduleCase {
                 name: "the first run is at once, then one each cadence",
                 schedule: Schedule::every(HOUR),
                 script: vec![],
                 watch: HOUR * 2,
                 starts: vec![Duration::ZERO, HOUR, HOUR * 2],
             },
-            Case {
+            ScheduleCase {
                 name: "a first run after a delay keeps the cadence from there",
                 schedule: Schedule::every(HOUR).first_after(HOUR / 2),
                 script: vec![],
                 watch: HOUR * 2,
                 starts: vec![HOUR / 2, HOUR * 3 / 2],
             },
-            Case {
+            ScheduleCase {
                 name: "a run that went through two ticks gets one run as it ends, then the next tick",
                 schedule: Schedule::every(HOUR),
                 script: vec![Step::Done, Step::Slow(HOUR * 2 + SECOND)],
                 watch: HOUR * 4,
                 starts: vec![Duration::ZERO, HOUR, HOUR * 3 + SECOND, HOUR * 4],
             },
-            Case {
+            ScheduleCase {
                 name: "the run after a failed one starts at the cadence",
                 schedule: Schedule::every(HOUR),
                 script: vec![Step::Fail],
                 watch: HOUR,
                 starts: vec![Duration::ZERO, HOUR],
             },
-            Case {
+            ScheduleCase {
                 name: "the run after a panicked one starts at the cadence",
                 schedule: Schedule::every(HOUR),
                 script: vec![Step::Panic],
                 watch: HOUR,
                 starts: vec![Duration::ZERO, HOUR],
             },
-            Case {
+            ScheduleCase {
                 name: "the run after one that panicked at its call starts at the cadence",
                 schedule: Schedule::every(HOUR),
                 script: vec![Step::PanicAtTheCall],
                 watch: HOUR,
                 starts: vec![Duration::ZERO, HOUR],
             },
-        ];
-        for case in cases {
+        ]
+    }
+
+    fn short_wait_cases() -> [ScheduleCase; 5] {
+        [
+            ScheduleCase {
+                name: "a short wait runs again soon and preserves the anchored cadence once drained",
+                schedule: Schedule::every(HOUR).first_after(MINUTE * 5),
+                script: vec![Step::Again(MINUTE), Step::Again(MINUTE), Step::Done],
+                watch: HOUR * 2 + MINUTE * 5,
+                starts: vec![
+                    MINUTE * 5,
+                    MINUTE * 6,
+                    MINUTE * 7,
+                    HOUR + MINUTE * 5,
+                    HOUR * 2 + MINUTE * 5,
+                ],
+            },
+            ScheduleCase {
+                name: "the tick is taken first when the tick and the short wait come due together",
+                schedule: Schedule::every(HOUR),
+                script: vec![
+                    Step::SlowAgain {
+                        took: Duration::from_mins(59),
+                        again: MINUTE,
+                    },
+                    Step::Done,
+                ],
+                watch: HOUR * 2,
+                starts: vec![Duration::ZERO, HOUR, HOUR * 2],
+            },
+            ScheduleCase {
+                name: "the tick wins when a short wait reaches past the next tick",
+                schedule: Schedule::every(HOUR),
+                script: vec![
+                    Step::SlowAgain {
+                        took: Duration::from_mins(59),
+                        again: MINUTE * 10,
+                    },
+                    Step::Done,
+                ],
+                watch: HOUR * 2,
+                starts: vec![Duration::ZERO, HOUR, HOUR * 2],
+            },
+            ScheduleCase {
+                name: "an overdue tick after a slow run wins over its short wait",
+                schedule: Schedule::every(HOUR),
+                script: vec![
+                    Step::Done,
+                    Step::SlowAgain {
+                        took: HOUR + SECOND,
+                        again: MINUTE * 5,
+                    },
+                    Step::Done,
+                ],
+                watch: HOUR * 3,
+                starts: vec![Duration::ZERO, HOUR, HOUR * 2 + SECOND, HOUR * 3],
+            },
+            ScheduleCase {
+                name: "a failure or panic after a short wait resumes at the anchored cadence",
+                schedule: Schedule::every(HOUR),
+                script: vec![
+                    Step::Again(MINUTE),
+                    Step::Fail,
+                    Step::Again(MINUTE),
+                    Step::Panic,
+                ],
+                watch: HOUR * 2,
+                starts: vec![Duration::ZERO, MINUTE, HOUR, HOUR + MINUTE, HOUR * 2],
+            },
+        ]
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_pass_runs_on_its_schedule() {
+        let _callsites = FAILURE_CALLSITES.lock().await;
+        for case in cadence_cases().into_iter().chain(short_wait_cases()) {
             let mut passes = Passes::default();
             let (starts, _) = scripted(&mut passes, case.schedule, &case.script);
             // One second past the last tick, so that its run has started.
@@ -327,6 +461,7 @@ mod tests {
     async fn a_run_that_failed_or_panicked_is_logged_by_pass_name() {
         use tracing_subscriber::layer::SubscriberExt as _;
 
+        let _callsites = FAILURE_CALLSITES.lock().await;
         let logs = coral_telemetry::testing::ExportCapture::default();
         let _subscriber =
             tracing::subscriber::set_default(tracing_subscriber::registry().with(logs.log_layer()));

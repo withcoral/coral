@@ -1,0 +1,42 @@
+---
+title: "Enable notifications"
+sidebarTitle: "Notifications"
+description: "Get notified in your browser or desktop app when an approval is waiting."
+---
+
+Receive OS or browser notifications when a [required action](/learn/access-control#approvals) needs your decision.
+
+**What this assumes:** You understand [approvals and notifications](/learn/access-control#notifications). Browser notifications require a shared server served over HTTPS with Web Push enabled in [`[notifications]`](/reference/configuration#notifications).
+
+## Browser notifications {#browser-notifications}
+
+Enable notifications separately in each browser profile you use:
+
+1. Sign in to the [Coral UI](/learn/programs-and-runs#coral-ui).
+2. Open the account menu and select **Settings → Preferences**.
+3. Turn on **Notifications in this browser** and accept your browser's permission prompt.
+4. Select **Send a test** to verify the push service accepts delivery.
+
+Turn the switch off or sign out to stop notifications in that browser.
+
+<Note>
+  If your browser blocks notifications for Coral, allow notifications for the site in browser settings and reload the page.
+</Note>
+
+## iPhone and iPad {#iphone-and-ipad}
+
+iOS and iPadOS 16.4+ deliver web push notifications only from Home Screen apps:
+
+1. Open Coral in Safari and tap **Share → Add to Home Screen**.
+2. Open Coral from the Home Screen icon and sign in.
+3. Follow [Browser notifications](#browser-notifications) inside the Home Screen app.
+
+On Android, turn notifications on directly in your browser without adding to the Home Screen.
+
+## Coral Desktop {#coral-desktop}
+
+Coral Desktop enables local notifications automatically, even when its windows are closed. To turn them off, open Coral's menu bar or system tray icon and clear **Show notifications**.
+
+## Complete result
+
+Notifications are active for this device. Selecting a notification opens the request directly in the Coral UI. See [Notifications](/learn/access-control#notifications) for delivery timing and payload rules.

@@ -9,8 +9,8 @@ export type { ProxiedRequest }
  * Reef and the MCP client reach Coral only through the proxy, which alternates
  * requests between instances unless a scenario sends them to one.
  */
-export function coralInstances() {
-  const { instances } = inject('reel').target
+export function coralInstances(target = inject('reel').target) {
+  const { instances } = target
   if (!instances) throw new Error('This scenario requires the multi-instance suite')
   const control = async <T>(path: string, body?: object): Promise<T> => {
     const response = await fetch(`${instances.controlURL}${path}`, {

@@ -130,15 +130,8 @@ impl ProviderModule {
             let configuration = self
                 .for_source_in_transaction(tx, context.actor(), active, id, saved)
                 .await?;
-            repository::confirm_setup_configuration(
-                tx,
-                owner,
-                id,
-                &encode(&configuration)?,
-                1,
-                &ProviderSetupState::AwaitingConfiguration,
-            )
-            .await?;
+            repository::seed_update_configuration(tx, owner, id, &encode(&configuration)?, 1)
+                .await?;
         }
         repository::insert_lifecycle_event(
             tx,
@@ -525,13 +518,7 @@ pub(crate) fn require_editable(
     loaded: &repository::LoadedSetup,
     context: &ChangeContext,
 ) -> Result<(), Error> {
-    if matches!(
-        loaded.setup.state(),
-        ProviderSetupState::Consumed(_)
-            | ProviderSetupState::Expired
-            | ProviderSetupState::Canceled
-    ) || loaded.setup.is_past_deadline(context.occurred_at())
-    {
+    if !loaded.setup.state().is_open() || loaded.setup.is_past_deadline(context.occurred_at()) {
         return Err(Error::ProviderSetupNotApplicable);
     }
     Ok(())

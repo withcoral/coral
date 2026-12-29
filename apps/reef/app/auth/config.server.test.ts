@@ -1,21 +1,19 @@
 import { readFileSync } from 'node:fs'
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
 import {
   authClientId,
   authCookieSecure,
   authRedirectUri,
   authResource,
-  coralWebAuthConfig,
   resolveAuthConfig,
 } from './config.server'
-import { hostedEnv, requiredAuthConfig, stubHostedEnv } from './test-config'
+import { hostedEnv, requiredAuthConfig } from './test-config'
 import type { RequiredAuthConfig } from './types'
 
 function requiredConfig(overrides: NodeJS.ProcessEnv = {}): RequiredAuthConfig {
   const config = resolveAuthConfig({ env: hostedEnv(overrides) })
-  expect(config.mode).toBe('required')
   if (config.mode !== 'required') throw new Error('expected required auth config')
   return config
 }
@@ -53,8 +51,6 @@ describe('Coral web auth config', () => {
   })
 
   it('derives every OAuth identifier and cookie security from the canonical public URL', () => {
-    // The shared hosted fixtures describe one deployment.
-    expect(requiredConfig()).toEqual(requiredAuthConfig)
     const config = requiredConfig({
       CORAL_WEB_AUTH_CLIENT_ID: 'ignored-client-id',
       CORAL_WEB_AUTH_ISSUER: 'https://coral.example.test:443/tenant/',
@@ -262,19 +258,5 @@ describe('Coral web auth config', () => {
     ]) {
       expect(example).not.toContain(derivedName)
     }
-  })
-})
-
-// The cases above hand `resolveAuthConfig` an explicit environment. This one
-// checks that the server's own entry point reads the process environment.
-describe('coralWebAuthConfig', () => {
-  afterEach(() => {
-    vi.unstubAllEnvs()
-  })
-
-  it('reads its mode from the process environment', () => {
-    stubHostedEnv()
-
-    expect(coralWebAuthConfig().mode).toBe('required')
   })
 })

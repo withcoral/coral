@@ -1,4 +1,6 @@
 //! Source/arguments/result-free execution summaries for the activity hierarchy.
+use std::collections::HashMap;
+
 use crate::{Error, InvocationId, InvocationResultKind, RunId, RunModule, RunState};
 use coral_workspace::{HistoryAuthority, WorkspaceId};
 
@@ -112,17 +114,34 @@ pub struct InvocationSummary {
     /// Where authored source made the call, when recorded.
     pub source_location: Option<crate::SourceLocation>,
 }
-impl RunModule {
-    /// Joins an upper owner's authorized snapshot for one source-free Run summary.
+/// The summaries of one page's Runs, read in one statement.
+pub struct RunSummaries(pub(crate) HashMap<(WorkspaceId, RunId), RunSummary>);
+
+impl RunSummaries {
+    /// The summary of the Run `id` in `workspace`.
     /// # Errors
-    /// Conceals absent or unauthorized executions.
-    pub async fn summary_in_transaction(
+    /// [`Error::RunNotFound`] for a Run the read did not name or that its
+    /// authority does not cover.
+    pub fn of(&self, workspace: &WorkspaceId, id: &RunId) -> Result<RunSummary, Error> {
+        self.0
+            .get(&(workspace.clone(), id.clone()))
+            .cloned()
+            .ok_or(Error::RunNotFound)
+    }
+}
+
+impl RunModule {
+    /// Joins an upper owner's authorized snapshot for one page's source-free Run
+    /// summaries, read in one statement; `runs` is at most one page of 100 Runs.
+    /// # Errors
+    /// Returns a persistence failure; each absent or unauthorized Run
+    /// answers [`Error::RunNotFound`] from [`RunSummaries::of`].
+    pub async fn summaries_in_transaction<'a>(
         &self,
         tx: &mut coral_db::Transaction<'_>,
         authority: &HistoryAuthority,
-        workspace: &WorkspaceId,
-        id: &RunId,
-    ) -> Result<RunSummary, Error> {
-        crate::history_repository::run_summary(tx, authority, workspace, id, self.now()?).await
+        runs: impl IntoIterator<Item = (&'a WorkspaceId, &'a RunId)>,
+    ) -> Result<RunSummaries, Error> {
+        crate::history_repository::run_summaries(tx, authority, runs, self.now()).await
     }
 }

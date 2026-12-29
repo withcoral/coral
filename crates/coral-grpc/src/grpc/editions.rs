@@ -3,7 +3,6 @@ use tonic::{Request, Response, Status};
 
 #[tonic::async_trait]
 impl wire::edition_service_server::EditionService for GrpcServices {
-    #[tracing::instrument(skip_all, name = "coral.private.get_edition")]
     async fn get_edition(
         &self,
         request: Request<wire::GetEditionRequest>,

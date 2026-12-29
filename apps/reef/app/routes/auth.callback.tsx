@@ -5,7 +5,6 @@ import type { Route } from './+types/auth.callback'
 import { completeCoralOAuthLogin, type FailedSignIn } from '@/auth/coral-oauth.server'
 import { markAuthResponsePrivate } from '@/auth/response.server'
 import { runtimeConfigContext } from '@/lib/runtime-config.server'
-import { routePath } from '@/routing/routemap'
 import * as Button from '@/wax/components/button'
 import * as DescriptionList from '@/wax/components/description-list'
 import { PageTitle } from '@/wax/components/page-title'
@@ -30,7 +29,7 @@ export default function AuthCallback() {
 }
 
 export function ErrorBoundary() {
-  const title = 'Sign-in failed'
+  const title = "Couldn't sign you in"
   const error = useRouteError()
   // The loader puts a code and a time in the error only when they had their one form.
   const failed = isRouteErrorResponse(error) && isFailedSignIn(error.data) ? error.data : null
@@ -43,7 +42,9 @@ export function ErrorBoundary() {
         </Typography.HeadingLarge>
         {failed ? (
           <>
-            <Typography.Body>Give this code and time to your administrator.</Typography.Body>
+            <Typography.Body>
+              To get help, share this code and time with your administrator.
+            </Typography.Body>
             <DescriptionList.List>
               <DescriptionList.Row label="Code">{failed.code}</DescriptionList.Row>
               <DescriptionList.Row label="Time">{failed.time}</DescriptionList.Row>
@@ -51,7 +52,7 @@ export function ErrorBoundary() {
           </>
         ) : null}
         <div className={styles.actions}>
-          <Button.InternalLink to={routePath('login')}>Try again</Button.InternalLink>
+          <Button.InternalLink to="/login">Try again</Button.InternalLink>
         </div>
       </section>
     </main>

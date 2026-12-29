@@ -64,7 +64,7 @@ export function DeviceCodeDialog({
         <Dialog.Backdrop />
         <Dialog.Popup>
           <Dialog.Title>Enter your sign-in code</Dialog.Title>
-          <Dialog.Description>Open the sign-in page. Enter this code there.</Dialog.Description>
+          <Dialog.Description>Enter this code on the sign-in page.</Dialog.Description>
           <DeviceCodePanel code={code} />
           <Dialog.Actions>
             <Button.TextButton type="button" variant="secondary" onClick={() => setOpen(false)}>

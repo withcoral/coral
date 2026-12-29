@@ -1,6 +1,7 @@
 mod authorization_server;
 mod built_in_mode;
 mod config;
+mod credential_notice;
 mod error;
 mod id_token;
 mod oidc_mode;
@@ -19,8 +20,8 @@ pub use config::AuthSettings;
 /// Visible to the crate so the bootstrap composition root can build the services
 /// these settings configure; resolution still happens only in this module.
 pub(crate) use config::{
-    AuthListenerSettings, AuthSection, BuiltInAvailability, ResolvedAuthSettings,
-    ResolvedDirectorySettings, WebSettings,
+    AuthListenerSettings, RawAuthSettings, ResolvedAuthSettings, ResolvedDirectorySettings,
+    WebSettings,
 };
 pub use error::AuthServerError;
 
@@ -149,17 +150,14 @@ pub(super) mod test_config {
         )
     }
 
-    /// [`resolved_settings`] for a test configuration that enables `built-in`.
+    /// [`resolved_settings`] for `mode = "built-in"`.
     pub(crate) fn resolved_built_in_settings(
         extra: &str,
     ) -> (ResolvedAuthSettings, SessionTokenIssuer) {
-        let settings = crate::bootstrap::auth_settings_with_built_in(&format!(
-            "[auth.session]\n[listeners.auth]\npublic_url = '{AUTH_ISSUER}'\n\
-             [auth.provider]\nmode = 'built-in'\n{extra}"
-        ))
-        .expect("valid auth config")
-        .expect("auth settings");
-        resolve_runtime(settings)
+        resolve(
+            &format!("[auth.provider]\nmode = 'built-in'\n{extra}"),
+            &coral_sign_in::SignInModes::default(),
+        )
     }
 
     /// The modes of a build that registers `coral-sign-in`'s test mode.

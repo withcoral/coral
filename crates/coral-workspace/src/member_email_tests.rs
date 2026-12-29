@@ -82,9 +82,12 @@ impl Fixture {
         email: &str,
         changes: EmailChanges,
     ) -> Outcome {
-        self.organization
+        let (membership, profile) = self
+            .organization
             .change_email(actor, &user(id), if_match, email, changes)
-            .await
+            .await?;
+        assert_eq!(profile.email.as_deref(), Some(email.trim()));
+        Ok(membership)
     }
 
     async fn change(&self, id: &str, if_match: &IfMatch, email: &str) -> Outcome {
@@ -114,7 +117,9 @@ impl Fixture {
         Vec<(UserId, UserId, Action)>,
     ) {
         let actor = self.owner.actor();
-        let members = self.organization.list_memberships(actor).await.unwrap();
+        let members = crate::tests::list_organization_memberships(&self.organization, actor)
+            .await
+            .unwrap();
         let events = self
             .organization
             .list_lifecycle_events(actor)
@@ -172,40 +177,16 @@ async fn an_email_that_a_current_member_holds_is_refused_and_names_them() {
         .await
         .unwrap();
     fixture
-        .create("disabled", "Held-2@Example.test")
+        .create("suspended", "Held-2@Example.test")
         .await
         .unwrap();
-    fixture
-        .create("suspended", "Held-3@Example.test")
-        .await
-        .unwrap();
-    let disabled = &user("disabled");
-    let organization = &fixture.organization;
-    organization
-        .set_enabled(&fixture.owner, disabled, &at_version(1), false)
-        .await
-        .unwrap();
-    let database = fixture.database.database();
-    let mut tx = database.begin().await.unwrap();
-    OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
-        .await
-        .unwrap();
-    OrganizationModule::set_upstream_disabled_in_transaction(
-        &mut tx,
-        &user("suspended"),
-        true,
-        UnixNanos::new(15),
-        fixture.owner.trace_id(),
-    )
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
+    crate::tests::set_upstream_disabled(&fixture.database.database(), &user("suspended"), true)
+        .await;
     let before = fixture.kept().await;
 
     for (holder, written) in [
         ("enabled", " held-1@EXAMPLE.test"),
-        ("disabled", "HELD-2@example.test "),
-        ("suspended", " held-3@example.TEST "),
+        ("suspended", " held-2@example.TEST "),
     ] {
         let created = fixture.create("second", written).await;
         let changed = fixture.change("other", &at_version(1), written).await;
@@ -238,9 +219,12 @@ async fn refusals_of_creating_from_email_and_changing_email_change_nothing() {
     let org = &fixture.organization;
     org.provision_login(member).await.unwrap();
     org.provision_login(disabled_owner).await.unwrap();
-    org.set_enabled(owner, &user("disabled-owner"), &at_version(1), false)
-        .await
-        .unwrap();
+    crate::tests::set_upstream_disabled(
+        &fixture.database.database(),
+        &user("disabled-owner"),
+        true,
+    )
+    .await;
     let (replayed, request) = (RequestId::generate(), RequestId::generate());
     fixture
         .create_as(
@@ -356,11 +340,7 @@ async fn an_email_change_raises_the_membership_version_and_frees_the_old_email()
     .await
     .unwrap();
     tx.commit().await.unwrap();
-    fixture
-        .organization
-        .set_enabled(&fixture.owner, &user("ada"), &at_version(1), false)
-        .await
-        .unwrap();
+    crate::tests::set_upstream_disabled(&database, &user("ada"), true).await;
 
     let changed = fixture
         .change("ada", &at_version(2), " Ada@New.test ")
@@ -371,7 +351,8 @@ async fn an_email_change_raises_the_membership_version_and_frees_the_old_email()
         changed.version(),
         created.version().next().unwrap().next().unwrap()
     );
-    assert!(changed.manually_disabled());
+    assert!(changed.upstream_disabled());
+    assert!(!changed.enabled());
     assert_eq!(
         fixture.email("ada").await,
         (Some("Ada@New.test".into()), None)
@@ -402,13 +383,34 @@ async fn an_email_change_raises_the_membership_version_and_frees_the_old_email()
     fixture.create("bea", "ada@example.test").await.unwrap();
 }
 
-// Catches: `can_change_email` reporting `true` outside Built-in Sign-in or
-// `false` for `InviteMode::CredentialLink`.
+// Catches: `can_change_email`, `email_changes`, or `profile_name_changes`
+// allowing edits outside Built-in Sign-in or refusing `InviteMode::CredentialLink`.
 #[test]
 fn invite_mode_allows_changing_email_only_with_credential_link() {
-    assert!(!InviteMode::None.can_change_email());
-    assert!(InviteMode::CredentialLink.can_change_email());
-    assert!(!InviteMode::IdentityProvider.can_change_email());
+    for (mode, allowed, email_policy, name_policy) in [
+        (
+            InviteMode::None,
+            false,
+            EmailChanges::Off,
+            crate::ProfileNameChanges::Off,
+        ),
+        (
+            InviteMode::CredentialLink,
+            true,
+            EmailChanges::On,
+            crate::ProfileNameChanges::On,
+        ),
+        (
+            InviteMode::IdentityProvider,
+            false,
+            EmailChanges::Off,
+            crate::ProfileNameChanges::Off,
+        ),
+    ] {
+        assert_eq!(mode.can_change_email(), allowed, "{mode:?}");
+        assert_eq!(mode.email_changes(), email_policy, "{mode:?}");
+        assert_eq!(mode.profile_name_changes(), name_policy, "{mode:?}");
+    }
 }
 
 // Catches: `FirstOwnerProfile::parse` accepting invalid emails or names, or
@@ -438,17 +440,28 @@ fn first_owner_profile_refuses_invalid_emails_and_names() {
     );
 }
 
-async fn try_first_owner(db: &coral_db::Database, id: &str, email: &str, name: &str) -> Outcome {
-    let profile = FirstOwnerProfile::parse(email, name)?;
+async fn try_first_owner(
+    db: &std::sync::Arc<coral_db::Database>,
+    id: &str,
+    email: &str,
+    name: &str,
+) -> Outcome {
+    let organization = OrganizationModule::new(db.clone());
+    let input =
+        crate::FirstOwnerClaimInput::parse(email, name, organization.directory_provisioning())?;
     let mut tx = db.begin().await.unwrap();
-    let created = OrganizationModule::create_first_owner_in_transaction(
-        &mut tx,
-        &user(id),
-        &profile,
-        UnixNanos::new(42),
-        trace('a'),
-    )
-    .await?;
+    let claim = organization
+        .resolve_first_owner_claim_in_transaction(
+            &mut tx,
+            &user(id),
+            &input,
+            UnixNanos::new(42),
+            trace('a'),
+        )
+        .await?;
+    let crate::FirstOwnerClaim::Created(created) = claim else {
+        panic!("expected Created, got {claim:?}");
+    };
     tx.commit().await.unwrap();
     Ok(created)
 }
@@ -470,7 +483,7 @@ async fn org_snapshot(db: &coral_db::Database) -> OrgSnapshot {
     (
         db.fetch_all(sel(
             "organization_authority_records",
-            &["user_id", "role", "enabled", "removed"],
+            &["user_id", "role", "upstream_disabled", "removed"],
             "user_id",
         ))
         .await
@@ -506,7 +519,7 @@ fn expected_after_first_owner(
     trace: &TraceId,
 ) -> OrgSnapshot {
     let id = winner.as_str().to_owned();
-    before.0.push((id.clone(), "owner".into(), 1, 0));
+    before.0.push((id.clone(), "owner".into(), 0, 0));
     before.0.sort();
     before
         .1
@@ -523,7 +536,7 @@ fn expected_after_first_owner(
     before
 }
 
-// Catches: `create_first_owner_in_transaction` accepting a held email, leaving
+// Catches: `resolve_first_owner_claim_in_transaction` accepting a held email, leaving
 // the wrong role/profile/event, failing to refuse once an enabled or
 // upstream-suspended Owner exists, writing on refusal, or committing two Owners.
 #[tokio::test(flavor = "multi_thread")]
@@ -630,4 +643,300 @@ async fn creating_the_first_owner_commits_once_and_refuses_once_an_owner_exists(
         Err(Error::OrganizationOwnerAlreadyExists)
     ));
     assert_eq!(org_snapshot(&db).await, before_refusal);
+}
+
+async fn seed_directory_member_for_claim(
+    db: &std::sync::Arc<coral_db::Database>,
+    user_id: &UserId,
+    display_name: &str,
+    email: &str,
+    disabled: bool,
+) {
+    let organization = OrganizationModule::new(db.clone());
+    organization
+        .provision_login(&context(user_id.as_str(), OrganizationRole::Member))
+        .await
+        .unwrap();
+    let profile = crate::DirectoryUserProfile::parse(
+        Some(display_name),
+        Some("Ada"),
+        Some("Lovelace"),
+        Some(email),
+    )
+    .unwrap();
+    let mut tx = db.begin().await.unwrap();
+    OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
+        .await
+        .unwrap();
+    OrganizationModule::write_directory_profile_in_transaction(&mut tx, user_id, &profile)
+        .await
+        .unwrap();
+    if disabled {
+        OrganizationModule::set_upstream_disabled_in_transaction(
+            &mut tx,
+            user_id,
+            true,
+            UnixNanos::new(20),
+            &trace('e'),
+        )
+        .await
+        .unwrap();
+    }
+    tx.execute(
+        Query::insert()
+            .into_table(Alias::new("user_identifiers"))
+            .columns(
+                [
+                    "kind",
+                    "value",
+                    "user_id",
+                    "linked_at_unix_nanos",
+                    "lowercase_value",
+                ]
+                .map(Alias::new),
+            )
+            .values_panic([
+                "directory_user_name".into(),
+                email.into(),
+                user_id.as_str().into(),
+                1_i64.into(),
+                Some(email.to_ascii_lowercase()).into(),
+            ])
+            .to_owned(),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
+async fn seed_local_member_for_claim(
+    db: &std::sync::Arc<coral_db::Database>,
+    user_id: &UserId,
+    name: &str,
+    email: &str,
+) {
+    OrganizationModule::new(db.clone())
+        .provision_login(&context(user_id.as_str(), OrganizationRole::Member))
+        .await
+        .unwrap();
+    let mut tx = db.begin().await.unwrap();
+    OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
+        .await
+        .unwrap();
+    OrganizationModule::refresh_profile_in_transaction(
+        &mut tx,
+        user_id,
+        crate::VerifiedUserProfile::new(Some(name), Some(email), None, None),
+        UnixNanos::new(10),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
+#[derive(Debug)]
+enum ClaimResult {
+    Created(crate::OrganizationMembership),
+    Promoted(crate::OrganizationMembership),
+}
+
+async fn try_claim_first_owner(
+    db: &coral_db::Database,
+    module: &OrganizationModule,
+    candidate: &str,
+    email: &str,
+    name: &str,
+    trace_ch: char,
+) -> Result<ClaimResult, Error> {
+    let input = crate::FirstOwnerClaimInput::parse(email, name, module.directory_provisioning())?;
+    let mut tx = db.begin().await.unwrap();
+    let resolved = module
+        .resolve_first_owner_claim_in_transaction(
+            &mut tx,
+            &user(candidate),
+            &input,
+            UnixNanos::new(42),
+            trace(trace_ch),
+        )
+        .await;
+    let outcome = match resolved {
+        Ok(crate::FirstOwnerClaim::Created(created)) => Ok(ClaimResult::Created(created)),
+        Ok(crate::FirstOwnerClaim::DirectoryMember(pending)) => {
+            OrganizationModule::promote_first_owner_in_transaction(
+                &mut tx,
+                pending,
+                UnixNanos::new(42),
+                trace(trace_ch),
+            )
+            .await
+            .map(ClaimResult::Promoted)
+        }
+        Err(err) => Err(err),
+    };
+    if outcome.is_ok() {
+        tx.commit().await.unwrap();
+    } else {
+        tx.rollback().await.unwrap();
+    }
+    outcome
+}
+
+// Catches: `resolve_first_owner_claim_in_transaction` /
+// `promote_first_owner_in_transaction` failing to promote an enabled
+// Directory-managed Member (or overwriting their Directory profile), failing
+// to refuse a disabled Directory Member, non-Directory Member, or unconfigured
+// provisioning, or accepting blank names when creating a brand-new Owner.
+#[tokio::test]
+async fn claiming_first_owner_promotes_enabled_directory_member_and_refuses_ineligible_holders() {
+    let database = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let db = database.database();
+    let unconfigured = OrganizationModule::new(db.clone());
+    let configured = OrganizationModule::new(db.clone())
+        .with_directory_provisioning(crate::DirectoryProvisioning::Configured);
+
+    let dir_enabled = user("dir-enabled");
+    seed_directory_member_for_claim(&db, &dir_enabled, "Ada Lovelace", "Ada@Corp.test", false)
+        .await;
+    seed_directory_member_for_claim(
+        &db,
+        &user("dir-disabled"),
+        "Suspended User",
+        "off@corp.test",
+        true,
+    )
+    .await;
+    seed_local_member_for_claim(&db, &user("local-member"), "Local", "local@corp.test").await;
+    let baseline = org_snapshot(&db).await;
+
+    let refusal_cases: [(&str, &OrganizationModule, &str, &str); 4] = [
+        ("unconfigured", &unconfigured, "ada@corp.test", "Ada"),
+        ("disabled", &configured, "OFF@corp.test", ""),
+        ("local", &configured, "local@corp.test", ""),
+        ("blank-name", &configured, "new@corp.test", "   "),
+    ];
+    for (label, module, email, name) in refusal_cases {
+        let err = try_claim_first_owner(&db, module, "candidate", email, name, 'c')
+            .await
+            .unwrap_err();
+        match label {
+            "unconfigured" => assert!(matches!(err, Error::EmailHeld(h) if h == dir_enabled)),
+            "disabled" => assert!(matches!(err, Error::MemberTargetNotEnabled)),
+            "local" => assert!(matches!(err, Error::EmailHeld(h) if h == user("local-member"))),
+            "blank-name" => assert!(matches!(err, Error::InvalidInput(_))),
+            _ => unreachable!(),
+        }
+        assert_eq!(org_snapshot(&db).await, baseline, "{label}");
+    }
+
+    let outcome = try_claim_first_owner(
+        &db,
+        &configured,
+        "unused-new-id",
+        "  ADA@corp.test ",
+        "",
+        'f',
+    )
+    .await
+    .unwrap();
+    let ClaimResult::Promoted(promoted) = outcome else {
+        panic!("expected Promoted, got {outcome:?}");
+    };
+    assert_eq!(promoted.user_id(), &dir_enabled);
+    assert_eq!(
+        (
+            promoted.role(),
+            promoted.enabled(),
+            promoted.version().get()
+        ),
+        (OrganizationRole::Owner, true, 2)
+    );
+    let actor = configured
+        .resolve_user_authority(&dir_enabled)
+        .await
+        .unwrap();
+    let (_, profile) = configured.inspect_current_membership(&actor).await.unwrap();
+    assert_eq!(
+        (
+            profile.name.as_deref(),
+            profile.given_name.as_deref(),
+            profile.family_name.as_deref(),
+            profile.email.as_deref(),
+        ),
+        (
+            Some("Ada Lovelace"),
+            Some("Ada"),
+            Some("Lovelace"),
+            Some("Ada@Corp.test")
+        )
+    );
+    assert!(
+        configured
+            .list_lifecycle_events(&actor)
+            .await
+            .unwrap()
+            .iter()
+            .any(|event| event.actor_user_id == dir_enabled
+                && event.target_user_id == dir_enabled
+                && event.action == Action::RoleUpdated
+                && event.occurred_at == UnixNanos::new(42)
+                && event.trace_id == trace('f'))
+    );
+}
+
+// Catches: `DirectoryProvisioning::Configured` breaking brand-new Owner
+// creation when no current Member holds the email and a valid name is supplied.
+#[tokio::test]
+async fn claiming_first_owner_creates_new_owner_when_configured_and_email_unheld() {
+    let database = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let db = database.database();
+    let configured = OrganizationModule::new(db.clone())
+        .with_directory_provisioning(crate::DirectoryProvisioning::Configured);
+    seed_directory_member_for_claim(
+        &db,
+        &user("other-member"),
+        "Other User",
+        "other@corp.test",
+        false,
+    )
+    .await;
+
+    let outcome = try_claim_first_owner(
+        &db,
+        &configured,
+        "brand-new-owner",
+        "  Grace@Corp.test ",
+        "  Grace Hopper ",
+        '9',
+    )
+    .await
+    .unwrap();
+    let ClaimResult::Created(created) = outcome else {
+        panic!("expected Created, got {outcome:?}");
+    };
+    assert_eq!(created.user_id(), &user("brand-new-owner"));
+    assert_eq!(
+        (created.role(), created.enabled(), created.version().get()),
+        (OrganizationRole::Owner, true, 1)
+    );
+    let actor = configured
+        .resolve_user_authority(created.user_id())
+        .await
+        .unwrap();
+    let (_, profile) = configured.inspect_current_membership(&actor).await.unwrap();
+    assert_eq!(
+        (profile.name.as_deref(), profile.email.as_deref()),
+        (Some("Grace Hopper"), Some("Grace@Corp.test"))
+    );
+    assert!(
+        configured
+            .list_lifecycle_events(&actor)
+            .await
+            .unwrap()
+            .iter()
+            .any(|event| event.actor_user_id == user("brand-new-owner")
+                && event.target_user_id == user("brand-new-owner")
+                && event.action == Action::Created
+                && event.occurred_at == UnixNanos::new(42)
+                && event.trace_id == trace('9'))
+    );
 }

@@ -199,6 +199,61 @@ export const identityMinimized = style({
   paddingInline: 6,
   width: COLLAPSED_ICON_BUTTON_WIDTH_PX,
 })
+// The organization's menu opens from a sidebar row as wide as the workspace
+// switcher's, up to the cell's end reserve: a gap before the collapse toggle
+// on the web. The row's own padding puts its 20px square on the x = 29px
+// column, so the cell adds none at the start, and none at all on the rail,
+// where the row is the rail's 34px.
+export const identityMenu = style({
+  paddingInlineStart: 0,
+  selectors: { [`&${identityMinimized}`]: { paddingInline: 0 } },
+})
+// The organization's name keeps to one line, in the sidebar and in its menu.
+const organizationNameText = {
+  ...theme.typography.bodyStrong,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+} as const
+// The organization's square and name head its menu.
+export const organizationHeader = style({
+  alignItems: 'center',
+  display: 'flex',
+  gap: 10,
+})
+export const organizationHeaderName = style({
+  ...organizationNameText,
+  color: theme.content.primary,
+})
+// The organization's name and Coral's mark share one cell: the name while
+// expanded, the mark on the collapsed rail. The one leaving hides at once, so
+// the name never shows cut down to the rail's width over the mark. The mark
+// takes the brand's size and place, on the x = 29px column. The name starts
+// 2px later, on the left edge of the icons below (12 + 6 + 2 = 20px).
+export const organization = style({
+  alignItems: 'center',
+  display: 'grid',
+  flex: 1,
+  gridTemplateColumns: 'minmax(0, 1fr)',
+  minWidth: 0,
+})
+export const organizationMark = style({
+  gridArea: '1 / 1',
+  justifySelf: 'start',
+  opacity: 0,
+})
+export const organizationName = style({
+  ...organizationNameText,
+  color: theme.content.secondary,
+  gridArea: '1 / 1',
+  marginInlineStart: 2,
+  opacity: 0,
+})
+export const shown = style({
+  opacity: 1,
+  transition: 'opacity 160ms ease 40ms',
+  '@media': { '(prefers-reduced-motion: reduce)': { transition: 'none' } },
+})
 // On macOS Desktop (`titlebar-area-x > 0`), stays stationary beside the window
 // controls in both states. On the web (`titlebar-area-x` is 0px), sits at the
 // end of the top row when expanded and directly under the Coral mark when

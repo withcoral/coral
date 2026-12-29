@@ -33,7 +33,7 @@ export function UpdatePage({
   // Replacing the client secret reloads this page with `secretRotated` in the query.
   useArrivalToast(SECRET_ROTATED, () => ({
     title: 'Application secret updated',
-    description: 'Your connected accounts keep their authorization.',
+    description: 'Connected accounts remain signed in.',
   }))
   return (
     <PageLayout
@@ -45,7 +45,7 @@ export function UpdatePage({
           { label: displayName, to: cancelPath },
           { label: 'Settings', to: settingsPath },
         ],
-        replacingSource ? 'Replace source' : 'Check for updates',
+        replacingSource ? 'Replace source' : 'Refresh tools',
       )}
     >
       <div className={styles.setupPage}>
@@ -62,16 +62,16 @@ export function UpdatePage({
           >
             {applicationProblem && (
               <Banner variant="error">
-                The service rejected the OAuth application. Repair its configuration before you
-                reconnect accounts.
+                The service rejected this app configuration. Update the sign-in settings before
+                reconnecting accounts.
               </Banner>
             )}
             {application?.secretConfigured && (
-              <Disclosure title="OAuth application secret">
+              <Disclosure title="Application secret">
                 {application.problem && (
                   <Banner variant="error">
-                    The service rejected the application credentials. Replace the client secret to
-                    restore access.
+                    The service rejected the app credentials. To restore access, replace the client
+                    secret.
                   </Banner>
                 )}
                 <Form method="post" reloadDocument className={styles.stack}>

@@ -86,7 +86,7 @@ it('hides agents from a member and sends them to an owner for providers', () => 
   render({ workspace: { effectiveRole: 'member' }, agents: agents(2) })
   expect(screen.queryByRole('heading', { name: 'Agents' })).toBeNull()
   expect(screen.queryByRole('link', { name: 'Automation 1' })).toBeNull()
-  screen.getByText('Ask a workspace owner to add a provider so Coral can talk to its API.')
+  screen.getByText('Ask a workspace owner to add a provider to this workspace.')
 })
 
 // A list one over the limit shows whole; a longer one shows three and links to the rest.

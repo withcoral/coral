@@ -1,5 +1,4 @@
 export {
-  CatalogFilterMenu,
   CatalogLayout,
   CatalogRail,
   CatalogRailItem,
@@ -9,4 +8,4 @@ export {
   railItem,
   toolbarActionLabel,
 } from './catalog'
-export type { CatalogFilterOption, CatalogFilterOptions, CatalogRailEmpty } from './catalog'
+export type { CatalogRailEmpty } from './catalog'

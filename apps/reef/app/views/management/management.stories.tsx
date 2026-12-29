@@ -197,6 +197,8 @@ const meta = {
                   error: context.parameters.dialogError ?? null,
                   credential: context.parameters.dialogCredential ?? null,
                   refused: context.parameters.dialogRefused,
+                  notFound: context.parameters.dialogNotFound,
+                  warning: context.parameters.dialogWarning,
                 }
           },
         },
@@ -525,7 +527,7 @@ const pluginSignInMemberCopy = memberCopy(
   [pluginActivation, `${pluginRoute} ${signInStep}`, signInMember],
   pluginDataRule,
 )
-const askTab = 'Ask your agent'
+const askTab = 'Ask your AI assistant'
 const longName = 'Payments reconciliation and settlement for every European region'
 /** Expects the prompt cut to its first three lines. */
 async function expectClamped(prompt: HTMLElement) {
@@ -577,7 +579,7 @@ export const AskYourAgent: Story = {
       within(panel).getByRole('group', { name: 'Paste this prompt into your MCP client' }),
     ).toBeVisible()
     await expect(
-      within(panel).getByText('Get your agent to connect to Coral and add a provider.'),
+      within(panel).getByText('Have your MCP client connect to Coral and add a provider.'),
     ).toBeVisible()
     await expectClamped(within(panel).getByText(/Operations team/))
     // Its copy button is an icon, as a command's is, and names what it copies.
@@ -631,7 +633,7 @@ export const AskYourAgentMember: Story = {
   beforeEach: clearToasts,
   play: async () => {
     const panel = await openAskTab()
-    await expect(within(panel).getByText('Get your agent to connect to Coral.')).toBeVisible()
+    await expect(within(panel).getByText('Have your MCP client connect to Coral.')).toBeVisible()
     await expectClamped(within(panel).getByText(/Operations team/))
     await expect(await copyPrompt(panel)).toBe(signInMemberCopy)
   },
@@ -803,10 +805,10 @@ export const ManyAgents: Story = {
       agents={Array.from({ length: 40 }, (_, i) => ({
         ...agent,
         name: `${agent.name}-${i}`,
-        // One name is too long for its column, so it truncates.
+        // One name is too long for its column, so it truncates at the top of the A–Z list.
         displayName:
           i === 0
-            ? `${agent.displayName} for every payments, billing and reconciliation queue in each region`
+            ? `All-region ${agent.displayName.toLowerCase()} for every payments, billing and reconciliation queue in each region`
             : `${agent.displayName} ${i + 1}`,
         settingsPath: `/${agent.name}-${i}/settings`,
       }))}
@@ -1088,10 +1090,10 @@ export const NewAgentActivity: Story = {
       accounts.getByRole('button', { name: 'Reconnect account for reconnect' }),
     ).toHaveTextContent('Reconnect')
     await expect(
-      accounts.getByRole('link', { name: 'Manage account for connected' }),
+      accounts.getByRole('link', { name: 'Manage account for Connected account' }),
     ).toHaveAttribute('href', '/accounts')
     await expect(
-      accounts.getByRole('link', { name: 'Inspect shared account for shared' }),
+      accounts.getByRole('link', { name: 'View shared account for Shared account' }),
     ).toBeVisible()
     // A blocked provider says why, not only that its account is missing, and lists
     // every blocker without a hover.
@@ -1121,7 +1123,7 @@ export const AgentAccountsUnavailable: Story = {
   play: async ({ canvas }) => {
     const accounts = within(canvas.getByRole('region', { name: 'Accounts' }))
     await expect(
-      accounts.getByText('Coral could not load the accounts. Reload the page to try again.'),
+      accounts.getByText("Couldn't load accounts. Reload the page to try again."),
     ).toBeVisible()
     await expect(accounts.queryByText('This workspace has no providers yet.')).toBeNull()
     await expect(canvas.getByRole('region', { name: 'Connect this agent' })).toBeVisible()
@@ -1290,6 +1292,7 @@ export const OrganizationMemberStates: Story = {
     <OrganizationMembersPage
       {...organizationMembers}
       inviteMode="credential_link"
+      canChangeEmail
       memberships={[
         {
           name: 'organizationMemberships/jordan',
@@ -1298,6 +1301,8 @@ export const OrganizationMemberStates: Story = {
           role: 'Owner',
           state: 'Enabled',
           upstreamDisabled: false,
+          canMakeCredentialLink: true,
+          hasSignInCredential: true,
           soleOwnerOf: [],
         },
         {
@@ -1307,6 +1312,8 @@ export const OrganizationMemberStates: Story = {
           role: 'Member',
           state: 'Invited',
           upstreamDisabled: false,
+          canMakeCredentialLink: true,
+          hasSignInCredential: false,
           soleOwnerOf: [],
         },
         {
@@ -1316,6 +1323,8 @@ export const OrganizationMemberStates: Story = {
           role: 'Member',
           state: 'Not joined',
           upstreamDisabled: false,
+          canMakeCredentialLink: true,
+          hasSignInCredential: true,
           soleOwnerOf: [],
         },
         {
@@ -1325,11 +1334,80 @@ export const OrganizationMemberStates: Story = {
           role: 'Member',
           state: 'Disabled',
           upstreamDisabled: true,
+          canMakeCredentialLink: true,
+          hasSignInCredential: false,
           soleOwnerOf: [],
         },
       ]}
     />
   ),
+}
+export const OrganizationMemberActions: Story = {
+  parameters: { chromatic: { viewports: [390, 1280] } },
+  render: OrganizationMemberStates.render,
+  play: async ({ canvas, canvasElement }) => {
+    await resizeViewport(390, 844)
+    await userEvent.click(canvas.getByRole('button', { name: 'Actions for Sam Rivera' }))
+    const body = within(canvasElement.ownerDocument.body)
+    for (const name of ['Reset password', 'Remove from organization']) {
+      const item = await body.findByRole('menuitem', { name })
+      const label = within(item).getByText(name)
+      await waitFor(() => expect(label.scrollWidth).toBeLessThanOrEqual(label.clientWidth))
+    }
+  },
+}
+export const OrganizationMemberDirectoryLocked: Story = {
+  parameters: { chromatic: { viewports: [390, 1280] } },
+  render: () => (
+    <OrganizationMembersPage
+      {...organizationMembers}
+      inviteMode="none"
+      canChangeEmail
+      memberships={[
+        {
+          name: 'organizationMemberships/jordan',
+          etag: jordan.user,
+          profile: jordan,
+          role: 'Owner',
+          state: 'Enabled',
+          upstreamDisabled: false,
+          canMakeCredentialLink: true,
+          canChangeEmail: true,
+          canRemove: false,
+          isLastEnabledOwner: true,
+          hasSignInCredential: true,
+          soleOwnerOf: [],
+        },
+        {
+          name: 'organizationMemberships/sam',
+          etag: sam.user,
+          profile: sam,
+          role: 'Member',
+          state: 'Not joined',
+          upstreamDisabled: false,
+          canMakeCredentialLink: true,
+          canChangeEmail: false,
+          canRemove: false,
+          isLastEnabledOwner: false,
+          hasSignInCredential: false,
+          soleOwnerOf: [],
+        },
+      ]}
+    />
+  ),
+  play: async ({ canvas, canvasElement }) => {
+    await resizeViewport(390, 844)
+    await userEvent.click(canvas.getByRole('button', { name: 'Actions for Sam Rivera' }))
+    const body = within(canvasElement.ownerDocument.body)
+    const remove = await body.findByRole('menuitem', { name: 'Remove from organization' })
+    const label = within(remove).getByText('Remove from organization')
+    await waitFor(() => {
+      expect(label.scrollWidth).toBeLessThanOrEqual(label.clientWidth)
+      expect(
+        within(remove).getByText('To remove this member, suspend them in your directory first.'),
+      ).toBeVisible()
+    })
+  },
 }
 export const InviteOrganizationMemberDialog: Story = {
   render: OrganizationMemberStates.render,
@@ -1350,6 +1428,59 @@ export const InviteOrganizationMemberLink: Story = {
     await userEvent.type(within(dialog).getByLabelText('Email'), 'new@example.com')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Invite' }))
     await body.findByRole('dialog', { name: 'Save the one-time link' })
+  },
+}
+export const AddOrganizationMemberDialog: Story = {
+  render: () => (
+    <OrganizationMembersPage
+      {...organizationMembers}
+      inviteMode="identity_provider"
+      memberships={[
+        ...organizationMembers.memberships,
+        {
+          name: 'organizationMemberships/priya',
+          etag: 'users/priya',
+          profile: { user: 'users/priya', name: '', email: 'priya@example.com', local: false },
+          role: 'Member',
+          state: 'Not joined',
+          upstreamDisabled: false,
+          soleOwnerOf: [],
+        },
+      ]}
+    />
+  ),
+  play: async ({ canvas, canvasElement }) => {
+    await userEvent.click(canvas.getByRole('button', { name: 'Add member' }))
+    const dialog = await within(canvasElement.ownerDocument.body).findByRole('dialog', {
+      name: 'Add member',
+    })
+    await waitFor(() =>
+      expect(
+        within(dialog).getByText(
+          "Enter their email address. This doesn't send an email—they'll join when they sign in through your identity provider.",
+        ),
+      ).toBeVisible(),
+    )
+  },
+}
+export const NewCredentialLinkDialog: Story = {
+  render: OrganizationMemberStates.render,
+  play: async ({ canvas, canvasElement }) => {
+    await openMemberDialog(canvas, canvasElement, {
+      actionsName: 'Actions for Sam Rivera',
+      menuItem: 'Reset password',
+      dialogName: 'Reset password',
+    })
+  },
+}
+export const ChangeOrganizationMemberEmailDialog: Story = {
+  render: OrganizationMemberStates.render,
+  play: async ({ canvas, canvasElement }) => {
+    await openMemberDialog(canvas, canvasElement, {
+      actionsName: 'Actions for Sam Rivera',
+      menuItem: 'Change email',
+      dialogName: "Change Sam Rivera's email",
+    })
   },
 }
 export const DisabledOrganizationMembers: Story = {
@@ -1373,7 +1504,7 @@ export const DisabledOrganizationMembers: Story = {
   play: async ({ canvas }) => {
     // Only upstream-suspended rows carry the external-directory explanation.
     await expect(canvas.getAllByRole('cell', { name: 'Disabled' })).toHaveLength(2)
-    await expect(canvas.getAllByTitle('Disabled by an external directory')).toHaveLength(1)
+    await expect(canvas.getAllByTitle('Disabled by your directory')).toHaveLength(1)
   },
 }
 async function openMemberDialog(
@@ -1461,7 +1592,9 @@ export const ChangeOrganizationMemberRole: Story = {
     await userEvent.click(await body.findByRole('menuitemradio', { name: 'Member' }))
     await waitFor(() =>
       expect(
-        selfDialog.getByText('Saving this role removes your organization owner access.'),
+        selfDialog.getByText(
+          'Changing to Member removes your organization owner access, while keeping member access.',
+        ),
       ).toBeVisible(),
     )
     const selfSubmit = selfDialog.getByRole('button', { name: 'Save role' }) as HTMLButtonElement
@@ -1508,7 +1641,7 @@ export const RemoveSoleOwner: Story = {
       name: 'Remove from organization',
     }) as HTMLButtonElement
     await expect(submit).toBeDisabled()
-    await userEvent.click(dialog.getByRole('button', { name: 'New owner' }))
+    await userEvent.click(dialog.getByRole('button', { name: 'New owner: Choose a person' }))
     const body = within(canvasElement.ownerDocument.body)
     // The person you remove cannot take over their own workspaces.
     await expect(body.queryByRole('menuitemradio', { name: /Alice Chen/ })).toBeNull()
@@ -1523,7 +1656,11 @@ export const RemoveSoleOwnerNoCandidate: Story = {
   play: async ({ canvas, canvasElement }) => {
     const dialog = within(await openRemoveAlice(canvas, canvasElement))
     await waitFor(() =>
-      expect(dialog.getByText(/No other enabled member can take over/)).toBeVisible(),
+      expect(
+        dialog.getByText(
+          'Add or enable another member to take over ownership before removing this person.',
+        ),
+      ).toBeVisible(),
     )
     await expect(dialog.getByRole('button', { name: 'Remove from organization' })).toBeDisabled()
   },
@@ -1562,7 +1699,7 @@ export const OrganizationSecretStores: Story = {
   parameters: { initialEntry: '/organization/secret-stores' },
   play: async ({ canvas }) => {
     await expect(canvas.getByRole('heading', { level: 1, name: 'Secret stores' })).toBeVisible()
-    await expect(canvas.getByRole('link', { name: /Read the docs/ })).toBeVisible()
+    await expect(canvas.getByRole('link', { name: /Learn more/ })).toBeVisible()
     const row = within(canvas.getByRole('row', { name: /platform/ }))
     await expect(row.getByText(secretStoreKind)).toBeVisible()
     await expect(row.getByText('Closed · Archived')).toBeVisible()
@@ -1581,7 +1718,7 @@ export const OrganizationSecretStoresEmpty: Story = {
   // The docs link stays under the title when no store exists.
   play: async ({ canvas }) => {
     await expect(canvas.getByText('No secret stores yet')).toBeVisible()
-    await expect(canvas.getByRole('link', { name: /Read the docs/ })).toBeVisible()
+    await expect(canvas.getByRole('link', { name: /Learn more/ })).toBeVisible()
   },
 }
 // A page whose grants change when you check and clear workspaces, to try the list by hand.
@@ -1636,7 +1773,7 @@ export const TryGrants: Story = {
  */
 async function editWorkspaces(canvas: ReturnType<typeof within>, store: string) {
   const body = within(document.body)
-  await userEvent.click(canvas.getByRole('button', { name: `Edit the workspaces of ${store}` }))
+  await userEvent.click(canvas.getByRole('button', { name: `Edit workspace access for ${store}` }))
   const dialog = within(await body.findByRole('dialog', { name: 'Edit workspaces' }))
   const save = dialog.getByRole('button', { name: 'Save changes' })
   // The dialog animates in.
@@ -1784,15 +1921,15 @@ export const FilterOrganizationWorkspaces: Story = {
     const page = within(canvasElement.ownerDocument.body)
 
     await userEvent.click(
-      canvas.getByRole('button', { name: 'Filter workspaces by state: All states' }),
+      canvas.getByRole('button', { name: 'Filter workspaces by status: All statuses' }),
     )
     await userEvent.click(await page.findByRole('menuitemradio', { name: 'Archived' }))
     await shownRows(canvas, ['Actions for Research'])
 
     await userEvent.click(
-      canvas.getByRole('button', { name: 'Filter workspaces by state: Archived' }),
+      canvas.getByRole('button', { name: 'Filter workspaces by status: Archived' }),
     )
-    await userEvent.click(await page.findByRole('menuitemradio', { name: 'All states' }))
+    await userEvent.click(await page.findByRole('menuitemradio', { name: 'All statuses' }))
     // The filter matches an owner's email as well as the workspace name.
     const filter = canvas.getByRole('searchbox', { name: 'Filter workspaces' })
     await userEvent.type(filter, sam.email)
@@ -1829,7 +1966,7 @@ export const ManyWorkspaceOwners: Story = {
   parameters: { chromatic: { viewports: [390, 1280] }, initialEntry: '/organization/workspaces' },
   play: async ({ canvas }) => {
     const row = within(canvas.getByRole('row', { name: /Operations team/ }))
-    await expect(await row.findByRole('button', { name: /^\d+ more owners$/ })).toBeVisible()
+    await expect(await row.findByRole('button', { name: /^Show \d+ more owners$/ })).toBeVisible()
     await expect(row.queryByText('Owner number 11')).not.toBeInTheDocument()
   },
 }
@@ -1961,7 +2098,6 @@ export const StaleConfiguration: Story = {
       {...members}
       result={{
         error: 'This resource changed. Reload before trying again.',
-        credential: null,
       }}
     />
   ),
@@ -2157,6 +2293,226 @@ export const AddMemberPending: Story = {
     await expect(add).toHaveAccessibleName('Add member')
   },
 }
+// An organization owner in an organization that invites through its identity
+// provider: emails from outside the organization ask to invite those people.
+const invitingMembers: WorkspaceMembersPageProps = {
+  ...members,
+  inviteMode: 'identity_provider',
+  organizationEmails: [
+    'jordan@example.com',
+    'alice@example.com',
+    'sam@example.com',
+    'priya@example.com',
+    'ops-bot@example.com',
+    // Disabled in the organization, so not a candidate, and not someone to invite.
+    'riley@example.com',
+  ],
+  disabledEmails: ['riley@example.com'],
+}
+// A recipient line and a sentence: two people in the organization and two outside it.
+const pastedList =
+  'Sam Rivera <sam@example.com>, ana@example.com; mailto:bo@example.com\nand riley@example.com.'
+async function pasteList(dialog: ReturnType<typeof within>) {
+  const input = dialog.getByRole('combobox', { name: 'People' })
+  await userEvent.click(input)
+  await userEvent.paste(pastedList)
+  // The open list hides the rest of the dialog; close it as a person would.
+  if (input.getAttribute('aria-expanded') === 'true') await userEvent.keyboard('{Escape}')
+  await waitFor(() => expect(input).toHaveAttribute('aria-expanded', 'false'))
+  return (await dialog.findByRole('button', { name: 'Add 4 members' })) as HTMLButtonElement
+}
+async function askToInvite(dialog: ReturnType<typeof within>, root: HTMLElement) {
+  await userEvent.click(await pasteList(dialog))
+  const ask = await within(root.ownerDocument.body).findByRole('dialog', {
+    name: 'Invite 2 people?',
+  })
+  // The stacked dialog fades in.
+  await waitFor(() => expect(ask).toBeVisible())
+  return within(ask)
+}
+// Catches: a pasted `mailto:` or full stop kept in an email, or the text you
+// were typing lost to the paste.
+export const AddMembersPasted: Story = {
+  render: () => <WorkspaceMembersPage {...invitingMembers} />,
+  play: async ({ canvas, canvasElement }) => {
+    const dialog = await openAddMembers(canvas, canvasElement)
+    const input = dialog.getByRole('combobox', { name: 'People' })
+    await userEvent.type(input, 'pri')
+    await userEvent.paste(pastedList)
+    await expect(input).toHaveValue('pri')
+    // The open list hides the rest of the dialog; close it as a person would.
+    if (input.getAttribute('aria-expanded') === 'true') await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(input).toHaveAttribute('aria-expanded', 'false'))
+    const submit = (await dialog.findByRole('button', {
+      name: 'Add 4 members',
+    })) as HTMLButtonElement
+    await expect(new FormData(submit.form!).getAll('email')).toEqual([
+      'sam@example.com',
+      'ana@example.com',
+      'bo@example.com',
+      'riley@example.com',
+    ])
+  },
+}
+export const AddMembersInvite: Story = {
+  render: () => <WorkspaceMembersPage {...invitingMembers} />,
+  parameters: { onAction: fn() },
+  play: async ({ canvas, canvasElement, parameters }) => {
+    const dialog = await openAddMembers(canvas, canvasElement)
+    const ask = await askToInvite(dialog, canvasElement)
+    await expect(
+      within(ask.getByRole('list', { name: 'People to invite' }))
+        .getAllByRole('listitem')
+        .map((item) => item.textContent),
+    ).toEqual(['ana@example.com', 'bo@example.com'])
+    await expect(ask.getByRole('button', { name: 'Remove bo@example.com' })).toBeVisible()
+    await expect(parameters.onAction).not.toHaveBeenCalled()
+  },
+}
+export const AddMembersInviteConfirmed: Story = {
+  render: () => <WorkspaceMembersPage {...invitingMembers} />,
+  parameters: { onAction: fn() },
+  play: async ({ canvas, canvasElement, parameters }) => {
+    const dialog = await openAddMembers(canvas, canvasElement)
+    const ask = await askToInvite(dialog, canvasElement)
+    await userEvent.click(ask.getByRole('button', { name: 'Invite and add' }))
+    await waitFor(() => expect(parameters.onAction).toHaveBeenCalledOnce())
+    const sent = (parameters.onAction as Mock).mock.calls[0][0] as FormData
+    await expect(sent.getAll('email')).toEqual([
+      'sam@example.com',
+      'ana@example.com',
+      'bo@example.com',
+      'riley@example.com',
+    ])
+    await expect(sent.getAll('invite')).toEqual(['ana@example.com', 'bo@example.com'])
+  },
+}
+// Remove one person in the question, then invite the other and add everyone left.
+export const AddMembersInviteRemoved: Story = {
+  render: () => <WorkspaceMembersPage {...invitingMembers} />,
+  parameters: { onAction: fn() },
+  play: async ({ canvas, canvasElement, parameters }) => {
+    const dialog = await openAddMembers(canvas, canvasElement)
+    const ask = await askToInvite(dialog, canvasElement)
+    await userEvent.click(ask.getByRole('button', { name: 'Remove bo@example.com' }))
+    const body = within(canvasElement.ownerDocument.body)
+    const one = within(await body.findByRole('dialog', { name: 'Invite this person?' }))
+    await userEvent.click(one.getByRole('button', { name: 'Invite and add' }))
+    await waitFor(() => expect(parameters.onAction).toHaveBeenCalledOnce())
+    const sent = (parameters.onAction as Mock).mock.calls[0][0] as FormData
+    await expect(sent.getAll('email')).toEqual([
+      'sam@example.com',
+      'ana@example.com',
+      'riley@example.com',
+    ])
+    await expect(sent.getAll('invite')).toEqual(['ana@example.com'])
+  },
+}
+// Catches: a question that opens by itself once someone from outside comes back,
+// after you removed everyone it asked about.
+export const AddMembersInviteRemovedAll: Story = {
+  render: () => <WorkspaceMembersPage {...invitingMembers} />,
+  parameters: { onAction: fn() },
+  play: async ({ canvas, canvasElement, parameters }) => {
+    const dialog = await openAddMembers(canvas, canvasElement)
+    const ask = await askToInvite(dialog, canvasElement)
+    await userEvent.click(ask.getByRole('button', { name: 'Remove ana@example.com' }))
+    const body = within(canvasElement.ownerDocument.body)
+    const one = within(await body.findByRole('dialog', { name: 'Invite this person?' }))
+    // The keyboard keeps its place in the list.
+    await waitFor(() =>
+      expect(one.getByRole('button', { name: 'Remove bo@example.com' })).toHaveFocus(),
+    )
+    await userEvent.click(one.getByRole('button', { name: 'Remove bo@example.com' }))
+    await waitFor(() => expect(body.queryByRole('dialog', { name: /^Invite / })).toBeNull())
+    await expect(await dialog.findByRole('button', { name: 'Add 2 members' })).toBeEnabled()
+    await userEvent.type(dialog.getByRole('combobox', { name: 'People' }), 'cy@example.com')
+    await userEvent.keyboard('{Enter}')
+    await expect(await dialog.findByRole('button', { name: 'Add 3 members' })).toBeEnabled()
+    await expect(body.queryByRole('dialog', { name: /^Invite / })).toBeNull()
+    await expect(parameters.onAction).not.toHaveBeenCalled()
+  },
+}
+export const AddMembersInviteOne: Story = {
+  render: () => <WorkspaceMembersPage {...invitingMembers} />,
+  play: async ({ canvas, canvasElement }) => {
+    const dialog = await openAddMembers(canvas, canvasElement)
+    await userEvent.type(dialog.getByRole('combobox', { name: 'People' }), 'ana@example.com')
+    await userEvent.keyboard('{Enter}')
+    await userEvent.click(await dialog.findByRole('button', { name: 'Add member' }))
+    const ask = await within(canvasElement.ownerDocument.body).findByRole('dialog', {
+      name: 'Invite this person?',
+    })
+    await waitFor(() => expect(ask).toBeVisible())
+    await expect(within(ask).getByRole('button', { name: 'Remove ana@example.com' })).toBeVisible()
+  },
+}
+// Everyone is in the organization, a disabled member too: the form submits without asking.
+export const AddMembersInviteNone: Story = {
+  render: () => <WorkspaceMembersPage {...invitingMembers} />,
+  parameters: { onAction: fn() },
+  play: async ({ canvas, canvasElement, parameters }) => {
+    const dialog = await openAddMembers(canvas, canvasElement)
+    await userEvent.type(dialog.getByRole('combobox', { name: 'People' }), 'riley@example.com')
+    await userEvent.keyboard('{Enter}')
+    await userEvent.click(await dialog.findByRole('button', { name: 'Add member' }))
+    await waitFor(() => expect(parameters.onAction).toHaveBeenCalledOnce())
+    const sent = (parameters.onAction as Mock).mock.calls[0][0] as FormData
+    await expect(sent.getAll('invite')).toEqual([])
+  },
+}
+// Catches: a disabled member's email unmarked until Coral refuses it, or then
+// marked as someone to invite. Only an external directory can enable them.
+export const AddMembersDisabled: Story = {
+  render: () => <WorkspaceMembersPage {...invitingMembers} />,
+  parameters: {
+    dialogError: 'An external directory lists Riley Park as disabled. You cannot add them.',
+    dialogRefused: ['riley@example.com'],
+    dialogNotFound: ['riley@example.com'],
+    dialogWarning: true,
+  },
+  play: async ({ canvas, canvasElement }) => {
+    const dialog = await openAddMembers(canvas, canvasElement)
+    await userEvent.type(dialog.getByRole('combobox', { name: 'People' }), 'riley@example.com')
+    await userEvent.keyboard('{Enter}')
+    const mark = { name: 'Disabled by your directory' }
+    await expect(await dialog.findByRole('img', mark)).toBeVisible()
+    await userEvent.click(await dialog.findByRole('button', { name: 'Add member' }))
+    const banner = (await dialog.findByText(/lists Riley Park as disabled/)).closest('[role]')
+    await expect(banner).toHaveAttribute('role', 'status')
+    await expect(dialog.getByRole('img', mark)).toBeVisible()
+    await expect(dialog.queryByRole('img', { name: 'Not in your organization' })).toBeNull()
+  },
+}
+// A workspace owner who is not an organization owner cannot list the organization,
+// so the people Coral cannot find show only after the add, marked on their chips.
+export const AddMembersNotInOrganization: Story = {
+  render: () => (
+    <WorkspaceMembersPage {...members} inviteMode="identity_provider" candidates={null} />
+  ),
+  parameters: {
+    dialogError:
+      'Coral added Sam Rivera. 2 people are not in your organization. Check their emails. To add someone new, ask an organization owner to invite them.',
+    dialogRefused: ['ana@example.com', 'bo@example.com'],
+    dialogNotFound: ['ana@example.com', 'bo@example.com'],
+    dialogWarning: true,
+  },
+  play: async ({ canvas, canvasElement }) => {
+    const dialog = await openAddMembers(canvas, canvasElement)
+    const input = dialog.getByRole('combobox', { name: 'People' })
+    await userEvent.click(input)
+    await userEvent.paste('sam@example.com, ana@example.com, bo@example.com')
+    if (input.getAttribute('aria-expanded') === 'true') await userEvent.keyboard('{Escape}')
+    await userEvent.click(await dialog.findByRole('button', { name: 'Add 3 members' }))
+    // A warning, not an error: nothing failed, and the people are marked to act on.
+    const banner = (await dialog.findByText(/2 people are not in your organization/)).closest(
+      '[role]',
+    )
+    await expect(banner).toHaveAttribute('role', 'status')
+    await expect(await dialog.findByRole('button', { name: 'Add 2 members' })).toBeEnabled()
+    await expect(dialog.getAllByRole('img', { name: 'Not in your organization' })).toHaveLength(2)
+  },
+}
 export const MembershipRoleSelection: Story = {
   ...OwnerMembers,
   play: async ({ canvas, canvasElement }) => {
@@ -2227,7 +2583,7 @@ export const ProfileFallbacks: Story = {
   // Catches: a person with no name repeating their email as the name.
   play: async ({ canvas }) => {
     const row = canvas.getByRole('row', { name: /person-with-a-very-long-email-address/ })
-    await expect(within(row).getByText('(no name)')).toBeVisible()
+    await expect(within(row).getByText('No name')).toBeVisible()
     await expect(within(row).getAllByText(/person-with-a-very-long-email-address/)).toHaveLength(1)
   },
 }

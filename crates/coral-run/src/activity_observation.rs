@@ -39,7 +39,7 @@ impl RunModule {
         &self,
         actor: &AuthenticatedPrincipal,
     ) -> Result<ActivityObservation, Error> {
-        let changes = self.database.subscribe_changes()?;
+        let changes = self.shared.database.subscribe_changes()?;
         let mut observer = ActivityObservation {
             runs: self.clone(),
             actor: actor.clone(),
@@ -61,13 +61,14 @@ impl ActivityObservation {
         self.changes.check()?;
         Ok(self
             .runs
+            .shared
             .workspaces
             .action_history_authority_in_transaction(tx, &self.actor, None)
             .await?)
     }
 
     async fn heartbeat(&mut self) -> Result<(), Error> {
-        let mut tx = self.runs.database.begin_read_snapshot().await?;
+        let mut tx = self.runs.shared.database.begin_read_snapshot().await?;
         self.authorize(&mut tx).await?;
         tx.commit().await?;
         self.heartbeat_at = tokio::time::Instant::now() + ACTIVITY_HEARTBEAT;
@@ -77,9 +78,9 @@ impl ActivityObservation {
     /// Rechecks authority and finds the next time-dependent visibility
     /// change: the expiry of an invoking authority behind a current action.
     async fn reschedule(&mut self) -> Result<(), Error> {
-        let mut tx = self.runs.database.begin_read_snapshot().await?;
+        let mut tx = self.runs.shared.database.begin_read_snapshot().await?;
         let authority = self.authorize(&mut tx).await?;
-        let now = self.runs.now()?;
+        let now = self.runs.now();
         self.deadline =
             crate::required_actions_repository::next_authority_deadline(&mut tx, &authority, now)
                 .await?;
@@ -104,11 +105,10 @@ impl ActivityObservation {
         let until_deadline = self
             .deadline
             .map(|deadline| {
-                self.runs.now().map(|now| {
-                    Duration::from_nanos(u64::try_from(deadline.saturating_sub(now)).unwrap_or(0))
-                })
+                Duration::from_nanos(
+                    u64::try_from(deadline.saturating_sub(self.runs.now())).unwrap_or(0),
+                )
             })
-            .transpose()?
             .filter(|duration| *duration <= heartbeat);
         let changed = tokio::select! {
             result = self.changes.changed() => { result?; true }

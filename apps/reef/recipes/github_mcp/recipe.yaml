@@ -22,6 +22,7 @@ authentication:
       method: oauth_discovery
       label: Sign in with GitHub
       flow: device_code
+      client_config_hint_generator: github_app_install_link
       client:
         id: Iv23liJHis6Bs8NO1DAI
         authentication: none

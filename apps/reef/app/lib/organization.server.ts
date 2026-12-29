@@ -1,3 +1,4 @@
+import type { OrganizationMembership } from '@/generated/coral/management/v1/organization_membership_pb'
 import type { OrganizationWorkspace } from '@/generated/coral/management/v1/organization_workspace_pb'
 import { WorkspaceState } from '@/generated/coral/management/v1/workspace_pb'
 import type {
@@ -5,7 +6,7 @@ import type {
   OrganizationWorkspaceView,
   PersonView,
 } from '@/views/management/types'
-import type { ManagementApi } from './management.server'
+import { collectPages, pages, type ManagementApi } from './management.server'
 import { ownerView, profileView } from './management-views.server'
 
 /**
@@ -15,15 +16,28 @@ import { ownerView, profileView } from './management-views.server'
 export async function enabledOrganizationPeople(
   api: Pick<ManagementApi, 'organizationMemberships'>,
 ): Promise<OrganizationPersonView[]> {
+  return enabledPeople(await organizationMemberships(api))
+}
+
+/** Every organization member, enabled or not. Only an organization owner can list them. */
+export function organizationMemberships(
+  api: Pick<ManagementApi, 'organizationMemberships'>,
+): Promise<OrganizationMembership[]> {
+  return collectPages(
+    (pageToken) =>
+      api.organizationMemberships.listOrganizationMemberships({ pageSize: 100, pageToken }),
+    (page) => page.memberships,
+  )
+}
+
+/** The enabled people among organization memberships, by name, in name order. */
+export function enabledPeople(
+  memberships: readonly OrganizationMembership[],
+): OrganizationPersonView[] {
   const people: OrganizationPersonView[] = []
-  let pageToken = ''
-  do {
-    const page = await api.organizationMemberships.listOrganizationMemberships({ pageToken })
-    for (const m of page.memberships)
-      if (m.enabled && m.profile?.user)
-        people.push({ name: m.name, profile: profileView(m.profile, m.profile.user) })
-    pageToken = page.nextPageToken
-  } while (pageToken)
+  for (const m of memberships)
+    if (m.enabled && m.profile?.user)
+      people.push({ name: m.name, profile: profileView(m.profile, m.profile.user) })
   return people.toSorted((a, b) => sortKey(a).localeCompare(sortKey(b)))
 }
 
@@ -35,34 +49,26 @@ export async function organizationMember(
   api: Pick<ManagementApi, 'organizationMemberships'>,
   target: string,
 ): Promise<PersonView | null> {
-  let pageToken = ''
-  do {
-    const page = await api.organizationMemberships.listOrganizationMemberships({
-      pageSize: 100,
-      pageToken,
-    })
+  for await (const page of pages((pageToken) =>
+    api.organizationMemberships.listOrganizationMemberships({ pageSize: 100, pageToken }),
+  )) {
     const member = page.memberships.find((m) => m.name === target || m.profile?.user === target)
     if (member) return profileView(member.profile, member.profile?.user ?? '')
-    pageToken = page.nextPageToken
-  } while (pageToken)
+  }
   return null
 }
 
 const sortKey = (p: OrganizationPersonView) => p.profile.name || p.profile.email
 
 /** Every workspace in the organization. Only an organization owner can list them. */
-export async function organizationWorkspaces(api: Pick<ManagementApi, 'organizationWorkspaces'>) {
-  const workspaces: OrganizationWorkspace[] = []
-  let pageToken = ''
-  do {
-    const page = await api.organizationWorkspaces.listOrganizationWorkspaces({
-      pageSize: 100,
-      pageToken,
-    })
-    workspaces.push(...page.workspaces)
-    pageToken = page.nextPageToken
-  } while (pageToken)
-  return workspaces
+export async function organizationWorkspaces(
+  api: Pick<ManagementApi, 'organizationWorkspaces'>,
+): Promise<OrganizationWorkspace[]> {
+  return collectPages(
+    (pageToken) =>
+      api.organizationWorkspaces.listOrganizationWorkspaces({ pageSize: 100, pageToken }),
+    (page) => page.workspaces,
+  )
 }
 
 /**

@@ -14,7 +14,6 @@ import { trail } from '@/views/management/layout'
 import { Activity } from './activity'
 import { selectedRecords } from './story-table'
 import { ActionReviewSession } from '../actions/review'
-import { recordAnimations } from '@/wax/storybook/browser'
 import {
   activityPage,
   approvalRequest,
@@ -708,45 +707,6 @@ export const FollowsInTheSourceSplit: Story = {
     await press('Add log')
     await selects('mail.send', 'mail.send')
     await expect(highlighted()).toEqual([2])
-  },
-}
-
-/**
- * Each new tool, log or emission that live mode selects slides in by Run order,
- * and the finished Run replaces it at once. Detail motion owns the rule.
- */
-export const SlidesToEachNewRecord: Story = {
-  beforeEach: () => world.reset([tool(program.name, 1, 'mail.list')]),
-  play: async (context) => {
-    const { toggle, press, selects } = await surface(context)
-    await selects('Send reminders', 'Reminder run')
-    await context.userEvent.click(toggle())
-    await selects('mail.list', 'mail.list')
-    const recorder = recordAnimations()
-    try {
-      /** The first transform of each animation since the last call, once they end. */
-      const starts = async () => {
-        const moves = recorder.started.map(({ transforms }) => transforms[0])
-        await Promise.all(recorder.started.map(({ animation }) => animation.finished))
-        recorder.clear()
-        return moves
-      }
-      const fromBelow = ['translateY(100%)', 'translateY(0)']
-      await press('Add tool')
-      await selects('mail.send', 'mail.send')
-      await expect(await starts()).toEqual(fromBelow)
-      await press('Add log')
-      await selects('console.info #3', 'log #3')
-      await expect(await starts()).toEqual(fromBelow)
-      await press('Add emission')
-      await selects('coral.emit #4', 'emission #4')
-      await expect(await starts()).toEqual(fromBelow)
-      await press('End run')
-      await selects('Send reminders', 'Reminder run')
-      await expect(await starts()).toEqual([])
-    } finally {
-      recorder.stop()
-    }
   },
 }
 

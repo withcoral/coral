@@ -175,7 +175,7 @@ async fn workspace_provider_deletion_removes_its_accounts_and_cancels_open_autho
     );
     assert_eq!(
         providers
-            .inspect_providers(&owner, workspace.id())
+            .listed_providers(&owner, workspace.id())
             .await
             .unwrap(),
         []
@@ -319,9 +319,45 @@ async fn authorization_request_collision_preserves_workspace_scoping_and_exact_r
             .await,
         Err(crate::Error::AccountNotFound)
     ));
+    let agent = workspaces
+        .create_agent(
+            &context,
+            &RequestId::generate(),
+            left.id(),
+            coral_workspace::AgentDisplayName::parse("Collision").unwrap(),
+            None,
+        )
+        .await
+        .unwrap();
+    // Keep `oauth` as `None` so target-kind mismatch alone triggers the conflict.
     assert!(matches!(
         accounts
-            .start_secret(&context, &left_scope, provider.id(), request.clone())
+            .start_agent_authorization(
+                &context,
+                &left_scope,
+                agent.inspection.agent.principal().id(),
+                provider.id(),
+                request.clone(),
+                None,
+            )
+            .await,
+        Err(crate::Error::RequestIdConflict)
+    ));
+    // Keep the User target identical so `oauth` client mismatch alone triggers the conflict.
+    assert!(matches!(
+        accounts
+            .start_user_authorization(
+                &context,
+                &left_scope,
+                provider.id(),
+                request.clone(),
+                Some(
+                    crate::account::OAuthClient::from_provider(
+                        "https://coral.example.test/oauth/callback".into(),
+                    )
+                    .unwrap(),
+                ),
+            )
             .await,
         Err(crate::Error::RequestIdConflict)
     ));
@@ -786,7 +822,7 @@ async fn owner_provisions_an_agent_not_the_authorizing_human() {
         )
         .await
         .unwrap();
-    let agent_id = agent.agent.principal().id();
+    let agent_id = agent.inspection.agent.principal().id();
     let provider = publish_provider(
         &providers,
         &admin,
@@ -830,7 +866,7 @@ async fn owner_provisions_an_agent_not_the_authorizing_human() {
             .start_agent_authorization(
                 &context,
                 workspace.id(),
-                other.agent.principal().id(),
+                other.inspection.agent.principal().id(),
                 provider_access.id(),
                 request,
                 None
@@ -1004,7 +1040,9 @@ async fn owner_provisions_an_agent_not_the_authorizing_human() {
                 &admin,
                 workspace.id(),
                 provider_access.id(),
-                &crate::account::AccountScope::Agent(other.agent.principal().id().clone())
+                &crate::account::AccountScope::Agent(
+                    other.inspection.agent.principal().id().clone()
+                )
             )
             .await
             .unwrap()
@@ -1247,7 +1285,7 @@ async fn owner_provisions_an_agent_not_the_authorizing_human() {
         .start_agent_authorization(
             &admin,
             workspace.id(),
-            other.agent.principal().id(),
+            other.inspection.agent.principal().id(),
             provider_access.id(),
             authorization_request(),
             None,
@@ -1269,7 +1307,7 @@ async fn owner_provisions_an_agent_not_the_authorizing_human() {
         .list_lifecycle_events(&owner, workspace.id())
         .await
         .unwrap();
-    for principal in [agent_id, other.agent.principal().id()] {
+    for principal in [agent_id, other.inspection.agent.principal().id()] {
         let account = accounts
             .get_account(
                 &admin,
@@ -1400,7 +1438,7 @@ async fn oauth_callback_journey(provision_agent: bool) {
             .await
             .unwrap();
         let provider_access = provider.access();
-        Some((agent.agent, provider_access))
+        Some((agent.inspection.agent, provider_access))
     } else {
         None
     };
@@ -1618,9 +1656,19 @@ async fn shared_authorization_survives_restart_and_preserves_account_without_exp
         .disconnect(&context, &scope, provider.id(), original.id)
         .await
         .unwrap();
+    let host_client = crate::account::OAuthClient::from_provider(
+        "https://coral.example.test/oauth/callback".into(),
+    )
+    .unwrap();
     let request = authorization_request();
     let authorization = accounts
-        .start_secret(&context, &scope, provider.id(), request.clone())
+        .start_authorization(
+            &context,
+            &scope,
+            provider.id(),
+            host_client.clone(),
+            request.clone(),
+        )
         .await
         .expect("start");
     assert_eq!(authorization.state, AuthorizationState::Pending);
@@ -1635,7 +1683,13 @@ async fn shared_authorization_survives_restart_and_preserves_account_without_exp
     );
     assert_eq!(
         accounts
-            .start_secret(&context, &scope, provider.id(), request.clone())
+            .start_authorization(
+                &context,
+                &scope,
+                provider.id(),
+                host_client.clone(),
+                request.clone(),
+            )
             .await
             .expect("recover lost start response"),
         authorization
@@ -1649,7 +1703,7 @@ async fn shared_authorization_survives_restart_and_preserves_account_without_exp
         .unwrap();
     assert!(matches!(
         accounts
-            .start_secret(&context, other.id(), provider.id(), request)
+            .start_authorization(&context, other.id(), provider.id(), host_client, request)
             .await,
         Err(crate::Error::ProviderNotFound)
     ));
@@ -1736,7 +1790,7 @@ async fn shared_authorization_survives_restart_and_preserves_account_without_exp
         "reconnect preserves the Account identifier and administrative ownership"
     );
     let provider_inspections = providers
-        .inspect_providers(&owner, workspace.id())
+        .listed_providers(&owner, workspace.id())
         .await
         .unwrap();
     let current = provider_inspections
@@ -1825,7 +1879,7 @@ async fn shared_authorization_survives_restart_and_preserves_account_without_exp
     );
     assert!(matches!(
         accounts
-            .start_secret(
+            .start_authorization(
                 &change_context(
                     organization_user(db.database(), "user:unprivileged", OrganizationRole::Member)
                         .await,
@@ -1834,6 +1888,10 @@ async fn shared_authorization_survives_restart_and_preserves_account_without_exp
                 ),
                 &scope,
                 provider.id(),
+                crate::account::OAuthClient::from_provider(
+                    "https://coral.example.test/oauth/callback".into(),
+                )
+                .unwrap(),
                 authorization_request()
             )
             .await,
@@ -1850,8 +1908,6 @@ async fn shared_authorization_survives_restart_and_preserves_account_without_exp
             .any(|event| event.action() == crate::LifecycleAction::AccountConnected)
     );
 }
-
-coral_test_support::provider_setup_fixtures!(crate);
 
 async fn assert_invalid_callbacks(
     accounts: &AccountModule,

@@ -1,6 +1,7 @@
 # yaml-language-server: $schema=../schema.json
 # Official provider documentation: https://posthog.com/docs/model-context-protocol
 # OAuth scopes come from server discovery; the Recipe names none.
+# split_writes=true lists exec-read (read-only) and exec-write (destructive) in place of one exec tool, so policies can tell reads from writes: https://posthog.com/docs/model-context-protocol/tools
 schema_version: 1
 id: posthog
 display_name: PostHog
@@ -9,7 +10,7 @@ icons:
   light: logo.svg
 source:
   mcp:
-    url: https://mcp.posthog.com/mcp
+    url: https://mcp.posthog.com/mcp?split_writes=true
 authentication:
   options:
     oauth:

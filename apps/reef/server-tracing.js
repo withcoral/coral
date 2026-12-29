@@ -10,6 +10,7 @@
 import { Code, ConnectError } from '@connectrpc/connect'
 import {
   context,
+  createContextKey,
   diag,
   DiagConsoleLogger,
   DiagLogLevel,
@@ -48,6 +49,9 @@ const STANDARD_METHODS = new Set([
 // Coral's own health routes open no span either.
 const UNTRACED_PATHS = new Set(['/healthz', '/readyz'])
 const TRACER_NAME = 'ui'
+// Shared by symbol name so the app build's bundled copy reads the signal that
+// `traceRequest` attaches in server.js.
+const REQUEST_SIGNAL = createContextKey('coral.reef.request.signal')
 // These match Coral's server spans (crates/coral-telemetry/src/request.rs).
 const GRPC_STATUS_NAMES = [
   'OK',
@@ -108,8 +112,9 @@ export function createRequestTracing({
         },
         parent,
       )
+      const active = trace.setSpan(parent, span).setValue(REQUEST_SIGNAL, request.signal)
       try {
-        return await context.with(trace.setSpan(parent, span), respond)
+        return await context.with(active, respond)
       } catch (error) {
         // An aborted request's caller left, so the failure is theirs.
         if (!request.signal.aborted) {
@@ -301,10 +306,14 @@ async function traceRouteFunction(name, run) {
   }
   try {
     const { error, status } = await context.with(trace.setSpan(context.active(), span), run)
-    if (status === 'error') recordRouteFailure(span, error)
+    if (status === 'error' && !requestAborted()) recordRouteFailure(span, error)
   } finally {
     span.end()
   }
+}
+
+function requestAborted() {
+  return context.active().getValue(REQUEST_SIGNAL)?.aborted === true
 }
 
 // A thrown redirect or 404 is a route's normal answer.
@@ -319,13 +328,15 @@ async function recordResponse(handleRequest, { request }) {
   const span = trace.getActiveSpan()
   // In dev the span ends with the response, which closes when the client leaves.
   if (!span?.isRecording()) return
-  span.setAttribute('http.response.status_code', statusCode)
   if (meta?.pattern) {
     // React Router leaves the leading slash off a route's pattern.
     const route = `/${meta.pattern.replace(/^\//, '')}`
     span.setAttribute('http.route', route)
     span.updateName(`${spanName(request.method)} ${route}`)
   }
+  // An aborted request's caller left before any response reached them.
+  if (requestAborted()) return
+  span.setAttribute('http.response.status_code', statusCode)
   if (statusCode >= 500) failSpan(span, String(statusCode))
 }
 

@@ -53,7 +53,7 @@ impl RunModule {
         validate_cursor(run_id, observation)?;
         let deadline = tokio::time::Instant::now() + observation.wait();
         // Start the wait before the first snapshot, so a commit during it still wakes this wait.
-        let mut wait = self.database.wait_for_changes(deadline);
+        let mut wait = self.shared.database.wait_for_changes(deadline);
         let mut seen_sequence = None;
         loop {
             let update = self
@@ -79,7 +79,7 @@ impl RunModule {
         run_id: &RunId,
         observation: &RunObservation,
     ) -> Result<RunUpdate, Error> {
-        let mut transaction = self.database.begin_read_snapshot().await?;
+        let mut transaction = self.shared.database.begin_read_snapshot().await?;
         let include_workspace_agents = self
             .visibility_scope_in_transaction(&mut transaction, actor, workspace_id)
             .await?;
@@ -93,7 +93,7 @@ impl RunModule {
         .await?
         .ok_or(Error::RunNotFound)?;
         let actions =
-            required_actions::snapshot(&mut transaction, &run, actor.principal(), self.now()?)
+            required_actions::snapshot(&mut transaction, &run, actor.principal(), self.now())
                 .await?;
         let update = read_update(&mut transaction, run, observation, actions).await?;
         transaction.commit().await?;

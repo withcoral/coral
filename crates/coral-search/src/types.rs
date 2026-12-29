@@ -1,3 +1,5 @@
+pub use coral_catalog::SearchRetriever as EntityKind;
+pub use coral_catalog::SearchRetrieverCoverage as RetrieverCoverage;
 use coral_catalog::{AuthoredToolKind, SEARCH_PROVIDERS_MAX, ToolHints, ToolPresentation};
 pub use coral_provider::ProviderId;
 pub use coral_provider::access::ProviderCallRoot;
@@ -373,36 +375,6 @@ fn safe_path_segment(value: &str) -> bool {
         })
 }
 
-/// Kind of Search Entity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum EntityKind {
-    /// One Provider Tool projected through a Provider.
-    ProviderTool,
-    /// One current Principal-owned Private Tool.
-    PrivateTool,
-    /// One live Shared Tool of the Workspace.
-    SharedTool,
-}
-
-impl EntityKind {
-    /// The kind's stable name, as search results and telemetry spell it.
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::ProviderTool => "provider_tool",
-            Self::PrivateTool => "private_tool",
-            Self::SharedTool => "shared_tool",
-        }
-    }
-
-    /// The Search Entity kind of an Authored Tool of `kind`.
-    pub(crate) const fn authored(kind: AuthoredToolKind) -> Self {
-        match kind {
-            AuthoredToolKind::Private => Self::PrivateTool,
-            AuthoredToolKind::Shared => Self::SharedTool,
-        }
-    }
-}
-
 /// Current approval fact exposed for one visible Tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApprovalRequirement {
@@ -412,17 +384,24 @@ pub enum ApprovalRequirement {
     Required,
 }
 
+/// Shared identity, declaration, Provider, and policy fields carried by
+/// both [`ToolAuthoringDescription`] and [`AuthoredToolAuthoringDescription`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AuthoringHeader {
+    call_path: CallPath,
+    typescript_declaration: String,
+    provider_id: ProviderId,
+    provider_display_name: String,
+    approval_requirement: ApprovalRequirement,
+}
+
 /// Complete safe TypeScript authoring contract for one visible Tool.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolAuthoringDescription {
-    call_path: CallPath,
-    typescript_declaration: String,
+    header: AuthoringHeader,
     provider_call_root: ProviderCallRoot,
-    provider_id: ProviderId,
-    provider_display_name: String,
     presentation: ToolPresentation,
     hints: ToolHints,
-    approval_requirement: ApprovalRequirement,
 }
 
 impl ToolAuthoringDescription {
@@ -441,21 +420,23 @@ impl ToolAuthoringDescription {
         approval_requirement: ApprovalRequirement,
     ) -> Self {
         Self {
-            call_path,
-            typescript_declaration,
+            header: AuthoringHeader {
+                call_path,
+                typescript_declaration,
+                provider_id,
+                provider_display_name,
+                approval_requirement,
+            },
             provider_call_root,
-            provider_id,
-            provider_display_name,
             presentation,
             hints,
-            approval_requirement,
         }
     }
 
     /// Returns the complete callable path.
     #[must_use]
     pub const fn call_path(&self) -> &CallPath {
-        &self.call_path
+        &self.header.call_path
     }
 
     /// Returns the optional Provider-authored title.
@@ -474,7 +455,7 @@ impl ToolAuthoringDescription {
     /// abridged in an exact description.
     #[must_use]
     pub fn typescript_declaration(&self) -> &str {
-        &self.typescript_declaration
+        &self.header.typescript_declaration
     }
 
     /// Returns the immutable Provider Call Root.
@@ -486,13 +467,13 @@ impl ToolAuthoringDescription {
     /// Returns the underlying Provider identity without a Generation selector.
     #[must_use]
     pub const fn provider_id(&self) -> &ProviderId {
-        &self.provider_id
+        &self.header.provider_id
     }
 
     /// Returns safe Provider presentation metadata.
     #[must_use]
     pub fn provider_display_name(&self) -> &str {
-        &self.provider_display_name
+        &self.header.provider_display_name
     }
 
     /// Returns current Provider-authored deprecation evidence.
@@ -522,7 +503,7 @@ impl ToolAuthoringDescription {
     /// Returns whether the current policy requires exact Invocation Approval.
     #[must_use]
     pub const fn approval_requirement(&self) -> ApprovalRequirement {
-        self.approval_requirement
+        self.header.approval_requirement
     }
 }
 
@@ -533,13 +514,9 @@ impl ToolAuthoringDescription {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthoredToolAuthoringDescription {
     kind: AuthoredToolKind,
-    call_path: CallPath,
+    header: AuthoringHeader,
     description: String,
-    typescript_declaration: String,
-    provider_id: ProviderId,
-    provider_display_name: String,
     revision: u64,
-    approval_requirement: ApprovalRequirement,
 }
 
 impl AuthoredToolAuthoringDescription {
@@ -559,13 +536,15 @@ impl AuthoredToolAuthoringDescription {
     ) -> Self {
         Self {
             kind,
-            call_path,
+            header: AuthoringHeader {
+                call_path,
+                typescript_declaration,
+                provider_id,
+                provider_display_name,
+                approval_requirement,
+            },
             description,
-            typescript_declaration,
-            provider_id,
-            provider_display_name,
             revision,
-            approval_requirement,
         }
     }
 
@@ -578,7 +557,7 @@ impl AuthoredToolAuthoringDescription {
     /// Returns the complete callable path.
     #[must_use]
     pub const fn call_path(&self) -> &CallPath {
-        &self.call_path
+        &self.header.call_path
     }
 
     /// Returns the exact explicit description.
@@ -591,20 +570,20 @@ impl AuthoredToolAuthoringDescription {
     /// description.
     #[must_use]
     pub fn typescript_declaration(&self) -> &str {
-        &self.typescript_declaration
+        &self.header.typescript_declaration
     }
 
     /// Returns the identity of the kind's Provider in the Workspace: its
     /// Private Provider or its Shared Provider.
     #[must_use]
     pub const fn provider_id(&self) -> &ProviderId {
-        &self.provider_id
+        &self.header.provider_id
     }
 
     /// Returns that Provider's display name.
     #[must_use]
     pub fn provider_display_name(&self) -> &str {
-        &self.provider_display_name
+        &self.header.provider_display_name
     }
 
     /// Returns a Private Tool's definition revision, or a Shared Tool's
@@ -617,7 +596,7 @@ impl AuthoredToolAuthoringDescription {
     /// Returns whether current policy requires an Invocation Approval.
     #[must_use]
     pub const fn approval_requirement(&self) -> ApprovalRequirement {
-        self.approval_requirement
+        self.header.approval_requirement
     }
 }
 
@@ -731,13 +710,13 @@ pub(crate) struct HitText {
 impl SearchHit {
     pub(crate) fn from_tool(description: &ToolAuthoringDescription, text: HitText) -> Self {
         Self::new(
-            description.call_path.clone(),
+            description.header.call_path.clone(),
             text,
             Some(ToolHit {
-                provider_display_name: description.provider_display_name.clone(),
+                provider_display_name: description.header.provider_display_name.clone(),
                 title: description.title().map(str::to_string),
                 hints: description.hints,
-                approval_requirement: description.approval_requirement,
+                approval_requirement: description.header.approval_requirement,
                 deprecated: description.deprecated(),
             }),
         )
@@ -824,72 +803,10 @@ pub enum RetrieverState {
     ResultsFound,
     /// The retriever searched every unit and nothing matched.
     Empty,
-    /// An earlier Coral's Provider filter left this kind out. No search
-    /// reports it now; a search retained before then holds it.
-    Skipped,
     /// Some units could not be searched: not yet indexed, or failed.
     Partial,
     /// The retriever could not rank at all.
     Error,
-}
-
-/// How much of its kind one retriever searched for a page.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct RetrieverCoverage {
-    eligible_units: u64,
-    searched_units: u64,
-    failed_units: u64,
-    returned_count: u64,
-    has_more: bool,
-}
-
-impl RetrieverCoverage {
-    pub(crate) const fn new(
-        eligible_units: u64,
-        searched_units: u64,
-        returned_count: u64,
-        has_more: bool,
-    ) -> Self {
-        Self {
-            eligible_units,
-            searched_units,
-            failed_units: eligible_units.saturating_sub(searched_units),
-            returned_count,
-            has_more,
-        }
-    }
-
-    /// Returns the units the caller may search: visible, ready Providers for
-    /// Tools; each Private or Shared Tool the Principal can discover for
-    /// its own kind.
-    #[must_use]
-    pub const fn eligible_units(&self) -> u64 {
-        self.eligible_units
-    }
-
-    /// Returns the eligible units the retriever searched.
-    #[must_use]
-    pub const fn searched_units(&self) -> u64 {
-        self.searched_units
-    }
-
-    /// Returns the eligible units not yet indexed or failed.
-    #[must_use]
-    pub const fn failed_units(&self) -> u64 {
-        self.failed_units
-    }
-
-    /// Returns how many Search Entities the retriever handed over.
-    #[must_use]
-    pub const fn returned_count(&self) -> u64 {
-        self.returned_count
-    }
-
-    /// Returns whether the retriever's window cut its ranking short.
-    #[must_use]
-    pub const fn has_more(&self) -> bool {
-        self.has_more
-    }
 }
 
 /// One retriever's state and coverage on a search page.
@@ -1007,9 +924,11 @@ impl ExactAuthoringDescription {
         }
         let kind = self.authoring.kind();
         let declaration = match &mut self.authoring {
-            AuthoringDescription::Tool(description) => &mut description.typescript_declaration,
+            AuthoringDescription::Tool(description) => {
+                &mut description.header.typescript_declaration
+            }
             AuthoringDescription::AuthoredTool(description) => {
-                &mut description.typescript_declaration
+                &mut description.header.typescript_declaration
             }
         };
         *declaration = crate::signature::abridge(declaration, kind, types)?;

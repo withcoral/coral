@@ -115,6 +115,28 @@ export const TitledCompact: Story = {
   },
 }
 
+// A page whose own heading names it, such as a settings page, repeats nothing in the
+// top bar. The tab still takes its name.
+export const NarrowWithTabTitle: Story = {
+  args: {
+    breadcrumbs: undefined,
+    tabTitle: 'Notifications',
+    variant: 'narrow',
+    children: (
+      <>
+        <Typography.HeadingLarge as="h1">Notifications</Typography.HeadingLarge>
+        <Typography.Body as="p">Get notified when a request needs you.</Typography.Body>
+      </>
+    ),
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.queryByRole('navigation', { name: 'breadcrumb' })).toBeNull()
+    await expect(canvas.getAllByText('Notifications')).toHaveLength(1)
+    await expect(document.title).toBe('Notifications')
+  },
+}
+
 // A page outside the navigation shows its own content in place of breadcrumbs.
 // A long email truncates, and its title shows all of it.
 const email = 'someone.with.a.long.name@a-long-company-domain.example.com'
@@ -179,6 +201,34 @@ export const WithPanel: Story = {
     )
     await expect(surfaceAt(window.innerWidth - 20, window.innerHeight - 20)).toBe(WHITE)
     await expect(surfaceAt(20, window.innerHeight - 20)).not.toBe(WHITE)
+  },
+}
+
+/**
+ * Beside a panel, the content is 560px wide: room for a form, or for two cards
+ * side by side. The panel keeps the window's other half.
+ */
+export const WithPanelContentWidth: Story = {
+  ...withPanel(panel),
+  args: {
+    children: (
+      <div role="region" aria-label="Plans">
+        <Typography.Body as="p">Two plans, side by side.</Typography.Body>
+      </div>
+    ),
+  },
+  globals: { backgrounds: { value: 'dark' } },
+  play: async ({ canvasElement }) => {
+    if (!(await resizeViewport(1440, 900))) return
+    const canvas = within(canvasElement)
+    await expect(canvas.getByRole('region', { name: 'Plans' }).getBoundingClientRect().width).toBe(
+      560,
+    )
+    // The light panel starts at the window's middle: the page's surface on its left.
+    const middle = window.innerWidth / 2
+    const y = window.innerHeight - 20
+    await expect(surfaceAt(middle + 2, y)).toBe(WHITE)
+    await expect(surfaceAt(middle - 2, y)).not.toBe(WHITE)
   },
 }
 

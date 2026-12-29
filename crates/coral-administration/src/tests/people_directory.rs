@@ -1,16 +1,18 @@
 use std::sync::Arc;
 
+use super::TestBase;
 use crate::{
     AccessLifecycleModule, DirectoryHook, DirectoryToken, OrganizationPeopleWorkflow, PeopleError,
 };
 use coral_auth::{LoginProvisioning, UserDirectory, VerifiedLogin};
 use coral_db::{Database, UnixNanos, Version};
-use coral_outbound::{Configured, DestinationPolicy, EndpointUrl, NetworkAccess};
-use coral_test_support::{TestDatabase, provision_user};
+use coral_outbound::EndpointUrl;
+use coral_outbound::{Configured, DestinationPolicy, NetworkAccess};
+use coral_test_support::TestDatabase;
 use coral_workspace::{
     AuthenticatedUser, AuthorityRefusal, ChangeContext, EmailAdmission, Error as WorkspaceError,
-    IfMatch, OrganizationModule, OrganizationRole, RequestId, TraceId, UserId, VerifiedUserProfile,
-    WorkspaceDisplayName, WorkspaceModule, WorkspaceRole,
+    IfMatch, InviteMode, OrganizationModule, OrganizationRole, RequestId, TraceId, UserId,
+    VerifiedUserProfile, WorkspaceDisplayName, WorkspaceModule, WorkspaceRole,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
@@ -36,7 +38,7 @@ fn hook(url: &str) -> DirectoryHook {
     DirectoryHook::new(
         policy,
         endpoint,
-        DirectoryToken::new(Zeroizing::new(TOKEN.to_owned())),
+        DirectoryToken::new(Zeroizing::new(TOKEN.to_owned())).unwrap(),
     )
     .unwrap()
 }
@@ -53,17 +55,16 @@ struct PeopleFixture {
 
 impl PeopleFixture {
     async fn new() -> Self {
-        let test_db = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
-        let database = test_db.database();
-        let owner = provision_user(database.clone(), "user:owner", OrganizationRole::Owner).await;
-        let member =
-            provision_user(database.clone(), "user:member", OrganizationRole::Member).await;
+        let base = TestBase::new().await;
+        let owner = base.user("user:owner", OrganizationRole::Owner).await;
+        let member = base.user("user:member", OrganizationRole::Member).await;
+        let organization = base.organization();
         Self {
-            _test_db: test_db,
-            organization: OrganizationModule::new(database.clone()),
-            workspaces: WorkspaceModule::new(database.clone()),
-            user_directory: UserDirectory::new(database.clone()),
-            database,
+            _test_db: base.db,
+            organization,
+            workspaces: base.workspaces,
+            user_directory: UserDirectory::new(base.database.clone()),
+            database: base.database,
             owner,
             member,
         }
@@ -86,21 +87,24 @@ impl PeopleFixture {
     }
 
     async fn snapshot(&self) -> Vec<(UserId, OrganizationRole, bool, Version, Option<String>)> {
-        self.user_directory
-            .list_organization_memberships(&self.owner)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|m| {
-                (
-                    m.membership.user_id().clone(),
-                    m.membership.role(),
-                    m.membership.enabled(),
-                    m.membership.version(),
-                    m.profile.email,
-                )
-            })
-            .collect()
+        coral_test_support::read_pages(coral_workspace::MAX_LIST_PAGE_SIZE, async |request| {
+            self.user_directory
+                .list_organization_memberships(&self.owner, &request)
+                .await
+        })
+        .await
+        .into_iter()
+        .flatten()
+        .map(|m| {
+            (
+                m.membership.user_id().clone(),
+                m.membership.role(),
+                m.membership.enabled(),
+                m.membership.version(),
+                m.profile.email,
+            )
+        })
+        .collect()
     }
 
     async fn provision_oidc(&self, issuer: &str, subject: &str, email: &str) -> UserId {
@@ -140,10 +144,7 @@ impl PeopleFixture {
     }
 
     async fn disable(&self, target: &UserId) {
-        self.organization
-            .set_enabled(&context(&self.owner), target, &IfMatch::any(), false)
-            .await
-            .unwrap();
+        coral_test_support::set_upstream_disabled(&self.database, target, true).await;
     }
 
     async fn make_sole_workspace_owner(&self, target: &UserId) {
@@ -301,11 +302,28 @@ fn directory_hook_redacts_secrets_in_debug_and_people_error_exposes_wrapped_fact
         PeopleError::DirectoryConflict,
         PeopleError::DirectoryRateLimited,
         PeopleError::DirectoryUnavailable,
+        PeopleError::from(coral_auth::credential_links::CredentialLinkError::NotAllowedBySignIn),
     ] {
         assert!(own.database_error().is_none());
         assert!(own.workspace_refusal().is_none());
         let _ = own.into_database_error().unwrap_err();
     }
+    let cl_refusal = PeopleError::from(
+        coral_auth::credential_links::CredentialLinkError::Organization(
+            coral_workspace::Error::WorkspaceArchived,
+        ),
+    );
+    assert_eq!(
+        cl_refusal.workspace_refusal(),
+        Some(AuthorityRefusal::WorkspaceArchived)
+    );
+    let cl_db = PeopleError::from(coral_auth::credential_links::CredentialLinkError::Database(
+        coral_db::Error::WriterBusy,
+    ));
+    assert!(matches!(
+        cl_db.into_database_error(),
+        Ok(coral_db::Error::WriterBusy)
+    ));
 }
 
 // Catches: `OrganizationPeopleWorkflow::remove` holding a database write lock
@@ -327,10 +345,11 @@ async fn people_workflow_holds_no_write_lock_across_http_on_sqlite_and_postgres(
             &context(&f.owner),
             &RequestId::generate(),
             "ada@example.test",
-            EmailAdmission::On,
+            InviteMode::IdentityProvider,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .member;
     let invited_actor = AuthenticatedUser::organization_member(
         invited.membership.user_id().clone(),
         OrganizationRole::Member,
@@ -424,19 +443,34 @@ async fn invite_prechecks_before_http_and_rolls_back_on_directory_refusal() {
     let existing = f.invite_email("held@example.test").await;
     let before = f.snapshot().await;
 
-    for (label, actor, email, admission) in [
-        ("denied", &f.member, "ada@example.test", EmailAdmission::On),
+    for (label, actor, email, mode) in [
+        (
+            "denied",
+            &f.member,
+            "ada@example.test",
+            InviteMode::IdentityProvider,
+        ),
         (
             "admission_off",
             &f.owner,
             "ada@example.test",
-            EmailAdmission::Off,
+            InviteMode::None,
         ),
-        ("invalid", &f.owner, "not-an-email", EmailAdmission::On),
-        ("held", &f.owner, " HELD@example.test ", EmailAdmission::On),
+        (
+            "invalid",
+            &f.owner,
+            "not-an-email",
+            InviteMode::IdentityProvider,
+        ),
+        (
+            "held",
+            &f.owner,
+            " HELD@example.test ",
+            InviteMode::IdentityProvider,
+        ),
     ] {
         let err = workflow
-            .invite(&context(actor), &RequestId::generate(), email, admission)
+            .invite(&context(actor), &RequestId::generate(), email, mode)
             .await
             .unwrap_err();
         assert_invite_denial(&err, label, existing.user_id());
@@ -463,7 +497,7 @@ async fn invite_prechecks_before_http_and_rolls_back_on_directory_refusal() {
                 &context(&f.owner),
                 &req_id,
                 " Ada@Example.test ",
-                EmailAdmission::On,
+                InviteMode::IdentityProvider,
             )
             .await
             .unwrap_err();
@@ -486,10 +520,11 @@ async fn invite_prechecks_before_http_and_rolls_back_on_directory_refusal() {
             &context(&f.owner),
             &req_id,
             " Ada@Example.test ",
-            EmailAdmission::On,
+            InviteMode::IdentityProvider,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .member;
     assert_single_directory_request(
         &server,
         &req_id.to_string(),
@@ -798,4 +833,282 @@ async fn remove_sends_upstream_identifiers_for_each_identity_kind() {
             .unwrap();
         assert_single_directory_request(&server, &expected_key, &expected_payload).await;
     }
+}
+
+#[test]
+fn directory_token_accepts_nonempty_visible_ascii_up_to_16_kib_and_redacts_debug() {
+    for valid in ["x", "short-dir-token", TOKEN, &"x".repeat(16 * 1024)] {
+        let token = DirectoryToken::new(Zeroizing::new(valid.to_owned())).expect("valid token");
+        assert_eq!(token.expose(), valid);
+        assert_eq!(format!("{token:?}"), "<redacted>");
+    }
+    for bad in [
+        "",
+        " ",
+        "two words",
+        "line\nbreak",
+        "\x00",
+        "caf\u{e9}",
+        &"x".repeat(16 * 1024 + 1),
+    ] {
+        assert_eq!(
+            DirectoryToken::new(Zeroizing::new(bad.to_owned())).unwrap_err(),
+            coral_credentials::BearerTokenError::InvalidFormat,
+            "{bad:.16}"
+        );
+    }
+}
+
+async fn seed_directory_identifiers(
+    database: &Database,
+    entries: &[(&UserId, coral_auth::DirectoryIdentifierKind, &str)],
+) {
+    let mut tx = database.begin().await.unwrap();
+    OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
+        .await
+        .unwrap();
+    for (user_id, kind, value) in entries {
+        UserDirectory::set_directory_identifier_in_transaction(&mut tx, user_id, *kind, value, NOW)
+            .await
+            .unwrap();
+    }
+    tx.commit().await.unwrap();
+}
+
+async fn read_directory_identifiers(
+    database: &Database,
+    user_id: &UserId,
+) -> coral_auth::StoredDirectoryIdentifiers {
+    let mut tx = database.begin_read_snapshot().await.unwrap();
+    let retained = UserDirectory::directory_identifiers_in_transaction(&mut tx, user_id)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    retained
+}
+
+async fn assert_active_directory_removal_refused(
+    lifecycle: &AccessLifecycleModule,
+    workflow: &OrganizationPeopleWorkflow,
+    owner: &AuthenticatedUser,
+    target: &UserId,
+) {
+    let err = lifecycle
+        .remove_organization_member(&context(owner), target, &IfMatch::any(), None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            crate::Error::Workspace(WorkspaceError::DirectoryManagedUserActive)
+        ),
+        "{target}: {err:?}"
+    );
+    assert!(err.database_error().is_none() && err.workspace_refusal().is_none());
+    assert!(matches!(
+        err.into_database_error().unwrap_err(),
+        crate::Error::Workspace(WorkspaceError::DirectoryManagedUserActive)
+    ));
+
+    let people_err = workflow
+        .remove(&context(owner), target, &IfMatch::any(), None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            people_err,
+            PeopleError::Administration(crate::Error::Workspace(
+                WorkspaceError::DirectoryManagedUserActive
+            ))
+        ),
+        "{target}: {people_err:?}"
+    );
+    assert!(people_err.database_error().is_none() && people_err.workspace_refusal().is_none());
+    assert!(matches!(
+        people_err.into_database_error().unwrap_err(),
+        PeopleError::Administration(crate::Error::Workspace(
+            WorkspaceError::DirectoryManagedUserActive
+        ))
+    ));
+}
+
+async fn suspend_user(database: &Database, user_id: &UserId) -> Version {
+    let mut tx = database.begin().await.unwrap();
+    OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
+        .await
+        .unwrap();
+    let sync = OrganizationModule::set_upstream_disabled_in_transaction(
+        &mut tx,
+        user_id,
+        true,
+        NOW,
+        &trace(),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    sync.version
+}
+
+async fn setup_directory_removal_users(fixture: &PeopleFixture) -> (UserId, UserId, UserId) {
+    use coral_auth::DirectoryIdentifierKind;
+
+    let dir_uname = fixture
+        .provision_oidc("https://idp.test", "sub-dir-1", "dir1@example.test")
+        .await;
+    let dir_ext = fixture
+        .provision_oidc("https://idp.test", "sub-dir-2", "dir2@example.test")
+        .await;
+    let plain = fixture
+        .provision_oidc("https://idp.test", "sub-plain", "plain@example.test")
+        .await;
+    seed_directory_identifiers(
+        &fixture.database,
+        &[
+            (
+                &dir_uname,
+                DirectoryIdentifierKind::UserName,
+                "Ada@Corp.Example",
+            ),
+            (&dir_uname, DirectoryIdentifierKind::ExternalId, "ext-ada-1"),
+            (&dir_ext, DirectoryIdentifierKind::ExternalId, "ext-grace-2"),
+        ],
+    )
+    .await;
+    (dir_uname, dir_ext, plain)
+}
+
+async fn assert_suspended_removal_with_transfer(
+    fixture: &PeopleFixture,
+    lifecycle: &AccessLifecycleModule,
+    target: &UserId,
+    owned_ws: &coral_workspace::WorkspaceId,
+) {
+    let suspended_version = suspend_user(&fixture.database, target).await;
+    assert!(matches!(
+        lifecycle
+            .remove_organization_member(
+                &context(&fixture.owner),
+                target,
+                &IfMatch::version(suspended_version),
+                None,
+            )
+            .await,
+        Err(crate::Error::Workspace(
+            WorkspaceError::OwnerTransferRequired
+        ))
+    ));
+    lifecycle
+        .remove_organization_member(
+            &context(&fixture.owner),
+            target,
+            &IfMatch::version(suspended_version),
+            Some(fixture.owner.user_id()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .workspaces
+            .inspect_membership(&fixture.owner, owned_ws, fixture.owner.user_id())
+            .await
+            .unwrap()
+            .0
+            .role(),
+        WorkspaceRole::Owner
+    );
+}
+
+// Catches: AccessLifecycleModule or OrganizationPeopleWorkflow allowing Owner
+// removal of an active Directory-managed User while DirectoryProvisioning is
+// Configured, invoking the outbound directory hook on refusal, mutating state
+// on refusal, dropping user_identifiers on post-suspension removal, breaking
+// error inspection helpers, or keeping locks stuck when Unconfigured.
+#[tokio::test]
+async fn active_directory_managed_removal_is_refused_until_suspended_and_preserves_identifiers() {
+    use coral_workspace::DirectoryProvisioning;
+
+    let fixture = PeopleFixture::new().await;
+    let (dir_uname, dir_ext, plain) = setup_directory_removal_users(&fixture).await;
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let lifecycle =
+        AccessLifecycleModule::new(fixture.database.clone(), fixture.workspaces.clone())
+            .with_directory_provisioning(DirectoryProvisioning::Configured);
+    assert_eq!(
+        lifecycle.directory_provisioning(),
+        DirectoryProvisioning::Configured
+    );
+    let workflow = fixture
+        .workflow(Some(&server))
+        .with_directory_provisioning(DirectoryProvisioning::Configured);
+    let dir_actor =
+        AuthenticatedUser::organization_member(dir_uname.clone(), OrganizationRole::Member);
+    let owned_ws = fixture
+        .workspaces
+        .create(
+            &context(&dir_actor),
+            WorkspaceDisplayName::parse("Directory Owned").unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let snapshot_before = fixture.snapshot().await;
+    let events_before = fixture
+        .organization
+        .list_lifecycle_events(&fixture.owner)
+        .await
+        .unwrap()
+        .len();
+    for target in [&dir_uname, &dir_ext] {
+        assert_active_directory_removal_refused(&lifecycle, &workflow, &fixture.owner, target)
+            .await;
+    }
+    assert_eq!(fixture.snapshot().await, snapshot_before);
+    assert_eq!(
+        fixture
+            .organization
+            .list_lifecycle_events(&fixture.owner)
+            .await
+            .unwrap()
+            .len(),
+        events_before
+    );
+    server.verify().await;
+
+    // Non-managed User can be removed while Configured.
+    lifecycle
+        .remove_organization_member(&context(&fixture.owner), &plain, &IfMatch::any(), None)
+        .await
+        .unwrap();
+
+    // Once suspended, sole Workspace Owner requires transfer then removes cleanly, preserving identifiers.
+    assert_suspended_removal_with_transfer(&fixture, &lifecycle, &dir_uname, owned_ws.id()).await;
+    let retained = read_directory_identifiers(&fixture.database, &dir_uname).await;
+    assert_eq!(
+        (
+            retained.user_name.as_deref(),
+            retained.external_id.as_deref()
+        ),
+        (Some("Ada@Corp.Example"), Some("ext-ada-1"))
+    );
+
+    // Explicit switch-off restores removal of active Users with retained Directory identifiers.
+    fixture
+        .workflow(None)
+        .remove(&context(&fixture.owner), &dir_ext, &IfMatch::any(), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        read_directory_identifiers(&fixture.database, &dir_ext)
+            .await
+            .external_id
+            .as_deref(),
+        Some("ext-grace-2")
+    );
 }

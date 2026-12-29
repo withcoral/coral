@@ -18,10 +18,10 @@ it.each([
     row('shared_tool', 'results_found', { returned: 2 }),
     ['Shared tools', '2 found', 'success', null],
   ],
-  [row('provider_tool', 'empty'), ['Tools', 'none match', 'neutral', null]],
+  [row('provider_tool', 'empty'), ['Tools', 'no matches', 'neutral', null]],
   [
     row('private_tool', 'empty', { eligible: 0, searched: 0 }),
-    ['Private tools', 'none match', 'neutral', null],
+    ['Private tools', 'no matches', 'neutral', null],
   ],
   [row('provider_tool', 'skipped'), ['Tools', 'skipped by the provider filter', 'neutral', null]],
   [
@@ -42,7 +42,7 @@ it.each([
   ],
   [
     row('provider_tool', 'partial', { searched: 2 }),
-    ['Tools', 'some are not indexed yet', 'warning', 'Results may be missing.'],
+    ['Tools', 'still updating', 'warning', 'Results may be missing.'],
   ],
   [
     row('provider_tool', 'error', { searched: 0, failed: 3 }),

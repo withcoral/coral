@@ -352,11 +352,40 @@ attribute! {
 }
 
 attribute! {
+    /// Why a push service did not accept a Web Push, for `failure.code`.
+    WebPushFailure {
+        /// A 404 or 410: the Notification Subscription ended.
+        Gone => "gone",
+        /// A status that no later attempt can change.
+        Refused => "refused",
+        /// A status that a later attempt may change, such as 429 or 503.
+        Busy => "busy",
+        /// The host is no longer allowed, or DNS gave a refused address.
+        Blocked => "blocked",
+        /// No answer within the deadline.
+        Timeout => "timeout",
+        /// No HTTP status arrived.
+        Network => "network",
+    }
+}
+
+attribute! {
     /// Which credential admitted a Run Executor, for `run_executor.kind`.
     RunExecutorKind {
         /// A local child that this Coral Instance started.
         Local => "local",
         /// A Run Executor that dialed in with an operator token.
         Dialed => "dialed",
+    }
+}
+
+attribute! {
+    /// A kind of retained history unit that History Expiry removes, for
+    /// `history.unit.kind`.
+    HistoryUnitKind {
+        /// A Task with its attempts, feedback and associated Runs.
+        TaskGroup => "task_group",
+        /// A Run with no Task association.
+        StandaloneRun => "standalone_run",
     }
 }

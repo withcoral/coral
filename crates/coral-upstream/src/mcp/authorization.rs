@@ -68,12 +68,7 @@ impl AuthorizationDiscoveryError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthorizationRequirement {
     resource: String,
-    issuer: String,
-    authorization_endpoint: Option<String>,
-    token_endpoint: String,
-    device_authorization_endpoint: Option<String>,
-    registration_endpoint: Option<String>,
-    client_id_metadata_document_supported: bool,
+    server: ValidatedIssuer,
     scopes: Vec<String>,
 }
 
@@ -87,37 +82,37 @@ impl AuthorizationRequirement {
     /// Selected authorization server issuer.
     #[must_use]
     pub fn issuer(&self) -> &str {
-        &self.issuer
+        &self.server.issuer
     }
 
     /// Validated authorization endpoint.
     #[must_use]
     pub fn authorization_endpoint(&self) -> Option<&str> {
-        self.authorization_endpoint.as_deref()
+        self.server.authorization_endpoint.as_deref()
     }
 
     /// Validated device authorization endpoint, when advertised.
     #[must_use]
     pub fn device_authorization_endpoint(&self) -> Option<&str> {
-        self.device_authorization_endpoint.as_deref()
+        self.server.device_authorization_endpoint.as_deref()
     }
 
     /// Validated token endpoint.
     #[must_use]
     pub fn token_endpoint(&self) -> &str {
-        &self.token_endpoint
+        &self.server.token_endpoint
     }
 
     /// Validated Dynamic Client Registration endpoint, when advertised.
     #[must_use]
     pub fn registration_endpoint(&self) -> Option<&str> {
-        self.registration_endpoint.as_deref()
+        self.server.registration_endpoint.as_deref()
     }
 
     /// Whether the issuer accepts Client ID Metadata Documents.
     #[must_use]
     pub const fn client_id_metadata_document_supported(&self) -> bool {
-        self.client_id_metadata_document_supported
+        self.server.client_id_metadata_document_supported
     }
 
     /// Exact sorted scope request: the challenge's scopes, else the resource's.
@@ -238,12 +233,7 @@ async fn discover(
     }
     Ok(AuthorizationRequirement {
         resource,
-        issuer: metadata.issuer,
-        authorization_endpoint: metadata.authorization_endpoint,
-        token_endpoint: metadata.token_endpoint,
-        device_authorization_endpoint: metadata.device_authorization_endpoint,
-        registration_endpoint: metadata.registration_endpoint,
-        client_id_metadata_document_supported: metadata.client_id_metadata_document_supported,
+        server: metadata,
         scopes,
     })
 }
@@ -329,21 +319,6 @@ impl Fetcher {
         })
     }
 
-    /// Fetches one JSON document from a location that must answer: `None` is
-    /// a 404 or 410 alone, and a 401 is unavailable metadata.
-    async fn json(&self, location: &str) -> Result<Option<Value>, AuthorizationDiscoveryError> {
-        match self
-            .answer(location, &std::collections::BTreeMap::new())
-            .await?
-        {
-            MetadataAnswer::Document(document) => Ok(Some(document)),
-            MetadataAnswer::Missing => Ok(None),
-            MetadataAnswer::Unauthorized => {
-                Err(AuthorizationDiscoveryError::ResourceMetadataUnavailable)
-            }
-        }
-    }
-
     async fn answer(
         &self,
         location: &str,
@@ -381,6 +356,7 @@ impl Fetcher {
             }
         };
         match response.status().as_u16() {
+            300..=303 | 307 | 308 => return Ok(MetadataAnswer::Redirect),
             404 | 410 => return Ok(MetadataAnswer::Missing),
             401 => return Ok(MetadataAnswer::Unauthorized),
             _ => {}
@@ -400,6 +376,8 @@ impl Fetcher {
 /// What one metadata location answered.
 enum MetadataAnswer {
     Document(Value),
+    /// The location redirects. Discovery never follows the Location header.
+    Redirect,
     /// 404 or 410: the location holds no metadata.
     Missing,
     /// 401: the location refuses the request.
@@ -482,10 +460,10 @@ async fn fetch_protected_resource(
             // A location the challenge names must answer. A well-known one
             // is a guess, and a server that asks for a credential on every
             // path refuses it like any other request.
-            MetadataAnswer::Unauthorized if named.is_some() => {
+            MetadataAnswer::Unauthorized if named.is_none() => unauthorized = true,
+            MetadataAnswer::Unauthorized | MetadataAnswer::Redirect => {
                 return Err(AuthorizationDiscoveryError::ResourceMetadataUnavailable);
             }
-            MetadataAnswer::Unauthorized => unauthorized = true,
         }
     }
     Err(if unauthorized {
@@ -502,6 +480,7 @@ enum IssuerAnswer {
 }
 
 /// Validated authorization-server facts for one issuer.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct ValidatedIssuer {
     /// The identifier the authorization server declares for itself, which is
     /// the canonical spelling when an advertisement writes the same one
@@ -605,9 +584,16 @@ async fn fetch_authorization_server(
             format!("{origin}{path}/.well-known/openid-configuration"),
         ]
     };
+    let no_headers = std::collections::BTreeMap::new();
     for location in locations {
-        let Some(document) = client.json(&location).await? else {
-            continue;
+        let document = match client.answer(&location, &no_headers).await? {
+            MetadataAnswer::Document(document) => document,
+            // An issuer may redirect to its OpenID document. Try only the
+            // remaining well-known locations in the specified order.
+            MetadataAnswer::Missing | MetadataAnswer::Redirect => continue,
+            MetadataAnswer::Unauthorized => {
+                return Err(AuthorizationDiscoveryError::ResourceMetadataUnavailable);
+            }
         };
         // The first document an issuer publishes is its answer; a malformed or
         // mismatched one disqualifies the issuer rather than inviting more probes.

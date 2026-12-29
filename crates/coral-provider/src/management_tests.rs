@@ -88,7 +88,7 @@ async fn stale_etag_preconditions_abort_lifecycle_and_configuration_changes() {
         .unwrap()
         .skip_search();
     let current = providers
-        .inspect_providers(&owner, &scope)
+        .listed_providers(&owner, &scope)
         .await
         .unwrap()
         .into_iter()
@@ -230,7 +230,7 @@ async fn stale_etag_preconditions_abort_lifecycle_and_configuration_changes() {
         .skip_search();
     assert_eq!(regenerated.outcome(), ProviderPublicationOutcome::Succeeded);
     let after = providers
-        .inspect_providers(&owner, &scope)
+        .listed_providers(&owner, &scope)
         .await
         .unwrap()
         .into_iter()
@@ -261,8 +261,6 @@ async fn stale_etag_preconditions_abort_lifecycle_and_configuration_changes() {
         .unwrap()
         .skip_search();
 }
-
-coral_test_support::provider_setup_fixtures!(crate);
 
 #[tokio::test]
 #[expect(
@@ -321,7 +319,7 @@ async fn provider_and_catalog_inspection_require_current_workspace_access() {
     for actor in [&owner, &member] {
         assert_eq!(
             providers
-                .inspect_providers(actor, workspace.id())
+                .listed_providers(actor, workspace.id())
                 .await
                 .unwrap(),
             std::slice::from_ref(&provider)
@@ -335,9 +333,15 @@ async fn provider_and_catalog_inspection_require_current_workspace_access() {
         );
         assert_eq!(
             providers
-                .inspect_catalog_page(actor, workspace.id(), provider.id(), None, 10)
+                .inspect_catalog_page(
+                    actor,
+                    workspace.id(),
+                    provider.id(),
+                    &coral_test_support::page_request(None, 10),
+                )
                 .await
                 .unwrap()
+                .items
                 .len(),
             1
         );
@@ -358,7 +362,7 @@ async fn provider_and_catalog_inspection_require_current_workspace_access() {
     // An Organization Owner without a Membership is as much a stranger as any non-Member.
     for actor in [&stranger, &administrator] {
         assert!(matches!(
-            providers.inspect_providers(actor, workspace.id()).await,
+            providers.listed_providers(actor, workspace.id()).await,
             Err(Error::Workspace(coral_workspace::Error::WorkspaceNotFound))
         ));
         assert!(matches!(
@@ -369,7 +373,12 @@ async fn provider_and_catalog_inspection_require_current_workspace_access() {
         ));
         assert!(matches!(
             providers
-                .inspect_catalog_page(actor, workspace.id(), provider.id(), None, 10)
+                .inspect_catalog_page(
+                    actor,
+                    workspace.id(),
+                    provider.id(),
+                    &coral_test_support::page_request(None, 10),
+                )
                 .await,
             Err(Error::Workspace(coral_workspace::Error::WorkspaceNotFound))
         ));
@@ -384,7 +393,7 @@ async fn provider_and_catalog_inspection_require_current_workspace_access() {
         ));
     }
     assert!(matches!(
-        providers.inspect_providers(&member, other.id()).await,
+        providers.listed_providers(&member, other.id()).await,
         Err(Error::Workspace(_))
     ));
     assert!(matches!(
@@ -395,7 +404,12 @@ async fn provider_and_catalog_inspection_require_current_workspace_access() {
     ));
     assert!(matches!(
         providers
-            .inspect_catalog_page(&owner, other.id(), provider.id(), None, 10)
+            .inspect_catalog_page(
+                &owner,
+                other.id(),
+                provider.id(),
+                &coral_test_support::page_request(None, 10),
+            )
             .await,
         Err(Error::ProviderNotFound)
     ));
@@ -416,21 +430,19 @@ async fn provider_and_catalog_inspection_require_current_workspace_access() {
     );
     assert_eq!(
         providers
-            .inspect_catalog_page(&member, workspace.id(), provider.id(), None, 10)
+            .inspect_catalog_page(
+                &member,
+                workspace.id(),
+                provider.id(),
+                &coral_test_support::page_request(None, 10),
+            )
             .await
             .unwrap()
+            .items
             .len(),
         1
     );
-    coral_workspace::OrganizationModule::new(db.database())
-        .set_enabled(
-            &change_context(administrator, 11, 'b'),
-            member.user_id(),
-            &IfMatch::any(),
-            false,
-        )
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&db.database(), member.user_id(), true).await;
     assert!(matches!(
         providers
             .inspect_provider(&member, workspace.id(), provider.id())
@@ -439,7 +451,12 @@ async fn provider_and_catalog_inspection_require_current_workspace_access() {
     ));
     assert!(matches!(
         providers
-            .inspect_catalog_page(&member, workspace.id(), provider.id(), None, 10)
+            .inspect_catalog_page(
+                &member,
+                workspace.id(),
+                provider.id(),
+                &coral_test_support::page_request(None, 10),
+            )
             .await,
         Err(Error::Workspace(_))
     ));
@@ -532,8 +549,9 @@ async fn an_owner_reads_a_providers_configuration_by_namespace() {
             kind: coral_catalog::ProviderSetupInputKind::OpenApi,
         }
     );
+    assert_eq!(inspected.configuration.display_name, "Forecasts");
     assert_eq!(
-        inspected.servers,
+        inspected.configuration.servers,
         std::collections::BTreeMap::from([(
             "#/servers".to_owned(),
             coral_catalog::ServerSelection::Declared {
@@ -543,11 +561,11 @@ async fn an_owner_reads_a_providers_configuration_by_namespace() {
         )])
     );
     assert_eq!(
-        inspected.authentication,
-        coral_catalog::AuthenticationConfiguration::None
+        inspected.configuration.authentication,
+        Some(coral_catalog::AuthenticationConfiguration::None)
     );
-    assert!(inspected.request_headers.is_empty());
-    assert!(inspected.credential_fields.is_empty());
+    assert!(inspected.configuration.request_headers.is_empty());
+    assert!(inspected.configuration.credential_fields.is_empty());
 
     let not_found: fn(&Error) -> bool = |error| matches!(error, Error::ProviderNotFound);
     let not_an_owner: fn(&Error) -> bool = |error| {
@@ -875,7 +893,7 @@ async fn an_owner_sets_and_removes_a_providers_icon_that_members_read() {
     );
     assert_eq!(
         providers
-            .inspect_providers(&member, workspace.id())
+            .listed_providers(&member, workspace.id())
             .await
             .unwrap()
             .into_iter()
@@ -994,4 +1012,85 @@ async fn an_owner_sets_and_removes_a_providers_icon_that_members_read() {
         .unwrap();
     assert_eq!(again, removed, "removing no icon writes nothing");
     assert_eq!(events().await.len(), before + 2);
+}
+
+#[tokio::test]
+async fn inspect_catalog_page_sends_as_many_statements_for_twelve_tools_as_for_two() {
+    async fn catalog_sent(tool_count: usize) -> (usize, u64) {
+        let paths = (0..tool_count)
+            .map(|index| {
+                format!(
+                    r#""/items/{index:02}":{{"get":{{"operationId":"item{index:02}","responses":{{"200":{{"description":"Item"}}}}}}}}"#
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let doc = crate::OpenApiDocument::parse(&format!(
+            r#"{{"openapi":"3.1.0","info":{{"title":"Items","version":"1"}},"servers":[{{"url":"https://items.example.test"}}],"paths":{{{paths}}}}}"#
+        ))
+        .unwrap();
+        let (db, workspaces, providers) = test_modules().await;
+        let owner =
+            organization_user(db.database(), "user:catalog-page", OrganizationRole::Owner).await;
+        let workspace = workspaces
+            .create(
+                &change_context(owner.clone(), 1, '1'),
+                WorkspaceDisplayName::parse("Catalog page").unwrap(),
+            )
+            .await
+            .unwrap();
+        let setup = providers
+            .prepare_openapi_fixture(&change_context(owner.clone(), 2, '2'), workspace.id(), doc)
+            .await
+            .unwrap();
+        let provider = providers
+            .publish_workspace_provider(
+                &change_context(owner.clone(), 3, '3'),
+                WorkspaceProviderPublicationRequest::new(
+                    ManagementRequestId::parse("10000000-0000-4000-8000-000000000099").unwrap(),
+                    workspace.id().clone(),
+                    setup.id().clone(),
+                    ProviderNamespace::parse("items").unwrap(),
+                    CredentialRoute::None,
+                ),
+            )
+            .await
+            .unwrap()
+            .skip_search()
+            .published_provider()
+            .cloned()
+            .unwrap();
+        let before = db.statements_sent();
+        let page = providers
+            .inspect_catalog_page(
+                &owner,
+                workspace.id(),
+                provider.id(),
+                &coral_test_support::page_request(None, 20),
+            )
+            .await
+            .unwrap();
+        let sent = db.statements_sent() - before;
+        let paged = coral_test_support::read_pages(3, |request| {
+            let (providers, owner, workspace, provider) = (
+                providers.clone(),
+                owner.clone(),
+                workspace.id().clone(),
+                provider.id().clone(),
+            );
+            async move {
+                providers
+                    .inspect_catalog_page(&owner, &workspace, &provider, &request)
+                    .await
+            }
+        })
+        .await;
+        assert_eq!(paged.into_iter().flatten().collect::<Vec<_>>(), page.items);
+        (page.items.len(), sent)
+    }
+
+    let (few_rows, few_sent) = catalog_sent(2).await;
+    let (many_rows, many_sent) = catalog_sent(12).await;
+    assert_eq!((few_rows, many_rows), (2, 12));
+    assert_eq!(few_sent, many_sent);
 }

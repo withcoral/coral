@@ -1,5 +1,3 @@
-import { routePath } from '@/routing/routemap'
-
 /**
  * The same headers [`markAuthResponsePrivate`] applies, for a route that
  * declares them rather than being handed a response to mark.
@@ -14,7 +12,7 @@ export function authPrivateHeaders(): Headers {
 }
 
 export function loginLocationForUrl(url: URL): string {
-  return `${routePath('login')}?returnTo=${encodeURIComponent(`${url.pathname}${url.search}`)}`
+  return `/login?returnTo=${encodeURIComponent(`${url.pathname}${url.search}`)}`
 }
 
 export function markAuthResponsePrivate(response: Response): Response {

@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite'
 import { useState } from 'react'
 import { createRoutesStub } from 'react-router'
 import { expect, screen, userEvent, waitFor, within } from 'storybook/test'
+import { press } from '@/wax/storybook/browser'
 import type { UsageDataView } from './types'
 import { UsageDataPage } from './usage-data-page'
 
@@ -183,7 +184,7 @@ export const Sharing: Story = {
     const toggle = canvas.getByRole('switch', { name: 'Share anonymous usage data' })
     await userEvent.click(toggle)
     await expect(toggle).not.toBeChecked()
-    await expect(canvas.getByText('Coral sends no usage data while sharing is off.')).toBeVisible()
+    await expect(canvas.getByText('No usage data is sent while sharing is off.')).toBeVisible()
   },
 }
 
@@ -208,7 +209,7 @@ export const TurnedOffByDoNotTrack: Story = {
     // The tooltip renders outside the canvas, apart from the reason kept for screen readers.
     await waitFor(() => {
       const popup = screen
-        .getAllByText('You cannot turn on sharing while DO_NOT_TRACK is set on your computer.')
+        .getAllByText('Sharing is disabled because DO_NOT_TRACK is set on your computer.')
         .find((element) => !canvasElement.contains(element))
       expect(popup).toBeVisible()
     })
@@ -228,12 +229,14 @@ export const TurnedOffByCoralDisableUsageData: Story = {
     },
   },
   play: async ({ canvasElement }) => {
-    const reason =
-      'You cannot turn on sharing while CORAL_DISABLE_USAGE_DATA is set on this server.'
+    const reason = 'Sharing is disabled because CORAL_DISABLE_USAGE_DATA is set on this server.'
     const toggle = within(canvasElement).getByRole('switch', { name: 'Share anonymous usage data' })
     const wrapper = toggle.closest<HTMLElement>('[tabindex="0"]')!
+    // Focus opens the reason only when it matches :focus-visible. After another story's real
+    // mouse click, the focus that userEvent.tab() moves does not match it in Chromium; a real
+    // Tab's does.
     for (let step = 0; step < 10 && document.activeElement !== wrapper; step++)
-      await userEvent.tab()
+      if (!(await press('{Tab}'))) await userEvent.tab()
     await expect(wrapper).toHaveFocus()
     // The popover renders outside the canvas, apart from the reason kept for screen readers.
     await waitFor(() => {
@@ -256,7 +259,7 @@ export const TurnedOffForAnUnknownReason: Story = {
     await userEvent.pointer({ keys: '[TouchA]', target: toggle })
     await waitFor(() => {
       const popup = screen
-        .getAllByText('You cannot turn on sharing for your computer.')
+        .getAllByText('Sharing is disabled on your computer.')
         .find((element) => !canvasElement.contains(element))
       expect(popup).toBeVisible()
     })

@@ -4,19 +4,18 @@ status: accepted
 
 # Desktop hosts Reef as a loopback server
 
-Desktop runs Reef's bundled server in an Electron utility process on `127.0.0.1` with auth disabled, and its window
-loads that URL. Reef runs exactly as it does in Docker and local mode, with no Desktop marker, preload or bridge.
-Desktop is a supervisor and holds no product logic.
+Coral Desktop runs Reef's bundled server in an Electron utility process on `127.0.0.1` with auth disabled, and loads
+that URL directly in its window. Reef ships one build for every deployment with no Desktop marker, preload or bridge;
+Desktop is purely a supervisor with no product logic.
 
-Rejected: keeping the earlier `coral-app://` scheme, which rendered Reef in the Electron main process. It rewrote CSP,
-set `process.env` per request, passed Desktop-only headers, exempted Origin-less POSTs from the Origin check and copied
-Reef's dependencies by hand. Each was a request path or packaging step that no other deployment tested.
+Rejected: the former `coral-app://` custom scheme rendered in Electron's main process, which required Desktop-only
+headers, CSP/Origin workarounds and manual dependency packaging untested by other deployments.
 
 ## Consequences
 
-- **Any local process can reach Reef** as the local Organization Owner, as in local mode. React Router derives the
-  origin from `Host`, so a DNS-rebinding page would pass the Origin check. Reef therefore answers 421 unless `Host` names
-  its own loopback listener. Do not remove that check while auth can be disabled.
-- **Links open in the system browser.** Run Status Page links are built on Reef's own URL, and Desktop keeps Reef's
-  port across launches so they stay valid. Do not reintroduce a bridge that pulls links into the window.
-- **Provider consent leaves the window** for the system browser, because Chromium applies `form-action` to redirects.
+- **DNS-rebinding protection.** Because auth is disabled on loopback and React Router derives origin from `Host`, Reef
+  returns `421` unless `Host` matches its own loopback listener; do not remove this check while auth can be disabled.
+- **External browser handoffs.** Run Status Page links (preserved via a stable Reef port across launches) and Provider
+  consent redirects open in the system browser rather than through a Desktop bridge.
+- **Native notifications.** Desktop reads current notifications over a guarded loopback Reef stream without any Desktop
+  branching in Reef ([ADR 0048](0048-coral-notifies-a-user-of-a-required-action-outside-mcp-and-the-notification-only-opens-reef.md)).

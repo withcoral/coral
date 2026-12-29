@@ -13,7 +13,7 @@ const START: i64 = 1_000 * SECOND;
 
 /// The gauges' one point each: the Runs waiting, the oldest wait in
 /// seconds, and the Runs held.
-fn gauges(capture: &MetricCapture) -> [f64; 3] {
+pub(super) fn gauges(capture: &MetricCapture) -> [f64; 3] {
     [
         "coral.run.waiting",
         "coral.run.waiting.age",
@@ -40,7 +40,7 @@ async fn the_queue_gauges_move_by_the_runs_that_wait_and_the_runs_held() {
 
     fixture.clock.next.store(START, Ordering::SeqCst);
     let mut accepted = Vec::new();
-    for _ in 0..8 {
+    for _ in 0..7 {
         let run = runs
             .start(&principal, &workspace_id, submission("return 1;"))
             .await
@@ -48,16 +48,7 @@ async fn the_queue_gauges_move_by_the_runs_that_wait_and_the_runs_held() {
         accepted.push(run.run_id().clone());
         fixture.clock.next.fetch_add(SECOND, Ordering::SeqCst);
     }
-    let [
-        _,
-        started,
-        ended,
-        oldest_waiting,
-        _,
-        _,
-        older_release,
-        newest,
-    ] = <[_; 8]>::try_from(accepted).unwrap();
+    let [_, started, ended, oldest_waiting, _, _, newest] = <[_; 7]>::try_from(accepted).unwrap();
     // The three oldest are taken, the second and third start, and the
     // third ends.
     take(runs).await;
@@ -71,18 +62,6 @@ async fn the_queue_gauges_move_by_the_runs_that_wait_and_the_runs_held() {
         .await
         .expect("cancel a started Run");
     wait_for_terminal(runs, &principal, &workspace_id, &ended).await;
-    // An older release started this one and released its worker claim
-    // when it recorded the Run's interruption: no Run Executor holds it.
-    assert_eq!(
-        fixture
-            .inject_fault(&format!(
-                "UPDATE program_run_records SET execution_claim_id = 'an-older-release', \
-                 execution_started_at_unix_nanos = accepted_at_unix_nanos \
-                 WHERE id = '{older_release}'"
-            ))
-            .await,
-        1
-    );
     // The newest ends before any take.
     runs.cancel(&principal, &workspace_id, &newest, &immediate(None, 1))
         .await
@@ -99,7 +78,7 @@ async fn the_queue_gauges_move_by_the_runs_that_wait_and_the_runs_held() {
     assert_eq!(
         (now_waiting - waiting, now_held - held),
         (3.0, 2.0),
-        "ended Runs and an older release's Run count nowhere"
+        "ended Runs count nowhere"
     );
     assert_eq!(now_age, age(START + 10 * SECOND).as_secs_f64());
 
@@ -142,4 +121,59 @@ async fn the_queue_read_sends_the_statements_of_few_runs_for_many() {
     let [(few, few_held), (many, many_held)] = <[_; 2]>::try_from(sent).unwrap();
     assert_eq!(few, many);
     assert_eq!(many_held - few_held, 1, "each pass read the take before it");
+}
+
+/// Catches: a started `running` Run without a `run_executor_kind` decoding
+/// cleanly once the pre-`v1.11.0` shims retire, or a retained terminal Run
+/// from before `v1.11.0` failing to decode without one.
+#[tokio::test]
+async fn a_started_run_without_a_run_executor_decodes_only_once_terminal() {
+    let fixture = TestModules::new(Arc::new(ImmediateEngine)).await;
+    let runs = &fixture.runs;
+    let (workspace_id, principal) = fixture.user_scope("user:legacy-kind", "Legacy kind").await;
+    let mut started = Vec::new();
+    for _ in 0..2 {
+        let run = runs
+            .start(&principal, &workspace_id, submission("return 1;"))
+            .await
+            .expect("accept a Run");
+        let run_id = run.run_id().clone();
+        let claim = take(runs).await;
+        let mut stream = Scripted::open(runs, &run_id.to_string(), &claim);
+        stream.start().await;
+        drop(stream);
+        started.push(run_id);
+    }
+    let [running, terminal] = <[_; 2]>::try_from(started).unwrap();
+    runs.cancel(&principal, &workspace_id, &terminal, &immediate(None, 1))
+        .await
+        .expect("cancel a started Run");
+    wait_for_terminal(runs, &principal, &workspace_id, &terminal).await;
+    assert_eq!(
+        fixture
+            .inject_fault(
+                "UPDATE program_run_records \
+                 SET run_executor_kind = NULL, taken_at_unix_nanos = NULL"
+            )
+            .await,
+        2
+    );
+
+    let retained = runs
+        .observe(&principal, &workspace_id, &terminal, &immediate(None, 1))
+        .await
+        .expect("a retained pre-v1.11.0 terminal Run still decodes");
+    assert_eq!(retained.state(), RunState::Canceled);
+    assert_eq!(
+        fixture
+            .run_record(&workspace_id, &terminal)
+            .await
+            .run_executor_kind,
+        None
+    );
+
+    let corrupt = runs
+        .observe(&principal, &workspace_id, &running, &immediate(None, 1))
+        .await;
+    assert!(matches!(corrupt, Err(Error::CorruptData(_))), "{corrupt:?}");
 }

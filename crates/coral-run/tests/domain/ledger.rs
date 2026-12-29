@@ -1,9 +1,11 @@
-//! The Run Ledger head and the chunk-commit predicate (ADR 0018, contract
-//! lines 1, 2, 4 and 5), on a Run no worker touches.
+//! The Run Ledger head and the chunk-commit predicate (ADR 0027), on a Run no
+//! worker touches.
 use super::*;
 
 use super::run_streams::take;
-use crate::run_repository::{Chunk, NewEvent, commit_chunk, find_exact_in_transaction};
+use crate::run_repository::{
+    Chunk, NewEvent, PendingEventKind, commit_chunk, find_exact_in_transaction,
+};
 
 /// A staged Run, and the claim of its take when `taken`.
 async fn arranged_run(
@@ -37,7 +39,6 @@ async fn a_chunk_built_on_a_stale_claim_matches_no_row_and_changes_nothing() {
     for (label, taken, chunk_claim) in cases {
         let (workspace_id, run_id, _claim) = arranged_run(&fixture, label, taken).await;
         let before = fixture.run_record(&workspace_id, &run_id).await;
-        let counter_before = fixture.compatibility_counter(&workspace_id, &run_id).await;
         let events_before = fixture.events_after(&workspace_id, &run_id, 0).await;
 
         let mut transaction = fixture.database.begin().await.expect("begin");
@@ -45,11 +46,9 @@ async fn a_chunk_built_on_a_stale_claim_matches_no_row_and_changes_nothing() {
             .await
             .expect("read")
             .expect("Run exists");
+        let stale = PendingEventKind::Logged(ProgramLogLevel::Info, "stale".into(), None);
         let chunk = Chunk::new(&run, chunk_claim, 2_000)
-            .event(
-                NewEvent::Logged(ProgramLogLevel::Info, "stale", None),
-                2_000,
-            )
+            .event(NewEvent::Pending(&stale), 2_000)
             .output_bytes(5);
         let rejected = commit_chunk(&mut transaction, chunk).await;
         assert!(
@@ -71,11 +70,6 @@ async fn a_chunk_built_on_a_stale_claim_matches_no_row_and_changes_nothing() {
             events_before,
             "{label}: no Event landed"
         );
-        assert_eq!(
-            fixture.compatibility_counter(&workspace_id, &run_id).await,
-            counter_before,
-            "{label}: the previous release's counter is unchanged"
-        );
     }
 }
 
@@ -90,16 +84,15 @@ async fn a_chunk_built_on_a_stale_head_matches_no_row_and_changes_nothing() {
         .await
         .expect("read")
         .expect("Run exists");
+    let one = PendingEventKind::Logged(ProgramLogLevel::Info, "one".into(), None);
     commit_chunk(
         &mut transaction,
-        Chunk::new(&run, claim, 2_000)
-            .event(NewEvent::Logged(ProgramLogLevel::Info, "one", None), 2_000),
+        Chunk::new(&run, claim, 2_000).event(NewEvent::Pending(&one), 2_000),
     )
     .await
     .expect("the first chunk commits");
     transaction.commit().await.expect("commit");
     let before = fixture.run_record(&workspace_id, &run_id).await;
-    let counter_before = fixture.compatibility_counter(&workspace_id, &run_id).await;
     let events_before = fixture.events_after(&workspace_id, &run_id, 0).await;
     assert_eq!(before.chunk_sequence, 1);
 
@@ -109,12 +102,10 @@ async fn a_chunk_built_on_a_stale_head_matches_no_row_and_changes_nothing() {
             .await
             .expect("read")
             .expect("Run exists");
+        let stale = PendingEventKind::Logged(ProgramLogLevel::Info, "stale".into(), None);
         let chunk = Chunk::new(&run, claim, 2_000)
             .built_on_head(stale_head)
-            .event(
-                NewEvent::Logged(ProgramLogLevel::Info, "stale", None),
-                3_000,
-            )
+            .event(NewEvent::Pending(&stale), 3_000)
             .output_bytes(before.accumulated_output_bytes + 5);
         let rejected = commit_chunk(&mut transaction, chunk).await;
         assert!(
@@ -136,11 +127,6 @@ async fn a_chunk_built_on_a_stale_head_matches_no_row_and_changes_nothing() {
             events_before,
             "head {stale_head}: no Event landed"
         );
-        assert_eq!(
-            fixture.compatibility_counter(&workspace_id, &run_id).await,
-            counter_before,
-            "head {stale_head}: the previous release's counter is unchanged"
-        );
     }
 }
 
@@ -151,7 +137,6 @@ async fn a_chunk_of_n_events_moves_the_head_once_and_lands_prefix_complete() {
     let fixture = TestModules::new(Arc::new(ImmediateEngine)).await;
     let (workspace_id, run_id, claim) = arranged_run(&fixture, "chunk", true).await;
     let before = fixture.run_record(&workspace_id, &run_id).await;
-    let counter_before = fixture.compatibility_counter(&workspace_id, &run_id).await;
     let last_commit_at = async || {
         crate::run_repository::last_commit_at(&fixture.database, &workspace_id, &run_id)
             .await
@@ -164,11 +149,12 @@ async fn a_chunk_of_n_events_moves_the_head_once_and_lands_prefix_complete() {
         .await
         .expect("read")
         .expect("Run exists");
+    let log = PendingEventKind::Logged(ProgramLogLevel::Info, "chunk".into(), None);
     let mut chunk = Chunk::new(&run, claim.as_deref(), 2_000)
         .output_bytes(run.accumulated_output_bytes + 5 * EVENTS);
     for index in 0..events {
         chunk = chunk.event(
-            NewEvent::Logged(ProgramLogLevel::Info, "chunk", None),
+            NewEvent::Pending(&log),
             2_000 + i64::try_from(index).expect("index"),
         );
     }
@@ -202,12 +188,6 @@ async fn a_chunk_of_n_events_moves_the_head_once_and_lands_prefix_complete() {
         last_commit_at().await,
         Some(2_000),
         "the chunk records its commit time"
-    );
-    // The previous release numbers its Events from this counter during a
-    // rolling update, so the chunk moves it by exactly its Event count.
-    assert_eq!(
-        fixture.compatibility_counter(&workspace_id, &run_id).await - counter_before,
-        i64::try_from(EVENTS).expect("a small chunk")
     );
     let landed = fixture
         .events_after(&workspace_id, &run_id, last_sequence(&before))
@@ -244,10 +224,10 @@ async fn writers_racing_on_one_head_land_once_and_the_rest_write_nothing() {
         tokio::spawn(async move {
             barrier.wait().await;
             let mut transaction = fixture.database.begin().await.expect("begin");
+            let race = PendingEventKind::Logged(ProgramLogLevel::Info, "race".into(), None);
             let written = commit_chunk(
                 &mut transaction,
-                Chunk::new(&before, claim.as_deref(), 2_000)
-                    .event(NewEvent::Logged(ProgramLogLevel::Info, "race", None), 2_000),
+                Chunk::new(&before, claim.as_deref(), 2_000).event(NewEvent::Pending(&race), 2_000),
             )
             .await;
             if written.is_ok() {
@@ -320,7 +300,6 @@ async fn no_chunk_lands_after_run_ended() {
     transaction.commit().await.expect("commit");
     let ended = fixture.run_record(&workspace_id, &run_id).await;
     assert_eq!(ended.state, RunState::Succeeded);
-    let counter_ended = fixture.compatibility_counter(&workspace_id, &run_id).await;
     let events_before = fixture.events_after(&workspace_id, &run_id, 0).await;
 
     // A chunk built on the ended Run's own head and claim: nothing stale about
@@ -330,10 +309,11 @@ async fn no_chunk_lands_after_run_ended() {
         .await
         .expect("read")
         .expect("Run exists");
+    let late = PendingEventKind::Logged(ProgramLogLevel::Info, "late".into(), None);
     let rejected = commit_chunk(
         &mut transaction,
         Chunk::new(&run, run.execution_claim_id.as_deref(), 2_000)
-            .event(NewEvent::Logged(ProgramLogLevel::Info, "late", None), 3_000),
+            .event(NewEvent::Pending(&late), 3_000),
     )
     .await;
     assert!(matches!(rejected, Err(Error::RunEnded)), "{rejected:?}");
@@ -346,9 +326,5 @@ async fn no_chunk_lands_after_run_ended() {
     assert_eq!(
         fixture.events_after(&workspace_id, &run_id, 0).await,
         events_before
-    );
-    assert_eq!(
-        fixture.compatibility_counter(&workspace_id, &run_id).await,
-        counter_ended
     );
 }

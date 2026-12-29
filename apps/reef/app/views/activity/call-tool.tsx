@@ -1,16 +1,12 @@
 import { createContext, useContext, type ReactNode } from 'react'
 import { toolOwner } from '@/lib/call-root'
-import type { ProviderLogo } from '@/views/providers/types'
+import type { ProviderView } from '@/views/providers/types'
 import { Logo, type LogoIcons } from '@/wax/components/logo'
-import { ToolName } from '@/wax/components/tool-name'
+import { ToolName, type ToolNameProps } from '@/wax/components/tool-name'
 import * as styles from './call-tool.css'
 
 /** A provider of the workspace, as a call under its Call Root names its tool. */
-export interface ProviderMark {
-  callRoot: string
-  displayName: string
-  icons?: ProviderLogo
-}
+export type ProviderMark = Pick<ProviderView, 'callRoot' | 'displayName' | 'icons'>
 
 /** The workspace's providers. Without them, every call names its tool by its full Call Path. */
 export const ProviderMarksContext = createContext<readonly ProviderMark[]>([])
@@ -36,7 +32,7 @@ export function CallTool({
   /** What stands for the tool's name, such as one with a Find's matches marked. */
   children?: ReactNode
   callPath: string
-  size?: 'default' | 'small'
+  size?: ToolNameProps['size']
   showTitle?: boolean
 }) {
   const owner = useToolOwner(callPath)

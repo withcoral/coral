@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Coral needs you</title>
+    <title>Action needed · Coral</title>
     <style>
       :root {
         color-scheme: light dark;
@@ -317,7 +317,7 @@
         // with no height reads as a broken app. So a result with no entry
         // for this person says so.
         if (listed !== null && actions.length === 0) {
-          root.append(element("p", "empty", "No request is waiting for you."));
+          root.append(element("p", "empty", "Nothing needs your attention right now."));
         }
         for (const action of actions) {
           const connection = action.kind === "account_connection";
@@ -334,8 +334,8 @@
               ? `Connect your ${provider} account`
               : "Connect your account"
             : provider
-              ? `Approve a ${provider} call`
-              : "Approve a tool call";
+              ? `Approve ${provider} tool call`
+              : "Approve tool call";
           text.append(element("h1", "", title));
 
           // Each card names the waiting Tool where one Tool waits.
@@ -394,7 +394,7 @@
         if (opened) return;
         const card = button.closest("article");
         if (card.querySelector(".address")) return;
-        const address = element("p", "address", "Open this address in your browser:");
+        const address = element("p", "address", "Open this link in your browser:");
         const link = element("a", "", url);
         link.href = url;
         link.target = "_blank";

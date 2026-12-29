@@ -9,6 +9,11 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+# Safe policy-domain Administrative Lifecycle Event inspection for domain and
+# cross-crate contract tests. Dev-dependencies enable this; production crates never do.
+test-fixtures = []
+
 [dependencies]
 coral-agent-model.workspace = true
 coral-catalog.workspace = true

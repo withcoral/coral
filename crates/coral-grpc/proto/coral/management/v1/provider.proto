@@ -921,9 +921,8 @@ message CreateProviderSetupRequest {
     // Update only: reuse the exact current catalog input without network discovery.
     google.protobuf.Empty current = 8;
   }
-  // Obsolete initial credential input. Nonempty values are rejected.
-  // Use AuthorizeProviderSetup after configuration confirmation instead.
-  string discovery_credential = 6;
+  reserved 6;
+  reserved "discovery_credential";
   // Existing Provider whose saved configuration pre-fills Update review.
   string provider = 7;
 }

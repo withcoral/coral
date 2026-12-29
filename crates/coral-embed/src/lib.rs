@@ -1,8 +1,8 @@
 //! Turns text into a vector with the embedding model that ADR 0035 picks.
 //!
 //! [`MANIFEST`] is the model and how Universal Search uses it, compiled into
-//! the binary. [`ModelRevision`] is the digest of the model and inference
-//! fields alone; [`EmbedderRevision`] adds the index text shape. [`check_cpu`]
+//! the binary. [`EmbedderRevision`] is the digest of the model, inference
+//! fields, and index text shape. [`check_cpu`]
 //! tells whether this CPU meets the floor below which the vector side stays
 //! off.
 //!
@@ -27,7 +27,6 @@ pub use files::{
     ModelState, SYSTEM_MODELS_DIR, UnreadableModelFile, models_dirs, state_models_dir,
 };
 pub use manifest::{
-    EmbedderRevision, IndexText, MANIFEST, Manifest, Merge, ModelFile, ModelRevision, Pooling,
-    QueryText,
+    EmbedderRevision, IndexText, MANIFEST, Manifest, Merge, ModelFile, Pooling, QueryText,
 };
 pub use model::{Embed, EmbedError, LoadError, Model};

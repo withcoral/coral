@@ -86,7 +86,10 @@ describe('release signing', () => {
   })
 
   it('leaves the Linux AppImage unsigned', () => {
-    expect(createConfig(RELEASE_ENV.linux, 'linux').forceCodeSigning).toBe(false)
+    const config = createConfig(RELEASE_ENV.linux, 'linux')
+    expect(config.forceCodeSigning).toBe(false)
+    expect(config.linux?.icon).toBe('resources/icons/icon.png')
+    expect(config.deb).toBeUndefined()
   })
 
   it.each([

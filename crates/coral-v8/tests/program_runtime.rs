@@ -28,6 +28,10 @@ fn compilation_deadline() -> std::time::Instant {
     std::time::Instant::now() + coral_test_support::TEST_COMPILATION_TIMEOUT
 }
 
+fn final_value(output: &coral_v8::ExecutionOutput) -> serde_json::Value {
+    serde_json::from_str(output.final_value_json().expect("value")).expect("JSON")
+}
+
 fn linked_source(path: &[&str], source: &str) -> LinkedToolSource {
     LinkedToolSource::private(
         path.iter().map(|segment| (*segment).to_string()).collect(),
@@ -926,6 +930,54 @@ fn private_tool_authoring_types_the_coral_host_root() {
 }
 
 #[test]
+fn private_tool_authoring_projects_inline_tool_error_to_json() {
+    let compiler =
+        ProgramCompiler::new(IsolateLimits::default(), CompilerRole::Run).expect("start compiler");
+    let serialized = compiler
+        .prepare_authored_tool(
+            compilation_deadline(),
+            r"
+        export default async function inspectFailure() {
+            try {
+                await coral.providers.tracker.issues.get({});
+                return null;
+            } catch (error) {
+                if (error instanceof coral.ToolError) {
+                    return error.toJSON();
+                }
+                throw error;
+            }
+        }
+        ",
+        )
+        .expect("inline ToolError.toJSON() return type projects without leaking coral.*");
+    assert_eq!(
+        serialized
+            .diagnostics()
+            .iter()
+            .map(|diagnostic| (diagnostic.code(), diagnostic.message()))
+            .collect::<Vec<_>>(),
+        []
+    );
+    let declaration = serialized.declaration();
+    assert!(
+        !declaration.contains("coral."),
+        "declaration must stay self-contained: {declaration}"
+    );
+    for field in [
+        "name: string",
+        "message: string",
+        "code: string",
+        "status?: number",
+    ] {
+        assert!(
+            declaration.contains(field),
+            "missing {field} in declaration: {declaration}"
+        );
+    }
+}
+
+#[test]
 fn declaration_projection_uses_resolved_public_instance_types() {
     let compiler =
         ProgramCompiler::new(IsolateLimits::default(), CompilerRole::Run).expect("start compiler");
@@ -1426,18 +1478,41 @@ impl ProgramHost for RejectingToolHost {
 
 /// Rejects every call with one complete upstream outcome.
 struct UpstreamRejectingHost {
+    code: String,
+    message: String,
     outcome_json: String,
+    emissions: Mutex<Vec<String>>,
 }
 
 impl UpstreamRejectingHost {
     fn new(outcome: &serde_json::Value) -> Arc<Self> {
+        Self::with_rejection(
+            "error_response",
+            "The upstream service returned an error",
+            outcome,
+        )
+    }
+
+    fn with_rejection(code: &str, message: &str, outcome: &serde_json::Value) -> Arc<Self> {
         Arc::new(Self {
+            code: code.to_string(),
+            message: message.to_string(),
             outcome_json: outcome.to_string(),
+            emissions: Mutex::new(Vec::new()),
         })
     }
 }
 
 impl ProgramHost for UpstreamRejectingHost {
+    fn perform(
+        self: Arc<Self>,
+        _call_path: String,
+        _arguments_json: String,
+        _location: Option<AuthoredLocation>,
+    ) -> coral_v8::PermitFuture {
+        support::permit_at_once(support::host_calls(self))
+    }
+
     fn invoke(
         self: Arc<Self>,
         _call_path: String,
@@ -1446,8 +1521,8 @@ impl ProgramHost for UpstreamRejectingHost {
     ) -> coral_v8::ToolFuture {
         Box::pin(async move {
             Err(ToolHostError::Upstream {
-                code: "error_response".into(),
-                message: "The upstream service returned an error".into(),
+                code: self.code.clone().into(),
+                message: self.message.clone().into(),
                 outcome_json: self.outcome_json.clone(),
             })
         })
@@ -1455,10 +1530,14 @@ impl ProgramHost for UpstreamRejectingHost {
 
     fn emit(
         &self,
-        _value_json: &str,
+        value_json: &str,
         _location: Option<AuthoredLocation>,
     ) -> Result<(), ProgramOutputHostError> {
-        Err(ProgramOutputHostError::Fatal)
+        self.emissions
+            .lock()
+            .map_err(|_poisoned| ProgramOutputHostError::Fatal)?
+            .push(value_json.to_string());
+        Ok(())
     }
 
     fn log(
@@ -1510,8 +1589,7 @@ fn an_upstream_tool_error_carries_its_outcome_read_only() {
         )
         .expect("a caught upstream error lets the Program finish");
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(output.final_value_json().expect("value"))
-            .expect("JSON"),
+        final_value(&output),
         serde_json::json!({
             "isToolError": true,
             "code": "error_response",
@@ -1598,6 +1676,340 @@ fn an_uncaught_error_response_retains_its_status_and_a_bounded_body() {
     assert!(tool.body_truncated);
     assert!(body.len() <= 1024, "{}", body.len());
     assert!(body.starts_with("\"é"));
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one table of every upstream ToolError message preview shape and bound"
+)]
+fn upstream_tool_error_message_formats_status_and_bounded_preview() {
+    let program = ProgramCompiler::new(IsolateLimits::default(), CompilerRole::Run)
+        .expect("compiler")
+        .compile(
+            compilation_deadline(),
+            r#"
+            try {
+                await coral.providers.weather.getForecast();
+                return "unexpected resolution";
+            } catch (error) {
+                return { message: error.message, text: String(error) };
+            }
+            "#,
+        )
+        .expect("compile");
+
+    let binary =
+        coral_value::binary_value(b"secret-binary-bytes", "image/png", 1024).expect("binary");
+    let binary_base64 = binary
+        .get("data")
+        .and_then(serde_json::Value::as_str)
+        .expect("base64")
+        .to_string();
+    let exact_256 = "a".repeat(256);
+    let over_256 = "a".repeat(257);
+    let over_256_expected = format!("{}…", "a".repeat(253));
+    let multibyte_2 = "é".repeat(129);
+    let multibyte_2_expected = format!("{}…", "é".repeat(126));
+    let multibyte_4 = format!("{}😀x", "a".repeat(252));
+    let multibyte_4_expected = format!("{}…", "a".repeat(252));
+    let mcp_first_long = format!("{}😀😀", "a".repeat(250));
+    let mcp_first_long_expected = format!("{}…", "a".repeat(250));
+
+    let upstream_error = "The upstream service returned an error";
+    let error_case = |label, outcome, suffix: &str| {
+        (
+            label,
+            "error_response",
+            upstream_error,
+            outcome,
+            format!("{upstream_error}{suffix}"),
+        )
+    };
+    let cases = vec![
+        error_case(
+            "http json error",
+            serde_json::json!({
+                "status": 400,
+                "data": {"error": "bad query"},
+                "metadata": {"kind": "http", "mediaType": "application/json"},
+            }),
+            r#" (HTTP 400): {"error":"bad query"}"#,
+        ),
+        error_case(
+            "http json array with number and boolean",
+            serde_json::json!({
+                "status": 422,
+                "data": [1, false, "invalid"],
+                "metadata": {"kind": "http", "mediaType": "application/json"},
+            }),
+            r#" (HTTP 422): [1,false,"invalid"]"#,
+        ),
+        error_case(
+            "http trailing alternating control and space trims without truncating",
+            serde_json::json!({
+                "status": 400,
+                "data": format!("{exact_256}{}", "\n ".repeat(512)),
+                "metadata": {"kind": "http", "mediaType": "text/plain"},
+            }),
+            &format!(" (HTTP 400): {exact_256}"),
+        ),
+        error_case(
+            "http null body omits preview",
+            serde_json::json!({
+                "status": 404,
+                "data": null,
+                "metadata": {"kind": "http"},
+            }),
+            " (HTTP 404)",
+        ),
+        error_case(
+            "http plain text collapses control chars and line separators",
+            serde_json::json!({
+                "status": 500,
+                "data": "  line1\r\n\0\tline2\u{2028}line3\u{2029}  ",
+                "metadata": {"kind": "http", "mediaType": "text/plain"},
+            }),
+            " (HTTP 500): line1 line2 line3",
+        ),
+        error_case(
+            "http whitespace and control only plain text omits preview",
+            serde_json::json!({
+                "status": 400,
+                "data": " \t\r\n\0 ",
+                "metadata": {"kind": "http", "mediaType": "text/plain"},
+            }),
+            " (HTTP 400)",
+        ),
+        error_case(
+            "http binary body summarizes metadata without base64",
+            serde_json::json!({
+                "status": 415,
+                "data": binary,
+                "metadata": {"kind": "http", "mediaType": "image/png"},
+            }),
+            " (HTTP 415): [binary image/png, 19 bytes]",
+        ),
+        error_case(
+            "mcp content joins text and embedded resource text and skips binary blocks",
+            serde_json::json!({
+                "data": {
+                    "isError": true,
+                    "content": [
+                        {"type": "image", "data": "c2VjcmV0LWltYWdl", "mimeType": "image/png"},
+                        {"type": "audio", "data": "c2VjcmV0LWF1ZGlv", "mimeType": "audio/wav"},
+                        {"type": "resource", "resource": {"uri": "file:///blob", "blob": "c2VjcmV0LWJsb2I="}},
+                        {"type": "text", "text": "first\n\0part"},
+                        {"type": "text", "text": "   \t  "},
+                        {"type": "resource", "resource": {"uri": "file:///msg", "text": "second part"}},
+                    ],
+                },
+                "metadata": {"kind": "mcp"},
+            }),
+            ": first part second part",
+        ),
+        error_case(
+            "mcp falls back to structuredContent when content has no text",
+            serde_json::json!({
+                "data": {
+                    "isError": true,
+                    "content": [
+                        {"type": "image", "data": "c2VjcmV0LWltYWdl", "mimeType": "image/png"},
+                        {"type": "text", "text": "   "},
+                    ],
+                    "structuredContent": {"reason": "quota", "limit": 5},
+                },
+                "metadata": {"kind": "mcp"},
+            }),
+            r#": {"reason":"quota","limit":5}"#,
+        ),
+        error_case(
+            "mcp empty content and null structuredContent omits preview",
+            serde_json::json!({
+                "data": {"isError": true, "content": [], "structuredContent": null},
+                "metadata": {"kind": "mcp"},
+            }),
+            "",
+        ),
+        (
+            "undeclared response falls back to decodeDiagnostics when data is empty",
+            "undeclared_response",
+            "The upstream service returned an undeclared response",
+            serde_json::json!({
+                "status": 204,
+                "data": null,
+                "metadata": {
+                    "kind": "http",
+                    "decodeDiagnostics": [
+                        {"code": "unexpected_status", "message": "status 204 is not declared"},
+                    ],
+                },
+            }),
+            "The upstream service returned an undeclared response (HTTP 204): status 204 is not declared"
+                .to_string(),
+        ),
+        (
+            "undecodable response joins decodeDiagnostics when data is empty",
+            "undecodable_response",
+            "The upstream response body could not be decoded",
+            serde_json::json!({
+                "status": 200,
+                "data": null,
+                "metadata": {
+                    "kind": "http",
+                    "decodeDiagnostics": [
+                        {"code": "malformed_content_type", "message": "Content-Type header is malformed"},
+                        {"code": "unsupported_charset", "message": "charset iso-9999 is unsupported"},
+                    ],
+                },
+            }),
+            "The upstream response body could not be decoded (HTTP 200): Content-Type header is malformed; charset iso-9999 is unsupported"
+                .to_string(),
+        ),
+        (
+            "undecodable response prefers non-empty data over decodeDiagnostics",
+            "undecodable_response",
+            "The upstream response body could not be decoded",
+            serde_json::json!({
+                "status": 200,
+                "data": "<html>oops</html>",
+                "metadata": {
+                    "kind": "http",
+                    "decodeDiagnostics": [
+                        {"code": "malformed_body", "message": "expected JSON"},
+                    ],
+                },
+            }),
+            "The upstream response body could not be decoded (HTTP 200): <html>oops</html>"
+                .to_string(),
+        ),
+        error_case(
+            "error_response does not fall back to decodeDiagnostics",
+            serde_json::json!({
+                "status": 404,
+                "data": null,
+                "metadata": {
+                    "kind": "http",
+                    "decodeDiagnostics": [
+                        {"code": "extra", "message": "ignored on error_response"},
+                    ],
+                },
+            }),
+            " (HTTP 404)",
+        ),
+        error_case(
+            "exact 256-byte preview is not truncated",
+            serde_json::json!({"status": 400, "data": exact_256, "metadata": {"kind": "http"}}),
+            &format!(" (HTTP 400): {exact_256}"),
+        ),
+        error_case(
+            "257-byte preview truncates to 256 UTF-8 bytes with ellipsis",
+            serde_json::json!({"status": 400, "data": over_256, "metadata": {"kind": "http"}}),
+            &format!(" (HTTP 400): {over_256_expected}"),
+        ),
+        error_case(
+            "2-byte UTF-8 preview truncates on character boundary",
+            serde_json::json!({"status": 400, "data": multibyte_2, "metadata": {"kind": "http"}}),
+            &format!(" (HTTP 400): {multibyte_2_expected}"),
+        ),
+        error_case(
+            "4-byte UTF-8 preview truncates before split scalar",
+            serde_json::json!({"status": 400, "data": multibyte_4, "metadata": {"kind": "http"}}),
+            &format!(" (HTTP 400): {multibyte_4_expected}"),
+        ),
+        error_case(
+            "multi-block mcp truncation stops after first overflow without middle ellipsis",
+            serde_json::json!({
+                "data": {
+                    "isError": true,
+                    "content": [
+                        {"type": "text", "text": mcp_first_long},
+                        {"type": "text", "text": "tail"},
+                    ],
+                },
+                "metadata": {"kind": "mcp"},
+            }),
+            &format!(": {mcp_first_long_expected}"),
+        ),
+    ];
+
+    let executor = ProgramExecutor::new(IsolateLimits::default());
+    for (label, code, base_message, outcome, expected_message) in cases {
+        let output = executor
+            .execute_with_host(
+                &program,
+                UpstreamRejectingHost::with_rejection(code, base_message, &outcome),
+            )
+            .unwrap_or_else(|error| panic!("{label}: expected handled error, got {error}"));
+        let value = final_value(&output);
+        let actual_message = value
+            .get("message")
+            .and_then(serde_json::Value::as_str)
+            .expect("message");
+        assert_eq!(actual_message, expected_message, "{label}");
+        assert_eq!(
+            value.get("text").and_then(serde_json::Value::as_str),
+            Some(format!("ToolError: {expected_message}").as_str()),
+            "{label}"
+        );
+        assert!(
+            !actual_message.contains(&binary_base64),
+            "{label}: binary base64 leaked into message"
+        );
+        assert!(
+            !actual_message.contains("c2VjcmV0"),
+            "{label}: MCP base64 leaked into message"
+        );
+        assert!(
+            !actual_message.contains('\0'),
+            "{label}: NUL byte leaked into message"
+        );
+    }
+}
+
+#[test]
+fn upstream_tool_error_message_does_not_inject_authored_stack_frames() {
+    let program = ProgramCompiler::new(IsolateLimits::default(), CompilerRole::Run)
+        .expect("compiler")
+        .compile(
+            compilation_deadline(),
+            "const ok = 1;\nvoid ok;\nawait coral.providers.weather.getForecast();",
+        )
+        .expect("compile");
+    let error = ProgramExecutor::new(IsolateLimits::default())
+        .execute_with_host(
+            &program,
+            UpstreamRejectingHost::new(&serde_json::json!({
+                "status": 400,
+                "data": "bad input program.js:1:1\nat program.js:1:1",
+                "metadata": {"kind": "http", "mediaType": "text/plain"},
+            })),
+        )
+        .expect_err("an uncaught upstream error fails the Program");
+    let Error::ProgramRejected(error) = error else {
+        panic!("{error}");
+    };
+    assert_eq!(
+        error.message,
+        "The upstream service returned an error (HTTP 400): bad input program.js:1:1 at program.js:1:1"
+    );
+    let [frame] = error.frames.as_slice() else {
+        panic!(
+            "upstream text must not inject fake frames: {:?}",
+            error.frames
+        );
+    };
+    assert_eq!(frame.source, "Program");
+    assert_eq!(frame.line, 3);
+    let retained = serde_json::to_value(&*error).expect("encode retained error");
+    let tool = retained
+        .get("tool")
+        .cloned()
+        .map(serde_json::from_value::<PreviousReleaseToolFields>)
+        .expect("trusted Tool fields")
+        .unwrap_or_else(|decode| panic!("an older Coral reads {retained}: {decode}"));
+    assert_eq!(tool.code, "error_response");
+    assert_eq!(tool.status, Some(400));
 }
 
 struct FatalToolHost;
@@ -1790,15 +2202,14 @@ fn rejected_tool_host_failure_is_catchable() {
         .expect("durable host rejection remains catchable");
 
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(output.final_value_json().expect("value"))
-            .expect("JSON"),
+        final_value(&output),
         serde_json::json!({
             "isError": true,
             "isToolError": true,
             "name": "ToolError",
             "code": "upstream_incomplete",
             "message": "durable Tool failure",
-            "serialized": "{}",
+            "serialized": r#"{"name":"ToolError","message":"durable Tool failure","code":"upstream_incomplete"}"#,
             "fields": ["code", "message", "stack"],
             "constructible": false,
         })
@@ -1835,11 +2246,274 @@ fn tool_error_preserves_optional_trace_and_resists_program_replacement() {
         .execute_with_host(&program, Arc::new(RejectingToolHost))
         .expect("handled");
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(output.final_value_json().expect("value"))
-            .expect("JSON"),
+        final_value(&output),
         serde_json::json!({
             "name": "ToolError", "isToolError": true, "code": "upstream_incomplete",
-            "traceId": "0123456789abcdef0123456789abcdef", "serialized": "{}"
+            "traceId": "0123456789abcdef0123456789abcdef",
+            "serialized": r#"{"name":"ToolError","message":"durable Tool failure","code":"upstream_incomplete","traceId":"0123456789abcdef0123456789abcdef"}"#
+        })
+    );
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies enumerability, toJSON field order, emit, return, and encodeData together"
+)]
+fn tool_error_enumerable_fields_and_to_json_serialize_across_all_channels() {
+    let compiler =
+        ProgramCompiler::new(IsolateLimits::default(), CompilerRole::Run).expect("compiler");
+    let echo = linked_source(
+        &["debug", "echo"],
+        "export default function echo(input: { payload: unknown }) { return input.payload; }",
+    );
+    let inspect_program = compiler
+        .compile_linked(
+            compilation_deadline(),
+            r#"
+            try {
+                await coral.providers.weather.getForecast();
+                return "unexpected resolution";
+            } catch (error) {
+                if (!(error instanceof coral.ToolError)) throw error;
+                const descriptors = Object.fromEntries(
+                    Object.getOwnPropertyNames(error).map((name) => {
+                        const d = Object.getOwnPropertyDescriptor(error, name)!;
+                        return [name, { enumerable: d.enumerable, writable: d.writable, configurable: d.configurable }];
+                    })
+                );
+                await coral.emit(error);
+                const echoed = await coral.private.debug.echo({ payload: error.toJSON() });
+                return {
+                    keys: Object.keys(error),
+                    ownNames: Object.getOwnPropertyNames(error).sort(),
+                    descriptors,
+                    stringified: JSON.stringify(error),
+                    jsonKeys: Object.keys(error.toJSON()),
+                    echoed,
+                };
+            }
+            "#,
+            &[echo],
+        )
+        .expect("compile inspect");
+    let return_error_program = compiler
+        .compile(
+            compilation_deadline(),
+            r"
+            try {
+                await coral.providers.weather.getForecast();
+            } catch (error) {
+                return error;
+            }
+            ",
+        )
+        .expect("compile return error");
+
+    let executor = ProgramExecutor::new(IsolateLimits::default());
+    let inspect = |outcome: &serde_json::Value,
+                   expected_keys: &[&str],
+                   expected_own_names: &[&str],
+                   expected_json_keys: &[&str],
+                   expected_json: &str| {
+        let host = UpstreamRejectingHost::new(outcome);
+        let output = executor
+            .execute_with_host(&inspect_program, host.clone())
+            .expect("handled upstream error");
+        let value = final_value(&output);
+        assert_eq!(value.get("keys"), Some(&serde_json::json!(expected_keys)));
+        assert_eq!(
+            value.get("ownNames"),
+            Some(&serde_json::json!(expected_own_names))
+        );
+        assert_eq!(
+            value.get("stringified").and_then(serde_json::Value::as_str),
+            Some(expected_json)
+        );
+        assert_eq!(
+            value.get("jsonKeys"),
+            Some(&serde_json::json!(expected_json_keys))
+        );
+        assert_eq!(
+            value.get("echoed"),
+            Some(&serde_json::from_str::<serde_json::Value>(expected_json).expect("expected JSON"))
+        );
+        assert_eq!(
+            *host.emissions.lock().expect("emissions"),
+            vec![expected_json.to_string()]
+        );
+        value
+    };
+
+    let http_outcome = serde_json::json!({
+        "status": 400,
+        "data": {"error": "bad query"},
+        "metadata": {"kind": "http", "mediaType": "application/json"},
+    });
+    let expected_http_json = r#"{"name":"ToolError","message":"The upstream service returned an error (HTTP 400): {\"error\":\"bad query\"}","code":"error_response","status":400,"data":{"error":"bad query"},"metadata":{"kind":"http","mediaType":"application/json"}}"#;
+
+    let value = inspect(
+        &http_outcome,
+        &["code", "status", "data", "metadata"],
+        &["code", "data", "message", "metadata", "stack", "status"],
+        &["name", "message", "code", "status", "data", "metadata"],
+        expected_http_json,
+    );
+    let descriptors = value.get("descriptors").expect("descriptors");
+    for field in ["code", "status", "data", "metadata"] {
+        assert_eq!(
+            descriptors.get(field),
+            Some(&serde_json::json!({
+                "enumerable": true,
+                "writable": false,
+                "configurable": false,
+            })),
+            "descriptor for {field}"
+        );
+    }
+    assert_eq!(
+        descriptors
+            .get("message")
+            .and_then(|field| field.get("enumerable")),
+        Some(&serde_json::json!(false))
+    );
+    assert_eq!(
+        descriptors
+            .get("stack")
+            .and_then(|field| field.get("enumerable")),
+        Some(&serde_json::json!(false))
+    );
+
+    // Top-level `return error` serializes through `JSON.stringify` as the Final Value.
+    let returned = executor
+        .execute_with_host(
+            &return_error_program,
+            UpstreamRejectingHost::new(&http_outcome),
+        )
+        .expect("returned error");
+    assert_eq!(returned.final_value_json(), Some(expected_http_json));
+
+    // MCP outcome omits `status` from both enumerable keys and `toJSON()`.
+    let mcp_outcome = serde_json::json!({
+        "data": {"isError": true, "content": [{"type": "text", "text": "invalid query"}]},
+        "metadata": {"kind": "mcp"},
+    });
+    let expected_mcp_json = r#"{"name":"ToolError","message":"The upstream service returned an error: invalid query","code":"error_response","data":{"isError":true,"content":[{"type":"text","text":"invalid query"}]},"metadata":{"kind":"mcp"}}"#;
+    inspect(
+        &mcp_outcome,
+        &["code", "data", "metadata"],
+        &["code", "data", "message", "metadata", "stack"],
+        &["name", "message", "code", "data", "metadata"],
+        expected_mcp_json,
+    );
+
+    // `tool_not_found` exposes enumerable `suggestions` and includes them in `toJSON()`.
+    let not_found_program = compiler
+        .compile(
+            compilation_deadline(),
+            r"
+            try {
+                await coral.providers.notion.retrievePage({});
+            } catch (error) {
+                return {
+                    keys: Object.keys(error),
+                    serialized: JSON.stringify(error),
+                };
+            }
+            ",
+        )
+        .expect("compile not_found");
+    let output = executor
+        .execute_with_host(&not_found_program, Arc::new(RejectingToolHost))
+        .expect("handled not_found");
+    let value = final_value(&output);
+    assert_eq!(
+        value.get("keys"),
+        Some(&serde_json::json!(["code", "suggestions"]))
+    );
+    assert_eq!(
+        value.get("serialized").and_then(serde_json::Value::as_str),
+        Some(
+            r#"{"name":"ToolError","message":"Tool Call Path was not found","code":"tool_not_found","suggestions":["coral.providers.notion.retrieveAPage","coral.providers.notion.updatePage"]}"#
+        )
+    );
+}
+
+#[test]
+fn tool_error_to_json_rejects_foreign_receivers_and_resists_prototype_pollution() {
+    let program = ProgramCompiler::new(IsolateLimits::default(), CompilerRole::Run)
+        .expect("compiler")
+        .compile(
+            compilation_deadline(),
+            r#"
+            const toJSON = coral.ToolError.prototype.toJSON;
+            const protoFrozen = Object.isFrozen(coral.ToolError.prototype);
+            const methodFrozen = Object.isFrozen(toJSON);
+            let realError: any;
+            try { await coral.providers.weather.getForecast(); } catch (e) { realError = e; }
+            const rejectedForeign = [
+                {}, Object.create(coral.ToolError.prototype), new Error("plain"),
+                null, undefined, 42, new Proxy(realError, {}),
+            ].map((receiver) => {
+                try { toJSON.call(receiver); return "accepted"; }
+                catch (err) { return err instanceof TypeError ? "TypeError" : String(err); }
+            });
+            for (const key of ["name", "message", "code", "traceId", "suggestions", "status", "data", "metadata"]) {
+                Object.defineProperty(Object.prototype, key, {
+                    get() { return "polluted-" + key; },
+                    set() { throw new Error("setter hijacked: " + key); },
+                    configurable: true,
+                });
+            }
+            Object.defineProperty(Object.prototype, "enumerable", { __proto__: null, value: false, configurable: true });
+            Object.defineProperty(Object.prototype, "get", {
+                __proto__: null,
+                value() { throw new Error("descriptor get hijacked"); },
+                configurable: true,
+            });
+            (globalThis as any).WeakSet = function () { throw new Error("replaced WeakSet"); };
+            WeakSet.prototype.add = () => { throw new Error("replaced add"); };
+            WeakSet.prototype.has = () => false;
+            (Object as any).hasOwn = () => false;
+            Object.defineProperties = () => { throw new Error("replaced defineProperties"); };
+            Array.prototype[Symbol.iterator] = () => { throw new Error("replaced iterator"); };
+            let secondError: any;
+            try { await coral.providers.weather.getForecast(); } catch (e) { secondError = e; }
+            const serializedSecond = JSON.stringify(secondError);
+            const plainProtoIsObject = Object.getPrototypeOf(toJSON.call(secondError)) === Object.prototype;
+            Object.defineProperty(secondError, "name", { __proto__: null, value: 123, configurable: true });
+            Object.defineProperty(secondError, "message", { __proto__: null, value: 456, configurable: true });
+            return {
+                protoFrozen,
+                methodFrozen,
+                rejectedForeign,
+                serializedSecond,
+                plainProtoIsObject,
+                fallbackSerialized: JSON.stringify(secondError),
+            };
+            "#,
+        )
+        .expect("compile tamper probe");
+
+    let mcp_outcome = serde_json::json!({
+        "data": {"isError": true, "content": [{"type": "text", "text": "denied"}]},
+        "metadata": {"kind": "mcp"},
+    });
+    let output = ProgramExecutor::new(IsolateLimits::default())
+        .execute_with_host(&program, UpstreamRejectingHost::new(&mcp_outcome))
+        .expect("tamper probe runs cleanly");
+    assert_eq!(
+        final_value(&output),
+        serde_json::json!({
+            "protoFrozen": true,
+            "methodFrozen": true,
+            "rejectedForeign": [
+                "TypeError", "TypeError", "TypeError", "TypeError",
+                "TypeError", "TypeError", "TypeError",
+            ],
+            "serializedSecond": r#"{"name":"ToolError","message":"The upstream service returned an error: denied","code":"error_response","data":{"isError":true,"content":[{"type":"text","text":"denied"}]},"metadata":{"kind":"mcp"}}"#,
+            "plainProtoIsObject": true,
+            "fallbackSerialized": r#"{"name":"ToolError","message":"","code":"error_response","data":{"isError":true,"content":[{"type":"text","text":"denied"}]},"metadata":{"kind":"mcp"}}"#,
         })
     );
 }
@@ -1885,8 +2559,7 @@ fn a_tool_not_found_error_carries_the_suggested_paths() {
         .execute_with_host(&program, Arc::new(RejectingToolHost))
         .expect("handled");
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(output.final_value_json().expect("value"))
-            .expect("JSON"),
+        final_value(&output),
         serde_json::json!({
             "code": "tool_not_found",
             "suggestions": [
@@ -2424,14 +3097,25 @@ fn run_linked_with_recording_host(
     source: &str,
     linked_tools: &[LinkedToolSource],
 ) -> (Option<String>, Arc<RecordingHost>) {
-    let program = ProgramCompiler::new(IsolateLimits::default(), CompilerRole::Run)
-        .expect("start compiler")
+    let compiler =
+        ProgramCompiler::new(IsolateLimits::default(), CompilerRole::Run).expect("start compiler");
+    let executor = ProgramExecutor::new(IsolateLimits::default());
+    run_linked_on(&compiler, &executor, source, linked_tools)
+}
+
+fn run_linked_on(
+    compiler: &ProgramCompiler,
+    executor: &ProgramExecutor,
+    source: &str,
+    linked_tools: &[LinkedToolSource],
+) -> (Option<String>, Arc<RecordingHost>) {
+    let program = compiler
         .compile_linked(compilation_deadline(), source, linked_tools)
         .expect("compile output probe");
     let host = RecordingHost::new(
         coral_value::ValueLimits::new(1024, HOST_BYTES, 1024, 1024).expect("limits"),
     );
-    let output = ProgramExecutor::new(IsolateLimits::default())
+    let output = executor
         .execute_with_host(&program, host.clone())
         .expect("execute output probe");
     (output.final_value_json().map(str::to_string), host)
@@ -2480,23 +3164,23 @@ fn in_private_tool(path: &str, line: u32, column: u32) -> Option<AuthoredLocatio
 #[test]
 #[expect(
     clippy::too_many_lines,
-    reason = "one table of every call-site shape the location rule covers"
+    reason = "one shared compiler and executor verify all authored call-site shapes and terminators"
 )]
 fn host_calls_carry_the_authored_location_of_each_call() {
-    let helpers = linked_source(
-        &["debug", "fetch"],
-        "console.info(\"linked\");\n\nexport default async function fetch({ id }: { id: number }) {\n    return coral.providers.demo.getItem({ id });\n}",
-    );
-    // (Program, Private Tools, every host call in arrival order)
-    #[expect(clippy::type_complexity, reason = "one readable table of cases")]
-    let cases: Vec<(
-        &str,
+    type LocationCase<'a> = (
+        &'a str,
+        &'a str,
         Vec<LinkedToolSource>,
-        Vec<(&str, Option<AuthoredLocation>)>,
-    )> = vec![
-        // One call per line: the column is the called name, after type syntax
-        // that TypeScript removes.
+        Vec<(&'a str, Option<AuthoredLocation>)>,
+    );
+    let compiler =
+        ProgramCompiler::new(IsolateLimits::default(), CompilerRole::Run).expect("start compiler");
+    let executor = ProgramExecutor::new(IsolateLimits::default());
+
+    let cases: Vec<LocationCase<'_>> = vec![
+        // 1.1 Program-only call sites
         (
+            "stripped TS types and mixed calls",
             "const label: string = \"x\";\nawait coral.emit({ label });\nconsole.warn(label);\nawait coral.providers.demo.getItem({});",
             vec![],
             vec![
@@ -2505,15 +3189,14 @@ fn host_calls_carry_the_authored_location_of_each_call() {
                 ("invoke", at(4, 28)),
             ],
         ),
-        // The same call site in a loop records the same location each time.
         (
+            "repeated call in loop",
             "for (let index: number = 0; index < 3; index += 1) {\n    console.log(index);\n}",
             vec![],
             vec![("log", at(2, 13)), ("log", at(2, 13)), ("log", at(2, 13))],
         ),
-        // Parallel calls through a helper record the helper's call site, and
-        // each Promise.all member keeps its own invocation.
         (
+            "parallel helper calls and same-line sequential calls",
             "async function one(id: number): Promise<unknown> {\n    return coral.providers.demo.getItem({ id });\n}\nawait Promise.all([one(1), one(2)]);\nawait coral.providers.demo.getItem({}); await coral.providers.demo.getItem({});",
             vec![],
             vec![
@@ -2523,32 +3206,77 @@ fn host_calls_carry_the_authored_location_of_each_call() {
                 ("invoke", at(5, 68)),
             ],
         ),
-        // After an await, the continuation keeps its own call site.
         (
+            "continuation after await",
             "await Promise.resolve();\n  coral.emit(1);",
             vec![],
             vec![("emit", at(2, 9))],
         ),
-        // UTF-16 code units: the astral character before the call counts as two.
         (
+            "UTF-16 astral character column counting",
             "const s = \"\u{1F600}\"; console.log(s);",
             vec![],
             vec![("log", at(1, 25))],
         ),
-        // A call inside a Private Tool names that Private Tool's source,
-        // including its top-level initialization before the Program body.
         (
+            "binding passed to builtin forEach",
+            "\n[1].forEach(console.log);",
+            vec![],
+            vec![("log", at(2, 5))],
+        ),
+        (
+            "binding called with no authored frame on stack",
+            "await Promise.resolve(\"x\").then(console.log);\nawait Promise.resolve(2).then(coral.emit);",
+            vec![],
+            vec![("log", None), ("emit", None)],
+        ),
+        // 1.2 ECMAScript line terminators in Programs
+        (
+            "CRLF counts as one line break",
+            "console.log(1);\r\nconsole.log(2);",
+            vec![],
+            vec![("log", at(1, 9)), ("log", at(2, 9))],
+        ),
+        (
+            "lone CR ends a line",
+            "console.log(1);\rconsole.log(2);",
+            vec![],
+            vec![("log", at(1, 9)), ("log", at(2, 9))],
+        ),
+        (
+            "LS and PS end lines",
+            "console.log(1);\u{2028}console.log(2);\u{2029}console.log(3);",
+            vec![],
+            vec![("log", at(1, 9)), ("log", at(2, 9)), ("log", at(3, 9))],
+        ),
+        (
+            "LS inside string literal ends a line",
+            "const s = \"a\u{2028}b\"; console.log(s);\nconsole.log(s);",
+            vec![],
+            vec![("log", at(2, 13)), ("log", at(3, 9))],
+        ),
+        (
+            "trailing CR at end of Program",
+            "console.debug(1); console.error(2);\r",
+            vec![],
+            vec![("log", at(1, 9)), ("log", at(1, 27))],
+        ),
+        // 1.3 Private Tools and Shared Tools
+        (
+            "Private Tool top-level init and body invoke",
             "\nawait coral.private.debug.fetch({ id: 7 });",
-            vec![helpers],
+            vec![linked_source(
+                &["debug", "fetch"],
+                "console.info(\"linked\");\n\nexport default async function fetch({ id }: { id: number }) {\n    return coral.providers.demo.getItem({ id });\n}",
+            )],
             vec![
                 ("log", in_private_tool("debug.fetch", 1, 9)),
                 ("perform", at(2, 27)),
                 ("invoke", in_private_tool("debug.fetch", 4, 33)),
             ],
         ),
-        // A call inside a Shared Tool names that Shared Tool's source, never
-        // the caller's.
         (
+            "Shared Tool body invoke",
             "\nawait coral.shared.mail.remind({ id: 7 });",
             vec![shared_source(
                 &["mail", "remind"],
@@ -2559,36 +3287,13 @@ fn host_calls_carry_the_authored_location_of_each_call() {
                 ("invoke", in_shared_tool("mail.remind", 2, 33)),
             ],
         ),
-        // Lines follow ECMAScript line terminators: CRLF counts once, and a lone
-        // CR, U+2028 or U+2029 ends a line, even inside a string literal.
         (
-            "console.log(1);\r\nconsole.log(2);",
-            vec![],
-            vec![("log", at(1, 9)), ("log", at(2, 9))],
-        ),
-        (
-            "console.log(1);\rconsole.log(2);",
-            vec![],
-            vec![("log", at(1, 9)), ("log", at(2, 9))],
-        ),
-        (
-            "console.log(1);\u{2028}console.log(2);\u{2029}console.log(3);",
-            vec![],
-            vec![("log", at(1, 9)), ("log", at(2, 9)), ("log", at(3, 9))],
-        ),
-        (
-            "const s = \"a\u{2028}b\"; console.log(s);\nconsole.log(s);",
-            vec![],
-            vec![("log", at(2, 13)), ("log", at(3, 9))],
-        ),
-        (
+            "mixed CRLF, CR, and PS in Program and Private Tool",
             "coral.private.debug.mixed();\r\nconsole.log(0);",
             vec![linked_source(
                 &["debug", "mixed"],
                 "console.info(1);\rexport default function mixed() {\r\n    console.warn(\"a\u{2029}b\");\r}",
             )],
-            // The body runs once the call is permitted, after the Program's
-            // next line.
             vec![
                 ("log", in_private_tool("debug.mixed", 1, 9)),
                 ("perform", at(1, 21)),
@@ -2596,10 +3301,8 @@ fn host_calls_carry_the_authored_location_of_each_call() {
                 ("log", in_private_tool("debug.mixed", 3, 13)),
             ],
         ),
-        // Private Tool lines follow the same terminators. A private line the
-        // linker writes after a lone CR, U+2028 or U+2029 adds no line of its own
-        // to the authored count.
         (
+            "lone CR, LS, and PS in Private Tool",
             "coral.private.terminators.lone()",
             vec![linked_source(
                 &["terminators", "lone"],
@@ -2612,6 +3315,7 @@ fn host_calls_carry_the_authored_location_of_each_call() {
             ],
         ),
         (
+            "export clause with LS, PS, and CR",
             "coral.private.terminators.clause()",
             vec![linked_source(
                 &["terminators", "clause"],
@@ -2623,20 +3327,8 @@ fn host_calls_carry_the_authored_location_of_each_call() {
                 ("log", in_private_tool("terminators.clause", 4, 27)),
             ],
         ),
-        // A trailing CR ends the last authored line; nothing maps past it.
         (
-            "console.debug(1); console.error(2);\r",
-            vec![],
-            vec![("log", at(1, 9)), ("log", at(1, 27))],
-        ),
-        // A binding passed to a builtin records the authored call into the builtin.
-        (
-            "\n[1].forEach(console.log);",
-            vec![],
-            vec![("log", at(2, 5))],
-        ),
-        // Calls inside Private Tool source without semicolons keep their lines.
-        (
+            "semicolon-free async arrow Private Tool",
             "await coral.private.locations.notify()",
             vec![linked_source(
                 &["locations", "notify"],
@@ -2649,6 +3341,7 @@ fn host_calls_carry_the_authored_location_of_each_call() {
             ],
         ),
         (
+            "named function and double semicolon",
             "coral.private.locations.named()",
             vec![linked_source(
                 &["locations", "named"],
@@ -2661,6 +3354,7 @@ fn host_calls_carry_the_authored_location_of_each_call() {
             ],
         ),
         (
+            "multiple Private Tools: implicit arrow, comments, class",
             "coral.private.locations.implicit(); coral.private.locations.guarded({ flag: true }); coral.private.locations.boxed()",
             vec![
                 linked_source(
@@ -2685,9 +3379,8 @@ fn host_calls_carry_the_authored_location_of_each_call() {
                 ("log", in_private_tool("locations.boxed", 5, 32)),
             ],
         ),
-        // A template or regular expression earlier on the line cannot shift a
-        // later call's column.
         (
+            "template literal, regex, and leading semicolon",
             "coral.private.locations.lexical()",
             vec![linked_source(
                 &["locations", "lexical"],
@@ -2702,6 +3395,7 @@ fn host_calls_carry_the_authored_location_of_each_call() {
             ],
         ),
         (
+            "JSDoc comment, template, and regex",
             "coral.private.locations.documented({ value: `${1}` })",
             vec![linked_source(
                 &["locations", "documented"],
@@ -2712,9 +3406,8 @@ fn host_calls_carry_the_authored_location_of_each_call() {
                 ("log", in_private_tool("locations.documented", 3, 11)),
             ],
         ),
-        // A trailing comma later in a Private Tool statement leaves every
-        // earlier call in it mapped.
         (
+            "trailing comma in call",
             "coral.private.locations.reprinted()",
             vec![linked_source(
                 &["locations", "reprinted"],
@@ -2725,132 +3418,90 @@ fn host_calls_carry_the_authored_location_of_each_call() {
                 ("log", in_private_tool("locations.reprinted", 2, 11)),
             ],
         ),
-        // Export syntax spread over lines and comments leaves later lines in place.
         (
-            "coral.private.locations.multiline()",
-            vec![linked_source(
-                &["locations", "multiline"],
-                "export /* keyword */ default\n  // the function\n  async () => {\n    console.log('multiline')\n  }",
-            )],
+            "grouped export, generator, shebang, hygiene, CRLF template, and parallel Private Tools",
+            "await coral.private.locations.multiline();\n\
+             await coral.private.locations.generated();\n\
+             await coral.private.locations.initialized();\n\
+             await coral.private.locations.clause();\n\
+             await coral.private.locations.shebang();\n\
+             await coral.private.locations.hygiene();\n\
+             await coral.private.locations.agen();\n\
+             await coral.private.locations.removals();\n\
+             await coral.private.locations.template();\n\
+             await coral.private.locations.parallel();",
             vec![
-                ("perform", at(1, 25)),
-                ("log", in_private_tool("locations.multiline", 4, 13)),
+                linked_source(
+                    &["locations", "multiline"],
+                    "export /* keyword */ default\n  // the function\n  async () => {\n    console.log('multiline')\n  }",
+                ),
+                linked_source(
+                    &["locations", "generated"],
+                    "function* gen() { console.log('gen'); yield 1 }\nexport default () => gen().next().value",
+                ),
+                linked_source(
+                    &["locations", "initialized"],
+                    "export default (console.log('init'), () => {})",
+                ),
+                linked_source(
+                    &["locations", "clause"],
+                    "console.info('first')\nexport {}\n(() => console.log('second'))()\nconst clause = () => {}\nexport { clause as default }",
+                ),
+                linked_source(
+                    &["locations", "shebang"],
+                    "#!/usr/bin/env coral\n'use strict'\nexport default () => console.log('shebang')",
+                ),
+                linked_source(
+                    &["locations", "hygiene"],
+                    "const \\u005f_coralLinkedToolDefaultExport_1 = 1\nexport default () => console.log(__coralLinkedToolDefaultExport_1)",
+                ),
+                linked_source(
+                    &["locations", "agen"],
+                    "async function* gen() { console.log('agen'); yield 1 }\nexport default async () => (await gen().next()).value",
+                ),
+                linked_source(
+                    &["locations", "removals"],
+                    "const one = () => console.log('one'); export {}; export { one as default }; console.info('tail')",
+                ),
+                linked_source(
+                    &["locations", "template"],
+                    "export default () => {\r\n  const s = `\u{1F600}\r\n${1}`; console.log(s)\r\n}",
+                ),
+                linked_source(
+                    &["locations", "parallel"],
+                    "export default async () => {\n  for (const id of [1, 2]) console.log(id)\n  await Promise.all([coral.providers.demo.getItem({}), coral.providers.demo.getItem({})])\n}",
+                ),
             ],
-        ),
-        (
-            "coral.private.locations.generated()",
-            vec![linked_source(
-                &["locations", "generated"],
-                "function* gen() { console.log('gen'); yield 1 }\nexport default () => gen().next().value",
-            )],
-            vec![
-                ("perform", at(1, 25)),
-                ("log", in_private_tool("locations.generated", 1, 27)),
-            ],
-        ),
-        // A call inside the default expression itself keeps its column.
-        (
-            "coral.private.locations.initialized()",
-            vec![linked_source(
-                &["locations", "initialized"],
-                "export default (console.log('init'), () => {})",
-            )],
             vec![
                 ("log", in_private_tool("locations.initialized", 1, 25)),
-                ("perform", at(1, 25)),
-            ],
-        ),
-        // A removed export clause still ends the statement before it.
-        (
-            "coral.private.locations.clause()",
-            vec![linked_source(
-                &["locations", "clause"],
-                "console.info('first')\nexport {}\n(() => console.log('second'))()\nconst clause = () => {}\nexport { clause as default }",
-            )],
-            vec![
                 ("log", in_private_tool("locations.clause", 1, 9)),
                 ("log", in_private_tool("locations.clause", 3, 16)),
-                ("perform", at(1, 25)),
-            ],
-        ),
-        (
-            "coral.private.locations.shebang()",
-            vec![linked_source(
-                &["locations", "shebang"],
-                "#!/usr/bin/env coral\n'use strict'\nexport default () => console.log('shebang')",
-            )],
-            vec![
-                ("perform", at(1, 25)),
-                ("log", in_private_tool("locations.shebang", 3, 30)),
-            ],
-        ),
-        // The private default name cannot collide with an authored binding,
-        // even one spelled with an escape.
-        (
-            "coral.private.locations.hygiene()",
-            vec![linked_source(
-                &["locations", "hygiene"],
-                "const \\u005f_coralLinkedToolDefaultExport_1 = 1\nexport default () => console.log(__coralLinkedToolDefaultExport_1)",
-            )],
-            vec![
-                ("perform", at(1, 25)),
-                ("log", in_private_tool("locations.hygiene", 2, 30)),
-            ],
-        ),
-        (
-            "await coral.private.locations.agen()",
-            vec![linked_source(
-                &["locations", "agen"],
-                "async function* gen() { console.log('agen'); yield 1 }\nexport default async () => (await gen().next()).value",
-            )],
-            vec![
-                ("perform", at(1, 31)),
-                ("log", in_private_tool("locations.agen", 1, 33)),
-            ],
-        ),
-        // Several export removals on one line keep the rest of the line in place.
-        (
-            "coral.private.locations.removals()",
-            vec![linked_source(
-                &["locations", "removals"],
-                "const one = () => console.log('one'); export {}; export { one as default }; console.info('tail')",
-            )],
-            vec![
                 ("log", in_private_tool("locations.removals", 1, 85)),
-                ("perform", at(1, 25)),
-                ("log", in_private_tool("locations.removals", 1, 27)),
-            ],
-        ),
-        (
-            "coral.private.locations.template()",
-            vec![linked_source(
-                &["locations", "template"],
-                "export default () => {\r\n  const s = `\u{1F600}\r\n${1}`; console.log(s)\r\n}",
-            )],
-            vec![
-                ("perform", at(1, 25)),
-                ("log", in_private_tool("locations.template", 3, 16)),
-            ],
-        ),
-        // Repeated and parallel calls inside a Private Tool keep their own
-        // call sites.
-        (
-            "await coral.private.locations.parallel()",
-            vec![linked_source(
-                &["locations", "parallel"],
-                "export default async () => {\n  for (const id of [1, 2]) console.log(id)\n  await Promise.all([coral.providers.demo.getItem({}), coral.providers.demo.getItem({})])\n}",
-            )],
-            vec![
                 ("perform", at(1, 31)),
+                ("log", in_private_tool("locations.multiline", 4, 13)),
+                ("perform", at(2, 31)),
+                ("log", in_private_tool("locations.generated", 1, 27)),
+                ("perform", at(3, 31)),
+                ("perform", at(4, 31)),
+                ("perform", at(5, 31)),
+                ("log", in_private_tool("locations.shebang", 3, 30)),
+                ("perform", at(6, 31)),
+                ("log", in_private_tool("locations.hygiene", 2, 30)),
+                ("perform", at(7, 31)),
+                ("log", in_private_tool("locations.agen", 1, 33)),
+                ("perform", at(8, 31)),
+                ("log", in_private_tool("locations.removals", 1, 27)),
+                ("perform", at(9, 31)),
+                ("log", in_private_tool("locations.template", 3, 16)),
+                ("perform", at(10, 31)),
                 ("log", in_private_tool("locations.parallel", 2, 36)),
                 ("log", in_private_tool("locations.parallel", 2, 36)),
                 ("invoke", in_private_tool("locations.parallel", 3, 43)),
                 ("invoke", in_private_tool("locations.parallel", 3, 77)),
             ],
         ),
-        // A call before an inline export that needs private source on the same
-        // line keeps its UTF-16 column.
         (
+            "inline and anonymous default exports with astral characters",
             "coral.private.locations.inline(); coral.private.locations.anonymous()",
             vec![
                 linked_source(
@@ -2869,23 +3520,13 @@ fn host_calls_carry_the_authored_location_of_each_call() {
                 ("perform", at(1, 59)),
             ],
         ),
-        // A binding called with no authored frame on the stack has no location.
-        (
-            "await Promise.resolve(\"x\").then(console.log);\nawait Promise.resolve(2).then(coral.emit);",
-            vec![],
-            vec![("log", None), ("emit", None)],
-        ),
     ];
-    let mismatches = cases
-        .into_iter()
-        .filter_map(|(source, functions, expected)| {
-            let (_, host) = run_linked_with_recording_host(source, &functions);
-            let locations = host.locations.lock().expect("locations").clone();
-            (locations != expected)
-                .then(|| format!("{source:?}\n  got {locations:?}\n want {expected:?}"))
-        })
-        .collect::<Vec<_>>();
-    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+
+    for (name, source, linked_tools, expected) in cases {
+        let (_, host) = run_linked_on(&compiler, &executor, source, &linked_tools);
+        let actual = host.locations.lock().expect("recorded locations").clone();
+        assert_eq!(actual, expected, "call-site locations for {name}");
+    }
 }
 
 #[test]

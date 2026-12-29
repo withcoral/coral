@@ -2,40 +2,14 @@
 use coral_workspace::WorkspaceId;
 
 use super::{
-    AccountModule, Authorization, AuthorizationTarget, CredentialStatus, LoadedAccount,
-    OAuthClient, ProviderAccountId, provider_contract, repository,
+    AccountModule, Authorization, AuthorizationTarget, LoadedAccount, OAuthClient,
+    ProviderAccountId, repository,
 };
 use crate::{Error, ProviderId};
 use coral_db::Transaction;
 use coral_workspace::{AuthenticatedUser, ChangeContext};
 
 impl AccountModule {
-    /// Inspects only the exact Account's owning User or administrative Owner view.
-    /// # Errors
-    /// Conceals other Users' accounts; requires current scope and Provider access.
-    pub async fn credential_status(
-        &self,
-        context: &ChangeContext,
-        owner: &WorkspaceId,
-        provider: &ProviderId,
-        account: ProviderAccountId,
-    ) -> Result<CredentialStatus, Error> {
-        let actor = context.actor();
-        let mut tx = self.providers.database.begin().await?;
-        self.scope_authority(&mut tx, actor, owner).await?;
-        let row = self
-            .account_for_reconnect(&mut tx, actor, owner, provider, account)
-            .await?;
-        let contract = provider_contract(&mut tx, owner, provider).await?;
-        let status = CredentialStatus {
-            automatic_refresh: row.automatic_refresh,
-            requires_authorization: row.requires_authorization_for(&contract),
-            granted_scope: row.granted_scope,
-        };
-        tx.commit().await?;
-        Ok(status)
-    }
-
     /// Stages replacement authorization without changing the active Account.
     /// The Account keeps its identity; success advances its authorization version.
     /// Coral makes no assertion that the replacement authenticates the same account.
@@ -76,20 +50,20 @@ impl AccountModule {
         let access = crate::access::exact_in_transaction(tx, owner, provider)
             .await?
             .ok_or(Error::AccountNotFound)?;
-        let matches_scope = if row.user_id.is_some() || row.agent_id.is_some() {
-            access.credential_route() == crate::CredentialRoute::Caller
+        let route = if row.caller.is_some() {
+            crate::CredentialRoute::Caller
         } else {
-            access.credential_route() == crate::CredentialRoute::Fixed
+            crate::CredentialRoute::Fixed
         };
-        if !matches_scope {
+        if access.credential_route() != route {
             return Err(Error::AccountNotFound);
         }
-        if row.user_id.is_none() {
+        if row.user_id().is_none() {
             self.providers
                 .check_owner_configuration_in_transaction(tx, actor, owner)
                 .await?;
         }
-        if let Some(agent) = &row.agent_id {
+        if let Some(super::intent::Caller::Agent(agent)) = &row.caller {
             self.providers
                 .workspaces
                 .agent_in_transaction(tx, owner, agent)

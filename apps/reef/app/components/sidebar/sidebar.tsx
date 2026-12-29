@@ -2,16 +2,19 @@ import { Fragment, useRef, useState } from 'react'
 import { Form, Link, useLocation } from 'react-router'
 import type { BrowserAuth } from '@/auth/types'
 import { Menu, ScrollArea } from '@/wax/components'
-import { Avatar } from '@/wax/components/avatar'
+import { Avatar, type AvatarSize } from '@/wax/components/avatar'
 import type { IconName } from '@/wax/components/icon'
 import { Sidebar as WaxSidebar } from '@/wax/components/sidebar'
 import { SidebarBadge, SidebarButton } from '@/wax/components/sidebar-button/sidebar-button'
-import { useCopy } from '@/wax/components/button/use-copy'
-import { useTheme } from '@/wax/theme/theme-provider'
-import { ActionDialog, NameInput } from '@/views/management/forms'
+import { CreateWorkspaceDialog } from '@/views/management/create-workspace-dialog'
 import type { FormContext, WorkspaceView } from '@/views/management/types'
 import type { ActionCount } from '@/lib/activity-live-types'
-import { settingsNav } from '@/components/settings/settings-nav'
+import {
+  settingsNav,
+  settingsPath,
+  type SettingsNavItem,
+  type SettingsReader,
+} from '@/components/settings/settings-nav'
 import { useReturnTo } from '@/components/settings/use-return-to'
 import { SettingsSidebar } from './settings-sidebar'
 import * as styles from './sidebar.css'
@@ -38,12 +41,19 @@ interface SidebarProps {
   area?: 'work' | 'settings'
   /** Decides which sections the organization's settings show. */
   organizationOwner?: boolean
+  /** True only when the deployment signs people in with Built-in Sign-in. */
+  builtInSignIn?: boolean
   /** False when the deployment turned secret stores off. */
   secretStoresEnabled?: boolean
   /** True only when Coral runs as a managed Cloud organization (`[cloud]`). */
   cloudManaged?: boolean
   /** External organization console base URL without a trailing slash; null when unset. */
   consoleUrl?: string | null
+  /**
+   * Heads the sidebar in place of Coral's brand, and opens the organization's
+   * menu. Only managed Cloud knows it; elsewhere the brand stays.
+   */
+  organizationName?: string
   userName?: string
   initialIsMinimized: boolean
   workspaces?: SidebarWorkspace[]
@@ -123,27 +133,6 @@ function pendingElsewhere(
   return count && current ? { ...count, text: `${count.text} in other workspaces` } : count
 }
 
-/**
- * Copies one Workspace's MCP URL from its row in the switcher's menu. With a
- * pointer it takes the avatar's place while you point at the row. The menu
- * stays open, and the item's icon and name say that the copy happened. It is an
- * item of its own beside the Workspace's, so the arrow keys reach it.
- */
-function CopyEndpointItem({ workspace: w }: { workspace: SidebarWorkspace }) {
-  const [copied, copy] = useCopy()
-  const name = `Copy ${w.displayName} MCP URL`
-  return (
-    <Menu.Item
-      icon={copied ? 'Check' : 'Copy'}
-      ariaLabel={copied ? `${name}: copied` : name}
-      tooltip={copied ? 'Copied' : 'Copy MCP URL'}
-      closeOnClick={false}
-      className={styles.menuRowAction}
-      onClick={() => void copy(w.mcpEndpoint)}
-    />
-  )
-}
-
 /** The accessible name carries the count the badge shows. */
 function named(label: string, count?: Pending) {
   return count ? `${label}. ${count.text}` : label
@@ -188,8 +177,68 @@ function workspaceDestinations(
   ]
 }
 
-export function Sidebar({ initialIsMinimized, ...props }: SidebarProps) {
+/** The organization's sections that its menu opens, in the settings nav's order. */
+const organizationMenuSections = new Set<SettingsNavItem['id']>(['general', 'members', 'billing'])
+
+/**
+ * General is the first page of the organization's settings, so the menu names it
+ * so. It takes the settings' icon: the building is Switch organization's.
+ */
+const organizationMenuGeneral: Pick<SettingsNavItem, 'label' | 'icon'> = {
+  label: 'Organization settings',
+  icon: 'Settings',
+}
+
+/** The way to another organization, in the organization's menu or the account menu. */
+function SwitchOrganizationItem({ href }: { href: string }) {
+  return (
+    <Menu.Item href={href} icon="Building2">
+      Switch organization
+    </Menu.Item>
+  )
+}
+
+/**
+ * The items of the organization's menu: the sections of its settings that a
+ * reader may open, then the way to another organization. Undefined when there
+ * are none, so the organization's name links home instead.
+ */
+function organizationMenuItems(reader: SettingsReader, switchOrganizationUrl?: string) {
+  const sections = settingsNav(reader)
+    .filter((section) => organizationMenuSections.has(section.id))
+    .map((section) =>
+      section.id === 'general' ? { ...section, ...organizationMenuGeneral } : section,
+    )
+  if (sections.length === 0 && !switchOrganizationUrl) return undefined
+  return (
+    <>
+      {sections.map((section) => (
+        <Menu.Item key={section.id} to={section.to} icon={section.icon}>
+          {section.label}
+        </Menu.Item>
+      ))}
+      {sections.length > 0 && switchOrganizationUrl && <Menu.Separator />}
+      {switchOrganizationUrl && <SwitchOrganizationItem href={switchOrganizationUrl} />}
+    </>
+  )
+}
+
+export function Sidebar({
+  initialIsMinimized,
+  organizationOwner = false,
+  secretStoresEnabled = true,
+  cloudManaged = false,
+  consoleUrl,
+  ...props
+}: SidebarProps) {
   const { isMinimized, toggleSidebar } = useSidebarState(initialIsMinimized)
+  const people = props.auth?.mode === 'required'
+  const reader: SettingsReader = { organizationOwner, people, secretStoresEnabled, cloudManaged }
+  const switchOrganizationUrl = people && consoleUrl ? `${consoleUrl}/organizations` : undefined
+  // The organization's menu holds Switch organization. Without one, the account menu does.
+  const organizationItems = props.organizationName
+    ? organizationMenuItems(reader, switchOrganizationUrl)
+    : undefined
   // A tab that opened on the settings goes back home.
   const back = useReturnTo(props.area === 'settings', '/')
   // The brand opens the Overview of the workspace you are in. In the settings
@@ -197,11 +246,21 @@ export function Sidebar({ initialIsMinimized, ...props }: SidebarProps) {
   const cameFrom = props.area === 'settings' ? /^\/workspaces\/[^/?#]+/.exec(back)?.[0] : undefined
   return (
     <WaxSidebar
+      organizationName={props.organizationName}
+      organizationMenu={organizationItems}
       home={props.workspace?.path ?? cameFrom ?? '/'}
       isMinimized={isMinimized}
       onToggle={toggleSidebar}
     >
-      {(minimized) => <SidebarContents {...props} back={back} isMinimized={minimized} />}
+      {(minimized) => (
+        <SidebarContents
+          {...props}
+          reader={reader}
+          switchOrganizationUrl={organizationItems ? undefined : switchOrganizationUrl}
+          back={back}
+          isMinimized={minimized}
+        />
+      )}
     </WaxSidebar>
   )
 }
@@ -212,17 +271,23 @@ function SidebarContents({
   newerRelease,
   auth = { mode: 'disabled' },
   area = 'work',
-  organizationOwner = false,
-  secretStoresEnabled = true,
-  cloudManaged = false,
-  consoleUrl,
+  builtInSignIn = false,
   userName,
   workspaces = [],
   workspace,
   form,
+  reader,
+  switchOrganizationUrl,
   back,
   isMinimized,
-}: Omit<SidebarProps, 'initialIsMinimized'> & {
+}: Omit<
+  SidebarProps,
+  'initialIsMinimized' | 'organizationOwner' | 'secretStoresEnabled' | 'cloudManaged' | 'consoleUrl'
+> & {
+  /** Decides which sections the organization's settings show. */
+  reader: SettingsReader
+  /** The account menu's way to another organization, when the organization's menu does not hold it. */
+  switchOrganizationUrl?: string
   /** Where the settings' way back goes. */
   back: string
   isMinimized: boolean
@@ -231,12 +296,9 @@ function SidebarContents({
   // Without a name there are no initials to show, so the account keeps the user icon.
   const name = auth.mode === 'required' ? userName?.trim() : undefined
   const accountLabel = auth.mode === 'disabled' ? 'Local user' : name || 'Account'
-  const people = auth.mode === 'required'
+  const people = reader.people
+  const showProfile = people && builtInSignIn
   const inSettings = area === 'settings'
-  const reader = { organizationOwner, people, secretStoresEnabled, cloudManaged }
-  // The section Settings opens: the first one this reader has.
-  const firstSection = settingsNav(reader)[0]
-  const switchOrganizationUrl = people && consoleUrl ? `${consoleUrl}/organizations` : undefined
   const logout = useRef<HTMLFormElement>(null)
   // You open a Workspace only as its member, so every entry here is one of yours.
   // The route's Workspace is fresher than the list, and stands in when the list
@@ -357,24 +419,16 @@ function SidebarContents({
             {accountLabel}
           </Menu.Trigger>
           <Menu.Content align={isMinimized ? 'end' : 'start'} side={isMinimized ? 'right' : 'top'}>
-            <AppearanceMenu />
-            <Menu.Separator />
-            {(firstSection || switchOrganizationUrl) && (
-              <>
-                {/* Only an organization owner has settings. */}
-                {firstSection && (
-                  <Menu.Item to={firstSection.to} icon="Settings">
-                    Settings
-                  </Menu.Item>
-                )}
-                {switchOrganizationUrl && (
-                  <Menu.Item href={switchOrganizationUrl} icon="Building2">
-                    Switch organization
-                  </Menu.Item>
-                )}
-                <Menu.Separator />
-              </>
+            {showProfile && (
+              <Menu.Item to="/profile" icon="User">
+                Profile
+              </Menu.Item>
             )}
+            <Menu.Item to={settingsPath.preferences} icon="Settings">
+              Settings
+            </Menu.Item>
+            {switchOrganizationUrl && <SwitchOrganizationItem href={switchOrganizationUrl} />}
+            <Menu.Separator />
             {auth.mode === 'required' ? (
               <Form action="/logout" method="post" ref={logout}>
                 <input name="csrf" type="hidden" value={auth.csrfToken} />
@@ -392,9 +446,31 @@ function SidebarContents({
   )
 }
 
+/** How many Workspaces the switcher's menu lists before it moves the rest to a submenu. */
+const SWITCHER_LISTED = 5
+
 /**
- * Names the current Workspace and opens the menu that switches to another.
- * Each row also copies its Workspace's MCP URL, and the menu creates a Workspace.
+ * Splits the Workspaces between the switcher's menu and its submenu, in listing
+ * order. The menu always lists the current Workspace. The submenu never holds
+ * just one Workspace: its row would take the room that Workspace needs.
+ */
+function splitWorkspaces(
+  active: SidebarWorkspace[],
+  current: SidebarWorkspace | undefined,
+): { listed: SidebarWorkspace[]; overflow: SidebarWorkspace[] } {
+  if (active.length <= SWITCHER_LISTED + 1) return { listed: active, overflow: [] }
+  const at = active.findIndex((w) => w.path === current?.path)
+  const listed =
+    at < SWITCHER_LISTED
+      ? active.slice(0, SWITCHER_LISTED)
+      : [...active.slice(0, SWITCHER_LISTED - 1), active[at]]
+  const shown = new Set(listed.map((w) => w.path))
+  return { listed, overflow: active.filter((w) => !shown.has(w.path)) }
+}
+
+/**
+ * Names the current Workspace and opens the menu that switches to another. The
+ * menu also creates a Workspace, and opens the list of yours in the settings.
  */
 function WorkspaceSwitcher({
   workspace,
@@ -425,7 +501,7 @@ function WorkspaceSwitcher({
       : 'Workspaces',
     elsewhere,
   )
-  const avatar = (w: SidebarWorkspace, size: '20' | '28') => (
+  const avatar = (w: SidebarWorkspace, size: AvatarSize) => (
     <Avatar name={w.displayName} seed={w.path} shape="square" size={size} />
   )
   const menuAvatar = (w: SidebarWorkspace) => (
@@ -434,44 +510,68 @@ function WorkspaceSwitcher({
   // Only an active Workspace shows its avatar. An archived one shows the archive's icon.
   const shown = currentArchived ? undefined : workspace
   const icon: IconName = currentArchived ? 'Archive' : 'Folders'
+  const { listed, overflow } = splitWorkspaces(active, workspace)
+  // The current Workspace shows its counts on its pages; the others here.
+  const item = (w: SidebarWorkspace) => {
+    const count =
+      w.path === workspace?.path ? undefined : pending(actionCounts?.[w.path]?.total, 'action')
+    return (
+      <Menu.RadioItem
+        key={w.path}
+        as={Link}
+        to={w.path}
+        value={w.path}
+        aria-label={named(w.displayName, count)}
+        leading={menuAvatar(w)}
+        trailing={
+          <span className={styles.menuCount}>
+            <SidebarBadge badge={count?.badge} />
+          </span>
+        }
+      >
+        {w.displayName}
+      </Menu.RadioItem>
+    )
+  }
+  // The trigger of the rest carries their count, so no pending action hides behind it.
+  const overflowCount = pendingElsewhere(overflow, undefined, actionCounts)
   const sections = [
     active.length > 0 && (
-      <Menu.RadioGroup key="active" ariaLabel="Workspaces" value={workspace?.path ?? ''}>
-        {active.map((w) => {
-          // The current Workspace shows its counts on its pages; the others here.
-          const count =
-            w.path === workspace?.path
-              ? undefined
-              : pending(actionCounts?.[w.path]?.total, 'action')
-          return (
-            // One row: the Workspace, then the action that copies its MCP URL.
-            <div key={w.path} role="none" className={styles.menuRow}>
-              <Menu.RadioItem
-                as={Link}
-                to={w.path}
-                value={w.path}
-                aria-label={named(w.displayName, count)}
-                className={styles.menuRowItem}
-                leading={menuAvatar(w)}
-                trailing={
-                  <span className={styles.menuCount}>
-                    <SidebarBadge badge={count?.badge} />
-                  </span>
-                }
-              >
-                {w.displayName}
-              </Menu.RadioItem>
-              {w.mcpEndpoint && <CopyEndpointItem workspace={w} />}
-            </div>
-          )
-        })}
-      </Menu.RadioGroup>
+      <Fragment key="active">
+        <Menu.RadioGroup ariaLabel="Workspaces" value={workspace?.path ?? ''}>
+          {listed.map(item)}
+        </Menu.RadioGroup>
+        {overflow.length > 0 && (
+          <Menu.Submenu>
+            <Menu.SubmenuTrigger
+              ariaLabel={named(`And ${overflow.length} more workspaces`, overflowCount)}
+              trailing={
+                <span className={styles.menuCount}>
+                  <SidebarBadge badge={overflowCount?.badge} />
+                </span>
+              }
+            >
+              And {overflow.length} more
+            </Menu.SubmenuTrigger>
+            <Menu.SubmenuContent className={styles.menu}>
+              <Menu.RadioGroup ariaLabel="More workspaces" value={workspace?.path ?? ''}>
+                {overflow.map(item)}
+              </Menu.RadioGroup>
+            </Menu.SubmenuContent>
+          </Menu.Submenu>
+        )}
+      </Fragment>
     ),
-    form && (
-      <Menu.Item key="create" icon="Plus" onClick={() => setCreate(true)}>
-        Create workspace
+    <Fragment key="manage">
+      {form && (
+        <Menu.Item icon="Plus" onClick={() => setCreate(true)}>
+          Create workspace
+        </Menu.Item>
+      )}
+      <Menu.Item to={settingsPath.workspaces} icon="Settings">
+        Manage workspaces
       </Menu.Item>
-    ),
+    </Fragment>,
   ].filter((section): section is React.ReactElement => Boolean(section))
 
   return (
@@ -504,44 +604,13 @@ function WorkspaceSwitcher({
         </Menu.Content>
       </Menu.Container>
       {form && (
-        <ActionDialog
+        <CreateWorkspaceDialog
           open={createAt === location.key}
           onOpenChange={setCreate}
           finalFocus={trigger}
-          title="Create workspace"
-          description="Create a workspace to manage providers and run programs. You become its first owner."
           form={form}
-          intent="createWorkspace"
-          action="/workspaces"
-        >
-          <NameInput label="Workspace name" />
-        </ActionDialog>
+        />
       )}
     </>
-  )
-}
-
-const appearanceOptions = [
-  { value: 'system', label: 'System' },
-  { value: 'light', label: 'Light' },
-  { value: 'dark', label: 'Dark' },
-] as const
-
-function AppearanceMenu() {
-  const { setTheme, themePreference } = useTheme()
-
-  return (
-    <Menu.Submenu>
-      <Menu.SubmenuTrigger icon="SunMoon">Appearance</Menu.SubmenuTrigger>
-      <Menu.SubmenuContent>
-        <Menu.RadioGroup onValueChange={setTheme} value={themePreference}>
-          {appearanceOptions.map((option) => (
-            <Menu.RadioItem closeOnClick={false} key={option.value} value={option.value}>
-              {option.label}
-            </Menu.RadioItem>
-          ))}
-        </Menu.RadioGroup>
-      </Menu.SubmenuContent>
-    </Menu.Submenu>
   )
 }

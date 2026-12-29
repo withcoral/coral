@@ -62,21 +62,28 @@ pub(super) struct EntityText {
 /// document prefix.
 pub(super) type TextSha256 = [u8; 32];
 
-/// One vector to write for the row of `doc_id` stamped `indexed_at`, made
-/// from the text whose digest is `text_sha256`.
-pub(super) struct EntityVector<'a> {
+/// A Search Entity row's identity, stamp, and text digest: used both when
+/// promoting an existing vector's stamp in place and when writing a vector.
+pub(super) struct EntityStamp<'a> {
     pub(super) doc_id: &'a str,
     pub(super) indexed_at: UnixNanos,
     pub(super) text_sha256: &'a TextSha256,
-    pub(super) vector: &'a [f32],
 }
 
-/// A row whose own vector was made from the text the row holds now: the
-/// row's stamp `indexed_at` moves onto that vector.
-pub(super) struct StampMove<'a> {
-    pub(super) doc_id: &'a str,
-    pub(super) indexed_at: UnixNanos,
-    pub(super) text_sha256: &'a TextSha256,
+impl<'a> EntityStamp<'a> {
+    pub(super) fn for_row(row: &'a EntityText, text_sha256: &'a TextSha256) -> Self {
+        Self {
+            doc_id: &row.doc_id,
+            indexed_at: row.indexed_at,
+            text_sha256,
+        }
+    }
+}
+
+/// One vector to write for the row identified by `stamp`.
+pub(super) struct EntityVector<'a> {
+    pub(super) stamp: EntityStamp<'a>,
+    pub(super) vector: &'a [f32],
 }
 
 /// The FROM and WHERE clauses that select, as `s`, the Search Entities
@@ -288,9 +295,9 @@ async fn write_postgres_vectors(
             first + 3
         )
         .expect("writing to a String does not fail");
-        values.push(vector.doc_id.into());
-        values.push(vector.indexed_at.into());
-        values.push(vector.text_sha256.to_vec().into());
+        values.push(vector.stamp.doc_id.into());
+        values.push(vector.stamp.indexed_at.into());
+        values.push(vector.stamp.text_sha256.to_vec().into());
         values.push(vector_literal(vector.vector).into());
     }
     let sql = format!(
@@ -358,10 +365,10 @@ async fn write_sqlite_vectors(
                  RETURNING vector_rowid",
                 Values(vec![
                     workspace_id.to_string().into(),
-                    vector.doc_id.into(),
+                    vector.stamp.doc_id.into(),
                     revision.into(),
-                    vector.indexed_at.into(),
-                    vector.text_sha256.to_vec().into(),
+                    vector.stamp.indexed_at.into(),
+                    vector.stamp.text_sha256.to_vec().into(),
                 ]),
             )
             .await?;
@@ -541,7 +548,7 @@ pub(super) async fn move_stamps(
     workspace_id: &WorkspaceId,
     current_revision: &str,
     reusable_revisions: &[&str],
-    moves: &[StampMove<'_>],
+    moves: &[EntityStamp<'_>],
 ) -> Result<u64, Error> {
     if moves.is_empty() || reusable_revisions.is_empty() {
         return Ok(0);

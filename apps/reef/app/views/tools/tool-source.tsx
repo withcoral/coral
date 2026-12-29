@@ -1,5 +1,10 @@
 import { Typography } from '@/wax/components'
-import { CodeBlock } from '@/wax/components/code-block'
+import {
+  CodeBlock,
+  PrettyButton,
+  PrettyCodeBlock,
+  usePrettySource,
+} from '@/wax/components/code-block'
 import { Section } from '@/views/management/layout'
 import type { ToolDiagnosticView, ToolSourceView } from './types'
 import * as styles from './tools.css'
@@ -15,7 +20,7 @@ const categories: Record<ToolDiagnosticView['category'], string> = {
 }
 
 function location(d: ToolDiagnosticView) {
-  if (d.line === null) return 'Whole source'
+  if (d.line === null) return 'Whole file'
   return d.column === null ? `Line ${d.line}` : `Line ${d.line}, column ${d.column}`
 }
 
@@ -54,7 +59,7 @@ export function Diagnostics({
       )}
       {truncated && (
         <Typography.BodySmall as="p" variant="secondary">
-          {`Showing the first ${diagnostics.length.toLocaleString('en-US')} diagnostics only.`}
+          {`Showing the first ${diagnostics.length.toLocaleString('en-US')} issues.`}
         </Typography.BodySmall>
       )}
     </>
@@ -74,16 +79,22 @@ export function ToolSource({
   /** Says which save or publish the diagnostics are from. */
   diagnosticsNote: string
 }) {
+  const view = usePrettySource(source.source)
   return (
     <>
       <Section title="Declaration">
         <CodeBlock value={source.declaration} format="typescript" framed />
       </Section>
-      <Section title="Source">
-        <CodeBlock value={source.source} format="typescript" framed maxLines={SOURCE_LINES} />
+      <Section title="Source" actions={<PrettyButton view={view} />}>
+        <PrettyCodeBlock view={view} maxLines={SOURCE_LINES} button={false} />
       </Section>
       {source.diagnostics.length > 0 && (
         <Section title="Diagnostics" description={diagnosticsNote}>
+          {view.pretty && (
+            <Typography.BodySmall as="p" variant="secondary">
+              Lines and columns refer to the original source.
+            </Typography.BodySmall>
+          )}
           <Diagnostics
             diagnostics={source.diagnostics}
             truncated={source.diagnosticsTruncated}

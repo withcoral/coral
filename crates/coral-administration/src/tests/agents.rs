@@ -32,23 +32,20 @@ pub(super) async fn registered_agent(
 /// the Account it produced, and a sibling Agent's Account is untouched.
 #[tokio::test]
 async fn deleting_an_agent_keeps_authorization_history_and_sibling_accounts() {
-    let db = fixture().await;
-    let database = db.database();
-    let workspaces = WorkspaceModule::new(database.clone());
-    let owner = provision_user(database.clone(), "user:owner", OrganizationRole::Owner).await;
-    let workspace = workspaces
-        .create(
-            &change(&owner),
-            WorkspaceDisplayName::parse("Agents").unwrap(),
-        )
-        .await
-        .unwrap();
+    let base = TestBase::with_faults().await;
+    let owner = base.user("user:owner", OrganizationRole::Owner).await;
+    let workspace = base.create_workspace(&owner, "Agents").await;
     let scope = workspace.id().clone();
-    let (provider, accounts, _key) =
-        prepare_accounts(database.clone(), workspaces.clone(), &owner, &scope).await;
+    let (provider, accounts, _key) = prepare_accounts(
+        base.database.clone(),
+        base.workspaces.clone(),
+        &owner,
+        &scope,
+    )
+    .await;
     let mut connected = Vec::new();
     for secret in ["deleted-credential-canary", "sibling-credential-canary"] {
-        let agent = registered_agent(&workspaces, &owner, &scope).await;
+        let agent = registered_agent(&base.workspaces, &owner, &scope).await;
         let started = accounts
             .start_agent_authorization(
                 &change(&owner),
@@ -78,7 +75,7 @@ async fn deleting_an_agent_keeps_authorization_history_and_sibling_accounts() {
     let [(agent, completed), (sibling, sibling_completed)] = connected.as_slice() else {
         unreachable!()
     };
-    let lifecycle = AccessLifecycleModule::new(database.clone(), workspaces.clone());
+    let lifecycle = base.lifecycle();
     lifecycle
         .delete_agent(
             &change(&owner),
@@ -115,8 +112,8 @@ async fn deleting_an_agent_keeps_authorization_history_and_sibling_accounts() {
     );
     let events = coral_provider::ProviderModule::with_running_catalog(
         coral_outbound::DestinationPolicy::default(),
-        database,
-        workspaces,
+        base.database,
+        base.workspaces,
     )
     .list_lifecycle_events(&owner, &scope)
     .await
@@ -132,40 +129,28 @@ async fn deleting_an_agent_keeps_authorization_history_and_sibling_accounts() {
 /// Only a current Owner of the Agent's own active Workspace deletes it, and
 /// deletion leaves every other Agent in place.
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one Agent is followed through every refused deletion, then the accepted one"
-)]
 async fn agent_deletion_requires_current_owner_and_exact_workspace_without_affecting_other_agents()
 {
-    let db = fixture().await;
-    let database = db.database();
-    let workspaces = WorkspaceModule::new(database.clone());
-    let left_owner = provision_user(database.clone(), "user:left", OrganizationRole::Member).await;
-    let right_owner =
-        provision_user(database.clone(), "user:right", OrganizationRole::Member).await;
-    let administrator = provision_user(
-        database.clone(),
-        "user:administrator",
-        OrganizationRole::Owner,
-    )
-    .await;
+    let base = TestBase::with_faults().await;
+    let workspaces = &base.workspaces;
+    let left_owner = base.user("user:left", OrganizationRole::Member).await;
+    let right_owner = base.user("user:right", OrganizationRole::Member).await;
+    let administrator = base
+        .user("user:administrator", OrganizationRole::Owner)
+        .await;
     let mut scopes = Vec::new();
     for (owner, name) in [(&left_owner, "Left"), (&right_owner, "Right")] {
-        let workspace = workspaces
-            .create(&change(owner), WorkspaceDisplayName::parse(name).unwrap())
-            .await
-            .unwrap();
-        join_as_owner(&workspaces, &administrator, workspace.id()).await;
+        let workspace = base.create_workspace(owner, name).await;
+        join_as_owner(workspaces, &administrator, workspace.id()).await;
         scopes.push(workspace.id().clone());
     }
     let [left, right] = scopes.as_slice() else {
         unreachable!()
     };
-    let agent = registered_agent(&workspaces, &left_owner, left).await;
-    let sibling = registered_agent(&workspaces, &left_owner, left).await;
-    let other = registered_agent(&workspaces, &right_owner, right).await;
-    let lifecycle = AccessLifecycleModule::new(database, workspaces.clone());
+    let agent = registered_agent(workspaces, &left_owner, left).await;
+    let sibling = registered_agent(workspaces, &left_owner, left).await;
+    let other = registered_agent(workspaces, &right_owner, right).await;
+    let lifecycle = base.lifecycle();
     let context = change(&administrator);
     let before = (
         workspaces.list_agents(&administrator, left).await.unwrap(),

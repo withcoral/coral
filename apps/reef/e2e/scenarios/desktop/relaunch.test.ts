@@ -5,6 +5,7 @@ import {
   desktopProfile,
   desktopProcesses,
   processExists,
+  switchNotifications,
   withDesktopApp,
 } from '../../support/desktop-app.ts'
 import { tcpListeners } from '../../support/os-processes.ts'
@@ -15,7 +16,7 @@ import {
   programRunner,
 } from '../../support/providers.ts'
 
-test('Quit stops Desktop’s processes, and a relaunch keeps the workspace at the same addresses', async (context) => {
+test('Quit stops Desktop’s processes, and a relaunch keeps the workspace addresses and notification setting', async (context) => {
   const profile = await desktopProfile(context)
   const name = 'Desktop relaunch'
   let reefOrigin = ''
@@ -66,7 +67,9 @@ test('Quit stops Desktop’s processes, and a relaunch keeps the workspace at th
         for (const listener of listeners)
           expect(listener.address, `port ${listener.port}`).toBe('127.0.0.1')
       })
-      // The session ends with Quit.
+      await step('Turn off notifications just before quitting', async () => {
+        expect(await switchNotifications(app, true)).toBe(false)
+      })
     },
     { label: 'First launch' },
   )
@@ -78,6 +81,9 @@ test('Quit stops Desktop’s processes, and a relaunch keeps the workspace at th
     context,
     profile,
     async ({ page, app, reef, target, step }) => {
+      await step('Notifications stay off after relaunch', async () => {
+        expect(await switchNotifications(app)).toBe(false)
+      })
       await step('Reopen the workspace at the same Reef and MCP addresses', async () => {
         expect(reef).toBe(reefOrigin)
         await page.goto('/')

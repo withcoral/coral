@@ -4,23 +4,21 @@ import classNames from 'classnames'
 import { useState } from 'react'
 
 import { useComposedRefs } from '@/wax/utils/compose-refs'
+import type { PositioningProps } from '@/wax/utils/positioning'
 import { useTruncationDetection } from '@/wax/utils/use-truncation-detection'
 
 import * as styles from './tooltip.css'
 
 const DEFAULT_MAX_WIDTH = 300
 
-interface TooltipBaseProps {
+interface TooltipBaseProps extends Omit<PositioningProps, 'alignOffset'> {
   children: React.ReactElement<Record<string, unknown>>
   /** Positions against this element while the child remains the hover/focus trigger. */
   anchor?: BaseTooltip.Positioner.Props['anchor']
-  align?: 'start' | 'center' | 'end'
   className?: string
   content: React.ReactNode
   delay?: number
   maxWidth?: number
-  side?: 'bottom' | 'left' | 'right' | 'top'
-  sideOffset?: number
   /**
    * Hears when the tip opens and closes. Base UI links no tip to its trigger, so a trigger
    * that the tip describes refers to the tip's content only while this says it is open.

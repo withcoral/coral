@@ -131,6 +131,9 @@ pub(crate) trait ExecutionObserver: Send + Sync {
     /// started.
     fn wake_delivered(&self, _turn: crate::observation::Turn) {}
 
+    /// A notification read is about to continue past the first page.
+    async fn before_next_notification_page(&self) {}
+
     /// The wake-up reader is about to read; a test may hold it here.
     async fn before_wake_read(&self) {}
 

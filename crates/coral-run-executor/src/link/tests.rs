@@ -1,40 +1,107 @@
-use std::future::Future;
-use std::pin::Pin;
-use std::time::{Duration, Instant};
+use std::future::pending;
+use std::sync::Arc;
+use std::time::Duration;
 
+use coral_credentials::BearerToken;
+use coral_telemetry::testing::{ExportCapture, MetricCapture};
 use coral_test_support::TEST_COMPILATION_TIMEOUT;
 use coral_v8::{
     AnalyzedSource, AuthoredToolCompilation, BuiltinTools, CallableDeclaration, CompiledProgram,
     CoralDeclarations, IsolateLimits, LinkedToolSource, SourceReferences,
 };
-use tokio::sync::oneshot;
-use tonic::{Code, Status};
+use tokio::net::TcpListener;
+use tokio::sync::{mpsc, oneshot, watch};
+use tonic::Status;
 use tonic_health::pb::HealthCheckRequest;
+use tonic_health::pb::health_check_response::ServingStatus;
 use tonic_health::pb::health_client::HealthClient;
+use tracing::instrument::WithSubscriber as _;
 
 use super::*;
 use crate::testing::{
-    Answer, RUN_EXECUTOR_TOKEN, ScriptedCoral, ended, retired, run_executor_config,
-    spawn_run_executor, start_run_executor,
+    Answer, LazyTestCompiler, RUN_EXECUTOR_TOKEN, ScriptedCoral, ended, retired,
+    run_executor_config, spawn_run_executor_with_compiler_at,
 };
-use crate::{AnalysisError, CompileError, PullStreamCompiler};
+use crate::{AnalysisError, CompileError, Unavailable};
+
+fn start_lazy(
+    coral: &ScriptedCoral,
+    room: u32,
+    health: Option<TcpListener>,
+) -> (
+    oneshot::Sender<()>,
+    tokio::task::JoinHandle<Result<(), RunError>>,
+) {
+    spawn_run_executor_with_compiler_at(
+        coral.address(),
+        room,
+        RunLimits::default(),
+        LazyTestCompiler::client(),
+        health,
+    )
+}
 
 fn config(coral: &ScriptedCoral, compiler_heap_bytes: usize) -> RunExecutorConfig {
     let isolate = IsolateLimits::new(
         IsolateLimits::defaults().execution_heap_bytes(),
         compiler_heap_bytes,
     )
-    .expect("valid heap limits");
-    let run_limits = RunLimits {
+    .expect("valid isolate limits");
+    let limits = RunLimits {
         isolate,
         ..RunLimits::default()
     };
-    run_executor_config(coral, 8, run_limits)
+    run_executor_config(coral, 2, limits)
 }
 
-/// Starts a Run Executor that holds eight Runs, until the sender drops.
-fn start(coral: &ScriptedCoral, health: Option<TcpListener>) -> oneshot::Sender<()> {
-    start_run_executor(coral, 8, RunLimits::default(), health)
+async fn health_listener() -> (TcpListener, String) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind health listener");
+    let address = format!("http://{}", listener.local_addr().expect("health addr"));
+    (listener, address)
+}
+
+async fn wait_for(address: &str, expected: ServingStatus) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let mut client = loop {
+        match Endpoint::from_shared(address.to_owned())
+            .expect("health endpoint")
+            .connect()
+            .await
+        {
+            Ok(channel) => break HealthClient::new(channel),
+            Err(error) => {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "connect health service at {address}: {error}"
+                );
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        }
+    };
+    loop {
+        if let Ok(response) = client
+            .check(HealthCheckRequest {
+                service: READINESS_SERVICE.to_owned(),
+            })
+            .await
+            && response.into_inner().status() == expected
+        {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "readiness did not reach {expected:?} within 10 s"
+        );
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+}
+
+async fn recv_room(rooms: &mut mpsc::UnboundedReceiver<u32>) -> Option<u32> {
+    tokio::time::timeout(Duration::from_secs(10), rooms.recv())
+        .await
+        .expect("room update within 10 s")
 }
 
 #[tokio::test]
@@ -46,207 +113,173 @@ async fn hello_carries_the_token_and_a_move_reopens_on_a_fresh_connection() {
         Answer::Welcome(PROTOCOL_LEVEL),
     ])
     .await;
-    let _retire = start(&coral, None);
+    let (retire, task) = start_lazy(&coral, 8, None);
 
-    let first = coral.next_call().await;
-    let hello = first.hello.clone().unwrap();
-    uuid::Uuid::parse_str(&hello.run_executor_id).unwrap();
-    let limits = Limits {
-        max_run_duration_seconds: 900,
-        fixed: None,
-    };
-    assert_eq!(
-        (
-            hello.protocol_level,
-            hello.free,
-            hello.limits,
-            hello.retiring
-        ),
-        (3, 8, Some(limits), false)
-    );
-    let mut previous = None;
-    // Three moves, then the fourth stream Coral holds.
-    let mut calls = vec![first];
-    for _ in 0..3 {
+    let mut calls = Vec::with_capacity(4);
+    for _ in 0..4 {
         calls.push(coral.next_call().await);
     }
-    for call in calls {
-        assert_eq!(
-            call.authorization,
-            Some(format!("Bearer {RUN_EXECUTOR_TOKEN}"))
-        );
-        assert_eq!(
-            call.hello,
-            Some(hello.clone()),
-            "each reopen reports the room again"
-        );
-        assert_ne!(call.peer, previous, "each move dials a fresh connection");
-        previous = call.peer;
+
+    let first_hello = calls
+        .first()
+        .and_then(|call| call.hello.clone())
+        .expect("first Hello");
+    uuid::Uuid::parse_str(&first_hello.run_executor_id).expect("valid run_executor_id UUID");
+    assert_eq!(first_hello.protocol_level, 3);
+    assert_eq!(first_hello.free, 8);
+    assert_eq!(
+        first_hello.limits,
+        Some(Limits {
+            max_run_duration_seconds: 900,
+            fixed: None,
+        })
+    );
+    assert!(!first_hello.retiring);
+
+    let expected_auth = format!("Bearer {RUN_EXECUTOR_TOKEN}");
+    for call in &calls {
+        assert_eq!(call.authorization.as_deref(), Some(expected_auth.as_str()));
+        assert_eq!(call.hello.as_ref(), Some(&first_hello));
+        assert!(call.peer.is_some());
     }
+    for pair in calls.windows(2) {
+        let [prev, next] = pair else {
+            unreachable!("windows of size 2");
+        };
+        assert_ne!(
+            prev.peer, next.peer,
+            "each Move dials a fresh TCP connection"
+        );
+    }
+
+    drop(retire);
+    retired(task).await;
 }
 
 #[tokio::test]
 async fn every_other_end_redials_with_the_backoff() {
-    for answer in [
-        Answer::Refuse(Code::Unavailable),
-        Answer::Refuse(Code::FailedPrecondition),
-        Answer::Welcome(PROTOCOL_LEVEL + 2),
-        Answer::Close,
-    ] {
+    async fn check(answer: Answer) {
         let mut coral = ScriptedCoral::start([answer; 4]).await;
-        let _retire = start(&coral, None);
-        let mut previous = coral.next_call().await.at;
-        // Each wait is at least half its ceiling of 100, 200 and 400 ms.
-        for floor in [50, 100, 200].map(Duration::from_millis) {
-            let at = coral.next_call().await.at;
-            assert!(at.duration_since(previous) >= floor, "{answer:?}");
-            previous = at;
-        }
-    }
-}
-
-/// Catches: a link that logs each failed redial, logs no warning when it
-/// goes down, or nothing when it comes back, and a protocol level two apart
-/// that it logs at each redial, or not at all after another failure.
-#[tokio::test]
-async fn a_link_that_drops_logs_one_warning_and_one_line_when_it_is_back() {
-    // Records leave through the export filter, which keeps allowlisted keys.
-    let logs = coral_telemetry::testing::ExportCapture::default();
-    let _subscriber = tracing::subscriber::set_default(logs.log_subscriber());
-    let messages = [
-        "the link to Coral is down",
-        "the link to Coral is back",
-        "protocol level is more than one apart",
-    ];
-    let logged = || messages.map(|message| logs.log_records_with(message).len());
-    let (welcome, apart) = (
-        Answer::Welcome(PROTOCOL_LEVEL),
-        Answer::Welcome(PROTOCOL_LEVEL + 2),
-    );
-    let refused = Answer::Refuse(Code::Unavailable);
-    // Each Run Executor stays linked, so it logs nothing during a later case.
-    let mut linked = Vec::new();
-    for (case, script, release, levels) in [
-        (
-            "a held stream that fails",
-            [welcome, refused, refused, refused, welcome],
-            true,
-            0,
-        ),
-        (
-            "Welcomes two levels apart",
-            [apart, apart, apart, apart, welcome],
-            false,
-            1,
-        ),
-        (
-            "a refusal, then Welcomes two levels apart",
-            [refused, apart, apart, apart, welcome],
-            false,
-            1,
-        ),
-    ] {
-        let before = logged();
-        let mut coral = ScriptedCoral::start(script).await;
-        let retire = start(&coral, None);
-        drop(coral.next_call().await);
-        if release {
-            coral.release();
-        }
+        let (retire, task) = start_lazy(&coral, 1, None);
+        let mut at = Vec::with_capacity(4);
         for _ in 0..4 {
-            drop(coral.next_call().await);
+            at.push(coral.next_call().await.at);
         }
-        // A Run stream opens only once the stream is welcomed, after the line.
-        coral.take("run-1", "claim-1");
-        let run = coral.next_run().await;
-        let deltas = logged()
-            .into_iter()
-            .zip(before)
-            .map(|(after, before)| after - before);
-        assert_eq!(
-            deltas.collect::<Vec<_>>(),
-            [1, 1, levels],
-            "{case}: one warning for the failure and its three redials, one line when it is back"
-        );
-        let warnings = logs.log_records_with(messages[0]);
-        let warning = warnings.last().expect("the warning");
-        assert!(warning.contains("stream_failed"), "{case}: {warning}");
-        // Held only so that each Run Executor stays linked.
-        linked.push((coral, retire, run));
+        for (pair, min_ms) in at.windows(2).zip([50_u64, 100, 200]) {
+            let [prev, next] = pair else {
+                unreachable!("windows of size 2");
+            };
+            let gap = next.saturating_duration_since(*prev);
+            let floor = Duration::from_millis(min_ms);
+            assert!(
+                gap >= floor,
+                "{answer:?}: redial gap {gap:?} was below floor {floor:?}"
+            );
+        }
+        drop(retire);
+        retired(task).await;
     }
+
+    tokio::join!(
+        check(Answer::Refuse(Code::Unavailable)),
+        check(Answer::Refuse(Code::FailedPrecondition)),
+        check(Answer::Welcome(PROTOCOL_LEVEL + 2)),
+        check(Answer::Close),
+    );
 }
 
-/// Catches: a Run Executor that retires while its link is down and keeps
-/// showing the free room it last reported.
 #[tokio::test]
 async fn a_run_executor_that_retires_while_its_link_is_down_shows_no_free_room() {
-    let metrics = coral_telemetry::testing::MetricCapture::default();
-    let _subscriber = tracing::subscriber::set_default(metrics.subscriber());
-    let free = || metrics.values("coral.run_executor.room.free");
+    let metrics = MetricCapture::default();
+    let _measured = tracing::subscriber::set_default(metrics.subscriber());
     let mut coral = ScriptedCoral::start([Answer::Welcome(PROTOCOL_LEVEL)]).await;
-    let (retire, task) = spawn_run_executor(&coral, 8, RunLimits::default(), None);
-    drop(coral.next_call().await);
-    // The held stream fails, and each redial after the script is refused.
+    let (retire, task) = start_lazy(&coral, 8, None);
+
+    let _first = coral.next_call().await;
     coral.release();
-    drop(coral.next_call().await);
-    assert_eq!(
-        free(),
-        [8.0],
-        "the Hello that Coral answered reports its room"
-    );
+    let _refused = coral.next_call().await;
+    assert_eq!(metrics.values("coral.run_executor.room.free"), vec![8.0]);
+
     drop(retire);
     retired(task).await;
-    assert_eq!(free(), [0.0]);
+    assert_eq!(metrics.values("coral.run_executor.room.free"), vec![0.0]);
 }
 
 #[test]
 fn the_backoff_doubles_to_five_seconds_skips_a_move_and_resets() {
     let mut backoff = Backoff::default();
-    let ceilings = [100, 200, 400, 800, 1600, 3200, 5000, 5000].map(Duration::from_millis);
-    for ceiling in ceilings {
-        // A move reopens at once and leaves the next wait where it is.
+    for ms in [100_u64, 200, 400, 800, 1600, 3200, 5000, 5000] {
+        let ceiling = Duration::from_millis(ms);
         assert_eq!(backoff.after(&End::Moved), None);
-        let delay = backoff.after(&End::Failed).unwrap();
-        assert!(ceiling / 2 <= delay && delay <= ceiling, "{delay:?}");
+        let delay = backoff.after(&End::Failed).expect("delay after failure");
+        assert!(
+            delay >= ceiling / 2 && delay <= ceiling,
+            "delay {delay:?} outside [{:?}, {ceiling:?}]",
+            ceiling / 2
+        );
     }
     backoff.reset();
-    assert!(backoff.after(&End::Failed).unwrap() <= FIRST_BACKOFF);
+    let after_reset = backoff
+        .after(&End::Failed)
+        .expect("delay after backoff reset");
+    assert!(
+        after_reset <= FIRST_BACKOFF,
+        "after reset {after_reset:?} > {FIRST_BACKOFF:?}"
+    );
 }
 
 #[test]
 fn an_address_dials_only_http_with_a_host() {
-    for (address, dials) in [
-        ("http://coral:50052", true),
-        ("http://127.0.0.1:50052", true),
-        ("https://coral:50052", false),
-        ("coral:50052", false),
-        ("http:///path", false),
-        ("not a url", false),
+    for valid in ["http://coral:50052", "http://127.0.0.1:50052"] {
+        valid
+            .parse::<CoralAddress>()
+            .unwrap_or_else(|error| panic!("{valid} should parse: {error}"));
+    }
+    for invalid in [
+        "https://coral:50052",
+        "coral:50052",
+        "http:///path",
+        "not a url",
     ] {
-        let parsed = address.parse::<CoralAddress>();
-        assert_eq!(parsed.is_ok(), dials, "{address}");
-        if let Err(error) = parsed {
-            assert!(matches!(error, AddressError), "{address}");
-        }
+        let err = invalid
+            .parse::<CoralAddress>()
+            .expect_err(&format!("{invalid} should be rejected"));
+        let _: AddressError = err;
     }
 }
 
 #[test]
 fn a_token_is_visible_ascii_up_to_16_kib() {
-    for (token, accepted) in [
-        ("x".repeat(16 * 1024), true),
-        (String::new(), false),
-        ("two words".to_owned(), false),
-        ("line\nbreak".to_owned(), false),
-        ("caf\u{e9}".to_owned(), false),
-        ("x".repeat(16 * 1024 + 1), false),
+    for valid in [
+        "x".to_owned(),
+        "x".repeat(31),
+        "x".repeat(32),
+        "x".repeat(16 * 1024),
     ] {
-        let created = Token::new(token.clone());
-        assert_eq!(created.is_ok(), accepted, "{token:.16}");
-        if let Err(error) = created {
-            assert!(matches!(error, TokenError), "{token:.16}");
-        }
+        let created = Token::new(valid.clone()).expect("valid token");
+        assert_eq!(created.expose(), valid);
+        assert!(
+            !format!("{created:?}").contains(&valid),
+            "Debug must hide token"
+        );
     }
+    for invalid in [
+        String::new(),
+        " ".to_owned(),
+        "two words".to_owned(),
+        "line\nbreak".to_owned(),
+        "\x00".to_owned(),
+        "caf\u{e9}".to_owned(),
+        "x".repeat(16 * 1024 + 1),
+    ] {
+        let err = Token::new(invalid.clone()).expect_err("invalid token");
+        let _: TokenError = err;
+    }
+    let canary = "canary-secret-value-at-least-32-chars";
+    let from_bearer =
+        Token::from(BearerToken::from_string(canary.to_owned()).expect("valid bearer token"));
+    assert_eq!(from_bearer.expose(), canary);
+    assert!(!format!("{from_bearer:?}").contains("canary"));
 }
 
 #[tokio::test]
@@ -256,63 +289,60 @@ async fn readiness_serves_only_while_a_pull_stream_is_linked() {
         Answer::Welcome(PROTOCOL_LEVEL),
     ])
     .await;
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let health = format!("http://{}", listener.local_addr().unwrap());
-    let _retire = start(&coral, Some(listener));
-    let mut health = HealthClient::new(Endpoint::from_shared(health).unwrap().connect_lazy());
+    let (listener, health) = health_listener().await;
+    let (retire, task) = start_lazy(&coral, 1, Some(listener));
 
-    coral.next_call().await;
-    wait_for(&mut health, ServingStatus::NotServing).await;
-    coral.next_call().await;
-    wait_for(&mut health, ServingStatus::Serving).await;
+    let _refused = coral.next_call().await;
+    wait_for(&health, ServingStatus::NotServing).await;
+
+    let _welcomed = coral.next_call().await;
+    wait_for(&health, ServingStatus::Serving).await;
+
     coral.release();
-    wait_for(&mut health, ServingStatus::NotServing).await;
+    wait_for(&health, ServingStatus::NotServing).await;
+
+    drop(retire);
+    retired(task).await;
 }
 
-/// Catches: a retiring Run Executor that reports room, drops a Run that
-/// crossed its report, serves readiness, or exits before its last Run ends.
 #[tokio::test]
 async fn a_retiring_run_executor_reports_no_room_and_exits_after_its_last_run() {
     let mut coral = ScriptedCoral::start([Answer::Welcome(PROTOCOL_LEVEL)]).await;
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let health = format!("http://{}", listener.local_addr().unwrap());
-    let (retire, task) = spawn_run_executor(&coral, 8, RunLimits::default(), Some(listener));
-    let mut health = HealthClient::new(Endpoint::from_shared(health).unwrap().connect_lazy());
+    let (listener, health) = health_listener().await;
+    let (retire, task) = start_lazy(&coral, 8, Some(listener));
     let mut call = coral.next_call().await;
-    wait_for(&mut health, ServingStatus::Serving).await;
+    wait_for(&health, ServingStatus::Serving).await;
+
     coral.take("run-1", "claim-1");
     let first = coral.next_run().await;
+    assert_eq!(first.open.run_id, "run-1");
 
     drop(retire);
-    assert_eq!(call.rooms.recv().await, Some(0), "retiring reports zero");
-    wait_for(&mut health, ServingStatus::NotServing).await;
-    // A take that crossed the report.
+    assert_eq!(recv_room(&mut call.rooms).await, Some(0));
+    wait_for(&health, ServingStatus::NotServing).await;
+
     coral.take("run-2", "claim-2");
     let second = coral.next_run().await;
-    assert_eq!(second.open.run_id, "run-2", "the crossed take is honored");
+    assert_eq!(second.open.run_id, "run-2");
+
     first.send(ended()).await;
     second.send(ended()).await;
     retired(task).await;
-    assert_eq!(
-        call.rooms.recv().await,
-        None,
-        "no more room is reported, and the stream closes after the last Run"
-    );
+    assert_eq!(recv_room(&mut call.rooms).await, None);
 }
 
-/// Catches: a retiring Run Executor that Coral still sends compiles while
-/// it waits for its Runs, so that steady compiles hold off its exit.
 #[tokio::test]
 async fn a_retiring_run_executor_takes_no_compile_while_its_run_finishes() {
     let mut coral = ScriptedCoral::start([Answer::Welcome(PROTOCOL_LEVEL)]).await;
-    let (retire, task) = spawn_run_executor(&coral, 8, RunLimits::default(), None);
+    let (retire, task) = start_lazy(&coral, 1, None);
     let mut call = coral.next_call().await;
+
     coral.take("run-1", "claim-1");
     let run = coral.next_run().await;
-
     drop(retire);
-    assert_eq!(call.rooms.recv().await, Some(0), "retiring reports zero");
-    let compiled = call
+    assert_eq!(recv_room(&mut call.rooms).await, Some(0));
+
+    let refused = call
         .compiler
         .compile(
             TEST_COMPILATION_TIMEOUT,
@@ -322,19 +352,12 @@ async fn a_retiring_run_executor_takes_no_compile_while_its_run_finishes() {
             None,
         )
         .await;
-    assert!(
-        matches!(
-            compiled,
-            Err(CompileError::Unavailable(crate::Unavailable::Busy))
-        ),
-        "Coral sends the retiring Run Executor no compile: {compiled:?}"
-    );
+    assert_eq!(refused, Err(CompileError::Unavailable(Unavailable::Busy)));
+
     run.send(ended()).await;
     retired(task).await;
 }
 
-/// Catches: a retiring Run Executor that redials for its Run and says hello
-/// as one that takes compiles.
 #[tokio::test]
 async fn a_retiring_run_executor_says_so_when_it_redials() {
     let mut coral = ScriptedCoral::start([
@@ -342,573 +365,664 @@ async fn a_retiring_run_executor_says_so_when_it_redials() {
         Answer::Welcome(PROTOCOL_LEVEL),
     ])
     .await;
-    let (retire, _task) = spawn_run_executor(&coral, 8, RunLimits::default(), None);
-    let mut call = coral.next_call().await;
+    let (retire, task) = start_lazy(&coral, 1, None);
+    let mut first = coral.next_call().await;
+
     coral.take("run-1", "claim-1");
-    let _run = coral.next_run().await;
+    let run = coral.next_run().await;
     drop(retire);
-    assert_eq!(call.rooms.recv().await, Some(0), "retiring reports zero");
+    assert_eq!(recv_room(&mut first.rooms).await, Some(0));
 
     coral.release();
-    let hello = coral.next_call().await.hello.unwrap();
+    let second = coral.next_call().await;
+    let hello = second.hello.expect("redial Hello");
     assert_eq!((hello.free, hello.retiring), (0, true));
+
+    run.send(ended()).await;
+    retired(task).await;
 }
 
-/// Catches: a Run Executor that holds nothing and keeps its stream, or
-/// keeps redialing, after the order to retire.
 #[tokio::test]
 async fn a_run_executor_that_holds_nothing_exits_at_once_when_it_retires() {
-    for answer in [
-        Answer::Welcome(PROTOCOL_LEVEL),
-        // Every dial after it is refused, so it waits out back-offs.
-        Answer::Refuse(Code::Unavailable),
-    ] {
+    async fn check(answer: Answer) {
         let mut coral = ScriptedCoral::start([answer]).await;
-        let (retire, task) = spawn_run_executor(&coral, 8, RunLimits::default(), None);
-        coral.next_call().await;
+        let (retire, task) = start_lazy(&coral, 1, None);
+        let _call = coral.next_call().await;
         drop(retire);
         retired(task).await;
     }
+
+    tokio::join!(
+        check(Answer::Welcome(PROTOCOL_LEVEL)),
+        check(Answer::Refuse(Code::Unavailable)),
+    );
 }
 
-/// Catches: a Run taken as a retiring stream closes, then held with no
-/// pull stream open, or one the Run Executor exits before.
 #[tokio::test]
 async fn a_run_taken_as_the_stream_closes_is_held_on_a_fresh_stream() {
-    let script = [
+    let mut coral = ScriptedCoral::start([
         Answer::TakeAtClose("run-1"),
         Answer::Welcome(PROTOCOL_LEVEL),
-    ];
-    let mut coral = ScriptedCoral::start(script).await;
-    let (retire, task) = spawn_run_executor(&coral, 8, RunLimits::default(), None);
-    coral.next_call().await;
+    ])
+    .await;
+    let (retire, task) = start_lazy(&coral, 1, None);
+    let _first = coral.next_call().await;
+
     drop(retire);
     let run = coral.next_run().await;
-    assert_eq!(run.open.run_id, "run-1", "the crossed take is honored");
+    assert_eq!(run.open.run_id, "run-1");
+
     let mut fresh = coral.next_call().await;
     assert_eq!(fresh.hello.as_ref().map(|hello| hello.free), Some(0));
-    assert_eq!(fresh.rooms.recv().await, Some(0), "it reports none again");
-    assert!(!task.is_finished(), "it holds the Run");
+    assert_eq!(recv_room(&mut fresh.rooms).await, Some(0));
+    assert!(!task.is_finished());
+
     run.send(ended()).await;
     retired(task).await;
-    assert_eq!(fresh.rooms.recv().await, None, "it closes after the Run");
+    assert_eq!(recv_room(&mut fresh.rooms).await, None);
 }
 
-/// Catches: a refused token that redials, that waits for a Run whose stream
-/// is lost, or that ends the Run Executor without the refusal.
 #[tokio::test]
 async fn a_refused_token_retires_the_run_executor() {
-    let script = [
+    let mut coral = ScriptedCoral::start([
         Answer::Welcome(PROTOCOL_LEVEL),
         Answer::Refuse(Code::Unauthenticated),
-    ];
-    let mut coral = ScriptedCoral::start(script).await;
-    let (_retire, task) = spawn_run_executor(&coral, 8, RunLimits::default(), None);
-    coral.next_call().await;
+    ])
+    .await;
+    let (_retire, task) = start_lazy(&coral, 1, None);
+    let _first = coral.next_call().await;
+
     coral.take("run-1", "claim-1");
     let run = coral.next_run().await;
     coral.release();
-    coral.next_call().await;
-    run.fail(Status::unavailable("the Run stream is lost"))
-        .await;
-    let retired = tokio::time::timeout(Duration::from_secs(10), task).await;
-    assert!(matches!(retired, Ok(Ok(Err(RunError::Refused)))));
-    assert!(coral.try_next_call().is_none(), "it dials no more");
+    let _refused = coral.next_call().await;
+
+    run.fail(Status::unavailable("lost")).await;
+    let result = tokio::time::timeout(Duration::from_secs(10), task).await;
+    assert!(
+        matches!(result, Ok(Ok(Err(RunError::Refused)))),
+        "expected RunError::Refused, got {result:?}"
+    );
+    assert!(coral.try_next_call().is_none());
 }
 
-/// Catches: a retired local child that outlives its parent, waiting for
-/// Runs no Coral will end, or a dialed Run Executor that gives up its Run
-/// while no Coral answers, as in a rolling deploy.
 #[tokio::test]
 async fn a_retired_local_child_exits_once_its_parent_is_gone_and_a_dialed_one_waits() {
-    let mut coral = ScriptedCoral::start([Answer::Welcome(PROTOCOL_LEVEL); 2]).await;
-    let [local_config, dialed_config] = [true, false].map(|local_child| RunExecutorConfig {
-        local_child,
-        ..run_executor_config(&coral, 8, RunLimits::default())
-    });
-    let spawn = |config| {
-        let (retire, retired) = oneshot::channel::<()>();
-        let task = tokio::spawn(run(config, None, async {
-            drop(retired.await);
-        }));
+    let mut coral = ScriptedCoral::start([
+        Answer::Welcome(PROTOCOL_LEVEL),
+        Answer::Welcome(PROTOCOL_LEVEL),
+    ])
+    .await;
+
+    let spawn = |local_child: bool| {
+        let mut cfg = run_executor_config(&coral, 1, RunLimits::default());
+        cfg.local_child = local_child;
+        let (retire, retired_rx) = oneshot::channel::<()>();
+        let task = tokio::spawn(run_with_compiler(
+            cfg,
+            LazyTestCompiler::client(),
+            None,
+            async {
+                drop(retired_rx.await);
+            },
+        ));
         (retire, task)
     };
-    let (retire_local, local) = spawn(local_config);
-    let mut calls = vec![coral.next_call().await];
-    let (retire_dialed, dialed) = spawn(dialed_config);
-    calls.push(coral.next_call().await);
-    // Each pull stream takes the Run, so each Run Executor holds one.
+
+    let (retire_local, local) = spawn(true);
+    let (retire_dialed, dialed) = spawn(false);
+
+    let mut call_a = coral.next_call().await;
+    let mut call_b = coral.next_call().await;
+
     coral.take("run-1", "claim-1");
-    let runs = [coral.next_run().await, coral.next_run().await];
-    drop((retire_local, retire_dialed));
-    for call in &mut calls {
-        assert_eq!(call.rooms.recv().await, Some(0), "it retires");
-    }
-    assert!(
-        !local.is_finished() && !dialed.is_finished(),
-        "each holds its Run while Coral answers"
-    );
+    let run_a = coral.next_run().await;
+    let run_b = coral.next_run().await;
+
+    drop(retire_local);
+    drop(retire_dialed);
+    assert_eq!(recv_room(&mut call_a.rooms).await, Some(0));
+    assert_eq!(recv_room(&mut call_b.rooms).await, Some(0));
+    assert!(!local.is_finished());
+    assert!(!dialed.is_finished());
 
     coral.stop().await;
-    for run in runs {
-        run.fail(Status::unavailable("Coral is gone")).await;
-    }
-    let exited = tokio::time::timeout(Duration::from_secs(10), local).await;
+    run_a.fail(Status::unavailable("parent gone")).await;
+    run_b.fail(Status::unavailable("parent gone")).await;
+
+    let local_res = tokio::time::timeout(Duration::from_secs(10), local).await;
     assert!(
-        matches!(exited, Ok(Ok(Err(RunError::ParentGone)))),
-        "{exited:?}"
+        matches!(local_res, Ok(Ok(Err(RunError::ParentGone)))),
+        "expected ParentGone, got {local_res:?}"
     );
-    assert!(!dialed.is_finished(), "the dialed one keeps its Run");
-    // Windows refuses the port while the old connections hold it.
+    assert!(!dialed.is_finished());
+
     #[cfg(unix)]
     {
         coral.restart([Answer::Welcome(PROTOCOL_LEVEL)]).await;
-        let call = coral.next_call().await;
-        assert_eq!(call.hello.map(|hello| hello.free), Some(0));
-        let run = coral.next_run().await;
-        assert_eq!(run.open.run_id, "run-1", "it reopens the Run it held");
-        run.send(ended()).await;
+        let redial = coral.next_call().await;
+        assert_eq!(redial.hello.as_ref().map(|hello| hello.free), Some(0));
+        let reopened = coral.next_run().await;
+        assert_eq!(reopened.open.run_id, "run-1");
+        reopened.send(ended()).await;
         retired(dialed).await;
     }
-}
-
-async fn wait_for(health: &mut HealthClient<tonic::transport::Channel>, status: ServingStatus) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let request = HealthCheckRequest {
-            service: READINESS_SERVICE.to_owned(),
-        };
-        if let Ok(response) = health.check(request).await
-            && response.into_inner().status == status as i32
-        {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "readiness never reached {status:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
+    #[cfg(not(unix))]
+    {
+        dialed.abort();
     }
 }
 
-const PROGRAM: &str = "const team = await coral.private.team.lookup({});\n\
-    const org = await coral.shared.team.org({});\n\
-    return await coral.providers.github.repos.get({ owner: team, repo: org })\n\
-    + await coral.providers.notion.search({});";
-const LOOKUP: &str = "export default async function lookup() { return \"withcoral\"; }";
-const ORG: &str = "export default async function org() { return \"coral\"; }";
-const SAVED: &str = "export default async function repo(input: { owner: string }) {\n\
-    return coral.providers.github.repos.get({ owner: input.owner, repo: 1 })\n\
-    ?? coral.private.team.lookup({}) ?? coral.shared.team.org({})\n\
-    ?? coral.providers.github[input.owner]({});\n}";
-const NOT_DATA: &str = "export default async function run(input: { callback: () => void }) {\n\
-    return coral.search({ query: \"repos\" });\n}";
-const REPOS_GET: &str = "export default function (input: { \"owner\": string; \"repo\": string }): Promise<{ status: 200; data: { \"id\": number } }>;";
-
-/// The Tool the callable checks below allow.
 const REPOS_GET_PATH: &str = "coral.providers.github.repos.get";
 
-/// What a call returned: its result's debug text, which carries every field,
-/// and its error's code.
-type Called = (String, Option<&'static str>);
-
-/// What a call does, on the client it is given.
-type CallOn =
-    for<'a> fn(&'a dyn CompilerClient) -> Pin<Box<dyn Future<Output = Called> + Send + 'a>>;
-
-/// A call: its name, the error code it ends with, and the call.
-type NamedCall = (&'static str, Option<&'static str>, CallOn);
-
-fn called<T: std::fmt::Debug>(result: &Result<T, CompileError>) -> Called {
-    let code = result.as_ref().err().map(CompileError::code);
-    (format!("{result:?}"), code)
+async fn assert_same_analyze(
+    remote: &dyn CompilerClient,
+    local: &dyn CompilerClient,
+    sources: &[AnalyzedSource],
+    expected_err_code: Option<&str>,
+) {
+    let (r, l) = tokio::join!(
+        remote.analyze(TEST_COMPILATION_TIMEOUT, sources),
+        local.analyze(TEST_COMPILATION_TIMEOUT, sources),
+    );
+    assert_eq!(r.as_ref().err().map(|e| e.error.code()), expected_err_code);
+    assert_eq!(format!("{r:?}"), format!("{l:?}"));
 }
 
-fn analyzed<T: std::fmt::Debug>(result: &Result<T, AnalysisError>) -> Called {
-    let code = result.as_ref().err().map(|stopped| stopped.error.code());
-    (format!("{result:?}"), code)
+async fn assert_same_compile(
+    remote: &dyn CompilerClient,
+    local: &dyn CompilerClient,
+    source: &str,
+    linked: &[LinkedToolSource],
+    builtins: &BuiltinTools,
+    callable: Option<&[String]>,
+    expected_err_code: Option<&str>,
+) {
+    let (r, l) = tokio::join!(
+        remote.compile(TEST_COMPILATION_TIMEOUT, source, linked, builtins, callable),
+        local.compile(TEST_COMPILATION_TIMEOUT, source, linked, builtins, callable),
+    );
+    assert_eq!(r.as_ref().err().map(CompileError::code), expected_err_code);
+    assert_eq!(format!("{r:?}"), format!("{l:?}"));
 }
 
-/// One call of each kind, on success and on a typed error.
-const CALLS: [NamedCall; 12] = [
-    ("an analysis", None, |client| {
-        Box::pin(async move {
-            let sources = [
-                AnalyzedSource::Program(PROGRAM.to_owned()),
-                AnalyzedSource::AuthoredTool(SAVED.to_owned()),
-            ];
-            analyzed(&client.analyze(TEST_COMPILATION_TIMEOUT, &sources).await)
-        })
-    }),
-    (
-        "an invalid reference in the second source",
-        Some("invalid_linked_tool_reference"),
-        |client| {
-            Box::pin(async move {
-                let sources = [
-                    AnalyzedSource::Program(PROGRAM.to_owned()),
-                    AnalyzedSource::Program("return await coral.private[name]();".to_owned()),
-                ];
-                analyzed(&client.analyze(TEST_COMPILATION_TIMEOUT, &sources).await)
-            })
-        },
-    ),
-    ("a compile", None, |client| {
-        Box::pin(async move {
-            let none = BuiltinTools::default();
-            called(
-                &client
-                    .compile(TEST_COMPILATION_TIMEOUT, "return 42;", &[], &none, None)
-                    .await,
-            )
-        })
-    }),
-    ("a linked compile with Built-in Tools", None, |client| {
-        Box::pin(async move {
-            let source = "return [await coral.private.team.lookup({}), \
-            await coral.shared.team.org({}), await coral.search({ query: \"x\" })];";
-            let linked = [lookup(), org()];
-            let search = BuiltinTools::new(["search"]);
-            called(
-                &client
-                    .compile(TEST_COMPILATION_TIMEOUT, source, &linked, &search, None)
-                    .await,
-            )
-        })
-    }),
-    ("a checked compile", None, |client| {
-        Box::pin(async move {
-            let source = "return await coral.providers.github.repos.get({});";
-            let callable = [REPOS_GET_PATH.to_owned()];
-            let none = BuiltinTools::default();
-            called(
-                &client
-                    .compile(
-                        TEST_COMPILATION_TIMEOUT,
-                        source,
-                        &[],
-                        &none,
-                        Some(&callable),
-                    )
-                    .await,
-            )
-        })
-    }),
-    ("unknown Tool calls", Some("unknown_tool_calls"), |client| {
-        Box::pin(async move {
-            let callable = [REPOS_GET_PATH.to_owned()];
-            let linked = [lookup(), org()];
-            let none = BuiltinTools::default();
-            called(
-                &client
-                    .compile(
-                        TEST_COMPILATION_TIMEOUT,
-                        PROGRAM,
-                        &linked,
-                        &none,
-                        Some(&callable),
-                    )
-                    .await,
-            )
-        })
-    }),
-    (
-        "unknown Tool calls in a linked Tool",
-        Some("unknown_tool_calls"),
-        |client| {
-            Box::pin(async move {
-                let callable = [REPOS_GET_PATH.to_owned()];
-                let linked = [LinkedToolSource::shared(
-                    vec!["team".to_owned(), "org".to_owned()],
-                    "export default async function org() { \
-                    return coral.providers.notion.search({}); }"
-                        .to_owned(),
-                )];
-                let source = "return await coral.shared.team.org({});";
-                let none = BuiltinTools::default();
-                called(
-                    &client
-                        .compile(
-                            TEST_COMPILATION_TIMEOUT,
-                            source,
-                            &linked,
-                            &none,
-                            Some(&callable),
-                        )
-                        .await,
-                )
-            })
-        },
-    ),
-    ("a rejected compile", Some("compilation"), |client| {
-        Box::pin(async move {
-            let none = BuiltinTools::default();
-            called(
-                &client
-                    .compile(TEST_COMPILATION_TIMEOUT, "return (", &[], &none, None)
-                    .await,
-            )
-        })
-    }),
-    ("an untyped prepare", None, |client| {
-        Box::pin(async move {
-            let none = BuiltinTools::default();
-            let prepared = client
-                .prepare(TEST_COMPILATION_TIMEOUT, SAVED, &none, None)
-                .await;
-            // The case carries every reference kind, so a field the wire drops
-            // shows as a difference.
-            let found = prepared.as_ref().map(|prepared| {
-                let tools = prepared.tools();
-                (
-                    prepared.references().len(),
-                    prepared.shared_references().len(),
-                    tools.called_paths(),
-                    tools.runtime_built_paths(),
-                )
-            });
-            let expected = (
-                1,
-                1,
-                vec![REPOS_GET_PATH.to_owned()],
-                vec!["coral.providers.github".to_owned()],
-            );
-            assert_eq!(found.ok(), Some(expected));
-            called(&prepared)
-        })
-    }),
-    (
-        "a prepare that takes something other than data",
+async fn assert_same_prepare(
+    remote: &dyn CompilerClient,
+    local: &dyn CompilerClient,
+    source: &str,
+    builtins: &BuiltinTools,
+    declarations: Option<&CoralDeclarations>,
+    expected_err_code: Option<&str>,
+) -> Result<AuthoredToolCompilation, CompileError> {
+    let (r, l) = tokio::join!(
+        remote.prepare(TEST_COMPILATION_TIMEOUT, source, builtins, declarations),
+        local.prepare(TEST_COMPILATION_TIMEOUT, source, builtins, declarations),
+    );
+    assert_eq!(r.as_ref().err().map(CompileError::code), expected_err_code);
+    assert_eq!(format!("{r:?}"), format!("{l:?}"));
+    r
+}
+
+async fn check_analyze_and_compile_calls(remote: &dyn CompilerClient, local: &dyn CompilerClient) {
+    let none = BuiltinTools::default();
+    let search = BuiltinTools::new(["search"]);
+    let callable = [REPOS_GET_PATH.to_owned()];
+
+    // 1. analyze (Program + AuthoredTool) -> Ok
+    assert_same_analyze(
+        remote,
+        local,
+        &[
+            AnalyzedSource::Program(
+                "await coral.private.team.lookup({}); return await coral.providers.github.repos.get({});"
+                    .to_owned(),
+            ),
+            AnalyzedSource::AuthoredTool(
+                "export default async function org() { return await coral.shared.team.org({}); }"
+                    .to_owned(),
+            ),
+        ],
         None,
-        |client| {
-            Box::pin(async move {
-                let search = BuiltinTools::new(["search"]);
-                let prepared = client
-                    .prepare(TEST_COMPILATION_TIMEOUT, NOT_DATA, &search, None)
-                    .await;
-                let not_data = prepared
-                    .as_ref()
-                    .map(|prepared| prepared.not_data().is_some());
-                assert_eq!(not_data.ok(), Some(true));
-                called(&prepared)
-            })
-        },
-    ),
-    ("a typed prepare", None, |client| {
-        Box::pin(async move {
-            let declaration = |path: &str, text: &str| {
-                CallableDeclaration::new(
-                    path.split('.').map(str::to_owned).collect(),
-                    text.to_owned(),
-                )
-            };
-            let declarations = CoralDeclarations::new(256 * 1024)
-                .with_tools(vec![declaration("providers.github.repos.get", REPOS_GET)])
-                .with_private_tools(vec![declaration(
-                    "team.lookup",
-                    "export default function lookup(): Promise<string>;",
-                )])
-                .with_shared_tools(vec![declaration(
-                    "team.org",
-                    "export default function org(): Promise<string>;",
-                )]);
-            let none = BuiltinTools::default();
-            called(
-                &client
-                    .prepare(TEST_COMPILATION_TIMEOUT, SAVED, &none, Some(&declarations))
-                    .await,
-            )
-        })
-    }),
-    (
-        "a rejected prepare",
-        Some("invalid_authored_tool"),
-        |client| {
-            Box::pin(async move {
-                let none = BuiltinTools::default();
-                let source = "import x from \"y\";";
-                called(
-                    &client
-                        .prepare(TEST_COMPILATION_TIMEOUT, source, &none, None)
-                        .await,
-                )
-            })
-        },
-    ),
-];
-
-fn lookup() -> LinkedToolSource {
-    LinkedToolSource::private(
-        vec!["team".to_owned(), "lookup".to_owned()],
-        LOOKUP.to_owned(),
     )
+    .await;
+
+    // 2. analyze (invalid dynamic reference) -> invalid_linked_tool_reference
+    assert_same_analyze(
+        remote,
+        local,
+        &[AnalyzedSource::Program(
+            "const name = 'x'; return await coral.private[name]();".to_owned(),
+        )],
+        Some("invalid_linked_tool_reference"),
+    )
+    .await;
+
+    // 3. compile ("return 42;") -> Ok
+    assert_same_compile(remote, local, "return 42;", &[], &none, None, None).await;
+
+    // 4. compile (linked private team.lookup + shared team.org + builtin search) -> Ok
+    let linked = [
+        LinkedToolSource::shared(
+            vec!["team".to_owned(), "org".to_owned()],
+            "export default async function org() { return await coral.search({ query: 'x' }); }"
+                .to_owned(),
+        ),
+        LinkedToolSource::private(
+            vec!["team".to_owned(), "lookup".to_owned()],
+            "export default async function lookup() { return await coral.shared.team.org({}); }"
+                .to_owned(),
+        ),
+    ];
+    assert_same_compile(
+        remote,
+        local,
+        "return await coral.private.team.lookup({});",
+        &linked,
+        &search,
+        None,
+        None,
+    )
+    .await;
+
+    // 5. compile (checked callable [coral.providers.github.repos.get]) -> Ok
+    assert_same_compile(
+        remote,
+        local,
+        "return await coral.providers.github.repos.get({ owner: 'a', repo: 'b' });",
+        &[],
+        &none,
+        Some(&callable),
+        None,
+    )
+    .await;
+
+    // 6. compile (unknown tool calls in program) -> unknown_tool_calls
+    assert_same_compile(
+        remote,
+        local,
+        "return await coral.providers.github.repos.delete({ owner: 'a', repo: 'b' });",
+        &[],
+        &none,
+        Some(&callable),
+        Some("unknown_tool_calls"),
+    )
+    .await;
+
+    // 7. compile (unknown tool calls in linked shared tool) -> unknown_tool_calls
+    let bad_shared = [LinkedToolSource::shared(
+        vec!["team".to_owned(), "org".to_owned()],
+        "export default async function org() { return await coral.providers.github.repos.delete({}); }"
+            .to_owned(),
+    )];
+    assert_same_compile(
+        remote,
+        local,
+        "return await coral.shared.team.org({});",
+        &bad_shared,
+        &none,
+        Some(&callable),
+        Some("unknown_tool_calls"),
+    )
+    .await;
+
+    // 8. compile (syntax error "return (") -> compilation
+    assert_same_compile(
+        remote,
+        local,
+        "return (",
+        &[],
+        &none,
+        None,
+        Some("compilation"),
+    )
+    .await;
 }
 
-fn org() -> LinkedToolSource {
-    LinkedToolSource::shared(vec!["team".to_owned(), "org".to_owned()], ORG.to_owned())
+async fn check_prepare_calls(remote: &dyn CompilerClient, local: &dyn CompilerClient) {
+    const SAVED: &str = r#"
+export default async function saved(input: { key: string }): Promise<unknown> {
+    const a = await coral.private.team.lookup({});
+    const b = await coral.shared.team.org({});
+    const c = await coral.providers.github.repos.get({ owner: "a", repo: "b" });
+    const d = await coral.providers.github[input.key]({});
+    return { a, b, c, d };
+}
+"#;
+    const NOT_DATA: &str = r"
+export default async function bad(input: { cb: () => void }): Promise<unknown> {
+    return await coral.search({ query: String(input.cb) });
+}
+";
+    const TYPED_TOOL: &str = r#"
+export default async function typed(): Promise<{ id: number; a: string; b: string }> {
+    const repo = await coral.providers.github.repos.get({ owner: "a", repo: "b" });
+    const a = await coral.private.team.lookup({});
+    const b = await coral.shared.team.org({});
+    return { id: repo.id, a, b };
+}
+"#;
+    let none = BuiltinTools::default();
+    let search = BuiltinTools::new(["search"]);
+
+    // 9. prepare untyped (SAVED)
+    let prepared = assert_same_prepare(remote, local, SAVED, &none, None, None)
+        .await
+        .expect("case 9 prepared");
+    assert_eq!(
+        (
+            prepared.references().len(),
+            prepared.shared_references().len(),
+            prepared.tools().called_paths(),
+            prepared.tools().runtime_built_paths(),
+        ),
+        (
+            1,
+            1,
+            vec![REPOS_GET_PATH.to_owned()],
+            vec!["coral.providers.github".to_owned()],
+        )
+    );
+
+    // 10. prepare with non-data callback input (NOT_DATA, builtin search)
+    let not_data = assert_same_prepare(remote, local, NOT_DATA, &search, None, None)
+        .await
+        .expect("case 10 prepared");
+    assert!(not_data.not_data().is_some(), "expected not_data");
+
+    // 11. prepare typed with CoralDeclarations
+    let declarations = CoralDeclarations::new(64 * 1024)
+        .with_tools(vec![CallableDeclaration::new(
+            vec![
+                "providers".to_owned(),
+                "github".to_owned(),
+                "repos".to_owned(),
+                "get".to_owned(),
+            ],
+            "export default function get(input: { owner: string; repo: string }): Promise<{ id: number }>;"
+                .to_owned(),
+        )])
+        .with_private_tools(vec![CallableDeclaration::new(
+            vec!["team".to_owned(), "lookup".to_owned()],
+            "export default function lookup(input: {}): Promise<string>;".to_owned(),
+        )])
+        .with_shared_tools(vec![CallableDeclaration::new(
+            vec!["team".to_owned(), "org".to_owned()],
+            "export default function org(input: {}): Promise<string>;".to_owned(),
+        )]);
+    let _typed = assert_same_prepare(remote, local, TYPED_TOOL, &none, Some(&declarations), None)
+        .await
+        .expect("case 11 prepared");
+
+    // 12. prepare rejected ("import x from \"y\";") -> invalid_authored_tool
+    let _rejected = assert_same_prepare(
+        remote,
+        local,
+        "import x from \"y\";",
+        &none,
+        None,
+        Some("invalid_authored_tool"),
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn each_call_on_a_pull_stream_returns_what_the_in_process_client_returns() {
+    let local = Arc::new(
+        tokio::task::spawn_blocking(|| InProcessCompiler::new(IsolateLimits::defaults()))
+            .await
+            .expect("spawn compiler")
+            .expect("in-process compiler"),
+    );
     let mut coral = ScriptedCoral::start([Answer::Welcome(PROTOCOL_LEVEL)]).await;
-    let _retire = start(&coral, None);
-    let mut call = coral.next_call().await;
-    let remote = Arc::clone(&call.compiler);
-    let local = tokio::task::spawn_blocking(|| InProcessCompiler::new(IsolateLimits::defaults()))
-        .await
-        .unwrap()
-        .unwrap();
-    for (name, code, call) in CALLS {
-        let remote = call(remote.as_ref()).await;
-        assert_eq!(remote, call(&local).await, "{name}");
-        assert_eq!(remote.1, code, "{name}: {}", remote.0);
-    }
-    // Each answer frees the unit its compile held and reports the room.
-    for _ in CALLS {
-        assert_eq!(call.rooms.recv().await, Some(8));
-    }
+    let (retire, task) = spawn_run_executor_with_compiler_at(
+        coral.address(),
+        1,
+        RunLimits::default(),
+        Arc::clone(&local) as Arc<dyn CompilerClient>,
+        None,
+    );
+    let call = coral.next_call().await;
+    let remote = call.compiler.as_ref();
+    let local = local.as_ref();
+
+    check_analyze_and_compile_calls(remote, local).await;
+    check_prepare_calls(remote, local).await;
+
+    assert!(call.rooms.is_empty(), "compiles report no room");
+    drop(retire);
+    retired(task).await;
 }
 
-/// Catches: a Room after a Compiled that leaves out the Runs held, or one
-/// after a freed Run that leaves out the compiles held.
-#[tokio::test]
-async fn a_held_run_and_a_compile_share_the_room() {
-    let mut coral = ScriptedCoral::start([Answer::Welcome(PROTOCOL_LEVEL)]).await;
-    let _retire = start(&coral, None);
-    let mut call = coral.next_call().await;
-    coral.take("run-1", "claim-1");
-    let run = coral.next_run().await;
-    let none = BuiltinTools::default();
-    let compiled = call
-        .compiler
-        .compile(TEST_COMPILATION_TIMEOUT, "return 1;", &[], &none, None)
-        .await;
-    assert!(compiled.is_ok(), "{compiled:?}");
-    assert_eq!(call.rooms.recv().await, Some(7), "the Run holds its unit");
-    run.send(ended()).await;
-    assert_eq!(call.rooms.recv().await, Some(8), "the Run's unit frees");
-}
-
-/// The in-process compiler with a gate: each compile reports the time it
-/// was given, then waits for a release.
-struct Gated {
-    compiler: InProcessCompiler,
-    entered: mpsc::UnboundedSender<Duration>,
-    released: tokio::sync::Mutex<mpsc::UnboundedReceiver<()>>,
+struct GatedCompiler {
+    entered: mpsc::UnboundedSender<(Duration, oneshot::Sender<()>)>,
 }
 
 #[tonic::async_trait]
-impl CompilerClient for Gated {
+impl CompilerClient for GatedCompiler {
     async fn analyze(
         &self,
-        time_left: Duration,
-        sources: &[AnalyzedSource],
+        _time_left: Duration,
+        _sources: &[AnalyzedSource],
     ) -> Result<Vec<SourceReferences>, AnalysisError> {
-        self.compiler.analyze(time_left, sources).await
+        unreachable!("unused")
     }
 
     async fn compile(
         &self,
         time_left: Duration,
-        source: &str,
-        linked_tools: &[LinkedToolSource],
-        builtin_tools: &BuiltinTools,
-        callable: Option<&[String]>,
+        _source: &str,
+        _linked_tools: &[LinkedToolSource],
+        _builtin_tools: &BuiltinTools,
+        _callable: Option<&[String]>,
     ) -> Result<CompiledProgram, CompileError> {
-        let stopped = || CompileError::Unavailable(crate::Unavailable::Stopped);
-        self.entered.send(time_left).map_err(|_gone| stopped())?;
-        self.released
-            .lock()
-            .await
-            .recv()
-            .await
-            .ok_or_else(stopped)?;
-        self.compiler
-            .compile(time_left, source, linked_tools, builtin_tools, callable)
-            .await
+        let (release_tx, release_rx) = oneshot::channel();
+        self.entered
+            .send((time_left, release_tx))
+            .expect("test reads entered");
+        drop(release_rx.await);
+        if time_left.is_zero() {
+            return Err(CompileError::TimedOut);
+        }
+        Ok(CompiledProgram::restore(
+            "return 1;".to_owned(),
+            String::new(),
+        ))
     }
 
     async fn prepare(
         &self,
-        time_left: Duration,
-        source: &str,
-        builtin_tools: &BuiltinTools,
-        declarations: Option<&CoralDeclarations>,
+        _time_left: Duration,
+        _source: &str,
+        _builtin_tools: &BuiltinTools,
+        _declarations: Option<&CoralDeclarations>,
     ) -> Result<AuthoredToolCompilation, CompileError> {
-        self.compiler
-            .prepare(time_left, source, builtin_tools, declarations)
-            .await
+        unreachable!("unused")
     }
 }
 
-// Catches: a compile that takes room for Runs, so a Run Executor full of Runs
-// reports none for them while it compiles.
 #[tokio::test]
 async fn a_queued_compile_takes_no_room_and_its_time_runs_from_its_arrival() {
     let mut coral = ScriptedCoral::start([Answer::Welcome(PROTOCOL_LEVEL)]).await;
-    let (entered, mut entries) = mpsc::unbounded_channel();
-    let (release, released) = mpsc::unbounded_channel();
-    let compiler =
-        tokio::task::spawn_blocking(|| InProcessCompiler::new(IsolateLimits::defaults()))
-            .await
-            .unwrap()
-            .unwrap();
-    let gated = Gated {
-        compiler,
-        entered,
-        released: tokio::sync::Mutex::new(released),
-    };
-    let heap = IsolateLimits::defaults().compiler_heap_bytes();
-    let (linked, _linked) = watch::channel(false);
-    let (on_queued, mut queued) = mpsc::unbounded_channel();
-    let mut link = Link::new(config(&coral, heap), Arc::new(gated), linked);
-    link.on_queued = Some(on_queued);
-    tokio::spawn(async move { link.hold().await });
-    let mut call = coral.next_call().await;
-    let compile = |compiler: &Arc<PullStreamCompiler>, time_left| {
-        let compiler = Arc::clone(compiler);
-        tokio::spawn(async move {
-            compiler
-                .compile(time_left, "return 42;", &[], &BuiltinTools::default(), None)
-                .await
-                .map(drop)
-        })
-    };
-    let first = compile(&call.compiler, TEST_COMPILATION_TIMEOUT);
-    entries.recv().await.unwrap();
-    // A second compile arrives while the first holds the compiler thread.
-    let short = Duration::from_millis(500);
-    let second = compile(&call.compiler, short);
-    for _compile in 0..2 {
-        queued.recv().await.unwrap();
-    }
-    // Its time runs out while it waits.
-    tokio::time::sleep(short).await;
-    release.send(()).unwrap();
-    assert_eq!(
-        call.rooms.recv().await,
-        Some(8),
-        "the queued second takes no room"
+    let (entered_tx, mut entered_rx) = mpsc::unbounded_channel();
+    let (queued_tx, mut queued_rx) = mpsc::unbounded_channel();
+    let (linked, _linked_rx) = watch::channel(false);
+    let mut link = Link::new(
+        run_executor_config(&coral, 8, RunLimits::default()),
+        Arc::new(GatedCompiler {
+            entered: entered_tx,
+        }),
+        linked,
     );
-    assert_eq!(entries.recv().await, Some(Duration::ZERO), "no time left");
-    release.send(()).unwrap();
-    assert_eq!(call.rooms.recv().await, Some(8));
-    assert_eq!(first.await.unwrap(), Ok(()));
-    // Its caller stopped waiting at its own deadline, before this answer.
-    let _gave_up = second.await.unwrap();
+    link.on_queued = Some(queued_tx);
+    let runs = Arc::clone(&link.runs);
+    let task = tokio::spawn(async move { link.hold().await });
+
+    let mut call = coral.next_call().await;
+    let short = Duration::from_millis(25);
+
+    let compiler_first = Arc::clone(&call.compiler);
+    let first = tokio::spawn(async move {
+        compiler_first
+            .compile(
+                TEST_COMPILATION_TIMEOUT,
+                "return 1;",
+                &[],
+                &BuiltinTools::default(),
+                None,
+            )
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(10), queued_rx.recv())
+        .await
+        .expect("1st compile queued")
+        .expect("queued channel open");
+    let (_first_left, release_first) =
+        tokio::time::timeout(Duration::from_secs(10), entered_rx.recv())
+            .await
+            .expect("1st compile enters")
+            .expect("entered channel open");
+
+    let compiler_second = Arc::clone(&call.compiler);
+    let second = tokio::spawn(async move {
+        compiler_second
+            .compile(short, "return 2;", &[], &BuiltinTools::default(), None)
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(10), queued_rx.recv())
+        .await
+        .expect("2nd compile queued")
+        .expect("queued channel open");
+
+    coral.take("run-1", "claim-1");
+    let run_1 = coral.next_run().await;
+    coral.take("run-2", "claim-2");
+    let run_2 = coral.next_run().await;
+
+    run_1.send(ended()).await;
+    assert_eq!(recv_room(&mut call.rooms).await, Some(7));
+
+    tokio::time::sleep(short + Duration::from_millis(15)).await;
+    drop(release_first);
+
+    let (second_left, release_second) =
+        tokio::time::timeout(Duration::from_secs(10), entered_rx.recv())
+            .await
+            .expect("2nd compile enters")
+            .expect("entered channel open");
+    assert_eq!(
+        second_left,
+        Duration::ZERO,
+        "2nd compile's time ran out while queued"
+    );
+    drop(release_second);
+
+    first
+        .await
+        .expect("first join")
+        .expect("first compile succeeds");
+    let _second_result = second.await.expect("second join");
+
+    run_2.send(ended()).await;
+    assert_eq!(recv_room(&mut call.rooms).await, Some(8));
+    assert!(
+        call.rooms.is_empty(),
+        "Compiled sends no extra Room message"
+    );
+
+    runs.order_to_retire();
+    retired(task).await;
 }
 
 #[tokio::test]
 async fn a_compiler_that_cannot_start_ends_the_run_executor_before_any_dial() {
     let mut coral = ScriptedCoral::start([Answer::Welcome(PROTOCOL_LEVEL)]).await;
-    // A valid heap limit too small for the compiler to load in.
-    let result = run(config(&coral, 8 * 1024 * 1024), None, pending()).await;
+    let err = run(config(&coral, 8 * 1024 * 1024), None, pending())
+        .await
+        .expect_err("8 MiB compiler heap must fail before dialing");
     assert!(
         matches!(
-            result,
-            Err(RunError::Compiler(coral_v8::Error::MemoryLimitExceeded))
+            err,
+            RunError::Compiler(coral_v8::Error::MemoryLimitExceeded)
         ),
-        "{result:?}"
+        "unexpected error: {err:?}"
     );
-    assert!(coral.try_next_call().is_none(), "no pull stream opened");
+    assert!(coral.try_next_call().is_none());
+}
+
+#[tokio::test]
+async fn a_link_that_drops_logs_one_warning_and_one_line_when_it_is_back() {
+    async fn check(script: Vec<Answer>, release_first: bool, expected: [usize; 3]) {
+        let logs = ExportCapture::default();
+        let count = script.len();
+        let mut coral = ScriptedCoral::start(script).await;
+        let (retire, retired_rx) = oneshot::channel::<()>();
+        let cfg = run_executor_config(&coral, 1, RunLimits::default());
+        let task = tokio::spawn(
+            run_with_compiler(cfg, LazyTestCompiler::client(), None, async {
+                drop(retired_rx.await);
+            })
+            .with_subscriber(logs.log_subscriber()),
+        );
+
+        for index in 0..count {
+            let _call = coral.next_call().await;
+            if index == 0 && release_first {
+                coral.release();
+            }
+        }
+
+        coral.take("run-1", "claim-1");
+        let run = coral.next_run().await;
+        assert_eq!(run.open.run_id, "run-1");
+        run.send(ended()).await;
+
+        drop(retire);
+        retired(task).await;
+
+        let down = logs.log_records_with("the link to Coral is down");
+        let back = logs.log_records_with("the link to Coral is back");
+        let apart = logs.log_records_with("Coral's protocol level is more than one apart");
+        assert_eq!(
+            [down.len(), back.len(), apart.len()],
+            expected,
+            "down={down:?}\nback={back:?}\napart={apart:?}"
+        );
+        assert!(
+            down.first()
+                .is_some_and(|record| record.contains("stream_failed")),
+            "expected stream_failed in down warning: {down:?}"
+        );
+    }
+
+    tokio::join!(
+        check(
+            vec![
+                Answer::Welcome(PROTOCOL_LEVEL),
+                Answer::Refuse(Code::Unavailable),
+                Answer::Refuse(Code::Unavailable),
+                Answer::Welcome(PROTOCOL_LEVEL),
+            ],
+            true,
+            [1, 1, 0],
+        ),
+        check(
+            vec![
+                Answer::Welcome(PROTOCOL_LEVEL + 2),
+                Answer::Welcome(PROTOCOL_LEVEL + 2),
+                Answer::Welcome(PROTOCOL_LEVEL),
+            ],
+            false,
+            [1, 1, 1],
+        ),
+        check(
+            vec![
+                Answer::Refuse(Code::Unavailable),
+                Answer::Welcome(PROTOCOL_LEVEL + 2),
+                Answer::Welcome(PROTOCOL_LEVEL + 2),
+                Answer::Welcome(PROTOCOL_LEVEL),
+            ],
+            false,
+            [1, 1, 1],
+        ),
+    );
 }

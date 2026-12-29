@@ -76,11 +76,14 @@ async function startProcess(
   log: string,
   {
     privateValues = [],
+    privateReplacements = [],
     reserved = [],
     note,
   }: {
     /** Values that never leave this process: each copy of the output redacts them. */
     privateValues?: string[]
+    /** Pattern replacements applied before output leaves this process, to logs or errors. */
+    privateReplacements?: readonly [RegExp, string][]
     reserved?: PortReservation[]
     /** A line for the log before the child's own output. */
     note?: string
@@ -97,9 +100,12 @@ async function startProcess(
   let failed: Error | undefined
   // Every copy of the output that leaves this process, to the log or in an error.
   const redact = (text: string) =>
-    privateValues.reduce(
-      (redacted, value) => (value ? redacted.replaceAll(value, '[redacted]') : redacted),
-      text,
+    privateReplacements.reduce(
+      (redacted, [pattern, replacement]) => redacted.replace(pattern, replacement),
+      privateValues.reduce(
+        (redacted, value) => (value ? redacted.replaceAll(value, '[redacted]') : redacted),
+        text,
+      ),
     )
   let writes = Promise.resolve()
   child.on('error', (error) => {
@@ -151,6 +157,10 @@ async function startProcess(
     pid: child.pid,
     /** Throws if the child has exited, as `match` does. */
     running,
+    /** Returns the first capture of `pattern` in output already read, without waiting. */
+    matched(pattern: RegExp) {
+      return output.match(pattern)?.[1]
+    },
     async match(pattern: RegExp) {
       const deadline = Date.now() + 30_000
       while (Date.now() < deadline) {
@@ -220,10 +230,22 @@ async function linked(url: string, runExecutor: StartedProcess) {
   throw new Error(`The Run Executor at ${url} did not link`)
 }
 
+export interface ScimProvisioningOptions {
+  allowOwnerInvitations?: boolean
+  linkBy?: 'external_id' | 'user_name'
+}
+
 interface StackOptions {
   coralBinary: string
   childEnv: NodeJS.ProcessEnv
   runDir: string
+  /**
+   * Caller-owned state root preserved across `stop()` calls so a scenario can
+   * restart Coral on the same SQLite database, `state.json`, and credential
+   * vault. Subdirectories are created if missing; the caller owns removing
+   * `rootDir` after `stop()`.
+   */
+  rootDir?: string
   authenticated?: boolean
   probes?: boolean
   postgresURL?: string
@@ -236,6 +258,12 @@ interface StackOptions {
   sessionLifetimes?: SessionLifetimes
   /** Configures SAML 2.0 sign-in instead of OIDC on a scenario's own stack. */
   saml?: boolean
+  /** The Web Push scenario serves Reef behind HTTPS and drives directory sync. */
+  webPush?: { origin: string; host: string; enabled: boolean }
+  /** Configures Built-in Sign-in instead of OIDC on a scenario's own stack. */
+  builtIn?: boolean
+  /** Configures SCIM 2.0 Directory Provisioning on a scenario's own stack. */
+  scim?: ScimProvisioningOptions
 }
 
 const STARTUP_ATTEMPTS = 3
@@ -246,18 +274,40 @@ const STARTUP_ATTEMPTS = 3
  * the stack starts again on fresh ports and fresh state, which rebuilds every
  * origin that names them. Every other startup failure fails at once.
  *
- * A Postgres stack makes one attempt. Coral migrates its database before it
- * binds a listener, so a collision always comes after a Coral used the one
- * database that the runner owns, and a fresh attempt cannot get a fresh one.
+ * A Postgres stack or one with a caller-owned `rootDir` makes one attempt.
+ * Coral migrates or opens its persistent database before it binds a listener,
+ * so a collision always comes after a Coral used that state, and a fresh
+ * attempt cannot get fresh state.
  */
 export async function startStack(options: StackOptions) {
+  if (options.rootDir !== undefined && !options.rootDir.trim()) {
+    throw new Error('rootDir must be a non-empty path')
+  }
   if (options.postgresURL && !options.authenticated) {
     throw new Error('Postgres requires the main suite')
   }
   if (options.multiInstance && !options.postgresURL) {
     throw new Error('Several Coral Instances share one Postgres database')
   }
-  const attempts = options.postgresURL ? 1 : STARTUP_ATTEMPTS
+  if (options.builtIn && !options.authenticated) {
+    throw new Error('Built-in Sign-in requires an authenticated stack')
+  }
+  if (options.saml && !options.authenticated) {
+    throw new Error('SAML Sign-in requires an authenticated stack')
+  }
+  if (options.saml && options.builtIn) {
+    throw new Error('SAML and Built-in Sign-in cannot both be configured')
+  }
+  if (options.scim && !options.authenticated) {
+    throw new Error('SCIM Provisioning requires an authenticated stack')
+  }
+  if (options.scim && options.builtIn && options.scim.linkBy) {
+    throw new Error('SCIM linkBy cannot be set with Built-in Sign-in')
+  }
+  if (options.scim && !options.builtIn && !options.scim.linkBy) {
+    throw new Error('SCIM Provisioning with an Identity Provider requires linkBy')
+  }
+  const attempts = options.postgresURL || options.rootDir ? 1 : STARTUP_ATTEMPTS
   for (let attempt = 1; ; attempt++) {
     try {
       return await startStackOnce(options, attempt)
@@ -274,7 +324,7 @@ export async function startStack(options: StackOptions) {
 async function startStackOnce(options: StackOptions, attempt: number) {
   // Each log keeps every attempt's output.
   const note = attempt > 1 ? `--- Reel: stack attempt ${attempt} ---` : undefined
-  const rootDir = await mkdtemp(join(tmpdir(), 'coral-reel-'))
+  const rootDir = options.rootDir ?? (await mkdtemp(join(tmpdir(), 'coral-reel-')))
   // Each Coral Instance locks its own state root.
   const stateDirs = options.multiInstance
     ? [join(rootDir, 'coral-1'), join(rootDir, 'coral-2')]
@@ -306,10 +356,11 @@ async function startStackOnce(options: StackOptions, attempt: number) {
       } catch (error) {
         errors.push(error)
       }
-      // Never remove storage from underneath a process that failed to stop.
+      // Never remove storage from underneath a process that failed to stop,
+      // or caller-owned state passed via `options.rootDir`.
       if (errors.length)
         throw new AggregateError(errors, `Stack cleanup failed; state retained at ${rootDir}`)
-      await rm(rootDir, { recursive: true, force: true })
+      if (!options.rootDir) await rm(rootDir, { recursive: true, force: true })
     })()
     return stopping
   }
@@ -318,10 +369,12 @@ async function startStackOnce(options: StackOptions, attempt: number) {
     // Keep harness files outside Coral's state root: its fresh-state fence must
     // recognize only the actual bootstrap configuration, without exceptions.
     const homeDir = join(rootDir, 'home')
-    await Promise.all([...stateDirs, homeDir].map((directory) => mkdir(directory)))
+    await Promise.all(
+      [...stateDirs, homeDir].map((directory) => mkdir(directory, { recursive: true })),
+    )
     const childEnv = { ...options.childEnv, HOME: homeDir, XDG_CONFIG_HOME: homeDir }
     if (options.fixtures?.tls) {
-      await mkdir(join(rootDir, 'certificates'))
+      await mkdir(join(rootDir, 'certificates'), { recursive: true })
       Object.assign(childEnv, {
         SSL_CERT_FILE: options.fixtures.tls.caFile,
         SSL_CERT_DIR: join(rootDir, 'certificates'),
@@ -346,17 +399,24 @@ async function startStackOnce(options: StackOptions, attempt: number) {
         stateDirs,
         proxy,
         options.sessionLifetimes,
-        options.saml ? { tlsFixtures: samlTlsFixtures } : undefined,
+        options.saml
+          ? { kind: 'saml', tlsFixtures: samlTlsFixtures }
+          : options.builtIn
+            ? { kind: 'built-in' }
+            : { kind: 'oidc' },
+        options.webPush?.origin,
       )
     } else localWeb = await reservePort()
     // The address provider fixtures use, so `[outbound]` treats the store as it treats them.
-    if (options.authenticated && options.fixtures)
+    // Built-in Sign-in runs in every Edition without an Enterprise License; omit the
+    // enterprise KV v2 Secret Store fixture so builtIn stacks start unlicensed.
+    if (options.authenticated && options.fixtures && !options.builtIn)
       secretStore = await startSecretStoreFixture(options.fixtures)
     // The covering test License sets the Enterprise Edition, so enterprise features
-    // (the KV v2 Secret Store and SAML sign-in) run. Only a build without a Release
-    // Date, such as Reel's, trusts its key (ADR 0038).
+    // (the KV v2 Secret Store, SAML sign-in, and SCIM Provisioning) run. Only a
+    // build without a Release Date, such as Reel's, trusts its key (ADR 0038).
     const license =
-      secretStore || options.saml
+      secretStore || options.saml || Boolean(options.scim)
         ? (
             await readFile(
               join(repoRoot, 'crates/coral-test-support/test-licenses/covering.license'),
@@ -373,9 +433,11 @@ async function startStackOnce(options: StackOptions, attempt: number) {
     const runExecutorToken = options.multiInstance
       ? randomBytes(32).toString('base64url')
       : undefined
+    const scimToken = options.scim ? randomBytes(32).toString('base64url') : undefined
     const coralEnv = {
       ...childEnv,
       ...(runExecutorToken ? { E2E_RUN_EXECUTOR_TOKEN: runExecutorToken } : {}),
+      ...(scimToken ? { E2E_SCIM_TOKEN: scimToken } : {}),
       ...(localWeb ? { CORAL_LOCAL_WEB_URL: localWeb.url } : {}),
       ...(options.postgresURL ? { E2E_STACK_POSTGRES_URL: options.postgresURL } : {}),
       ...(credentialKey ? { E2E_CREDENTIAL_KEY: credentialKey } : {}),
@@ -387,6 +449,7 @@ async function startStackOnce(options: StackOptions, attempt: number) {
     const instances: Backend[] = []
     // The Coral Instance id each printed, which the Runs it holds record.
     const instanceIds: string[] = []
+    let claimURL: string | undefined
     for (const [index, stateDir] of stateDirs.entries()) {
       await writeFile(
         join(stateDir, 'config.toml'),
@@ -400,6 +463,13 @@ async function startStackOnce(options: StackOptions, attempt: number) {
           // With semantic search on, each instance downloads the model
           // (133 MB) from GitHub and runs the Embedder.
           '[search]\nsemantic_search_enabled = false\n' +
+          (options.webPush
+            ? '[notifications]\nweb_push = ' +
+              options.webPush.enabled +
+              '\npush_hosts = [' +
+              JSON.stringify(options.webPush.host) +
+              ']\n'
+            : '') +
           (options.privateNetworkAccess
             ? `[outbound]\nprivate_networks = "${options.privateNetworkAccess}"\n`
             : '') +
@@ -419,7 +489,12 @@ bind = '127.0.0.1:0'
 bind = '127.0.0.1:0'
 [listeners.auth]
 bind = '127.0.0.1:0'
-`),
+`) +
+          (options.scim
+            ? "[auth.provisioning]\nmode = 'scim'\ntoken_env = 'E2E_SCIM_TOKEN'\n" +
+              `allow_owner_invitations = ${options.scim.allowOwnerInvitations ?? false}\n` +
+              (options.scim.linkBy ? `link_by = '${options.scim.linkBy}'\n` : '')
+            : ''),
       )
       const coral = await startProcess(
         options.coralBinary,
@@ -431,9 +506,13 @@ bind = '127.0.0.1:0'
             options.postgresURL ?? '',
             credentialKey ?? '',
             runExecutorToken ?? '',
+            scimToken ?? '',
             ...(authentication ? Object.values(authentication.coralEnv) : []),
             ...(secretStore ? [secretStore.secretId, ...Object.values(envSecretStore.env)] : []),
           ],
+          privateReplacements: options.builtIn
+            ? [[/(\/claim\?value=)[^\s]+/g, '$1[redacted]']]
+            : [],
           reserved: authentication?.coralPorts(index),
           note,
         },
@@ -441,6 +520,18 @@ bind = '127.0.0.1:0'
       processes.push(coral)
       if (coral.pid !== undefined) coralPids.push(coral.pid)
       instanceIds.push(await coral.match(/Coral Instance (\S+) started/))
+      if (options.builtIn) {
+        // Coral prints the first-Owner claim link (when unclaimed) before
+        // `Coral Instance <id> started`, so reading synchronously never blocks
+        // on an already-claimed database.
+        claimURL ??= coral.matched(
+          /^No organization owner yet\. To claim this Coral, open: (https?:\/\/\S+)\r?\n/m,
+        )
+        const mode = await coral.match(/^Coral sign-in mode: (\S+)\r?\n/m)
+        if (mode !== 'built-in') {
+          throw new Error(`Expected Coral sign-in mode 'built-in', got '${mode}'`)
+        }
+      }
       const grpcURL = await coral.match(
         /Coral gRPC server listening on (http:\/\/127\.0\.0\.1:\d+)/,
       )
@@ -510,11 +601,10 @@ bind = '127.0.0.1:0'
     )
     processes.push(reef)
     const port = await reef.match(/Coral web listening on .*:(\d+)/)
-    const baseURL = `http://127.0.0.1:${port}`
-    const expectedWebURL = authentication?.webEnv.CORAL_WEB_PUBLIC_URL ?? localWeb?.url
-    if (baseURL !== expectedWebURL)
-      throw new Error('Reef did not bind its configured handoff origin')
-    await ready(baseURL)
+    const reefURL = `http://127.0.0.1:${port}`
+    if (reefURL !== webPort?.url) throw new Error('Reef did not bind its configured handoff origin')
+    await ready(reefURL)
+    const baseURL = authentication?.webEnv.CORAL_WEB_PUBLIC_URL ?? reefURL
     const target: Target = {
       name: options.probes
         ? 'harness'
@@ -541,7 +631,15 @@ bind = '127.0.0.1:0'
     }
     return {
       target,
+      reefURL,
+      lifecycle: authentication?.lifecycle,
+      sqliteFile: join(stateDirs[0], 'coral.db'),
       saml: authentication?.saml,
+      scim:
+        scimToken && authentication
+          ? { url: `${authentication.authentication.issuerURL}/scim/v2`, token: scimToken }
+          : undefined,
+      claimURL,
       stop,
       pids: processes.map((child) => child.pid),
     }

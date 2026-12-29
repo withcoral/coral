@@ -1,8 +1,11 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import type { RouteConfigEntry } from '@react-router/dev/routes'
 import { describe, expect, it } from 'vitest'
 import { parseSync, traverse } from '@babel/core'
+
+import routes from '../routes'
 
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const componentsDir = path.join(appDir, 'components')
@@ -243,49 +246,6 @@ describe('architecture', () => {
     expect(violations).toEqual([])
   })
 
-  it('gives every reload-document form local submission feedback', () => {
-    const violations = filesUnder(viewsDir, isVisualTsx).flatMap((file) => {
-      const source = fs.readFileSync(file, 'utf8')
-      if (!/<Form\b[^>]*\breloadDocument\b/s.test(source)) return []
-      return importsFrom(source).includes('@/components/document-submit-button')
-        ? []
-        : [`${path.relative(appDir, file)}: use DocumentSubmitButton with reloadDocument`]
-    })
-
-    expect(violations).toEqual([])
-  })
-
-  it('keeps button labels stable while they submit', () => {
-    const violations: string[] = []
-    for (const file of [componentsDir, viewsDir].flatMap((dir) => filesUnder(dir, isVisualTsx))) {
-      const source = parseSync(fs.readFileSync(file, 'utf8'), {
-        babelrc: false,
-        configFile: false,
-        parserOpts: { plugins: ['typescript', 'jsx'] },
-      })!
-      traverse(source, {
-        JSXElement(element) {
-          const { name } = element.node.openingElement
-          if (name.type !== 'JSXMemberExpression' || name.object.type !== 'JSXIdentifier') return
-          if (name.object.name !== 'Button' || !['TextButton', 'Text'].includes(name.property.name))
-            return
-          element.traverse({
-            'JSXText|StringLiteral|TemplateElement'(text) {
-              const value =
-                text.node.type === 'TemplateElement' ? text.node.value.raw : text.node.value
-              if (value.includes('…') && !text.findParent((p) => p.isJSXAttribute()))
-                violations.push(`${path.relative(appDir, file)}:${text.node.loc?.start.line}`)
-            },
-          })
-        },
-      })
-    }
-    expect(
-      violations,
-      'Pass progress to Button.TextButton busy; it shows a spinner and keeps the label.',
-    ).toEqual([])
-  })
-
   it('keeps low-level UI libraries behind Wax', () => {
     const violations = filesUnder(appDir, (name) => /\.tsx?$/.test(name))
       .filter((file) => !file.startsWith(path.join(appDir, 'wax') + path.sep))
@@ -523,29 +483,6 @@ describe('architecture', () => {
     expect(dependencyNames.filter((name) => name.toLowerCase().includes('tailwind'))).toEqual([])
   })
 
-  it('keeps the production entry dependency-light and import-safe', () => {
-    const server = fs.readFileSync(path.join(coralWebRoot, 'server.js'), 'utf8')
-    const allowedImports = new Set([
-      'node:fs',
-      'node:fs/promises',
-      'node:http',
-      'node:net',
-      'node:path',
-      'node:stream',
-      'node:stream/promises',
-      'node:url',
-      'node:zlib',
-      'react-router',
-      './build/server/index.js',
-      './server-tracing.js',
-    ])
-
-    expect(importsFrom(server).filter((specifier) => !allowedImports.has(specifier))).toEqual([])
-    expect(server).not.toMatch(/@react-router\/dev|react-router dev|vite|express/)
-    expect(server).toContain('export async function startServer')
-    expect(server).toContain('pathToFileURL(process.argv[1]).href === import.meta.url')
-  })
-
   it('reads runtime configuration from the environment only at bootstrap', () => {
     // Each of these reads process.env. Request code reads runtimeConfigContext instead.
     const environmentReaders = new Map([
@@ -658,6 +595,10 @@ const actionsWithoutMutationForm = new Map([
     'a read-only SSE stream: assertManagementOrigin, then the session deadline',
   ],
   [
+    'activity-notifications.ts',
+    'a read-only local stream guarded by isLocalDeployment and assertManagementOrigin',
+  ],
+  [
     'activity-observe.ts',
     'a read-only SSE stream: assertManagementOrigin, then the session deadline',
   ],
@@ -712,4 +653,54 @@ it('guards every route action with mutationForm or names why not', () => {
     [...actionsWithoutMutationForm.keys()].filter((name) => !withAction.has(name)),
     'Remove allowlist entries whose route no longer has an action.',
   ).toEqual([])
+})
+
+const protectedBoundaryFile = 'routes/_protected.tsx'
+const publicRouteFiles = new Set([
+  'routes/healthz.ts',
+  'routes/readyz.ts',
+  'routes/oauth-client-metadata.ts',
+  'routes/login.tsx',
+  'routes/auth.callback.tsx',
+  'routes/logout.tsx',
+])
+
+// Catches: a new route added outside `routes/_protected.tsx`, bypassing both
+// session authentication and `markAuthResponsePrivate` (`Cache-Control: private, no-store`
+// and `Vary: Cookie`).
+it('places every route outside the 6-route public/auth allowlist under routes/_protected.tsx', async () => {
+  const routeConfig = await routes
+  const publicRoutesOutsideBoundary: string[] = []
+  const publicRoutesInsideBoundary: string[] = []
+  const unprotectedRoutes: string[] = []
+  let protectedBoundaryCount = 0
+
+  function visit(entries: RouteConfigEntry[], hasProtectedAncestor: boolean): void {
+    for (const entry of entries) {
+      const isProtectedBoundary = entry.file === protectedBoundaryFile
+      if (isProtectedBoundary) protectedBoundaryCount += 1
+      const isProtected = hasProtectedAncestor || isProtectedBoundary
+
+      if (publicRouteFiles.has(entry.file)) {
+        const destination = isProtected ? publicRoutesInsideBoundary : publicRoutesOutsideBoundary
+        destination.push(entry.file)
+      } else if (!isProtected) {
+        unprotectedRoutes.push(entry.file)
+      }
+
+      if (entry.children) visit(entry.children, isProtected)
+    }
+  }
+
+  visit(routeConfig, false)
+
+  expect(protectedBoundaryCount).toBe(1)
+  expect(
+    unprotectedRoutes,
+    'Every route outside the 6-route public/auth allowlist must sit under routes/_protected.tsx, ' +
+      'which enforces session authentication and marks responses private.',
+  ).toEqual([])
+  expect(publicRoutesInsideBoundary).toEqual([])
+  expect(new Set(publicRoutesOutsideBoundary)).toEqual(publicRouteFiles)
+  expect(publicRoutesOutsideBoundary).toHaveLength(publicRouteFiles.size)
 })

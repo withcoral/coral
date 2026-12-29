@@ -156,7 +156,7 @@ async fn member_removal(removal: Removal, initially_shared: bool, shared: bool) 
         .unwrap();
     let tool = h
         .providers
-        .inspect_tool(
+        .materialized_tool(
             &owner,
             workspace.id(),
             provider.id(),
@@ -304,7 +304,7 @@ async fn member_removal(removal: Removal, initially_shared: bool, shared: bool) 
     );
     assert_eq!(
         h.providers
-            .inspect_tool(
+            .materialized_tool(
                 &owner,
                 workspace.id(),
                 provider.id(),

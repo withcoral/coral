@@ -7,11 +7,7 @@ use crate::{
     DesignateOwner, DesignatedOwner, LifecycleError, LifecycleTarget, MemberSyncOutcome,
     SyncMember, UpstreamLifecycleWorkflow,
 };
-use coral_auth::authorization_codes::{AuthorizationCodes, AuthorizationGrant, CodeRedemption};
-use coral_auth::oauth_clients::{
-    AuthenticatedClient, ClientMetadataError, ClientMetadataResolver, OAuthClientRegistration,
-    OAuthClients, PresentedCredential,
-};
+use coral_auth::oauth_clients::{AuthenticatedClient, OAuthClients, PresentedCredential};
 use coral_auth::user_tokens::{AccessTarget, RefreshRequest, TokenRefusal, UserTokens};
 use coral_auth::{
     AuthenticationError, LoginProvisioning, PrincipalAuthentication, PrivateAudience,
@@ -19,38 +15,23 @@ use coral_auth::{
     VerifiedLogin, WorkspaceFixedBy,
 };
 use coral_db::{Clock as _, UnixNanos};
-use coral_test_support::{ManualClock, TestDatabase};
+use coral_test_support::{ManualClock, trace};
 use coral_tools::{
     AuthoredToolDescription, AuthoredToolSource, PrivateToolChangeContext, PrivateToolModule,
     PrivateToolPath, PrivateToolSave,
 };
 use coral_workspace::{
     AuthenticatedPrincipal, AuthenticatedUser, IfMatch, OrganizationModule, OrganizationRole,
-    OwnerDesignationChange, TraceId, VerifiedUserProfile, WorkspaceDisplayName, WorkspaceId,
+    OwnerDesignationChange, VerifiedUserProfile, WorkspaceDisplayName, WorkspaceId,
     WorkspaceModule, WorkspaceRole,
 };
 
 const NOW: i64 = 1_800_000_000_000_000_000;
 const ISSUER: &str = "https://idp.example.test";
 const AUTH_ISSUER: &str = "https://auth.example.test";
-const CLIENT: &str = "https://client.example.test/oauth/client.json";
-const REEF_RESOURCE: &str = "https://reef.example.test";
-
-struct NoFetch;
-
-#[async_trait::async_trait]
-impl ClientMetadataResolver for NoFetch {
-    async fn resolve(&self, _: &str) -> Result<OAuthClientRegistration, ClientMetadataError> {
-        panic!("client authentication must never fetch URLs")
-    }
-}
-
-fn trace(ch: char) -> TraceId {
-    TraceId::parse(&ch.to_string().repeat(32)).unwrap()
-}
 
 struct LifecycleFixture {
-    db: TestDatabase,
+    base: TestBase,
     clock: Arc<ManualClock>,
     tokens: UserTokens,
     authentication: PrincipalAuthentication,
@@ -67,8 +48,8 @@ struct LifecycleFixture {
 
 impl LifecycleFixture {
     async fn new() -> Self {
-        let db = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
-        let database = db.database();
+        let base = TestBase::new().await;
+        let database = base.database.clone();
         let clock = Arc::new(ManualClock::starting_at(UnixNanos::new(NOW)));
         let issuer = SessionTokenIssuer::new(
             Some(AUTH_ISSUER),
@@ -76,8 +57,8 @@ impl LifecycleFixture {
             Duration::from_hours(1),
         )
         .unwrap();
-        let organization = OrganizationModule::new(database.clone());
-        let workspaces = WorkspaceModule::new(database.clone());
+        let organization = base.organization();
+        let workspaces = base.workspaces.clone();
         let authentication = PrincipalAuthentication::new(
             &issuer,
             organization.clone(),
@@ -101,13 +82,9 @@ impl LifecycleFixture {
         };
         let owner = provision("owner-sub", "owner@example.test", 1).await;
         let member = provision("member-sub", "member@example.test", 2).await;
-        let workspace = workspaces
-            .create(
-                &change(&owner),
-                WorkspaceDisplayName::parse("Engineering").unwrap(),
-            )
+        let workspace = base
+            .create_workspace(&owner, "Engineering")
             .await
-            .unwrap()
             .id()
             .clone();
         workspaces
@@ -115,12 +92,12 @@ impl LifecycleFixture {
             .await
             .unwrap();
         let client = OAuthClients::new(database.clone(), Arc::new(NoFetch))
-            .authenticate(CLIENT, &PresentedCredential::None)
+            .authenticate(TEST_OAUTH_CLIENT, &PresentedCredential::None)
             .await
             .unwrap();
         Self {
             tokens: UserTokens::new(database.clone(), issuer),
-            workflow: UpstreamLifecycleWorkflow::new(database.clone(), workspaces.clone()),
+            workflow: UpstreamLifecycleWorkflow::new(database, workspaces.clone()),
             authentication,
             directory,
             organization,
@@ -130,7 +107,7 @@ impl LifecycleFixture {
             member,
             workspace,
             clock,
-            db,
+            base,
             sign_ins: std::sync::atomic::AtomicUsize::new(0),
         }
     }
@@ -139,53 +116,39 @@ impl LifecycleFixture {
         let index = self
             .sign_ins
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let resource = match &target {
-            AccessTarget::PrivateMcp(ws) | AccessTarget::WorkspaceResource(ws) => {
-                format!("https://mcp.example.test/workspaces/{ws}/mcp")
-            }
-            _ => REEF_RESOURCE.to_owned(),
-        };
-        let grant = AuthorizationGrant {
-            user_id: user.to_string(),
-            client_id: CLIENT.into(),
-            redirect_uri: "http://127.0.0.1/callback".into(),
-            code_challenge: "challenge".into(),
-            resource: resource.clone(),
-            workspace_id: None,
-            refresh_eligible: true,
-        };
-        let code = format!("lifecycle-code-{index}");
-        AuthorizationCodes::new(self.db.database())
-            .issue(&code, &format!("sign-in-{index}"), &grant, self.clock.now())
-            .await
-            .unwrap();
-        let issued = self
-            .tokens
-            .redeem_code(
-                &code,
-                CodeRedemption {
-                    client: &self.client,
-                    redirect_uri: &grant.redirect_uri,
-                    code_challenge: "challenge",
-                    resource: &resource,
-                },
-                target,
-                self.clock.now(),
-            )
-            .await
-            .unwrap();
-        (
-            issued.access_token.access_token,
-            issued.refresh_token.unwrap().expose().to_owned(),
+        issue_user_tokens(
+            &self.base.database,
+            &self.tokens,
+            &self.client,
+            self.clock.now(),
+            &format!("lifecycle-code-{index}"),
+            user,
+            target,
         )
+        .await
+    }
+
+    async fn member_membership(
+        &self,
+        actor: &AuthenticatedUser,
+        user_id: &UserId,
+    ) -> coral_workspace::OrganizationMembership {
+        self.directory
+            .list_organization_memberships(actor, &coral_test_support::page_request(None, 100))
+            .await
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|m| m.membership.user_id() == user_id)
+            .unwrap()
+            .membership
     }
 
     async fn create_builtin_member(&self, email: &str, password: &str) -> AuthenticatedUser {
         use coral_auth::sign_in_credentials::{self, NewPassword};
         let hash = NewPassword::parse(password).unwrap().hash().await.unwrap();
         let at = UnixNanos::new(20);
-        let database = self.db.database();
-        let mut tx = database.begin().await.unwrap();
+        let mut tx = self.base.database.begin().await.unwrap();
         OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
             .await
             .unwrap();
@@ -237,13 +200,7 @@ impl LifecycleFixture {
         PrivateToolPath,
         coral_tools::PrivateToolId,
     ) {
-        let private_tools = PrivateToolModule::new(
-            self.db.database(),
-            self.workspaces.clone(),
-            coral_tools::IsolateLimits::default(),
-            coral_test_support::TEST_COMPILATION_TIMEOUT,
-        )
-        .unwrap();
+        let private_tools = self.base.private_tools();
         let path = PrivateToolPath::parse(name).unwrap();
         let saved = private_tools
             .save(
@@ -262,9 +219,8 @@ impl LifecycleFixture {
 }
 
 // Catches: upstream suspension leaving access tokens valid, leaving Reef Web
-// Sessions or Refresh Grants usable after reactivation, deleting retained work
-// (Workspace Memberships, Provider Accounts, Private Tools, history), or
-// reactivation overriding a manual Owner disablement.
+// Sessions or Refresh Grants usable after reactivation, or deleting retained
+// work (Workspace Memberships, Provider Accounts, Private Tools, history).
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
@@ -272,11 +228,10 @@ impl LifecycleFixture {
 )]
 async fn suspending_a_joined_user_revokes_sessions_and_grants_rejects_tokens_and_preserves_work() {
     let f = LifecycleFixture::new().await;
-    let database = f.db.database();
 
     // Provision a personal Provider Account and a Private Tool for `member`.
     let account_scope = ConnectedScope::new(
-        database.clone(),
+        f.base.database.clone(),
         f.workspaces.clone(),
         &f.owner,
         &f.member,
@@ -329,14 +284,8 @@ async fn suspending_a_joined_user_revokes_sessions_and_grants_rejects_tokens_and
         .unwrap()
         .len();
     let member_version_before = f
-        .organization
-        .list_memberships(&f.owner)
+        .member_membership(&f.owner, f.member.user_id())
         .await
-        .unwrap()
-        .into_iter()
-        .find(|(m, _)| m.user_id() == f.member.user_id())
-        .unwrap()
-        .0
         .version();
 
     // Unknown subject is a clean no-op; wrong OIDC issuer is refused without mutating.
@@ -382,14 +331,8 @@ async fn suspending_a_joined_user_revokes_sessions_and_grants_rejects_tokens_and
         Err(LifecycleError::IssuerMismatch)
     ));
     let member_version_after_denial = f
-        .organization
-        .list_memberships(&f.owner)
+        .member_membership(&f.owner, f.member.user_id())
         .await
-        .unwrap()
-        .into_iter()
-        .find(|(m, _)| m.user_id() == f.member.user_id())
-        .unwrap()
-        .0
         .version();
     assert_eq!(member_version_after_denial, member_version_before);
     f.authentication
@@ -469,24 +412,7 @@ async fn suspending_a_joined_user_revokes_sessions_and_grants_rejects_tokens_and
         );
     }
 
-    // While suspended upstream, Owner also manually disables `member` (`both` state).
-    let listed = f.organization.list_memberships(&f.owner).await.unwrap();
-    let (member_row, _) = listed
-        .iter()
-        .find(|(m, _)| m.user_id() == f.member.user_id())
-        .unwrap();
-    let manually_disabled = f
-        .organization
-        .set_enabled(
-            &change(&f.owner),
-            f.member.user_id(),
-            &IfMatch::version(member_row.version()),
-            false,
-        )
-        .await
-        .unwrap();
-
-    // Reactivating upstream clears `upstream_disabled`, keeping manual disablement in force.
+    // Reactivating upstream clears `upstream_disabled`: access returns, work was preserved, old grants stay dead.
     let reactivated = f
         .workflow
         .sync_member(
@@ -510,27 +436,9 @@ async fn suspending_a_joined_user_revokes_sessions_and_grants_rejects_tokens_and
         reactivated,
         MemberSyncOutcome::Updated {
             user_id: f.member.user_id().clone(),
-            enabled: false,
+            enabled: true,
         }
     );
-    assert_eq!(
-        f.authentication
-            .authenticate_user(Some(&reef_jwt), PrivateAudience::Reef.as_str())
-            .await
-            .unwrap_err(),
-        AuthenticationError::Unauthenticated
-    );
-
-    // Owner re-enables `member` in Reef: access returns, work was preserved, old grants stay dead.
-    f.organization
-        .set_enabled(
-            &change(&f.owner),
-            f.member.user_id(),
-            &IfMatch::version(manually_disabled.version().next().unwrap()),
-            true,
-        )
-        .await
-        .unwrap();
     f.authentication
         .authenticate_user(Some(&reef_jwt), PrivateAudience::Reef.as_str())
         .await
@@ -583,8 +491,8 @@ async fn suspending_a_joined_user_revokes_sessions_and_grants_rejects_tokens_and
         .unwrap();
     assert_eq!(
         events_after.len() - events_before,
-        4,
-        "upstream suspend, manual disable, upstream reactivate, and manual enable each record one StateUpdated event"
+        2,
+        "upstream suspend and upstream reactivate each record one StateUpdated event"
     );
 }
 
@@ -1024,15 +932,9 @@ async fn owner_recovery_and_unjoined_invitation_sync_cover_email_and_identity_fl
         LoginProvisioning::Provisioned(id) => id,
         other => panic!("expected provisioned departing Member, got {other:?}"),
     };
-    let (departing_row, _) = f
-        .organization
-        .list_memberships(&ceo_actor)
-        .await
-        .unwrap()
-        .into_iter()
-        .find(|(m, _)| m.user_id() == &departing_id)
-        .unwrap();
-    AccessLifecycleModule::new(f.db.database(), f.workspaces.clone())
+    let departing_row = f.member_membership(&ceo_actor, &departing_id).await;
+    f.base
+        .lifecycle()
         .remove_organization_member(
             &change(&ceo_actor),
             &departing_id,
@@ -1137,7 +1039,7 @@ async fn built_in_sign_in_credential_member_is_suspended_not_removed_on_upstream
     use coral_auth::sign_in_credentials::{self, PasswordCheck};
 
     let f = LifecycleFixture::new().await;
-    let database = f.db.database();
+    let database = f.base.database.clone();
     let password = "correct horse battery";
     let builtin = f
         .create_builtin_member("builtin@example.test", password)
@@ -1236,5 +1138,214 @@ async fn built_in_sign_in_credential_member_is_suspended_not_removed_on_upstream
             .unwrap()
             .id(),
         &saved_tool_id
+    );
+}
+
+// Catches: `sync_member` with `removed: true` removing an unjoined
+// email-provisioned User who is the last enabled (or sole current) Organization
+// Owner instead of falling back to suspension.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end journey covers recovery Owner removal, repeat suspend-remove, and sole current Owner removal"
+)]
+async fn upstream_removal_of_unjoined_last_organization_owner_falls_back_to_suspension() {
+    let f = LifecycleFixture::new().await;
+
+    // 1. Suspend the initial Owner, then recover by designating a new unjoined
+    // email-provisioned Owner (`recovery@example.test`), who is now the sole
+    // enabled Organization Owner.
+    f.workflow
+        .sync_member(
+            SyncMember {
+                target: LifecycleTarget {
+                    identity: Some(UpstreamIdentity::Oidc {
+                        issuer: ISSUER,
+                        subject: "owner-sub",
+                    }),
+                    email: None,
+                },
+                upstream_disabled: true,
+                removed: false,
+            },
+            UnixNanos::new(NOW + 10),
+            trace('9'),
+        )
+        .await
+        .unwrap();
+    let recovery = f
+        .workflow
+        .designate_owner(
+            DesignateOwner {
+                target: LifecycleTarget {
+                    identity: None,
+                    email: Some("recovery@example.test"),
+                },
+                name: Some("Recovery Owner"),
+            },
+            UnixNanos::new(NOW + 11),
+            trace('9'),
+        )
+        .await
+        .unwrap();
+    assert!(recovery.enabled);
+
+    // Upstream removal of that unjoined sole enabled Owner must fall back to
+    // suspension rather than removing the Organization Membership.
+    let first_sync = f
+        .workflow
+        .sync_member(
+            SyncMember {
+                target: LifecycleTarget {
+                    identity: None,
+                    email: Some("recovery@example.test"),
+                },
+                upstream_disabled: true,
+                removed: true,
+            },
+            UnixNanos::new(NOW + 12),
+            trace('9'),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        first_sync,
+        MemberSyncOutcome::Updated {
+            user_id: recovery.user_id.clone(),
+            enabled: false,
+        }
+    );
+    assert!(f.organization.has_owner().await.unwrap());
+
+    // Repeating upstream removal while already suspended must remain a no-op
+    // suspension, never removing the Owner.
+    let repeat_sync = f
+        .workflow
+        .sync_member(
+            SyncMember {
+                target: LifecycleTarget {
+                    identity: None,
+                    email: Some("recovery@example.test"),
+                },
+                upstream_disabled: true,
+                removed: true,
+            },
+            UnixNanos::new(NOW + 13),
+            trace('9'),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        repeat_sync,
+        MemberSyncOutcome::Unchanged {
+            user_id: recovery.user_id.clone(),
+            enabled: false,
+        }
+    );
+
+    // 2. Reactivate `owner`, remove `recovery` cleanly via upstream removal now
+    // that another enabled Owner exists, then demote `owner` after promoting a
+    // freshly invited unjoined Owner so the unjoined User is the ONLY current
+    // Owner (`has_owner` depends solely on them).
+    f.workflow
+        .sync_member(
+            SyncMember {
+                target: LifecycleTarget {
+                    identity: Some(UpstreamIdentity::Oidc {
+                        issuer: ISSUER,
+                        subject: "owner-sub",
+                    }),
+                    email: None,
+                },
+                upstream_disabled: false,
+                removed: false,
+            },
+            UnixNanos::new(NOW + 14),
+            trace('9'),
+        )
+        .await
+        .unwrap();
+    let removed_now = f
+        .workflow
+        .sync_member(
+            SyncMember {
+                target: LifecycleTarget {
+                    identity: None,
+                    email: Some("recovery@example.test"),
+                },
+                upstream_disabled: true,
+                removed: true,
+            },
+            UnixNanos::new(NOW + 15),
+            trace('9'),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        removed_now,
+        MemberSyncOutcome::InvitationRemoved {
+            user_id: recovery.user_id,
+        }
+    );
+
+    let invited = f
+        .directory
+        .create_from_email(
+            &change(&f.owner),
+            &coral_workspace::RequestId::generate(),
+            "sole-unjoined-owner@example.test",
+            coral_workspace::EmailAdmission::On,
+        )
+        .await
+        .unwrap()
+        .membership;
+    f.organization
+        .set_role(
+            &change(&f.owner),
+            invited.user_id(),
+            &IfMatch::version(invited.version()),
+            OrganizationRole::Owner,
+        )
+        .await
+        .unwrap();
+    let owner_mem = f.member_membership(&f.owner, f.owner.user_id()).await;
+    f.organization
+        .set_role(
+            &change(&f.owner),
+            f.owner.user_id(),
+            &IfMatch::version(owner_mem.version()),
+            OrganizationRole::Member,
+        )
+        .await
+        .unwrap();
+
+    // Upstream removal of the sole current Owner must suspend them and preserve
+    // `has_owner == true` so first-owner claiming cannot reopen.
+    let sole_outcome = f
+        .workflow
+        .sync_member(
+            SyncMember {
+                target: LifecycleTarget {
+                    identity: None,
+                    email: Some("sole-unjoined-owner@example.test"),
+                },
+                upstream_disabled: true,
+                removed: true,
+            },
+            UnixNanos::new(NOW + 16),
+            trace('9'),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        sole_outcome,
+        MemberSyncOutcome::Updated {
+            user_id: invited.user_id().clone(),
+            enabled: false,
+        }
+    );
+    assert!(
+        f.organization.has_owner().await.unwrap(),
+        "Organization must never lose its last current Owner to upstream invitation removal"
     );
 }

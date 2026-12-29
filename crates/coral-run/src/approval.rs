@@ -38,8 +38,8 @@ use uuid::Uuid;
 
 use crate::approval_repository::{self, StoredApproval};
 use crate::enforcement::ApprovalFact;
-use crate::engine::{Clock, SystemClock};
 use crate::invocation::AdmittedInvocation;
+use crate::invocation_repository::PolicySubject;
 use crate::run_repository::PendingEvent;
 use crate::run_stream::run_loop::{ChunkWork, DecisionRequest};
 use crate::run_wake::RunWakes;
@@ -192,7 +192,7 @@ pub struct ApprovalLifecycleEvent {
 pub struct ApprovalModule {
     database: Arc<Database>,
     workspaces: WorkspaceModule,
-    clock: Arc<dyn Clock>,
+    clock: Arc<dyn coral_db::Clock>,
     /// The wake-up reader a decision on a Run a Run Executor holds wakes.
     wakes: RunWakes,
 }
@@ -208,14 +208,14 @@ impl ApprovalModule {
         Self {
             database,
             workspaces,
-            clock: Arc::new(SystemClock),
+            clock: Arc::new(coral_db::SystemClock),
             wakes,
         }
     }
 
     /// Decides deadlines with `clock`, such as the owning Run Module's clock.
     #[must_use]
-    pub(crate) fn with_clock(self, clock: Arc<dyn Clock>) -> Self {
+    pub(crate) fn with_clock(self, clock: Arc<dyn coral_db::Clock>) -> Self {
         Self { clock, ..self }
     }
 
@@ -255,7 +255,7 @@ impl ApprovalModule {
         if rows.is_empty() {
             return Ok(Vec::new());
         }
-        let mut actionable = Actionable::new(&self.workspaces, &run, self.now()?);
+        let mut actionable = Actionable::new(&self.workspaces, &run, self.now());
         let mut names = ApproverNames::new(&self.workspaces, actor);
         let mut requests = Vec::with_capacity(rows.len());
         for row in rows {
@@ -297,7 +297,7 @@ impl ApprovalModule {
             workspace,
             &run,
             row,
-            self.now()?,
+            self.now(),
         )
         .await?;
         tx.commit().await?;
@@ -318,8 +318,7 @@ impl ApprovalModule {
     /// # Errors
     /// Conceals unauthorized targets; rejects invalid comments and persistence faults.
     /// [`Error::RunRequestNotYetRecorded`] when other writers moved the Run
-    /// under every attempt, or for a Run that an older release's Run Owner
-    /// still holds: retry.
+    /// under every attempt: retry.
     pub async fn decide(
         &self,
         actor: &AuthenticatedPrincipal,
@@ -342,7 +341,7 @@ impl ApprovalModule {
             let run = self
                 .visible_run(&mut tx, actor, workspace, &row.run_id)
                 .await?;
-            let now = self.now()?;
+            let now = self.now();
             if row.state == ApprovalState::Pending {
                 let authority = self
                     .workspaces
@@ -377,44 +376,21 @@ impl ApprovalModule {
             comment: comment.map(str::to_owned),
             trace: trace.clone(),
         };
-        if run.runs_on_run_executor() {
-            self.decide_on_run_executor(actor, workspace, &run.id, &decision)
-                .await?;
-            return self.get(actor, workspace, id).await;
-        }
-        // An older release's Run Owner holds it, and only that owner writes
-        // it: its Coral Instance ends the Run when it stops.
-        Err(Error::RunRequestNotYetRecorded)
+        crate::run_wake::until_written(|| self.decide_once(actor, workspace, &run.id, &decision))
+            .await?;
+        self.get(actor, workspace, id).await
     }
 
-    /// Commits `decision` on the Run a Run Executor holds, in one chunk under
-    /// the Run's claim and head: the Run's stream loop, whichever Coral
-    /// Instance holds it, sees the head move and rereads the request. A
-    /// decline also ends the Invocation. It compares no clock: the decision
-    /// is recorded as made, at this instance's time, and counts only if that
-    /// is before the request's deadline, which the enforcement point
-    /// compares. Once the Run records a termination, it closes the request.
-    /// A request decided already, or a Run that ended, writes nothing: the
-    /// record answers.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::RunRequestNotYetRecorded`] when other writers moved the Run
-    /// under every attempt.
-    async fn decide_on_run_executor(
-        &self,
-        actor: &AuthenticatedPrincipal,
-        workspace: &WorkspaceId,
-        run_id: &RunId,
-        decision: &DecisionRequest,
-    ) -> Result<(), Error> {
-        crate::run_wake::until_written(|| self.decide_once(actor, workspace, run_id, decision))
-            .await
-    }
-
-    /// One attempt of [`Self::decide_on_run_executor`]. It reads the Run
-    /// without a hold, as the loop's chunk does, so both take their rows in
-    /// one order: the Approval Request and Invocation rows, then the Run row.
+    /// One attempt to commit `decision` on the Run, in one chunk under the
+    /// Run's claim and head: the Run's stream loop, whichever Coral Instance
+    /// holds it, sees the head move and rereads the request. A decline also
+    /// ends the Invocation. It compares no clock: the decision is recorded as
+    /// made, at this instance's time, and counts only if that is before the
+    /// request's deadline, which the enforcement point compares. A request
+    /// decided already, or a Run that ended, writes nothing: the record
+    /// answers. It reads the Run without a hold, as the loop's chunk does, so
+    /// both take their rows in one order: the Approval Request and Invocation
+    /// rows, then the Run row.
     async fn decide_once(
         &self,
         actor: &AuthenticatedPrincipal,
@@ -431,8 +407,8 @@ impl ApprovalModule {
             tx.commit().await?;
             return Ok(());
         }
-        let now = self.now()?.max(run.accepted_at_unix_nanos);
-        let mut work = DecideWork::decision(decision.clone(), run.termination.is_none(), now);
+        let now = self.now().max(run.accepted_at_unix_nanos);
+        let mut work = DecideWork::decision(decision.clone(), now);
         let events = work.run(&mut tx, &run, now).await?;
         let chunk = run_repository::Chunk::new(
             &run,
@@ -459,19 +435,7 @@ impl ApprovalModule {
         let row = approval_repository::load(&mut tx, workspace, id).await?;
         self.visible_run(&mut tx, actor, workspace, &row.run_id)
             .await?;
-        let events = approval_repository::list_lifecycle_events(&mut tx, workspace, id)
-            .await?
-            .into_iter()
-            .map(|event| ApprovalLifecycleEvent {
-                id: event.id,
-                request_id: id.clone(),
-                actor: event.actor,
-                state: event.state,
-                changed_field_paths: vec!["state".into()],
-                occurred_at_unix_nanos: event.occurred_at_unix_nanos,
-                trace_id: event.trace_id,
-            })
-            .collect();
+        let events = approval_repository::list_lifecycle_events(&mut tx, workspace, id).await?;
         tx.commit().await?;
         Ok(events)
     }
@@ -499,8 +463,8 @@ impl ApprovalModule {
         .await?
         .ok_or(Error::ApprovalNotFound)
     }
-    fn now(&self) -> Result<i64, Error> {
-        self.clock.now_unix_nanos().map_err(Error::Clock)
+    fn now(&self) -> i64 {
+        self.clock.now().get()
     }
 }
 
@@ -521,30 +485,6 @@ fn conceal(error: coral_workspace::Error) -> Error {
         | None => error.into(),
     }
 }
-/// What of an Invocation [`decision_required`] reads. Two requests of one
-/// Run that agree on it get one answer in one snapshot, so a list decides
-/// once for each.
-#[derive(PartialEq, Eq, Hash)]
-struct PolicySubject {
-    provider_id: ProviderId,
-    tool: coral_catalog::ToolKey,
-    generation: coral_catalog::ProviderGenerationId,
-    call_path: String,
-    declared_default: Option<coral_catalog::ToolAccessState>,
-}
-
-impl PolicySubject {
-    fn of(target: &invocation_repository::ApprovalTarget) -> Self {
-        Self {
-            provider_id: target.provider_id.clone(),
-            tool: target.tool.clone(),
-            generation: target.generation.clone(),
-            call_path: target.call_path.clone(),
-            declared_default: target.declared_default,
-        }
-    }
-}
-
 /// Whether the Tool's current policy asks for a decision, as a read
 /// snapshot shows it: the request's `actionable` projection. A decision
 /// itself reads no policy; the Policy Enforcement Point judges the approval
@@ -637,12 +577,12 @@ impl<'a> Actionable<'a> {
         {
             return Ok(false);
         }
-        let subject = PolicySubject::of(target);
-        if let Some(required) = self.decisions.get(&subject) {
+        if let Some(required) = self.decisions.get(&target.policy) {
             return Ok(*required);
         }
-        let required = decision_required(tx, self.workspaces, self.run, &subject, self.now).await?;
-        self.decisions.insert(subject, required);
+        let required =
+            decision_required(tx, self.workspaces, self.run, &target.policy, self.now).await?;
+        self.decisions.insert(target.policy.clone(), required);
         Ok(required)
     }
 }
@@ -745,11 +685,11 @@ fn request(
         invocation_id: row.invocation_id,
         run_id: run.id.clone(),
         invoking_principal: run.principal.clone(),
-        provider_id: target.provider_id,
+        provider_id: target.policy.provider_id,
         provider_account_setting_version: target.provider_account_setting_version,
         credential_route: target.credential_route,
         provider_account_id: target.provider_account_id,
-        call_path: target.call_path,
+        call_path: target.policy.call_path,
         arguments: target.arguments,
         state: row.state,
         actionable,
@@ -761,14 +701,14 @@ fn request(
 }
 
 /// The undecided Approval Requests past their deadline by `by_unix_nanos`
-/// on the running Runs that Run Executors hold, each with its Run, earliest
-/// deadline first, up to `limit`: the Run sweeper expires them.
-pub(crate) async fn undecided_on_run_executors(
+/// on running Runs, each with its Run, earliest deadline first, up to
+/// `limit`: the Run sweeper expires them.
+pub(crate) async fn undecided_for_sweep(
     tx: impl coral_db::QueryExecutor,
     by_unix_nanos: coral_db::UnixNanos,
     limit: u64,
 ) -> Result<Vec<Result<(WorkspaceId, RunId, ApprovalId), run_repository::UndecodableRun>>, Error> {
-    approval_repository::undecided_on_run_executors(tx, by_unix_nanos, limit).await
+    approval_repository::undecided_for_sweep(tx, by_unix_nanos, limit).await
 }
 
 /// Whether `approval`, a request on `run`, is still undecided with its
@@ -985,10 +925,6 @@ enum Decided {
         request: DecisionRequest,
         applied_at_unix_nanos: i64,
     },
-    /// The request is closed: the Run no longer accepted actions when the
-    /// decision was applied. No deadline judges a closed request, so it is
-    /// dated when its chunk commits.
-    Close(DecisionRequest),
     /// The request's deadline passed (its timer fired): it expires, and its
     /// Invocation ends.
     Expire,
@@ -1011,23 +947,13 @@ pub(crate) struct DecideWork {
 }
 
 impl DecideWork {
-    /// A human's decision, which the loop applied at
-    /// `applied_at_unix_nanos`; `decide: false` closes the request instead,
-    /// the Run no longer accepting actions when the loop applied it.
-    pub(crate) fn decision(
-        request: DecisionRequest,
-        decide: bool,
-        applied_at_unix_nanos: i64,
-    ) -> Self {
+    /// A human's decision, applied at `applied_at_unix_nanos`.
+    pub(crate) fn decision(request: DecisionRequest, applied_at_unix_nanos: i64) -> Self {
         Self {
             approval: request.approval.clone(),
-            decided: if decide {
-                Decided::Decision {
-                    request,
-                    applied_at_unix_nanos,
-                }
-            } else {
-                Decided::Close(request)
+            decided: Decided::Decision {
+                request,
+                applied_at_unix_nanos,
             },
         }
     }
@@ -1067,7 +993,6 @@ impl DecideWork {
                 Some((&request.actor, request.comment.as_deref())),
                 request.trace.clone(),
             ),
-            Decided::Close(request) => (ApprovalState::Closed, now, None, request.trace.clone()),
             // The expiry is dated at the deadline, not when the loop
             // recorded it.
             Decided::Expire => (
@@ -1101,7 +1026,6 @@ impl std::fmt::Debug for DecideWork {
         // The request's comment is never printed.
         match &self.decided {
             Decided::Decision { request, .. } => work.field("decision", &request.decision),
-            Decided::Close(_) => work.field("decided", &"close"),
             Decided::Expire => work.field("decided", &"expire"),
         };
         work.finish_non_exhaustive()

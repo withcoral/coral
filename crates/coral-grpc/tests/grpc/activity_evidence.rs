@@ -1,11 +1,8 @@
 //! Exact evidence through native private transport, with real owning-domain writes.
 use super::{AuthenticatedPrincipal, Fixture, request, wire};
-use coral_test_support::provider_setup_fixtures;
 use coral_workspace::RequestId;
 use serde_json::json;
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
-
-provider_setup_fixtures!(coral_provider);
 
 #[tokio::test]
 #[expect(
@@ -518,27 +515,18 @@ async fn discovery_wire_projects_typed_context_and_exact_deleted_private_tool_re
     let f = Fixture::new().await;
     let actor = AuthenticatedPrincipal::user(f.member.clone());
     let goal = f.task(&actor).await;
-    let commands = coral_task::TaskCommands::new(
-        f.tasks.clone(),
-        coral_search::UniversalSearchModule::new(f.database.database(), f.workspaces.clone()),
-        f.runs.clone(),
-    );
+    let commands = task_commands(&f);
+    let search =
+        coral_search::UniversalSearchModule::new(f.database.database(), f.workspaces.clone());
     let call = coral_task::AttributedCommand::new(
         actor.clone(),
         f.workspace.id().clone(),
         goal.id().clone(),
         coral_task::TaskIntent::parse("Retain exact description").unwrap(),
     );
-    let functions = coral_tools::PrivateToolModule::new(
-        f.database.database(),
-        f.workspaces.clone(),
-        coral_tools::IsolateLimits::default(),
-        coral_test_support::TEST_COMPILATION_TIMEOUT,
-    )
-    .unwrap();
     commands
         .record_retained(
-            &functions,
+            &f.private_tools,
             &call,
             coral_task::RetainedChange::Save {
                 path: "answer",
@@ -549,12 +537,17 @@ async fn discovery_wire_projects_typed_context_and_exact_deleted_private_tool_re
         .await
         .unwrap();
     let description = commands
-        .describe(&call, "coral.private.answer", &["Answer".to_string()])
+        .describe(
+            &search,
+            &call,
+            "coral.private.answer",
+            &["Answer".to_string()],
+        )
         .await
         .unwrap();
     commands
         .record_retained(
-            &functions,
+            &f.private_tools,
             &call,
             coral_task::RetainedChange::Delete { path: "answer" },
         )
@@ -564,6 +557,7 @@ async fn discovery_wire_projects_typed_context_and_exact_deleted_private_tool_re
     let provider = "evidence";
     let searched = commands
         .search(
+            &search,
             &call,
             coral_search::SearchInput {
                 query: Some("  private missing café  ".into()),
@@ -736,6 +730,22 @@ async fn action_queue_pages_by_cursor_and_a_run_rejects_a_malformed_action_curso
         second_action.action.as_ref().unwrap().request,
         first_action.action.as_ref().unwrap().request
     );
+    let mut notifications = client
+        .read_required_action_notifications(request(
+            wire::ReadRequiredActionNotificationsRequest {},
+            &token,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    for action in [first_action, second_action] {
+        assert_eq!(
+            notifications.message().await.unwrap().unwrap(),
+            action.notification.clone().unwrap()
+        );
+    }
+    assert!(notifications.message().await.unwrap().is_none());
     let group = first_action.run.clone().unwrap();
     assert_eq!(
         client
@@ -774,11 +784,7 @@ async fn action_groups_keep_exec_intent_and_labels_after_selected_run_leaves_que
     publish_http(&f, &server.uri()).await;
     let actor = AuthenticatedPrincipal::user(f.member.clone());
     let goal = f.task(&actor).await;
-    let commands = coral_task::TaskCommands::new(
-        f.tasks.clone(),
-        coral_search::UniversalSearchModule::new(f.database.database(), f.workspaces.clone()),
-        f.runs.clone(),
-    );
+    let commands = task_commands(&f);
     let call = coral_task::AttributedCommand::new(
         actor,
         f.workspace.id().clone(),
@@ -894,11 +900,9 @@ async fn submission_position_is_only_projected_for_activity_browsing_not_exact_e
     let f = Fixture::new().await;
     let actor = AuthenticatedPrincipal::user(f.member.clone());
     let goal = f.task(&actor).await;
-    let commands = coral_task::TaskCommands::new(
-        f.tasks.clone(),
-        coral_search::UniversalSearchModule::new(f.database.database(), f.workspaces.clone()),
-        f.runs.clone(),
-    );
+    let commands = task_commands(&f);
+    let search =
+        coral_search::UniversalSearchModule::new(f.database.database(), f.workspaces.clone());
     let call = coral_task::AttributedCommand::new(
         actor,
         f.workspace.id().clone(),
@@ -907,7 +911,7 @@ async fn submission_position_is_only_projected_for_activity_browsing_not_exact_e
     );
     for _ in 0..3 {
         commands
-            .search(&call, coral_search::SearchInput::default())
+            .search(&search, &call, coral_search::SearchInput::default())
             .await
             .unwrap();
     }
@@ -1009,6 +1013,47 @@ async fn submission_position_is_only_projected_for_activity_browsing_not_exact_e
     );
 }
 
+/// The two fields an older Reef understands survive a round trip in either direction.
+fn check_queue_compatibility(row: &wire::ActivityRequiredAction) {
+    use prost::Message as _;
+    #[derive(Clone, prost::Message)]
+    struct LegacyRow {
+        #[prost(message, optional, tag = "1")]
+        action: Option<wire::ActivityActionSummary>,
+        #[prost(message, optional, tag = "2")]
+        run: Option<wire::ActivityRun>,
+    }
+
+    let legacy = LegacyRow::decode(row.encode_to_vec().as_slice()).unwrap();
+    assert_eq!(legacy.action, row.action);
+    assert_eq!(legacy.run, row.run);
+    let current = wire::ActivityRequiredAction::decode(legacy.encode_to_vec().as_slice()).unwrap();
+    assert_eq!(current.action, row.action);
+    assert_eq!(current.run, row.run);
+    assert!(current.notification.is_none());
+}
+
+/// Compare the private response with the same authorized read.
+async fn check_notification_projection(f: &Fixture, rows: &[wire::ActivityRequiredAction]) {
+    let actor = AuthenticatedPrincipal::user(f.member.clone());
+    let page = f
+        .tasks
+        .required_actions(&f.runs, &actor, None, None, None, 100)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), page.actions.len());
+    for (row, queued) in rows.iter().zip(page.actions) {
+        let actual = row.notification.as_ref().unwrap();
+        let expected = queued.notification;
+        assert_eq!(actual.id, expected.id);
+        assert_eq!(actual.action_path, expected.action_path);
+        assert_eq!(actual.title, expected.title);
+        assert_eq!(actual.body, expected.body);
+        assert_eq!(actual.delay_seconds, expected.delay.as_secs());
+        assert_eq!(actual.deadline_at_unix_nanos, expected.deadline.get());
+    }
+}
+
 /// Over the wire, counts split by kind and add up to the total, a connection
 /// request two Runs share counts once, and the kind filter selects one list
 /// that pages, while a read with no filter still lists every kind.
@@ -1101,6 +1146,10 @@ async fn required_actions_count_and_filter_by_kind() {
         "the filtered list pages to the filtered count"
     );
     assert!(rest.actions.iter().all(is_approval));
+    for row in first.actions.iter().chain(&rest.actions) {
+        check_queue_compatibility(row);
+        assert!(row.notification.is_some());
+    }
 
     let connections = browse(&mut client, Kind::AccountConnection, String::new(), 100).await;
     assert_eq!(connections.action_count, after.connection_count);
@@ -1111,6 +1160,7 @@ async fn required_actions_count_and_filter_by_kind() {
     assert!(!connections.actions.iter().any(is_approval));
 
     let unfiltered = browse(&mut client, Kind::Unspecified, String::new(), 100).await;
+    check_notification_projection(&f, &unfiltered.actions).await;
     assert_eq!(unfiltered.action_count, after.action_count);
     assert_eq!(
         i64::try_from(unfiltered.actions.len()).unwrap(),
@@ -1135,157 +1185,6 @@ async fn required_actions_reject_an_unknown_kind() {
         .await
         .unwrap_err();
     assert_eq!(status.code(), tonic::Code::InvalidArgument);
-}
-
-/// A revision follows the set of one kind of pending request: every way a
-/// request joins or leaves that set moves it, including one request ending as
-/// another starts at the same count, and the other kind's stays put. A read with
-/// nothing pending changed moves neither. Expiry is proved where the owner's
-/// timer can be shortened, in `coral-run`'s approval tests.
-#[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one journey moves one set of pending requests through every way it changes"
-)]
-async fn required_action_revisions_follow_each_kinds_pending_set() {
-    use wire::activity_request_reference::Request::{AccountConnection, Approval};
-    let f = Fixture::new().await;
-    let server = MockServer::start().await;
-    let evidence = publish_http(&f, &server.uri()).await;
-    publish_individual(&f, &server.uri()).await;
-    let token = f.token(&f.member, "reef");
-    let mut client = f.activity();
-    let mut accounts = f.accounts();
-    let count = async || {
-        f.activity()
-            .count_required_actions(request(
-                wire::CountRequiredActionsRequest::default(),
-                &f.token(&f.member, "reef"),
-                "reef",
-            ))
-            .await
-            .unwrap()
-            .into_inner()
-    };
-    let requests = async |wanted: i64| {
-        wait_for_action_page(&f, 100, |page| page.action_count == wanted)
-            .await
-            .actions
-            .into_iter()
-            .map(|action| action.action.unwrap().request.unwrap().request.unwrap())
-            .collect::<Vec<_>>()
-    };
-    let approvals = async |wanted| -> Vec<String> {
-        requests(wanted)
-            .await
-            .into_iter()
-            .filter_map(|request| match request {
-                Approval(name) => Some(name),
-                AccountConnection(_) => None,
-            })
-            .collect()
-    };
-    let idle = count().await;
-    let (approval, connection) = (&idle.approval_revision, &idle.connection_revision);
-    assert_eq!(
-        (idle.action_count, count().await),
-        (0, idle.clone()),
-        "nothing pending changed"
-    );
-
-    // Created.
-    let first_run = start(&f, "await coral.providers.evidence.read({body: {}});").await;
-    let first = approvals(1).await;
-    let one = count().await;
-    assert_ne!(&one.approval_revision, approval);
-    assert_eq!(&one.connection_revision, connection);
-
-    // Activity that creates no request moves neither revision.
-    let unrelated = start(&f, "return 1;").await;
-    terminal(&f, &unrelated).await;
-    assert_eq!(count().await, one, "nothing pending changed");
-
-    // An ended Run closes its request, and another request of the same count starts.
-    let swap_run = start(&f, "await coral.providers.evidence.read({body: {}});").await;
-    approvals(2).await;
-    assert_ne!(count().await.approval_revision, one.approval_revision);
-    cancel(&f, &first_run).await;
-    assert_ne!(approvals(1).await, first);
-    let swapped = count().await;
-    assert_eq!(swapped.approval_count, one.approval_count);
-    assert_ne!(swapped.approval_revision, one.approval_revision);
-    assert_eq!(&swapped.connection_revision, connection);
-
-    // Decided, while a third request keeps the count level.
-    let [decided]: [String; 1] = approvals(1).await.try_into().unwrap();
-    let closing_run = start(&f, "await coral.providers.evidence.read({body: {}});").await;
-    approvals(2).await;
-    client
-        .decide_approval(request(
-            wire::DecideApprovalRequest {
-                name: decided,
-                decision: "approve".into(),
-                comment: None,
-            },
-            &token,
-            "reef",
-        ))
-        .await
-        .unwrap();
-    approvals(1).await;
-    let after_decision = count().await;
-    assert_eq!(after_decision.approval_count, swapped.approval_count);
-    assert_ne!(after_decision.approval_revision, swapped.approval_revision);
-    terminal(&f, &swap_run).await;
-
-    // Closed by a policy that no longer asks.
-    policy(&f, &evidence, coral_policy::ToolAccessState::Enabled).await;
-    requests(0).await;
-    let after_policy = count().await;
-    assert_ne!(
-        after_policy.approval_revision,
-        after_decision.approval_revision
-    );
-    terminal(&f, &closing_run).await;
-
-    // A connection request moves its own kind's revision alone.
-    let waiting = start(&f, "await coral.providers.personal.read({});").await;
-    let [AccountConnection(name)]: [_; 1] = requests(1).await.try_into().unwrap() else {
-        panic!("connection request")
-    };
-    let waiting_count = count().await;
-    assert_ne!(&waiting_count.connection_revision, connection);
-    assert_eq!(
-        waiting_count.approval_revision,
-        after_policy.approval_revision
-    );
-    let joining = start(&f, "await coral.providers.personal.read({});").await;
-    wait_invocation(&f, &joining, true).await;
-    assert_eq!(
-        count().await,
-        waiting_count,
-        "a second Run waits on the same request"
-    );
-    accounts
-        .resolve_account_connection_request(request(
-            wire::ResolveAccountConnectionRequestRequest {
-                name,
-                decision: Some(
-                    wire::resolve_account_connection_request_request::Decision::Decline(()),
-                ),
-            },
-            &token,
-            "reef",
-        ))
-        .await
-        .unwrap();
-    requests(0).await;
-    assert_ne!(
-        count().await.connection_revision,
-        waiting_count.connection_revision
-    );
-    terminal(&f, &waiting).await;
-    terminal(&f, &joining).await;
 }
 
 /// Browses the member's action queue until `ready` accepts a page. Actions appear asynchronously.
@@ -2204,11 +2103,7 @@ async fn pending_approval(f: &Fixture, token: &str, run: &coral_run::RunId) -> S
 }
 
 pub(super) fn task_commands(f: &Fixture) -> coral_task::TaskCommands {
-    coral_task::TaskCommands::new(
-        f.tasks.clone(),
-        coral_search::UniversalSearchModule::new(f.database.database(), f.workspaces.clone()),
-        f.runs.clone(),
-    )
+    coral_task::TaskCommands::new(f.tasks.clone(), f.runs.clone())
 }
 
 fn parse_outbound_trace_id(header: &str) -> String {
@@ -2487,6 +2382,8 @@ async fn activity_service_projects_sub_agent_turn_provenance_on_runs_and_interac
     let goal = f.task(&actor).await;
     let task_name = format!("workspaces/{}/tasks/{}", f.workspace.id(), goal.id());
     let commands = task_commands(&f);
+    let search =
+        coral_search::UniversalSearchModule::new(f.database.database(), f.workspaces.clone());
 
     let first_sub_agent = "amber-fox-calm-reef";
     let second_sub_agent = "bright-oak-warm-tide";
@@ -2509,6 +2406,7 @@ async fn activity_service_projects_sub_agent_turn_provenance_on_runs_and_interac
     // Direct discovery and direct Run (no Sub-agent origin).
     commands
         .search(
+            &search,
             &command("Direct search", None),
             coral_search::SearchInput::default(),
         )
@@ -2564,6 +2462,7 @@ async fn activity_service_projects_sub_agent_turn_provenance_on_runs_and_interac
     // Second Sub-agent Turn 1: both a non-submit interaction and a succeeded Run on the same Task.
     commands
         .search(
+            &search,
             &command(
                 "Second sub-agent turn 1 search",
                 Some(origin(second_sub_agent, 1)),
@@ -2826,5 +2725,171 @@ async fn activity_service_projects_sub_agent_turn_provenance_on_runs_and_interac
         root_run.sub_agent_turn,
         None,
         "standalone BrowseActivityRoots",
+    );
+}
+
+/// `coral-run` owns the full revision state machine (including policy-driven
+/// closure under fast test wakeups). This verifies the gRPC `CountRequiredActions`
+/// projection of `action_count`, `approval_count`, `approval_revision`, and
+/// `connection_revision`.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies CountRequiredActions projection over gRPC for idle, approvals, and account connections"
+)]
+async fn required_action_revisions_project_accurately_over_grpc() {
+    let f = Fixture::new().await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "ok": true })))
+        .mount(&server)
+        .await;
+    publish_http(&f, &server.uri()).await;
+    publish_individual(&f, &server.uri()).await;
+
+    let token = f.token(&f.member, "reef");
+    let mut client = f.activity();
+    let count = async |client: &mut wire::activity_service_client::ActivityServiceClient<_>| {
+        client
+            .count_required_actions(request(
+                wire::CountRequiredActionsRequest::default(),
+                &token,
+                "reef",
+            ))
+            .await
+            .unwrap()
+            .into_inner()
+    };
+
+    // Stable when idle and unchanged by an unrelated Run.
+    let idle1 = count(&mut client).await;
+    let idle2 = count(&mut client).await;
+    assert_eq!(idle1.action_count, 0);
+    assert_eq!(idle1.approval_revision, idle2.approval_revision);
+    assert_eq!(idle1.connection_revision, idle2.connection_revision);
+
+    let unrelated = start(&f, "return 1;").await;
+    terminal(&f, &unrelated).await;
+    let after_unrelated = count(&mut client).await;
+    assert_eq!(after_unrelated.approval_revision, idle1.approval_revision);
+    assert_eq!(
+        after_unrelated.connection_revision,
+        idle1.connection_revision
+    );
+
+    // Approval revisions: create, add second, swap via cancel, decide via approve.
+    let approval_src = "return await coral.providers.evidence.read({body: {}});";
+    let run1 = start(&f, approval_src).await;
+    wait_invocation(&f, &run1, true).await;
+    let after_a1 = count(&mut client).await;
+    assert_eq!(after_a1.action_count, 1);
+    assert_eq!(after_a1.approval_count, 1);
+    assert_ne!(after_a1.approval_revision, idle1.approval_revision);
+    assert_eq!(after_a1.connection_revision, idle1.connection_revision);
+
+    let run2 = start(&f, approval_src).await;
+    wait_invocation(&f, &run2, true).await;
+    let after_a2 = count(&mut client).await;
+    assert_eq!(after_a2.approval_count, 2);
+    assert_ne!(after_a2.approval_revision, after_a1.approval_revision);
+    assert_eq!(after_a2.connection_revision, idle1.connection_revision);
+
+    cancel(&f, &run1).await;
+    terminal(&f, &run1).await;
+    let after_swap = count(&mut client).await;
+    assert_eq!(after_swap.approval_count, 1);
+    assert_ne!(after_swap.approval_revision, after_a1.approval_revision);
+    assert_ne!(after_swap.approval_revision, after_a2.approval_revision);
+    assert_eq!(after_swap.connection_revision, idle1.connection_revision);
+
+    let approval_name = invocation(&f, &run2)
+        .await
+        .requests
+        .into_iter()
+        .find_map(|r| match r.request {
+            Some(wire::activity_request_reference::Request::Approval(name)) => Some(name),
+            _ => None,
+        })
+        .expect("run2 approval");
+    client
+        .decide_approval(request(
+            wire::DecideApprovalRequest {
+                name: approval_name,
+                decision: "approve".into(),
+                comment: None,
+            },
+            &token,
+            "reef",
+        ))
+        .await
+        .unwrap();
+    terminal(&f, &run2).await;
+    let after_decide = count(&mut client).await;
+    assert_eq!(after_decide.action_count, 0);
+    assert_eq!(after_decide.approval_count, 0);
+    assert_ne!(after_decide.approval_revision, after_swap.approval_revision);
+    assert_eq!(after_decide.connection_revision, idle1.connection_revision);
+
+    // Connection revisions: create, second Run sharing same request, decline.
+    let conn_src = "await coral.providers.personal.read({});";
+    let conn1 = start(&f, conn_src).await;
+    let page = wait_for_action_page(&f, 10, |p| p.action_count == 1).await;
+    let Some(wire::activity_request_reference::Request::AccountConnection(conn_name)) = page
+        .actions
+        .first()
+        .and_then(|a| a.action.as_ref())
+        .and_then(|a| a.request.as_ref())
+        .and_then(|r| r.request.clone())
+    else {
+        panic!("expected account connection request")
+    };
+    let after_conn_first = count(&mut client).await;
+    assert_eq!(after_conn_first.action_count, 1);
+    assert_eq!(
+        after_conn_first.approval_revision,
+        after_decide.approval_revision
+    );
+    assert_ne!(
+        after_conn_first.connection_revision,
+        idle1.connection_revision
+    );
+
+    let conn2 = start(&f, conn_src).await;
+    wait_invocation(&f, &conn2, true).await;
+    let after_conn_shared = count(&mut client).await;
+    assert_eq!(after_conn_shared.action_count, 1);
+    assert_eq!(
+        after_conn_shared.approval_revision,
+        after_conn_first.approval_revision
+    );
+    assert_eq!(
+        after_conn_shared.connection_revision,
+        after_conn_first.connection_revision
+    );
+
+    f.accounts()
+        .resolve_account_connection_request(request(
+            wire::ResolveAccountConnectionRequestRequest {
+                name: conn_name,
+                decision: Some(
+                    wire::resolve_account_connection_request_request::Decision::Decline(()),
+                ),
+            },
+            &token,
+            "reef",
+        ))
+        .await
+        .unwrap();
+    terminal(&f, &conn1).await;
+    terminal(&f, &conn2).await;
+    let after_decline = count(&mut client).await;
+    assert_eq!(after_decline.action_count, 0);
+    assert_eq!(
+        after_decline.approval_revision,
+        after_decide.approval_revision
+    );
+    assert_ne!(
+        after_decline.connection_revision,
+        after_conn_first.connection_revision
     );
 }

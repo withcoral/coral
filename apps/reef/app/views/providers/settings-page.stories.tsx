@@ -113,7 +113,7 @@ export const IconTooLarge: Story = {
     await fireEvent.change(input)
     await expect(
       within(icon).getByText(
-        'This file is too large. Use a PNG, JPEG, WebP or SVG file of 100 KiB or less.',
+        'This file is too large. Use a PNG, JPEG, WebP, or SVG file of 100 KiB or less.',
       ),
     ).toBeVisible()
     await expect(input).toHaveAttribute('aria-invalid', 'true')

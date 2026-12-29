@@ -18,7 +18,7 @@ export type ButtonProps<T extends ElementType = 'button'> = ButtonBaseProps &
     as?: T
   }
 
-interface ButtonBaseProps {
+export interface ButtonBaseProps {
   ariaLabel?: string
   children?: React.ReactNode
   className?: string

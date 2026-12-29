@@ -114,8 +114,8 @@ export function usePublication({
         ) : result?.error ? (
           <Banner variant="error">{result.error}</Banner>
         ) : retrying ? (
-          <Banner variant="warning" title="Coral did not respond">
-            Select Retry to check the result of this request. Coral applies the request only once.
+          <Banner variant="warning" title="Connection timed out">
+            To check whether your request went through, select Retry. It will only be applied once.
           </Banner>
         ) : null}
       </Form>

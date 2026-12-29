@@ -61,7 +61,7 @@ export function ProviderSettingsPage({
             <ProviderNameHeading provider={provider} form={form} canRename={canChange} />
             {!active && (
               <ArchivedBanner workspace={w}>
-                You can read these settings. Restore the workspace to change them.
+                Settings are read-only while archived. To make changes, restore this workspace.
               </ArchivedBanner>
             )}
           </>
@@ -161,7 +161,7 @@ function AccountSection({
   const card = {
     caller: { title: accountLabels.caller, description: audience.individualAccounts },
     fixed: { title: accountLabels.fixed, description: audience.sharedAccount },
-    none: { title: 'No account is required.', description: undefined },
+    none: { title: accountLabels.none, description: 'No credentials required.' },
   }[provider.account]
   const required = provider.account !== 'none'
   const shared = provider.account === 'fixed'
@@ -232,15 +232,16 @@ function AccountSection({
       >
         {provider.accountSettingIncompatible && (
           <Banner variant="warning">
-            The sign-in method cannot use this account setting. Change the account setting.
+            This sign-in method doesn't work with the current account setting. Choose a compatible
+            option.
           </Banner>
         )}
         {provider.connection === 'unknown' && (
           <Banner
             variant="warning"
-            title={`Cannot read ${shared ? 'the shared account' : 'your account'}`}
+            title={`Couldn't load ${shared ? 'the shared account' : 'your account'}`}
           >
-            Open it to see its state.
+            Open it to check its status.
           </Banner>
         )}
         {shared && !owner && !connected && (
@@ -277,9 +278,7 @@ function SourcePanel({
   return (
     <SettingsAside title="Source">
       {source.state === 'failed' ? (
-        <Banner variant="error">
-          Coral could not read the source. Reload the page to try again.
-        </Banner>
+        <Banner variant="error">Couldn't load source details. Reload the page to try again.</Banner>
       ) : (
         <SettingsFacts>
           <SettingsFact label="Type">{sourceKinds[source.kind]}</SettingsFact>
@@ -289,7 +288,7 @@ function SourcePanel({
             ) : source.location.type === 'upload' ? (
               'Uploaded document'
             ) : (
-              'Coral cannot show this URL.'
+              'URL unavailable.'
             )}
           </SettingsFact>
         </SettingsFacts>
@@ -297,7 +296,7 @@ function SourcePanel({
       {canChange && (
         <div className={styles.settingsSourceActions}>
           <Button.InternalLink to={`${provider.path}/update`} variant="secondary" size="small">
-            Check for updates
+            Refresh tools
           </Button.InternalLink>
           <Button.InternalLink
             to={`${provider.path}/update?replaceSource=1`}
@@ -337,9 +336,9 @@ function Removal({ provider, form }: { provider: ProviderSettingsView; form: For
               <Typography.Body as="li">Every connected account</Typography.Body>
             </ul>
             <Typography.Body as="p">
-              Calls to this provider fail after you remove it. Its run history stays.
+              Calls to this provider will fail after removal. Past run history stays available.
             </Typography.Body>
-            <Typography.Body as="p">You cannot undo this.</Typography.Body>
+            <Typography.Body as="p">You can't undo this.</Typography.Body>
           </div>
         </ActionDialog>
       }

@@ -36,6 +36,9 @@ mod claim_page;
 mod client_authentication;
 mod client_metadata;
 mod cookies;
+pub(in crate::auth) mod credential_link_page;
+mod password_change_page;
+mod password_join_page;
 mod provider_callback;
 mod registration;
 mod response;
@@ -60,6 +63,7 @@ pub struct CoralAuthorizationServer {
     clock: Arc<dyn coral_db::Clock>,
     readiness: Option<crate::ListenerReadiness>,
     workspace_workflow: Option<coral_administration::WorkspaceWorkflow>,
+    provisioning_mode: Option<Arc<dyn coral_provisioning::ProvisioningMode>>,
 }
 
 impl CoralAuthorizationServer {
@@ -128,6 +132,8 @@ impl CoralAuthorizationServer {
         if !settings.matches_session_token_issuer(&session_tokens) {
             return Err(AuthServerError::SessionIssuerMismatch);
         }
+        let provisioning_mode =
+            settings.provisioning_mode(Arc::clone(&database), Arc::clone(&clock))?;
         Ok(Self {
             outbound_policy,
             settings: Arc::new(settings),
@@ -138,6 +144,7 @@ impl CoralAuthorizationServer {
             clock,
             readiness: None,
             workspace_workflow: None,
+            provisioning_mode,
         })
     }
 
@@ -171,7 +178,13 @@ impl CoralAuthorizationServer {
                 "local auth-support bind must be loopback".to_owned(),
             ));
         }
-        start_listener(bind, health_routes(Router::new(), Some(readiness)), None).await
+        start_listener(
+            bind,
+            health_routes(Router::new(), Some(readiness)),
+            None,
+            None,
+        )
+        .await
     }
 
     /// Starts local auth support with the Provider domain's upstream callback,
@@ -198,6 +211,7 @@ impl CoralAuthorizationServer {
                 ),
                 Some(readiness),
             ),
+            None,
             None,
         )
         .await
@@ -259,7 +273,7 @@ impl CoralAuthorizationServer {
             )
         })?;
         let bind_addr = self.settings.bind_addr();
-        let organization = coral_workspace::OrganizationModule::new(self.database.clone());
+        let organization = self.settings.organization_module(self.database.clone());
         let first_owner_claim =
             claim_page::FirstOwnerClaim::prepare(&self.settings, &organization).await?;
         let sign_in_mode = self.settings.sign_in_mode(
@@ -276,19 +290,27 @@ impl CoralAuthorizationServer {
             sign_in_mode,
             workspace_workflow,
             first_owner_claim.clone(),
+            self.provisioning_mode.as_ref(),
             self.clock,
         )?;
-        state.sign_in_mode.started(state.clock.now());
+        let now = state.clock.now();
+        state.sign_in_mode.started(now);
+        let mut router = auth_router(state);
+        if let Some(provisioning) = &self.provisioning_mode {
+            provisioning.started(now);
+            router = router.merge(provisioning.router());
+        }
         start_listener(
             bind_addr,
             health_routes(
                 coral_telemetry::trace_http_routes(
-                    auth_router(state),
+                    router,
                     coral_telemetry::metric::Interface::Auth,
                 ),
                 self.readiness,
             ),
             first_owner_claim,
+            self.provisioning_mode,
         )
         .await
     }
@@ -316,12 +338,33 @@ fn auth_router(state: AuthorizationServerHttpState) -> Router {
         .route(
             workspace_choice::WORKSPACE_CHOICE_PATH,
             post(workspace_choice::oauth_workspace_post),
+        )
+        .route(
+            password_join_page::PASSWORD_JOIN_PATH,
+            post(password_join_page::oauth_join_post),
+        )
+        .route(
+            coral_auth::credential_links::CREDENTIAL_LINK_PATH,
+            get(credential_link_page::get).post(credential_link_page::post),
         );
     let router = if state.first_owner_claim.is_some() {
         router.route(
             claim_page::CLAIM_PATH,
             get(claim_page::claim_get).post(claim_page::claim_post),
         )
+    } else {
+        router
+    };
+    let router = if state.settings.is_built_in() {
+        router
+            .route(
+                "/oauth/session/password-ticket",
+                post(web_session::password_ticket),
+            )
+            .route(
+                password_change_page::PASSWORD_CHANGE_PATH,
+                get(password_change_page::get).post(password_change_page::post),
+            )
     } else {
         router
     };
@@ -395,6 +438,7 @@ async fn start_listener(
     bind_addr: SocketAddr,
     router: Router,
     first_owner_claim: Option<claim_page::FirstOwnerClaim>,
+    provisioning_mode: Option<Arc<dyn coral_provisioning::ProvisioningMode>>,
 ) -> Result<RunningCoralAuthorizationServer, AuthServerError> {
     let listener = TcpListener::bind(bind_addr)
         .await
@@ -423,6 +467,7 @@ async fn start_listener(
         local_addr,
         endpoint_uri,
         first_owner_claim,
+        provisioning_mode,
         shutdown_tx: Some(shutdown_tx),
         task: Some(task),
     })
@@ -438,6 +483,7 @@ pub struct RunningCoralAuthorizationServer {
     local_addr: SocketAddr,
     endpoint_uri: String,
     first_owner_claim: Option<claim_page::FirstOwnerClaim>,
+    provisioning_mode: Option<Arc<dyn coral_provisioning::ProvisioningMode>>,
     shutdown_tx: Option<oneshot::Sender<()>>,
     task: Option<JoinHandle<std::io::Result<()>>>,
 }
@@ -466,6 +512,17 @@ impl RunningCoralAuthorizationServer {
             .as_ref()
             .and_then(claim_page::FirstOwnerClaim::claim_url)
             .map(|url| url.as_str().to_owned())
+    }
+
+    /// Whether a configured inbound provisioning mode is currently enabled.
+    ///
+    /// Queried live on every call (never cached at startup). Returns `false`
+    /// when `[auth.provisioning]` is not configured.
+    #[must_use]
+    pub fn is_provisioning_enabled(&self) -> bool {
+        self.provisioning_mode
+            .as_ref()
+            .is_some_and(|mode| mode.is_enabled())
     }
 
     /// Requests graceful shutdown and joins the HTTP server task.
@@ -532,7 +589,8 @@ struct AuthorizationServerHttpState {
     /// Provisions stable User identities and, when the bootstrap Owner signs in
     /// to an empty Organization, the initial `General` Workspace.
     login_workflow: coral_administration::LoginWorkflow,
-    /// User directory for Built-in Sign-in's first-owner claim.
+    /// User directory for Built-in Sign-in's first-owner claim and
+    /// password-join Sign-in Credential checks.
     user_directory: UserDirectory,
     /// This Coral Instance's in-memory first-owner claim state, present only
     /// under Built-in Sign-in.
@@ -544,6 +602,8 @@ struct AuthorizationServerHttpState {
     organization: coral_workspace::OrganizationModule,
     /// Names each Workspace's Providers on that page; display only.
     providers: coral_provider::ProviderModule,
+    /// The deployment database, used for Credential Link inspection and consumption.
+    database: Arc<coral_db::Database>,
     /// The deployment's one clock. A handler reads it once and passes that
     /// instant to everything the request decides.
     clock: Arc<dyn coral_db::Clock>,
@@ -564,6 +624,7 @@ impl AuthorizationServerHttpState {
         (sign_in_name, sign_in_mode): (ModeName, Arc<dyn coral_sign_in::SignInMode>),
         workspace_workflow: coral_administration::WorkspaceWorkflow,
         first_owner_claim: Option<claim_page::FirstOwnerClaim>,
+        provisioning_mode: Option<&Arc<dyn coral_provisioning::ProvisioningMode>>,
         clock: Arc<dyn coral_db::Clock>,
     ) -> Result<Self, AuthServerError> {
         let urls = sign_in_mode.urls();
@@ -624,10 +685,14 @@ impl AuthorizationServerHttpState {
         // Registered clients resolve from the database; every other client ID
         // falls through to its metadata document.
         let clients = OAuthClients::new(database.clone(), Arc::new(client_metadata_resolver));
-        let user_directory =
-            settings.user_directory(database.clone(), sign_in_name, sign_in_mode.as_ref());
+        let user_directory = settings.user_directory(
+            database.clone(),
+            sign_in_name,
+            sign_in_mode.as_ref(),
+            provisioning_mode,
+        );
         let workspaces = coral_workspace::WorkspaceModule::new(database.clone());
-        let organization = coral_workspace::OrganizationModule::new(database.clone());
+        let organization = settings.organization_module(database.clone());
         let providers = workspace_workflow.providers().clone();
         let login_workflow = coral_administration::LoginWorkflow::new(
             database.clone(),
@@ -640,7 +705,7 @@ impl AuthorizationServerHttpState {
         Ok(Self {
             settings,
             jwks_json,
-            codes: AuthorizationCodes::new(database),
+            codes: AuthorizationCodes::new(database.clone()),
             tokens,
             sign_in_mode,
             sign_in_routes,
@@ -655,6 +720,7 @@ impl AuthorizationServerHttpState {
             workspaces,
             organization,
             providers,
+            database,
             clock,
         })
     }
@@ -735,6 +801,18 @@ impl AuthorizationServerHttpState {
     /// sign-in mode's `SameSite`.
     pub(super) fn sign_in_cookie_attributes(&self) -> sign_in_cookie::Attributes {
         sign_in_cookie::Attributes::new(self.secure_cookies(), self.sign_in_mode.same_site())
+    }
+
+    /// Which current Organization Members may use the Credential Link page in
+    /// this server's sign-in mode (ADR 0045).
+    pub(super) fn credential_link_eligibility(
+        &self,
+    ) -> coral_auth::credential_links::CredentialLinkEligibility {
+        if self.settings.is_built_in() {
+            coral_auth::credential_links::CredentialLinkEligibility::AnyMember
+        } else {
+            coral_auth::credential_links::CredentialLinkEligibility::UnjoinedCredentialHolder
+        }
     }
 }
 
@@ -857,7 +935,14 @@ pub(in crate::auth) mod test_state {
     ) -> AuthorizationServerHttpState {
         let (settings, session_tokens) = resolved_settings(provider_issuer, extra);
         let name = coral_sign_in::ModeName::new("test").expect("a mode's name");
-        state_over(database, settings, session_tokens, resources, (name, mode))
+        state_over(
+            database,
+            settings,
+            session_tokens,
+            resources,
+            (name, mode),
+            Arc::new(coral_db::SystemClock),
+        )
     }
 
     /// The production state over `database` for a build that registers
@@ -879,8 +964,22 @@ pub(in crate::auth) mod test_state {
 
     fn resolved_state(
         database: &TestDatabase,
+        resolved: (super::ResolvedAuthSettings, coral_auth::SessionTokenIssuer),
+        resources: &[&str],
+    ) -> AuthorizationServerHttpState {
+        resolved_state_with_clock(
+            database,
+            resolved,
+            resources,
+            Arc::new(coral_db::SystemClock),
+        )
+    }
+
+    fn resolved_state_with_clock(
+        database: &TestDatabase,
         (settings, session_tokens): (super::ResolvedAuthSettings, coral_auth::SessionTokenIssuer),
         resources: &[&str],
+        clock: Arc<dyn coral_db::Clock>,
     ) -> AuthorizationServerHttpState {
         let mode = settings
             .sign_in_mode(
@@ -888,7 +987,23 @@ pub(in crate::auth) mod test_state {
                 super::UserDirectory::new(database.database()),
             )
             .expect("sign-in mode");
-        state_over(database, settings, session_tokens, resources, mode)
+        state_over(database, settings, session_tokens, resources, mode, clock)
+    }
+
+    /// Builds the production state over `database` for a test configuration
+    /// that selects `mode = "built-in"` driven by `clock`.
+    pub(super) fn built_in_http_state(
+        database: &TestDatabase,
+        clock: Arc<dyn coral_db::Clock>,
+        extra: &str,
+        resources: &[&str],
+    ) -> AuthorizationServerHttpState {
+        resolved_state_with_clock(
+            database,
+            resolved_built_in_settings(extra),
+            resources,
+            clock,
+        )
     }
 
     /// Serves a test configuration that selects `mode = "built-in"` on a
@@ -901,13 +1016,12 @@ pub(in crate::auth) mod test_state {
         resources: &[&str],
         workspace_family: Option<super::WorkspaceMcpUrls>,
     ) -> super::RunningCoralAuthorizationServer {
-        let mut state = resolved_state(database, resolved_built_in_settings(extra), resources);
-        state.clock = clock;
+        let mut state = built_in_http_state(database, clock, extra, resources);
         let first_owner_claim =
             super::claim_page::FirstOwnerClaim::prepare(&state.settings, &state.organization)
                 .await
                 .expect("prepare first-owner claim");
-        state.first_owner_claim = first_owner_claim.clone();
+        state.first_owner_claim = first_owner_claim;
         if let Some(web_origin) = state.settings.authorization_server().web_public_url() {
             let clients = coral_auth::oauth_clients::OAuthClients::new(
                 database.database(),
@@ -1000,6 +1114,14 @@ pub(in crate::auth) mod test_state {
             .expect("client")
     }
 
+    /// Builds the traced HTTP router for `state` for in-process route tests.
+    pub(super) fn router(state: AuthorizationServerHttpState) -> super::Router {
+        coral_telemetry::trace_http_routes(
+            super::auth_router(state),
+            coral_telemetry::metric::Interface::Auth,
+        )
+    }
+
     /// Serves `state` on a loopback port, as the server does.
     pub(super) async fn serve(
         state: AuthorizationServerHttpState,
@@ -1009,6 +1131,7 @@ pub(in crate::auth) mod test_state {
             state.settings.bind_addr(),
             super::auth_router(state),
             first_owner_claim,
+            None,
         )
         .await
         .expect("the listener starts")
@@ -1020,7 +1143,11 @@ pub(in crate::auth) mod test_state {
         session_tokens: coral_auth::SessionTokenIssuer,
         resources: &[&str],
         mode: (coral_sign_in::ModeName, Arc<dyn coral_sign_in::SignInMode>),
+        clock: Arc<dyn coral_db::Clock>,
     ) -> AuthorizationServerHttpState {
+        let provisioning_mode = settings
+            .provisioning_mode(database.database(), Arc::clone(&clock))
+            .expect("provisioning mode");
         AuthorizationServerHttpState::new(
             Arc::new(settings),
             session_tokens,
@@ -1036,7 +1163,8 @@ pub(in crate::auth) mod test_state {
             mode,
             super::test_workspace_workflow(&database.database()),
             None,
-            Arc::new(coral_db::SystemClock),
+            provisioning_mode.as_ref(),
+            clock,
         )
         .expect("authorization server state")
     }
@@ -1380,6 +1508,7 @@ mod tests {
                 .workspace_workflow
                 .expect("test server attaches workflow"),
             None,
+            prepared.provisioning_mode.as_ref(),
             prepared.clock,
         )
         .expect("authorization server state");
@@ -2294,5 +2423,356 @@ mod tests {
         }
 
         server.shutdown().await.expect("shutdown");
+    }
+
+    /// A registered provisioning mode's router mounts onto `[listeners.auth]`
+    /// inside `trace_http_routes(..., Interface::Auth)` before `/healthz` and
+    /// `/readyz`, receives `started(now)` once, and answers `is_enabled()` live.
+    fn resolve_auth_with_modes(
+        raw_extra: &str,
+        sign_in_modes: &coral_sign_in::SignInModes,
+        prov_modes: &coral_provisioning::ProvisioningModes,
+        token: &str,
+    ) -> (super::ResolvedAuthSettings, coral_auth::SessionTokenIssuer) {
+        let dir = config(&format!("{AUTHORIZATION_SERVER}\n{raw_extra}"));
+        let path = dir.path().join("config.toml");
+        let raw = fs::read_to_string(&path).unwrap();
+        crate::bootstrap::auth_settings_with_modes(&raw, sign_in_modes, prov_modes)
+            .unwrap()
+            .unwrap()
+            .resolve_runtime_dependencies(&path, &|name| {
+                Ok((name == "PROV_TOKEN").then(|| token.to_owned()))
+            })
+            .expect("resolved runtime dependencies")
+    }
+
+    #[tokio::test]
+    async fn provisioning_mode_mounts_traced_routes_runs_started_and_checks_enabled_live() {
+        use coral_provisioning::testing::{
+            CapturedEnvironment, TEST_STATUS_PATH, TestProvisioningModeFactory,
+        };
+        use coral_provisioning::{DirectoryLinkAttribute, ProvisioningSignInTarget};
+        use reqwest::StatusCode;
+
+        const TRACE: &str = "0af7651916cd43dd8448eb211c80319c";
+        const TOKEN: &str = "canary-auth-server-provisioning-token-0123456789";
+
+        let now = coral_db::UnixNanos::new(1_810_000_000_000_000_000);
+        let clock = Arc::new(coral_test_support::ManualClock::starting_at(now));
+        let factory = Arc::new(TestProvisioningModeFactory::new());
+        let prov_modes = coral_provisioning::ProvisioningModes::default().with(factory.clone());
+        let (resolved, session_tokens) = resolve_auth_with_modes(
+            &format!(
+                "{PROVIDER}\n\
+                 [auth.provisioning]\nmode = 'test-directory'\ntoken_env = 'PROV_TOKEN'\n\
+                 link_by = 'external_id'\n"
+            ),
+            &coral_sign_in::SignInModes::default(),
+            &prov_modes,
+            TOKEN,
+        );
+        let fixture = database().await;
+        let capture = coral_telemetry::testing::SpanCapture::default();
+        let _subscriber = tracing::subscriber::set_default(capture.subscriber());
+        let server = CoralAuthorizationServer::from_resolved_settings(
+            resolved,
+            session_tokens,
+            loopback_policy(),
+            fixture.database(),
+            clock,
+        )
+        .expect("build authorization server")
+        .with_readiness(crate::ListenerReadiness::from_database(fixture.database()))
+        .with_workspace_workflow(super::test_workspace_workflow(&fixture.database()))
+        .start()
+        .await
+        .expect("start authorization server");
+
+        assert_eq!(factory.started_calls(), 1);
+        assert_eq!(factory.started_at(), Some(now));
+        assert_eq!(
+            factory.captured_environment(),
+            Some(CapturedEnvironment {
+                coral_url: "http://localhost:9080/".to_owned(),
+                token_count: 1,
+                link_by: Some(DirectoryLinkAttribute::ExternalId),
+                allow_owner_invitations: false,
+            })
+        );
+        assert_eq!(
+            factory.captured_sign_in_target(),
+            Some(ProvisioningSignInTarget::OidcSubject {
+                issuer: "https://accounts.example.test".to_owned(),
+            })
+        );
+        assert!(server.is_provisioning_enabled());
+
+        let endpoint = server.endpoint_uri().to_string();
+        let client = reqwest::Client::new();
+        let status_url = format!("{endpoint}{TEST_STATUS_PATH}");
+        for (n, enabled, token, expected) in [
+            (1, true, None, StatusCode::UNAUTHORIZED),
+            (2, true, Some(TOKEN), StatusCode::OK),
+            (3, false, Some(TOKEN), StatusCode::FORBIDDEN),
+        ] {
+            factory.set_enabled(enabled);
+            assert_eq!(server.is_provisioning_enabled(), enabled);
+            let mut req = client
+                .get(&status_url)
+                .header("traceparent", format!("00-{TRACE}-b7ad6b716920333{n}-01"));
+            if let Some(bearer) = token {
+                req = req.bearer_auth(bearer);
+            }
+            assert_eq!(req.send().await.unwrap().status(), expected);
+        }
+        factory.set_enabled(true);
+        assert!(server.is_provisioning_enabled());
+
+        for probe in ["/healthz", "/readyz"] {
+            let status = client
+                .get(format!("{endpoint}{probe}"))
+                .send()
+                .await
+                .unwrap()
+                .status();
+            assert_eq!(status, StatusCode::OK, "{probe}");
+        }
+        server.shutdown().await.expect("shutdown");
+
+        let spans = capture.finished();
+        assert!(
+            spans
+                .iter()
+                .all(|s| s.span_context.trace_id().to_string() == TRACE),
+            "probes must open no span: {spans:?}"
+        );
+        let expected_span = format!("GET {TEST_STATUS_PATH}");
+        let matching = spans.iter().filter(|s| s.name == expected_span).count();
+        assert_eq!(matching, 3, "every request must open a span: {spans:?}");
+    }
+
+    #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "verifies ProvisioningSignInTarget, DirectoryProvisioning::Configured profile locks, and live Directory join pause/resume"
+    )]
+    async fn provisioning_passes_sign_in_target_and_wires_live_directory_join_into_authorization_server()
+     {
+        use super::test_state::{browser, cookie_pair, ticket_from_page};
+        use coral_administration::{
+            DirectoryProvisioningWorkflow, DirectoryRequestContext, DirectoryUserInput,
+        };
+        use coral_provisioning::ProvisioningSignInTarget;
+        use coral_provisioning::testing::TestProvisioningModeFactory;
+        use coral_workspace::{OrganizationModule, TraceId, UserId};
+        use reqwest::header::{CONTENT_TYPE, COOKIE, ORIGIN};
+
+        const TOKEN: &str = "canary-auth-server-join-token-0123456789abcdef";
+        const CALLBACK: &str = "http://127.0.0.1:55556/callback";
+        const RESOURCE: &str = "https://resource.example.test";
+        const VERIFIER: &str = "directory-join-test-pkce-verifier-0123456789abcdef";
+
+        let now = coral_db::UnixNanos::new(1_815_000_000_000_000_000);
+        let clock = Arc::new(coral_test_support::ManualClock::starting_at(now));
+        let fixture = database().await;
+
+        let factory = Arc::new(TestProvisioningModeFactory::new());
+        let prov_modes = coral_provisioning::ProvisioningModes::default().with(factory.clone());
+        let sign_in_modes = coral_sign_in::SignInModes::default()
+            .with(Arc::new(coral_sign_in::testing::TestModeFactory));
+        let (resolved, session_tokens) = resolve_auth_with_modes(
+            "[auth.provider]\nmode = 'test'\nsign_in_url = 'https://idp.example.test/start'\n\
+             [auth.provisioning]\nmode = 'test-directory'\ntoken_env = 'PROV_TOKEN'\n\
+             link_by = 'external_id'\n",
+            &sign_in_modes,
+            &prov_modes,
+            TOKEN,
+        );
+        let server = CoralAuthorizationServer::from_resolved_settings(
+            resolved,
+            session_tokens,
+            loopback_policy(),
+            fixture.database(),
+            clock.clone(),
+        )
+        .unwrap()
+        .with_authorization_resource(RESOURCE)
+        .unwrap()
+        .with_workspace_workflow(super::test_workspace_workflow(&fixture.database()))
+        .start()
+        .await
+        .unwrap();
+        assert_eq!(
+            factory.captured_sign_in_target(),
+            Some(ProvisioningSignInTarget::NameId)
+        );
+
+        let workflow = DirectoryProvisioningWorkflow::new(fixture.database());
+        let trace = TraceId::current_or_new();
+        let ctx = DirectoryRequestContext {
+            channel: "test-directory",
+            request_method: Some("POST"),
+            occurred_at: now,
+            trace_id: &trace,
+        };
+        let create_dir_user = |name: &'static str, ext: &'static str, email: &'static str| {
+            let workflow = workflow.clone();
+            async move {
+                workflow
+                    .create_user(
+                        DirectoryUserInput {
+                            user_name: email,
+                            external_id: Some(ext),
+                            display_name: Some(name),
+                            given_name: None,
+                            family_name: None,
+                            email: Some(email),
+                            active: true,
+                        },
+                        ctx,
+                    )
+                    .await
+                    .unwrap()
+                    .user_id
+            }
+        };
+        let ada = create_dir_user("Directory Ada", "ext-ada", "ada@example.test").await;
+        let bea = create_dir_user("Directory Bea", "ext-bea", "bea@example.test").await;
+        let cam = create_dir_user("Directory Cam", "ext-cam", "cam@example.test").await;
+
+        let endpoint = server.endpoint_uri().to_owned();
+        let client = browser();
+        let registered: Value = client
+            .post(format!("{endpoint}/oauth/register"))
+            .json(&json!({ "redirect_uris": [CALLBACK] }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let client_id = registered
+            .get("client_id")
+            .and_then(Value::as_str)
+            .unwrap()
+            .to_owned();
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(VERIFIER.as_bytes()));
+
+        let query_param = |resp: &reqwest::Response, key: &str| -> String {
+            let loc = resp.headers().get(reqwest::header::LOCATION).unwrap();
+            url::Url::parse(loc.to_str().unwrap())
+                .unwrap()
+                .query_pairs()
+                .find(|(k, _)| k == key)
+                .unwrap()
+                .1
+                .into_owned()
+        };
+        let sign_in_as = |person: &'static str| {
+            let (client, endpoint, client_id, challenge) = (
+                client.clone(),
+                endpoint.clone(),
+                client_id.clone(),
+                challenge.clone(),
+            );
+            async move {
+                let page = client
+                    .get(format!("{endpoint}/oauth/authorize"))
+                    .query(&[
+                        ("client_id", client_id.as_str()),
+                        ("redirect_uri", CALLBACK),
+                        ("response_type", "code"),
+                        ("code_challenge_method", "S256"),
+                        ("code_challenge", challenge.as_str()),
+                        ("resource", RESOURCE),
+                    ])
+                    .send()
+                    .await
+                    .unwrap();
+                let approval_cookie = cookie_pair(&page, "coral_oauth_approval=");
+                let ticket = ticket_from_page(&page.text().await.unwrap());
+                let begin = client
+                    .post(format!("{endpoint}/oauth/authorize"))
+                    .header(ORIGIN, "http://localhost:9080")
+                    .header(COOKIE, &approval_cookie)
+                    .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(format!("ticket={ticket}&decision=continue"))
+                    .send()
+                    .await
+                    .unwrap();
+                let sign_in = query_param(&begin, "sign_in");
+                let sign_in_cookie = cookie_pair(&begin, "coral_oauth_signin_");
+                let answer = client
+                    .get(format!("{endpoint}/auth/test/answer"))
+                    .header(COOKIE, &sign_in_cookie)
+                    .query(&[("sign_in", sign_in.as_str()), ("person", person)])
+                    .send()
+                    .await
+                    .unwrap();
+                let code = query_param(&answer, "code");
+                let token_json: Value = client
+                    .post(format!("{endpoint}/oauth/token"))
+                    .form(&[
+                        ("grant_type", "authorization_code"),
+                        ("code", code.as_str()),
+                        ("client_id", client_id.as_str()),
+                        ("redirect_uri", CALLBACK),
+                        ("code_verifier", VERIFIER),
+                        ("resource", RESOURCE),
+                    ])
+                    .send()
+                    .await
+                    .unwrap()
+                    .json()
+                    .await
+                    .unwrap();
+                let payload_b64 = token_json
+                    .get("access_token")
+                    .and_then(Value::as_str)
+                    .unwrap()
+                    .split('.')
+                    .nth(1)
+                    .unwrap();
+                let claims: Value =
+                    serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload_b64).unwrap()).unwrap();
+                UserId::parse(claims.get("sub").and_then(Value::as_str).unwrap()).unwrap()
+            }
+        };
+        let read_name = |user_id: UserId| {
+            let db = fixture.database();
+            async move {
+                let mut tx = db.begin_read_snapshot().await.unwrap();
+                let name = OrganizationModule::read_current_member_profile_in_transaction(
+                    &mut tx, &user_id,
+                )
+                .await
+                .unwrap()
+                .name;
+                tx.commit().await.unwrap();
+                name
+            }
+        };
+
+        // Enabled: Ada joins her Directory-provisioned UserId and keeps Directory profile intact.
+        assert_eq!(sign_in_as("ext-ada").await, ada);
+        assert_eq!(
+            read_name(ada.clone()).await.as_deref(),
+            Some("Directory Ada")
+        );
+
+        // Disabled live: Bea's join pauses, while linked Ada still signs in with profile locked.
+        factory.set_enabled(false);
+        assert_ne!(sign_in_as("ext-bea").await, bea);
+        assert_eq!(sign_in_as("ext-ada").await, ada);
+        assert_eq!(
+            read_name(ada.clone()).await.as_deref(),
+            Some("Directory Ada")
+        );
+
+        // Re-enabled live: Cam's Directory join resumes immediately.
+        factory.set_enabled(true);
+        assert_eq!(sign_in_as("ext-cam").await, cam);
+
+        server.shutdown().await.unwrap();
     }
 }

@@ -449,18 +449,20 @@ async fn a_refused_well_known_lookup_is_told_apart_from_missing_and_unavailable_
         .await
         .expect("root document");
     assert_eq!(requirement.resource(), mcp);
-    // An authorization server that refuses its own metadata stays unavailable.
-    server.reset().await;
-    mount_json(&server, root, &document).await;
-    answer(issuer, 401).await;
-    let error = discover(&mcp, &challenge(None, &[]))
-        .await
-        .expect_err("refused issuer metadata");
-    assert_eq!(error, Unavailable);
+    // Neither a refusal nor a cache validation response invites a fallback.
+    for status in [401, 304] {
+        server.reset().await;
+        mount_json(&server, root, &document).await;
+        answer(issuer, status).await;
+        let error = discover(&mcp, &challenge(None, &[]))
+            .await
+            .expect_err("unavailable issuer metadata");
+        assert_eq!(error, Unavailable, "issuer returned {status}");
+    }
 }
 
 #[tokio::test]
-async fn issuer_paths_and_multiple_issuers_follow_the_specification_order() {
+async fn issuer_discovery_keeps_the_specification_order_across_issuers_and_redirects() {
     let server = MockServer::start().await;
     let mcp = format!("{}/mcp", server.uri());
     let broken = format!("{}/broken", server.uri());
@@ -478,7 +480,26 @@ async fn issuer_paths_and_multiple_issuers_follow_the_specification_order() {
         &authorization_server("https://elsewhere.example", &json!({})),
     )
     .await;
-    // The tenant issuer answers only at the OpenID path-suffix location.
+    // The 302 points ahead and the 300 points elsewhere. Discovery must
+    // ignore both targets and try the standard locations in order.
+    for (at, status, target) in [
+        (
+            "/.well-known/oauth-authorization-server/tenant",
+            302,
+            "/tenant/.well-known/openid-configuration",
+        ),
+        (
+            "/.well-known/openid-configuration/tenant",
+            300,
+            "/elsewhere",
+        ),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(at))
+            .respond_with(ResponseTemplate::new(status).insert_header("location", target))
+            .mount(&server)
+            .await;
+    }
     mount_json(
         &server,
         "/tenant/.well-known/openid-configuration",

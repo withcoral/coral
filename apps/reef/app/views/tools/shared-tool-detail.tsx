@@ -81,7 +81,7 @@ export function SharedToolActions({
         form={form}
         intent="removeSharedTool"
         destructive
-        description={`After you remove it, programs and tools that call ${callPath} fail. You cannot undo this.`}
+        description={`Programs and tools that call ${callPath} will fail. You can't undo this.`}
       >
         <input type="hidden" name="path" value={detail.relativePath} />
         <SeenRevision revision={detail.revision} />
@@ -126,7 +126,7 @@ export function SharedToolDetail({
         <Tabs.Panel value="source" className={styles.stack}>
           <ToolSource
             source={detail}
-            diagnosticsNote="These are from the publish. They do not stop the shared tool from running."
+            diagnosticsNote="Captured when this revision was published. They don't prevent the tool from running."
           />
         </Tabs.Panel>
         <Tabs.Panel value="revisions">

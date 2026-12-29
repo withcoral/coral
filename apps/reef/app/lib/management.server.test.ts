@@ -4,9 +4,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { csrfTokenForRequest } from '@/auth/csrf.server'
 import { requestAuthContext } from '@/auth/server-context'
 import { authTestContext, localRuntimeConfig } from '@/auth/server-context.test-helper'
-import { hostedRuntimeConfig, requiredAuthConfig } from '@/auth/test-config'
+import { hostedRuntimeConfig, pullingPostRequest, requiredAuthConfig } from '@/auth/test-config'
 
-import { actionFailure, managementFailure, mutationForm } from './management.server'
+import {
+  actionFailure,
+  collectPages,
+  management,
+  managementFailure,
+  mutationForm,
+} from './management.server'
 
 afterEach(() => vi.restoreAllMocks())
 
@@ -48,6 +54,38 @@ async function refusal(promise: Promise<unknown>) {
   return thrown as Response
 }
 
+describe('management', () => {
+  // Catches: rebuilding 2 gRPC transports and 19 clients in every parallel loader
+  // of a request, or sharing clients across requests with different credentials.
+  it('reuses one client bundle per request context and refreshes when auth changes', () => {
+    const context = authTestContext('token-a', hostedRuntimeConfig)
+    const first = management(context)
+    expect(management(context)).toBe(first)
+    expect(management(authTestContext('token-a', hostedRuntimeConfig))).not.toBe(first)
+
+    context.set(requestAuthContext, { accessToken: null, mode: 'disabled' })
+    expect(management(context)).not.toBe(first)
+  })
+})
+
+describe('collectPages', () => {
+  // Catches: stopping after the first page and dropping items behind nextPageToken.
+  it('reads every page instead of truncating at the first nextPageToken', async () => {
+    const seen: string[] = []
+    const items = await collectPages(
+      async (pageToken) => {
+        seen.push(pageToken)
+        return pageToken === ''
+          ? { values: ['a', 'b'], nextPageToken: 'p2' }
+          : { values: ['c'], nextPageToken: '' }
+      },
+      (page) => page.values,
+    )
+    expect(seen).toEqual(['', 'p2'])
+    expect(items).toEqual(['a', 'b', 'c'])
+  })
+})
+
 describe('mutationForm', () => {
   it('returns the form of a same-origin local POST', async () => {
     const form = await mutationForm(
@@ -55,6 +93,32 @@ describe('mutationForm', () => {
       authTestContext(null, localRuntimeConfig),
     )
     expect(form.get('a')).toBe('b')
+  })
+
+  // Catches: reading a cross-origin upload stream before origin validation rejects it,
+  // or attempting to re-read FormData after CSRF validation already consumed the stream.
+  it('rejects a foreign origin without pulling the body stream and returns multipart FormData from a single stream read', async () => {
+    const { context, cookie, token } = await hostedCsrf()
+    const body = new FormData()
+    body.set('csrf', token)
+    body.set('icon', new File(['<svg/>'], 'icon.svg', { type: 'image/svg+xml' }))
+
+    const badOrigin = await pullingPostRequest(`${publicUrl}/workspaces`, body, {
+      origin: 'https://evil.example',
+      cookie,
+    })
+    expect((await refusal(mutationForm(badOrigin.request, context))).status).toBe(403)
+    expect(badOrigin.pulls()).toBe(0)
+    expect(badOrigin.request.bodyUsed).toBe(false)
+
+    const valid = await pullingPostRequest(`${publicUrl}/workspaces`, body, {
+      origin: publicUrl,
+      cookie,
+    })
+    const parsed = await mutationForm(valid.request, context)
+    expect(valid.pulls()).toBe(1)
+    expect(valid.request.bodyUsed).toBe(true)
+    expect((parsed.get('icon') as File | null)?.name).toBe('icon.svg')
   })
 
   it.each(['GET', 'PUT', 'DELETE'])('refuses a %s with 405', async (method) => {
@@ -68,7 +132,6 @@ describe('mutationForm', () => {
       ),
     )
     expect(response.status).toBe(405)
-    expect(response.headers.get('Cache-Control')).toBe('private, no-store')
   })
 
   it.each([
@@ -116,32 +179,32 @@ describe('mutationForm', () => {
       ),
     )
     expect(response.status).toBe(403)
-    expect(await response.text()).toBe('Invalid CSRF token')
+    expect(await response.text()).toBe('Your session check failed. Reload the page and try again.')
   })
 })
 
 const coralFailures = [
-  [Code.NotFound, 404, 'This item does not exist.'],
+  [Code.NotFound, 404, "Couldn't find what you're looking for."],
   [
     Code.AlreadyExists,
     409,
-    'This person is already a member. Use their actions menu to change their role.',
+    'This person is already a member. To change their role, use their actions menu.',
   ],
-  [Code.PermissionDenied, 403, 'You do not have permission for this action.'],
+  [Code.PermissionDenied, 403, "You don't have permission for this action."],
   [Code.Unauthenticated, 401, 'Sign in again to continue.'],
   [
     Code.Aborted,
     409,
-    'This item changed. Reload the page. Review the changes before you try again.',
+    'Someone else updated this. Reload the page to see the latest changes before trying again.',
   ],
-  [Code.InvalidArgument, 400, 'Check the form fields.'],
+  [Code.InvalidArgument, 400, 'Check the highlighted fields and try again.'],
   [
     Code.FailedPrecondition,
     409,
-    'The current settings do not allow this change. Reload the page. Check the settings before you try again.',
+    "Current settings don't allow this change. Reload the page to review them before trying again.",
   ],
-  [Code.Internal, 503, 'Coral is not available.'],
-  [Code.Unavailable, 503, 'Coral is not available.'],
+  [Code.Internal, 503, 'Coral is temporarily unavailable. Try again in a moment.'],
+  [Code.Unavailable, 503, 'Coral is temporarily unavailable. Try again in a moment.'],
 ] as const
 
 describe('managementFailure', () => {
@@ -151,7 +214,6 @@ describe('managementFailure', () => {
     )
     expect(response.status).toBe(status)
     expect(await response.text()).toBe(message)
-    expect(response.headers.get('Cache-Control')).toBe('private, no-store')
   })
 
   it('reports a failure in Reef itself as unavailable, and logs it', async () => {
@@ -159,7 +221,7 @@ describe('managementFailure', () => {
     const defect = new TypeError('undefined is not a function')
     const response = await refusal(Promise.resolve().then(() => managementFailure(defect)))
     expect(response.status).toBe(503)
-    expect(await response.text()).toBe('Coral is not available.')
+    expect(await response.text()).toBe('Coral is temporarily unavailable. Try again in a moment.')
     expect(log).toHaveBeenCalledWith(expect.any(String), defect)
   })
 
@@ -170,44 +232,71 @@ describe('managementFailure', () => {
 })
 
 describe('actionFailure', () => {
-  it.each(coralFailures)('turns Coral code %s into %s', (code, status, message) => {
-    const result = actionFailure(new ConnectError('detail', code), 'Coral could not add it. ')
-    expect(result.init?.status).toBe(status)
-    expect(result.data).toEqual({
-      error: `Coral could not add it. ${message}`,
-      credential: null,
-    })
+  it('prefixes a generic failure with the action that failed', () => {
+    const result = actionFailure(
+      new ConnectError('detail', Code.PermissionDenied),
+      'Cannot add it. ',
+    )
+    expect(result.init?.status).toBe(403)
+    expect(result.data.error).toBe("Cannot add it. You don't have permission for this action.")
   })
 
-  it('reports a failure that is not from Coral as unavailable', () => {
-    const result = actionFailure(new Error('detail'))
+  it('reports a failure that is not from Coral as unavailable, and logs it', () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const defect = new Error('detail')
+    const result = actionFailure(defect)
     expect(result.init?.status).toBe(503)
-    expect(result.data.error).toBe('Coral could not apply this change. Coral is not available.')
+    expect(result.data.error).toBe(
+      "Couldn't complete this action. Coral is temporarily unavailable. Try again in a moment.",
+    )
+    expect(log).toHaveBeenCalledWith(expect.any(String), defect)
   })
 
   it.each([
-    ['AMBIGUOUS_EMAIL', 'More than one person matches this email. Coral granted no access.'],
-    ['WORKSPACE_ARCHIVED', 'This workspace is archived. Restore it before you make changes.'],
-    ['LAST_WORKSPACE_OWNER', 'This workspace must keep one owner. Assign another owner first.'],
+    [
+      'NOT_ALLOWED_BY_SIGN_IN',
+      "This action isn't available with your current sign-in settings. Reload the page.",
+    ],
+    [
+      'PROFILE_MANAGED_BY_DIRECTORY',
+      "Your organization's directory manages this profile. To see the latest settings, reload the page.",
+    ],
+    [
+      'DIRECTORY_MANAGED_USER_ACTIVE',
+      'To remove this member, suspend them in your directory first.',
+    ],
+    [
+      'AMBIGUOUS_EMAIL',
+      'Multiple people share this email, so no access was granted. Contact your administrator.',
+    ],
+    ['WORKSPACE_ARCHIVED', 'This workspace is archived. To make changes, restore it first.'],
+    [
+      'LAST_WORKSPACE_OWNER',
+      'This workspace needs at least one owner. Assign another owner first.',
+    ],
     [
       'LAST_ORGANIZATION_OWNER',
-      'This organization must keep one enabled owner. Assign another owner first.',
+      'This organization needs at least one active owner. Assign another owner first.',
     ],
     [
       'OWNER_TRANSFER_REQUIRED',
-      'This person is the only owner of a workspace. Choose a person to take over their workspaces.',
+      'This person is the sole owner of at least one workspace. Choose a new owner first.',
     ],
     [
       'OWNER_TARGET_NOT_ENABLED',
-      'This person does not have an enabled organization membership. Choose another person.',
+      "This person's organization membership isn't active. Choose someone else.",
     ],
     [
       'MEMBER_TARGET_NOT_ENABLED',
-      'This person does not have an enabled organization membership. Choose another person.',
+      "This person's organization membership isn't active. Choose someone else.",
     ],
     [
       'REQUEST_ALREADY_APPLIED',
-      'Coral already applied this request. Check the current list before you start another action.',
+      'This change was already applied. Check the list before trying again.',
+    ],
+    [
+      'EXECUTIONS_PAUSED',
+      'To resume runs, ask an organization owner to raise or remove the monthly overage limit in Billing (/organization/billing).',
     ],
   ])('words the known reason %s instead of its code', (reason, message) => {
     const result = actionFailure(
@@ -230,7 +319,7 @@ describe('actionFailure', () => {
     expect(
       actionFailure(new ConnectError('detail', Code.Aborted), '', 'The workspace was removed.').data
         .error,
-    ).toMatch(/^This item changed/)
+    ).toMatch(/^Someone else updated this/)
   })
 
   it('rethrows a route response unchanged', () => {

@@ -137,7 +137,7 @@ async fn account_grant_expiring_during_materialization_is_not_promoted() {
     assert!(result.published_provider().is_none());
     assert_eq!(
         providers
-            .inspect_providers(&actor, &workspace)
+            .listed_providers(&actor, &workspace)
             .await
             .unwrap(),
         [] as [crate::Provider; 0]
@@ -192,7 +192,7 @@ async fn account_grant_live_at_the_end_of_materialization_is_promoted() {
     let published = result.published_provider().unwrap();
     assert_eq!(
         providers
-            .inspect_providers(&actor, &workspace)
+            .listed_providers(&actor, &workspace)
             .await
             .unwrap()
             .iter()

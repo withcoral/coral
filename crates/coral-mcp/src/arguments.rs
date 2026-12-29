@@ -22,14 +22,14 @@ const RUN_CURSOR_DESCRIPTION: &str = "The next_cursor from the previous exec or 
 /// [`exec_description`] adds the caller's namespaces after it.
 pub(crate) const EXEC_TOOL_DESCRIPTION: &str = r#"Start a new Program Run from one TypeScript async-function body. Observe it with `wait`. Return only the values the answer needs: select fields and filter items inside the Program, and do not return or emit a whole provider tool result. Log diagnostics with `console.log`. A thrown `coral.ToolError` means the call produced no declared success. When Coral rejects the upstream's response, it carries `data` and `metadata`, plus `status` for HTTP, so catch it to treat a 404 as an answer. Without `data`, it carries only a Coral failure code, and the call may or may not have taken effect.
 
-Find provider, shared and private tools with `coral.search`. It finds tools by what they do, never records: query with the action, such as `search messages`, and keep people, titles, IDs and dates for the tool call. No hit never means that the record is missing: search again with other words for the action. A `query` returns `hits`. Call a read from a hit when it is `complete`. Otherwise, and before a write, pass its `call_path` in `paths` to read its declaration. A path that names nothing comes back in `missing`, with `suggestions`. When the user names a service, pass all its namespaces in `provider`, as one string or an array; otherwise leave it out. `coral` holds Coral's own tools. A wrong namespace is refused with the full list.
+Find provider, shared and private tools with `coral.search`. It finds tools by what they do, never records: query with the action, such as `search messages`, and keep people, titles, IDs and dates for the tool call. No hit never means that the record is missing: search again with other words for the action. A `query` returns `hits`. Call a read from a hit when it is `complete`. Otherwise, and before a write, pass up to 32 `call_path` values in `paths` to read their declarations. A path that names nothing comes back in `missing`, with `suggestions`. When the user names a service, pass all its namespaces in `provider`, as one string or an array; otherwise leave it out. `coral` holds Coral's own tools. A wrong namespace is refused with the full list.
 ```ts
 const { data } = await coral.search({ query: "list pull requests", provider: "acme_code", limit: 5 });
 const paths = data.hits.filter((hit) => !hit.complete).map((hit) => hit.call_path);
 const read = paths.length ? (await coral.search({ paths })).data : undefined;
 return {
   hits: data.hits.map((hit) => [hit.call_path, hit.signature_line, hit.description_snippet]),
-  declarations: read?.descriptions.map((description) => description.typescript_declaration),
+  declarations: read?.descriptions.map((tool) => [tool.call_path, tool.description, tool.typescript_declaration]),
   missing: read?.missing.map((path) => [path.call_path, path.suggestions]),
 };
 ```
@@ -47,8 +47,8 @@ A non-empty `required_actions` means the Run waits for a person: for an `invokin
 // list fills the rest, up to EXEC_DESCRIPTION_MAX_BYTES.
 const _: () = assert!(EXEC_TOOL_DESCRIPTION.len() <= 2304);
 
-/// `wait`'s description. A surface that wraps core's reuses it.
-pub const WAIT_TOOL_DESCRIPTION: &str = concat!(
+/// `wait`'s description.
+pub(crate) const WAIT_TOOL_DESCRIPTION: &str = concat!(
     "Observe one program run: its authored emissions and logs, current `required_actions`, and `state`. Returns when `required_actions` change, the run ends, or `wait_ms` runs out, with the output that arrived by then. New output alone does not end the wait. Observing consumes nothing, so an earlier cursor reads the same output again.",
     // What to do when the Run waits on a person: write the link,
     // show the app, then keep waiting. `exec` returns the same Run Update, but
@@ -61,8 +61,8 @@ pub const WAIT_TOOL_DESCRIPTION: &str = concat!(
 /// shows one for every call of a tool that links one, and tells the assistant
 /// that the person already sees the result.
 const SHOW_REQUIRED_ACTIONS_TOOL_DESCRIPTION: &str = "Show the user what one program run waits for from them. In a client that renders MCP Apps, the result is a card for each `required_actions` entry whose `required_actor` is `invoking_user`, with a control that opens its `url`. Call it once each time `exec` or `wait` returns a new such entry, after you write the `url` as reply text, then keep calling `wait`. The card shows the entries the run has at that call and does not change afterwards. Other clients render nothing, so the reply text still carries the link. The card decides nothing.";
-/// `cancel`'s description. A surface that wraps core's reuses it.
-pub const CANCEL_TOOL_DESCRIPTION: &str = "Request cancellation of one program run.";
+/// `cancel`'s description.
+pub(crate) const CANCEL_TOOL_DESCRIPTION: &str = "Request cancellation of one program run.";
 
 /// The most UTF-8 bytes `exec`'s description takes with its namespace list.
 /// A client counts characters or UTF-16 units, and neither ever exceeds the
@@ -159,9 +159,8 @@ fn namespace_line(provider: &coral_search::SearchableProvider) -> String {
 pub(crate) const DEFAULT_RUN_TIMEOUT_MS: u64 = 900_000;
 pub(crate) const DEFAULT_EXEC_WAIT_MS: u64 = 30_000;
 pub(crate) const DEFAULT_WAIT_MS: u64 = 0;
-/// The longest one tool call waits, in milliseconds. A surface that wraps
-/// core's holds a wait of its own to it.
-pub const MAX_WAIT_MS: u64 = 30_000;
+/// The longest one tool call waits, in milliseconds.
+pub(crate) const MAX_WAIT_MS: u64 = 30_000;
 
 /// Claude Code sends a tool with this `_meta` key in its first request instead
 /// of deferring it behind tool search. Other clients ignore the key.
@@ -268,14 +267,6 @@ impl ToolArguments for ShowRequiredActionsArguments {
     const NAME: &'static str = "show_required_actions";
 }
 
-#[derive(Clone, Copy, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[schemars(rename_all = "snake_case")]
-pub(crate) enum TaskOutcomeArgument {
-    Success,
-    Failure,
-}
-
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(deny_unknown_fields)]
@@ -283,7 +274,7 @@ pub(crate) struct EndTaskArguments {
     #[schemars(schema_with = "identifier_schema", description = TASK_ID_DESCRIPTION)]
     pub(crate) task_id: String,
     #[schemars(description = "Terminal Task outcome.")]
-    pub(crate) outcome: TaskOutcomeArgument,
+    pub(crate) outcome: crate::projection::TaskOutcome,
     #[schemars(
         length(min = 1, max = TASK_FEEDBACK_MAX_CHARS),
         description = format!("Optional notes on how the Task went. At most {TASK_FEEDBACK_MAX_CHARS} characters.")
@@ -568,7 +559,7 @@ mod tests {
 
     fn searchable(namespace: &str, display_name: &str) -> coral_search::SearchableProvider {
         let call_root = if namespace == "coral" {
-            coral_search::ProviderCallRoot::Builtin
+            coral_search::ProviderCallRoot::BUILTIN
         } else {
             coral_search::ProviderCallRoot::parse(&format!("coral.providers.{namespace}")).unwrap()
         };

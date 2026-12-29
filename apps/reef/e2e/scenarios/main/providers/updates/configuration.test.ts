@@ -140,14 +140,14 @@ test('Refresh keeps a saved document URL through configuration edits and clears 
       await saved(page)
       expect(reads).toBe(initialReads)
       tools = { listRecords: {}, newReport: {} }
-      await page.getByRole('link', { name: 'Check for updates', exact: true }).click()
+      await page.getByRole('link', { name: 'Refresh tools', exact: true }).click()
       // The source shows as settings show it, redacted and normalised.
       await page.getByText(`${source.origin}/`, { exact: true }).waitFor()
       expect(reads).toBe(initialReads)
       expect(await page.getByRole('heading', { name: 'Changes', exact: true }).count()).toBe(0)
       expect(await page.getByRole('heading', { name: 'Review', exact: true }).count()).toBe(0)
       holdRead = true
-      await page.getByRole('button', { name: 'Read tools', exact: true }).click()
+      await page.getByRole('button', { name: 'Refresh tools', exact: true }).click()
       await page.getByRole('status').getByText('Reading tools…', { exact: true }).waitFor()
       // Nothing to save until the source is read.
       expect(await page.getByRole('button', { name: 'Save', exact: true }).isDisabled()).toBe(true)
@@ -172,9 +172,9 @@ test('Refresh keeps a saved document URL through configuration edits and clears 
       await save(page)
       expect(reads).toBe(initialReads + 1)
       expect(new URL(page.url()).pathname).toBe(`${providerPath}/settings`)
-      await page.getByRole('link', { name: 'Check for updates', exact: true }).click()
+      await page.getByRole('link', { name: 'Refresh tools', exact: true }).click()
       await page.getByRole('link', { name: 'Replace document', exact: true }).waitFor()
-      expect(await page.getByRole('button', { name: 'Read tools', exact: true }).count()).toBe(0)
+      expect(await page.getByRole('button', { name: 'Refresh tools', exact: true }).count()).toBe(0)
     })
   })
 })
@@ -216,7 +216,7 @@ test('Start a canceled settings change again against the provider as it is now',
     // Back returns from settings to the setup that Cancel ended.
     const returnToEnded = async () => {
       await page.goBack()
-      await page.getByText('This setup is canceled', { exact: true }).waitFor()
+      await page.getByText('Canceled', { exact: true }).waitFor()
     }
     await step('Start a canceled edit again after the provider changed', async () => {
       await openProviderSettings(page)
@@ -257,7 +257,7 @@ test('Start a canceled settings change again against the provider as it is now',
       expect(replacement.reads).toBe(2)
       expect(original.reads).toBe(originalReads)
       await save(page)
-      await page.getByRole('link', { name: 'Check for updates', exact: true }).click()
+      await page.getByRole('link', { name: 'Refresh tools', exact: true }).click()
       await page.getByText(`${replacement.origin}/`, { exact: true }).waitFor()
     })
   })
@@ -292,17 +292,17 @@ test('Recover a different-account sign-in and review configuration-triggered red
       'Resume replacement sign-in after leaving consent, then recover its failure',
       async () => {
         await openProviderSettings(page)
-        await page.getByRole('link', { name: 'Check for updates', exact: true }).click()
-        await page.getByRole('button', { name: 'Read tools', exact: true }).click()
+        await page.getByRole('link', { name: 'Refresh tools', exact: true }).click()
+        await page.getByRole('button', { name: 'Refresh tools', exact: true }).click()
         await page.getByRole('button', { name: /^Sign in/ }).click()
         await page.getByRole('link', { name: 'Approve fixture access', exact: true }).click()
         await page.getByRole('radio', { name: 'Connect another account', exact: true }).check()
         // A new shared account is connected from the share question, as in Add provider.
         expect(await page.getByRole('button', { name: 'Save', exact: true }).count()).toBe(0)
-        await page.getByRole('button', { name: 'Connect the shared account', exact: true }).click()
+        await page.getByRole('button', { name: 'Connect shared account', exact: true }).click()
         await page
           .getByRole('dialog')
-          .getByRole('button', { name: 'Sign in and share the account', exact: true })
+          .getByRole('button', { name: 'Sign in and share', exact: true })
           .click()
         await page.getByRole('link', { name: 'Approve fixture access', exact: true }).waitFor()
         await page.goBack()
@@ -312,9 +312,7 @@ test('Recover a different-account sign-in and review configuration-triggered red
         upstream.knobs.tokenError = 'access_denied'
         await page.getByRole('link', { name: 'Approve fixture access', exact: true }).click()
         // The failed sign-in stays in view, ready to try again.
-        await page
-          .getByRole('button', { name: 'Connect the shared account', exact: true })
-          .waitFor()
+        await page.getByRole('button', { name: 'Connect shared account', exact: true }).waitFor()
         await page.getByRole('radio', { name: 'Keep the current account', exact: true }).check()
         // Keeping the account needs no consent, so Save publishes at once.
         await save(page)
@@ -333,7 +331,7 @@ test('Recover a different-account sign-in and review configuration-triggered red
       const confirm = page.getByRole('dialog', { name: 'Save changes?' })
       await confirm
         .getByText(
-          'This change replaces the shared account authorization. Pending calls cannot switch accounts.',
+          'Replaces the shared account. Calls already in progress cannot switch to the new account.',
           { exact: true },
         )
         .waitFor()
@@ -393,8 +391,12 @@ test('Refresh an uploaded document with unreadable and stale-change protection',
           }),
         ),
       )
-      const error = page.getByRole('alert').filter({ hasText: 'Cannot read this document' })
-      await error.getByText('Error code: duplicate_tool_key', { exact: false }).waitFor()
+      const error = page.getByRole('alert').filter({ hasText: "Couldn't read this document" })
+      await error
+        .getByText('Check the document and try again. Details: duplicate_tool_key', {
+          exact: false,
+        })
+        .waitFor()
       expect(await page.getByLabel('Display name', { exact: true }).count()).toBe(0)
       // An upload is not kept, so you choose the source again in settings.
       await error.getByRole('link', { name: 'Choose a source', exact: true }).click()
@@ -417,7 +419,7 @@ test('Refresh an uploaded document with unreadable and stale-change protection',
       await page.getByRole('button', { name: 'Save', exact: true }).click()
       await page
         .getByText(
-          'This provider changed. Reload the page. Review the changes before you try again.',
+          'Someone else updated this provider. Reload the page to see the latest changes before trying again.',
           { exact: true },
         )
         .waitFor()

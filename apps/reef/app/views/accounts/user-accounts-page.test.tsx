@@ -1,5 +1,5 @@
 /** @vitest-environment happy-dom */
-import { act, screen, waitFor, within } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { data, useLoaderData, type ActionFunctionArgs } from 'react-router'
 import { beforeEach, expect, it, vi } from 'vitest'
@@ -79,7 +79,6 @@ async function renderLive(
       },
       // Opening the connect dialog starts an authorization here.
       { path: '/connect/:provider', action: () => ({ error: 'Try later.' }) },
-      { path: '/elsewhere', Component: () => <p>Elsewhere</p> },
     ],
   })
   await screen.findByRole('table', { name: 'Accounts' })
@@ -177,17 +176,10 @@ const sorts = () =>
 const sortBy = (column: 'provider' | 'status') =>
   userEvent.click(screen.getByRole('button', { name: `Sort by ${column}` }))
 
-// Catches: rows in the order Coral returns them, which is not an order you can scan.
-it('lists the accounts by provider name, without regard to case', async () => {
+it('starts in case-insensitive provider order and sorts both columns in either direction', async () => {
   await renderLive({ view: unsorted() })
   expect(shownProviders()).toEqual(['Attio', 'github', 'Linear', 'Zendesk'])
   expect(sorts()).toEqual(['ascending', 'none'])
-})
-
-// Catches: a heading that sorts one way only, and equal statuses left in an order you
-// cannot scan.
-it('sorts by provider or by status label, in each direction', async () => {
-  await renderLive({ view: unsorted() })
 
   await sortBy('provider')
   expect(shownProviders()).toEqual(['Zendesk', 'Linear', 'github', 'Attio'])
@@ -219,20 +211,6 @@ it('keeps the order while you filter, and the filter while you sort', async () =
   await sortBy('provider')
   expect(shownProviders()).toEqual(['Attio', 'github'])
   expect(screen.getByRole('searchbox', { name: 'Filter accounts' })).toHaveValue('t')
-})
-
-// Catches: an order kept across visits, which the page does not promise.
-it('lists by provider name again when you come back to the page', async () => {
-  const { router } = await renderLive({ view: unsorted() })
-  await sortBy('status')
-  expect(sorts()).toEqual(['none', 'ascending'])
-
-  await act(() => router.navigate('/elsewhere'))
-  await act(() => router.navigate('/'))
-
-  await screen.findByRole('table', { name: 'Accounts' })
-  expect(shownProviders()).toEqual(['Attio', 'github', 'Linear', 'Zendesk'])
-  expect(sorts()).toEqual(['ascending', 'none'])
 })
 
 // Catches: a sorted table whose rows open or act on the account that held the place before.

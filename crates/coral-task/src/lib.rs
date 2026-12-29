@@ -1,8 +1,8 @@
 //! Durable Task lifecycle and Principal-specific visibility for Coral.
 //!
 //! This private domain Module is the transport-neutral Interface for starting,
-//! ending, and inspecting Tasks and orchestrating attributed commands above the
-//! Task-free Tools, Search, and Run modules. It generates every Task identity, preserves
+//! ending, and inspecting Tasks and orchestrating attributed Run submissions
+//! above the Task-free Run module. It generates every Task identity, preserves
 //! Workspace and Principal attribution, bounds declared intent, and owns the
 //! one-way transition to a terminal success or failure outcome.
 //!
@@ -19,9 +19,8 @@
 //!   nothing.
 //! - [`TaskModule::get`] and [`TaskModule::list`] apply Principal-specific
 //!   confidentiality through the same Interface used by callers.
-//! - [`TaskCommands`] begins an attempt before work and commits owning mutations,
-//!   typed associations, and completion in one transaction. Search responses are
-//!   retained completely before returning success; other owning content is linked.
+//! - [`TaskCommands`] begins a submission attempt before admission and commits
+//!   Run acceptance, Task association, and attempt completion in one transaction.
 //! - [`TaskModule::activity_roots`] and [`TaskModule::activity_interactions`] read bounded
 //!   summary-only hierarchy pages. Exact scope checks do not browse or count neighbors.
 //!   Context impact sums all retained discovery response bytes and accepted Run totals,
@@ -34,8 +33,9 @@
 //!   read snapshot. Standalone Runs have no synthetic association.
 //! - [`TaskModule::interactions`] and [`TaskModule::interaction`] separate bounded
 //!   summaries from exact private evidence.
-//! - [`TaskModule::expire_group`] and the standalone retention facets recheck one
-//!   exact unit. Deployment scheduling and activity browsing remain separate.
+//! - [`TaskModule::expire_history`] deletes due Task groups and standalone Runs in
+//!   bounded oldest-first passes; [`TaskModule::expire_group`] and
+//!   [`TaskModule::expire_standalone_run`] recheck one exact unit.
 //!
 //! # Invariants
 //!
@@ -59,7 +59,7 @@
 mod activity;
 pub use activity::{
     ActivityIdentity, ActivityInteraction, ActivityInteractions, ActivityRoot, ActivityRoots,
-    ActivityWindow, InteractionWindow, TaskIdentity,
+    ActivityWindow, ActivityWindowPage, InteractionWindow, TaskIdentity,
 };
 mod execution_history;
 pub use execution_history::{
@@ -73,7 +73,7 @@ mod interaction_repository;
 mod repository;
 mod retention;
 mod types;
-pub mod usage_repository;
+pub mod usage;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub use commands::RetainedChange;
 pub use commands::TaskCommands;
@@ -82,7 +82,10 @@ pub use interaction::{
     DiscoveryContext, InteractionDetail, InteractionId, InteractionSummary, NewTaskCommand,
     SubAgentOrigin,
 };
-pub use retention::HISTORY_RETENTION;
+pub use retention::{
+    ExpiredHistory, HISTORY_EXPIRY_FIRST_DELAY, HISTORY_EXPIRY_INTERVAL, HISTORY_EXPIRY_PASS_LIMIT,
+    HISTORY_EXPIRY_SOON, HISTORY_RETENTION, SubAgentRetention, SubAgentTurnEvidence,
+};
 
 use std::sync::Arc;
 
@@ -107,6 +110,13 @@ pub struct TaskModule {
     /// Dates what the Module and its commands record, and what they recheck
     /// a caller's authority by after transaction work.
     clock: Arc<dyn coral_db::Clock>,
+    /// Optional Sub-agent retention facet registered by `coral-agent` at
+    /// startup so `coral-task` never queries `sub_agent_*` tables directly.
+    pub(crate) sub_agent_retention: Arc<std::sync::OnceLock<Arc<dyn SubAgentRetention>>>,
+    /// Where a bounded History Expiry pass resumes on its next short-wait run
+    /// so skipped or refused candidates at the head of an index cannot starve
+    /// later due units.
+    pub(crate) expiry_resume: Arc<std::sync::Mutex<Option<retention::ExpiryResume>>>,
     #[cfg(test)]
     pub(crate) retention_control: Arc<crate::command_tests::Control>,
 }
@@ -120,9 +130,17 @@ impl TaskModule {
             database,
             workspaces,
             clock: Arc::new(coral_db::SystemClock),
+            sub_agent_retention: Arc::default(),
+            expiry_resume: Arc::default(),
             #[cfg(test)]
             retention_control: Arc::default(),
         }
+    }
+
+    /// Registers the Sub-agent retention facet across every clone of this
+    /// Module. Only the first call sets it.
+    pub fn set_sub_agent_retention(&self, retention: Arc<dyn SubAgentRetention>) {
+        let _already_set = self.sub_agent_retention.set(retention);
     }
 
     /// Replaces the system clock, so that bootstrap gives the Module the
@@ -220,6 +238,36 @@ impl TaskModule {
             .await
     }
 
+    /// Holds the open Task that `actor` started, reads `clock` after acquiring
+    /// the locks, verifies that `actor`'s Workspace authority is still current
+    /// at that instant, and advances the Task's qualifying activity timestamp
+    /// to at least that instant.
+    ///
+    /// # Errors
+    ///
+    /// Returns the refusals of [`Self::hold_open_in_transaction`] or
+    /// persistence failure.
+    pub async fn record_open_activity_in_transaction(
+        &self,
+        transaction: &mut coral_db::Transaction<'_>,
+        actor: &AuthenticatedPrincipal,
+        workspace_id: &WorkspaceId,
+        task_id: &TaskId,
+        clock: &dyn coral_db::Clock,
+    ) -> Result<(Task, UnixNanos), Error> {
+        let (task, authority) = self
+            .hold_open_in_transaction(transaction, actor, workspace_id, task_id)
+            .await?;
+        #[cfg(test)]
+        self.retention_control
+            .pause(crate::command_tests::Checkpoint::OpenActivityLocked)
+            .await;
+        let now = clock.now();
+        authority.require_current_at(now)?;
+        repository::touch(transaction, workspace_id, task_id, now).await?;
+        Ok((task, now))
+    }
+
     /// Checks that `actor` can still use the open Task it started, as
     /// [`Self::hold_open_in_transaction`] does, on a read snapshot that holds
     /// nothing.
@@ -267,6 +315,26 @@ impl TaskModule {
         let task = interaction_repository::run_task(&mut transaction, workspace_id, run_id).await?;
         transaction.commit().await?;
         Ok(task)
+    }
+
+    /// Whether the Run was submitted by a Sub-agent in this Workspace.
+    /// The caller already acts as the Run's Principal.
+    /// # Errors
+    /// Returns a persistence failure.
+    pub async fn run_started_by_sub_agent(
+        &self,
+        workspace_id: &WorkspaceId,
+        run_id: &coral_run::RunId,
+    ) -> Result<bool, Error> {
+        let mut transaction = self.database.begin_read_snapshot().await?;
+        let started = interaction_repository::run_started_by_sub_agent(
+            &mut transaction,
+            workspace_id,
+            run_id,
+        )
+        .await?;
+        transaction.commit().await?;
+        Ok(started)
     }
 
     /// [`Self::hold_open_in_transaction`], with `refused` deciding what a

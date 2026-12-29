@@ -21,7 +21,7 @@ use tower::ServiceExt as _;
 use crate::authentication::LocalAuthentication;
 use crate::server::McpServer;
 use crate::{
-    AuthenticationError, McpCaller, McpEndpoint, McpInterface, McpModules, ORGANIZATION_MCP_ROUTE,
+    AuthenticationError, McpCaller, McpEndpoint, McpModules, ORGANIZATION_MCP_ROUTE,
     WORKSPACE_MCP_ROUTE, WorkspaceAuthenticator,
 };
 
@@ -212,8 +212,7 @@ async fn start_server(
         .with_allowed_hosts(allowed_hosts)
         .with_max_request_body_bytes(MAX_MCP_REQUEST_BODY_SIZE);
     let state = Arc::new(HttpState {
-        interface: modules.core_interface(),
-        workspaces: modules.workspaces,
+        modules,
         authentication,
         config: streamable_config,
     });
@@ -272,9 +271,7 @@ async fn start_server(
 }
 
 struct HttpState {
-    /// The tool surface every request is served.
-    interface: Arc<dyn McpInterface>,
-    workspaces: coral_workspace::WorkspaceModule,
+    modules: McpModules,
     authentication: Arc<dyn WorkspaceAuthenticator>,
     config: StreamableHttpServerConfig,
 }
@@ -327,6 +324,7 @@ async fn mcp(State(state): State<Arc<HttpState>>, mut request: Request<Body>) ->
         ),
     };
     let evidence = match state
+        .modules
         .workspaces
         .check_principal_inspection(&principal, &workspace_id, now)
         .await
@@ -347,8 +345,8 @@ async fn mcp(State(state): State<Arc<HttpState>>, mut request: Request<Body>) ->
     };
     let workspace = evidence.workspace();
     let mut handler = McpServer::new(
-        Arc::clone(&state.interface),
-        McpCaller::new(principal.clone(), workspace_id.clone(), now),
+        state.modules.clone(),
+        McpCaller::new(principal, workspace_id, now),
     );
     // A client at `/mcp` cannot read its Workspace from the URL, and has no
     // URL that keeps an archived one reachable.
@@ -433,9 +431,13 @@ fn unauthorized(
     error: AuthenticationError,
     bearer: Option<&str>,
 ) -> Response {
-    if matches!(error, AuthenticationError::Unavailable) {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    }
+    let body = match error {
+        AuthenticationError::Unavailable => {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        AuthenticationError::Unauthenticated => "authentication required",
+        AuthenticationError::WorkspaceUrlRequired => "Use the workspace MCP URL from Coral.",
+    };
     let mut parameters = Vec::new();
     if bearer.is_some() {
         parameters.push("error=\"invalid_token\"".to_owned());
@@ -448,7 +450,7 @@ fn unauthorized(
     } else {
         format!("Bearer {}", parameters.join(", "))
     };
-    let mut response = (StatusCode::UNAUTHORIZED, error.to_string()).into_response();
+    let mut response = (StatusCode::UNAUTHORIZED, body).into_response();
     if let Ok(value) = axum::http::HeaderValue::from_str(&challenge) {
         response
             .headers_mut()

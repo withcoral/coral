@@ -4,7 +4,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
-import { albReady, cleanUpEksRun, albAnswers, startEksInstall, type EksAccount } from './eks.ts'
+import {
+  pinnedImages,
+  albReady,
+  cleanUpEksRun,
+  albAnswers,
+  startEksInstall,
+  type EksAccount,
+} from './eks.ts'
 
 const ACCOUNT: EksAccount = {
   region: 'eu-west-1',
@@ -111,6 +118,7 @@ async function eksRun(
         chart: join(directory, 'coral-1.2.3.tgz'),
         images: {
           coral: `ghcr.io/withcoral/coral:1.2.3@sha256:${'a'.repeat(64)}`,
+          executor: `ghcr.io/withcoral/coral-run-executor:1.2.3@sha256:${'e'.repeat(64)}`,
           web: `ghcr.io/withcoral/coral-web:1.2.3@sha256:${'b'.repeat(64)}`,
         },
         ...(upgradeFrom ? { upgradeFrom: upgradeFrom(directory) } : {}),
@@ -255,6 +263,7 @@ test("a setup routes the docs' ALB to the run's hosts, for the runner and the cl
   })
   assert.equal(chart.coral.image.digest, `sha256:${'a'.repeat(64)}`)
   assert.equal(chart.web.image.digest, `sha256:${'b'.repeat(64)}`)
+  assert.equal(chart.runExecutors.image.digest, `sha256:${'e'.repeat(64)}`)
   assert.equal(chart.ingress.className, 'alb')
   assert.deepEqual(chart.ingress.annotations, {
     'alb.ingress.kubernetes.io/scheme': 'internet-facing',
@@ -411,4 +420,18 @@ test("a run cancelled while the ALB wait checks the runner's address ends cancel
     { within: 50, pause: 10 },
   ).catch((caught: unknown) => caught)
   assert.equal(error, controller.signal.reason)
+})
+
+test('only a pre-split chart may omit the executor image', () => {
+  const legacy = ['coral', 'coral-web']
+    .map((name) => `ghcr.io/withcoral/${name}:1.2.3@sha256:${'a'.repeat(64)}`)
+    .join('\n')
+  assert.throws(() => pinnedImages(legacy), /coral-run-executor/)
+  assert.equal(pinnedImages(legacy, { allowLegacy: true }).executor, undefined)
+  const executor = `ghcr.io/withcoral/coral-run-executor:1.2.3@sha256:${'e'.repeat(64)}`
+  assert.equal(pinnedImages(legacy + '\n' + executor).executor, executor)
+  assert.throws(
+    () => pinnedImages(legacy + '\n' + executor + '\n' + executor),
+    /coral-run-executor/,
+  )
 })

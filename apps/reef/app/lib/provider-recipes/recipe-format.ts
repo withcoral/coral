@@ -249,9 +249,15 @@ const authorizationParameters = withEntries(
 )
 
 const clientConfigHintGenerator = z
-  .enum(['slack_app_create_link', 'datadog_mcp_redirect_allowlist'])
+  .enum([
+    'slack_app_create_link',
+    'datadog_mcp_redirect_allowlist',
+    'github_app_install_link',
+    'google_workspace_mcp_agent',
+    'google_chat_mcp_agent',
+  ])
   .describe(
-    'A Reef helper that writes help below the client ID field, such as a link that creates the OAuth application.',
+    'A Reef helper that writes help below the client ID field, such as a link that creates an OAuth application or installs a GitHub App.',
   )
 
 export type ClientConfigHintGenerator = z.infer<typeof clientConfigHintGenerator>
@@ -318,6 +324,7 @@ const authenticationOption = z.discriminatedUnion('method', [
       scopes,
       scope_format: scopeFormat,
       authorization_parameters: authorizationParameters.optional(),
+      client_config_hint_generator: clientConfigHintGenerator.optional(),
     })
     .refine((option) => option.pkce !== 'disabled' || isConfidentialClient(option.client), {
       message: 'pkce: disabled needs client_secret_basic or client_secret_post',
@@ -335,6 +342,7 @@ const authenticationOption = z.discriminatedUnion('method', [
       client: oauthClient,
       scopes,
       scope_format: scopeFormat,
+      client_config_hint_generator: clientConfigHintGenerator.optional(),
     })
     .describe('Device-code OAuth. Coral handles device authorization, polling and tokens.'),
   z

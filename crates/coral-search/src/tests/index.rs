@@ -13,26 +13,22 @@ use std::sync::Arc;
 use coral_db::{Clock as _, DatabaseSystem};
 use coral_provider::{ActiveGeneration, GenerationEntries};
 use coral_telemetry::testing::{SpanCapture, attribute};
-use coral_workspace::{AuthenticatedPrincipal, AuthenticatedUser, IfMatch, WorkspaceId};
+use coral_workspace::{AuthenticatedPrincipal, IfMatch};
 use opentelemetry::trace::SpanId;
 use opentelemetry_sdk::trace::SpanData;
 use sea_query::{Alias, Expr, ExprTrait as _, Order, Query};
 use tracing_subscriber::layer::SubscriberExt as _;
-use wiremock::MockServer;
 
-use super::{TestModules, change, eventually, organization_user, wait_for_observation};
+use super::{
+    RECONCILE_INTERVAL, TestModules, World, change, eventually_holds, organization_user,
+    wait_for_observation,
+};
 use crate::index::WritePoint;
 use crate::indexer::INDEXER_REVISION;
 use crate::indexer::tools::ToolIndexer;
 use crate::{SearchIndex, SearchQuery, SearchRequest};
 
-const USER: &str = "user:search-index";
-
 const INJECTED_FAULT: &str = "injected index fault";
-
-/// The reconcile interval of the tests' index: long enough that a `failed`
-/// state a test just wrote is newer than it.
-const RECONCILE_INTERVAL: std::time::Duration = std::time::Duration::from_mins(5);
 
 /// The writer wait limit and the write limit of a test that probes its
 /// writes. The probe's clock passes them, and only when the test advances
@@ -42,8 +38,7 @@ const LIMIT: std::time::Duration = std::time::Duration::from_hours(1);
 
 #[tokio::test]
 async fn indexing_reports_visibility_lag_once_and_backlog_includes_failed_retries() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer().await;
     let metrics = coral_telemetry::testing::MetricCapture::default();
     let _measured = tracing::subscriber::set_default(metrics.subscriber());
     world.reject_complete_states().await;
@@ -101,8 +96,7 @@ async fn indexing_reports_visibility_lag_once_and_backlog_includes_failed_retrie
 #[tokio::test]
 async fn complete_rewrites_and_failed_rebuilds_do_not_repeat_first_visibility() {
     for rename in [true, false] {
-        let upstream = MockServer::start().await;
-        let world = World::publish_tracer(&upstream).await;
+        let world = World::publish_tracer().await;
         let metrics = coral_telemetry::testing::MetricCapture::default();
         let _measured = tracing::subscriber::set_default(metrics.subscriber());
         world.reconcile_and_settle().await;
@@ -213,7 +207,6 @@ async fn complete_rewrites_and_failed_rebuilds_do_not_repeat_first_visibility() 
 
 #[tokio::test]
 async fn upgrading_preserves_visibility_even_when_an_older_writer_later_records_failure() {
-    let upstream = MockServer::start().await;
     // Hold back every step numbered 0048 to 0054: the search upgrade under
     // test starts at 0048, and the steps after it there wait too. Every later
     // step applies first, because today's code publishes the tracer Provider
@@ -230,7 +223,7 @@ async fn upgrading_preserves_visibility_even_when_an_older_writer_later_records_
             .collect()
     }))
     .await;
-    let world = World::publish_with_modules(modules, &upstream).await;
+    let world = World::publish_with_modules(modules).await;
     world.modules.fixture.execute_fixture_sql(
         "INSERT INTO search_index_states (workspace_id, target_id, kind, provider_id, provider_generation_id, provider_display_name, state, attempted_at_unix_nanos, indexer_revision) SELECT workspace_id, active_generation_id, 'provider_tool', id, active_generation_id, display_name, 'complete', 1, 1 FROM provider_records WHERE active_generation_id IS NOT NULL"
     ).await.unwrap();
@@ -285,8 +278,7 @@ async fn upgrading_preserves_visibility_even_when_an_older_writer_later_records_
 
 #[tokio::test]
 async fn legacy_failed_projections_keep_visibility_unknown_until_a_successful_commit() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer().await;
     world.reject_complete_states().await;
     world.reconcile_and_settle().await;
     // Older releases left failed rows without first-visibility evidence.
@@ -352,8 +344,7 @@ async fn legacy_failed_projections_keep_visibility_unknown_until_a_successful_co
 // test sees it: with a second, the other task would run there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn one_worker_runs_other_tasks_while_index_rows_are_built() {
-    let upstream = MockServer::start().await;
-    let mut world = World::publish_tracer(&upstream).await;
+    let mut world = World::publish_tracer().await;
     let hold = world.index.hold_row_building();
     let background = world.index.spawn_reconcile_task();
     tokio::time::timeout(std::time::Duration::from_secs(5), hold.entered())
@@ -379,8 +370,7 @@ async fn one_worker_runs_other_tasks_while_index_rows_are_built() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn backlog_sampling_continues_while_synchronous_index_work_is_held() {
-    let upstream = MockServer::start().await;
-    let mut world = World::publish_tracer(&upstream).await;
+    let mut world = World::publish_tracer().await;
     let metrics = coral_telemetry::testing::MetricCapture::default();
     let _measured = tracing::subscriber::set_default(metrics.subscriber());
     let hold = world.index.hold_row_building();
@@ -392,7 +382,7 @@ async fn backlog_sampling_continues_while_synchronous_index_work_is_held() {
     // work. The hold's age is read first, so a sample cannot pass for
     // younger than it is.
     let entered = std::time::Instant::now();
-    let fresh = eventually(std::time::Duration::from_secs(2), async || {
+    let fresh = eventually_holds(std::time::Duration::from_secs(2), async || {
         let held_for = entered.elapsed().as_secs_f64();
         metrics
             .values("coral.search.index.backlog.sample.age")
@@ -412,8 +402,7 @@ async fn backlog_sampling_continues_while_synchronous_index_work_is_held() {
 #[tokio::test]
 async fn an_observer_panic_does_not_stop_reconciliation_and_the_observer_restarts() {
     use std::sync::atomic::{AtomicBool, Ordering};
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer().await;
     world
         .modules
         .fixture
@@ -441,7 +430,7 @@ async fn an_observer_panic_does_not_stop_reconciliation_and_the_observer_restart
         .execute_fixture_sql("ALTER TABLE unavailable_index_states RENAME TO search_index_states")
         .await
         .unwrap();
-    let reconciled = eventually(std::time::Duration::from_secs(5), async || {
+    let reconciled = eventually_holds(std::time::Duration::from_secs(5), async || {
         let states = world.search_index_states(Some(&world.tracer)).await;
         matches!(
             states.get(&world.tracer),
@@ -488,8 +477,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for PanicObserverOnce 
 
 #[tokio::test]
 async fn an_unreadable_backlog_reports_unknown_and_recovers_after_the_next_snapshot() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer().await;
     let metrics = coral_telemetry::testing::MetricCapture::default();
     let logs = CapturedLogs::default();
     let _measured = tracing::subscriber::set_default(
@@ -550,8 +538,7 @@ async fn an_unreadable_backlog_reports_unknown_and_recovers_after_the_next_snaps
 
 #[tokio::test]
 async fn one_reconcile_pass_indexes_a_published_generation_and_a_second_changes_nothing() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer().await;
     let generation = world
         .stored_entries(&world.tracer)
         .await
@@ -593,8 +580,7 @@ async fn one_reconcile_pass_indexes_a_published_generation_and_a_second_changes_
 #[tokio::test]
 async fn a_pass_that_finds_nothing_to_do_does_not_wait_for_the_writer() {
     coral_test_support::database_only!(Sqlite);
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer().await;
     world.index.reconcile().await;
 
     let writer = world.modules.search.database.begin().await.unwrap();
@@ -610,9 +596,8 @@ async fn a_pass_that_finds_nothing_to_do_does_not_wait_for_the_writer() {
 /// again and lengthen the backlog that made the two overlap.
 #[tokio::test]
 async fn a_pass_and_its_overlapping_notifications_index_each_generation_once() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
-    let ledger = world.publish_ledger().await;
+    let world = World::publish_tracer().await;
+    let ledger = world.publish_ledger(LEDGER).await;
     let tracer_entries = world.stored_entries(&world.tracer).await;
     let ledger_entries = world.stored_entries(&ledger).await;
     let index = world
@@ -643,8 +628,7 @@ async fn a_pass_and_its_overlapping_notifications_index_each_generation_once() {
 
 #[tokio::test]
 async fn a_notice_for_an_indexed_generation_writes_nothing() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer().await;
     let entries = world.stored_entries(&world.tracer).await;
     world.index.reconcile().await;
 
@@ -661,8 +645,7 @@ async fn a_notice_for_an_indexed_generation_writes_nothing() {
 /// pass's older copy after it would put the old text back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_pass_leaves_a_private_tool_that_a_notified_write_indexed_at_a_newer_revision() {
-    let upstream = MockServer::start().await;
-    let mut world = World::publish_tracer(&upstream).await;
+    let mut world = World::publish_tracer().await;
     world.index.reconcile().await;
     let principal = AuthenticatedPrincipal::user(world.user.clone());
     for (path, description, at) in [
@@ -739,9 +722,8 @@ async fn a_generation_replaced_after_a_pass_read_it_is_no_longer_stale() {
             .await
             .unwrap()
     }
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
-    let ledger = world.publish_ledger().await;
+    let world = World::publish_tracer().await;
+    let ledger = world.publish_ledger(LEDGER).await;
     let read_by_the_pass = active(&world, &ledger).await;
     assert!(stale(&world, &read_by_the_pass).await);
 
@@ -762,8 +744,7 @@ async fn a_generation_replaced_after_a_pass_read_it_is_no_longer_stale() {
 
 #[tokio::test]
 async fn a_transient_failure_waits_twice_as_long_after_each_attempt() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer().await;
     let entries = world.stored_entries(&world.tracer).await;
     world.reject_complete_states().await;
 
@@ -810,13 +791,12 @@ async fn a_pass_retries_a_failed_generation_once_the_indexs_clock_passes_its_ret
     // 2100-01-01.
     let start = coral_db::UnixNanos::new(4_102_444_800 * 1_000_000_000);
     let clock = coral_test_support::ManualClock::starting_at(start);
-    let upstream = MockServer::start().await;
-    let mut world = World::publish_tracer(&upstream).await;
+    let mut world = World::publish_tracer().await;
     world.index = SearchIndex::new(world.modules.search.database.clone(), RECONCILE_INTERVAL)
         .with_clock(Arc::new(clock.clone()));
 
     world.fail_an_attempt().await;
-    assert_eq!(world.attempt_stamps().await, [start.get()]);
+    assert_eq!(world.attempt_stamps().await, [start]);
     assert_eq!(world.retries().await, [Retry::after(1, RECONCILE_INTERVAL)]);
     clock.advance(RECONCILE_INTERVAL);
     world.index.reconcile().await;
@@ -827,7 +807,7 @@ async fn a_pass_retries_a_failed_generation_once_the_indexs_clock_passes_its_ret
 
     clock.advance(std::time::Duration::from_nanos(1));
     world.reconcile_and_settle().await;
-    let retried_at = clock.now().get();
+    let retried_at = clock.now();
     assert_eq!(world.attempt_stamps().await, [retried_at]);
     assert_eq!(world.retries().await, [Retry::none()]);
     let stamps = world.row_stamps().await;
@@ -859,15 +839,14 @@ async fn a_pass_retries_a_failed_generation_once_the_indexs_clock_passes_its_ret
         .filter(|row| !stamps.contains(row))
         .map(|(_row, stamp)| stamp)
         .collect::<Vec<_>>();
-    assert_eq!(later_stamps, [clock.now().get()]);
+    assert_eq!(later_stamps, [clock.now()]);
 }
 
 #[tokio::test]
 async fn a_timeout_after_the_workspace_lock_waits_for_a_newer_coral_version() {
     // `NULL` is the version of a row written before Coral recorded one.
     for older_version in ["'0.0.0'", "NULL"] {
-        let upstream = MockServer::start().await;
-        let world = World::publish_tracer(&upstream).await;
+        let world = World::publish_tracer().await;
         let entries = world.stored_entries(&world.tracer).await;
         let mut stalled = world.index.clone().with_write_limit(LIMIT);
         let probe = stalled.probe_writes();
@@ -915,8 +894,7 @@ async fn a_timeout_after_the_workspace_lock_waits_for_a_newer_coral_version() {
 
 #[tokio::test]
 async fn a_timeout_waiting_for_the_writer_is_transient() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer().await;
     let entries = world.stored_entries(&world.tracer).await;
     let mut index = world.index.clone().with_write_limit(LIMIT);
     let probe = index.probe_writes();
@@ -943,8 +921,7 @@ async fn a_timeout_waiting_for_the_writer_is_transient() {
 
 #[tokio::test]
 async fn another_write_can_take_the_writer_while_a_write_builds_its_rows() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer().await;
     let entries = world.stored_entries(&world.tracer).await;
     let mut index = world.index.clone();
     let probe = index.probe_writes();
@@ -981,8 +958,7 @@ async fn another_write_can_take_the_writer_while_a_write_builds_its_rows() {
 
 #[tokio::test]
 async fn a_write_that_waited_for_the_writer_still_has_its_whole_limit() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer().await;
     let entries = world.stored_entries(&world.tracer).await;
     let mut index = world.index.clone().with_write_limit(LIMIT);
     let probe = index.probe_writes();
@@ -1019,8 +995,7 @@ async fn a_write_that_waited_for_the_writer_still_has_its_whole_limit() {
 // retries the Generation.
 #[tokio::test]
 async fn a_stop_ends_a_waiting_write_which_records_nothing() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer().await;
     let entries = world.stored_entries(&world.tracer).await;
     let mut index = world.index.clone();
     let probe = index.probe_writes();
@@ -1047,8 +1022,7 @@ async fn a_stop_ends_a_waiting_write_which_records_nothing() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_stop_waits_for_a_write_that_builds_its_rows() {
     for notified in [true, false] {
-        let upstream = MockServer::start().await;
-        let mut world = World::publish_tracer(&upstream).await;
+        let mut world = World::publish_tracer().await;
         let hold = world.index.hold_row_building();
         // A notified write or the reconcile task's first pass indexes the
         // tracer.
@@ -1086,9 +1060,8 @@ async fn the_stop_waits_for_a_write_that_builds_its_rows() {
 
 #[tokio::test]
 async fn a_failed_removal_leaves_the_superseded_generation_and_still_indexes_the_active_one() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
-    let ledger = world.publish_ledger().await;
+    let world = World::publish_tracer().await;
+    let ledger = world.publish_ledger(LEDGER).await;
     world.index.reconcile().await;
     let superseded = world
         .stored_entries(&ledger)
@@ -1154,9 +1127,8 @@ async fn a_failed_removal_leaves_the_superseded_generation_and_still_indexes_the
 
 #[tokio::test]
 async fn after_a_regeneration_a_pass_alone_replaces_the_superseded_generation() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
-    let ledger = world.publish_ledger().await;
+    let world = World::publish_tracer().await;
+    let ledger = world.publish_ledger(LEDGER).await;
     world.index.reconcile().await;
     let tracer = world
         .stored_entries(&world.tracer)
@@ -1217,8 +1189,7 @@ async fn after_a_regeneration_a_pass_alone_replaces_the_superseded_generation() 
 
 #[tokio::test]
 async fn a_pass_reindexes_a_renamed_provider_under_its_new_name() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer().await;
     world.index.reconcile().await;
 
     world
@@ -1276,8 +1247,7 @@ async fn a_pass_reindexes_a_generation_that_an_older_indexer_revision_wrote() {
             "a newer indexer revision during a rolling update",
         ),
     ] {
-        let upstream = MockServer::start().await;
-        let world = World::publish_tracer(&upstream).await;
+        let world = World::publish_tracer().await;
         world.index.reconcile().await;
         let indexed = world.tool_rows().await;
         world.leave_rows_as_written_by(revision).await;
@@ -1305,9 +1275,8 @@ async fn a_pass_reindexes_a_generation_that_an_older_indexer_revision_wrote() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_concurrent_passes_converge_on_the_rows_one_pass_leaves() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
-    let ledger = world.publish_ledger().await;
+    let world = World::publish_tracer().await;
+    let ledger = world.publish_ledger(LEDGER).await;
     // Each process builds its own index, with its own mutex.
     let other_process = SearchIndex::new(world.modules.search.database.clone(), RECONCILE_INTERVAL);
 
@@ -1337,8 +1306,7 @@ async fn two_concurrent_passes_converge_on_the_rows_one_pass_leaves() {
 #[tokio::test]
 async fn a_pass_corrects_the_statistics_a_private_tool_delete_leaves() {
     coral_test_support::database_only!(Postgres);
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer().await;
     let principal = AuthenticatedPrincipal::user(world.user.clone());
     world
         .modules
@@ -1368,8 +1336,7 @@ async fn a_pass_corrects_the_statistics_a_private_tool_delete_leaves() {
 
 #[tokio::test]
 async fn a_deleted_private_tool_leaves_search_before_its_row_leaves_the_index() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer().await;
     let principal = AuthenticatedPrincipal::user(world.user.clone());
     for (path, description, at) in [
         ("internal.summarizeTides", "Summarize the tides", 60),
@@ -1428,8 +1395,7 @@ async fn a_deleted_private_tool_leaves_search_before_its_row_leaves_the_index() 
 
 #[tokio::test]
 async fn a_pass_traces_only_the_writes_it_makes_and_records_its_work() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer().await;
     let principal = AuthenticatedPrincipal::user(world.user.clone());
     world
         .modules
@@ -1521,8 +1487,7 @@ async fn a_pass_traces_only_the_writes_it_makes_and_records_its_work() {
 
 #[tokio::test]
 async fn a_failed_step_marks_its_span_and_the_pass() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer().await;
     world
         .modules
         .fixture
@@ -1550,8 +1515,7 @@ async fn a_failed_step_marks_its_span_and_the_pass() {
 /// pass counts it as failed.
 #[tokio::test]
 async fn a_pass_counts_and_traces_a_generation_that_fails_to_index() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer().await;
     world
         .modules
         .fixture
@@ -1631,8 +1595,7 @@ fn statistics_work(recorded: &[CapturedSpan]) -> (u64, u64, bool) {
 
 #[tokio::test]
 async fn a_published_generation_indexes_its_tools_and_a_complete_state() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer().await;
     let entries = world.stored_entries(&world.tracer).await;
 
     notify(&world.index, &entries);
@@ -1692,8 +1655,7 @@ const RUNS: &str = r##"{
 
 #[tokio::test]
 async fn schema_text_holds_each_word_once_in_its_first_spelling() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer().await;
     world
         .modules
         .publish_openapi(&world.user, &world.workspace, RUNS, "bench", 50)
@@ -1720,8 +1682,7 @@ async fn schema_text_holds_each_word_once_in_its_first_spelling() {
 
 #[tokio::test]
 async fn a_generation_without_tools_indexes_only_a_complete_state() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer().await;
     let callbacks_only = world
         .modules
         .publish_openapi(&world.user, &world.workspace, CALLBACKS_ONLY, "hooks", 40)
@@ -1748,9 +1709,8 @@ async fn visibility_read_pressure_does_not_hold_up_later_index_writes() {
     // SQLite has distinct read and write pools: telemetry can wait for the
     // former while a catalog-removal write must still use the latter.
     coral_test_support::database_only!(Sqlite);
-    let upstream = MockServer::start().await;
-    let mut world = World::publish_tracer(&upstream).await;
-    let ledger = world.publish_ledger().await;
+    let mut world = World::publish_tracer().await;
+    let ledger = world.publish_ledger(LEDGER).await;
     let old = world.stored_entries(&ledger).await;
     notify(&world.index, &old);
     world.index.settled().await;
@@ -1809,7 +1769,7 @@ async fn visibility_read_pressure_does_not_hold_up_later_index_writes() {
     })
     .await;
     world.index.remove_generation(old.generation_id().clone());
-    let removed = eventually(std::time::Duration::from_millis(500), async || {
+    let removed = eventually_holds(std::time::Duration::from_millis(500), async || {
         spans
             .finished()
             .iter()
@@ -1828,9 +1788,8 @@ async fn visibility_read_pressure_does_not_hold_up_later_index_writes() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_catalog_replaced_during_indexing_emits_no_visibility_sample() {
-    let upstream = MockServer::start().await;
-    let mut world = World::publish_tracer(&upstream).await;
-    let ledger = world.publish_ledger().await;
+    let mut world = World::publish_tracer().await;
+    let ledger = world.publish_ledger(LEDGER).await;
     let old = world.stored_entries(&ledger).await;
     let metrics = coral_telemetry::testing::MetricCapture::default();
     let _measured = tracing::subscriber::set_default(metrics.subscriber());
@@ -1876,9 +1835,8 @@ async fn a_catalog_replaced_during_indexing_emits_no_visibility_sample() {
 
 #[tokio::test]
 async fn a_notice_for_a_replaced_generation_writes_nothing() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
-    let ledger = world.publish_ledger().await;
+    let world = World::publish_tracer().await;
+    let ledger = world.publish_ledger(LEDGER).await;
     let replaced = world.stored_entries(&ledger).await;
     let document: serde_json::Value =
         serde_json::from_str(&LEDGER.replace("List ledger entries", "List every ledger entry"))
@@ -1954,8 +1912,7 @@ async fn a_notified_write_traces_itself_and_links_to_its_notifier() {
             "coral.search.remove_provider",
         ),
     ] {
-        let upstream = MockServer::start().await;
-        let world = World::publish_tracer(&upstream).await;
+        let world = World::publish_tracer().await;
         let entries = world.stored_entries(&world.tracer).await;
         let removes = name == "coral.search.remove_provider";
         if removes {
@@ -1994,8 +1951,7 @@ async fn a_notified_write_traces_itself_and_links_to_its_notifier() {
 
 #[tokio::test]
 async fn a_bounded_walk_indexes_the_tool_and_logs_a_warning() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer().await;
     let properties = (0..8_300)
         .map(|index| {
             (
@@ -2074,8 +2030,7 @@ async fn a_failed_attempt_leaves_only_a_failed_state_and_logs_the_error() {
     // the rows an earlier attempt wrote, because a failed Generation counts
     // as not searched.
     for indexed_before in [false, true] {
-        let upstream = MockServer::start().await;
-        let world = World::publish_tracer(&upstream).await;
+        let world = World::publish_tracer().await;
         let entries = world.stored_entries(&world.tracer).await;
         if indexed_before {
             notify(&world.index, &entries);
@@ -2141,8 +2096,7 @@ async fn a_failed_preparation_after_a_notice_leaves_a_failed_state() {
     // Without the state, the Provider reads as pending until a reconcile
     // pass fails the same way and records it.
     for by_generation in [true, false] {
-        let upstream = MockServer::start().await;
-        let world = World::publish_tracer(&upstream).await;
+        let world = World::publish_tracer().await;
         let generation = world
             .stored_entries(&world.tracer)
             .await
@@ -2179,9 +2133,8 @@ async fn a_failed_preparation_after_a_notice_leaves_a_failed_state() {
 
 #[tokio::test]
 async fn a_no_op_regeneration_keeps_the_indexed_generation_and_a_rewrite_leaves_the_same_rows() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
-    let ledger = world.publish_ledger().await;
+    let world = World::publish_tracer().await;
+    let ledger = world.publish_ledger(LEDGER).await;
     let indexed = world.stored_entries(&ledger).await;
     notify(&world.index, &indexed);
     world.index.settled().await;
@@ -2224,8 +2177,7 @@ async fn a_no_op_regeneration_keeps_the_indexed_generation_and_a_rewrite_leaves_
 
 #[tokio::test]
 async fn a_rewrite_removes_rows_its_entries_no_longer_hold() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer().await;
     let entries = world.stored_entries(&world.tracer).await;
     notify(&world.index, &entries);
     world.index.settled().await;
@@ -2252,8 +2204,7 @@ async fn a_rewrite_removes_rows_its_entries_no_longer_hold() {
 
 #[tokio::test]
 async fn a_renamed_provider_rewrites_its_generation_under_the_new_name() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer().await;
     let entries = world.stored_entries(&world.tracer).await;
     notify(&world.index, &entries);
     world.index.settled().await;
@@ -2300,8 +2251,7 @@ async fn a_renamed_provider_rewrites_its_generation_under_the_new_name() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn notified_writes_land_in_notification_order() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer().await;
     let entries = world.stored_entries(&world.tracer).await;
 
     for _ in 0..100 {
@@ -2318,9 +2268,8 @@ async fn notified_writes_land_in_notification_order() {
 
 #[tokio::test]
 async fn removals_remove_only_the_generation_or_provider_they_name() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
-    let ledger = world.publish_ledger().await;
+    let world = World::publish_tracer().await;
+    let ledger = world.publish_ledger(LEDGER).await;
     let tracer_entries = world.stored_entries(&world.tracer).await;
     let ledger_entries = world.stored_entries(&ledger).await;
     notify(&world.index, &tracer_entries);
@@ -2364,9 +2313,8 @@ async fn removals_remove_only_the_generation_or_provider_they_name() {
 #[tokio::test]
 async fn postgres_statistics_follow_each_write_and_removal_of_the_workspace() {
     coral_test_support::database_only!(Postgres);
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
-    let ledger = world.publish_ledger().await;
+    let world = World::publish_tracer().await;
+    let ledger = world.publish_ledger(LEDGER).await;
 
     let tracer_entries = world.stored_entries(&world.tracer).await;
     let tracer_generation = tracer_entries.generation_id().clone();
@@ -2407,9 +2355,8 @@ async fn an_index_write_commits_while_a_recount_waits_on_the_statistics() {
     // on the statistics nor anything else that holds those tables holds back
     // a write.
     coral_test_support::database_only!(Postgres);
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
-    let ledger = world.publish_ledger().await;
+    let world = World::publish_tracer().await;
+    let ledger = world.publish_ledger(LEDGER).await;
     let tracer_entries = world.stored_entries(&world.tracer).await;
     let ledger_entries = world.stored_entries(&ledger).await;
     let index = world
@@ -2445,16 +2392,16 @@ async fn an_index_write_commits_while_a_recount_waits_on_the_statistics() {
 
     notify(&index, &tracer_entries);
     assert!(
-        eventually(wait, async || !world.tool_rows().await.is_empty()).await,
+        eventually_holds(wait, async || !world.tool_rows().await.is_empty()).await,
         "the write committed while the statistics were locked"
     );
     assert!(
-        eventually(wait, recount_waits).await,
+        eventually_holds(wait, recount_waits).await,
         "its recount waits on the statistics"
     );
     notify(&index, &ledger_entries);
     assert!(
-        eventually(wait, async || world.indexed_generations().await.len() == 2).await,
+        eventually_holds(wait, async || world.indexed_generations().await.len() == 2).await,
         "the next write committed while the recount waited"
     );
 
@@ -2468,8 +2415,7 @@ async fn an_index_write_commits_while_a_recount_waits_on_the_statistics() {
 #[tokio::test]
 async fn an_index_write_updates_only_the_rows_it_changes_and_each_once() {
     coral_test_support::database_only!(Postgres);
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer().await;
     // Every update of a search row leaves its document id behind.
     world
         .modules
@@ -2546,9 +2492,8 @@ async fn a_write_whose_stamp_lags_another_hosts_still_gets_its_recount() {
     // the row count nor the newest stamp, so the watermark alone cannot show
     // the change.
     coral_test_support::database_only!(Postgres);
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
-    let ledger = world.publish_ledger().await;
+    let world = World::publish_tracer().await;
+    let ledger = world.publish_ledger(LEDGER).await;
     let tracer_entries = world.stored_entries(&world.tracer).await;
     notify(&world.index, &tracer_entries);
     notify(&world.index, &world.stored_entries(&ledger).await);
@@ -2591,9 +2536,8 @@ async fn a_write_whose_stamp_lags_another_hosts_still_gets_its_recount() {
 #[tokio::test]
 async fn one_statistics_recount_follows_a_burst_of_writes() {
     coral_test_support::database_only!(Postgres);
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
-    let ledger = world.publish_ledger().await;
+    let world = World::publish_tracer().await;
+    let ledger = world.publish_ledger(LEDGER).await;
     let tracer_entries = world.stored_entries(&world.tracer).await;
     let ledger_entries = world.stored_entries(&ledger).await;
     // A delay no test run reaches, so only `settled` ends it.
@@ -2611,7 +2555,7 @@ async fn one_statistics_recount_follows_a_burst_of_writes() {
         notify(&index, &ledger_entries);
     }
     assert!(
-        eventually(std::time::Duration::from_secs(5), async || {
+        eventually_holds(std::time::Duration::from_secs(5), async || {
             world.indexed_generations().await.len() == 2
         })
         .await,
@@ -2649,8 +2593,7 @@ async fn one_statistics_recount_follows_a_burst_of_writes() {
 
 #[tokio::test]
 async fn a_rewrite_of_an_unchanged_generation_writes_no_search_row() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer().await;
     world
         .index
         .index_active_generation(world.workspace.clone(), world.tracer.clone());
@@ -2685,8 +2628,7 @@ async fn a_rewrite_of_an_unchanged_generation_writes_no_search_row() {
 
 #[tokio::test]
 async fn a_write_stalled_past_its_limit_rolls_back_and_frees_later_writes() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer().await;
     let entries = world.stored_entries(&world.tracer).await;
     let mut index = world.index.clone().with_write_limit(LIMIT);
     let probe = index.probe_writes();
@@ -2752,8 +2694,7 @@ async fn a_failure_waits_for_a_busy_writer_to_record_its_state() {
     // statement ends. The failure it leaves must still be recorded once the
     // writer is free, or the Provider reads as pending until a reconcile
     // pass. Postgres has no single writer: a blocked write waits on locks.
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer().await;
     if world.modules.search.database.system() == DatabaseSystem::Postgres {
         return;
     }
@@ -2823,8 +2764,7 @@ const CALLBACKS_ONLY: &str = r#"{
 /// One Workspace, one User, and the tracer Provider, published for real.
 #[tokio::test]
 async fn an_inert_index_writes_nothing_when_notified() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer().await;
     let entries = world.stored_entries(&world.tracer).await;
     let inert = SearchIndex::inert(world.modules.search.database.clone());
 
@@ -2840,9 +2780,8 @@ async fn search_index_states_follow_each_providers_active_generation() {
     use crate::SearchIndexFailure;
     use crate::SearchIndexState::{Failed, Indexed, Pending};
 
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
-    let ledger = world.publish_ledger().await;
+    let world = World::publish_tracer().await;
+    let ledger = world.publish_ledger(LEDGER).await;
     assert_eq!(
         world.search_index_states(None).await,
         BTreeMap::from([(world.tracer.clone(), Pending), (ledger.clone(), Pending)]),
@@ -2892,8 +2831,7 @@ async fn a_failure_without_a_known_kind_reports_no_reason() {
     // A row written before Coral recorded the kind holds none; a row written
     // by a later Coral may hold a kind this one does not know.
     for kind in ["NULL", "'a_later_kind'"] {
-        let upstream = MockServer::start().await;
-        let world = World::publish_tracer(&upstream).await;
+        let world = World::publish_tracer().await;
         world.fail_an_attempt().await;
         world
             .modules
@@ -2919,8 +2857,7 @@ async fn a_failure_without_a_known_kind_reports_no_reason() {
 async fn a_failed_state_read_reports_no_states_and_logs_the_error() {
     // Search state is information only (ADR 0017): a read that fails must not
     // fail the Provider inspection that asked for it.
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer().await;
     world
         .modules
         .fixture
@@ -2952,8 +2889,7 @@ async fn a_failed_state_read_reports_no_states_and_logs_the_error() {
 
 #[tokio::test]
 async fn search_index_states_require_workspace_inspection() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer().await;
     let outsider = organization_user(world.modules.search.database.clone(), "user:outsider").await;
     world.fail_an_attempt().await;
     let before = world.states().await;
@@ -2986,36 +2922,7 @@ fn notify(index: &SearchIndex, entries: &GenerationEntries) {
     );
 }
 
-struct World {
-    modules: TestModules,
-    user: AuthenticatedUser,
-    workspace: WorkspaceId,
-    tracer: coral_provider::ProviderId,
-    index: SearchIndex,
-}
-
 impl World {
-    async fn publish_tracer(upstream: &MockServer) -> Self {
-        Self::publish_with_modules(TestModules::new().await, upstream).await
-    }
-
-    async fn publish_with_modules(modules: TestModules, upstream: &MockServer) -> Self {
-        let user = organization_user(modules.search.database.clone(), USER).await;
-        let workspace = modules.create_workspace(&user).await;
-        let tracer = modules
-            .publish_tracer(&user, &workspace, &upstream.uri())
-            .await
-            .provider_id;
-        let index = SearchIndex::new(modules.search.database.clone(), RECONCILE_INTERVAL);
-        Self {
-            modules,
-            user,
-            workspace,
-            tracer,
-            index,
-        }
-    }
-
     async fn reconcile_and_settle(&self) {
         self.index.reconcile().await;
         self.index.settled().await;
@@ -3053,13 +2960,6 @@ impl World {
             .inspect_search_index_states(&self.user, &self.workspace, provider)
             .await
             .expect("inspect the search index states")
-    }
-
-    /// Publishes a second Provider, "ledger", from [`LEDGER`].
-    async fn publish_ledger(&self) -> coral_provider::ProviderId {
-        self.modules
-            .publish_openapi(&self.user, &self.workspace, LEDGER, "ledger", 50)
-            .await
     }
 
     /// The Generations that have Tool rows, in order.
@@ -3147,7 +3047,7 @@ impl World {
         };
         // A database driver may hold the write's span for a moment after the
         // write returns.
-        eventually(std::time::Duration::from_secs(5), async || {
+        eventually_holds(std::time::Duration::from_secs(5), async || {
             capture.finished().iter().any(is_write)
         })
         .await;
@@ -3240,24 +3140,6 @@ impl World {
             .into_iter()
             .filter(|(table, ..)| table != "search_index_states")
             .collect()
-    }
-
-    /// When each of the Workspace's Search Entity rows last changed, by
-    /// document id.
-    async fn row_stamps(&self) -> Vec<(String, i64)> {
-        self.modules
-            .search
-            .database
-            .fetch_all(
-                Query::select()
-                    .columns(["doc_id", "indexed_at_unix_nanos"].map(Alias::new))
-                    .from(Alias::new("search_entities"))
-                    .and_where(Expr::col(Alias::new("workspace_id")).eq(self.workspace.to_string()))
-                    .order_by(Alias::new("doc_id"), Order::Asc)
-                    .to_owned(),
-            )
-            .await
-            .expect("read the row stamps")
     }
 
     /// On Postgres, asserts that the Workspace's stored statistics equal
@@ -3496,9 +3378,9 @@ impl World {
     /// When each of the Workspace's rows last changed and each of its state
     /// rows was last attempted, by document or target id. A write that
     /// changes no row still records its attempt in the state row.
-    async fn write_stamps(&self) -> Vec<(String, i64)> {
+    async fn write_stamps(&self) -> Vec<(String, coral_db::UnixNanos)> {
         let mut stamps = self.row_stamps().await;
-        let states: Vec<(String, i64)> = self
+        let states: Vec<(String, coral_db::UnixNanos)> = self
             .modules
             .search
             .database
@@ -3552,8 +3434,8 @@ impl World {
     }
 
     /// Each Generation state row's attempt time, by Generation.
-    async fn attempt_stamps(&self) -> Vec<i64> {
-        let rows: Vec<(i64,)> = self
+    async fn attempt_stamps(&self) -> Vec<coral_db::UnixNanos> {
+        let rows: Vec<(coral_db::UnixNanos,)> = self
             .modules
             .search
             .database

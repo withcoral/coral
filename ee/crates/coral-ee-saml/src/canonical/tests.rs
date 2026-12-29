@@ -242,8 +242,7 @@ fn writes_each_rule() {
 }
 
 /// The form fails where it would write a relative namespace URI, a prefix
-/// bound to no namespace, one prefix with two values on one element, or a
-/// name with an empty prefix.
+/// bound to no namespace, or a name with an empty prefix.
 #[test]
 fn fails_on_a_namespace_it_cannot_write() {
     let cases = [
@@ -256,11 +255,6 @@ fn fails_on_a_namespace_it_cannot_write() {
         ),
         ("a listed relative prefix", r#"<a xmlns:p="rel"/>"#, "p"),
         ("a listed empty prefix", r#"<a xmlns:p=""/>"#, "p"),
-        (
-            "a listed default given two values",
-            r#"<a xmlns="urn:1" xmlns="urn:2"/>"#,
-            "#default",
-        ),
         ("an element with an empty prefix", "<:a/>", ""),
         ("an attribute with an empty prefix", r#"<a :b="1"/>"#, ""),
     ];

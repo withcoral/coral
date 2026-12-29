@@ -18,7 +18,11 @@ jobs:
   release-please:
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 15
-    environment: release
+    # The environment holds the release app's key; the job deploys nothing.
+    # Without a deployment, a push to main posts no notice to Slack.
+    environment:
+      name: release
+      deployment: false
     permissions:
       contents: write
       pull-requests: write

@@ -53,24 +53,16 @@ pub struct ConnectionRequest {
 }
 
 pub(super) struct LoadedConnection {
-    pub(super) id: ConnectionRequestId,
+    pub(super) request: ConnectionRequest,
     pub(super) provider_account_setting_version: i64,
-    pub(super) provider_id: ProviderId,
     pub(super) contract: ProviderCredentialContract,
     pub(super) account_id: super::ProviderAccountId,
     pub(super) account_authorization_version: String,
     pub(super) resolved_account_authorization_version: Option<String>,
-    pub(super) state: ConnectionState,
-    pub(super) expires_at: UnixNanos,
 }
 impl LoadedConnection {
     fn view(&self) -> ConnectionRequest {
-        ConnectionRequest {
-            id: self.id,
-            provider_id: self.provider_id.clone(),
-            state: self.state,
-            expires_at: self.expires_at,
-        }
+        self.request.clone()
     }
 }
 
@@ -93,6 +85,7 @@ impl AccountModule {
     /// Lists the invoking User's pending connection workflows, including ones with no waiters.
     /// # Errors
     /// Requires current Workspace access; no Owner can list another User's requests.
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub async fn list_connection_requests(
         &self,
         context: &ChangeContext,
@@ -157,7 +150,7 @@ impl AccountModule {
             context.occurred_at(),
         )
         .await?;
-        if row.state == ConnectionState::Pending {
+        if row.request.state == ConnectionState::Pending {
             end(
                 &mut tx,
                 workspace,
@@ -186,7 +179,7 @@ pub(super) async fn pending_for_user(
     for id in repository::pending_connections(tx, workspace, user).await? {
         let mut row = repository::load_connection(tx, workspace, user, id).await?;
         refresh(tx, workspace, user, &mut row, now).await?;
-        if row.state == ConnectionState::Pending {
+        if row.request.state == ConnectionState::Pending {
             requests.push(row.view());
         }
     }
@@ -253,7 +246,7 @@ async fn end(
                 },
             ),
             action: LifecycleAction::AccountConnectionCompleted,
-            target_id: &row.id.to_string(),
+            target_id: &row.request.id.to_string(),
             outcome: match state {
                 ConnectionState::Connected => LifecycleOutcome::Succeeded,
                 ConnectionState::Declined => LifecycleOutcome::Accepted,
@@ -262,7 +255,7 @@ async fn end(
             changed_field_paths: &["state"],
             // Expiry occurs at its deadline, not when a reader or worker notices it.
             occurred_at: if state == ConnectionState::Expired {
-                row.expires_at
+                row.request.expires_at
             } else {
                 now
             },
@@ -271,7 +264,7 @@ async fn end(
         Some(user),
     )
     .await?;
-    row.state = state;
+    row.request.state = state;
     row.resolved_account_authorization_version = account_authorization_version;
     Ok(())
 }
@@ -321,10 +314,10 @@ async fn pending_completion(
     row: &LoadedConnection,
     now: UnixNanos,
 ) -> Result<Option<ConnectionCompletion>, Error> {
-    if row.state != ConnectionState::Pending {
+    if row.request.state != ConnectionState::Pending {
         return Ok(None);
     }
-    let target_provider = &row.provider_id;
+    let target_provider = &row.request.provider_id;
     let current = crate::access::exact_in_transaction(tx, workspace, target_provider).await?;
     let completion = if current.is_none_or(|target| {
         target.version() != row.provider_account_setting_version
@@ -341,10 +334,10 @@ async fn pending_completion(
     .is_some_and(|account| {
         account.id == row.account_id
             && account.authorization_version == row.account_authorization_version
-            && (account.disconnected || account.requires_authorization_for(&row.contract))
+            && account.requires_authorization_for(&row.contract)
     }) {
         Some(ConnectionCompletion::AuthorizationChanged)
-    } else if now >= row.expires_at {
+    } else if now >= row.request.expires_at {
         Some(ConnectionCompletion::Expired)
     } else {
         None
@@ -375,14 +368,14 @@ pub async fn connection_pending_until_in_snapshot(
         coral_catalog::credential_contract_in_transaction(tx, target.provider_generation_id())
             .await?;
     let row = repository::load_connection(tx, workspace, &user, request).await?;
-    let pending = &row.provider_id == target_provider.id()
+    let pending = &row.request.provider_id == target_provider.id()
         && row.provider_account_setting_version == target_provider.version()
         && row.contract == contract
-        && row.state == ConnectionState::Pending
+        && row.request.state == ConnectionState::Pending
         && pending_completion(tx, workspace, &user, &row, now)
             .await?
             .is_none();
-    Ok(pending.then_some(row.expires_at))
+    Ok(pending.then_some(row.request.expires_at))
 }
 /// A completed connection of the User's exact Account satisfies every pending
 /// request it is compatible with, wherever the User connected. Incompatible
@@ -404,16 +397,16 @@ pub(super) async fn satisfy_pending(
         Some(&super::intent::Caller::User(user.clone())),
     )
     .await?
-    .filter(|current| current.id == account && !current.disconnected) else {
+    .filter(|current| current.id == account && !current.is_disconnected()) else {
         return Ok(());
     };
     let now = context.occurred_at();
     for id in repository::pending_connections(tx, workspace, user).await? {
         let mut row = repository::load_connection(tx, workspace, user, id).await?;
-        if &row.provider_id != access.id() {
+        if &row.request.provider_id != access.id() {
             continue;
         }
-        if now >= row.expires_at {
+        if now >= row.request.expires_at {
             end(
                 tx,
                 workspace,
@@ -539,10 +532,10 @@ pub async fn resolve_connection_in_transaction(
             if previous.contract != contract {
                 return Err(Error::AccountInput);
             }
-            if previous.state == ConnectionState::Pending {
+            if previous.request.state == ConnectionState::Pending {
                 return Ok(ConnectionResolution::Waiting {
                     request: id,
-                    expires_at: previous.expires_at,
+                    expires_at: previous.request.expires_at,
                 });
             }
         }
@@ -579,25 +572,25 @@ pub async fn resolve_connection_in_transaction(
         };
         let mut joined = repository::load_connection(tx, workspace, &user, id).await?;
         refresh(tx, workspace, &user, &mut joined, now).await?;
-        if joined.state != ConnectionState::Pending {
+        if joined.request.state != ConnectionState::Pending {
             return Err(Error::AccountRequired);
         }
         return Ok(ConnectionResolution::Waiting {
             request: id,
-            expires_at: joined.expires_at,
+            expires_at: joined.request.expires_at,
         });
     };
-    if &row.provider_id != target_provider.id()
+    if &row.request.provider_id != target_provider.id()
         || row.provider_account_setting_version != target_provider.version()
         || row.contract != contract
     {
         return Err(Error::AccountRequired);
     }
     refresh(tx, workspace, &user, &mut row, now).await?;
-    match row.state {
+    match row.request.state {
         ConnectionState::Pending => Ok(ConnectionResolution::Waiting {
-            request: row.id,
-            expires_at: row.expires_at,
+            request: row.request.id,
+            expires_at: row.request.expires_at,
         }),
         ConnectionState::Connected => {
             let evidence = caller::select(tx, target_provider, principal, contract).await?;

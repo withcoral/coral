@@ -98,7 +98,7 @@ impl SaveTool {
     /// meanwhile commits nothing.
     pub(super) async fn perform(&self, host: &BuiltinHost<'_>) -> Result<serde_json::Value, Error> {
         let private_tools = authoring(host)?;
-        let context = change_context(host)?;
+        let context = change_context(host);
         let declarations =
             coral_search::CallerToolDeclarations::new(host.search, host.actor, host.workspace_id);
         let prepared = private_tools
@@ -194,7 +194,7 @@ impl RemoveCustomTool {
     /// with its exact rule, then tells Universal Search.
     pub(super) async fn perform(&self, host: &BuiltinHost<'_>) -> Result<serde_json::Value, Error> {
         let private_tools = authoring(host)?;
-        let context = change_context(host)?;
+        let context = change_context(host);
         if !host.run.still_current().await? {
             return Err(Error::ProgramHostTerminated);
         }
@@ -240,12 +240,12 @@ fn call_path(path: &PrivateToolPath) -> String {
 
 /// The invoking Principal, at the Run's clock. The trace id is the
 /// Invocation's, so the lifecycle Event joins the Run's trace.
-fn change_context(host: &BuiltinHost<'_>) -> Result<PrivateToolChangeContext, Error> {
-    Ok(PrivateToolChangeContext::new(
+fn change_context(host: &BuiltinHost<'_>) -> PrivateToolChangeContext {
+    PrivateToolChangeContext::new(
         host.actor.clone(),
-        coral_db::UnixNanos::new(host.run.now()?),
+        coral_db::UnixNanos::new(host.run.now()),
         coral_workspace::TraceId::current_or_new(),
-    ))
+    )
 }
 
 /// The reason coral-tools gives for a value it refused. It is bounded,

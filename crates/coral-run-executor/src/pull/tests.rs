@@ -188,7 +188,7 @@ struct Link {
     address: SocketAddr,
     credentials: Credentials,
     streams: PullStreams,
-    database: TestDatabase,
+    database: Arc<TestDatabase>,
     dials: Arc<AtomicUsize>,
     stop: Option<oneshot::Sender<()>>,
 }
@@ -200,7 +200,24 @@ async fn start(timing: Timing) -> Link {
 
 /// [`start`], serving Run streams with `run_streams`.
 async fn start_serving(timing: Timing, run_streams: Option<Arc<dyn RunStreamServer>>) -> Link {
-    let database = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    start_serving_with_clock(timing, run_streams, Arc::new(coral_db::SystemClock)).await
+}
+
+async fn start_serving_with_clock(
+    timing: Timing,
+    run_streams: Option<Arc<dyn RunStreamServer>>,
+    clock: Arc<dyn coral_db::Clock>,
+) -> Link {
+    let database = Arc::new(TestDatabase::new(coral_db::migration_plan()).await.unwrap());
+    start_on_database(database, timing, run_streams, clock).await
+}
+
+async fn start_on_database(
+    database: Arc<TestDatabase>,
+    timing: Timing,
+    run_streams: Option<Arc<dyn RunStreamServer>>,
+    clock: Arc<dyn coral_db::Clock>,
+) -> Link {
     let credentials =
         Credentials::new([TOKEN, ROTATED].map(|token| Token::new(token.to_owned()).unwrap()));
     let streams = PullStreams::default();
@@ -210,6 +227,7 @@ async fn start_serving(timing: Timing, run_streams: Option<Arc<dyn RunStreamServ
         credentials: credentials.clone(),
         streams: streams.clone(),
         database: database.database(),
+        clock,
         coral_instance_id: INSTANCE.to_owned(),
         timing,
         run_streams,
@@ -808,27 +826,42 @@ fn a_compile_past_the_link_bound_is_refused_alone() {
 
 #[tokio::test]
 async fn the_lease_is_written_at_welcome_and_renewed_only_while_the_stream_is_open() {
+    let start_at = coral_db::UnixNanos::new(978_307_200_000_000_000);
+    let clock = coral_test_support::ManualClock::starting_at(start_at);
     let renewal = Duration::from_millis(50);
-    let link = start(Timing {
-        renewal,
-        ..Timing::default()
-    })
+    let link = start_serving_with_clock(
+        Timing {
+            renewal,
+            ..Timing::default()
+        },
+        None,
+        Arc::new(clock.clone()),
+    )
     .await;
     let channel = link.connect().await;
     let hello = hello(PROTOCOL_LEVEL, 1);
     let id = hello.run_executor_id.clone();
-    let before = crate::time::unix_now().saturating_add(LEASE);
     let pull = link.welcomed(&channel, hello).await;
 
     let (kind, written) = link.lease(&id).await.unwrap();
     assert_eq!(kind, "dialed");
-    assert!(written >= before, "the lease lasts {LEASE:?} past Welcome");
+    assert_eq!(
+        written,
+        start_at.saturating_add(LEASE),
+        "the lease lasts {LEASE:?} past Welcome on the injected clock"
+    );
+    let advanced = start_at.saturating_add(Duration::from_secs(10));
+    clock.set(advanced);
     let renewed = async {
         while link.lease(&id).await.unwrap().1 <= written {
             sleep(renewal).await;
         }
     };
     timeout(Duration::from_secs(5), renewed).await.unwrap();
+    assert_eq!(
+        link.lease(&id).await.unwrap().1,
+        advanced.saturating_add(LEASE)
+    );
 
     drop(pull);
     let closed = async {
@@ -843,6 +876,7 @@ async fn the_lease_is_written_at_welcome_and_renewed_only_while_the_stream_is_op
     };
     timeout(Duration::from_secs(5), closed).await.unwrap();
     let last = link.lease(&id).await.unwrap();
+    clock.set(advanced.saturating_add(Duration::from_secs(10)));
     sleep(renewal * 4).await;
     assert_eq!(
         link.lease(&id).await,
@@ -903,74 +937,6 @@ async fn a_protocol_violation_ends_its_stream_and_not_the_connection() {
     let taken = Taken { runs: vec![run(1)] };
     assert_eq!(bystander.next().await.unwrap(), Some(Down::Taken(taken)));
     assert_eq!(link.dials.load(Ordering::SeqCst), 1);
-}
-
-#[tokio::test]
-async fn at_the_age_or_shutdown_the_stream_ends_cleanly_once_its_compiles_are_answered_or_due() {
-    let connection_age = Duration::from_millis(300);
-    // Whether the connection age, not shutdown, ends the stream, and whether
-    // the Run Executor answers its compile.
-    for (at_age, answered) in [(true, true), (false, true), (true, false), (false, false)] {
-        let label = format!("at age: {at_age}, answered: {answered}");
-        let mut link = start(Timing {
-            connection_age: if at_age {
-                connection_age
-            } else {
-                CONNECTION_AGE
-            },
-            ..Timing::default()
-        })
-        .await;
-        let channel = link.connect().await;
-        let hello = hello(PROTOCOL_LEVEL, 2);
-        let id = hello.run_executor_id.clone();
-        let mut pull = link.welcomed(&channel, hello).await;
-        let stream = link.held(&id, |_| true).await.stream;
-        let time_left_ms = if answered { 10_000 } else { 600 };
-        let due = Instant::now() + Duration::from_millis(time_left_ms.into());
-        let answer = link.streams.compile(stream, time_left_ms, call()).unwrap();
-        let Some(Down::Compile(Compile { number, .. })) = pull.next().await.unwrap() else {
-            panic!("a Compile");
-        };
-
-        if !at_age {
-            drop(link.stop.take());
-        }
-        let closing = async {
-            while !link.streams.held().is_empty() {
-                sleep(Duration::from_millis(10)).await;
-            }
-        };
-        timeout(Duration::from_secs(5), closing).await.unwrap();
-        let refused = link.streams.take(stream, vec![run(1)]);
-        assert_eq!(refused, Err(Refused::Closed), "{label}");
-        if answered {
-            pull.send(Up::Compiled(compiled(number))).await;
-        }
-        let reply = answer_within(answer).await;
-        if answered {
-            assert!(matches!(reply, Ok(Read::Package(_))), "{label}");
-        } else {
-            // The compile held the stream until its deadline, unanswered.
-            assert!(
-                matches!(reply, Err(oneshot::error::RecvError { .. })),
-                "{label}"
-            );
-            assert!(Instant::now() >= due, "{label}");
-        }
-        assert_eq!(
-            pull.next().await.unwrap(),
-            None,
-            "a clean end, the move: {label}"
-        );
-        if at_age {
-            // The GOAWAY closed the connection: the next stream dials anew.
-            let _next = link
-                .welcomed(&channel, self::hello(PROTOCOL_LEVEL, 1))
-                .await;
-            assert_eq!(link.dials.load(Ordering::SeqCst), 2);
-        }
-    }
 }
 
 #[test]
@@ -1235,4 +1201,122 @@ fn the_linked_gauge_counts_each_held_stream_by_kind() {
     );
     streams.end_scripted(dialed);
     assert_eq!(delta(), (0.0, 0.0));
+}
+
+async fn assert_stream_drain_case(database: Arc<TestDatabase>, at_age: bool, answered: bool) {
+    let label = format!("at_age={at_age}, answered={answered}");
+    // Keep connection_age far longer than any database/lease setup so the
+    // stream never expires before `held()` observes it, yet strictly below
+    // KEEPALIVE (10 s) and RENEWAL (20 s) so advancing past `connection_age`
+    // and the compile deadline never trips HTTP/2 keepalive or lease renewal
+    // timers. Keep `time_left_ms` larger than `connection_age` so advancing to
+    // `connection_age` triggers draining without expiring the in-flight compile.
+    let connection_age = if at_age {
+        Duration::from_secs(5)
+    } else {
+        CONNECTION_AGE
+    };
+    let mut link = start_on_database(
+        database,
+        Timing {
+            connection_age,
+            ..Timing::default()
+        },
+        None,
+        Arc::new(coral_db::SystemClock),
+    )
+    .await;
+    let channel = link.connect().await;
+    let hello = hello(PROTOCOL_LEVEL, 2);
+    let id = hello.run_executor_id.clone();
+    let mut pull = link.welcomed(&channel, hello).await;
+    let stream = link.held(&id, |_| true).await.stream;
+
+    let time_left_ms = match (at_age, answered) {
+        (true, true) => 30_000,
+        (true, false) => 6_000,
+        (false, true) => TIME_LEFT_MS,
+        (false, false) => 1_000,
+    };
+    let before_compile = tokio::time::Instant::now();
+    let due = before_compile + Duration::from_millis(u64::from(time_left_ms));
+    let answer = link
+        .streams
+        .compile(stream, time_left_ms, call())
+        .unwrap_or_else(|e| panic!("{label}: compile refused: {e}"));
+    let Some(Down::Compile(Compile { number, .. })) = pull.next().await.unwrap() else {
+        panic!("{label}: expected Down::Compile");
+    };
+
+    if at_age {
+        tokio::time::pause();
+        tokio::time::advance(connection_age + Duration::from_millis(50)).await;
+        tokio::time::resume();
+    } else {
+        drop(link.stop.take());
+    }
+    let drained = async {
+        while !link.streams.held().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    };
+    timeout(Duration::from_secs(5), drained)
+        .await
+        .unwrap_or_else(|_| panic!("{label}: stream did not close"));
+
+    assert_eq!(
+        link.streams.take(stream, vec![run(1)]),
+        Err(Refused::Closed),
+        "{label}"
+    );
+
+    if answered {
+        pull.send(Up::Compiled(compiled(number))).await;
+        assert!(
+            matches!(answer_within(answer).await, Ok(Read::Package(_))),
+            "{label}"
+        );
+    } else {
+        // Advance Tokio time just past the unanswered compile's remaining
+        // deadline (staying inside Tonic's connection-age grace window so the
+        // HTTP/2 stream closes cleanly rather than resetting the connection).
+        tokio::time::pause();
+        let remaining = due.saturating_duration_since(tokio::time::Instant::now());
+        tokio::time::advance(remaining + Duration::from_millis(50)).await;
+        tokio::time::resume();
+        assert!(
+            answer_within(answer).await.is_err(),
+            "{label}: unanswered compile must resolve to RecvError"
+        );
+        assert!(
+            tokio::time::Instant::now() >= due,
+            "{label}: unanswered compile must hold the stream until its deadline"
+        );
+    }
+
+    assert_eq!(
+        pull.next().await.unwrap(),
+        None,
+        "{label}: clean stream end"
+    );
+
+    if at_age {
+        let _next = link
+            .welcomed(&channel, self::hello(PROTOCOL_LEVEL, 1))
+            .await;
+        assert_eq!(
+            link.dials.load(Ordering::SeqCst),
+            2,
+            "{label}: GOAWAY closed the connection, so next stream dials anew"
+        );
+    }
+}
+
+#[tokio::test]
+async fn at_the_age_or_shutdown_the_stream_ends_cleanly_once_its_compiles_are_answered_or_due() {
+    let database = Arc::new(TestDatabase::new(coral_db::migration_plan()).await.unwrap());
+    // Run sequentially because `tokio::time::pause()` is runtime-global.
+    for (at_age, answered) in [(true, true), (false, true), (true, false), (false, false)] {
+        assert_stream_drain_case(Arc::clone(&database), at_age, answered).await;
+    }
 }

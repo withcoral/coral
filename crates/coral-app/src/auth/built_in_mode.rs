@@ -2,10 +2,9 @@
 //! with no identity provider (ADR 0045).
 
 use std::borrow::Cow;
-use std::time::Duration;
 
 use coral_auth::UserDirectory;
-use coral_auth::sign_in_credentials::{SignInCheck, SignInCredentialError};
+use coral_auth::sign_in_credentials::SignInCheck;
 use coral_db::{Clock, UnixNanos};
 use coral_sign_in::{
     Checked, ModeName, ModeRequest, ModeUrl, Named, Page, PersonIdentifier, ProvenPerson, Refusal,
@@ -18,6 +17,7 @@ use zeroize::Zeroizing;
 
 use super::authorization_server::approval_page::{escape_html, render_template};
 use super::config::config_error;
+use super::credential_notice::{CredentialCheckNotice, sign_in_credential_error_code};
 use super::error::AuthServerError;
 use super::query;
 
@@ -123,7 +123,7 @@ impl SignInMode for BuiltInMode {
                 if parsed.as_deref() != Some(sign_in.as_str()) {
                     return Err(malformed());
                 }
-                self.page(sign_in, *client, PageNotice::None)
+                self.page(sign_in, *client, CredentialCheckNotice::None)
             }
             RequestMethod::Post => self.check_post(request.body, sign_in, *client, clock).await,
         }
@@ -162,9 +162,11 @@ impl BuiltInMode {
                 };
                 Ok(Checked::Person(person))
             }
-            Ok(SignInCheck::Invalid) => self.page(sign_in, client, PageNotice::InvalidCredentials),
+            Ok(SignInCheck::Invalid) => {
+                self.page(sign_in, client, CredentialCheckNotice::InvalidCredentials)
+            }
             Ok(SignInCheck::Wait(remaining)) => {
-                self.page(sign_in, client, PageNotice::Wait(remaining))
+                self.page(sign_in, client, CredentialCheckNotice::Wait(remaining))
             }
             Err(error) => {
                 tracing::warn!(
@@ -180,7 +182,7 @@ impl BuiltInMode {
         &self,
         sign_in: &SignInValue,
         client: SignInClient<'_>,
-        notice: PageNotice,
+        notice: CredentialCheckNotice,
     ) -> Result<Checked, Refusal> {
         render_sign_in_page(self.sign_in_url.path(), sign_in, client, notice)
             .map(Checked::Page)
@@ -188,62 +190,10 @@ impl BuiltInMode {
     }
 }
 
-fn sign_in_credential_error_code(error: &SignInCredentialError) -> &'static str {
-    if let Some(database_error) = error.database_error() {
-        return database_error.code();
-    }
-    match error {
-        SignInCredentialError::Database(database_error) => database_error.code(),
-        SignInCredentialError::Organization(_) => "organization",
-        SignInCredentialError::CorruptData => "corrupt_data",
-        SignInCredentialError::Hashing => "hashing",
-    }
-}
-
 struct SignInForm {
     sign_in: SignInValue,
     email: Zeroizing<String>,
     password: Zeroizing<String>,
-}
-
-#[derive(Clone, Copy)]
-enum PageNotice {
-    None,
-    InvalidCredentials,
-    Wait(Duration),
-}
-
-impl PageNotice {
-    fn render(self) -> String {
-        match self {
-            Self::None => String::new(),
-            Self::InvalidCredentials => "\n      <p class=\"notice error\" role=\"alert\">\
-                 The email or the password is not correct.</p>"
-                .to_owned(),
-            Self::Wait(remaining) => format!(
-                "\n      <p class=\"notice error\" role=\"alert\">{}</p>",
-                wait_message(remaining)
-            ),
-        }
-    }
-}
-
-fn wait_seconds(remaining: Duration) -> u64 {
-    let seconds = remaining.as_secs();
-    if remaining.subsec_nanos() > 0 {
-        seconds.saturating_add(1)
-    } else {
-        seconds.max(1)
-    }
-}
-
-fn wait_message(remaining: Duration) -> String {
-    let seconds = wait_seconds(remaining);
-    if seconds == 1 {
-        "Too many attempts. Wait 1 second, then try again.".to_owned()
-    } else {
-        format!("Too many attempts. Wait {seconds} seconds, then try again.")
-    }
 }
 
 fn malformed() -> Refusal {
@@ -286,7 +236,7 @@ fn render_sign_in_page(
     form_action: &str,
     sign_in: &SignInValue,
     client: SignInClient<'_>,
-    notice: PageNotice,
+    notice: CredentialCheckNotice,
 ) -> Option<Page> {
     let client_line = client.name().map_or_else(String::new, |name| {
         format!(
@@ -335,13 +285,14 @@ mod tests {
 
     use super::{
         BuiltInMode, SIGN_IN_INVALID, SIGN_IN_MALFORMED, SIGN_IN_REQUIRED, SIGN_IN_UNAVAILABLE,
-        parse_sign_in, parse_sign_in_form, sign_in_url, wait_message,
+        parse_sign_in, parse_sign_in_form, sign_in_url,
     };
     use crate::auth::authorization_server::approval_page::APPROVAL_PAGE_STYLES;
     use crate::auth::authorization_server::test_state::{
         assert_approval_page_headers, browser, cookie_pair, database, serve_built_in_mode,
         sign_in_rows, ticket_from_page,
     };
+    use crate::auth::credential_notice::wait_message;
     use crate::auth::query;
     use crate::auth::test_config::AUTH_ISSUER;
     use crate::oauth_resource::CanonicalOauthUrl;
@@ -505,7 +456,9 @@ mod tests {
             assert!(form.contains(field), "{case}: {form}");
         }
         assert!(
-            html.contains("Forgot your password? Ask an organization owner for a new link."),
+            html.contains(
+                "Forgot your password? Ask an organization owner for a password reset link."
+            ),
             "{case}: {html}"
         );
     }
@@ -643,7 +596,7 @@ mod tests {
             let post_html = invalid_post.text().await.expect("invalid POST HTML");
             assert_sign_in_page_html(&post_html, &sign_in, case);
             assert!(
-                post_html.contains("The email or the password is not correct."),
+                post_html.contains("Incorrect email or password."),
                 "{case}: POST on unclaimed deployment must render generic invalid notice"
             );
         }
@@ -991,10 +944,7 @@ mod tests {
             assert_approval_page_headers(failed.headers(), case);
             let html = failed.text().await.expect("failed HTML");
             assert_sign_in_page_html(&html, &sign_in, case);
-            assert!(
-                html.contains("The email or the password is not correct."),
-                "{case}"
-            );
+            assert!(html.contains("Incorrect email or password."), "{case}");
             assert!(!html.contains(email), "{case}: typed email echoed");
             assert!(!html.contains(password), "{case}: typed password echoed");
         }
@@ -1274,7 +1224,7 @@ mod tests {
                 .text()
                 .await
                 .expect("HTML")
-                .contains("The email or the password is not correct.")
+                .contains("Incorrect email or password.")
         );
 
         let right = post_sign_in(

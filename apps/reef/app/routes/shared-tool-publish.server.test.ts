@@ -254,7 +254,7 @@ it.each([
     name: 'a path inside another shared tool',
     query: 'tool=people.remind&path=mail',
     refuse: () => coralRefusal(Code.FailedPrecondition, 'SHARED_TOOL_PATH_TAKEN'),
-    refusal: 'Another shared tool uses this path, or a part of it. Enter another path.',
+    refusal: 'Another shared tool uses this path, or part of it. Enter a different path.',
   },
   {
     name: 'a member',
@@ -266,13 +266,13 @@ it.each([
     name: 'a private tool that is gone',
     query: 'tool=people.gone',
     refuse: null,
-    refusal: 'The private tool or the revision no longer exists. Close this dialog.',
+    refusal: 'This private tool or revision is no longer available.',
   },
   {
     name: 'a restore of a shared tool that is gone',
     query: 'restore=1&path=mail.gone',
     refuse: null,
-    refusal: 'This shared tool no longer exists. Close this dialog.',
+    refusal: 'This shared tool has been removed.',
   },
 ])('returns the refusal of a review of $name as text', async ({ query, refuse, refusal }) => {
   if (refuse)
@@ -390,19 +390,20 @@ it.each([
     name: 'the declaration changed since the review',
     refuse: () => coralRefusal(Code.FailedPrecondition, 'SHARED_TOOL_DECLARATION_CHANGED'),
     status: 409,
-    error: 'A tool that this source calls changed after your review. Review the declaration again.',
+    error:
+      'A tool used here changed while you were reviewing. Review the updated details and try again.',
   },
   {
     name: 'the path is taken',
     refuse: () => coralRefusal(Code.FailedPrecondition, 'SHARED_TOOL_PATH_TAKEN'),
     status: 409,
-    error: 'Another shared tool uses this path, or a part of it. Enter another path.',
+    error: 'Another shared tool uses this path, or part of it. Enter a different path.',
   },
   {
     name: 'the private tool is gone',
     refuse: () => coralRefusal(Code.FailedPrecondition, 'SHARED_TOOL_SOURCE_UNREADABLE'),
     status: 409,
-    error: 'The private tool or the revision no longer exists. Close this dialog.',
+    error: 'This private tool or revision is no longer available.',
   },
   {
     name: 'the source cannot become a tool',
@@ -433,13 +434,14 @@ it.each([
     name: 'the workspace is archived',
     refuse: () => coralRefusal(Code.FailedPrecondition, 'WORKSPACE_ARCHIVED'),
     status: 409,
-    error: 'This workspace is archived. Restore it before you make changes.',
+    error: 'This workspace is archived. To make changes, restore it first.',
   },
   {
     name: 'Coral is not available',
     refuse: () => new ConnectError('UNAVAILABLE', Code.Unavailable),
     status: 503,
-    error: 'Coral could not publish this shared tool. Coral is not available.',
+    error:
+      "Couldn't publish this shared tool. Coral is temporarily unavailable. Try again in a moment.",
   },
 ])('keeps a publish refused because $name in the dialog', async ({ refuse, status, error }) => {
   answer = () => {

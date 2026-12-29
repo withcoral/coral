@@ -27,7 +27,6 @@ import {
   liveStep,
   liveTarget,
   MIN_LIVE_RECORD_STAY_MS,
-  orderedRecordPosition,
   resolveStop,
   revealHref,
   selectionKeys,
@@ -45,7 +44,6 @@ import { ExecutionSourceSplit } from './execution-source-split'
 import { TaskDrawer, useNarrowDrawer } from './task-drawer'
 import * as drawerStyles from './task-drawer.css'
 import { TaskFilter } from './task-filter'
-import { listedRows } from '@/lib/activity-filter'
 import { PanelClose } from './panel'
 import {
   ActivityConnectedContext,
@@ -66,6 +64,7 @@ import * as panelStyles from './panel.css'
 import { RecordLabel, recordIcon, rowDuration, rowStatus } from './record'
 import {
   enclosingRecords,
+  isTaskName,
   openRoot,
   waterfall,
   waterfallStops,
@@ -88,7 +87,7 @@ function LoadRecords({
       onLoad={control.load}
       loading={control.loading}
       automatic={control.automatic}
-      error={control.failed && 'The records did not load.'}
+      error={control.failed && "Couldn't load records."}
       retryLabel="Try again"
       loadingLabel={`Loading ${direction} records…`}
     >
@@ -253,8 +252,6 @@ function recordPosition(row: ActivityRow, parents: string[]): StopPosition {
 }
 const NO_RECORDS: ReadonlySet<string> = new Set()
 const BOUNDARY: ActivityStop = { kind: 'boundary' }
-/** A Task's name, as Coral names one: a workspace's Task, and nothing under it. */
-const TASK_NAME = /^workspaces\/[^/]+\/tasks\/[^/]+$/
 const NO_ROWS: readonly WaterfallRow[] = []
 /** This URL with `name` selected, as a link shows it. A click navigates with more state. */
 function selectionHref(listPath: string, search: string, name: string) {
@@ -272,21 +269,21 @@ const liveToggles: Record<LiveScope, { label: string; off: string; on: string; b
   {
     run: {
       label: 'Follow latest record',
-      off: 'Follow the latest record of this execution.',
+      off: 'Follow the latest activity in this run.',
       on: 'Stop following the latest record.',
-      blocked: 'Too many records are open. Open a task or run from the list first.',
+      blocked: 'Too many items are expanded. Select a task or run from the list to follow live.',
     },
     task: {
       label: 'Follow this task',
       off: 'Follow the runs of this task in order.',
       on: 'Stop following this task.',
-      blocked: 'Too many records are open. Open a task or run from the list first.',
+      blocked: 'Too many items are expanded. Select a task or run from the list to follow live.',
     },
     latest: {
       label: 'Follow latest activity',
       off: 'Follow the newest task or run.',
       on: 'Stop following the latest activity.',
-      blocked: 'Too many records are open. Open a task or run from the list first.',
+      blocked: 'Too many items are expanded. Select a task or run from the list to follow live.',
     },
   }
 /**
@@ -359,6 +356,7 @@ function LiveToggle({
  * `record` is the record it selects.
  */
 type FollowStep = { key: string; href: string; last?: boolean; record?: string }
+type FollowOutcome = FollowStep | 'done' | 'blocked' | null
 /**
  * The step live mode, or an advance with live mode off, takes next in `scope`: the
  * followed Run's oldest action, else its newest record. 'done' rests on the record
@@ -379,7 +377,7 @@ function liveFollow(
     /** The request the details review. */
     reviewed: string | undefined
   },
-): FollowStep | 'done' | 'blocked' | null {
+): FollowOutcome {
   // The records that lead to the selected one stay open until the selection moves.
   const selectedChain = liveChain(page.selectedRow)
   // An advance follows the reviewed Run with live mode off.
@@ -465,9 +463,19 @@ export function Activity({
   // meanwhile, the step's own included, cannot reopen it. A new selection ends it.
   const [closing, setClosing] = useState<readonly string[] | null>(null)
   if (closing !== null && !(selected !== null && closing.includes(selected))) setClosing(null)
-  // A Task heads its own waterfall, whose header states its details: selecting it, from
-  // the list or by a link, opens no details.
-  const railSelected = selected !== null && TASK_NAME.test(selected) ? null : selected
+  const glimpse = more !== undefined
+  // A glimpse never loads more, and lists only the latest roots a live update merged in.
+  const roots = useMemo(
+    () => (more ? page.rows.slice(0, more.roots) : page.rows),
+    [more, page.rows],
+  )
+  // The top-level record whose waterfall shows. A glimpse lists roots only.
+  const rootName = glimpse ? null : openRoot(page)
+  // A Task heads its own waterfall, whose header states its details: selecting it while
+  // its own waterfall shows opens no details. Without a waterfall, as when Coral returns
+  // no history for the link, the details state that.
+  const railSelected =
+    selected !== null && isTaskName(selected) && rootName === selected ? null : selected
   // Every detail panel names its own record, so it holds the controls of the details.
   const ownHeader = !page.unavailable && Boolean(page.detail)
   // A request review narrows the details to one decision; name it apart from a record glimpse.
@@ -503,14 +511,6 @@ export function Activity({
   useLayoutEffect(() => {
     if (selected && detailsRef.current) detailsRef.current.scrollTop = 0
   }, [selected])
-  const glimpse = more !== undefined
-  // A glimpse never loads more, and lists only the latest roots a live update merged in.
-  const roots = useMemo(
-    () => (more ? page.rows.slice(0, more.roots) : page.rows),
-    [more, page.rows],
-  )
-  // The top-level record whose waterfall shows. A glimpse lists roots only.
-  const rootName = glimpse ? null : openRoot(page)
   // The drawer is open while the address names a record, or the Task or Run it sits under.
   const drawerName = glimpse ? null : (rootName ?? selected)
   // The one a closing drawer shows. The drawer stays closed while the address catches up.
@@ -701,8 +701,7 @@ export function Activity({
     drawerOpen,
     drawerName,
     leaving,
-    taskHref: (name: string) =>
-      TASK_NAME.test(name) ? nav.rootHref(name, true) : nav.rootHref(name),
+    taskHref: (name: string) => (isTaskName(name) ? nav.rootHref(name, true) : nav.rootHref(name)),
   }
   const latest = useRef(now)
   useLayoutEffect(() => {
@@ -1091,7 +1090,7 @@ export function Activity({
   // comment, a payload you inspect expanded, a pending navigation or decision, or a lost
   // connection. 'done' rests on the record shown. Only the newest activity follows while
   // the details are closed.
-  const follow = ((): FollowStep | 'done' | 'blocked' | null => {
+  const follow = ((): FollowOutcome => {
     if (!following || glimpse || closing !== null || guarded || inspecting || !connected)
       return null
     // A Task shows in its header, as a record shows in the details: live mode follows from it.
@@ -1321,9 +1320,8 @@ export function Activity({
     }),
     [rootName, rootTemplate, taskTemplate, glimpse, drawerOpen],
   )
-  const listed = useMemo(() => listedRows(page, roots), [page, roots])
   // Top-level records sit under the UTC day they started.
-  const tableRows = activityDays(listed).map(({ day, key, rows: dayRows }) => {
+  const tableRows = activityDays(roots).map(({ day, key, rows: dayRows }) => {
     const label = dayLabel(day)
     return (
       <Table.Group
@@ -1342,7 +1340,7 @@ export function Activity({
       </Table.Group>
     )
   })
-  const shownCount = filtered ? listed.length : loadable?.count
+  const shownCount = filtered ? roots.length : loadable?.count
   const providers = useContext(ProviderMarksContext)
   // The open root, when the loaded list does not hold it.
   // A filtered list holds only what matches, so it adds no row for the open record.
@@ -1424,7 +1422,7 @@ export function Activity({
           {loadable?.newer && <LoadRecords control={loadable.newer} direction="newer" />}
           {tableRows}
           {loadable?.older && <LoadRecords control={loadable.older} direction="older" />}
-          {filtered && !listed.length && !page.listUnavailable && !page.anchorUnavailable && (
+          {filtered && !roots.length && !page.listUnavailable && !page.anchorUnavailable && (
             <Table.Status>
               <EmptyPage
                 fullSize={false}
@@ -1444,10 +1442,10 @@ export function Activity({
                   archived
                     ? restoreFirst(archived, 'start new runs')
                     : connect
-                      ? 'Connect an MCP client to this workspace. Its calls show here.'
+                      ? 'Connect an MCP client to this workspace to see its activity here.'
                       : page.agent
-                        ? "The agent's calls show here."
-                        : 'Your calls show here.'
+                        ? "This agent's activity will appear here."
+                        : 'Your activity will appear here.'
                 }
                 action={connect && <CopyMcpEndpoint {...connect} />}
               />
@@ -1472,7 +1470,7 @@ export function Activity({
                   icon={outside.kind === 'task' ? undefined : outsideIcon}
                   metadata={
                     <>
-                      <span>Outside this workspace or page:</span>
+                      <span>From another workspace or page:</span>
                       {/* This row sits outside every day group, so it names its own day. */}
                       <span>{dayLabel(utcDay(outside.startedAt))}</span>
                     </>
@@ -1491,11 +1489,16 @@ export function Activity({
           )}
         </Table.Body>
       </Table.Container>
-      {more && (page.hasAfter || page.rows.length > roots.length) && (
+      {!page.listUnavailable && (
         <div className={styles.filters}>
-          <Button.InternalLink to={more.to} variant="bare" size="x-small">
-            {more.label}
-          </Button.InternalLink>
+          {more && (page.hasAfter || page.rows.length > roots.length) && (
+            <Button.InternalLink to={more.to} variant="bare" size="x-small">
+              {more.label}
+            </Button.InternalLink>
+          )}
+          <Typography.BodySmall variant="secondary">
+            History expires after 30 days without activity.
+          </Typography.BodySmall>
         </div>
       )}
     </div>
@@ -1542,16 +1545,9 @@ export function Activity({
     </div>
   )
   const recordDetail = <ActivityDetail key={selected} page={page} />
-  const indexOfExecution = (name: string) =>
-    stops.findIndex(
-      (stop) =>
-        stop.kind === 'record' &&
-        (stop.row.kind === 'invocation' || stop.row.kind === 'output') &&
-        stop.row.name === name,
-    )
   const detailContents = page.unavailable ? (
     <div className={drawerStyles.inset}>
-      <Typography.Body>This history is unavailable.</Typography.Body>
+      <Typography.Body>Couldn't load activity details.</Typography.Body>
     </div>
   ) : runContext ? (
     // Records of one Run share their split size and accepted program.
@@ -1560,13 +1556,7 @@ export function Activity({
       context={runContext}
       locatable={page.detail?.kind === 'run'}
       selectedRow={page.selectedRow}
-      position={orderedRecordPosition(page, page.selectedRow)}
       panes={narrow ? 'stacked' : 'beside'}
-      compareRecords={(from, to) => {
-        const before = indexOfExecution(from)
-        const after = indexOfExecution(to)
-        return before < 0 || after < 0 ? 0 : after - before
-      }}
       close={railControls}
     >
       {recordDetail}
@@ -1583,7 +1573,7 @@ export function Activity({
           <div className={styles.toolbar}>
             {live && !live.connected && (
               <Typography.BodySmall role="status">
-                Activity is unavailable. Reconnecting…
+                Connection lost. Reconnecting to live activity…
               </Typography.BodySmall>
             )}
           </div>
@@ -1602,12 +1592,14 @@ export function Activity({
                 />
               )}
             </div>
-            {page.listUnavailable && <Typography.Body>This list is unavailable.</Typography.Body>}
+            {page.listUnavailable && (
+              <Typography.Body>Couldn't load activity. Try refreshing the page.</Typography.Body>
+            )}
             {page.anchorUnavailable && (
               <Typography.Body>
-                This page is unavailable.{' '}
+                Couldn't load this page.{' '}
                 <Link to={nav.href({ before: null, after: null, anchor: null })}>
-                  Open the first page.
+                  Return to the first page.
                 </Link>
               </Typography.Body>
             )}

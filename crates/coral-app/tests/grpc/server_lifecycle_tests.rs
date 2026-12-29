@@ -657,8 +657,9 @@ fn cloud_and_license_conflict_or_cloud_origin_refusal_stops_startup_before_servi
                 "{error:?}"
             );
 
-            // Cold-boot + shutdown flush verification against a disposable mock Control Plane.
-            let cp = MockServer::start().await;
+            // A pooled server can still answer the next boot's sync after drop.
+            // Give this test its own listener so dropping it stops the Control Plane.
+            let cp = MockServer::builder().start().await;
             let expected_auth = format!("Bearer {TOKEN_VALUE}");
             let pushed_counts: Arc<Mutex<Vec<i64>>> = Arc::new(Mutex::new(Vec::new()));
             let pushed_capture = Arc::clone(&pushed_counts);
@@ -675,7 +676,7 @@ fn cloud_and_license_conflict_or_cloud_origin_refusal_stops_startup_before_servi
                         }
                     }
                     ResponseTemplate::new(200).set_body_json(json!({
-                        "plan": "enterprise",
+                        "edition": "enterprise",
                         "features": ["external-secret-stores"],
                         "executionsPausedReason": null
                     }))
@@ -746,7 +747,7 @@ fn cloud_and_license_conflict_or_cloud_origin_refusal_stops_startup_before_servi
             );
 
             // Drop `cp` so the Control Plane is unreachable and verify a cold restart
-            // boots with cached Enterprise features from `cloud_state`.
+            // boots with cached Enterprise features from `cloud_grant`.
             drop(cp);
             let restarted = ServerBuilder::new()
                 .with_config_dir(cloud_dir.path())
@@ -775,13 +776,13 @@ fn cloud_and_license_conflict_or_cloud_origin_refusal_stops_startup_before_servi
                 Some(EnterpriseFeatureState::Enabled as i32)
             );
 
-            // Persist `spend_limit_reached` in `cloud_state` and verify cold restart projects
+            // Persist `spend_limit_reached` in `cloud_grant` and verify cold restart projects
             // the cached pause state on `GetEdition` while Reef `WorkspaceService` stays live.
             {
                 let db = restarted.database();
                 let mut tx = db.begin().await.unwrap();
                 tx.execute_sql(
-                    "UPDATE cloud_state SET executions_paused_reason = 'spend_limit_reached' WHERE singleton = 1",
+                    "UPDATE cloud_grant SET executions_paused_reason = 'spend_limit_reached' WHERE singleton = 1",
                     sea_query::Values(Vec::new()),
                 )
                 .await

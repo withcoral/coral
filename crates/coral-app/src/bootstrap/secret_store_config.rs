@@ -114,45 +114,52 @@ fn with_core_kinds(kinds: &SecretStoreKinds, read: EnvReader) -> SecretStoreKind
 
 /// Every environment variable config names: the value of each key that ends
 /// in `_env`, by convention, one string or a list of them.
-fn named_variables(config: &str) -> Result<NamedVariables, AppError> {
-    fn walk(value: &toml::Value, path: &str, named: &mut Vec<(String, String)>) {
-        match value {
-            toml::Value::Table(table) => {
-                for (key, value) in table {
-                    let path = if path.is_empty() {
-                        key.clone()
-                    } else {
-                        format!("{path}.{key}")
-                    };
-                    if key.ends_with("_env") {
-                        let variables = match value {
-                            toml::Value::Array(values) => values.iter().collect(),
-                            value => vec![value],
-                        };
-                        named.extend(
-                            variables
-                                .into_iter()
-                                .filter_map(toml::Value::as_str)
-                                .map(|name| (path.clone(), name.trim().to_owned())),
-                        );
-                    } else {
-                        walk(value, &path, named);
+pub(super) fn named_variables(table: &toml::de::DeTable<'_>) -> NamedVariables {
+    use toml::de::DeValue;
+
+    fn walk_table(table: &toml::de::DeTable<'_>, path: &str, named: &mut Vec<(String, String)>) {
+        for (key, value) in table {
+            let key: &str = key.get_ref();
+            let path = if path.is_empty() {
+                key.to_owned()
+            } else {
+                format!("{path}.{key}")
+            };
+            if key.ends_with("_env") {
+                match value.get_ref() {
+                    DeValue::String(name) => {
+                        named.push((path, name.trim().to_owned()));
                     }
+                    DeValue::Array(values) => {
+                        for item in values {
+                            if let DeValue::String(name) = item.get_ref() {
+                                named.push((path.clone(), name.trim().to_owned()));
+                            }
+                        }
+                    }
+                    _ => {}
                 }
+            } else {
+                walk_value(value.get_ref(), &path, named);
             }
-            toml::Value::Array(values) => {
+        }
+    }
+
+    fn walk_value(value: &DeValue<'_>, path: &str, named: &mut Vec<(String, String)>) {
+        match value {
+            DeValue::Table(table) => walk_table(table, path, named),
+            DeValue::Array(values) => {
                 for (index, value) in values.iter().enumerate() {
-                    walk(value, &format!("{path}[{index}]"), named);
+                    walk_value(value.get_ref(), &format!("{path}[{index}]"), named);
                 }
             }
             _ => {}
         }
     }
-    let config: toml::Table =
-        toml::from_str(config).map_err(|_error| invalid("the file is not a TOML table"))?;
+
     let mut named = Vec::new();
-    walk(&toml::Value::Table(config), "", &mut named);
-    Ok(NamedVariables::new(named))
+    walk_table(table, "", &mut named);
+    NamedVariables::new(named)
 }
 
 fn entries<'a>(
@@ -191,14 +198,14 @@ pub(super) struct SecretStoreDefinitions {
 }
 
 impl SecretStoreDefinitions {
-    /// Checks each store's settings without reading the environment. `config`
-    /// is the whole file, and `raw` its `[[secret_stores]]` entries.
+    /// Checks each store's settings without reading the environment. `named`
+    /// holds the `*_env` variables collected from the already-parsed document,
+    /// and `raw` its `[[secret_stores]]` entries.
     pub(super) fn validate(
-        config: &str,
+        named: NamedVariables,
         raw: Vec<toml::Value>,
         kinds: &SecretStoreKinds,
     ) -> Result<Self, AppError> {
-        let named = named_variables(config)?;
         // Validation reads no variable.
         let checked = with_core_kinds(kinds, Arc::new(|_: &str| Ok(None)));
         entries(&named, &raw, &checked)?;
@@ -377,6 +384,24 @@ mod tests {
                 "listeners.run_executor.token_env",
             ),
             (
+                "[listeners.mcp]\npublic_url = 'https://mcp.example.test'\n\
+                 [listeners.auth]\npublic_url = 'https://auth.example.test'\n\
+                 [auth.session]\nsigning_key_file = 'session.key'\n\
+                 [auth.provider]\nmode = 'built-in'\n\
+                 [auth.provisioning]\nmode = 'test-directory'\ntoken_env = ' MYCO_PROV '\n"
+                    .to_owned(),
+                "auth.provisioning.token_env",
+            ),
+            (
+                "[listeners.mcp]\npublic_url = 'https://mcp.example.test'\n\
+                 [listeners.auth]\npublic_url = 'https://auth.example.test'\n\
+                 [auth.session]\nsigning_key_file = 'session.key'\n\
+                 [auth.provider]\nmode = 'built-in'\n\
+                 [auth.provisioning]\nmode = 'test-directory'\ntoken_env = ['OTHER_PROV', 'MYCO_PROV']\n"
+                    .to_owned(),
+                "auth.provisioning.token_env",
+            ),
+            (
                 store("vault").replace("'SECRET'", "'MYCO_SECRET'"),
                 "secret_stores[0].secret_env",
             ),
@@ -396,7 +421,13 @@ mod tests {
             );
         }
         validate(&format!(
-            "[credentials]\nkey_env = 'OTHER_KEY'\n{}{env_store}",
+            "[credentials]\nkey_env = 'OTHER_KEY'\n\
+             [listeners.mcp]\npublic_url = 'https://mcp.example.test'\n\
+             [listeners.auth]\npublic_url = 'https://auth.example.test'\n\
+             [auth.session]\nsigning_key_file = 'session.key'\n\
+             [auth.provider]\nmode = 'built-in'\n\
+             [auth.provisioning]\nmode = 'test-directory'\ntoken_env = 'OTHER_PROV'\n\
+             {}{env_store}",
             store("vault")
         ))
         .expect("no named variable is under the prefix");

@@ -40,6 +40,7 @@ tracing.workspace = true
 unicode-id-start.workspace = true
 
 [dev-dependencies]
+coral-run-executor = { workspace = true, features = ["test-support"] }
 coral-workspace = { workspace = true, features = ["test-fixtures"] }
 coral-tools = { workspace = true, features = ["test-fixtures"] }
 coral-outbound.workspace = true
@@ -51,4 +52,3 @@ opentelemetry_sdk.workspace = true
 tempfile.workspace = true
 coral-test-support.workspace = true
 tracing-subscriber.workspace = true
-wiremock.workspace = true

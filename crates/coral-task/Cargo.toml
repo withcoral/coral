@@ -10,8 +10,9 @@ publish = false
 workspace = true
 
 [features]
-# Writes the `save` and `delete` Attempts Task history keeps from before
-# agents saved from Programs, for other crates' tests of retained history.
+# Writes the `search`, `describe`, `save`, and `delete` Attempts Task history
+# keeps from before agents discovered and saved from Programs, for other crates'
+# tests of retained history.
 test-fixtures = []
 
 [dependencies]
@@ -33,15 +34,19 @@ uuid.workspace = true
 
 [dev-dependencies]
 coral-run = { workspace = true, features = ["test-support"] }
+coral-run-executor = { workspace = true, features = ["test-support"] }
 coral-tools = { workspace = true, features = ["test-fixtures"] }
 coral-workspace = { workspace = true, features = ["test-fixtures"] }
 coral-administration.workspace = true
+coral-credentials.workspace = true
 coral-outbound.workspace = true
 coral-catalog.workspace = true
-coral-policy.workspace = true
+coral-policy = { workspace = true, features = ["test-fixtures"] }
 coral-provider = { workspace = true, features = ["test-fixtures"] }
 coral-search = { workspace = true, features = ["test-fixtures"] }
+coral-telemetry = { workspace = true, features = ["test-support"] }
 coral-test-support.workspace = true
+tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true

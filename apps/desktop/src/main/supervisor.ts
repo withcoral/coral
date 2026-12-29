@@ -1,8 +1,9 @@
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
-import { readDatabase } from './database'
-import { readSearch } from './search'
+import { parseDatabase, type Database } from './database'
+import { readDesktopFile } from './desktop-file'
+import { parseSearch, type Search } from './search'
 import { PortInUseError, resolvePorts, type PersistedListener, type Ports } from './ports'
 import type { Launcher, ManagedProcess, ProcessExit } from './process'
 import {
@@ -210,10 +211,13 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     }
   }
 
-  async function startRuntime(ports: Ports, signal: AbortSignal) {
+  async function startRuntime(
+    ports: Ports,
+    database: Database,
+    search: Search,
+    signal: AbortSignal,
+  ) {
     const stateDir = join(options.dataDir, 'runtime')
-    const database = await readDatabase(join(options.dataDir, 'desktop.json'))
-    const search = await readSearch(join(options.dataDir, 'desktop.json'))
     await writeRuntimeConfig(stateDir, ports, database, search, options.checkUpdates)
     const deadline = Date.now() + options.readinessTimeoutMs
     for (;;) {
@@ -259,8 +263,12 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
     // The last launch's processes may still hold the ports.
     await teardown
     if (from === 'runtime' || !ports) {
+      const desktopFile = join(options.dataDir, 'desktop.json')
+      const sections = await readDesktopFile(desktopFile)
+      const database = parseDatabase(desktopFile, sections)
+      const search = parseSearch(desktopFile, sections)
       try {
-        ports = await resolvePorts(join(options.dataDir, 'desktop.json'), { replace: replacePort })
+        ports = await resolvePorts(desktopFile, { replace: replacePort, sections })
       } catch (error) {
         if (error instanceof PortInUseError)
           throw new SupervisorError({
@@ -270,7 +278,7 @@ export function createSupervisor(options: SupervisorOptions): Supervisor {
           })
         throw error
       }
-      await startRuntime(ports, signal)
+      await startRuntime(ports, database, search, signal)
     }
 
     const reef = launch('reef', options.reef, reefEnv(ports), signal)

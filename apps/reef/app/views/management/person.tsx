@@ -36,7 +36,7 @@ export function Person({
   const name = personName(
     person,
     currentUser,
-    emailColumn && !person.local && !person.name ? '(no name)' : undefined,
+    emailColumn && !person.local && !person.name ? 'No name' : undefined,
   )
   const showEmail = !emailColumn && Boolean(person.name && person.email)
   if (compact) {

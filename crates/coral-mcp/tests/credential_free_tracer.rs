@@ -275,27 +275,27 @@ impl Tracer {
             .await
             .expect("provision the local User");
         let tasks = TaskModule::new(db.clone(), workspaces.clone()).with_clock(clock.clone());
-        let providers = ProviderModule::with_running_catalog(
-            DestinationPolicy::default().with_loopback(coral_outbound::NetworkAccess::HttpAndHttps),
-            db.clone(),
-            workspaces.clone(),
-        );
+        let loopback =
+            DestinationPolicy::default().with_loopback(coral_outbound::NetworkAccess::HttpAndHttps);
+        let providers =
+            ProviderModule::with_running_catalog(loopback, db.clone(), workspaces.clone());
         let policies = ToolPolicyModule::new(db.clone(), workspaces.clone());
-        let private_tools = PrivateToolModule::new(
+        let compiler = coral_run_executor::testing::LazyTestCompiler::client();
+        let private_tools = PrivateToolModule::with_compiler_client(
             db.clone(),
             workspaces.clone(),
-            coral_run::IsolateLimits::default(),
+            compiler.clone(),
             coral_test_support::TEST_COMPILATION_TIMEOUT,
         )
-        .expect("start Private Tool compiler")
         .with_clock(clock.clone());
-        let runs = RunModule::new(
-            DestinationPolicy::default().with_loopback(coral_outbound::NetworkAccess::HttpAndHttps),
+        let runs = RunModule::with_compiler_client(
+            coral_run::RunOutbound::new(loopback),
             db.clone(),
             workspaces.clone(),
             providers.clone(),
             coral_run::RuntimeLimits::default()
                 .with_compilation_timeout(coral_test_support::TEST_COMPILATION_TIMEOUT),
+            compiler,
             coral_run::CoralInstanceId::generate(),
         )
         .expect("start real Program runtime")
@@ -371,7 +371,7 @@ impl Tracer {
             )
             .await
             .expect("register tracer Agent");
-        let commands = coral_task::TaskCommands::new(tasks.clone(), search.clone(), runs.clone());
+        let commands = coral_task::TaskCommands::new(tasks.clone(), runs.clone());
         let modules = McpModules::new(
             workspaces.clone(),
             tasks.clone(),
@@ -1968,16 +1968,94 @@ async fn the_exec_example_type_checks_and_reads_a_real_search() {
     }
     // The search finds `createPullRequest`, whose line names its body type
     // without showing it. So the example reads that declaration by its path,
-    // and every path it read exists.
+    // and every path it read exists. It keeps the Tool's description beside the
+    // declaration, because only the description can hold rules for an input.
     let declarations = found["declarations"].as_array().expect("declarations");
     assert!(
-        declarations
-            .iter()
-            .filter_map(Value::as_str)
-            .any(|declaration| declaration.contains("type PostPullsBodyInput =")),
+        declarations.iter().any(|tool| {
+            let field = |index: usize| tool[index].as_str().unwrap_or_default();
+            field(0).starts_with("coral.providers.acme_code.")
+                && field(1) == "Create a pull request"
+                && field(2).contains("type PostPullsBodyInput =")
+        }),
         "{found}"
     );
     assert_eq!(found["missing"], json!([]), "{found}");
+}
+
+// Catches: an `exec` field that skips the rolling-upgrade shortening, or a
+// refused one that still creates a Task or an Interaction. The shortening
+// itself is tested beside `parse_exec_intent`.
+#[tokio::test]
+async fn exec_stores_a_long_goal_and_intent_shortened_and_refuses_past_200_chars() {
+    let tracer = Tracer::start().await;
+    let session = RawSession::open(&tracer.endpoint(), protocol_window_ends().1).await;
+    let tasks = TaskModule::new(tracer.database.database(), tracer.workspaces.clone());
+    let principal = coral_workspace::AuthenticatedPrincipal::user(tracer.local_user.clone());
+
+    let started = session
+        .tool(
+            "exec",
+            json!({
+                "goal": "g".repeat(200), "intent": "i".repeat(120),
+                "program": "return 1;", "wait_ms": 0
+            }),
+        )
+        .await;
+    let task_id = started
+        .pointer("/structuredContent/task_id")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("the first exec names its Task: {started}"));
+    let continued = session
+        .tool(
+            "exec",
+            json!({
+                "task_id": task_id, "intent": "c".repeat(120),
+                "program": "return 2;", "wait_ms": 0
+            }),
+        )
+        .await;
+    assert_ne!(continued.get("isError"), Some(&json!(true)), "{continued}");
+
+    let too_long = "🪸".repeat(201);
+    for arguments in [
+        json!({"goal": too_long, "intent": "Valid intent", "program": "return 1;"}),
+        json!({"task_id": task_id, "intent": too_long, "program": "return 1;"}),
+    ] {
+        let error = session
+            .result(
+                "tools/call",
+                json!({"name": "exec", "arguments": arguments}),
+            )
+            .await
+            .expect_err("rejected past 200 chars");
+        assert_eq!(error.get("code"), Some(&json!(-32602)), "{error:?}");
+    }
+
+    let shortened = |character: &str| format!("{}…", character.repeat(79));
+    let listed = tasks
+        .list(&principal, &tracer.workspace_a)
+        .await
+        .expect("list Tasks");
+    assert_eq!(
+        listed
+            .iter()
+            .map(|task| task.intent().as_str())
+            .collect::<Vec<_>>(),
+        [shortened("g")]
+    );
+    let task_id = coral_task::TaskId::parse(task_id).expect("valid TaskId");
+    let history = tasks
+        .interactions(&principal, &tracer.workspace_a, &task_id, None, 10)
+        .await
+        .expect("list interactions");
+    assert_eq!(
+        history
+            .iter()
+            .map(|entry| entry.intent.as_str())
+            .collect::<Vec<_>>(),
+        [shortened("i"), shortened("c")]
+    );
 }
 
 /// A Run Executor disappeared after durable authored output. The Run
@@ -2259,13 +2337,14 @@ async fn start_lost_worker(
                 .with_loopback(coral_outbound::NetworkAccess::HttpAndHttps);
             let providers =
                 ProviderModule::with_running_catalog(policy, database.clone(), workspaces.clone());
-            let runs = RunModule::new(
-                policy,
+            let runs = RunModule::with_compiler_client(
+                coral_run::RunOutbound::new(policy),
                 database.clone(),
                 workspaces,
                 providers,
                 coral_run::RuntimeLimits::default()
                     .with_compilation_timeout(coral_test_support::TEST_COMPILATION_TIMEOUT),
+                coral_run_executor::testing::LazyTestCompiler::client(),
                 coral_run::CoralInstanceId::generate(),
             )
             .expect("the lost worker's own Program runtime");
@@ -3860,4 +3939,67 @@ fn change(
     )
 }
 
-coral_test_support::provider_setup_fixtures!(coral_provider);
+/// Coral's own MCP Adapter speaks 2026-07-28; Coral's upstream MCP client
+/// discovers, materializes, and invokes it directly over that protocol.
+#[tokio::test(flavor = "multi_thread")]
+async fn coral_upstream_discovers_materializes_and_calls_coral_over_2026_07_28() {
+    let tracer = Tracer::start().await;
+    let policy =
+        DestinationPolicy::default().with_loopback(coral_outbound::NetworkAccess::HttpAndHttps);
+    let snapshot = coral_upstream::discover_mcp(
+        policy,
+        &tracer.endpoint(),
+        None,
+        &coral_catalog::ProviderCredentialContract::NONE,
+        &std::collections::BTreeMap::new(),
+    )
+    .await
+    .expect("discover Coral's 2026-07-28 MCP endpoint");
+    assert_eq!(snapshot.server_name().as_deref(), Some("Coral"));
+    let raw: Value = serde_json::from_str(snapshot.as_str()).expect("snapshot JSON");
+    assert_eq!(raw.get("protocolVersion"), Some(&json!("2026-07-28")));
+
+    let coral_catalog::MaterializationOutcome::Ready(prepared) = coral_catalog::materialize(
+        policy,
+        &coral_catalog::ProviderSetupInput::from(snapshot),
+        &[],
+    ) else {
+        panic!("Coral's 2026-07-28 catalog must materialize");
+    };
+    let exec_tool = prepared
+        .tools()
+        .iter()
+        .find(|tool| tool.key().as_str() == "exec")
+        .expect("exec tool");
+    assert_eq!(
+        exec_tool.availability(),
+        coral_catalog::ToolAvailability::Available
+    );
+
+    let dispatch = coral_upstream::ReadyMcpDispatch::plan(
+        exec_tool,
+        &json!({
+            "goal": "Coral to Coral smoke test",
+            "intent": "Compute 2 + 2",
+            "program": "return 2 + 2;"
+        }),
+        "coral_peer",
+        Arc::new(coral_upstream::McpResources::default()),
+        coral_value::ValueLimits::default(),
+    )
+    .expect("plan exec dispatch");
+    let outcome = coral_upstream::McpUpstream::new(policy)
+        .expect("upstream client")
+        .send(dispatch)
+        .await
+        .expect("invoke exec over 2026-07-28");
+    let structured = outcome
+        .tool_result()
+        .pointer("/data/structuredContent")
+        .expect("structuredContent");
+    assert_eq!(structured.get("state"), Some(&json!("succeeded")));
+    assert_eq!(
+        structured.get("final_value"),
+        Some(&json!({"kind": "value", "value": 4}))
+    );
+}

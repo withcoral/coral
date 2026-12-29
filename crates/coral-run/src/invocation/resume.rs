@@ -54,7 +54,7 @@ impl ToolInvoker {
     }
 
     /// A `dispatching` Perform whose body runs on the Run Executor still:
-    /// its `Complete` ends it as one in process would.
+    /// its `Complete` ends it as any other permitted Perform.
     pub(crate) fn resumed_perform(
         &self,
         row: &StreamInvocation,

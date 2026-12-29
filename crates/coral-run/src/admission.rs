@@ -9,7 +9,7 @@ use coral_catalog::SEARCH_PATHS_MAX;
 use coral_db::Transaction;
 use coral_telemetry::safe;
 use coral_tools::{AuthoredToolPath, LinkedToolSelection};
-use coral_v8::{BuiltinTools, CompileFailure};
+use coral_v8::{BuiltinTools, CompileFailure, CompilerUnavailable};
 use coral_workspace::{AuthenticatedPrincipal, Principal, WorkspaceId};
 use tokio::time::timeout_at;
 
@@ -28,6 +28,11 @@ use crate::{
 /// The most candidate Call Paths admission checks, as Private Tool typing
 /// bounds them. A Program that names more has its paths checked when called.
 const TOOL_CHECK_MAX_PATHS: usize = 128;
+
+/// The most unknown literal Call Paths admission looks up for suggestions
+/// within the compilation deadline and 4 KiB diagnostic budget.
+const UNKNOWN_PATH_SUGGESTIONS_MAX: usize = 10;
+const _: () = assert!(UNKNOWN_PATH_SUGGESTIONS_MAX <= SEARCH_PATHS_MAX);
 
 /// The source that names a linked Tool: the submitted Program, or a
 /// linked Private or Shared Tool.
@@ -135,7 +140,7 @@ impl RunModule {
     ///
     /// # Errors
     ///
-    /// Returns input, authority, compilation, package-limit, clock, worker, or
+    /// Returns input, authority, compilation, package-limit, worker, or
     /// persistence errors, and [`Error::ShuttingDown`] once the process is
     /// shutting down. Preparation and transactional rejection create no Run.
     /// A commit or post-commit launch error does not prove acceptance was undone.
@@ -146,7 +151,7 @@ impl RunModule {
         submission: RunSubmission,
     ) -> Result<RunUpdate, Error> {
         let prepared = self.prepare(actor, workspace_id, submission).await?;
-        let mut transaction = self.database.begin().await?;
+        let mut transaction = self.shared.database.begin().await?;
         let staged = self
             .accept_in_transaction(&mut transaction, prepared)
             .await?;
@@ -167,8 +172,9 @@ impl RunModule {
     ) -> Result<PreparedRun, Error> {
         self.admission.check()?;
         self.check_cloud_unpaused()?;
-        self.workspaces
-            .check_run_admission(actor, workspace_id, coral_db::UnixNanos::new(self.now()?))
+        self.shared
+            .workspaces
+            .check_run_admission(actor, workspace_id, coral_db::UnixNanos::new(self.now()))
             .await?;
         let (package, linked) = self
             .compile_submission(actor, workspace_id, submission.source())
@@ -207,16 +213,17 @@ impl RunModule {
         let actor = &actor;
         let workspace_id = &workspace_id;
         let authority = self
+            .shared
             .workspaces
             .check_run_admission_in_transaction(
                 transaction,
                 actor,
                 workspace_id,
-                coral_db::UnixNanos::new(self.now()?),
+                coral_db::UnixNanos::new(self.now()),
             )
             .await?;
         hold_linked_sources(transaction, workspace_id, actor, &linked).await?;
-        let accepted_at_unix_nanos = self.now()?;
+        let accepted_at_unix_nanos = self.now();
         authority.require_current_at(coral_db::UnixNanos::new(accepted_at_unix_nanos))?;
         // The primary key proves the identifier unused: a conflict writes
         // nothing, and the next attempt draws fresh words.
@@ -285,7 +292,7 @@ impl RunModule {
     /// # Errors
     /// Returns an error if durable acceptance cannot be read; never undoes acceptance.
     pub async fn launch(&self, staged: StagedRun) -> Result<RunUpdate, Error> {
-        let mut transaction = self.database.begin_read_snapshot().await?;
+        let mut transaction = self.shared.database.begin_read_snapshot().await?;
         run_repository::find_exact_in_transaction(
             &mut transaction,
             &staged.run.workspace_id,
@@ -458,7 +465,7 @@ impl RunModule {
             .iter()
             .map(|reference| reference.path.clone())
             .collect::<Vec<_>>();
-        let mut transaction = self.database.begin_read_snapshot().await?;
+        let mut transaction = self.shared.database.begin_read_snapshot().await?;
         let mut level = roots;
         let mut snapshots = BTreeMap::new();
         let mut dependencies = BTreeMap::new();
@@ -629,8 +636,8 @@ impl RunModule {
         compilation_deadline: Instant,
     ) -> Error {
         let search = coral_search::UniversalSearchModule::new(
-            self.database.clone(),
-            self.workspaces.clone(),
+            self.shared.database.clone(),
+            self.shared.workspaces.clone(),
         );
         let mut named = Vec::<&coral_v8::UnknownToolCall>::new();
         for call in unknown {
@@ -687,8 +694,8 @@ impl RunModule {
         let source_name = pending.source.name();
         let call_path = pending.path.call_path();
         let search = coral_search::UniversalSearchModule::new(
-            self.database.clone(),
-            self.workspaces.clone(),
+            self.shared.database.clone(),
+            self.shared.workspaces.clone(),
         );
         let suggestions = timeout_at(
             compilation_deadline.into(),
@@ -718,7 +725,7 @@ impl RunModule {
     /// a Tool this version cannot perform fails when called, as
     /// `tool_unavailable`, and not as a missing member.
     async fn builtin_tools(&self, workspace_id: &WorkspaceId) -> Result<BuiltinTools, Error> {
-        let mut transaction = self.database.begin_read_snapshot().await?;
+        let mut transaction = self.shared.database.begin_read_snapshot().await?;
         let paths =
             coral_provider::builtin_tool_paths_in_transaction(&mut transaction, workspace_id)
                 .await?;
@@ -734,15 +741,15 @@ impl RunModule {
         workspace_id: &WorkspaceId,
         call_paths: &[String],
     ) -> Result<Vec<String>, Error> {
-        let mut transaction = self.database.begin_read_snapshot().await?;
-        let now = self.now()?;
+        let mut transaction = self.shared.database.begin_read_snapshot().await?;
+        let now = self.now();
         let mut callable = Vec::new();
         for call_path in call_paths {
             if coral_provider::resolves_invocation_tool_in_snapshot(
                 &mut transaction,
                 workspace_id,
                 coral_provider::InvocationCaller::new(
-                    &self.workspaces,
+                    &self.shared.workspaces,
                     actor,
                     coral_db::UnixNanos::new(now),
                 ),
@@ -807,9 +814,9 @@ async fn hold_linked_sources(
     }
 }
 
-/// The nearest Discoverable Call Paths to the first [`SEARCH_PATHS_MAX`]
-/// unknown paths, by path, from one lookup. Discovery is advice: a failed
-/// lookup suggests nothing.
+/// The nearest Discoverable Call Paths to the first
+/// [`UNKNOWN_PATH_SUGGESTIONS_MAX`] unknown paths, by path, from one lookup.
+/// Discovery is advice: a failed lookup suggests nothing.
 async fn unknown_path_suggestions<'a>(
     search: &coral_search::UniversalSearchModule,
     actor: &AuthenticatedPrincipal,
@@ -818,7 +825,7 @@ async fn unknown_path_suggestions<'a>(
 ) -> HashMap<String, Vec<String>> {
     let paths = unknown
         .filter(|path| path.len() <= coral_catalog::SEARCH_PATH_MAX_BYTES)
-        .take(SEARCH_PATHS_MAX)
+        .take(UNKNOWN_PATH_SUGGESTIONS_MAX)
         .map(str::to_owned)
         .collect::<Vec<_>>();
     let Ok(paths) = coral_search::ExactPaths::new(paths, Vec::new()) else {
@@ -835,12 +842,7 @@ async fn unknown_path_suggestions<'a>(
         Ok(coral_search::Discovery::Exact(lookup)) => lookup
             .missing()
             .iter()
-            .map(|missing| {
-                (
-                    missing.call_path().to_owned(),
-                    missing.suggestions().to_vec(),
-                )
-            })
+            .map(|missing| (missing.call_path.clone(), missing.suggestions.clone()))
             .collect(),
         Ok(coral_search::Discovery::Page(_)) | Err(_) => HashMap::new(),
     }
@@ -850,11 +852,11 @@ async fn unknown_path_suggestions<'a>(
 fn domain_error(failure: CompileFailure) -> Error {
     match failure {
         CompileFailure::Rejected(message) => Error::ProgramAdmission(message),
-        CompileFailure::Busy => Error::CompilerBusy,
         CompileFailure::TimedOut => Error::CompilationTimedOut,
-        CompileFailure::Stopped => Error::ProgramWorkerStopped,
-        CompileFailure::NoCompiler => Error::CompilerUnavailable,
-        CompileFailure::Failed(kind) => {
+        CompileFailure::Unavailable(CompilerUnavailable::Busy) => Error::CompilerBusy,
+        CompileFailure::Unavailable(CompilerUnavailable::Stopped) => Error::ProgramWorkerStopped,
+        CompileFailure::Unavailable(CompilerUnavailable::NoCompiler) => Error::CompilerUnavailable,
+        CompileFailure::Unavailable(CompilerUnavailable::Failed(kind)) => {
             tracing::warn!(
                 error.type = safe::kind(kind),
                 "Program compiler failed; the caller sees an internal failure"

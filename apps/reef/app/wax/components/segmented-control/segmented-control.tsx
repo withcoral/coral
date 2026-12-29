@@ -1,4 +1,4 @@
-import { useRef, type KeyboardEvent } from 'react'
+import { useRef, type KeyboardEvent, type ReactNode } from 'react'
 
 import { Icon, type IconName } from '@/wax/components/icon'
 import { Tooltip } from '@/wax/components/tooltip'
@@ -9,6 +9,8 @@ export interface SegmentedOption<Value extends string> {
   value: Value
   /** The segment's text, or its accessible name and tooltip when it has an icon. */
   label: string
+  /** Non-interactive detail after a visible label, included in the accessible name. */
+  suffix?: ReactNode
   /** Shows the icon in place of the label, or before it with `withLabel`. */
   icon?: IconName
   /** Shows the label beside the icon, for a segment the icon alone cannot name. */
@@ -34,6 +36,8 @@ export type SegmentedControlProps<Value extends string> = SegmentedControlName &
   disabled?: boolean
   /** `small` fits a compact table row. */
   size?: 'default' | 'small'
+  /** Divide the available width equally between choices. */
+  fullWidth?: boolean
 }
 
 /**
@@ -49,6 +53,7 @@ export function SegmentedControl<Value extends string>({
   name,
   disabled,
   size = 'default',
+  fullWidth = false,
 }: SegmentedControlProps<Value>) {
   const buttons = useRef(new Map<Value, HTMLButtonElement>())
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -89,7 +94,7 @@ export function SegmentedControl<Value extends string>({
       role="radiogroup"
       aria-label={label}
       aria-labelledby={labelledBy}
-      className={styles.group}
+      className={fullWidth ? styles.fullWidth : styles.group}
       onKeyDown={onKeyDown}
     >
       {name && <input type="hidden" name={name} value={value} />}
@@ -129,6 +134,12 @@ export function SegmentedControl<Value extends string>({
               />
             )}
             {!iconOnly && option.label}
+            {!iconOnly && option.suffix != null && (
+              <>
+                {' '}
+                <span className={styles.suffix}>{option.suffix}</span>
+              </>
+            )}
             {/* A space outside the count's span, so its name reads "Allow 26". */}
             {option.count !== undefined && ' '}
             {option.count !== undefined && (

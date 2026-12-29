@@ -7,11 +7,10 @@ use crate::{
     RetrieverState, RetrieverStatus, SearchHit, SearchPage,
 };
 use coral_catalog::{
-    DeclaredHints, Description, DescriptionAuthoring, MissingPath, PathsResult, SavedDetail,
-    SavedDiagnostic, SavedDiagnosticCategory, SearchOutput, SearchResult, SearchRetriever,
-    SearchRetrieverCoverage, SearchRetrieverState, SearchRetrieverStatus, ToolHints,
+    Description, DescriptionAuthoring, PathsResult, SavedDescription, SavedDetail, SavedDiagnostic,
+    SearchOutput, SearchResult, SearchRetrieverState, SearchRetrieverStatus, ToolHints,
 };
-use coral_tools::{AuthoredToolDiagnostic, AuthoredToolDiagnosticCategory};
+use coral_tools::AuthoredToolDiagnostic;
 use serde_json::{Value, json};
 
 #[cfg(test)]
@@ -51,14 +50,7 @@ pub fn search(page: &SearchPage) -> Value {
 fn paths_result(lookup: &ExactLookup) -> PathsResult {
     PathsResult {
         descriptions: lookup.descriptions().iter().map(description).collect(),
-        missing: lookup
-            .missing()
-            .iter()
-            .map(|missing| MissingPath {
-                call_path: missing.call_path().to_owned(),
-                suggestions: missing.suggestions().to_vec(),
-            })
-            .collect(),
+        missing: lookup.missing().to_vec(),
     }
 }
 
@@ -75,8 +67,7 @@ fn hit(hit: &SearchHit) -> coral_catalog::SearchHit {
         description_snippet: hit.description_snippet().to_owned(),
         hints: tool
             .map(crate::ToolHit::hints)
-            .filter(|hints| *hints != ToolHints::default())
-            .map(DeclaredHints::from),
+            .filter(|hints| *hints != ToolHints::default()),
         approval_required: tool
             .is_some_and(|tool| tool.approval_requirement() == ApprovalRequirement::Required),
         deprecated: tool.is_some_and(crate::ToolHit::deprecated),
@@ -89,25 +80,14 @@ fn retriever_status(status: &RetrieverStatus) -> Option<SearchRetrieverStatus> {
     let state = match status.state() {
         RetrieverState::Partial => SearchRetrieverState::Partial,
         RetrieverState::Error => SearchRetrieverState::Error,
-        RetrieverState::ResultsFound | RetrieverState::Empty | RetrieverState::Skipped => {
+        RetrieverState::ResultsFound | RetrieverState::Empty => {
             return None;
         }
     };
-    let coverage = status.coverage();
     Some(SearchRetrieverStatus {
-        retriever: match status.retriever() {
-            crate::EntityKind::ProviderTool => SearchRetriever::ProviderTool,
-            crate::EntityKind::PrivateTool => SearchRetriever::PrivateTool,
-            crate::EntityKind::SharedTool => SearchRetriever::SharedTool,
-        },
+        retriever: status.retriever(),
         state,
-        coverage: SearchRetrieverCoverage {
-            eligible_units: coverage.eligible_units(),
-            searched_units: coverage.searched_units(),
-            failed_units: coverage.failed_units(),
-            returned_count: coverage.returned_count(),
-            has_more: coverage.has_more(),
-        },
+        coverage: *status.coverage(),
     })
 }
 
@@ -125,42 +105,28 @@ pub fn description(exact: &ExactAuthoringDescription) -> Description {
             deprecated: tool.deprecated(),
             tags: tool.tags().to_vec(),
             guidance: tool.guidance().map(str::to_owned),
-            hints: DeclaredHints::from(tool.hints()),
+            hints: tool.hints(),
             approval_required: tool.approval_requirement() == ApprovalRequirement::Required,
         },
         AuthoringDescription::AuthoredTool(tool) => {
-            let authoring = authoring(exact.authoring());
-            let provider_id = tool.provider_id().to_string();
-            let provider_display_name = tool.provider_display_name().to_owned();
-            // An Authored Tool declares no hints.
-            let hints = DeclaredHints::from(coral_catalog::ToolHints::default());
-            let approval_required = tool.approval_requirement() == ApprovalRequirement::Required;
-            let revision = tool.revision();
-            let detail = exact.authored_tool_detail().map(|detail| SavedDetail {
-                source: detail.source().as_str().to_owned(),
-                diagnostics: detail.diagnostics().iter().map(diagnostic).collect(),
-                diagnostics_truncated: detail.diagnostics_truncated(),
-            });
+            let saved = SavedDescription {
+                authoring: authoring(exact.authoring()),
+                provider_id: tool.provider_id().to_string(),
+                provider_display_name: tool.provider_display_name().to_owned(),
+                // An Authored Tool declares no hints.
+                hints: ToolHints::default(),
+                approval_required: tool.approval_requirement() == ApprovalRequirement::Required,
+                revision: tool.revision(),
+                detail: exact.authored_tool_detail().map(|detail| SavedDetail {
+                    source: detail.source().as_str().to_owned(),
+                    diagnostics: detail.diagnostics().iter().map(diagnostic).collect(),
+                    diagnostics_truncated: detail.diagnostics_truncated(),
+                }),
+            };
             match tool.kind() {
                 // The kind keeps the name retained Task history uses.
-                coral_catalog::AuthoredToolKind::Private => Description::PrivateTool {
-                    authoring,
-                    provider_id,
-                    provider_display_name,
-                    hints,
-                    approval_required,
-                    revision,
-                    detail,
-                },
-                coral_catalog::AuthoredToolKind::Shared => Description::SharedTool {
-                    authoring,
-                    provider_id,
-                    provider_display_name,
-                    hints,
-                    approval_required,
-                    revision,
-                    detail,
-                },
+                coral_catalog::AuthoredToolKind::Private => Description::PrivateTool(saved),
+                coral_catalog::AuthoredToolKind::Shared => Description::SharedTool(saved),
             }
         }
     }
@@ -183,16 +149,5 @@ fn authoring(description: &AuthoringDescription) -> DescriptionAuthoring {
 /// One saved diagnostic as a Program reads it.
 #[must_use]
 pub fn diagnostic(diagnostic: &AuthoredToolDiagnostic) -> SavedDiagnostic {
-    SavedDiagnostic {
-        category: match diagnostic.category() {
-            AuthoredToolDiagnosticCategory::Message => SavedDiagnosticCategory::Message,
-            AuthoredToolDiagnosticCategory::Warning => SavedDiagnosticCategory::Warning,
-            AuthoredToolDiagnosticCategory::Error => SavedDiagnosticCategory::Error,
-            AuthoredToolDiagnosticCategory::Suggestion => SavedDiagnosticCategory::Suggestion,
-        },
-        code: diagnostic.code(),
-        message: diagnostic.message().to_owned(),
-        line: diagnostic.line(),
-        column: diagnostic.column(),
-    }
+    diagnostic.as_saved().clone()
 }

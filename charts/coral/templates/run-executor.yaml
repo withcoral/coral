@@ -51,8 +51,8 @@ spec:
           type: RuntimeDefault
       containers:
         - name: run-executor
-          image: {{ include "coral.image" (list . .Values.coral.image) }}
-          imagePullPolicy: {{ .Values.coral.image.pullPolicy }}
+          image: {{ include "coral.image" (list . .Values.runExecutors.image) }}
+          imagePullPolicy: {{ .Values.runExecutors.image.pullPolicy }}
           args:
             - run-executor
             - --coral-address

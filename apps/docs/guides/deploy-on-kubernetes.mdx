@@ -1,0 +1,336 @@
+---
+title: "Deploy on Kubernetes"
+sidebarTitle: "Kubernetes"
+description: "Deploy Coral on Kubernetes with the official Helm chart."
+---
+
+Install Coral in a Kubernetes cluster with Coral's Helm chart (`coral`, `coral-web` with Envoy sidecar, and standalone [Run Executors](/learn/architecture#run-executors) by default). The chart never creates a database or Secret. You supply both.
+
+**What this assumes:** You understand [sign-in modes](/learn/access-control#sign-in), [Run Executors](/learn/architecture#run-executors), [semantic search](/learn/workspaces-and-providers#semantic-search), and [outbound network policy](/learn/architecture#outbound-policy). For a single-host install without Postgres, see [Quick start: Shared server](/quick-starts/shared-server).
+
+`<coral-host>` is your root domain; `<version>` is the Coral release version (for example `1.12.0`).
+
+## Prerequisites {#prerequisites}
+
+- **Kubernetes 1.35+** and **Helm 3.8+** (`amd64` nodes).
+- **Postgres** with `pg_trgm` and, when semantic search is enabled, `pgvector` 0.7+. Coral creates missing `pg_trgm` and `vector` extensions at startup if its database role has permission; otherwise create them first or set `config.search.semantic_search_enabled: false`. On Azure Database for PostgreSQL Flexible Server, allowlist `PG_TRGM` (and `VECTOR`, unless `config.search.semantic_search_enabled` is `false`) in `azure.extensions` before a member of `azure_pg_admin` runs `CREATE EXTENSION` or Coral starts with a role in `azure_pg_admin` (see [Semantic search](/learn/workspaces-and-providers#semantic-search)). Coral requires `sslmode=verify-full`; for a private CA see [Postgres with a private CA](#postgres-with-a-private-ca).
+- **Routing and TLS** for `<coral-host>`, `auth.<coral-host>`, and `mcp.<coral-host>` (see [Routing](#routing)).
+
+Each release is tested on Amazon EKS (with RDS and AWS Load Balancer Controller) and on `kind`. GKE and AKS are not release-tested.
+
+## Install {#install}
+
+<Steps>
+  <Step title="Create the namespace and Secret">
+    ```shell
+    kubectl create namespace coral
+    ```
+
+    Create a Secret matching the Helm release name (`coral`):
+
+    | Key | Value |
+    | --- | --- |
+    | `CORAL_DATABASE_URL` | Postgres URL (`postgres://coral:PASSWORD@db.example.com:5432/coral?sslmode=verify-full`) |
+    | `CORAL_CREDENTIALS_KEY` | `openssl rand -base64 32` (back up alongside Postgres) |
+    | `CORAL_SESSION_SIGNING_KEY` | PKCS#8 P-256 base64 key (command below) |
+    | `CORAL_OIDC_CLIENT_SECRET` | Optional; omit for `built-in` or `saml` |
+    | `CORAL_WEB_SESSION_SECRET` | `openssl rand -hex 32` |
+    | `CORAL_RUN_EXECUTOR_TOKEN` | `openssl rand -hex 32` (≥ 32 chars; omit when `runExecutors.enabled: false`) |
+    | `CORAL_LICENSE` | Optional [Enterprise Edition](/reference/editions) license (`secrets.license.enabled: true`) |
+
+    ```shell
+    kubectl -n coral create secret generic coral \
+      --from-literal=CORAL_DATABASE_URL='postgres://coral:PASSWORD@db.example.com:5432/coral?sslmode=verify-full' \
+      --from-literal=CORAL_CREDENTIALS_KEY="$(openssl rand -base64 32)" \
+      --from-literal=CORAL_SESSION_SIGNING_KEY="$(openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt -outform DER | base64 | tr -d '\n')" \
+      --from-literal=CORAL_WEB_SESSION_SECRET="$(openssl rand -hex 32)" \
+      --from-literal=CORAL_RUN_EXECUTOR_TOKEN="$(openssl rand -hex 32)"
+    ```
+
+    Override any secret's source with `secrets.<name>.secretName` and `secrets.<name>.key`.
+  </Step>
+
+  <Step title="Write values.yaml">
+    ```yaml
+    host: <coral-host>
+
+    # Start with 1 coral pod until you claim the first organization owner,
+    # then remove this block to use the default 2 replicas.
+    coral:
+      replicas: 1
+
+    config:
+      auth:
+        provider:
+          mode: built-in
+    ```
+
+    The chart generates listeners, database, secret, and Run Executor sections of `config.toml`; put additional settings from the [Configuration reference](/reference/configuration) under `config`. See [`charts/coral/values.yaml`](https://github.com/withcoral/coral/blob/main/charts/coral/values.yaml) for all chart values. Override auth/MCP hosts via `hosts.auth` and `hosts.mcp`.
+  </Step>
+
+  <Step title="Install the chart">
+    ```shell
+    helm install coral oci://ghcr.io/withcoral/charts/coral --version <version> \
+      --namespace coral -f values.yaml --wait --timeout 20m
+    ```
+
+    To apply plain manifests without Helm, render with `helm template coral oci://ghcr.io/withcoral/charts/coral --version <version> --namespace coral -f values.yaml > coral.yaml` and `kubectl -n coral apply -f coral.yaml`.
+  </Step>
+
+  <Step title="Configure routing and claim the first owner">
+    1. Configure Ingress, Gateway API HTTPRoute, or external routing (see [Routing](#routing)).
+    2. On a fresh Built-in Sign-in deployment with no organization owner yet, read the one-time claim link from `kubectl logs -n coral deploy/coral` and open it to create the first organization owner. Restrict access to these logs until claimed: anyone who reads the link first becomes the organization owner.
+    3. Remove `coral.replicas: 1` from `values.yaml` and run `helm upgrade` to scale back to 2 replicas.
+  </Step>
+</Steps>
+
+### Managing people with Built-in Sign-in {#managing-people-with-built-in-sign-in}
+
+Invite teammates and reset passwords from **Settings → Members** in the Coral UI. If no organization owner can sign in, run `coral recover-owner` inside a `coral` pod:
+
+```shell
+kubectl exec -n coral deploy/coral -- coral recover-owner <owner-email>
+```
+
+When ready to switch to OIDC or SAML 2.0, follow [Connect an identity provider](/guides/connect-an-identity-provider).
+
+### Verify chart and image signatures {#verify-the-chart-and-images}
+
+Verify keyless [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) signatures on the chart and `coral`, `coral-web`, and `coral-run-executor` images (the Envoy sidecar is pinned by digest inside the signed chart; each release also publishes `images.txt`):
+
+```shell
+identity=https://github.com/withcoral/coral/.github/workflows/release.yml@refs/tags/v<version>
+for artifact in charts/coral coral coral-web coral-run-executor; do
+  cosign verify ghcr.io/withcoral/$artifact:<version> \
+    --certificate-identity "$identity" \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com
+done
+```
+
+### Postgres with a private CA {#postgres-with-a-private-ca}
+
+Store your database CA PEM bundle in a ConfigMap (or Secret) and set `database.tls.caBundle`:
+
+```shell
+curl -fsSLo global-bundle.pem https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem
+kubectl -n coral create configmap rds-ca --from-file=global-bundle.pem
+```
+
+```yaml
+database:
+  tls:
+    caBundle:
+      configMapName: rds-ca
+      key: global-bundle.pem
+```
+
+## Routing {#routing}
+
+| Host | Service | Port | Serves |
+| --- | --- | --- | --- |
+| `<coral-host>` | `coral-web` | `3000` | Coral UI |
+| `auth.<coral-host>` | `coral-auth` | `8779` | Sign-in |
+| `mcp.<coral-host>` | `coral-mcp` | `14556` | MCP |
+
+Never route external traffic to the internal `coral` Service (plaintext gRPC + Run Executor link).
+
+### Streaming and TLS {#streaming}
+
+<div id="choose-how-to-route" />
+<div id="tls" />
+
+- **Disable response buffering** and set a **read/idle timeout of at least 3600 seconds** so UI live updates and MCP streams do not stall or disconnect.
+- Enable `ingress.enabled: true` or `httpRoute.enabled: true` (both off by default), or route the Services manually.
+- If a private CA signs your public Coral host certificates, mount it via `tls.extraCABundle` (ConfigMap or Secret) so `coral` and `coral-web` trust your internal auth origin alongside public CAs:
+
+```yaml
+tls:
+  extraCABundle:
+    configMapName: internal-ca
+    key: ca.crt
+```
+
+### Routing examples {#examples}
+
+<div id="ingress-nginx-with-cert-manager" />
+<div id="aws-load-balancer-controller" />
+<div id="envoy-gateway" />
+
+<Tabs>
+  <Tab title="ingress-nginx + cert-manager">
+    ```yaml
+    ingress:
+      enabled: true
+      className: nginx
+      annotations:
+        cert-manager.io/cluster-issuer: letsencrypt
+        nginx.ingress.kubernetes.io/proxy-buffering: "off"
+        nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+        nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+      tls:
+        secretName: coral-tls
+    ```
+  </Tab>
+
+  <Tab title="AWS Load Balancer Controller">
+    Label the namespace for ALB pod readiness gates before installing so rolling upgrades do not return 502:
+
+    ```shell
+    kubectl label namespace coral elbv2.k8s.aws/pod-readiness-gate-inject=enabled
+    ```
+
+    ```yaml
+    ingress:
+      enabled: true
+      className: alb
+      annotations:
+        alb.ingress.kubernetes.io/scheme: internet-facing
+        alb.ingress.kubernetes.io/target-type: ip
+        alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS": 443}]'
+        alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:<region>:<account>:certificate/<id>
+        alb.ingress.kubernetes.io/load-balancer-attributes: idle_timeout.timeout_seconds=3600
+        alb.ingress.kubernetes.io/healthcheck-path: /readyz
+    ```
+  </Tab>
+
+  <Tab title="Envoy Gateway">
+    ```yaml
+    httpRoute:
+      enabled: true
+      parentRefs:
+        - name: eg
+          namespace: envoy-gateway-system
+    ```
+
+    Apply a `BackendTrafficPolicy` for 1-hour stream timeouts (on Envoy Gateway you may also set `hosts.mcp` equal to `host` while keeping `hosts.auth` separate):
+
+    ```yaml expandable
+    apiVersion: gateway.envoyproxy.io/v1alpha1
+    kind: BackendTrafficPolicy
+    metadata:
+      name: coral
+      namespace: coral
+    spec:
+      targetRefs:
+        - group: gateway.networking.k8s.io
+          kind: HTTPRoute
+          name: coral-web
+        - group: gateway.networking.k8s.io
+          kind: HTTPRoute
+          name: coral-auth
+        - group: gateway.networking.k8s.io
+          kind: HTTPRoute
+          name: coral-mcp
+      timeout:
+        http:
+          requestTimeout: 3600s
+          streamIdleTimeout: 3600s
+    ```
+  </Tab>
+</Tabs>
+
+## Secrets and cloud access {#secrets}
+
+<div id="rotate-a-secret" />
+<div id="keep-secrets-in-external-secrets-operator" />
+<div id="cloud-access-and-other-settings" />
+<div id="aws-access-with-eks-pod-identity" />
+
+- **Rotate secrets:** Restart deployments after modifying the Secret (`kubectl -n coral rollout restart deployment/coral deployment/coral-web deployment/coral-run-executor`), or annotate deployments for [Reloader](https://github.com/stakater/Reloader). Never rotate `CORAL_CREDENTIALS_KEY`.
+- **External Secrets Operator:** Target a Secret named after the release (`coral`) using `mergePolicy: Merge` to combine RDS credentials into `CORAL_DATABASE_URL` alongside your Coral keys.
+- **EKS Pod Identity / IRSA for AWS Secrets Manager:** Associate your IAM role with the `coral` ServiceAccount (`aws eks create-pod-identity-association --cluster-name <cluster> --namespace coral --service-account coral --role-arn <role-arn>`) or set `coral.serviceAccount.annotations` for IRSA, then add the store under `config.secret_stores`. See [Configure secret stores](/guides/configure-secret-stores#aws-secrets-manager).
+- **Usage reports:** Set `usageReports.enabled: false` to stop daily anonymous [usage reports](/reference/configuration#usage-data).
+
+## Run Executors {#run-executors}
+
+<div id="limit-run-executor-egress" />
+<div id="rotate-the-run-executor-token" />
+<div id="telemetry" />
+
+By default (`runExecutors.enabled: true`), Run Executors run as locked-down non-root, read-only-rootfs pods holding only their link token. Set `runExecutors.enabled: false` only in trusted small installs to run local child processes inside `coral` pods.
+
+- **Scaling:** Set `runExecutors.replicas` (default `2`), or enable `runExecutors.autoscaling.enabled: true` (`minReplicas: 2`, `maxReplicas: 8`, `targetCPUUtilizationPercentage: 70`; requires `metrics-server`).
+- **Drain grace:** `runExecutors.terminationGracePeriodSeconds` defaults to `960` (covers the 15-minute max run timeout plus 1 minute).
+- **Heaps and concurrency:** `runExecutors.maxRunsHeld` defaults to `8`. Override default heaps via `CORAL_RUN_EXECUTOR_EXECUTION_HEAP_BYTES` and `CORAL_RUN_EXECUTOR_COMPILER_HEAP_BYTES` in `runExecutors.extraEnv` (see [Run Executor variables](/reference/configuration#run-executors)).
+- **Egress NetworkPolicy:** Set `runExecutors.networkPolicy.enabled: true` to restrict Run Executor pods to `coral` port `14557` and DNS port `53` (requires a CNI enforcing NetworkPolicy). Customize DNS labels under `runExecutors.networkPolicy.dns`, and add `extraEgress` for NodeLocal DNSCache (`169.254.20.10/32` + `kube-dns` cluster IP) and your OpenTelemetry Collector (`4318/TCP`).
+- **Zero-downtime token rotation:** Add the new token key to the Secret → set `runExecutors.previousToken.key` to the new key and `helm upgrade --wait` → swap `runExecutors.token.key` and `runExecutors.previousToken.key` and `helm upgrade --wait` → wait for terminating Run Executor pods to finish → clear `runExecutors.previousToken.key: ""`, `helm upgrade`, and delete the old Secret key.
+
+## Sizing and Envoy sidecar {#sizing}
+
+<div id="run-executor-memory" />
+<div id="the-envoy-sidecar" />
+
+Default replicas (`2` each): `coral` (`500m` CPU, `2Gi` memory), `coral-web` (`250m` CPU, `768Mi` memory + Envoy sidecar `50m` / `64Mi`), Run Executors (`250m` CPU, `3Gi` memory). Reference profiles exist in [`charts/coral/examples`](https://github.com/withcoral/coral/tree/main/charts/coral/examples):
+
+| Size | `coral` | `coral-web` | Run Executors | Concurrent runs | Postgres | Connections |
+| --- | --- | --- | --- | --- | --- | --- |
+| S | 2 | 2 | 2 | 16 | 2 vCPU, 4 GiB | ~40 |
+| M | 3 | 3 | 4 | 32 | 4 vCPU, 8 GiB | ~55 |
+| L | 4 | 4 | 8 | 64 | 8 vCPU, 16 GiB | ~70 |
+
+- **Run Executor memory:** The default `3Gi` limit covers `maxRunsHeld: 8` with default heaps (`128 MiB` program, `512 MiB` compiler); see [Run Executor variables](/reference/configuration#run-executors) for the sizing formula. Add replicas before raising `maxRunsHeld`.
+- **Postgres connections:** allow `(coral replicas + 1) × 11` connections plus headroom; start with 20 GiB auto-growing storage.
+- **Envoy sidecar:** Round-robins `coral-web` gRPC calls across `coral` pods via `coral-headless`. Disable with `web.envoy.enabled: false` if your service mesh load-balances gRPC.
+- **Availability:** PodDisruptionBudgets and topology spread constraints are enabled by default; `nodeSelector` pins `kubernetes.io/arch: amd64`.
+
+## Upgrade {#upgrade}
+
+See [Upgrade Coral on Kubernetes](/guides/upgrade-coral#kubernetes) for backup, `helm upgrade`, and rollback steps. Ensure `coral.terminationGracePeriodSeconds` exceeds your stop delay and shutdown drain time, and raise `coral.probes.startup.failureThreshold` if migrations take longer than 15 minutes.
+
+## Observability {#observability}
+
+<div id="send-telemetry-to-your-collector" />
+<div id="expose-metrics-to-prometheus" />
+<div id="signals-to-watch" />
+<div id="probes" />
+
+Configure `otel` once in `values.yaml` to export OTLP/HTTP telemetry from `coral`, `coral-web` (traces only), and Run Executors (`service.name`: `coral`, `coral-web`, `coral-run-executor`):
+
+```yaml
+otel:
+  endpoint: http://otel-collector.observability:4318
+  samplingRatio: 0.2
+  resourceAttributes:
+    deployment.environment.name: production
+```
+
+For authenticated collectors, set `otel.headersSecret` (`name=value,name=value`). The chart does not pass `otel.headersSecret` to Run Executors, so use an in-cluster Collector that forwards with auth headers. Set extra [`[otel]`](/reference/configuration#otel) keys (`trace_filter`, `log_filter`) under `config.otel`. See the [Metrics reference](/reference/metrics) for every `coral.*` metric.
+
+Key alerting thresholds:
+- [`coral.request.duration`](/reference/metrics#requests) (`outcome="server_error"` > 1% for 10m)
+- [`coral.run.waiting.age`](/reference/metrics#runs-and-run-executors) (max across `coral` pods > 30s for 5m)
+- [`coral.run_executor.room.free`](/reference/metrics#runs-and-run-executors) (sum = 0 for 10m) or [`coral.run_executor.linked`](/reference/metrics#runs-and-run-executors) (< `runExecutors.replicas` for 5m)
+- [`coral.run.ended`](/reference/metrics#runs-and-run-executors) (`run.status="interrupted"` > 0)
+- [`coral.persistence.acquisition.waiters`](/reference/metrics#persistence) or [`coral.persistence.transaction.failures`](/reference/metrics#persistence) (> 0 for 5m)
+- [`coral.search.index.first_visibility.age`](/reference/metrics#search) (> 15m) or [`coral.telemetry.dropped`](/reference/metrics#output-and-operations) (> 0 for 10m)
+
+Probes: `coral` uses gRPC health on port `14555` (startup allows 15 minutes for migrations); `coral-web` uses `/readyz` and `/healthz`; Envoy uses `:14560/ready`; Run Executors use gRPC health on `14558`.
+
+## Air-gapped and restricted egress {#air-gapped-and-restricted-egress}
+
+<div id="pull-images-from-your-registry" />
+<div id="what-needs-outside-access" />
+
+1. On a machine with internet access, download the chart (`helm pull oci://ghcr.io/withcoral/charts/coral --version <version>`) and release `images.txt`, then mirror every pinned image to your registry with [crane](https://github.com/google/go-containerregistry/blob/main/cmd/crane/README.md):
+
+   ```shell
+   registry=<registry>
+   while read -r image; do
+     path="${image#*/}"
+     case "$path" in
+       *:*@*) crane copy "$image" "$registry/${path%@*}" ;;
+       *) crane copy "$image" "$registry/$path" ;;
+     esac
+   done < images.txt
+   ```
+2. Start from [`values-airgapped.yaml`](https://github.com/withcoral/coral/blob/main/charts/coral/examples/values-airgapped.yaml), set `global.imageRegistry` and `imagePullSecrets`, and install from `./coral-<version>.tgz`.
+3. Allow only the outbound destinations you use: Postgres, your OIDC provider (if OIDC), `auth.<coral-host>` from inside the cluster, provider APIs/OAuth servers, client metadata URLs, external secret stores, AWS STS/License Manager (if AWS), your OTel Collector, `telemetry.withcoral.com:443` (unless `usageReports.enabled: false`), and `api.github.com:443` (if `config.updates.check: true`). Coral bundles the semantic search model in the `coral` image and downloads nothing at startup.
+
+## Offering a Coral plugin {#offering-a-coral-plugin}
+
+Advertise a Coral plugin to listed MCP clients via:
+
+```yaml
+web:
+  agentsWithAvailablePlugins: [claude, chatgpt]
+```

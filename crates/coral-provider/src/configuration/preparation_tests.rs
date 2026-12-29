@@ -29,6 +29,10 @@ paths:
     .unwrap()
 }
 
+fn source() -> crate::ProviderSetupSource {
+    crate::ProviderSetupSource::OpenApiDocument(document())
+}
+
 #[tokio::test]
 async fn preparation_is_reused_by_reads_replays_invalid_edits_and_restarts() {
     let h = harness().await;
@@ -39,7 +43,7 @@ async fn preparation_is_reused_by_reads_replays_invalid_edits_and_restarts() {
     let mut providers = h.providers.clone();
     providers.preparation = providers.preparation.with_materializer(count.clone());
     let setup = providers
-        .create_openapi_setup(&context, workspace.id(), document())
+        .prepare_setup(&context, workspace.id(), source(), None)
         .await
         .unwrap();
     let original = providers
@@ -147,7 +151,7 @@ async fn update_compatibility_is_unknown_until_prepared_and_survives_restart() {
     let owner = workspace.id().clone();
     let first = h
         .providers
-        .create_openapi_setup(&context, workspace.id(), document())
+        .prepare_setup(&context, workspace.id(), source(), None)
         .await
         .unwrap();
     let mut values = h
@@ -277,7 +281,7 @@ async fn failed_preparation_accepts_nothing_and_can_be_retried() {
     let owner = workspace.id().clone();
     let setup = h
         .providers
-        .create_openapi_setup(&context, workspace.id(), document())
+        .prepare_setup(&context, workspace.id(), source(), None)
         .await
         .unwrap();
     let before = h
@@ -333,7 +337,7 @@ async fn preparation_race(archive: bool) {
     let owner = workspace.id().clone();
     let setup = h
         .providers
-        .create_openapi_setup(&context, workspace.id(), document())
+        .prepare_setup(&context, workspace.id(), source(), None)
         .await
         .unwrap();
     let values = h
@@ -425,7 +429,7 @@ async fn a_different_host_policy_cannot_reuse_prepared_authority() {
     let owner = workspace.id().clone();
     let setup = h
         .providers
-        .create_openapi_setup(&context, workspace.id(), document())
+        .prepare_setup(&context, workspace.id(), source(), None)
         .await
         .unwrap();
     let values = h

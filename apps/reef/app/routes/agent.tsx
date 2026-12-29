@@ -9,7 +9,6 @@ import {
   management,
   managementFailure,
   mutationForm,
-  privateHeaders,
   resourcePath,
   workspaceName,
 } from '@/lib/management.server'
@@ -46,16 +45,13 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
           scope: { workspace: workspaceName(params.workspace), agent: name },
         }),
       ])
-      return data(
-        {
-          mode: 'history' as const,
-          workspace: workspaceView(workspace),
-          displayName: history.displayName,
-          activity,
-          providerMarks: await providerMarks,
-        },
-        { headers: privateHeaders },
-      )
+      return data({
+        mode: 'history' as const,
+        workspace: workspaceView(workspace),
+        displayName: history.displayName,
+        activity,
+        providerMarks: await providerMarks,
+      })
     }
     // Settings own the Registration read; the page shows the accounts the agent needs.
     const [workspace, agent, providers, activity] = await Promise.all([
@@ -66,20 +62,17 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
         scope: { workspace: workspaceName(params.workspace), agent: name },
       }),
     ])
-    return data(
-      {
-        mode: 'current' as const,
-        workspace: workspaceView(workspace),
-        agent: agentView(agent),
-        providers,
-        form: formContext(context),
-        activity,
-        providerMarks: await providerMarks,
-        // Only a history Coral could read shows the agent never called.
-        idle: !activity.listUnavailable && !activity.rows.length && !activity.hasBefore,
-      },
-      { headers: privateHeaders },
-    )
+    return data({
+      mode: 'current' as const,
+      workspace: workspaceView(workspace),
+      agent: agentView(agent),
+      providers,
+      form: formContext(context),
+      activity,
+      providerMarks: await providerMarks,
+      // Only a history Coral could read shows the agent never called.
+      idle: !activity.listUnavailable && !activity.rows.length && !activity.hasBefore,
+    })
   } catch (error) {
     const selection = new URL(request.url).searchParams
     if (
@@ -93,10 +86,11 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
         const activity = await loadActivity(request, api, {
           scope: { workspace: workspaceName(params.workspace), agent: name },
         })
-        return data(
-          { mode: 'unavailable' as const, activity, providerMarks: await providerMarks },
-          { headers: privateHeaders },
-        )
+        return data({
+          mode: 'unavailable' as const,
+          activity,
+          providerMarks: await providerMarks,
+        })
       } catch (selectionError) {
         managementFailure(selectionError)
       }
@@ -139,7 +133,7 @@ export async function action({ request, context, params }: Route.ActionArgs) {
       { headers: accountHeaders },
     )
   } catch (error) {
-    return actionFailure(error, 'Coral could not connect the account for this agent. ')
+    return actionFailure(error, "Couldn't connect an account for this agent. ")
   }
 }
 
@@ -156,7 +150,7 @@ export default function AgentRoute({ loaderData, params }: Route.ComponentProps)
         header={
           <Banner
             variant="warning"
-            title="You cannot inspect this agent"
+            title="You don't have access to this agent"
             action={
               <Button.InternalLink
                 to={`/workspaces/${params.workspace}/activity`}
@@ -167,7 +161,7 @@ export default function AgentRoute({ loaderData, params }: Route.ComponentProps)
               </Button.InternalLink>
             }
           >
-            Open the workspace activity instead.
+            View workspace activity instead.
           </Banner>
         }
       >
@@ -183,8 +177,8 @@ export default function AgentRoute({ loaderData, params }: Route.ComponentProps)
           loaderData.displayName,
         )}
         header={
-          <Banner variant="info" title="This agent cannot start new work">
-            Inspect its retained activity below.
+          <Banner variant="info" title="This agent was deleted">
+            You can still view its past activity below.
           </Banner>
         }
       >

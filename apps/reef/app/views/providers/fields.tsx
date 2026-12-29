@@ -1,9 +1,7 @@
 import { useId, useState, type ReactNode } from 'react'
 
-import { Inputs, Radio, Typography } from '@/wax/components'
+import { Inputs, Typography } from '@/wax/components'
 
-import type { AccountChoice } from './types'
-import { accountHelp, accountLabels, useAccountAudience } from './account-labels'
 import * as styles from './providers.css'
 
 /** The domain's namespace grammar: letters, digits and underscores, starting with a letter. */
@@ -173,72 +171,6 @@ export function NamespaceField({
           {valid
             ? 'Letters, digits and underscores, starting with a letter. You cannot change it later.'
             : 'Use letters, digits and underscores. Start with a letter.'}
-        </Typography.BodySmall>
-      )}
-    </div>
-  )
-}
-
-/** Whose account every call through this provider uses; posts as `account`. */
-export function AccountField({
-  choices,
-  defaultValue,
-  variant = 'plain',
-  actions,
-  contents,
-  onChange,
-}: {
-  choices: readonly AccountChoice[]
-  defaultValue: AccountChoice
-  /** Cards carry each choice's consequence; plain radios explain only the current one. */
-  variant?: 'plain' | 'card'
-  /** A control on the right of a choice's card, shown while it is selected. */
-  actions?: Partial<Record<AccountChoice, ReactNode>>
-  /** Fields inside a choice's card below its copy, shown while it is selected. */
-  contents?: Partial<Record<AccountChoice, ReactNode>>
-  onChange?: (value: AccountChoice) => void
-}) {
-  const [value, setValue] = useState<AccountChoice>(defaultValue)
-  const help = accountHelp(useAccountAudience())
-  if (choices.length === 1)
-    return (
-      <div className={styles.field}>
-        <input type="hidden" name="account" value={choices[0]} />
-        <Typography.BodySmall as="p">
-          {choices[0] === 'none' ? 'No account needed. ' : ''}
-          {help[choices[0]]}
-        </Typography.BodySmall>
-      </div>
-    )
-  return (
-    <div className={variant === 'card' ? styles.wideField : styles.field}>
-      <Typography.BodySmallStrong as="span">Whose account does it use?</Typography.BodySmallStrong>
-      <input type="hidden" name="account" value={value} />
-      <Radio.Group
-        value={value}
-        layout={variant === 'card' ? 'stack' : 'row'}
-        aria-label="Whose account does it use?"
-        onValueChange={(next) => {
-          setValue(next as AccountChoice)
-          onChange?.(next as AccountChoice)
-        }}
-      >
-        {choices.map((choice) => (
-          <Radio.Item
-            key={choice}
-            value={choice}
-            variant={variant}
-            description={variant === 'card' ? help[choice] : undefined}
-            action={value === choice ? actions?.[choice] : undefined}
-            fields={value === choice ? contents?.[choice] : undefined}
-          >
-            {accountLabels[choice]}
-          </Radio.Item>
-        ))}
-      </Radio.Group>
-      {variant === 'plain' && (
-        <Typography.BodySmall as="p" variant="tertiary">
-          {help[value]}
         </Typography.BodySmall>
       )}
     </div>

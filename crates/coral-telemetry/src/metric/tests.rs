@@ -289,6 +289,18 @@ const CATALOG: &[(&str, &str, &str, &[&str])] = &[
         &["outcome"],
     ),
     (
+        "coral.web_push.failures",
+        "counter",
+        "{attempt}",
+        &["failure.code"],
+    ),
+    (
+        "coral.history.expired",
+        "counter",
+        "{unit}",
+        &["history.unit.kind"],
+    ),
+    (
         "coral.telemetry.dropped",
         "counter",
         "{signal}",
@@ -400,7 +412,8 @@ fn record_each(metrics: &Metrics) -> (Option<PoolObservation>, Option<SearchObse
     (pool, search)
 }
 
-/// Records each Sub-agent instrument once, with every attribute it can carry.
+/// Records each Sub-agent, notification and History Expiry instrument once,
+/// with every attribute it can carry.
 fn record_sub_agent() {
     drop(sub_agent_turn_active());
     sub_agent_turn_ended(
@@ -415,6 +428,9 @@ fn record_sub_agent() {
         &[(TokenType::CachedInput, 40)],
     );
     sub_agent_compacted(CompactionOutcome::Skipped);
+    web_push_failed(WebPushFailure::Busy);
+    history_expired(HistoryUnitKind::TaskGroup);
+    history_expired(HistoryUnitKind::StandaloneRun);
 }
 
 #[test]

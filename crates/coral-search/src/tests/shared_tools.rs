@@ -340,8 +340,8 @@ async fn every_principal_finds_and_describes_a_shared_tool_a_pass_indexed() {
     let [missing] = lookup.missing() else {
         panic!("one missing path");
     };
-    assert_eq!(missing.call_path(), mistyped);
-    assert_eq!(missing.suggestions(), [SHARED]);
+    assert_eq!(missing.call_path, mistyped);
+    assert_eq!(missing.suggestions, [SHARED]);
 
     // A User outside the Workspace finds and describes nothing there.
     let outsider = AuthenticatedPrincipal::user(

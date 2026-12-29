@@ -801,6 +801,20 @@ describe('the task filter', () => {
   })
 })
 
+const waveId = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+const waveBarrier = (expected: number) => {
+  let arrived = 0
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  return async () => {
+    arrived += 1
+    if (arrived === expected) release()
+    await gate
+  }
+}
+
 describe('tool calls inside tool calls', () => {
   // Catches: a trace that asks for a tool call's calls in a way the loader does not answer,
   // so the waterfall never shows them or says they are unavailable.
@@ -860,6 +874,173 @@ describe('tool calls inside tool calls', () => {
       [nested.inner, nested.leaf],
     ])
     expect(page.branches[nested.inner]?.rows.map((row) => row.name)).toEqual([nested.leaf])
+  })
+
+  // Catches: sequential awaiting across expanded tasks, runs, or sibling tool-call waves,
+  // unbounded fan-out above 16 reads, non-deterministic branch order when later reads finish
+  // first, one unavailable branch failing its siblings, or sibling workers starting queued reads
+  // after a fatal failure.
+  it('loads each expansion wave concurrently with bounded fan-out and deterministic order', async () => {
+    const tasks = [1, 2, 3].map((n) => `${workspace}/tasks/${waveId(100 + n)}`)
+    const runs = [1, 2, 3].map((n) => `${workspace}/runs/${waveId(200 + n)}`)
+    const siblings = Array.from(
+      { length: 18 },
+      (_, index) => `${workspace}/invocations/${waveId(300 + index)}`,
+    )
+
+    const taskWave = waveBarrier(3)
+    const runWave = waveBarrier(3)
+    const callCapWave = waveBarrier(16)
+    const failWave = waveBarrier(16)
+    let inFlightCalls = 0
+    let maxInFlightCalls = 0
+    let failFirstCall = false
+    const startedOnFailure: string[] = []
+    let releaseSiblings!: () => void
+    const afterFailure = new Promise<void>((resolve) => {
+      releaseSiblings = resolve
+    })
+    let allDrained!: () => void
+    const drained = new Promise<void>((resolve) => {
+      allDrained = resolve
+    })
+
+    const { api } = coral({
+      activity: {
+        browseRequiredActions: () => ({ actions: [], actionCount: 0n }),
+        browseActivityRoots: () => ({
+          roots: [
+            ...tasks.map((name, index) => ({
+              record: {
+                case: 'task' as const,
+                value: {
+                  ...goal,
+                  name,
+                  startedAtUnixNanos: BigInt(10 - index) * 1_000_000_000n,
+                },
+              },
+            })),
+            ...runs.map((name, index) => ({
+              record: {
+                case: 'run' as const,
+                value: {
+                  ...execution,
+                  name,
+                  task: '',
+                  requiresAction: false,
+                  actionPage: undefined,
+                  startedAtUnixNanos: BigInt(5 - index) * 1_000_000_000n,
+                },
+              },
+            })),
+          ],
+        }),
+        inspectTask: async (input) => {
+          await taskWave()
+          if (input.name === tasks[0]) await Promise.resolve()
+          if (input.name === tasks[1]) refuse('task unavailable', Code.NotFound)
+          return {
+            task: { ...goal, name: input.name },
+            offset: 0n,
+            total: 0n,
+            interactions: [],
+            nextAfter: '',
+          }
+        },
+        browseRunEntries: async (input) => {
+          if (input.level?.case !== 'parent') {
+            await runWave()
+            if (input.name === runs[0]) await Promise.resolve()
+            if (input.name === runs[1]) refuse('run unavailable', Code.NotFound)
+            const entries =
+              input.name === runs[0]
+                ? siblings.map((name) => ({
+                    record: {
+                      case: 'invocation' as const,
+                      value: {
+                        ...tool,
+                        name,
+                        run: runs[0]!,
+                        task: '',
+                        callPath: 'coral.private.outer',
+                        toolKind: ActivityToolKind.PRIVATE,
+                        requiresAction: false,
+                        state: ActivityInvocationState.ENDED,
+                        outcome: ActivityInvocationOutcome.UPSTREAM_OUTCOME,
+                      },
+                    },
+                  }))
+                : []
+            return {
+              run: { ...execution, name: input.name, task: '', requiresAction: false },
+              entries,
+              total: BigInt(entries.length),
+              offset: 0n,
+              nextAfter: 0n,
+              hasMore: false,
+            }
+          }
+          const parent = input.level.value
+          inFlightCalls += 1
+          maxInFlightCalls = Math.max(maxInFlightCalls, inFlightCalls)
+          try {
+            if (failFirstCall) {
+              startedOnFailure.push(parent)
+              await failWave()
+              if (parent === siblings[0]) refuse('storage down', Code.Internal)
+              await afterFailure
+            } else {
+              if (siblings.indexOf(parent) < 16) await callCapWave()
+              if (parent === siblings[0]) await Promise.resolve()
+              if (parent === siblings[2]) refuse('call unavailable', Code.NotFound)
+            }
+            return {
+              run: { ...execution, name: runs[0]!, task: '', requiresAction: false },
+              entries: [],
+              total: 0n,
+              offset: 0n,
+              nextAfter: 0n,
+              hasMore: false,
+            }
+          } finally {
+            inFlightCalls -= 1
+            if (failFirstCall && inFlightCalls === 0) allDrained()
+          }
+        },
+      },
+    })
+
+    // First load proves parallel 3-task + 3-run waves with deterministic order & fallback.
+    const multiRoot = await loadActivity(request({ expand: [...tasks, ...runs], tree: '1' }), api, {
+      scope,
+    })
+    expect(Object.keys(multiRoot.branches)).toEqual([...tasks, ...runs])
+    expect(multiRoot.branches[tasks[1]!]).toMatchObject({ unavailable: true, rows: [] })
+    expect(multiRoot.branches[runs[1]!]).toMatchObject({ unavailable: true, rows: [] })
+    expect(multiRoot.branches[tasks[2]!]?.unavailable).toBe(false)
+    expect(multiRoot.branches[runs[2]!]?.unavailable).toBe(false)
+
+    // Second load expands 1 run + 18 sibling private-tool calls (19 <= 20 max expanded).
+    const wideCalls = await loadActivity(
+      request({ expand: [runs[0]!, ...siblings], tree: '1' }),
+      api,
+      { scope },
+    )
+    expect(maxInFlightCalls).toBe(16)
+    expect(Object.keys(wideCalls.branches)).toEqual([runs[0]!, ...siblings])
+    expect(wideCalls.branches[siblings[2]!]).toMatchObject({ unavailable: true, rows: [] })
+    expect(wideCalls.branches[siblings[0]!]?.unavailable).toBe(false)
+    expect(wideCalls.branches[siblings[17]!]?.unavailable).toBe(false)
+
+    // Third load verifies queued reads past the concurrency cap never start after a fatal failure.
+    failFirstCall = true
+    await expect(
+      loadActivity(request({ expand: [runs[0]!, ...siblings], tree: '1' }), api, { scope }),
+    ).rejects.toThrow(/storage down/)
+    releaseSiblings()
+    await drained
+    await Promise.resolve()
+    expect(startedOnFailure).toEqual(siblings.slice(0, 16))
   })
 })
 
@@ -2541,12 +2722,7 @@ const asks = (item: TaskRun) => !item.ended && (item.waits ?? []).some(waiting)
  * Coral holding `roots`, newest first. Your pending requests list each once, under the
  * first Run that waits on it, or under `listedUnder[request]` when given.
  */
-function liveWorld(
-  roots: LiveRoot[],
-  listedUnder: Record<string, string> = {},
-  /** A Coral one release older ignores a filter, and says on no Task what matched. */
-  { older = false } = {},
-) {
+function liveWorld(roots: LiveRoot[], listedUnder: Record<string, string> = {}) {
   const tasks = roots.flatMap((root) => (root.kind === 'task' ? [root] : []))
   const all = roots.flatMap((root) =>
     root.kind === 'task'
@@ -2615,7 +2791,7 @@ function liveWorld(
         retained?: { names: string[] }
         query?: string
       }) => {
-        const filtering = !older && Boolean(input.query)
+        const filtering = Boolean(input.query)
         const listed = roots.flatMap(
           (root): { name: string; record: { case: 'task' | 'run'; value: object } }[] =>
             root.unlisted || (filtering && (root.kind === 'run' || root.filteredOut))
@@ -2843,10 +3019,7 @@ describe("Page live's projection past the list", () => {
     expect(liveNames(page.liveLatest)).toEqual({ running: { [o]: runOf('a') }, complete: true })
   })
   // Intent: Live follows only the tasks that the filter lists (issue #2760).
-  it.each<{ name: string; older: boolean }>([
-    { name: 'Coral filters the list', older: false },
-    { name: 'a Coral one release older ignores the filter', older: true },
-  ])('chooses among the Tasks the filter lists when $name', async ({ older }) => {
+  it('chooses among the Tasks the filter lists', async () => {
     const roots: LiveRoot[] = [
       { kind: 'run', run: { id: 's', waits: [early] } },
       {
@@ -2858,25 +3031,22 @@ describe("Page live's projection past the list", () => {
         runs: [{ id: 'a' }],
       },
       // More Tasks than the first page holds and than one older read takes, so `n` lies
-      // past both, and an older Coral answers a whole read that the filter lists none of.
+      // past both.
       ...Array.from({ length: 130 }, (_, index): LiveRoot => ({
         kind: 'task',
         id: `quiet-${index}`,
-        // Coral lists these for their own intent. An older one answers them too, and
-        // their intent hides them.
-        intent: older ? 'Weekly chores' : 'File invoices',
+        intent: 'File invoices',
         runs: [],
       })),
       {
         kind: 'task',
         id: 'n',
         partial: true,
-        // Coral lists it for a Run that matches; an older one needs its own intent to.
-        ...(!older && { intent: 'Weekly chores' }),
+        intent: 'Weekly chores',
         runs: [{ id: 'b', waits: [late] }],
       },
     ]
-    const world = liveWorld(roots, {}, { older })
+    const world = liveWorld(roots)
     const browse = world.activity!.browseActivityRoots as (input: unknown) => object
     let reads = 0
     const { api } = coral(world, {
@@ -2894,19 +3064,17 @@ describe("Page live's projection past the list", () => {
   })
   // Catches: a Run that runs, hidden by the filter, that holds page live mode, or a
   // filter that lets go of one it lists.
-  it.each<[name: string, older: boolean, open: string, heldOutside: boolean | undefined]>([
-    ['lets go of a Run whose Task the filter hides', false, 'a', true],
-    ['lets go of it with a Coral one release older', true, 'a', true],
-    ['lets go of a standalone Run', false, 's', true],
-    ['stays on a Run whose Task the filter lists', false, 'b', undefined],
-    ['stays on it with a Coral one release older', true, 'b', undefined],
-  ])('%s', async (_, older, open, heldOutside) => {
+  it.each<[name: string, open: string, heldOutside: boolean | undefined]>([
+    ['lets go of a Run whose Task the filter hides', 'a', true],
+    ['lets go of a standalone Run', 's', true],
+    ['stays on a Run whose Task the filter lists', 'b', undefined],
+  ])('%s', async (_, open, heldOutside) => {
     const roots: LiveRoot[] = [
       { kind: 'run', run: { id: 's' } },
       { kind: 'task', id: 'out', filteredOut: true, intent: 'Weekly chores', runs: [{ id: 'a' }] },
       { kind: 'task', id: 'n', partial: true, runs: [{ id: 'b' }] },
     ]
-    const world = liveWorld(roots, {}, { older })
+    const world = liveWorld(roots)
     const inspect = world.activity!.inspectRun as (input: unknown) => { run: object }
     const owner = open === 's' ? '' : taskName(open === 'a' ? 'out' : 'n')
     // The Run you open names its own Task.

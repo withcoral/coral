@@ -133,10 +133,6 @@ describe('the notice kept in desktop.json', () => {
     ['is not JSON', '{ not json', false],
     ['holds another type', '{ "toldStillRunning": "yes" }', false],
     ['says so', '{ "toldStillRunning": true }', true],
-    // 1.0.0-beta.8 kept a setting. Off made the window's close quit Coral,
-    // so that person must learn that it no longer does.
-    ['holds the earlier setting, on', '{ "keepRunning": true }', true],
-    ['holds the earlier setting, off', '{ "keepRunning": false }', false],
   ])('when the file %s', async (_name, content, told) => {
     const dir = await mkdtemp(join(tmpdir(), 'coral-background-'))
     try {

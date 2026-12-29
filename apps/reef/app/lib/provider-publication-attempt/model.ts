@@ -43,6 +43,7 @@ export type CreationAttempt = (Draft | Frozen) & WorkspaceChoices
 export type UpdateAttempt = (Draft | Frozen) & UpdateChoices
 export type PublicationAttempt = CreationAttempt | UpdateAttempt
 export type FrozenAttempt = PublicationAttempt & Frozen
+export type FrozenUpdateAttempt = UpdateAttempt & Frozen
 export type AttemptKind = PublicationAttempt['kind']
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -270,6 +271,21 @@ export function reconcileAttempt(
 }
 
 export function freezeAttempt(
+  attempt: CreationAttempt,
+  setup: SetupView,
+  requestId: string,
+): CreationAttempt & Frozen
+export function freezeAttempt(
+  attempt: UpdateAttempt,
+  setup: SetupView,
+  requestId: string,
+): FrozenUpdateAttempt
+export function freezeAttempt(
+  attempt: PublicationAttempt,
+  setup: SetupView,
+  requestId: string,
+): FrozenAttempt
+export function freezeAttempt(
   attempt: PublicationAttempt,
   setup: SetupView,
   requestId: string,
@@ -285,9 +301,14 @@ export function freezeAttempt(
   return frozen
 }
 
+const ATTEMPT_ENDS = [
+  'expired',
+  'canceled',
+  'consumed',
+] as const satisfies readonly SetupView['state'][]
+
 /** The Setup states that end an attempt. Starting again needs a new Setup. */
-export type AttemptEnd = 'expired' | 'canceled' | 'consumed'
-const ATTEMPT_ENDS: readonly AttemptEnd[] = ['expired', 'canceled', 'consumed']
+export type AttemptEnd = (typeof ATTEMPT_ENDS)[number]
 
 /** Whether a person signs in through an OAuth application, in the browser or on a device. */
 export function isOAuthMethod(method: CredentialMethod | null) {

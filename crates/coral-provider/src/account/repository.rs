@@ -12,9 +12,13 @@ pub(super) use encoding::{
 
 use super::connection::{LoadedConnection, PendingConnection};
 use super::management::AccountInspection;
+use super::state::{
+    AuthorizationPhase, ConnectedAccount, LoadedAccount, LoadedAccountState, LoadedAuthorization,
+    PendingAuthorizationFlow, RefreshLease, TerminatedAuthorization,
+};
 use super::{
-    AuthorizationId, AuthorizationState, ConnectionRequestId, ConnectionState, CredentialEvidence,
-    CredentialSelection, LoadedAccount, LoadedAuthorization, ProviderAccountId,
+    AuthorizationId, AuthorizationState, ConnectionRequest, ConnectionRequestId, ConnectionState,
+    CredentialEvidence, CredentialSelection, ProviderAccountId,
 };
 use super::{AuthorizationReplay, AuthorizationRequest};
 use crate::access::ProviderAccess;
@@ -23,6 +27,31 @@ use coral_catalog::ProviderCredentialContract;
 use coral_db::{Transaction, UnixNanos};
 use coral_workspace::{Principal, PrincipalKind, UserId, WorkspaceId};
 use sea_query::{Expr, ExprTrait as _, Iden, OnConflict, Query};
+
+const fn authorization_state_storage(state: AuthorizationState) -> &'static str {
+    match state {
+        AuthorizationState::Pending => "pending",
+        AuthorizationState::Exchanging => "exchanging",
+        AuthorizationState::Succeeded => "succeeded",
+        AuthorizationState::Failed => "failed",
+        AuthorizationState::Canceled => "canceled",
+        AuthorizationState::Expired => "expired",
+    }
+}
+
+fn parse_authorization_state(value: &str) -> Result<AuthorizationState, Error> {
+    match value {
+        "pending" => Ok(AuthorizationState::Pending),
+        "exchanging" => Ok(AuthorizationState::Exchanging),
+        "succeeded" => Ok(AuthorizationState::Succeeded),
+        "failed" => Ok(AuthorizationState::Failed),
+        "canceled" => Ok(AuthorizationState::Canceled),
+        "expired" => Ok(AuthorizationState::Expired),
+        _ => Err(Error::CorruptData(
+            "stored authorization state is not known".into(),
+        )),
+    }
+}
 
 impl TryFrom<String> for ConnectionState {
     type Error = Error;
@@ -338,7 +367,7 @@ fn current_accounts() -> sea_query::SelectStatement {
         .to_owned()
 }
 
-const ACCOUNT_COLUMNS: [ProviderAccounts; 16] = [
+const ACCOUNT_COLUMNS: [ProviderAccounts; 14] = [
     ProviderAccounts::Id,
     ProviderAccounts::ProviderId,
     ProviderAccounts::WorkspaceId,
@@ -350,8 +379,6 @@ const ACCOUNT_COLUMNS: [ProviderAccounts; 16] = [
     ProviderAccounts::UserId,
     ProviderAccounts::AgentId,
     ProviderAccounts::RequiresAuthorization,
-    ProviderAccounts::GrantedScope,
-    ProviderAccounts::AutomaticRefresh,
     ProviderAccounts::RefreshAttemptId,
     ProviderAccounts::RefreshDeadline,
     ProviderAccounts::TokenExpiresAtUnixNanos,
@@ -661,6 +688,18 @@ pub(super) async fn insert_authorization(
 ) -> Result<(), Error> {
     let request_content = encoding::encode_authorization_request(request)?;
     let intent = intent::IntentColumns::encode(&row.intent);
+    let (authorization_url, private_flow) = match &row.phase {
+        AuthorizationPhase::Pending(PendingAuthorizationFlow::OAuthCode {
+            authorization_url,
+            sealed_flow,
+        }) => (Some(authorization_url.as_str()), Some(sealed_flow.as_str())),
+        AuthorizationPhase::Pending(
+            PendingAuthorizationFlow::CredentialSubmission
+            | PendingAuthorizationFlow::DeviceAwaitingCode,
+        ) => (None, None),
+        // Polling starts only after the device endpoint issues a code.
+        _ => return Err(Error::Internal(crate::InternalFault::Encoding)),
+    };
     tx.execute(
         Query::insert()
             .into_table(ProviderAccountAuthorizations::Table)
@@ -690,10 +729,10 @@ pub(super) async fn insert_authorization(
                 Expr::val(Some(ToString::to_string(owner))),
                 Expr::val(row.provider_id.to_string()),
                 Expr::val(row.actor_user_id.to_string()),
-                Expr::val(row.state.as_storage_str()),
+                Expr::val(authorization_state_storage(AuthorizationState::Pending)),
                 Expr::val(row.contract.to_storage()?),
-                Expr::val(row.authorization_url.clone()),
-                Expr::val(row.private_flow.clone()),
+                Expr::val(authorization_url),
+                Expr::val(private_flow),
                 Expr::val(row.expires_at),
                 Expr::val(intent.expected_account_id),
                 Expr::val(intent.expected_authorization_version),
@@ -750,11 +789,11 @@ pub(super) async fn insert_account(
                 Expr::val(context.occurred_at()),
                 Expr::val(context.actor().user_id().as_str()),
                 Expr::val(account.contract.to_storage()?),
-                Expr::val(account.ciphertext),
-                Expr::val(account.secret_references),
+                Expr::val(account.material.ciphertext.as_str()),
+                Expr::val(account.material.secret_references.as_deref()),
                 Expr::val(account.granted_scope),
                 Expr::val(account.automatic_refresh.map(i64::from)),
-                Expr::val(account.token_expires_at),
+                Expr::val(account.material.token_expires_at),
                 Expr::val(user.map(UserId::as_str)),
                 Expr::val(agent.map(ToString::to_string)),
             ])
@@ -769,6 +808,8 @@ pub(super) async fn succeed_authorization(
     owner: &WorkspaceId,
     row: &LoadedAuthorization,
     account_id: ProviderAccountId,
+    granted_scope: Option<&str>,
+    automatic_refresh: Option<bool>,
 ) -> Result<(), Error> {
     tx.execute(
         Query::update()
@@ -776,15 +817,15 @@ pub(super) async fn succeed_authorization(
             .values([
                 (
                     ProviderAccountAuthorizations::AutomaticRefresh,
-                    Expr::val(row.automatic_refresh.map(i64::from)),
+                    Expr::val(automatic_refresh.map(i64::from)),
                 ),
                 (
                     ProviderAccountAuthorizations::State,
-                    Expr::val(AuthorizationState::Succeeded.as_storage_str()),
+                    Expr::val(authorization_state_storage(AuthorizationState::Succeeded)),
                 ),
                 (
                     ProviderAccountAuthorizations::GrantedScope,
-                    Expr::val(row.granted_scope.clone()),
+                    Expr::val(granted_scope),
                 ),
                 (
                     ProviderAccountAuthorizations::AccountId,
@@ -807,7 +848,7 @@ pub(super) async fn end_authorization(
     tx: &mut Transaction<'_>,
     owner: &WorkspaceId,
     row: &LoadedAuthorization,
-    state: AuthorizationState,
+    outcome: TerminatedAuthorization,
     failure_code: Option<&str>,
 ) -> Result<(), Error> {
     tx.execute(
@@ -816,7 +857,7 @@ pub(super) async fn end_authorization(
             .values([
                 (
                     ProviderAccountAuthorizations::State,
-                    Expr::val(state.as_storage_str()),
+                    Expr::val(authorization_state_storage(outcome.as_state())),
                 ),
                 (
                     ProviderAccountAuthorizations::FailureCode,
@@ -845,7 +886,7 @@ pub(super) async fn start_exchange(
             .table(ProviderAccountAuthorizations::Table)
             .value(
                 ProviderAccountAuthorizations::State,
-                AuthorizationState::Exchanging.as_storage_str(),
+                authorization_state_storage(AuthorizationState::Exchanging),
             )
             .and_where(scope(owner, ProviderAccountAuthorizations::WorkspaceId))
             .and_where(Expr::col(ProviderAccountAuthorizations::Id).eq(id.to_string()))
@@ -1015,15 +1056,15 @@ pub(super) async fn connect_account(
                     ),
                     (
                         ProviderAccounts::EncryptedCredentials,
-                        Expr::val(authorized.ciphertext),
+                        Expr::val(authorized.material.ciphertext.as_str()),
                     ),
                     (
                         ProviderAccounts::SecretReferences,
-                        Expr::val(authorized.secret_references),
+                        Expr::val(authorized.material.secret_references.as_deref()),
                     ),
                     (
                         ProviderAccounts::TokenExpiresAtUnixNanos,
-                        Expr::val(authorized.token_expires_at),
+                        Expr::val(authorized.material.token_expires_at),
                     ),
                     (ProviderAccounts::RequiresAuthorization, Expr::val(0_i64)),
                     (
@@ -1297,7 +1338,7 @@ pub(super) async fn end_connection(
                     Expr::col(AccountConnectionRequests::WorkspaceId).eq(workspace.to_string()),
                 )
                 .and_where(Expr::col(AccountConnectionRequests::UserId).eq(user.as_str()))
-                .and_where(Expr::col(AccountConnectionRequests::Id).eq(row.id.to_string()))
+                .and_where(Expr::col(AccountConnectionRequests::Id).eq(row.request.id.to_string()))
                 .and_where(
                     Expr::col(AccountConnectionRequests::State)
                         .eq(ConnectionState::Pending.storage()),
@@ -1443,13 +1484,7 @@ pub(super) async fn insert_connection(
                     Expr::val(workspace.to_string()),
                     Expr::val(target_provider.version()),
                     Expr::val(target_provider.id().to_string()),
-                    Expr::val(
-                        account
-                            .user_id
-                            .as_ref()
-                            .ok_or(Error::AccountInput)?
-                            .as_str(),
-                    ),
+                    Expr::val(account.user_id().ok_or(Error::AccountInput)?.as_str()),
                     Expr::val(account.id.to_string()),
                     Expr::val(&account.authorization_version),
                     Expr::val(serialized),
@@ -1495,37 +1530,111 @@ struct AuthorizationRow {
     granted_scope: Option<String>,
 }
 
+fn decode_pending_authorization_flow(
+    auth: &coral_catalog::AuthenticationConfiguration,
+    authorization_url: Option<String>,
+    user_code: Option<String>,
+    private_flow: Option<String>,
+) -> Result<PendingAuthorizationFlow, Error> {
+    use coral_catalog::AuthenticationConfiguration;
+    match auth {
+        AuthenticationConfiguration::OAuthDeviceCode { .. } => match user_code {
+            Some(user_code) => Ok(PendingAuthorizationFlow::DevicePolling {
+                verification_uri: authorization_url.ok_or_else(|| {
+                    Error::CorruptData("device sign-in holds no verification URI".into())
+                })?,
+                user_code,
+                sealed_flow: private_flow.ok_or_else(|| {
+                    Error::CorruptData("device sign-in holds no stored flow".into())
+                })?,
+            }),
+            None => Ok(PendingAuthorizationFlow::DeviceAwaitingCode),
+        },
+        AuthenticationConfiguration::OAuthAuthorizationCode { .. } => {
+            Ok(PendingAuthorizationFlow::OAuthCode {
+                authorization_url: authorization_url.ok_or_else(|| {
+                    Error::CorruptData("OAuth sign-in holds no authorization URL".into())
+                })?,
+                sealed_flow: private_flow.ok_or_else(|| {
+                    Error::CorruptData("OAuth sign-in holds no stored flow".into())
+                })?,
+            })
+        }
+        _ => Ok(PendingAuthorizationFlow::CredentialSubmission),
+    }
+}
+
 impl AuthorizationRow {
     fn decode(self) -> Result<LoadedAuthorization, Error> {
+        use coral_catalog::AuthenticationConfiguration;
+
         let actor_user_id = stored(
             coral_workspace::UserId::parse(&self.actor_user_id),
             "authorization User id",
         )?;
         let intent = self.intent.decode(&actor_user_id)?;
+        let id = stored(AuthorizationId::parse(&self.id), "authorization id")?;
+        let provider_id = stored(ProviderId::parse(&self.provider_id), "Provider id")?;
+        let state = parse_authorization_state(&self.state)?;
+        let contract = stored(
+            ProviderCredentialContract::from_storage(&self.contract),
+            "credential contract",
+        )?;
+        let account_id = stored(
+            self.account_id
+                .as_deref()
+                .map(ProviderAccountId::parse)
+                .transpose(),
+            "Provider Account id",
+        )?;
+        let is_device = matches!(
+            contract.authentication(),
+            AuthenticationConfiguration::OAuthDeviceCode { .. }
+        );
+        let phase = match state {
+            AuthorizationState::Pending => {
+                AuthorizationPhase::Pending(decode_pending_authorization_flow(
+                    contract.authentication(),
+                    self.authorization_url,
+                    self.user_code,
+                    self.private_flow,
+                )?)
+            }
+            AuthorizationState::Exchanging if is_device => AuthorizationPhase::DeviceTokenStaged {
+                user_code: self.user_code,
+                sealed_token: self.private_flow.ok_or_else(|| {
+                    Error::CorruptData("device sign-in holds no stored flow".into())
+                })?,
+            },
+            AuthorizationState::Exchanging => AuthorizationPhase::ExchangingCode,
+            AuthorizationState::Succeeded => AuthorizationPhase::Succeeded {
+                account_id: account_id.ok_or_else(|| {
+                    Error::CorruptData("succeeded authorization holds no Account id".into())
+                })?,
+                granted_scope: self.granted_scope.unwrap_or_default(),
+                automatic_refresh: self.automatic_refresh.map(|value| value != 0),
+            },
+            AuthorizationState::Failed => AuthorizationPhase::Ended {
+                outcome: TerminatedAuthorization::Failed,
+                failure_code: self.failure_code,
+            },
+            AuthorizationState::Canceled => AuthorizationPhase::Ended {
+                outcome: TerminatedAuthorization::Canceled,
+                failure_code: self.failure_code,
+            },
+            AuthorizationState::Expired => AuthorizationPhase::Ended {
+                outcome: TerminatedAuthorization::Expired,
+                failure_code: self.failure_code,
+            },
+        };
         Ok(LoadedAuthorization {
-            automatic_refresh: self.automatic_refresh.map(|value| value != 0),
-            id: stored(AuthorizationId::parse(&self.id), "authorization id")?,
-            provider_id: stored(ProviderId::parse(&self.provider_id), "Provider id")?,
+            id,
+            provider_id,
             actor_user_id,
-            state: AuthorizationState::parse(&self.state)?,
-            contract: stored(
-                ProviderCredentialContract::from_storage(&self.contract),
-                "credential contract",
-            )?,
-            account_id: stored(
-                self.account_id
-                    .as_deref()
-                    .map(ProviderAccountId::parse)
-                    .transpose(),
-                "Provider Account id",
-            )?,
-            authorization_url: self.authorization_url,
-            user_code: self.user_code,
-            private_flow: self.private_flow,
+            contract,
             expires_at: self.expires_at_unix_nanos,
             intent,
-            failure_code: self.failure_code,
-            granted_scope: self.granted_scope,
+            phase,
         })
     }
 }
@@ -1576,7 +1685,6 @@ impl AccountInspectionRow {
 
 #[derive(sqlx::FromRow)]
 struct AccountRow {
-    automatic_refresh: Option<i64>,
     id: String,
     provider_id: String,
     workspace_id: String,
@@ -1588,7 +1696,6 @@ struct AccountRow {
     user_id: Option<String>,
     agent_id: Option<String>,
     requires_authorization: i64,
-    granted_scope: String,
     refresh_attempt_id: Option<String>,
     refresh_deadline: Option<UnixNanos>,
     token_expires_at_unix_nanos: Option<UnixNanos>,
@@ -1610,39 +1717,64 @@ impl StoredReferences {
 
 impl AccountRow {
     fn decode(self) -> Result<LoadedAccount, Error> {
+        let id = stored(ProviderAccountId::parse(&self.id), "Provider Account id")?;
+        let provider_id = stored(ProviderId::parse(&self.provider_id), "Provider id")?;
+        let workspace_id = stored(WorkspaceId::parse(&self.workspace_id), "Workspace id")?;
+        let contract = stored(
+            ProviderCredentialContract::from_storage(&self.contract),
+            "credential contract",
+        )?;
+        let user_id = stored(
+            self.user_id
+                .as_deref()
+                .map(coral_workspace::UserId::parse)
+                .transpose(),
+            "Account User id",
+        )?;
+        let agent_id = stored(
+            self.agent_id
+                .as_deref()
+                .map(coral_workspace::PrincipalId::parse)
+                .transpose(),
+            "Account Agent id",
+        )?;
+        let caller = match (user_id, agent_id) {
+            (None, None) => None,
+            (Some(user), None) => Some(super::intent::Caller::User(user)),
+            (None, Some(agent)) => Some(super::intent::Caller::Agent(agent)),
+            (Some(_), Some(_)) => {
+                return Err(Error::CorruptData(
+                    "stored Account names both a User and an Agent".into(),
+                ));
+            }
+        };
+        let state = if self.encrypted_credentials.is_empty() {
+            LoadedAccountState::Disconnected
+        } else if self.requires_authorization != 0 {
+            LoadedAccountState::RequiresAuthorization
+        } else {
+            LoadedAccountState::Connected(Box::new(ConnectedAccount {
+                contract,
+                encrypted_credentials: self.encrypted_credentials,
+                secret_references: self.secret_references.map(StoredReferences),
+                token_expires_at: self.token_expires_at_unix_nanos,
+                refresh: match self.refresh_attempt_id {
+                    Some(attempt_id) => RefreshLease::Claimed {
+                        attempt_id,
+                        deadline: self.refresh_deadline,
+                    },
+                    None => RefreshLease::Idle,
+                },
+            }))
+        };
         Ok(LoadedAccount {
-            automatic_refresh: self.automatic_refresh.map(|value| value != 0),
-            id: stored(ProviderAccountId::parse(&self.id), "Provider Account id")?,
-            provider_id: stored(ProviderId::parse(&self.provider_id), "Provider id")?,
-            workspace_id: stored(WorkspaceId::parse(&self.workspace_id), "Workspace id")?,
+            id,
+            provider_id,
+            workspace_id,
+            caller,
             material_revision: self.material_revision,
             authorization_version: self.authorization_version,
-            contract: stored(
-                ProviderCredentialContract::from_storage(&self.contract),
-                "credential contract",
-            )?,
-            disconnected: self.encrypted_credentials.is_empty(),
-            encrypted_credentials: self.encrypted_credentials,
-            secret_references: self.secret_references.map(StoredReferences),
-            user_id: stored(
-                self.user_id
-                    .as_deref()
-                    .map(coral_workspace::UserId::parse)
-                    .transpose(),
-                "Account User id",
-            )?,
-            agent_id: stored(
-                self.agent_id
-                    .as_deref()
-                    .map(coral_workspace::PrincipalId::parse)
-                    .transpose(),
-                "Account Agent id",
-            )?,
-            requires_authorization: self.requires_authorization != 0,
-            granted_scope: self.granted_scope,
-            refresh_attempt_id: self.refresh_attempt_id,
-            refresh_deadline: self.refresh_deadline,
-            token_expires_at: self.token_expires_at_unix_nanos,
+            state,
         })
     }
 }
@@ -1663,12 +1795,16 @@ struct ConnectionRow {
 impl ConnectionRow {
     fn decode(self) -> Result<LoadedConnection, Error> {
         Ok(LoadedConnection {
-            id: stored(
-                ConnectionRequestId::parse(&self.id),
-                "connection request id",
-            )?,
+            request: ConnectionRequest {
+                id: stored(
+                    ConnectionRequestId::parse(&self.id),
+                    "connection request id",
+                )?,
+                provider_id: stored(ProviderId::parse(&self.provider_id), "Provider id")?,
+                state: ConnectionState::try_from(self.state)?,
+                expires_at: self.expires_at_unix_nanos,
+            },
             provider_account_setting_version: self.provider_account_setting_version,
-            provider_id: stored(ProviderId::parse(&self.provider_id), "Provider id")?,
             contract: stored(
                 ProviderCredentialContract::from_storage(&self.contract),
                 "credential contract",
@@ -1679,8 +1815,6 @@ impl ConnectionRow {
             )?,
             account_authorization_version: self.account_authorization_version,
             resolved_account_authorization_version: self.resolved_account_authorization_version,
-            state: ConnectionState::try_from(self.state)?,
-            expires_at: self.expires_at_unix_nanos,
         })
     }
 }
@@ -1858,7 +1992,6 @@ mod tests {
     fn a_stored_account_that_does_not_decode_is_corrupt_data() {
         type Break = fn(&mut AccountRow);
         let row = || AccountRow {
-            automatic_refresh: None,
             id: ID.into(),
             provider_id: ID.into(),
             workspace_id: WORKSPACE.into(),
@@ -1870,7 +2003,6 @@ mod tests {
             user_id: Some("user:holder".into()),
             agent_id: None,
             requires_authorization: 0,
-            granted_scope: String::new(),
             refresh_attempt_id: None,
             refresh_deadline: None,
             token_expires_at_unix_nanos: None,

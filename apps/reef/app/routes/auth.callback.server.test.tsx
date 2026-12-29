@@ -160,7 +160,7 @@ describe('auth callback route', () => {
   ])('shows the code and the time for %s "%s": %s', async (error, description, shown) => {
     const { markup } = await renderCallbackPage(await callbackRequest({ error, description }))
 
-    expect(markup).toContain('Sign-in failed')
+    expect(markup).toContain('Couldn&#x27;t sign you in')
     if (shown) {
       const [shownCode, shownTime] = description.split(' ')
       expect(markup).toContain(`>${shownCode}<`)
@@ -201,7 +201,7 @@ describe('auth callback route', () => {
       )
 
       expect(markup).toContain('aria-labelledby="auth-error-title"')
-      expect(markup).toContain('Sign-in failed')
+      expect(markup).toContain('Couldn&#x27;t sign you in')
       expect(markup).toContain('href="/login"')
       expect(markup).toContain('Try again')
       expect(markup).not.toContain('provider detail')

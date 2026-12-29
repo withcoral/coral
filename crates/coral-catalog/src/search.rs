@@ -152,12 +152,6 @@ impl PreparedDeclarationFields {
     pub fn warnings(&self) -> &[CatalogDiagnostic] {
         &self.warnings
     }
-
-    /// Returns the fields without the warnings.
-    #[must_use]
-    pub fn into_entries(self) -> Vec<DeclarationIndexEntry> {
-        self.entries
-    }
 }
 
 /// Indexes a Tool's input and output declarations breadth-first.

@@ -66,7 +66,10 @@ function resultIn(frame: HTMLIFrameElement): ModelTestResult | undefined {
   } catch {
     // Not the test's answer: a page of another server, or a sign-in page.
   }
-  return { outcome: 'failed', message: 'Reload the page before you test again.' }
+  return {
+    outcome: 'failed',
+    message: "Couldn't read the test result. Reload the page and try again.",
+  }
 }
 
 /** What a test showed, in words. A refused setting shows at its field instead. */

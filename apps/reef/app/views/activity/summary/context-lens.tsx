@@ -45,7 +45,7 @@ export function ContextLens({ entries }: { entries: readonly ContextEntry[] }) {
     initial: 'context',
     tiebreak: SORT_COLUMNS.caller.compare,
   })
-  if (entries.length === 0) return <Note>No measured runs.</Note>
+  if (entries.length === 0) return <Note>No context data yet.</Note>
   const sizes = entries.map(size)
   const whole = sizes.reduce((total, value) => total + value, 0)
   const max = Math.max(...sizes)

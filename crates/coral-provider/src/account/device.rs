@@ -8,7 +8,7 @@ use serde::Deserialize;
 
 use super::device_schedule::{Outcome, PollSchedule, Step, Timing};
 use super::setup::{SetupAuthorizationState, StoredRequirement};
-use super::setup_oauth::{advanced, end_open_authorization};
+use super::setup_oauth::{AfterAuthorization, advanced, end_open_authorization};
 use super::{
     AccountModule, TokenExchangeFailure, device_repository, oauth, repository, setup_repository,
 };
@@ -142,7 +142,7 @@ impl AccountModule {
                 .await
             {
                 Ok(settled) => {
-                    if let SettledSetupDevice::Publish(grant_id, publish) = &settled
+                    if let AfterAuthorization::Publish(grant_id, publish) = &settled
                         && let Err(error) = module
                             .settle_setup_publication(
                                 &context,
@@ -159,7 +159,7 @@ impl AccountModule {
                         log_worker_stop(&owner, WorkerStop::Finish, &error);
                     }
                     // The sign-in is settled; only the discovery it unblocked failed.
-                    if matches!(settled, SettledSetupDevice::Discover)
+                    if matches!(settled, AfterAuthorization::Discover)
                         && let Err(error) =
                             module.retry_setup_discovery(&context, &owner, &id).await
                     {
@@ -271,7 +271,7 @@ impl AccountModule {
         generation: &str,
         result: Result<oauth::TokenResponse, Error>,
         lease: &Lease,
-    ) -> Result<SettledSetupDevice, Error> {
+    ) -> Result<AfterAuthorization, Error> {
         let mut tx = self.providers.database.begin().await?;
         lease.hold(&mut tx, context.occurred_at()).await?;
         let (authority, loaded) = self.lock_pre_ready(&mut tx, context, owner, id).await?;
@@ -285,48 +285,14 @@ impl AccountModule {
             )
         {
             tx.commit().await?;
-            return Ok(SettledSetupDevice::None);
+            return Ok(AfterAuthorization::Done);
         }
-        let discover =
-            result.is_ok() && loaded.setup.state() == ProviderSetupState::AwaitingAuthorization;
-        let settled = if discover {
-            SettledSetupDevice::Discover
-        } else if result.is_ok()
-            && let Some(publish) = row.publish.clone()
-        {
-            SettledSetupDevice::Publish(row.grant_id, publish)
-        } else {
-            SettledSetupDevice::None
-        };
-        let outcome = match result {
+        let (outcome, settled) = match result {
             Ok(token) => {
-                let ciphertext = self
-                    .vault
-                    .seal(generation, &repository::encode_token(&token)?)?;
-                setup_repository::seal_authorization(
-                    &mut tx,
-                    owner,
-                    id,
-                    &ciphertext,
-                    &token.granted_scope(),
-                    token
-                        .refresh_token
-                        .as_ref()
-                        .is_some_and(|token| !token.is_empty()),
-                    token.expires_at,
-                )
-                .await?;
-                if discover {
-                    crate::repository::update_setup_state(
-                        &mut tx,
-                        owner,
-                        id,
-                        &[ProviderSetupState::AwaitingAuthorization],
-                        &ProviderSetupState::AwaitingDiscovery,
-                    )
+                let next = self
+                    .accept_setup_token(&mut tx, &loaded.setup, row, &token)
                     .await?;
-                }
-                LifecycleOutcome::Succeeded
+                (LifecycleOutcome::Succeeded, next)
             }
             Err(error) => {
                 let state = if matches!(
@@ -345,7 +311,7 @@ impl AccountModule {
                     Some(oauth::authorization_failure_code(&error)),
                 )
                 .await?;
-                LifecycleOutcome::Failed
+                (LifecycleOutcome::Failed, AfterAuthorization::Done)
             }
         };
         super::event(
@@ -364,16 +330,8 @@ impl AccountModule {
     }
 }
 
-enum SettledSetupDevice {
-    None,
-    Discover,
-    Publish(super::ProviderAccountId, super::SetupPublication),
-}
-
 fn require_setup_flow(row: &super::setup::Provisional, generation: &str) -> Result<(), Error> {
-    if row.credential_generation != generation
-        || row.authorization_state != SetupAuthorizationState::Pending
-    {
+    if row.credential_generation != generation || !row.has_pending_flow() {
         return Err(Error::ProviderSetupNotApplicable);
     }
     Ok(())
@@ -419,20 +377,20 @@ impl AccountModule {
                     .await
                     .map(|_| ()),
                 Err(error) => {
-                    let state = if matches!(
+                    let outcome = if matches!(
                         error,
                         Error::OAuthTokenExchange(TokenExchangeFailure::DeviceExpired)
                     ) {
-                        super::AuthorizationState::Expired
+                        super::TerminatedAuthorization::Expired
                     } else {
-                        super::AuthorizationState::Failed
+                        super::TerminatedAuthorization::Failed
                     };
                     module
                         .end_authorization(
                             &context,
                             &owner,
                             id,
-                            state,
+                            outcome,
                             Some(oauth::authorization_failure_code(&error)),
                         )
                         .await
@@ -461,7 +419,7 @@ impl AccountModule {
         let row = super::load_authorization(tx, owner, id).await?;
         self.check_authorization_actor(tx, context.actor(), owner, &row)
             .await?;
-        if !row.state.is_open()
+        if !row.is_open()
             || context.occurred_at() >= row.expires_at
             || super::provider_contract(tx, owner, &row.provider_id).await? != row.contract
         {
@@ -479,17 +437,26 @@ impl AccountModule {
         started: super::Started<'_>,
         lease: &Lease,
     ) -> Result<oauth::TokenResponse, Error> {
+        use super::state::{AuthorizationPhase, PendingAuthorizationFlow};
         let mut tx = self.providers.database.begin().await?;
         let row = self
             .device_account(&mut tx, &advanced(context, started), owner, id)
             .await?;
-        if row.state == super::AuthorizationState::Exchanging {
-            let private = row.private_flow.as_deref().ok_or_else(no_stored_flow)?;
-            let token =
-                repository::decode_token(&self.vault.open_sealed(&id.to_string(), private)?)?;
-            tx.commit().await?;
-            return Ok(token);
-        }
+        let saved = match &row.phase {
+            AuthorizationPhase::DeviceTokenStaged { sealed_token, .. } => {
+                let token = repository::decode_token(
+                    &self.vault.open_sealed(&id.to_string(), sealed_token)?,
+                )?;
+                tx.commit().await?;
+                return Ok(token);
+            }
+            AuthorizationPhase::Pending(PendingAuthorizationFlow::DevicePolling {
+                sealed_flow,
+                ..
+            }) => Some(sealed_flow),
+            AuthorizationPhase::Pending(PendingAuthorizationFlow::DeviceAwaitingCode) => None,
+            _ => return Err(Error::AccountInput),
+        };
         let secret = self
             .provider_client_secret(
                 &mut tx,
@@ -503,10 +470,9 @@ impl AccountModule {
             policy: row.contract.oauth_client(),
             secret: secret.as_ref(),
         };
-        let (device, schedule) = if row.user_code.is_some() {
-            let private = row.private_flow.as_deref().ok_or_else(no_stored_flow)?;
+        let (device, schedule) = if let Some(sealed_flow) = saved {
             let device =
-                repository::decode_device(&self.vault.open_sealed(&id.to_string(), private)?)?;
+                repository::decode_device(&self.vault.open_sealed(&id.to_string(), sealed_flow)?)?;
             let schedule = PollSchedule::resumed(lease.timing(), row.expires_at);
             (device, schedule)
         } else {
@@ -912,7 +878,7 @@ impl AccountModule {
             if let Some(row) = setup_repository::load(&mut tx, &owner, id).await?
                 && row.credential_generation == job.id
             {
-                if row.authorization_state == SetupAuthorizationState::Pending
+                if row.has_pending_flow()
                     && let Some(requirement) = StoredRequirement::from_contract(&row.contract)
                 {
                     tx.commit().await?;
@@ -939,7 +905,7 @@ impl AccountModule {
                 Err(error) => return Err(error),
             };
             if let Some(row) = row
-                && row.state.is_open()
+                && row.is_open()
                 && let Some(requirement) = StoredRequirement::from_contract(&row.contract)
             {
                 tx.commit().await?;

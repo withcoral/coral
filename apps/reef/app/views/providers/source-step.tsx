@@ -19,10 +19,9 @@ import {
   sourceSearch,
   type SourceChoice,
 } from '@/lib/provider-recipes/choice'
-import type { FormContext, StepperResult } from './types'
+import type { FormContext, ProviderSourceKind, StepperResult } from './types'
 import * as styles from './providers.css'
 
-type Kind = 'mcp' | 'openapi'
 export type SourceTab = 'catalog' | 'custom'
 
 /** What the action does, in the words each kind uses for it. */
@@ -35,7 +34,7 @@ const SOURCE_URL = {
   mcp: {
     label: 'MCP server URL',
     placeholder: 'https://example.com/mcp',
-    help: 'A streamable HTTP endpoint.',
+    help: 'URL of the remote MCP server.',
   },
   openapi: {
     label: 'OpenAPI URL',
@@ -48,7 +47,7 @@ const SOURCE_URL = {
 const BUNDLED_DOCUMENT = {
   label: 'OpenAPI document',
   placeholder: '',
-  help: 'A document that comes with this provider.',
+  help: 'Built-in OpenAPI document.',
 } as const
 
 function validUrl(value: string) {
@@ -202,9 +201,9 @@ function SourceForm({
   const shownTab = tab ?? ownTab
   // Both custom kinds show at once; the one last typed in, or whose action was
   // pressed, is the one the form reads.
-  const [kind, setKind] = useState<Kind>(recipe?.kind ?? 'mcp')
+  const [kind, setKind] = useState<ProviderSourceKind>(recipe?.kind ?? 'mcp')
   const [requestHeaders, setRequestHeaders] = useState(recipe?.requestHeaders ?? [])
-  const [urls, setUrls] = useState<Record<Kind, string>>(() => ({
+  const [urls, setUrls] = useState<Record<ProviderSourceKind, string>>(() => ({
     mcp: '',
     openapi: '',
     ...(recipe && 'url' in recipe ? { [recipe.kind]: recipe.url } : {}),
@@ -257,7 +256,7 @@ function SourceForm({
   }
   // The read goes to the kind whose action was pressed. Committing that before
   // the submit lets the form carry the right source and address.
-  const readAs = (of: Kind) => {
+  const readAs = (of: ProviderSourceKind) => {
     if (of === kind) return
     clearFailure()
     setProblem('')
@@ -265,7 +264,7 @@ function SourceForm({
   }
   const validate = () => {
     if (source === 'recipe') return ''
-    if (recipe?.sourceInputs?.length && !url) return 'Enter the source details.'
+    if (recipe?.sourceInputs?.length && !url) return 'Complete all required fields above.'
     if (source === 'mcp') return validUrl(url) ? '' : 'Enter the MCP server URL.'
     if (source === 'file')
       return file && file.size > OPENAPI_DOCUMENT_MAX_BYTES
@@ -278,7 +277,7 @@ function SourceForm({
   // wrong with it, so a refusal never adds a banner above the fold and never
   // changes the block's height.
   const message = problem || failure
-  const urlField = (of: Kind) => {
+  const urlField = (of: ProviderSourceKind) => {
     const active = of === kind
     const failed = active && Boolean(message)
     const bundled = recipe && 'document' in recipe ? recipe.document : null

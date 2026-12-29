@@ -32,6 +32,7 @@ export async function agentAccount(context: TestContext) {
     const responses = await collectDataResponses(page)
     let workspace = ''
     let provider = ''
+    let providerName = ''
     let agent = ''
     let agentPath = ''
     let credential = ''
@@ -61,6 +62,7 @@ export async function agentAccount(context: TestContext) {
         await page.getByRole('button', { name: 'Add provider', exact: true }).click()
         await waitForPublication(page)
         provider = new URL(page.url()).pathname.slice(1)
+        providerName = (await api.providers.getProvider({ name: provider })).displayName
         ownerAccount = toJsonString(
           ProviderAccountSchema,
           (await inspect(ProviderAccountScope.USER)).account!,
@@ -114,7 +116,7 @@ export async function agentAccount(context: TestContext) {
         await approveConsent()
         // The callback returns to the agent's page, where the row now shows the account.
         await page
-          .getByRole('link', { name: 'Manage account for automation', exact: true })
+          .getByRole('link', { name: `Manage account for ${providerName}`, exact: true })
           .waitFor()
         expect(decodeURIComponent(new URL(page.url()).pathname)).toBe(decodeURIComponent(agentPath))
         const account = (await inspect(ProviderAccountScope.AGENT, agent)).account!

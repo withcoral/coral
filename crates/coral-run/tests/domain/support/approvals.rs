@@ -96,8 +96,9 @@ impl ActionQueue for RunModule {
         after: Option<&crate::QueueCursor>,
         limit: u16,
     ) -> Result<crate::RequiredActions, Error> {
-        let mut tx = self.database.begin_read_snapshot().await?;
+        let mut tx = self.shared.database.begin_read_snapshot().await?;
         let authority = self
+            .shared
             .workspaces
             .action_history_authority_in_transaction(&mut tx, actor, workspace)
             .await?;
@@ -118,8 +119,9 @@ pub(crate) async fn settled_approvals(
     after: Option<&crate::SettledCursor>,
     limit: u16,
 ) -> Result<crate::SettledApprovals, Error> {
-    let mut tx = runs.database.begin_read_snapshot().await?;
+    let mut tx = runs.shared.database.begin_read_snapshot().await?;
     let authority = runs
+        .shared
         .workspaces
         .action_history_authority_in_transaction(&mut tx, actor, Some(workspace))
         .await?;

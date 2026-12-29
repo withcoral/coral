@@ -119,7 +119,7 @@ it('shows each store with its workspaces and why Coral cannot read it', async ()
   const result = await load()
   expect(result?.data.stores).toEqual([
     { name: 'licensed', kind: 'Vault KV v2', blockers: ['Needs Enterprise'], workspaces: [] },
-    { name: 'newer', kind: 'Newer', blockers: ['Unknown state'], workspaces: [] },
+    { name: 'newer', kind: 'Newer', blockers: ['Unavailable'], workspaces: [] },
     {
       name: 'platform',
       kind: 'Vault KV v2',
@@ -129,7 +129,7 @@ it('shows each store with its workspaces and why Coral cannot read it', async ()
     {
       name: 'removed',
       kind: null,
-      blockers: ['Removed from config'],
+      blockers: ['No longer configured'],
       workspaces: [{ name: closed, displayName: 'Closed', archived: true }],
     },
   ])
@@ -198,6 +198,6 @@ it('says when config no longer defines the store', async () => {
   const result = await submit(grant)
   expect(result.init?.status).toBe(409)
   expect(result.data.error).toBe(
-    'You cannot grant this secret store, because config.toml does not define it. Refresh this page.',
+    'This secret store is no longer configured. Reload the page to see current stores.',
   )
 })

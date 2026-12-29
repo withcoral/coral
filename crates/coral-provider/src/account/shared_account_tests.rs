@@ -4,7 +4,6 @@ use crate::tests::{change_context, organization_user, test_modules};
 use coral_credentials::Secret;
 use coral_db::UnixNanos;
 use coral_workspace::{IfMatch, OrganizationRole, WorkspaceDisplayName, WorkspaceRole};
-coral_test_support::provider_setup_fixtures!(crate);
 
 #[tokio::test]
 async fn workspace_owner_inspects_one_shared_account_with_management_authority() {

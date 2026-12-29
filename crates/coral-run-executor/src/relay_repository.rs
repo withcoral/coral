@@ -369,5 +369,17 @@ pub(crate) async fn count(database: &Database) -> Result<i64, coral_db::Error> {
     Ok(row.map_or(0, |(count,)| count))
 }
 
+/// Each waiting row's `(created_at, deadline)`, for tests that check clock injection.
+#[cfg(test)]
+pub(crate) async fn stamps(
+    database: &Database,
+) -> Result<Vec<(UnixNanos, UnixNanos)>, coral_db::Error> {
+    let query = Query::select()
+        .columns([CompileRequests::CreatedAt, CompileRequests::Deadline])
+        .from(CompileRequests::Table)
+        .to_owned();
+    database.fetch_all(query).await
+}
+
 #[cfg(test)]
 mod tests;

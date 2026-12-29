@@ -23,7 +23,7 @@ export async function organizationWorkspaceRow(page: Page, name: string): Promis
   const row = page.getByRole('row').filter({ hasText: name })
   for (let pages = 0; pages < 50 && (await row.count()) === 0; pages++) {
     const previous = page.url()
-    await page.getByRole('link', { name: 'Next workspaces', exact: true }).click()
+    await page.getByRole('link', { name: 'Next page', exact: true }).click()
     await page.waitForURL((url) => url.href !== previous)
     await page.getByRole('table', { name: 'Workspaces', exact: true }).waitFor()
   }

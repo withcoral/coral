@@ -6,17 +6,19 @@ use serde_json::{Map, Value};
 use crate::mcp::projection::{fallback_typescript, project_mcp_typescript, typescript_names};
 use crate::paths::assign_tool_paths;
 use crate::schema::{SchemaGraphAccumulator, canonicalize};
+use crate::types::ToolBuild;
 use crate::{
-    CatalogDiagnostic, MaterializationOutcome, MaterializedTool, McpDiscoverySnapshot,
+    CatalogDiagnostic, ExecutionBinding, MaterializationOutcome, McpDiscoverySnapshot,
     McpExecutionBinding, McpInvocationMethod, McpTaskSupport, McpToolAnnotations, McpTransport,
     PreparedProviderCatalog, SchemaId, SchemaSemantics, ToolHints, ToolKey, ToolPathAssignment,
     ToolPresentation,
 };
 
 /// Stable version of the bounded schema-faithful MCP profile materializer.
-pub(crate) const MATERIALIZER_VERSION: &str = "mcp-schema-faithful-search-profile-v3";
+pub(crate) const MATERIALIZER_VERSION: &str = "mcp-schema-faithful-search-profile-v4";
 const RESOURCE_READ_KEY: &str = "resources/read";
 const RESOURCE_READ_PATH: &str = "resources.read";
+const SERVER_INFO_META_KEY: &str = "io.modelcontextprotocol/serverInfo";
 
 /// Materializes one exact normalized MCP discovery snapshot and carries forward
 /// paths owned by Tool Keys that remain active.
@@ -58,7 +60,7 @@ fn build_mcp(
     let protocol_version = protocol_version(root)?;
     let display_name =
         crate::configuration::configured_display_name(input.configuration(), || {
-            display_name(root)
+            display_name(root, &server_url)
         })?;
     let resources_advertised = resources_advertised(root)?;
     let tools_advertised = tools_advertised(root)?;
@@ -181,59 +183,28 @@ fn build_mcp(
             .binding
             .set_credential_contract(credential_contract.clone());
         let reads_resource = build.binding.invocation_method() == McpInvocationMethod::ReadResource;
-        let (declaration, type_references) = match project_mcp_typescript(
+        let projection = project_mcp_typescript(
             &build.input_schema,
-            build.output_schema.as_ref(),
+            build.binding.output_schema(),
             reads_resource,
             &schema_graph,
             &type_names,
             &mut shared_types,
-        ) {
-            Ok(projection) => {
-                build.diagnostics.extend(projection.diagnostics);
-                (projection.declaration, projection.type_references)
-            }
-            Err(diagnostic) => {
-                build.diagnostics.push(diagnostic);
-                (fallback_typescript(), Vec::new())
-            }
-        };
-        if let Some(diagnostic) = crate::types::tool_description_too_large(
-            &build.relative_path,
+        );
+        materialized.push(build.finish(
             &display_name,
-            &declaration,
-            &build.presentation,
-        ) {
-            build.diagnostics.push(diagnostic);
-        }
-        let binding_json = build.binding.to_storage_json().map_err(|_error| {
-            diagnostic(
-                "invalid_execution_binding",
-                "an MCP Execution Binding cannot be encoded",
-            )
-        })?;
-        let diagnostics_json = serde_json::to_string(&build.diagnostics).map_err(|_error| {
-            diagnostic(
-                "invalid_tool_diagnostic",
-                "a Tool diagnostic cannot be encoded safely",
-            )
-        })?;
-        materialized.push(MaterializedTool::new(
-            build.key,
-            build.relative_path,
-            build.summary,
-            build.presentation,
-            build.hints,
-            crate::ExecutionBinding::Mcp(build.binding),
-            binding_json,
-            build.input_schema,
-            build.input_schema_json,
-            build.output_schema_json,
-            declaration,
-            type_references,
-            build.diagnostics,
-            diagnostics_json,
-        ));
+            projection,
+            fallback_typescript,
+            |binding| {
+                binding.to_storage_json().map_err(|_error| {
+                    diagnostic(
+                        "invalid_execution_binding",
+                        "an MCP Execution Binding cannot be encoded",
+                    )
+                })
+            },
+            ExecutionBinding::Mcp,
+        )?);
     }
     let catalog = PreparedProviderCatalog::new(
         display_name,
@@ -263,22 +234,26 @@ fn protocol_version(root: &Map<String, Value>) -> Result<String, CatalogDiagnost
     }
 }
 
-pub(super) fn display_name(root: &Map<String, Value>) -> Result<String, CatalogDiagnostic> {
-    let info = root
-        .get("serverInfo")
-        .and_then(Value::as_object)
-        .ok_or_else(invalid_snapshot)?;
-    let name = safe_server_text(info.get("name")).ok_or_else(|| {
-        diagnostic(
-            "invalid_mcp_server_info",
-            "the MCP discovery snapshot has invalid server identity metadata",
-        )
-    })?;
+pub(super) fn server_name(root: &Map<String, Value>) -> Result<Option<String>, CatalogDiagnostic> {
+    let modern = root
+        .get("protocolVersion")
+        .and_then(Value::as_str)
+        .is_some_and(crate::is_modern_mcp_protocol_version);
+    let info = match root.get("serverInfo") {
+        Some(value) => Some(value),
+        None if modern => root
+            .get("_meta")
+            .and_then(Value::as_object)
+            .and_then(|meta| meta.get(SERVER_INFO_META_KEY)),
+        None => return Err(invalid_snapshot()),
+    };
+    let Some(info) = info else {
+        return Ok(None);
+    };
+    let info = info.as_object().ok_or_else(invalid_server_identity)?;
+    let name = safe_server_text(info.get("name")).ok_or_else(invalid_server_identity)?;
     if safe_server_text(info.get("version")).is_none() {
-        return Err(diagnostic(
-            "invalid_mcp_server_info",
-            "the MCP discovery snapshot has invalid server identity metadata",
-        ));
+        return Err(invalid_server_identity());
     }
     let title = match info.get("title") {
         None => None,
@@ -289,13 +264,35 @@ pub(super) fn display_name(root: &Map<String, Value>) -> Result<String, CatalogD
             )
         })?),
     };
-    Ok(title.unwrap_or(name).to_string())
+    Ok(Some(title.unwrap_or(name).to_string()))
+}
+
+fn display_name(root: &Map<String, Value>, server_url: &str) -> Result<String, CatalogDiagnostic> {
+    if let Some(name) = server_name(root)? {
+        return Ok(name);
+    }
+    url::Url::parse(server_url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .filter(|host| is_safe_server_text(host))
+        .ok_or_else(invalid_server_identity)
+}
+
+fn invalid_server_identity() -> CatalogDiagnostic {
+    diagnostic(
+        "invalid_mcp_server_info",
+        "the MCP discovery snapshot has invalid server identity metadata",
+    )
+}
+
+fn is_safe_server_text(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
 }
 
 fn safe_server_text(value: Option<&Value>) -> Option<&str> {
-    value.and_then(Value::as_str).filter(|value| {
-        !value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
-    })
+    value
+        .and_then(Value::as_str)
+        .filter(|value| is_safe_server_text(value))
 }
 
 pub(super) fn server_binding(
@@ -445,20 +442,6 @@ struct McpToolDraft {
     definition: Value,
 }
 
-struct McpToolBuild {
-    key: ToolKey,
-    relative_path: String,
-    summary: String,
-    presentation: ToolPresentation,
-    hints: ToolHints,
-    binding: McpExecutionBinding,
-    input_schema: SchemaId,
-    output_schema: Option<SchemaId>,
-    input_schema_json: String,
-    output_schema_json: String,
-    diagnostics: Vec<CatalogDiagnostic>,
-}
-
 fn materialize_tool(
     protocol_version: &str,
     transport: McpTransport,
@@ -467,7 +450,7 @@ fn materialize_tool(
     draft: McpToolDraft,
     relative_path: String,
     schemas: &mut SchemaGraphAccumulator,
-) -> Result<McpToolBuild, CatalogDiagnostic> {
+) -> Result<ToolBuild<McpExecutionBinding>, CatalogDiagnostic> {
     let object = draft.definition.as_object().ok_or_else(invalid_snapshot)?;
     let mut diagnostics = Vec::new();
     let summary = tool_summary(object, draft.key.as_str(), &mut diagnostics);
@@ -477,6 +460,7 @@ fn materialize_tool(
         schemas,
         &input_source,
         &input_value,
+        true,
         "unsupported_mcp_input_schema",
         "an MCP tool input schema cannot be invoked faithfully",
         &mut diagnostics,
@@ -488,6 +472,7 @@ fn materialize_tool(
                 schemas,
                 &source,
                 output,
+                !crate::is_modern_mcp_protocol_version(protocol_version),
                 "unsupported_mcp_output_schema",
                 "an MCP tool output schema cannot be projected faithfully",
                 &mut diagnostics,
@@ -521,7 +506,7 @@ fn materialize_tool(
         server_task_capability.cloned(),
         task_support,
     );
-    Ok(McpToolBuild {
+    Ok(ToolBuild {
         key: draft.key,
         relative_path,
         summary,
@@ -529,7 +514,6 @@ fn materialize_tool(
         hints,
         binding,
         input_schema,
-        output_schema,
         input_schema_json,
         output_schema_json,
         diagnostics,
@@ -542,7 +526,7 @@ fn materialize_resource_read(
     server_url: &str,
     server_task_capability: Option<&Value>,
     schemas: &mut SchemaGraphAccumulator,
-) -> Result<McpToolBuild, CatalogDiagnostic> {
+) -> Result<ToolBuild<McpExecutionBinding>, CatalogDiagnostic> {
     let key = ToolKey::parse(RESOURCE_READ_KEY).map_err(|_error| invalid_tool_index())?;
     let input = serde_json::json!({
         "type": "object",
@@ -575,7 +559,7 @@ fn materialize_resource_read(
         server_task_capability.cloned(),
         None,
     );
-    Ok(McpToolBuild {
+    Ok(ToolBuild {
         key,
         relative_path: RESOURCE_READ_PATH.to_string(),
         summary: "Read one opaque Provider-bound MCP resource reference".to_string(),
@@ -590,7 +574,6 @@ fn materialize_resource_read(
         hints: ToolHints::new(Some(true), None, None, None),
         binding,
         input_schema,
-        output_schema: None,
         input_schema_json,
         output_schema_json: "null".to_string(),
         diagnostics: Vec::new(),
@@ -648,6 +631,7 @@ fn retain_tool_schema(
     schemas: &mut SchemaGraphAccumulator,
     source: &str,
     value: &Value,
+    require_object_value: bool,
     code: &'static str,
     message: &'static str,
     diagnostics: &mut Vec<CatalogDiagnostic>,
@@ -659,7 +643,12 @@ fn retain_tool_schema(
             "an MCP tool schema cannot be encoded",
         )
     })?;
-    let retained = schema_requires_object(&canonical, &canonical, &mut HashSet::new())
+    let valid_root = if require_object_value {
+        schema_requires_object(&canonical, &canonical, &mut HashSet::new())
+    } else {
+        canonical.is_object()
+    };
+    let retained = valid_root
         .then(|| schemas.add_embedded_schema(source, &canonical))
         .transpose()
         .and_then(|schema| schema.ok_or_else(invalid_snapshot));

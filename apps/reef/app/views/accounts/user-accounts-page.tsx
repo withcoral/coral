@@ -3,9 +3,10 @@ import { Button, Table } from '@/wax/components'
 import type { IconName } from '@/wax/components/icon'
 import { Deadline } from '@/wax/components/deadline'
 import { Logo } from '@/wax/components/logo'
+import { Picker, type PickerOption } from '@/wax/components/picker'
 import { Pill } from '@/wax/components/pill'
 import type { PillColor } from '@/wax/components/pill/pill'
-import { CatalogFilterMenu, CatalogToolbar, type CatalogFilterOptions } from '@/components/catalog'
+import { CatalogToolbar } from '@/components/catalog'
 import { EmptyPage } from '@/components/empty-page'
 import { ConnectAccountDialog } from '@/views/management/connect-account-dialog'
 import { useAccountAudience } from '@/views/providers/account-labels'
@@ -33,7 +34,7 @@ const states: Record<
   needs_reconnect: { ...accountStates.needs_reconnect, action: 'Reconnect', icon: 'CircleAlert' },
 }
 
-const STATUS_FILTERS: CatalogFilterOptions<PersonalAccountState | 'all'> = [
+const STATUS_FILTERS: readonly PickerOption<PersonalAccountState | 'all'>[] = [
   { value: 'all', label: 'All statuses', icon: 'ListFilter' },
   ...(Object.keys(states) as PersonalAccountState[]).map((value) => ({
     value,
@@ -88,8 +89,9 @@ export function UserAccountsPage({
           onChange: setInput,
         }}
       >
-        <CatalogFilterMenu
+        <Picker
           ariaLabel="Filter accounts by status"
+          announceValue
           options={STATUS_FILTERS}
           value={state}
           onChange={setState}

@@ -600,3 +600,96 @@ fn each_tool_key_is_one_segment_on_coral_that_no_other_member_takes() {
         );
     }
 }
+
+// Catches: shared wire types drifting in required fields between input
+// (`Deserialize`) and output (`Serialize`) contracts, or `SavedDescription`
+// leaking into `$defs` / changing `Description`'s wire schema.
+#[test]
+fn shared_wire_schemas_preserve_contract_and_wire_shape() {
+    let add_input = definition(BuiltinTool::AddProvider).input;
+    let get_output = definition(BuiltinTool::GetProvider).output;
+    let add_cred_required = add_input
+        .pointer("/$defs/CredentialField/required")
+        .expect("addProvider CredentialField required");
+    let get_cred_required = get_output
+        .pointer("/$defs/CredentialField/required")
+        .expect("getProvider CredentialField required");
+    assert_eq!(add_cred_required, &json!(["label", "sensitive"]));
+    assert_eq!(
+        get_cred_required,
+        &json!(["label", "description", "sensitive"])
+    );
+
+    let search_output = definition(BuiltinTool::Search).output;
+    assert!(
+        search_output.pointer("/$defs/SavedDescription").is_none(),
+        "SavedDescription must be inlined into Description variants: {search_output}"
+    );
+    let description_variants = search_output
+        .pointer("/$defs/Description/oneOf")
+        .and_then(Value::as_array)
+        .expect("Description oneOf");
+    let [_, private_variant, shared_variant] = description_variants.as_slice() else {
+        panic!("Description oneOf must have 3 variants: {description_variants:?}");
+    };
+    for (variant, expected_kind) in [
+        (private_variant, "private_tool"),
+        (shared_variant, "shared_tool"),
+    ] {
+        assert_eq!(
+            variant.pointer("/properties/kind/const"),
+            Some(&json!(expected_kind)),
+            "{variant}"
+        );
+        assert_eq!(
+            variant.get("required"),
+            Some(&json!([
+                "kind",
+                "call_path",
+                "description",
+                "typescript_declaration",
+                "provider_id",
+                "provider_display_name",
+                "hints",
+                "approval_required",
+                "revision"
+            ])),
+            "{variant}"
+        );
+        for field in ["source", "diagnostics", "diagnostics_truncated"] {
+            assert!(
+                variant.pointer(&format!("/properties/{field}")).is_some(),
+                "missing optional property {field} in {variant}"
+            );
+        }
+    }
+
+    // Also check raw `for_serialize()` output (as `coral-mcp` generates it without
+    // stripping `title` or `default`) so `SavedDescription` adds no unexpected keys.
+    let mcp_description = schemars::generate::SchemaSettings::draft2020_12()
+        .for_serialize()
+        .into_generator()
+        .into_root_schema_for::<super::Description>()
+        .to_value();
+    let mcp_variants = mcp_description
+        .get("oneOf")
+        .and_then(Value::as_array)
+        .expect("raw Description oneOf");
+    let [_, mcp_private, mcp_shared] = mcp_variants.as_slice() else {
+        panic!("raw Description oneOf must have 3 variants: {mcp_variants:?}");
+    };
+    for variant in [mcp_private, mcp_shared] {
+        assert!(
+            variant.get("title").is_none(),
+            "SavedDescription must not emit a title on Description variants: {variant}"
+        );
+        assert!(
+            variant.get("description").is_none(),
+            "SavedDescription must not emit a description on Description variants: {variant}"
+        );
+    }
+    assert!(
+        mcp_description.pointer("/$defs/SavedDescription").is_none(),
+        "SavedDescription must not appear in $defs: {mcp_description}"
+    );
+}

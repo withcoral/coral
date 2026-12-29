@@ -29,6 +29,16 @@ impl fmt::Display for PrincipalId {
     }
 }
 
+impl coral_db::PageKey for PrincipalId {
+    fn to_cursor(&self) -> String {
+        self.0.clone()
+    }
+
+    fn from_cursor(text: &str) -> Option<Self> {
+        Self::parse(text).ok()
+    }
+}
+
 /// The ID of an authenticated Principal, as a span field.
 #[derive(Debug, Clone, Copy)]
 pub struct AuthenticatedPrincipalId<'a>(&'a PrincipalId);

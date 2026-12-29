@@ -28,9 +28,16 @@ export function referenceFormView(form: SecretReferenceForm | undefined): Refere
   }
 }
 
+/** The address of a Credential Field's value in a secret store. Never the value. */
+export interface SavedReferenceView {
+  store: string
+  path: string
+  key: string
+}
+
 /** A saved reference in words, such as "secret store env, variable name MYCO_API_KEY". */
 export function referenceDescription(
-  reference: { store: string; path: string; key: string },
+  reference: SavedReferenceView,
   form: ReferenceFormView = UNKNOWN_REFERENCE_FORM,
 ) {
   const key = reference.key ? `, ${(form.key?.label ?? 'Key').toLowerCase()} ${reference.key}` : ''

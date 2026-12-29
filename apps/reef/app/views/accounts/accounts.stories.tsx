@@ -127,7 +127,6 @@ const meta = {
           Component: () => <Story />,
           action: () => ({
             error: 'This story does not save changes.',
-            credential: null,
           }),
         },
       ])

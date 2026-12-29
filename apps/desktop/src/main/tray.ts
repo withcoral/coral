@@ -6,6 +6,7 @@ import type { UpdateMenuItem } from './updates'
 
 export interface TrayState {
   settings: MenuCheckbox[]
+  notificationHelp?: () => void
   /** The downloaded update that waits to install, and the item that installs it. */
   update: { version: string; item: UpdateMenuItem } | undefined
 }
@@ -30,7 +31,7 @@ export function installTray(
   }
   // Windows opens an app from its tray icon. macOS and Linux show the menu.
   if (process.platform === 'win32') tray.on('click', actions.open)
-  return ({ settings, update }) => {
+  return ({ settings, update, notificationHelp }) => {
     const waiting: Electron.MenuItemConstructorOptions[] = update
       ? [
           {
@@ -50,6 +51,7 @@ export function installTray(
           type: 'checkbox',
           ...item,
         })),
+        ...(notificationHelp ? [{ label: 'Notification help…', click: notificationHelp }] : []),
         { type: 'separator' },
         { label: 'Quit Coral', click: actions.quit },
       ]),

@@ -12,7 +12,7 @@ mod vector_retrieval;
 mod vector_storage;
 
 use coral_outbound::DestinationPolicy;
-use coral_test_support::{change, trace};
+use coral_test_support::{change, eventually_holds, trace};
 use std::fmt::Write as _;
 
 use coral_catalog::{OpenApiDocument, ToolHints, ToolKey};
@@ -34,7 +34,6 @@ use coral_workspace::{
     AuthenticatedUser, ChangeContext, IfMatch, OrganizationRole, RequestId, UserId,
     WorkspaceDisplayName, WorkspaceId, WorkspaceModule,
 };
-use wiremock::MockServer;
 
 use crate::hit::CUT_MARKER;
 use crate::signature::SIGNATURE_LINE_MAX_BYTES;
@@ -48,10 +47,11 @@ const ACCOUNT_LABEL_CANARY: &str = "private-account-label-canary";
 const RAW_SCHEMA_CANARY: &str = "private-raw-schema-canary";
 const EXECUTION_BINDING_CANARY: &str = "private-execution-binding-canary";
 const SAVED_SOURCE_CANARY: &str = "private-saved-source-canary";
+const TRACER_UPSTREAM_URL: &str = "https://weather.example.test";
+const RECONCILE_INTERVAL: std::time::Duration = std::time::Duration::from_mins(5);
 
 /// One User's Workspace with the tracer Tool and the tracer Private Tool.
 struct TracerScope {
-    upstream: MockServer,
     user: AuthenticatedUser,
     principal: AuthenticatedPrincipal,
     workspace_id: WorkspaceId,
@@ -64,19 +64,21 @@ impl TracerScope {
     const FUNCTION: &str = "coral.private.internal.formatForecast";
 
     async fn new(fixture: &TestModules) -> Self {
-        let upstream = MockServer::start().await;
+        Self::at(fixture, TRACER_UPSTREAM_URL).await
+    }
+
+    async fn at(fixture: &TestModules, upstream_url: &str) -> Self {
         let user = organization_user(fixture.search.database.clone(), "user:search-tracer").await;
         let principal = AuthenticatedPrincipal::user(user.clone());
         let workspace_id = fixture.create_workspace(&user).await;
         let published = fixture
-            .publish_tracer(&user, &workspace_id, &upstream.uri())
+            .publish_tracer(&user, &workspace_id, upstream_url)
             .await;
         let saved = fixture
             .save_tracer(&principal, &workspace_id, "Format one weather forecast", 40)
             .await;
         fixture.converge().await;
         Self {
-            upstream,
             user,
             principal,
             workspace_id,
@@ -327,6 +329,218 @@ async fn queries_match_safe_tool_fields_and_private_tool_declarations() {
     );
 }
 
+// Catches: a full 50-hit search page exceeding SEARCH_PAGE_MAX_BYTES,
+// leaking full declarations into search hits, exceeding signature or snippet
+// bounds, or constructing snippets as late-match excerpts instead of prefixes.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "compiles one huge declaration, clones 49 siblings, indexes all 50, and checks page/signature/snippet budgets"
+)]
+async fn a_page_of_fifty_hits_fits_the_budget_with_bounded_text() {
+    use sea_query::ExprTrait as _;
+    let fixture = TestModules::new().await;
+    let user = organization_user(fixture.search.database.clone(), "user:search-budget").await;
+    let principal = AuthenticatedPrincipal::user(user.clone());
+    let workspace_id = fixture.create_workspace(&user).await;
+
+    // Compile one genuinely huge 1,800-field declaration (~45 KB, so 50 copies
+    // exceed the 2 MB SEARCH_PAGE_MAX_BYTES if declarations were included) and
+    // clone its compiled row into 49 sibling Private Tools so the full search
+    // indexing, retrieval, signature-truncation, snippet-truncation, and page
+    // projection pipeline runs on all 50 hits without redundant compiles.
+    // Putting the 1,800 fields on the returned type and 40 fields on the input
+    // keeps both the input and result over SIGNATURE_LINE_MAX_BYTES while
+    // avoiding quadratic debug-mode work in signature input trimming.
+    let mut wide_fields = String::with_capacity(1_800 * 24);
+    for i in 0..1_800 {
+        writeln!(&mut wide_fields, "  field{i}: string;").unwrap();
+    }
+    let mut input_fields = String::with_capacity(45 * 24);
+    for i in 0..45 {
+        writeln!(&mut input_fields, "  param{i}: string;").unwrap();
+    }
+    let source = format!(
+        "interface WidePayload {{\n{wide_fields}}}\n\
+         interface WideInput {{\n  detail: WidePayload;\n{input_fields}}}\n\
+         export default function wideTool(input: WideInput): WidePayload {{ return input.detail; }}"
+    );
+    let description = format!(
+        "Filler words before the match. {}paging",
+        "filler ".repeat(120)
+    );
+    assert!(
+        description.len() > SNIPPET_MAX_BYTES,
+        "description must place 'paging' well past SNIPPET_MAX_BYTES"
+    );
+
+    let seed = fixture
+        .save_source(
+            &principal,
+            &workspace_id,
+            "budget.tool0",
+            &description,
+            &source,
+            20,
+        )
+        .await;
+    assert!(
+        seed.declaration().as_str().contains("field1799"),
+        "seed declaration must contain field1799"
+    );
+
+    let (
+        fields_format,
+        fields_status,
+        fields_json,
+        fields_failure,
+        diagnostics_json,
+        diagnostics_truncated,
+        default_access_state,
+    ): (
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        String,
+        bool,
+        String,
+    ) = fixture
+        .search
+        .database
+        .fetch_all(
+            sea_query::Query::select()
+                .columns([
+                    sea_query::Alias::new("declaration_fields_format"),
+                    sea_query::Alias::new("declaration_fields_status"),
+                    sea_query::Alias::new("declaration_fields_json"),
+                    sea_query::Alias::new("declaration_fields_failure"),
+                    sea_query::Alias::new("diagnostics_json"),
+                    sea_query::Alias::new("diagnostics_truncated"),
+                    sea_query::Alias::new("default_access_state"),
+                ])
+                .from(sea_query::Alias::new("private_tool_records"))
+                .and_where(
+                    sea_query::Expr::col(sea_query::Alias::new("id")).eq(seed.id().to_string()),
+                )
+                .to_owned(),
+        )
+        .await
+        .expect("read seed private_tool_records row")
+        .into_iter()
+        .next()
+        .expect("seed row");
+
+    let mut tx = fixture.search.database.begin().await.unwrap();
+    let mut insert = sea_query::Query::insert();
+    insert
+        .into_table(sea_query::Alias::new("private_tool_records"))
+        .columns([
+            sea_query::Alias::new("id"),
+            sea_query::Alias::new("workspace_id"),
+            sea_query::Alias::new("principal_id"),
+            sea_query::Alias::new("principal_kind"),
+            sea_query::Alias::new("path"),
+            sea_query::Alias::new("description"),
+            sea_query::Alias::new("source"),
+            sea_query::Alias::new("declaration"),
+            sea_query::Alias::new("declaration_fields_format"),
+            sea_query::Alias::new("declaration_fields_status"),
+            sea_query::Alias::new("declaration_fields_json"),
+            sea_query::Alias::new("declaration_fields_failure"),
+            sea_query::Alias::new("diagnostics_json"),
+            sea_query::Alias::new("diagnostics_truncated"),
+            sea_query::Alias::new("saved_at_unix_nanos"),
+            sea_query::Alias::new("definition_revision"),
+            sea_query::Alias::new("default_access_state"),
+        ]);
+    for index in 1..50_usize {
+        insert.values_panic([
+            sea_query::Expr::val(format!("53000000-0000-4000-8000-{index:012}")),
+            sea_query::Expr::val(workspace_id.to_string()),
+            sea_query::Expr::val(principal.principal().id().as_str()),
+            sea_query::Expr::val(principal.principal().kind().as_storage_str()),
+            sea_query::Expr::val(format!("budget.tool{index}")),
+            sea_query::Expr::val(description.as_str()),
+            sea_query::Expr::val(source.as_str()),
+            sea_query::Expr::val(seed.declaration().as_str()),
+            sea_query::Expr::val(fields_format.as_str()),
+            sea_query::Expr::val(fields_status.as_str()),
+            sea_query::Expr::val(fields_json.clone()),
+            sea_query::Expr::val(fields_failure.clone()),
+            sea_query::Expr::val(diagnostics_json.as_str()),
+            sea_query::Expr::val(diagnostics_truncated),
+            sea_query::Expr::val(coral_db::UnixNanos::new(20 + i64::try_from(index).unwrap())),
+            sea_query::Expr::val(1_i64),
+            sea_query::Expr::val(default_access_state.as_str()),
+        ]);
+    }
+    tx.execute(insert)
+        .await
+        .expect("clone 49 wide Private Tools");
+    tx.commit().await.unwrap();
+
+    fixture.converge().await;
+
+    let page = fixture
+        .search
+        .search(
+            &principal,
+            &workspace_id,
+            &SearchRequest::query(SearchQuery::parse("paging").expect("query"))
+                .with_limit(SearchLimit::parse(50).expect("limit 50")),
+        )
+        .await
+        .expect("search 50 wide hits");
+
+    assert_eq!(page.hits().len(), 50);
+
+    let projected = serde_json::to_string(&crate::projection::search(&page)).unwrap();
+    assert!(
+        projected.len() <= crate::SEARCH_PAGE_MAX_BYTES,
+        "projected page {} bytes exceeds SEARCH_PAGE_MAX_BYTES ({})",
+        projected.len(),
+        crate::SEARCH_PAGE_MAX_BYTES
+    );
+    assert!(
+        !projected.contains("field1799"),
+        "declarations must be excluded from search hits"
+    );
+
+    for hit in page.hits() {
+        let sig = hit.signature_line();
+        assert!(
+            sig.len() <= SIGNATURE_LINE_MAX_BYTES,
+            "signature line too long ({} > {SIGNATURE_LINE_MAX_BYTES}): {sig}",
+            sig.len()
+        );
+        assert!(
+            sig.ends_with(CUT_MARKER),
+            "wide signature line must end with CUT_MARKER: {sig}"
+        );
+        assert!(!hit.complete(), "wide signature line must not be complete");
+
+        let snippet = hit.description_snippet();
+        assert!(
+            snippet.len() <= SNIPPET_MAX_BYTES,
+            "description snippet too long ({} > {SNIPPET_MAX_BYTES}): {snippet}",
+            snippet.len()
+        );
+        assert!(
+            snippet.starts_with("Filler words before the match."),
+            "description snippet must start with the description prefix: {snippet}"
+        );
+        assert!(
+            snippet.ends_with(CUT_MARKER),
+            "long description snippet must end with CUT_MARKER: {snippet}"
+        );
+        assert!(
+            !snippet.contains("paging"),
+            "description snippet must be a prefix, not a late-match excerpt: {snippet}"
+        );
+    }
+}
+
 /// The Private Provider of `scope`'s Workspace.
 async fn private_provider(fixture: &TestModules, scope: &TracerScope) -> coral_provider::Provider {
     let mut transaction = fixture.search.database.begin_read_snapshot().await.unwrap();
@@ -548,7 +762,11 @@ async fn describe_returns_exact_descriptions_and_only_owned_source() {
 #[tokio::test]
 async fn search_and_describe_never_read_private_material_or_dispatch_upstream() {
     let fixture = TestModules::new().await;
-    let scope = TracerScope::new(&fixture).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback listener");
+    let upstream_url = format!("http://{}", listener.local_addr().expect("listener addr"));
+    let scope = TracerScope::at(&fixture, &upstream_url).await;
     for private_term in [
         ACCOUNT_LABEL_CANARY,
         RAW_SCHEMA_CANARY,
@@ -566,15 +784,11 @@ async fn search_and_describe_never_read_private_material_or_dispatch_upstream() 
             .await
             .expect("describe tracer");
     }
-    assert!(
-        scope
-            .upstream
-            .received_requests()
+    tokio::task::yield_now().await;
+    let _no_dispatch =
+        tokio::time::timeout(std::time::Duration::from_millis(50), listener.accept())
             .await
-            .expect("inspect upstream requests")
-            .is_empty(),
-        "search and describe must never dispatch upstream"
-    );
+            .expect_err("search and describe must never dispatch upstream");
 }
 
 #[tokio::test]
@@ -1916,56 +2130,6 @@ async fn private_tool_projection_bounds_do_not_become_authoring_limits() {
         .await
         .expect("failed per-function declaration lane does not fail metadata search");
     assert_eq!(declaration.hits(), []);
-}
-
-#[tokio::test]
-async fn a_page_of_fifty_hits_fits_the_budget_with_bounded_text() {
-    let fixture = TestModules::new().await;
-    let user = organization_user(fixture.search.database.clone(), "user:search-hit-bounds").await;
-    let principal = AuthenticatedPrincipal::user(user.clone());
-    let workspace_id = fixture.create_workspace(&user).await;
-    for index in 0..50 {
-        fixture
-            .save_large_private_tool(&principal, &workspace_id, index)
-            .await;
-    }
-    fixture.converge().await;
-
-    let page = fixture
-        .search
-        .search(
-            &principal,
-            &workspace_id,
-            &SearchRequest::query(SearchQuery::parse("paging").expect("query"))
-                .with_limit(SearchLimit::parse(50).expect("maximum page limit")),
-        )
-        .await
-        .expect("search large functions");
-
-    assert_eq!(page.hits().len(), 50);
-    let projected = serde_json::to_string(&crate::projection::search(&page)).expect("page JSON");
-    assert!(projected.len() <= crate::SEARCH_PAGE_MAX_BYTES);
-    assert!(
-        !projected.contains("field1799"),
-        "no hit carries the declaration"
-    );
-    for hit in page.hits() {
-        assert!(
-            hit.signature_line().len() <= SIGNATURE_LINE_MAX_BYTES
-                && hit.signature_line().ends_with(CUT_MARKER)
-                && !hit.complete()
-        );
-        assert!(
-            hit.description_snippet().len() <= SNIPPET_MAX_BYTES
-                && hit
-                    .description_snippet()
-                    .starts_with("Filler words before the match.")
-                && hit.description_snippet().ends_with(CUT_MARKER)
-                && !hit.description_snippet().contains("paging"),
-            "the snippet is the start of the description, not the late match: {}",
-            hit.description_snippet()
-        );
-    }
 }
 
 #[tokio::test]
@@ -3542,7 +3706,7 @@ async fn discovery_rechecks_workspace_authority_on_every_page() {
         .update_agent_registration(
             &context,
             &workspace,
-            issued.registration.id(),
+            issued.inspection.registration.id(),
             &IfMatch::any(),
             true,
             Some(coral_db::UnixNanos::new(1)),
@@ -3582,15 +3746,12 @@ async fn discovery_rechecks_workspace_authority_on_every_page() {
         '1',
     );
     organization.provision_login(&administrator).await.unwrap();
-    organization
-        .set_enabled(
-            &administrator,
-            member.authenticated_user().unwrap().user_id(),
-            &IfMatch::any(),
-            false,
-        )
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(
+        &fixture.search.database,
+        member.authenticated_user().unwrap().user_id(),
+        true,
+    )
+    .await;
     // A disabled Member is denied on a later page, and an Organization Owner
     // without a Membership on a first page, like any non-Member.
     let organization_owner = AuthenticatedPrincipal::user(administrator.actor().clone());
@@ -3615,11 +3776,10 @@ async fn discovery_rechecks_workspace_authority_on_every_page() {
 #[tokio::test]
 async fn exact_provider_readiness_does_not_read_unrelated_providers() {
     let fixture = TestModules::new().await;
-    let upstream = MockServer::start().await;
     let user = organization_user(fixture.search.database.clone(), "user:exact-readiness").await;
     let workspace = fixture.create_workspace(&user).await;
     let wanted = fixture
-        .publish_tracer(&user, &workspace, &upstream.uri())
+        .publish_tracer(&user, &workspace, TRACER_UPSTREAM_URL)
         .await;
     let unrelated = fixture
         .publish_configured(
@@ -3667,11 +3827,10 @@ async fn readiness_inspection_does_not_require_private_tool_persistence() {
         )
         .await
         .expect("drop Functions and the search index");
-    let upstream = MockServer::start().await;
     let user = organization_user(fixture.search.database.clone(), "user:focused-readiness").await;
     let workspace = fixture.create_workspace(&user).await;
     fixture
-        .publish_tracer(&user, &workspace, &upstream.uri())
+        .publish_tracer(&user, &workspace, TRACER_UPSTREAM_URL)
         .await;
 
     let inspections = fixture
@@ -3697,7 +3856,7 @@ async fn readiness_inspection_does_not_require_private_tool_persistence() {
         .unwrap();
     let inspected = fixture
         .search
-        .inspect_agent_providers(&user, &workspace, agent.agent.principal().id())
+        .inspect_agent_providers(&user, &workspace, agent.inspection.agent.principal().id())
         .await
         .expect("Agent readiness never reads Private Tools either");
     assert_eq!(
@@ -3712,7 +3871,6 @@ async fn readiness_inspection_does_not_require_private_tool_persistence() {
 #[tokio::test]
 async fn readiness_ignores_unreadable_private_tools_for_the_same_caller() {
     let fixture = TestModules::new().await;
-    let upstream = MockServer::start().await;
     let user = organization_user(
         fixture.search.database.clone(),
         "user:readiness-many-functions",
@@ -3721,7 +3879,7 @@ async fn readiness_ignores_unreadable_private_tools_for_the_same_caller() {
     let principal = AuthenticatedPrincipal::user(user.clone());
     let workspace = fixture.create_workspace(&user).await;
     fixture
-        .publish_tracer(&user, &workspace, &upstream.uri())
+        .publish_tracer(&user, &workspace, TRACER_UPSTREAM_URL)
         .await;
     let change =
         PrivateToolChangeContext::new(principal.clone(), coral_db::UnixNanos::new(40), trace('4'));
@@ -3779,11 +3937,10 @@ async fn readiness_ignores_unreadable_private_tools_for_the_same_caller() {
 async fn provider_inspection_reports_policy_and_lifecycle_blockers() {
     use coral_provider::access::ProviderBlocker;
     let fixture = TestModules::new().await;
-    let upstream = MockServer::start().await;
     let user = organization_user(fixture.search.database.clone(), "user:inspect-ready").await;
     let workspace = fixture.create_workspace(&user).await;
     let published = fixture
-        .publish_tracer(&user, &workspace, &upstream.uri())
+        .publish_tracer(&user, &workspace, TRACER_UPSTREAM_URL)
         .await;
     let ready = fixture
         .search
@@ -3888,20 +4045,19 @@ impl TestModules {
             workspaces.clone(),
         );
         let policies = ToolPolicyModule::new(database.clone(), workspaces.clone());
-        let private_tools = PrivateToolModule::new(
+        let compiler = coral_run_executor::testing::LazyTestCompiler::client();
+        let private_tools = PrivateToolModule::with_compiler_client(
             database.clone(),
             workspaces.clone(),
-            coral_tools::IsolateLimits::default(),
+            compiler.clone(),
             coral_test_support::TEST_COMPILATION_TIMEOUT,
-        )
-        .expect("start Private Tool compiler");
-        let shared_tools = SharedToolModule::new(
+        );
+        let shared_tools = SharedToolModule::with_compiler_client(
             database.clone(),
             workspaces.clone(),
-            coral_tools::IsolateLimits::default(),
+            compiler,
             coral_test_support::TEST_COMPILATION_TIMEOUT,
-        )
-        .expect("start the Shared Tool compiler");
+        );
         let index = crate::SearchIndex::new(database.clone(), std::time::Duration::from_mins(5));
         let search = UniversalSearchModule::new(database, workspaces.clone());
         Self {
@@ -4345,42 +4501,6 @@ impl TestModules {
         }
     }
 
-    async fn save_large_private_tool(
-        &self,
-        principal: &AuthenticatedPrincipal,
-        workspace_id: &WorkspaceId,
-        index: usize,
-    ) -> coral_tools::PrivateTool {
-        let fields = (0..1_800)
-            .map(|field| format!("field{field:04}: string;"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        self.private_tools
-            .save(
-                &PrivateToolChangeContext::new(
-                    principal.clone(),
-                    coral_db::UnixNanos::new(100),
-                    trace('7'),
-                ),
-                workspace_id,
-                PrivateToolSave::new(
-                    PrivateToolPath::parse(&format!("large.function{index:02}"))
-                        .expect("Private Tool path"),
-                    AuthoredToolDescription::parse(&format!(
-                        "{}Large paging contract",
-                        "Filler words before the match. ".repeat(100)
-                    ))
-                    .expect("description"),
-                    AuthoredToolSource::parse(&format!(
-                        "interface LargeType {{\n{fields}\n}}\nexport default function large(input: LargeType): LargeType {{ return input; }}"
-                    ))
-                    .expect("large source"),
-                ),
-            )
-            .await
-            .expect("save large function")
-    }
-
     async fn save_tracer(
         &self,
         principal: &AuthenticatedPrincipal,
@@ -4415,6 +4535,79 @@ export default function formatForecast(value: Forecast): string {{
     }
 }
 
+/// Shared single-Workspace harness with one published tracer Provider for
+/// index and Embedder tests.
+struct World {
+    modules: TestModules,
+    user: AuthenticatedUser,
+    workspace: WorkspaceId,
+    tracer: coral_provider::ProviderId,
+    index: crate::SearchIndex,
+}
+
+impl World {
+    async fn publish_tracer() -> Self {
+        Self::publish_with_modules(TestModules::new().await).await
+    }
+
+    async fn publish_with_modules(modules: TestModules) -> Self {
+        let user = organization_user(modules.search.database.clone(), "user:search-world").await;
+        let workspace = modules.create_workspace(&user).await;
+        let tracer = modules
+            .publish_tracer(&user, &workspace, TRACER_UPSTREAM_URL)
+            .await
+            .provider_id;
+        let index = crate::SearchIndex::new(modules.search.database.clone(), RECONCILE_INTERVAL);
+        Self {
+            modules,
+            user,
+            workspace,
+            tracer,
+            index,
+        }
+    }
+
+    async fn publish_tracer_with_vectors() -> Self {
+        let world = Self::publish_tracer().await;
+        world.modules.prepare_vectors().await;
+        world
+    }
+
+    /// Publishes a second Provider, `"ledger"`, from `document`.
+    async fn publish_ledger(&self, document: &str) -> coral_provider::ProviderId {
+        self.modules
+            .publish_openapi(&self.user, &self.workspace, document, "ledger", 50)
+            .await
+    }
+
+    /// When each of the Workspace's Search Entity rows last changed, by
+    /// document id.
+    async fn row_stamps(&self) -> Vec<(String, coral_db::UnixNanos)> {
+        use sea_query::{Alias, Expr, ExprTrait as _, Order, Query};
+        self.modules
+            .search
+            .database
+            .fetch_all(
+                Query::select()
+                    .columns(["doc_id", "indexed_at_unix_nanos"].map(Alias::new))
+                    .from(Alias::new("search_entities"))
+                    .and_where(Expr::col(Alias::new("workspace_id")).eq(self.workspace.to_string()))
+                    .order_by(Alias::new("doc_id"), Order::Asc)
+                    .to_owned(),
+            )
+            .await
+            .expect("read the row stamps")
+    }
+
+    async fn execute(&self, sql: &str) {
+        self.modules
+            .fixture
+            .execute_fixture_sql(sql)
+            .await
+            .expect("execute fixture SQL");
+    }
+}
+
 /// The Call Paths of a page's hits, in rank order.
 fn paths(page: &crate::SearchPage) -> Vec<&str> {
     page.hits()
@@ -4443,26 +4636,11 @@ async fn organization_user(
     coral_test_support::provision_user(database, id, OrganizationRole::Member).await
 }
 
-coral_test_support::provider_setup_fixtures!(coral_provider);
-
 /// Waits until `ready` holds: the backlog observer samples in the
 /// background.
 async fn wait_for_observation(ready: impl Fn() -> bool) {
     assert!(
-        eventually(std::time::Duration::from_secs(5), async || ready()).await,
+        eventually_holds(std::time::Duration::from_secs(5), async || ready()).await,
         "background backlog observation converges"
     );
-}
-
-/// Checks `ready` every 10 ms until it holds or `limit` passes, and answers
-/// whether it held: what a background write or observation leaves shows a
-/// moment after the call that starts it returns.
-async fn eventually(limit: std::time::Duration, mut ready: impl AsyncFnMut() -> bool) -> bool {
-    tokio::time::timeout(limit, async {
-        while !ready().await {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .is_ok()
 }

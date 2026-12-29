@@ -106,7 +106,7 @@ impl crate::RunModule {
                 "invalid approval history page size".into(),
             ));
         }
-        let now = self.now()?;
+        let now = self.now();
         let (rows, has_more) =
             crate::approval_history_repository::page(tx, authority, after, limit).await?;
         let runs = crate::history_repository::run_summaries(
@@ -116,7 +116,7 @@ impl crate::RunModule {
             now,
         )
         .await?;
-        let mut names = crate::approval::ApproverNames::new(&self.workspaces, actor);
+        let mut names = crate::approval::ApproverNames::new(&self.shared.workspaces, actor);
         let mut approvals = Vec::with_capacity(rows.len());
         for row in rows {
             let approver = if let Some(principal) = row.approver {

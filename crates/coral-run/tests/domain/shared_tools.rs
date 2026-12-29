@@ -29,20 +29,19 @@ struct SharedScope {
 impl SharedScope {
     async fn new(user: &str) -> Self {
         let mut scope = AdminScope::new(user).await;
-        let private_tools = PrivateToolModule::new(
+        let compiler = coral_run_executor::testing::LazyTestCompiler::client();
+        let private_tools = PrivateToolModule::with_compiler_client(
             scope.fixture.database.clone(),
             scope.fixture.workspaces.clone(),
-            crate::IsolateLimits::default(),
+            compiler.clone(),
             coral_test_support::TEST_COMPILATION_TIMEOUT,
-        )
-        .expect("the Private Tool module");
-        let shared_tools = SharedToolModule::new(
+        );
+        let shared_tools = SharedToolModule::with_compiler_client(
             scope.fixture.database.clone(),
             scope.fixture.workspaces.clone(),
-            crate::IsolateLimits::default(),
+            compiler,
             coral_test_support::TEST_COMPILATION_TIMEOUT,
-        )
-        .expect("the Shared Tool module");
+        );
         let index = coral_search::SearchIndex::new(
             scope.fixture.database.clone(),
             Duration::from_secs(3_600),

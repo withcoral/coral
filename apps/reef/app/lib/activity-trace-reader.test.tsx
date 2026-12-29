@@ -3,6 +3,7 @@ import { act, render, screen, waitFor } from '@testing-library/react'
 import { createMemoryRouter, RouterProvider, useLoaderData } from 'react-router'
 import { useEffect, useMemo, useState } from 'react'
 import { expect, it, onTestFinished, vi } from 'vitest'
+import { activityPage } from '@/views/activity/fixtures'
 import type { ActivityPage } from '@/views/activity/types'
 import { loadActivityPage } from './activity-page-fetch'
 import { traceChildren, traceProgress, type ActivityTraceStore } from './activity-trace'
@@ -1145,3 +1146,56 @@ it.each([
   },
   60_000,
 )
+
+// Catches: `samePage` comparing only `rows`, `branches` and `selectedRow`, so
+// `useActivityTrace` ignores a page update that flips `unavailable` or `detail`
+// while keeping the same `rows` and `branches` references.
+it('re-absorbs a page whose availability and detail change with stable row references', async () => {
+  const rows = [task]
+  const branches = { [task.name]: { rows: [], total: '0', next: '', unavailable: false } }
+  const initial = activityPage({
+    rows,
+    branches,
+    selected: task.name,
+    selectedRow: null,
+    detail: { kind: 'task', task, feedback: 'Saved feedback' },
+    unavailable: false,
+  })
+  let setPage!: (next: ActivityPage) => void
+  let latest: ActivityTraceStore | null = null
+  function Harness() {
+    const [page, update] = useState(initial)
+    useEffect(() => {
+      setPage = update
+    }, [])
+    const reader = useActivityTrace(page, task.name, 0)
+    latest = reader?.store ?? null
+    return null
+  }
+  const router = createMemoryRouter(
+    [{ path: '/workspaces/finance/activity', Component: Harness, loader: () => initial }],
+    { initialEntries: ['/workspaces/finance/activity'] },
+  )
+  onTestFinished(() => router.dispose())
+  render(<RouterProvider router={router} />)
+  await waitFor(() =>
+    expect(latest).toMatchObject({
+      unavailable: false,
+      rootRow: task,
+      taskDetail: { feedback: 'Saved feedback' },
+    }),
+  )
+
+  await act(async () => {
+    setPage({
+      ...initial,
+      rows,
+      branches,
+      selectedRow: null,
+      detail: null,
+      unavailable: true,
+    })
+  })
+  expect(latest).toMatchObject({ unavailable: true, rootRow: null, branches: {} })
+  expect(latest!.taskDetail).toBeUndefined()
+})

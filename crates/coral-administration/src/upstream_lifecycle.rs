@@ -48,14 +48,14 @@ pub enum MemberSyncOutcome {
     Updated {
         /// Stable Coral User identity.
         user_id: UserId,
-        /// Effective enabled state (`!manually_disabled && !upstream_disabled`).
+        /// Effective enabled state (`!upstream_disabled`).
         enabled: bool,
     },
     /// The User already held the requested `upstream_disabled` state.
     Unchanged {
         /// Stable Coral User identity.
         user_id: UserId,
-        /// Effective enabled state (`!manually_disabled && !upstream_disabled`).
+        /// Effective enabled state (`!upstream_disabled`).
         enabled: bool,
     },
     /// An unjoined email invitation with no upstream identifier was removed.
@@ -84,7 +84,7 @@ pub struct DesignatedOwner {
     /// Whether the Membership was created, updated, or already held
     /// `role = Owner` with `upstream_disabled = false`.
     pub change: OwnerDesignationChange,
-    /// Effective enabled state (`!manually_disabled && !upstream_disabled`).
+    /// Effective enabled state (`!upstream_disabled`).
     pub enabled: bool,
 }
 
@@ -226,9 +226,13 @@ impl UpstreamLifecycleWorkflow {
                     return Ok(MemberSyncOutcome::NotFound);
                 }
                 // A sole designated Workspace Owner cannot be removed without
-                // a transfer target; suspend them instead so no Workspace is
-                // orphaned.
-                Err(Error::Workspace(coral_workspace::Error::OwnerTransferRequired)) => {}
+                // a transfer target, and the last Organization Owner cannot be
+                // removed; suspend them instead so neither a Workspace nor the
+                // Organization is left without an Owner.
+                Err(Error::Workspace(
+                    coral_workspace::Error::OwnerTransferRequired
+                    | coral_workspace::Error::LastOrganizationOwner,
+                )) => {}
                 Err(error) => {
                     let _rollback = tx.rollback().await;
                     return Err(LifecycleError::Administration(error));
@@ -257,7 +261,7 @@ impl UpstreamLifecycleWorkflow {
         };
 
         if input.upstream_disabled {
-            coral_auth::user_tokens::retire_user_grants_in_transaction(&mut tx, &user_id).await?;
+            retire_user_sessions_and_notifications_in_transaction(&mut tx, &user_id).await?;
         }
         tx.commit().await?;
 
@@ -323,10 +327,7 @@ impl UpstreamLifecycleWorkflow {
 }
 
 #[derive(Clone, Copy)]
-struct ValidatedTarget<'a> {
-    identity: Option<UpstreamIdentity<'a>>,
-    email: Option<&'a str>,
-}
+struct ValidatedTarget<'a>(LifecycleTarget<'a>);
 
 fn validate_target(target: LifecycleTarget<'_>) -> Result<ValidatedTarget<'_>, LifecycleError> {
     let identity = match target.identity {
@@ -347,7 +348,7 @@ fn validate_target(target: LifecycleTarget<'_>) -> Result<ValidatedTarget<'_>, L
             "supply an upstream identifier or an email",
         ));
     }
-    Ok(ValidatedTarget { identity, email })
+    Ok(ValidatedTarget(LifecycleTarget { identity, email }))
 }
 
 fn validate_non_empty<'a>(
@@ -402,7 +403,7 @@ struct ResolvedSyncTarget {
 
 async fn resolve_sync_target(
     tx: &mut Transaction<'_>,
-    target: ValidatedTarget<'_>,
+    ValidatedTarget(target): ValidatedTarget<'_>,
     occurred_at: UnixNanos,
 ) -> Result<Option<ResolvedSyncTarget>, LifecycleError> {
     if let Some(identity) = target.identity {
@@ -440,7 +441,7 @@ async fn resolve_sync_target(
 
 async fn resolve_or_create_owner_target(
     tx: &mut Transaction<'_>,
-    target: ValidatedTarget<'_>,
+    ValidatedTarget(target): ValidatedTarget<'_>,
     display_name: Option<&str>,
     occurred_at: UnixNanos,
 ) -> Result<UserId, LifecycleError> {
@@ -520,4 +521,15 @@ async fn resolve_or_create_owner_target(
     )
     .await?;
     Ok(user_id)
+}
+
+/// Retires all Refresh Grants / Web Sessions and Notification Subscriptions for
+/// `user_id` inside the caller's open transaction.
+pub(crate) async fn retire_user_sessions_and_notifications_in_transaction(
+    tx: &mut Transaction<'_>,
+    user_id: &UserId,
+) -> Result<(), coral_db::Error> {
+    coral_auth::user_tokens::retire_user_grants_in_transaction(tx, user_id).await?;
+    coral_notifications::remove_user_subscriptions_in_transaction(tx, user_id).await?;
+    Ok(())
 }

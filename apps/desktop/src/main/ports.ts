@@ -2,8 +2,10 @@ import { createServer, type Server } from 'node:net'
 
 import { readDesktopFile, updateDesktopFile } from './desktop-file'
 
+const LISTENERS = ['mcp', 'reef'] as const
+
 /** The listeners whose ports outlive a launch: clients and links store their URLs. */
-export type PersistedListener = 'mcp' | 'reef'
+export type PersistedListener = (typeof LISTENERS)[number]
 
 export interface Ports {
   grpc: number
@@ -21,7 +23,6 @@ export class PortInUseError extends Error {
   }
 }
 
-const LISTENERS: readonly PersistedListener[] = ['mcp', 'reef']
 export const LOOPBACK = '127.0.0.1'
 
 /**
@@ -33,9 +34,9 @@ export const LOOPBACK = '127.0.0.1'
  */
 export async function resolvePorts(
   file: string,
-  { replace }: { replace?: PersistedListener } = {},
+  { replace, sections }: { replace?: PersistedListener; sections?: Record<string, unknown> } = {},
 ): Promise<Ports> {
-  const saved = await readSaved(file)
+  const saved = parseSaved(file, sections ?? (await readDesktopFile(file)))
   // Hold each kept port while new ones are chosen, so the OS cannot hand one
   // out again. The check is advisory: the runtime and Reef bind later.
   const held: Server[] = []
@@ -64,8 +65,11 @@ export async function resolvePorts(
   return { grpc, mcp: persisted.mcp!, reef: persisted.reef! }
 }
 
-async function readSaved(file: string): Promise<Partial<Record<PersistedListener, number>>> {
-  const ports = ((await readDesktopFile(file)).ports ?? {}) as Record<string, unknown>
+function parseSaved(
+  file: string,
+  sections: Record<string, unknown>,
+): Partial<Record<PersistedListener, number>> {
+  const ports = (sections.ports ?? {}) as Record<string, unknown>
   const saved: Partial<Record<PersistedListener, number>> = {}
   for (const listener of LISTENERS) {
     const port = ports[listener]

@@ -72,7 +72,7 @@ test('Connect, reconnect and disconnect retain one exact caller account', async 
       // A connected account needs nothing from you, so the page gives no instruction.
       expect(await page.getByText('Enter the credentials from', { exact: false }).count()).toBe(0)
       // Your own account page does not name you as its configurer.
-      expect(await page.getByText('Configured by Coral user', { exact: false }).count()).toBe(0)
+      expect(await page.getByText('Connected by', { exact: false }).count()).toBe(0)
       // Coral names the stored secret but never shows it.
       const credentials = page.getByRole('table', { name: 'Credentials', exact: true })
       await credentials.getByRole('row', { name: 'Token Stored', exact: true }).waitFor()

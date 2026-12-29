@@ -1,23 +1,30 @@
 import { useDeferredValue, useRef, useState } from 'react'
-import { CatalogFilterMenu, CatalogToolbar, type CatalogFilterOptions } from '@/components/catalog'
+import { CatalogToolbar } from '@/components/catalog'
+import { SettingsPage } from '@/components/settings/settings-page'
 import { EmptyPage } from '@/components/empty-page'
 import { filterQuery } from '@/wax/utils/filter-query'
 import { Button, Combobox, Table, Typography } from '@/wax/components'
+import { Picker, type PickerOption } from '@/wax/components/picker'
 import { Tooltip } from '@/wax/components/tooltip'
 import { Pill } from '@/wax/components/pill'
 import { Status } from '@/wax/components/status'
 import { ActionDialog } from './forms'
-import { ManagementLayout, trail } from './layout'
 import type { FormContext } from './types'
 import * as styles from './management.css'
 
 /** How to define a secret store in config.toml. */
 const secretStoresDocsUrl = 'https://withcoral.com/docs/reference/configuration#secret_stores'
 
-/** A workspace that holds a grant. */
-interface GrantedWorkspace {
+interface WorkspaceIdentity {
   name: string
   displayName: string
+}
+
+/** A workspace that can take a change. */
+type ActiveWorkspace = WorkspaceIdentity
+
+/** A workspace that holds a grant. */
+interface GrantedWorkspace extends WorkspaceIdentity {
   archived: boolean
 }
 
@@ -29,12 +36,6 @@ export interface SecretStoreRow {
   /** Why Coral cannot read from the store now. Empty when it can. */
   blockers: string[]
   workspaces: GrantedWorkspace[]
-}
-
-/** A workspace that can take a change. */
-interface ActiveWorkspace {
-  name: string
-  displayName: string
 }
 
 /** The kind a row shows. A store that config no longer defines has none. */
@@ -56,7 +57,7 @@ const SORT_COLUMNS = {
 
 type StatusFilter = 'all' | 'available' | 'blocked'
 
-const STATUS_FILTERS: CatalogFilterOptions<StatusFilter> = [
+const STATUS_FILTERS: readonly PickerOption<StatusFilter>[] = [
   { value: 'all', label: 'All statuses', icon: 'ListFilter' },
   { value: 'available', label: 'Available', icon: 'CircleCheck' },
   // The same shape a blocked row's status shows.
@@ -96,13 +97,12 @@ export function OrganizationSecretStoresPage({
       ),
   )
   return (
-    <ManagementLayout breadcrumbs={trail([], 'Secret stores')} titled compact>
-      {/* The toolbar holds the page's title, so it stays when no rows do. */}
+    <SettingsPage
+      title="Secret stores"
+      description="Choose which workspaces can read from each secret store."
+      docsUrl={secretStoresDocsUrl}
+    >
       <CatalogToolbar
-        title="Secret stores"
-        titleInfo={
-          <Button.ExternalLink href={secretStoresDocsUrl}>Read the docs</Button.ExternalLink>
-        }
         filter={{
           id: FILTER_ID,
           label: 'Filter secret stores',
@@ -111,8 +111,9 @@ export function OrganizationSecretStoresPage({
           onChange: setInput,
         }}
       >
-        <CatalogFilterMenu
+        <Picker
           ariaLabel="Filter secret stores by status"
+          announceValue
           options={STATUS_FILTERS}
           value={status}
           onChange={setStatus}
@@ -145,7 +146,7 @@ export function OrganizationSecretStoresPage({
               fullSize={false}
               iconName="KeyRound"
               title="No secret stores yet"
-              description="Define secret stores in config.toml to see them here."
+              description="Configure secret stores in config.toml, then manage workspace access here."
             />
           </Table.Status>
         ) : (
@@ -170,7 +171,7 @@ export function OrganizationSecretStoresPage({
           ))}
         </Table.Body>
       </Table.Container>
-    </ManagementLayout>
+    </SettingsPage>
   )
 }
 
@@ -178,7 +179,7 @@ export function OrganizationSecretStoresPage({
  * One option per workspace. Names need not be unique, so a name shared with another
  * choice adds the start of the workspace's ID.
  */
-function workspaceOptions(workspaces: { name: string; displayName: string }[]) {
+function workspaceOptions(workspaces: WorkspaceIdentity[]) {
   const seen = new Map<string, number>()
   for (const w of workspaces) seen.set(w.displayName, (seen.get(w.displayName) ?? 0) + 1)
   return workspaces.map((w) => ({
@@ -260,7 +261,7 @@ function WorkspaceGrants({
         name="Pencil"
         size="22"
         variant="bare"
-        tooltipText={`Edit the workspaces of ${store.name}`}
+        tooltipText={`Edit workspace access for ${store.name}`}
         onClick={() => {
           setChosen(granted)
           setQuery('')

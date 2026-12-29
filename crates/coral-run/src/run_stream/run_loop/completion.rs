@@ -37,11 +37,9 @@ impl RunModule {
 
     /// The terminal write for the Program's completion, after the loop has
     /// recorded every chunk it applied. A Run that ends otherwise ends in
-    /// one chunk with its open Invocations, and no grace (ADR 0027): a
-    /// termination an older build recorded and did not end the Run with, or
-    /// one decided here (past the deadline, a claim no longer current, a
-    /// limit or a lost Program host that reached a loop whose commit was
-    /// refused).
+    /// one chunk with its open Invocations, and no grace (ADR 0027): one
+    /// decided here (past the deadline, a claim no longer current, a limit or
+    /// a lost Program host that reached a loop whose commit was refused).
     ///
     /// # Errors
     ///
@@ -53,7 +51,7 @@ impl RunModule {
         completion: &ExecutionCompletion,
     ) -> Result<(), Error> {
         let claim_id = accepted.claim_id.as_str();
-        let mut transaction = self.database.begin().await?;
+        let mut transaction = self.shared.database.begin().await?;
         let Some(run) = run_repository::find_exact_in_transaction(
             &mut transaction,
             &accepted.workspace_id,
@@ -63,18 +61,14 @@ impl RunModule {
         else {
             return Ok(());
         };
-        let now = self.now()?.max(run.accepted_at_unix_nanos);
+        let now = self.now().max(run.accepted_at_unix_nanos);
         if run.state != RunState::Running || run.execution_claim_id.as_deref() != Some(claim_id) {
             transaction.commit().await?;
             return Ok(());
         }
-        // An older build's recorded termination precedes the decided one.
-        let decided = termination_for_completion(&run, completion, claim_id, now);
-        if run.termination.is_some() || decided.is_some() {
-            let end = decided
-                .map(|kind| RequestedTermination::unrequested(kind, now))
-                .transpose()?;
-            return commit_end(transaction, &run, end, now).await;
+        if let Some(kind) = termination_for_completion(&run, completion, claim_id, now) {
+            let end = RequestedTermination::unrequested(kind, now)?;
+            return commit_end(transaction, &run, Some(end), now).await;
         }
 
         let has_nonterminal_invocation = invocation_repository::has_nonterminal_for_run(
@@ -84,7 +78,8 @@ impl RunModule {
         )
         .await?;
         #[cfg(test)]
-        self.invocation_observer
+        self.shared
+            .invocation_observer
             .run_completion_checked(has_nonterminal_invocation);
         if has_nonterminal_invocation {
             transaction.rollback().await?;
@@ -92,7 +87,7 @@ impl RunModule {
                 "Program Run has a nonterminal Tool Invocation".to_string(),
             ));
         }
-        let completed_at = self.now()?.max(run.accepted_at_unix_nanos);
+        let completed_at = self.now().max(run.accepted_at_unix_nanos);
         if let Some(kind) = termination_for_completion(&run, completion, claim_id, completed_at) {
             let end = RequestedTermination::unrequested(kind, completed_at)?;
             let (kind, ended_at) =

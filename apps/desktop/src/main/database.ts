@@ -1,5 +1,3 @@
-import { readDesktopFile } from './desktop-file'
-
 /**
  * The database the runtime keeps its state in. Without a `database` section in
  * `desktop.json`, the runtime uses its own SQLite file in `runtime/`.
@@ -7,14 +5,14 @@ import { readDesktopFile } from './desktop-file'
 export type Database = { backend: 'sqlite' } | { backend: 'postgres'; url: string }
 
 /**
- * Reads the `database` section of `desktop.json`. Desktop never writes it; the
+ * Validates the `database` section of `desktop.json`. Desktop never writes it; the
  * person sets it while Coral is not running.
  *
  * Throws when the section is invalid, so that a mistake never puts the runtime
  * back on SQLite. No error names the URL, which can hold a password.
  */
-export async function readDatabase(file: string): Promise<Database> {
-  const section = (await readDesktopFile(file)).database
+export function parseDatabase(file: string, sections: Record<string, unknown>): Database {
+  const section = sections.database
   if (section === undefined) return { backend: 'sqlite' }
   if (typeof section !== 'object' || section === null || Array.isArray(section))
     throw new Error(`${file}: database must be an object`)

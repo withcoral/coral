@@ -1,12 +1,10 @@
+import type { ActivityNotificationsValue } from './activity-events'
 import type { ActivityPage, ActivityRow } from '@/views/activity/types'
+import type { WindowViewport } from '@/wax/components/table'
 
 export const ACTIVITY_CHILD_WINDOW = 100
 /** Ordinals only select a bounded window. Anchors are reauthorized, never retained content. */
-export interface ActivityViewport {
-  offset: number
-  anchor: string
-  preceding: number
-}
+export type ActivityViewport = WindowViewport
 export interface ActivityReadingWindow {
   roots: string[]
   followRoot: boolean
@@ -32,15 +30,10 @@ export interface ActionCount {
 /** Pending-action counts keyed by Workspace path. Null marks a count that is unavailable. */
 export type ActionCounts = Record<string, ActionCount | null>
 export type ActivityCountValue = { kind: 'count'; counts: ActionCounts }
-/** One stream's server-sent events. A stream carries only its own value kind. */
-export type ActivityStreamEvent<Value extends ActivityPageValue | ActivityCountValue> =
-  | Value
-  | { kind: 'heartbeat' }
-  | { kind: 'unavailable' }
-  // The stream reached its lifetime bound; the browser replaces it at once.
-  | { kind: 'reconnect' }
-  // The browser session no longer authorizes observation; the reader must sign in again.
-  | { kind: 'sessionExpired' }
+export type ActivityStreamValue =
+  | ActivityPageValue
+  | ActivityCountValue
+  | ActivityNotificationsValue
 
 export function activityRowIdentity(row: ActivityRow): string {
   return row.kind === 'run' ? (row.submission?.name ?? row.name) : row.name

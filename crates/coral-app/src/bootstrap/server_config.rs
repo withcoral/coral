@@ -9,12 +9,13 @@ use zeroize::Zeroizing;
 
 use super::env::AppEnvironment;
 use super::lifecycle::{LifecycleCredentials, LifecycleListener};
-use super::secret_store_config::SecretStoreDefinitions;
+use super::runtime::Launch;
+use super::secret_store_config::{self, SecretStoreDefinitions};
 use super::sub_agent::SubAgentToolsFactory;
 use super::{AppError, is_loopback_ip};
 use crate::auth::{
-    AuthListenerSettings, AuthSection, AuthServerError, AuthSettings, BuiltInAvailability,
-    CoralAuthorizationServer, ResolvedAuthSettings, WebSettings,
+    AuthListenerSettings, AuthServerError, AuthSettings, CoralAuthorizationServer, RawAuthSettings,
+    ResolvedAuthSettings, WebSettings,
 };
 use crate::config_toml::Document;
 use crate::oauth_resource::CanonicalOauthUrl;
@@ -31,18 +32,35 @@ struct ServerConfigFile {
     listeners: ListenerSettings,
     runtime: RuntimeSettings,
     outbound: OutboundSettings,
+    notifications: NotificationSettings,
     search: SearchSettings,
     credentials: CredentialSettings,
     updates: UpdateSettings,
     license: Option<LicenseSettings>,
-    cloud: Option<CloudSettings>,
+    cloud: Option<RawCloudSettings>,
     /// Decoded entry by entry in `secret_store_config`, so a failure can name the store.
     secret_stores: Vec<toml::Value>,
-    auth: Option<AuthSection>,
+    auth: Option<RawAuthSettings>,
     otel: OtlpConfig,
     /// The state fence reads this section before anything here is decoded.
     #[serde(rename = "database")]
     _database: IgnoredAny,
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct NotificationSettings {
+    web_push: bool,
+    push_hosts: Vec<String>,
+}
+
+impl Default for NotificationSettings {
+    fn default() -> Self {
+        Self {
+            web_push: true,
+            push_hosts: Vec::new(),
+        }
+    }
 }
 
 impl ServerConfigFile {
@@ -58,14 +76,14 @@ impl ServerConfigFile {
     fn auth_settings(
         &mut self,
         modes: &coral_sign_in::SignInModes,
-        built_in: BuiltInAvailability,
+        provisioning_modes: &coral_provisioning::ProvisioningModes,
     ) -> Result<Option<AuthSettings>, AppError> {
         AuthSettings::from_sections(
             self.auth.take(),
             &self.listeners.auth,
             self.listeners.web.as_ref(),
             modes,
-            built_in,
+            provisioning_modes,
         )
         .map_err(AppError::Auth)
     }
@@ -79,48 +97,6 @@ fn refused(setting: &str, problem: impl std::fmt::Display) -> AppError {
 /// Refuses `setting` in a deployment without `[auth]`.
 fn refused_without_auth(setting: &str, problem: &str) -> AppError {
     AppError::config(setting, format!("auth-disabled {setting} {problem}"))
-}
-
-/// What the launching process supplies beside the configuration file.
-///
-/// These are not settings: the process that launches Coral reads them at its
-/// own bootstrap and passes them in through `ServerBuilder`.
-#[derive(Clone, Default)]
-pub(crate) struct Launcher {
-    /// Desktop owns this launch, so local auth support defaults to its fixed port.
-    pub(crate) desktop: bool,
-    /// A local launcher's web origin for human handoff, used only without `[auth]`.
-    pub(crate) local_web_url: Option<coral_mcp::HumanInterfaceUrl>,
-    /// The launching binary's version, for telemetry's `service.version`.
-    pub(crate) service_version: Option<&'static str>,
-    /// The variables that stop this process from sending usage data. A
-    /// launch that supplies none sends nothing.
-    pub(crate) usage_environment: Option<coral_usage::SendEnvironment>,
-    /// What the launching binary adds to Coral, such as its Edition check.
-    pub(crate) extensions: super::runtime::Extensions,
-    /// Builds the Sub-agent's Tools from its config section.
-    pub(crate) sub_agent_factory: Option<std::sync::Arc<dyn super::SubAgentToolsFactory>>,
-    /// The binary local Run Executors run, for a test that starts Coral in
-    /// its own process. Without one, this process's own binary.
-    pub(crate) run_executor_program: Option<std::path::PathBuf>,
-    /// Where startup reports each database migration step it applies.
-    pub(crate) migration_report: Option<super::runtime::MigrationReport>,
-    /// The clock a test drives. Without one, the host's clock.
-    pub(crate) clock: Option<std::sync::Arc<dyn coral_db::Clock>>,
-    /// Enables `mode = "built-in"` in test configurations before #3608 opens
-    /// it in every build.
-    pub(crate) built_in_sign_in: BuiltInAvailability,
-}
-
-impl Launcher {
-    /// The one clock of this Coral Instance: the host's, unless a test
-    /// drives its own. Everything that issues or verifies a credential reads
-    /// it, so a token is dated and checked by the same clock.
-    pub(crate) fn clock(&self) -> std::sync::Arc<dyn coral_db::Clock> {
-        self.clock
-            .clone()
-            .unwrap_or_else(|| std::sync::Arc::new(coral_db::SystemClock))
-    }
 }
 
 /// Local auth support's default port under Desktop, which registers it as a
@@ -156,6 +132,23 @@ impl LoadedServerConfig {
         &self.raw
     }
 
+    /// Validates the `[auth]` and `[listeners.auth]` sections of `config.toml`
+    /// just as the server does, returning `listeners.auth.public_url` when
+    /// Built-in Sign-in (`mode = "built-in"`) is configured, or `Ok(None)` when
+    /// the deployment uses local mode, `oidc`, or another registered sign-in
+    /// mode.
+    pub(crate) fn built_in_auth_public_url(
+        &self,
+        modes: &coral_sign_in::SignInModes,
+        provisioning_modes: &coral_provisioning::ProvisioningModes,
+    ) -> Result<Option<url::Url>, AppError> {
+        let document = Document::parse(&self.raw).map_err(AppError::ConfigDecode)?;
+        let mut file = ServerConfigFile::decode(document)?;
+        Ok(file
+            .auth_settings(modes, provisioning_modes)?
+            .and_then(|settings| settings.built_in_issuer_url()))
+    }
+
     /// Decodes the document and checks every rule that needs no secret, after
     /// the persistent-state fence and before the first write.
     ///
@@ -171,19 +164,21 @@ impl LoadedServerConfig {
     /// so the configuration alone cannot prove the key has one source.
     pub(crate) fn validate(
         &self,
-        launcher: &Launcher,
+        launch: &Launch,
         grpc_bind: Option<SocketAddr>,
     ) -> Result<DeploymentConfig, AppError> {
         let document = Document::parse(&self.raw).map_err(AppError::ConfigDecode)?;
+        let named_variables = secret_store_config::named_variables(document.table());
         let mut file = ServerConfigFile::decode(document)?;
         let auth = file.auth_settings(
-            &launcher.extensions.sign_in_modes,
-            launcher.built_in_sign_in,
+            &launch.extensions.sign_in_modes,
+            &launch.extensions.provisioning_modes,
         )?;
         let ServerConfigFile {
-            listeners,
+            mut listeners,
             runtime,
             outbound,
+            notifications,
             search,
             credentials,
             updates,
@@ -205,32 +200,43 @@ impl LoadedServerConfig {
             .defined_secret_stores(&secret_stores)?
             .map(|defined| {
                 SecretStoreDefinitions::validate(
-                    &self.raw,
+                    named_variables,
                     defined.to_vec(),
-                    &launcher.extensions.secret_store_kinds,
+                    &launch.extensions.secret_store_kinds,
                 )
             })
             .transpose()?;
         let (mcp_http, auth_bind_addr, session_auth) =
-            listeners.validate_session_surfaces(auth, grpc_bind, launcher.desktop)?;
-        let run_executor = listeners.run_executor.validate()?;
-        let lifecycle = listeners
-            .lifecycle
-            .map(|settings| settings.validate(session_auth.is_some()))
-            .transpose()?;
+            listeners.validate_session_surfaces(auth, grpc_bind, launch.desktop)?;
+        listeners.run_executor.validate()?;
+        if let Some(lifecycle) = &mut listeners.lifecycle {
+            lifecycle.validate(session_auth.is_some())?;
+        }
         let human_interface = human_interface(
             listeners.web,
             session_auth.is_some(),
-            launcher.local_web_url.clone(),
+            launch.local_web_url.clone(),
         )?;
+        let hosts =
+            coral_outbound::PushHosts::new(&notifications.push_hosts).map_err(|_invalid| {
+                refused(
+                    "notifications.push_hosts",
+                    "must contain exact host names or IP addresses",
+                )
+            })?;
+        // Auth registers a web client only for an HTTPS public URL.
+        let https = session_auth
+            .as_ref()
+            .is_some_and(|auth| auth.settings.web_public_url().is_some());
         Ok(DeploymentConfig {
+            push_hosts: (notifications.web_push && https).then_some(hosts),
             config_path: self.config_path.clone(),
             grpc_bind: grpc_bind.unwrap_or(listeners.grpc.bind),
             mcp_http,
             auth_bind_addr,
             human_interface,
-            run_executor,
-            lifecycle,
+            run_executor: listeners.run_executor,
+            lifecycle: listeners.lifecycle,
             local_run_executors,
             runtime_limits,
             outbound,
@@ -242,7 +248,7 @@ impl LoadedServerConfig {
             license,
             cloud,
             secret_stores,
-            sub_agent_factory: launcher.sub_agent_factory.clone(),
+            sub_agent_factory: launch.sub_agent_factory.clone(),
             session_auth,
             telemetry: TelemetryConfig { otel },
         })
@@ -264,20 +270,22 @@ pub(crate) struct DeploymentConfig {
     mcp_http: McpHttpServeConfig,
     auth_bind_addr: SocketAddr,
     human_interface: coral_mcp::HumanInterfaceUrl,
-    run_executor: RunExecutorListenerConfig,
-    lifecycle: Option<LifecycleListenerConfig>,
+    run_executor: RawRunExecutorListenerSettings,
+    lifecycle: Option<RawLifecycleListenerSettings>,
     local_run_executors: Option<LocalRunExecutorSettings>,
     runtime_limits: coral_run::RuntimeLimits,
     outbound: OutboundSettings,
+    pub(super) push_hosts: Option<coral_outbound::PushHosts>,
     search_reconcile_interval: std::time::Duration,
     semantic_search_enabled: bool,
     embedder_cores: std::num::NonZeroUsize,
     update_check: bool,
     credential_key_env: Option<String>,
-    /// Where the License is. None without `[license]`.
-    license: Option<LicenseSource>,
+    /// Where the License is, and the AWS Marketplace Agreement to check.
+    /// None without `[license]`.
+    license: Option<LicenseConfig>,
     /// Managed cloud control-plane endpoint and Cell token variable. None without `[cloud]`.
-    cloud: Option<CloudConfig>,
+    cloud: Option<RawCloudSettings>,
     /// None when the deployment turned Secret Stores off.
     secret_stores: Option<SecretStoreDefinitions>,
     /// Builds the Sub-agent's Tools. None when the launch registered none.
@@ -286,12 +294,18 @@ pub(crate) struct DeploymentConfig {
     telemetry: TelemetryConfig,
 }
 
+/// Public OAuth surface identities shared between validated and resolved
+/// session authentication.
+#[derive(Clone)]
+struct SessionSurfaceIdentities {
+    public_audiences: Vec<String>,
+    mcp_workspace_urls: WorkspaceMcpUrls,
+}
+
 /// Validated session authentication, before its secrets are read.
 struct SessionAuthConfig {
     settings: AuthSettings,
-    public_audiences: Vec<String>,
-    mcp_workspace_urls: WorkspaceMcpUrls,
-    web_public_url: Option<String>,
+    surfaces: SessionSurfaceIdentities,
 }
 
 impl SessionAuthConfig {
@@ -314,14 +328,14 @@ impl SessionAuthConfig {
             settings.allowed_audiences(),
             settings.web_public_url(),
         )?;
-        let web_public_url = settings.web_public_url().map(str::to_owned);
         Ok((
             mcp_http,
             Self {
                 settings,
-                public_audiences,
-                mcp_workspace_urls,
-                web_public_url,
+                surfaces: SessionSurfaceIdentities {
+                    public_audiences,
+                    mcp_workspace_urls,
+                },
             },
         ))
     }
@@ -367,7 +381,7 @@ impl DeploymentConfig {
     pub(crate) fn mcp_oauth_client_bootstrap(
         &self,
     ) -> coral_provider::account::ClientBootstrapPolicy {
-        self.outbound.mcp_oauth_client_bootstrap()
+        self.outbound.mcp_oauth_client_bootstrap
     }
 
     /// Whether Coral sends `Coral-Run-Id` and `Coral-Invocation-Id` on
@@ -430,7 +444,11 @@ impl DeploymentConfig {
         &self,
         read_env: &dyn Fn(&str, &str) -> Result<String, AppError>,
     ) -> Result<Option<coral_credentials::Secret>, AppError> {
-        let Some(source) = &self.license else {
+        let Some(source) = self
+            .license
+            .as_ref()
+            .and_then(|config| config.license.as_ref())
+        else {
             return Ok(None);
         };
         match source {
@@ -448,6 +466,42 @@ impl DeploymentConfig {
                 })
             }
         }
+    }
+
+    /// The AWS Marketplace Agreement to check, or `None` without
+    /// `[license.aws_marketplace]`. Without a `region` setting, the region
+    /// is the one `aws` says Coral runs in.
+    ///
+    /// # Errors
+    ///
+    /// Refuses `license.aws_marketplace.region` when neither the setting nor
+    /// `aws` names a region, or `aws` names one that is not a region.
+    pub(crate) fn aws_marketplace(
+        &self,
+        aws: &coral_aws::Environment,
+    ) -> Result<Option<coral_edition::AwsMarketplace>, AppError> {
+        let Some(config) = self
+            .license
+            .as_ref()
+            .and_then(|config| config.aws_marketplace.as_ref())
+        else {
+            return Ok(None);
+        };
+        let region = match (&config.region, aws.region()) {
+            (Some(region), _) => region.clone(),
+            (None, Some(region)) => parse_region(region)?,
+            (None, None) => {
+                return Err(refused(
+                    AWS_MARKETPLACE_REGION,
+                    "is required where AWS_REGION is not set: name the region Coral runs in",
+                ));
+            }
+        };
+        Ok(Some(coral_edition::AwsMarketplace {
+            product_id: config.product_id.clone(),
+            region,
+            endpoint: config.endpoint.clone(),
+        }))
     }
 
     /// The `[cloud]` control-plane endpoint and Cell bearer token, or `None`
@@ -585,9 +639,7 @@ impl DeploymentConfig {
         Ok(Some(SessionAuthSettings {
             settings,
             session_tokens,
-            public_audiences: auth.public_audiences.clone(),
-            mcp_workspace_urls: auth.mcp_workspace_urls.clone(),
-            web_public_url: auth.web_public_url.clone(),
+            surfaces: auth.surfaces.clone(),
         }))
     }
 }
@@ -644,36 +696,6 @@ impl From<NetworkAccessSetting> for coral_outbound::NetworkAccess {
     }
 }
 
-/// Operator spelling of [`coral_provider::account::ClientBootstrapPolicy`]. Only
-/// MCP discovery reports document support and a registration endpoint, so the
-/// policy decides nothing for other Provider kinds.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-enum McpOAuthClientBootstrapSetting {
-    /// Assess the document's addresses here; prefer it only when they are public.
-    #[default]
-    Automatic,
-    /// Prefer the document whenever the server supports it, whatever the local
-    /// resolver answers: split DNS, or a server with approved internal access.
-    PreferClientIdMetadataDocument,
-    /// Register dynamically or not at all; never present the document.
-    DynamicClientRegistrationOnly,
-}
-
-impl From<McpOAuthClientBootstrapSetting> for coral_provider::account::ClientBootstrapPolicy {
-    fn from(value: McpOAuthClientBootstrapSetting) -> Self {
-        match value {
-            McpOAuthClientBootstrapSetting::Automatic => Self::Automatic,
-            McpOAuthClientBootstrapSetting::PreferClientIdMetadataDocument => {
-                Self::PreferClientIdMetadataDocument
-            }
-            McpOAuthClientBootstrapSetting::DynamicClientRegistrationOnly => {
-                Self::DynamicClientRegistrationOnly
-            }
-        }
-    }
-}
-
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct OutboundSettings {
@@ -681,17 +703,13 @@ struct OutboundSettings {
     private_networks: Option<NetworkAccessSetting>,
     /// How Coral identifies itself to an upstream MCP authorization server when
     /// nobody enters a client ID: the identity it presents, not what it may reach.
-    mcp_oauth_client_bootstrap: McpOAuthClientBootstrapSetting,
+    mcp_oauth_client_bootstrap: coral_provider::account::ClientBootstrapPolicy,
     /// Sends `Coral-Run-Id` and `Coral-Invocation-Id` on same-origin Provider
     /// Tool calls when `true`.
     attribution_headers: bool,
 }
 
 impl OutboundSettings {
-    fn mcp_oauth_client_bootstrap(&self) -> coral_provider::account::ClientBootstrapPolicy {
-        self.mcp_oauth_client_bootstrap.into()
-    }
-
     fn policy(
         &self,
         mut defaults: coral_outbound::DestinationPolicy,
@@ -753,12 +771,91 @@ impl CredentialSettings {
 }
 
 /// The `[license]` section: one License, given inline or by the name of the
-/// environment variable that holds it (ADR 0038).
+/// environment variable that holds it (ADR 0038), and an AWS Marketplace
+/// contract to check, beside it or in its place.
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct LicenseSettings {
     key: Option<String>,
     key_env: Option<String>,
+    aws_marketplace: Option<RawAwsMarketplace>,
+}
+
+/// The `[license.aws_marketplace]` section, which turns on the AWS
+/// Marketplace check. Only the Enterprise listing sets it.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RawAwsMarketplace {
+    product_id: Option<String>,
+    region: Option<String>,
+    endpoint: Option<String>,
+}
+
+const AWS_MARKETPLACE_PRODUCT_ID: &str = "license.aws_marketplace.product_id";
+const AWS_MARKETPLACE_REGION: &str = "license.aws_marketplace.region";
+const AWS_MARKETPLACE_ENDPOINT: &str = "license.aws_marketplace.endpoint";
+
+/// What `[license]` configures, checked.
+struct LicenseConfig {
+    license: Option<LicenseSource>,
+    aws_marketplace: Option<AwsMarketplaceConfig>,
+}
+
+/// `[license.aws_marketplace]`, checked, before the region is known.
+struct AwsMarketplaceConfig {
+    product_id: coral_edition::ProductId,
+    region: Option<coral_aws::Region>,
+    endpoint: Option<url::Url>,
+}
+
+impl RawAwsMarketplace {
+    fn validate(self) -> Result<AwsMarketplaceConfig, AppError> {
+        let product_id = coral_edition::ProductId::parse(self.product_id.as_deref().unwrap_or(""))
+            .ok_or_else(|| {
+                refused(
+                    AWS_MARKETPLACE_PRODUCT_ID,
+                    "must be the listing's product ID, such as prod-q653n3a26keu6",
+                )
+            })?;
+        let region = self.region.as_deref().map(parse_region).transpose()?;
+        let endpoint = self
+            .endpoint
+            .map(|endpoint| {
+                url::Url::parse(endpoint.trim())
+                    .ok()
+                    .filter(|url| {
+                        matches!(url.scheme(), "http" | "https")
+                            && url.host().is_some()
+                            && url.username().is_empty()
+                            && url.password().is_none()
+                            && url.path() == "/"
+                            && url.query().is_none()
+                            && url.fragment().is_none()
+                    })
+                    .ok_or_else(|| {
+                        refused(
+                            AWS_MARKETPLACE_ENDPOINT,
+                            "must be an http or https origin, without a path, query or credentials",
+                        )
+                    })
+            })
+            .transpose()?;
+        Ok(AwsMarketplaceConfig {
+            product_id,
+            region,
+            endpoint,
+        })
+    }
+}
+
+/// `region` as an AWS region, from the setting or the environment alike.
+fn parse_region(region: &str) -> Result<coral_aws::Region, AppError> {
+    coral_aws::Region::parse(region).map_err(|_not_a_region| {
+        refused(
+            AWS_MARKETPLACE_REGION,
+            "must be an AWS region name, such as eu-west-2",
+        )
+    })
 }
 
 const LICENSE_KEY_ENV: &str = "license.key_env";
@@ -783,27 +880,45 @@ fn license_secret(text: &str) -> Result<coral_credentials::Secret, &'static str>
 }
 
 impl LicenseSettings {
-    fn validate(self) -> Result<LicenseSource, AppError> {
-        match (self.key, self.key_env) {
+    fn validate(self) -> Result<LicenseConfig, AppError> {
+        let aws_marketplace = self
+            .aws_marketplace
+            .map(RawAwsMarketplace::validate)
+            .transpose()?;
+        let license = match (self.key, self.key_env) {
             (Some(key), None) => license_secret(&key)
                 .map(LicenseSource::Inline)
-                .map_err(|message| refused("license.key", message)),
+                .map(Some)
+                .map_err(|message| refused("license.key", message))?,
             (None, Some(name)) => super::env_var_name(LICENSE_KEY_ENV, &name)
                 .map(LicenseSource::Env)
-                .map_err(|message| AppError::config(LICENSE_KEY_ENV, message)),
-            (Some(_), Some(_)) => Err(refused(
-                "license",
-                "takes one License: set key or key_env, not both",
-            )),
-            (None, None) => Err(refused("license", "must set key or key_env, or be removed")),
-        }
+                .map(Some)
+                .map_err(|message| AppError::config(LICENSE_KEY_ENV, message))?,
+            (Some(_), Some(_)) => {
+                return Err(refused(
+                    "license",
+                    "takes one License: set key or key_env, not both",
+                ));
+            }
+            (None, None) if aws_marketplace.is_none() => {
+                return Err(refused(
+                    "license",
+                    "must set key, key_env or aws_marketplace, or be removed",
+                ));
+            }
+            (None, None) => None,
+        };
+        Ok(LicenseConfig {
+            license,
+            aws_marketplace,
+        })
     }
 }
 
 /// The `[cloud]` section: managed cloud control-plane endpoint and Cell token variable.
-#[derive(Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct CloudSettings {
+struct RawCloudSettings {
     url: Option<String>,
     token_env: Option<String>,
 }
@@ -817,56 +932,52 @@ pub(crate) struct ResolvedCloud {
     pub(crate) token: coral_cloud::CloudToken,
 }
 
-#[derive(Clone, Debug)]
-pub(crate) struct CloudConfig {
-    url: coral_outbound::EndpointUrl<coral_outbound::Configured>,
-    token_env: String,
-}
-
-impl CloudConfig {
-    fn resolve(
+impl RawCloudSettings {
+    fn parsed_url(
         &self,
-        env: &dyn Fn(&str, &str) -> Result<String, AppError>,
-    ) -> Result<ResolvedCloud, AppError> {
-        let raw = Zeroizing::new(env(CLOUD_TOKEN_ENV, &self.token_env)?);
-        let token = coral_cloud::CloudToken::new(raw).map_err(|invalid| {
-            AppError::invalid_secret(
-                CLOUD_TOKEN_ENV,
-                &self.token_env,
-                format!(
-                    "{CLOUD_TOKEN_ENV} names `{}`, whose value {invalid}",
-                    self.token_env
-                ),
-            )
-        })?;
-        Ok(ResolvedCloud {
-            url: self.url.clone(),
-            token,
-        })
-    }
-}
-
-impl CloudSettings {
-    fn validate(self) -> Result<CloudConfig, AppError> {
+    ) -> Result<coral_outbound::EndpointUrl<coral_outbound::Configured>, AppError> {
         let raw_url = self.url.as_deref().map_or("", str::trim);
         if raw_url.is_empty() {
             return Err(refused(CLOUD_URL, "is required"));
         }
-        let url = coral_outbound::EndpointUrl::<coral_outbound::Configured>::parse(raw_url)
-            .map_err(|error| refused(CLOUD_URL, format_args!("is invalid: {error}")))?;
+        coral_outbound::EndpointUrl::<coral_outbound::Configured>::parse(raw_url)
+            .map_err(|error| refused(CLOUD_URL, format_args!("is invalid: {error}")))
+    }
+
+    fn validate(mut self) -> Result<Self, AppError> {
+        let url = self.parsed_url()?;
         let Some(raw_token_env) = self.token_env.as_deref() else {
             return Err(refused(CLOUD_TOKEN_ENV, "is required"));
         };
         let token_env = super::env_var_name(CLOUD_TOKEN_ENV, raw_token_env)
             .map_err(|message| AppError::config(CLOUD_TOKEN_ENV, message))?;
-        Ok(CloudConfig { url, token_env })
+        self.url = Some(url.as_url().as_str().to_owned());
+        self.token_env = Some(token_env);
+        Ok(self)
+    }
+
+    fn resolve(
+        &self,
+        env: &dyn Fn(&str, &str) -> Result<String, AppError>,
+    ) -> Result<ResolvedCloud, AppError> {
+        let url = self.parsed_url()?;
+        let token_env = self.token_env.as_deref().unwrap_or("");
+        let raw = Zeroizing::new(env(CLOUD_TOKEN_ENV, token_env)?);
+        let token = coral_cloud::CloudToken::new(raw).map_err(|invalid| {
+            AppError::invalid_secret(
+                CLOUD_TOKEN_ENV,
+                token_env,
+                format!("{CLOUD_TOKEN_ENV} names `{token_env}`, whose value {invalid}"),
+            )
+        })?;
+        Ok(ResolvedCloud { url, token })
     }
 }
 
 fn edition_sources(
     license: Option<LicenseSettings>,
-    cloud: Option<CloudSettings>,
-) -> Result<(Option<LicenseSource>, Option<CloudConfig>), AppError> {
+    cloud: Option<RawCloudSettings>,
+) -> Result<(Option<LicenseConfig>, Option<RawCloudSettings>), AppError> {
     if license.is_some() && cloud.is_some() {
         return Err(AppError::config(
             "cloud",
@@ -875,7 +986,7 @@ fn edition_sources(
     }
     Ok((
         license.map(LicenseSettings::validate).transpose()?,
-        cloud.map(CloudSettings::validate).transpose()?,
+        cloud.map(RawCloudSettings::validate).transpose()?,
     ))
 }
 
@@ -1065,8 +1176,8 @@ struct ListenerSettings {
     mcp: RawMcpHttpSettings,
     auth: AuthListenerSettings,
     web: Option<WebSettings>,
-    run_executor: RunExecutorListenerSettings,
-    lifecycle: Option<LifecycleListenerSettings>,
+    run_executor: RawRunExecutorListenerSettings,
+    lifecycle: Option<RawLifecycleListenerSettings>,
 }
 
 impl ListenerSettings {
@@ -1106,19 +1217,16 @@ impl ListenerSettings {
     }
 }
 
-/// The shortest operator token the Run Executor listener accepts.
-const MIN_RUN_EXECUTOR_TOKEN_CHARS: usize = 32;
-
 /// `[listeners.run_executor]`: where Run Executors dial, over plaintext h2c,
 /// and the variables that hold the operator tokens they present.
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct RunExecutorListenerSettings {
+struct RawRunExecutorListenerSettings {
     bind: SocketAddr,
     token_env: Option<TokenEnv>,
 }
 
-impl Default for RunExecutorListenerSettings {
+impl Default for RawRunExecutorListenerSettings {
     fn default() -> Self {
         Self {
             bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
@@ -1136,24 +1244,22 @@ enum TokenEnv {
 }
 
 impl TokenEnv {
-    fn validate(self, setting: &'static str) -> Result<Vec<String>, AppError> {
+    fn validate(&mut self, setting: &'static str) -> Result<(), AppError> {
         let names = match self {
-            Self::One(name) => vec![name],
-            Self::Rotation(names) if (1..=2).contains(&names.len()) => names,
-            Self::Rotation(_) => {
-                return Err(refused(
-                    setting,
-                    "must name one environment variable, or two during a rotation",
-                ));
-            }
+            Self::One(name) => vec![std::mem::take(name)],
+            Self::Rotation(names) => std::mem::take(names),
         };
-        names
-            .iter()
-            .map(|name| {
-                super::env_var_name(setting, name)
-                    .map_err(|message| AppError::config(setting, message))
-            })
-            .collect()
+        let validated = super::token_env_names(setting, &names)
+            .map_err(|message| AppError::config(setting, message))?;
+        *self = Self::Rotation(validated);
+        Ok(())
+    }
+
+    fn names(&self) -> &[String] {
+        match self {
+            Self::One(name) => std::slice::from_ref(name),
+            Self::Rotation(names) => names,
+        }
     }
 }
 
@@ -1163,61 +1269,46 @@ pub(crate) struct RunExecutorListener {
     pub(crate) tokens: Vec<coral_run_executor::Token>,
 }
 
-/// The validated Run Executor listener: where it binds, and the variables
-/// that hold its operator tokens.
-struct RunExecutorListenerConfig {
-    bind: SocketAddr,
-    token_env: Vec<String>,
-}
-
 const RUN_EXECUTOR_TOKEN_ENV: &str = "listeners.run_executor.token_env";
 
-impl RunExecutorListenerSettings {
+impl RawRunExecutorListenerSettings {
     /// Checks the section without reading a token. Off loopback it needs an
     /// operator token, with or without `[auth]`: Coral admits a Run Executor
     /// by its token, never by the network it dials from (ADR 0027).
-    fn validate(self) -> Result<RunExecutorListenerConfig, AppError> {
-        let token_env = match self.token_env {
+    fn validate(&mut self) -> Result<(), AppError> {
+        match &mut self.token_env {
             Some(token_env) => token_env.validate(RUN_EXECUTOR_TOKEN_ENV)?,
-            None if is_loopback_ip(self.bind.ip()) => Vec::new(),
+            None if is_loopback_ip(self.bind.ip()) => {}
             None => {
                 return Err(refused(
                     "listeners.run_executor.bind",
                     format_args!("off loopback requires {RUN_EXECUTOR_TOKEN_ENV}"),
                 ));
             }
-        };
-        Ok(RunExecutorListenerConfig {
-            bind: self.bind,
-            token_env,
-        })
+        }
+        Ok(())
     }
-}
 
-impl RunExecutorListenerConfig {
     /// Reads each operator token through `env`.
     fn resolve(
         &self,
         env: &dyn Fn(&str, &str) -> Result<String, AppError>,
     ) -> Result<RunExecutorListener, AppError> {
         const SETTING: &str = RUN_EXECUTOR_TOKEN_ENV;
-        let refuse = |name: &str, message: String| AppError::invalid_secret(SETTING, name, message);
-        let tokens = self
-            .token_env
+        let names = self.token_env.as_ref().map_or(&[][..], TokenEnv::names);
+        let tokens = names
             .iter()
             .map(|name| {
                 let value = env(SETTING, name)?;
-                if value.chars().count() < MIN_RUN_EXECUTOR_TOKEN_CHARS {
-                    return Err(refuse(
-                        name,
-                        format!(
-                            "{SETTING} names `{name}`, whose value is under {MIN_RUN_EXECUTOR_TOKEN_CHARS} characters"
-                        ),
-                    ));
-                }
-                coral_run_executor::Token::new(value).map_err(|invalid| {
-                    refuse(name, format!("{SETTING} names `{name}`: {invalid}"))
-                })
+                coral_credentials::BearerToken::from_string(value)
+                    .map(coral_run_executor::Token::from)
+                    .map_err(|invalid| {
+                        AppError::invalid_secret(
+                            SETTING,
+                            name,
+                            format!("{SETTING} names `{name}`, whose value {invalid}"),
+                        )
+                    })
             })
             .collect::<Result<_, _>>()?;
         Ok(RunExecutorListener {
@@ -1231,53 +1322,43 @@ impl RunExecutorListenerConfig {
 /// suspension sync and Organization Owner recovery.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct LifecycleListenerSettings {
+struct RawLifecycleListenerSettings {
     bind: SocketAddr,
     token_env: Option<TokenEnv>,
 }
 
-struct LifecycleListenerConfig {
-    bind: SocketAddr,
-    token_env: Vec<String>,
-}
-
 const LIFECYCLE_TOKEN_ENV: &str = "listeners.lifecycle.token_env";
 
-impl LifecycleListenerSettings {
-    fn validate(self, authenticated: bool) -> Result<LifecycleListenerConfig, AppError> {
+impl RawLifecycleListenerSettings {
+    fn validate(&mut self, authenticated: bool) -> Result<(), AppError> {
         if !authenticated {
             return Err(refused_without_auth(
                 "listeners.lifecycle",
                 "requires [auth]",
             ));
         }
-        let Some(token_env) = self.token_env else {
+        let Some(token_env) = &mut self.token_env else {
             return Err(refused(
                 LIFECYCLE_TOKEN_ENV,
                 "must name one environment variable, or two during a rotation",
             ));
         };
-        let token_env = token_env.validate(LIFECYCLE_TOKEN_ENV)?;
-        Ok(LifecycleListenerConfig {
-            bind: self.bind,
-            token_env,
-        })
+        token_env.validate(LIFECYCLE_TOKEN_ENV)
     }
-}
 
-impl LifecycleListenerConfig {
     fn resolve(
         &self,
         env: &dyn Fn(&str, &str) -> Result<String, AppError>,
     ) -> Result<LifecycleListener, AppError> {
         const SETTING: &str = LIFECYCLE_TOKEN_ENV;
-        let mut raw_tokens = Vec::with_capacity(self.token_env.len());
-        for name in &self.token_env {
+        let names = self.token_env.as_ref().map_or(&[][..], TokenEnv::names);
+        let mut raw_tokens = Vec::with_capacity(names.len());
+        for name in names {
             raw_tokens.push(Zeroizing::new(env(SETTING, name)?));
         }
         let credentials =
             LifecycleCredentials::from_tokens(raw_tokens).map_err(|(index, invalid)| {
-                let name = self.token_env.get(index).map_or("", String::as_str);
+                let name = names.get(index).map_or("", String::as_str);
                 AppError::invalid_secret(
                     SETTING,
                     name,
@@ -1458,16 +1539,14 @@ impl ServeSettings {
 pub struct SessionAuthSettings {
     pub(super) settings: ResolvedAuthSettings,
     pub(super) session_tokens: SessionTokenIssuer,
-    pub(super) public_audiences: Vec<String>,
-    pub(super) mcp_workspace_urls: WorkspaceMcpUrls,
-    web_public_url: Option<String>,
+    surfaces: SessionSurfaceIdentities,
 }
 
 impl SessionAuthSettings {
     /// Reef's configured public HTTPS origin, when one is configured.
     #[must_use]
     pub fn web_public_url(&self) -> Option<&str> {
-        self.web_public_url.as_deref()
+        self.settings.authorization_server().web_public_url()
     }
 
     /// How an Organization Owner invites people in this deployment.
@@ -1478,6 +1557,11 @@ impl SessionAuthSettings {
     /// The sign-in mode configured in `[auth.provider]`.
     pub(crate) const fn sign_in_mode(&self) -> coral_sign_in::ModeName {
         self.settings.sign_in_mode_name()
+    }
+
+    /// The provisioning mode configured in `[auth.provisioning]`, when present.
+    pub(crate) fn provisioning_mode(&self) -> Option<coral_provisioning::ProvisioningModeName> {
+        self.settings.provisioning_mode_name()
     }
 
     /// Outbound external directory synchronization settings, when configured.
@@ -1510,7 +1594,7 @@ impl SessionAuthSettings {
     ) -> crate::WorkspaceAuthentication {
         crate::WorkspaceAuthentication::new(
             self.principal_authentication(database, clock),
-            self.mcp_workspace_urls.clone(),
+            self.surfaces.mcp_workspace_urls.clone(),
             self.settings.authorization_server().issuer().to_owned(),
         )
     }
@@ -1522,13 +1606,13 @@ impl SessionAuthSettings {
     /// enumerated here, so it is deliberately not in this list.
     #[must_use]
     pub fn public_audiences(&self) -> &[String] {
-        &self.public_audiences
+        &self.surfaces.public_audiences
     }
 
     /// The mandatory per-workspace MCP resource family.
     #[must_use]
     pub fn mcp_workspace_urls(&self) -> &WorkspaceMcpUrls {
-        &self.mcp_workspace_urls
+        &self.surfaces.mcp_workspace_urls
     }
 
     /// Consumes these settings into the authorization server for the instance.
@@ -1572,12 +1656,12 @@ impl SessionAuthSettings {
             clock,
         )
         .map_err(AppError::Auth)?;
-        for audience in &self.public_audiences {
+        for audience in &self.surfaces.public_audiences {
             server = server
                 .with_authorization_resource(audience)
                 .map_err(|message| AppError::Auth(AuthServerError::Config(message)))?;
         }
-        Ok(server.with_workspace_resource_family(self.mcp_workspace_urls))
+        Ok(server.with_workspace_resource_family(self.surfaces.mcp_workspace_urls))
     }
 }
 
@@ -1661,10 +1745,8 @@ pub(super) mod tests {
 
     use tempfile::TempDir;
 
-    use super::{
-        DeploymentConfig, Launcher, LoadedServerConfig, McpHttpServeConfig, ServeSettings,
-    };
-    use crate::auth::{AuthServerError, BuiltInAvailability};
+    use super::{DeploymentConfig, Launch, LoadedServerConfig, McpHttpServeConfig, ServeSettings};
+    use crate::auth::AuthServerError;
     use crate::bootstrap::AppError;
     use crate::state::AppStateLayout;
 
@@ -1690,14 +1772,14 @@ pub(super) mod tests {
         (temp, LoadedServerConfig::load(&layout).expect("load"))
     }
 
-    /// Validates `raw` as the whole configuration of a launch with `launcher`.
-    fn validated_launched(raw: &str, launcher: &Launcher) -> Result<DeploymentConfig, AppError> {
-        load(raw).1.validate(launcher, None)
+    /// Validates `raw` as the whole configuration of a launch with `launch`.
+    fn validated_launched(raw: &str, launch: &Launch) -> Result<DeploymentConfig, AppError> {
+        load(raw).1.validate(launch, None)
     }
 
     /// Validates `raw` as the whole configuration.
     fn validated(raw: &str) -> Result<DeploymentConfig, AppError> {
-        validated_launched(raw, &Launcher::default())
+        validated_launched(raw, &Launch::default())
     }
 
     /// Validates `raw` beside the web origin every deployment names, so a
@@ -1712,14 +1794,19 @@ pub(super) mod tests {
         raw: &str,
         kinds: &coral_secret_store::SecretStoreKinds,
     ) -> Result<DeploymentConfig, AppError> {
-        let launcher = Launcher {
+        let launch = Launch {
             extensions: crate::Extensions {
                 secret_store_kinds: kinds.clone(),
+                provisioning_modes: coral_provisioning::ProvisioningModes::default().with(
+                    std::sync::Arc::new(
+                        coral_provisioning::testing::TestProvisioningModeFactory::new(),
+                    ),
+                ),
                 ..crate::Extensions::default()
             },
-            ..Launcher::default()
+            ..Launch::default()
         };
-        validated_launched(&format!("{raw}{WEB}"), &launcher)
+        validated_launched(&format!("{raw}{WEB}"), &launch)
     }
 
     /// Decodes `raw` and validates its auth settings as startup does, for
@@ -1728,34 +1815,29 @@ pub(super) mod tests {
         auth_settings_with(raw, &coral_sign_in::SignInModes::default())
     }
 
-    /// [`auth_settings`] in a test configuration that enables `built-in`.
-    pub(crate) fn auth_settings_with_built_in(
-        raw: &str,
-    ) -> Result<Option<crate::auth::AuthSettings>, String> {
-        decode_auth_settings(
-            raw,
-            &coral_sign_in::SignInModes::default(),
-            BuiltInAvailability::Enabled,
-        )
-    }
-
     /// [`auth_settings`] in a build whose binary adds `modes`.
     pub(crate) fn auth_settings_with(
         raw: &str,
         modes: &coral_sign_in::SignInModes,
     ) -> Result<Option<crate::auth::AuthSettings>, String> {
-        decode_auth_settings(raw, modes, BuiltInAvailability::Disabled)
+        auth_settings_with_modes(
+            raw,
+            modes,
+            &coral_provisioning::ProvisioningModes::default(),
+        )
     }
 
-    fn decode_auth_settings(
+    /// [`auth_settings`] in a build whose binary adds `modes` and
+    /// `provisioning_modes`.
+    pub(crate) fn auth_settings_with_modes(
         raw: &str,
         modes: &coral_sign_in::SignInModes,
-        built_in: BuiltInAvailability,
+        provisioning_modes: &coral_provisioning::ProvisioningModes,
     ) -> Result<Option<crate::auth::AuthSettings>, String> {
         super::Document::parse(raw)
             .map_err(AppError::ConfigDecode)
             .and_then(super::ServerConfigFile::decode)
-            .and_then(|mut file| file.auth_settings(modes, built_in))
+            .and_then(|mut file| file.auth_settings(modes, provisioning_modes))
             .map_err(|error| match error {
                 AppError::Auth(error) => error.to_string(),
                 AppError::ConfigDecode(error) => {
@@ -1779,14 +1861,14 @@ pub(super) mod tests {
              client_secret = 'test-secret'\n",
             "mode = 'test'\nsign_in_url = 'https://idp.example.test/start'\n",
         );
-        let launcher = Launcher {
+        let launch = Launch {
             extensions: crate::Extensions {
                 sign_in_modes: crate::auth::test_config::test_modes(),
                 ..crate::Extensions::default()
             },
-            ..Launcher::default()
+            ..Launch::default()
         };
-        if let Err(error) = validated_launched(&raw, &launcher) {
+        if let Err(error) = validated_launched(&raw, &launch) {
             panic!("a launch that adds the test mode starts with it: {error}");
         }
         let Err(error) = validated(&raw) else {
@@ -1803,21 +1885,49 @@ pub(super) mod tests {
             "mode = 'test'\nsign_in_url = 'https://idp.example.test/start'\n",
             "mode = 'built-in'\n",
         );
-        let Err(error) = validated(&built_in_raw) else {
-            panic!("a production launch refuses `mode = 'built-in'`");
+        if let Err(error) = validated(&built_in_raw) {
+            panic!("every build starts with `mode = 'built-in'`: {error}");
+        }
+        if let Err(error) = validated_launched(&built_in_raw, &launch) {
+            panic!("a build with extra modes also starts with `mode = 'built-in'`: {error}");
+        }
+    }
+
+    /// Startup validates `[auth.provisioning]` against the provisioning modes
+    /// the launching binary adds, refusing an unregistered mode before writing
+    /// state.
+    #[test]
+    fn validate_checks_the_launchers_provisioning_modes() {
+        let raw = format!(
+            "{}\n[auth.provisioning]\nmode = 'test-directory'\ntoken_env = 'PROV_TOKEN'\n\
+             link_by = 'external_id'\n",
+            authenticated(
+                "[listeners.mcp]\npublic_url = 'https://mcp.example.test'\n",
+                "",
+            )
+        );
+        let launch = Launch {
+            extensions: crate::Extensions {
+                provisioning_modes: coral_provisioning::ProvisioningModes::default().with(
+                    std::sync::Arc::new(
+                        coral_provisioning::testing::TestProvisioningModeFactory::new(),
+                    ),
+                ),
+                ..crate::Extensions::default()
+            },
+            ..Launch::default()
+        };
+        if let Err(error) = validated_launched(&raw, &launch) {
+            panic!("a launch that adds the test provisioning mode starts with it: {error}");
+        }
+        let Err(error) = validated(&raw) else {
+            panic!("a launch that adds no provisioning mode refuses `mode = 'test-directory'`");
         };
         assert!(
             matches!(&error, AppError::Auth(_))
-                && error.to_string().contains("auth.provider.mode: "),
+                && error.to_string().contains("auth.provisioning.mode: "),
             "{error}"
         );
-        let built_in_launcher = Launcher {
-            built_in_sign_in: BuiltInAvailability::Enabled,
-            ..Launcher::default()
-        };
-        if let Err(error) = validated_launched(&built_in_raw, &built_in_launcher) {
-            panic!("a test launch with `built-in` enabled starts with it: {error}");
-        }
     }
 
     /// The `[otel]` settings startup reads from `raw`, beside the web origin
@@ -1828,14 +1938,14 @@ pub(super) mod tests {
 
     /// Resolves the serving settings `raw` configures, with deny/deny outbound defaults.
     fn serve(raw: &str) -> Result<ServeSettings, AppError> {
-        serve_launched(raw, &Launcher::default())
+        serve_launched(raw, &Launch::default())
     }
 
-    fn serve_launched(raw: &str, launcher: &Launcher) -> Result<ServeSettings, AppError> {
+    fn serve_launched(raw: &str, launch: &Launch) -> Result<ServeSettings, AppError> {
         // The directory holds the signing key that resolution reads.
         let (_temp, config) = load(raw);
         config
-            .validate(launcher, None)?
+            .validate(launch, None)?
             .serve_settings(coral_outbound::DestinationPolicy::default())
     }
 
@@ -1982,6 +2092,56 @@ client_secret = 'test-secret'
     }
 
     #[test]
+    fn web_push_requires_signed_in_https_and_defaults_to_vendors_only() {
+        let web = |url, settings| {
+            authenticated(
+                &format!(
+                    "[listeners.mcp]\npublic_url = 'https://mcp.example.test'\n[listeners.web]\npublic_url = '{url}'\n{settings}"
+                ),
+                "",
+            )
+        };
+        let https = "https://reef.example.test";
+        for raw in [
+            WEB.to_owned(),
+            web("http://127.0.0.1:5173", ""),
+            web(https, "[notifications]\nweb_push = false"),
+        ] {
+            assert!(
+                validated(&raw)
+                    .expect("valid configuration")
+                    .push_hosts
+                    .is_none()
+            );
+        }
+        let custom = "https://push.example.test/123";
+        let defaults = validated(&web(https, ""))
+            .expect("defaults")
+            .push_hosts
+            .expect("on");
+        defaults
+            .endpoint("https://fcm.googleapis.com/123")
+            .expect("default host");
+        assert_eq!(
+            defaults.endpoint(custom),
+            Err(coral_outbound::PushError::Host)
+        );
+        let settings = "[notifications]\npush_hosts = ['push.example.test']";
+        validated(&web(https, settings))
+            .expect("added host")
+            .push_hosts
+            .expect("on")
+            .endpoint(custom)
+            .expect("operator host");
+        assert!(
+            validated(&web(https, "[notifications]\npush_hosts = ['*']"))
+                .expect_err("wildcard")
+                .to_string()
+                .contains("notifications.push_hosts")
+        );
+    }
+
+    #[test]
     fn the_outbound_section_controls_outbound_attribution_headers() {
         for authenticated_deployment in [false, true] {
             for (field, expected) in [
@@ -2070,11 +2230,11 @@ client_secret = 'test-secret'
     #[test]
     fn launcher_destination_is_explicit_local_only_and_cannot_conflict_with_web_configuration() {
         let origin = "http://127.0.0.1:49123";
-        let launcher = Launcher {
+        let launch = Launch {
             local_web_url: Some(coral_mcp::HumanInterfaceUrl::parse(origin).unwrap()),
-            ..Launcher::default()
+            ..Launch::default()
         };
-        let settings = serve_launched("", &launcher).unwrap();
+        let settings = serve_launched("", &launch).unwrap();
         assert_eq!(settings.human_interface().as_str(), origin);
         for (raw, expected) in [
             (WEB.to_owned(), Refused::Setting("CORAL_LOCAL_WEB_URL")),
@@ -2086,7 +2246,7 @@ client_secret = 'test-secret'
                 Refused::Setting("CORAL_LOCAL_WEB_URL"),
             ),
         ] {
-            let Err(error) = serve_launched(&raw, &launcher) else {
+            let Err(error) = serve_launched(&raw, &launch) else {
                 panic!("unsafe launcher configuration accepted: {raw}");
             };
             assert_refused(&error, expected, &raw);
@@ -2147,7 +2307,7 @@ client_secret = 'test-secret'
                     });
                     let config = LoadedServerConfig::load(&layout)
                         .unwrap()
-                        .validate(&Launcher::default(), None)
+                        .validate(&Launch::default(), None)
                         .unwrap();
                     let policy = config.outbound_policy(defaults);
                     assert_eq!(
@@ -2173,7 +2333,7 @@ client_secret = 'test-secret'
                     assert_eq!(
                         LoadedServerConfig::load(&layout)
                             .unwrap()
-                            .validate(&Launcher::default(), None)
+                            .validate(&Launch::default(), None)
                             .unwrap()
                             .outbound_policy(defaults),
                         defaults
@@ -2510,6 +2670,122 @@ client_secret = 'test-secret'
         );
     }
 
+    // Catches: an AWS Marketplace check that calls License Manager in another
+    // region than the one Coral runs in, or that drops a License beside it.
+    #[test]
+    fn the_aws_marketplace_check_takes_a_product_id_and_the_region_coral_runs_in() {
+        let aws = |vars: &[(&str, &str)]| {
+            coral_aws::Environment::snapshot(vars.iter().map(|(name, value)| {
+                (
+                    std::ffi::OsString::from(name),
+                    std::ffi::OsString::from(value),
+                )
+            }))
+        };
+        let product = "[license.aws_marketplace]\nproduct_id = 'prod-q653n3a26keu6'";
+        for (raw, vars, expected) in [
+            ("", &[("AWS_REGION", "eu-west-2")][..], None),
+            (
+                "[license]\nkey = 'v4.public.inline'",
+                &[("AWS_REGION", "eu-west-2")][..],
+                None,
+            ),
+            (
+                product,
+                &[
+                    ("AWS_REGION", "eu-west-2"),
+                    ("AWS_DEFAULT_REGION", "us-east-1"),
+                ][..],
+                Some(("eu-west-2", None)),
+            ),
+            (
+                product,
+                &[("AWS_DEFAULT_REGION", "us-east-1")][..],
+                Some(("us-east-1", None)),
+            ),
+            (
+                "[license.aws_marketplace]\nproduct_id = 'prod-q653n3a26keu6'\nregion = 'ap-south-1'\nendpoint = 'http://127.0.0.1:9000/'",
+                &[("AWS_REGION", "eu-west-2")][..],
+                Some(("ap-south-1", Some("http://127.0.0.1:9000/"))),
+            ),
+        ] {
+            let marketplace = section(raw)
+                .expect(raw)
+                .aws_marketplace(&aws(vars))
+                .expect(raw);
+            assert_eq!(
+                marketplace,
+                expected.map(|(region, endpoint)| coral_edition::AwsMarketplace {
+                    product_id: coral_edition::ProductId::parse("prod-q653n3a26keu6").unwrap(),
+                    region: coral_aws::Region::parse(region).unwrap(),
+                    endpoint: endpoint.map(|url| url::Url::parse(url).unwrap()),
+                }),
+                "{raw:?} {vars:?}"
+            );
+        }
+        let with_license = section(&format!("[license]\nkey = 'v4.public.inline'\n{product}"))
+            .expect("a License and a contract together");
+        assert!(
+            with_license
+                .aws_marketplace(&aws(&[("AWS_REGION", "eu-west-2")]))
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    // Catches: an AWS Marketplace check accepted without the listing's
+    // product ID, in no region, with an endpoint that is not an origin, or
+    // beside `[cloud]`.
+    #[test]
+    fn the_aws_marketplace_check_refuses_what_it_cannot_call() {
+        let product = "[license.aws_marketplace]\nproduct_id = 'prod-q653n3a26keu6'";
+        for (raw, expected) in [
+            (
+                "[license.aws_marketplace]",
+                Refused::Setting("license.aws_marketplace.product_id"),
+            ),
+            (
+                "[license.aws_marketplace]\nproduct_id = 'q653n3a26keu6'",
+                Refused::Setting("license.aws_marketplace.product_id"),
+            ),
+            (
+                "[license.aws_marketplace]\nproduct_id = 'prod-Q653'",
+                Refused::Setting("license.aws_marketplace.product_id"),
+            ),
+            (
+                "[license.aws_marketplace]\nproduct_id = 'prod-q653n3a26keu6'\nregion = 'Europe'",
+                Refused::Setting("license.aws_marketplace.region"),
+            ),
+            (
+                "[license.aws_marketplace]\nproduct_id = 'prod-q653n3a26keu6'\nendpoint = 'http://127.0.0.1:9000/v1'",
+                Refused::Setting("license.aws_marketplace.endpoint"),
+            ),
+            (
+                "[license.aws_marketplace]\nproduct_id = 'prod-q653n3a26keu6'\nkey = 'x'",
+                Refused::Decode("license.aws_marketplace.key: unknown field"),
+            ),
+        ] {
+            assert_refused(&section(raw).expect_err(raw), expected, raw);
+        }
+        let with_cloud = format!(
+            "{product}\n[cloud]\nurl = 'https://api.withcoral.com/v1'\ntoken_env = 'CORAL_CONTROL_PLANE_TOKEN'"
+        );
+        assert_refused(
+            &section(&with_cloud).expect_err("with [cloud]"),
+            Refused::Setting("cloud"),
+            "with [cloud]",
+        );
+        let no_region = section(product)
+            .unwrap()
+            .aws_marketplace(&coral_aws::Environment::default())
+            .expect_err("no region");
+        assert_refused(
+            &no_region,
+            Refused::Setting("license.aws_marketplace.region"),
+            "no region",
+        );
+    }
+
     // Catches: `[cloud]` and `[license]` accepted together, missing or invalid
     // `cloud.token_env`, or an unvalidated `[cloud]` endpoint URL.
     #[test]
@@ -2789,9 +3065,9 @@ client_secret = 'test-secret'
     #[test]
     fn desktop_callback_default_preserves_explicit_binds_and_hosted_defaults() {
         for desktop in [false, true] {
-            let launcher = Launcher {
+            let launcher = Launch {
                 desktop,
-                ..Launcher::default()
+                ..Launch::default()
             };
             let default_bind = if desktop {
                 "127.0.0.1:8779"
@@ -2937,11 +3213,11 @@ client_secret = 'test-secret'
         // base, not an enumerable entry, so the explicit audience list carries
         // only the configured extras.
         assert_eq!(
-            session_auth.public_audiences,
+            session_auth.public_audiences(),
             ["https://coral-web.example.test".to_string()]
         );
         assert_eq!(
-            session_auth.mcp_workspace_urls.base().identifier(),
+            session_auth.mcp_workspace_urls().base().identifier(),
             "https://mcp.example.test"
         );
     }
@@ -2957,7 +3233,7 @@ client_secret = 'test-secret'
         .expect("MCP settings");
         let session_auth = companions.session_auth.expect("session auth");
         assert_eq!(
-            session_auth.public_audiences,
+            session_auth.public_audiences(),
             [] as [std::string::String; 0]
         );
 
@@ -3094,7 +3370,7 @@ client_secret = 'test-secret'
 
         let config = LoadedServerConfig::load(&layout)
             .expect("load")
-            .validate(&Launcher::default(), None)
+            .validate(&Launch::default(), None)
             .expect("the configuration is valid without the key it names");
 
         // `ServeSettings` carries key material and so implements no `Debug`,

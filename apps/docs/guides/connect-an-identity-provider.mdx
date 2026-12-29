@@ -1,0 +1,219 @@
+---
+title: "Connect an identity provider"
+description: "Set up OIDC or SAML 2.0 sign-in for your Coral server."
+---
+
+import { EnterpriseBadge } from "/snippets/enterprise-badge.jsx";
+
+Configure [`[auth.provider]`](/reference/configuration#auth-provider) to sign users in through OIDC (Community and Enterprise) or SAML 2.0 (Enterprise Edition). When migrating from Built-in Sign-in, existing users keep their roles, workspace memberships, accounts, and history.
+
+**What this assumes:** You have a running shared server ([Docker Compose](/guides/deploy-with-docker-compose) or [Kubernetes](/guides/deploy-on-kubernetes)) and understand [sign-in modes](/learn/access-control#sign-in) and [editions](/reference/editions).
+
+<Warning>
+  There is no way back after the first user joins. Once any user holds an identity provider identifier, Coral refuses to start with `mode = "built-in"`. Do not switch an existing OIDC deployment to SAML: OIDC `sub` and SAML `NameID` are stored separately and do not merge.
+</Warning>
+
+## Before moving from Built-in Sign-in {#before-you-move-from-built-in-sign-in}
+
+Skip this section on a brand-new deployment. While `mode = "built-in"` is still active:
+
+1. **Verify every email in Settings → Members.** Fix wrong addresses with **Change email** so invited members who never set a password match by verified email.
+2. **Confirm every organization owner can sign in.** Test email + password sign-in in a private window. Issue a credential link from **Settings → Members** or run `coral recover-owner` while `mode = "built-in"` is still active.
+
+## Sign in with OIDC {#sign-in-with-oidc}
+
+Works with any OIDC identity provider (Okta, Google Workspace, WorkOS) in every [edition](/reference/editions).
+
+<Steps titleSize="h3">
+  <Step title="Register Coral at your identity provider">
+    Create an OIDC application with redirect URI:
+
+    ```text
+    https://auth.<coral-host>/auth/oidc/callback
+    ```
+
+    Replace `auth.<coral-host>` if you use a custom `hosts.auth` or a [single hostname](/guides/deploy-with-docker-compose#using-a-single-hostname).
+  </Step>
+
+  <Step title="Configure Coral and restart">
+    <Tabs>
+      <Tab title="Docker Compose">
+        1. Set `CORAL_OIDC_CLIENT_SECRET` in `.env` and pass it under `coral.environment`.
+        2. Replace [`[auth.provider]`](/reference/configuration#sign-in-with-oidc) in `CORAL_CONFIG` (remove `mode = "built-in"`):
+
+           ```toml
+           [auth.provider]
+           issuer = "https://your-idp.example.com"
+           client_id = "..."
+           client_secret_env = "CORAL_OIDC_CLIENT_SECRET"
+           ```
+
+        3. Run `docker compose up -d`.
+      </Tab>
+
+      <Tab title="Kubernetes (Helm)">
+        1. Patch `CORAL_OIDC_CLIENT_SECRET` into your release Secret:
+
+           ```shell
+           kubectl -n coral patch secret coral --type merge \
+             -p '{"stringData":{"CORAL_OIDC_CLIENT_SECRET":"..."}}'
+           ```
+
+        2. Replace `config.auth.provider` in `values.yaml` (the chart sets `client_secret_env`):
+
+           ```yaml
+           host: <coral-host>
+
+           config:
+             auth:
+               provider:
+                 issuer: https://your-idp.example.com
+                 client_id: "..."
+           ```
+
+        3. Run `helm upgrade` to roll the `coral` pods.
+      </Tab>
+    </Tabs>
+
+    See [`[auth.provider]` (OIDC)](/reference/configuration#sign-in-with-oidc) for `admission`, `trust_emails`, `required_claims`, and [`[auth.provider.access_token]`](/reference/configuration#auth-provider-access_token).
+
+    <Note>
+      **New deployments only:** omit `bootstrap_owner_subject` when migrating from Built-in Sign-in. On a fresh deployment with no owner yet, set `bootstrap_owner_subject` to the owner's OIDC `sub` claim (not email).
+    </Note>
+  </Step>
+</Steps>
+
+## Sign in with SAML {#sign-in-with-saml}
+
+<EnterpriseBadge />
+
+Requires the [Enterprise Edition](/reference/editions) on Coral 1.14.0+, shared database and [`[auth.session]`](/reference/configuration#auth-session) signing key across Coral instances, and `https` on `listeners.auth.public_url`.
+
+<Steps titleSize="h3">
+  <Step title="Register Coral at your identity provider">
+    Each URL starts with `listeners.auth.public_url`:
+
+    | Setting | Value |
+    | --- | --- |
+    | Entity ID / Audience URI | `<listeners.auth.public_url>/auth/saml/metadata` |
+    | Metadata URL | `<listeners.auth.public_url>/auth/saml/metadata` |
+    | ACS URL (HTTP-POST) | `<listeners.auth.public_url>/auth/saml/acs` |
+
+    - **Stable `NameID`:** Send an immutable identifier (never `transient` or a mutable email). In Okta, set **Application username** to the Okta user ID before first sign-in.
+    - **Verified email attribute:** Map `email_attribute` (default `email`) to an attribute controlled by your identity provider that users cannot edit. Coral treats it as verified on every sign-in; if users can edit it, one user could claim a pre-added membership or workspace access meant for another person.
+    - **Signatures:** Sign the assertion, response, or both using an enveloped signature with Exclusive XML Canonicalization (`xml-exc-c14n#`), and either RSA (2048–8192 bit PKCS#1 v1.5 with SHA-256, SHA-384, or SHA-512) or ECDSA (`P-256` with `SHA-256`, `P-384` with `SHA-384`, or `P-521` with `SHA-512`).
+    - **Encryption:** Disable assertion encryption (`saml_encrypted` if enabled).
+  </Step>
+
+  <Step title="Configure Coral and restart">
+    Remove all Built-in or OIDC keys from [`[auth.provider]`](/reference/configuration#sign-in-with-saml):
+
+    <Tabs>
+      <Tab title="Docker Compose">
+        1. Configure [`[license]`](/reference/configuration#license) with `CORAL_LICENSE`.
+        2. Replace [`[auth.provider]`](/reference/configuration#sign-in-with-saml) in `CORAL_CONFIG`:
+
+           ```toml
+           [auth.provider]
+           mode = "saml"
+           idp_entity_id = "https://idp.example.com/entity"
+           sign_in_url = "https://idp.example.com/sso/saml"
+           certificates = ["""
+           -----BEGIN CERTIFICATE-----
+           ...
+           -----END CERTIFICATE-----
+           """]
+           ```
+
+        3. Run `docker compose up -d` and check startup logs for certificate expiry warnings.
+      </Tab>
+
+      <Tab title="Kubernetes (Helm)">
+        1. Add `CORAL_LICENSE` to your release Secret:
+
+           ```shell
+           kubectl -n coral patch secret coral --type merge \
+             -p '{"stringData":{"CORAL_LICENSE":"..."}}'
+           ```
+
+        2. Update `values.yaml`:
+
+           ```yaml
+           host: <coral-host>
+
+           secrets:
+             license:
+               enabled: true
+
+           config:
+             auth:
+               provider:
+                 mode: saml
+                 idp_entity_id: https://idp.example.com/entity
+                 sign_in_url: https://idp.example.com/sso/saml
+                 certificates:
+                   - |
+                     -----BEGIN CERTIFICATE-----
+                     ...
+                     -----END CERTIFICATE-----
+           ```
+
+        3. Run `helm upgrade` and check startup logs.
+      </Tab>
+    </Tabs>
+
+    <Note>
+      **New deployments only:** omit `bootstrap_owner_name_id` when migrating from Built-in Sign-in. On a fresh deployment, set it to the exact `NameID` of the first organization owner.
+    </Note>
+
+    Configure [`[listeners.web]`](/reference/configuration#listeners-web) to allow identity-provider-initiated launches from an application tile. Coral sends and uses no `RelayState`.
+  </Step>
+</Steps>
+
+## First sign-in after migrating {#first-sign-in-after-the-move}
+
+- **Users with a password** see **Link your existing account** once and enter their previous Coral email and password to join their existing user, retiring the password and any unused credential link.
+- **New users** select **Continue as a new user** (never choose this if you have an existing Coral user; users cannot be merged).
+- **Invited users without a password** join automatically when their verified email matches.
+- **Signed-in users** stay signed in until their [sign-in](/learn/access-control#sign-in) expires.
+
+## Rotate SAML signing certificates {#rotate-signing-certificates}
+
+Coral logs warnings at startup for certificates in `certificates` that are expired or expiring soon. At sign-in, Coral ignores certificates embedded in SAML responses. To rotate with zero downtime:
+
+1. Append the new PEM certificate as the second entry in `certificates` and restart Coral.
+2. Switch signing to the new certificate at your identity provider.
+3. Remove the old certificate from `certificates` and restart Coral.
+
+## Troubleshooting SAML {#troubleshooting-saml}
+
+### Refusal codes {#refusal-codes}
+
+Coral logs every refusal at `warn` with `error.type` set to the code and shows the code plus UTC timestamp in the Coral UI, MCP redirects (`error=access_denied`), or HTTP `400` JSON (for pre-cookie refusals such as `saml_malformed` or `saml_no_sign_in`):
+
+```json
+{ "error": "access_denied", "error_description": "saml_no_sign_in 2026-12-09T12:00:00Z" }
+```
+
+| Code | Cause | Fix |
+| --- | --- | --- |
+| `saml_needs_enterprise` | Running Community Edition without a license. | Configure [`[license]`](/reference/configuration#license) and restart. |
+| `saml_no_sign_in` | Expired, replayed, cross-browser, or cookie-blocked sign-in. | Restart sign-in in the same browser; confirm HTTPS and shared [`[auth.session]`](/reference/configuration#auth-session) signing key across Coral instances. |
+| `saml_not_requested` | Identity-provider-initiated POST without [`[listeners.web]`](/reference/configuration#listeners-web). | Set `[listeners.web].public_url` or start sign-in from Coral. |
+| `saml_malformed` | Invalid HTTP-POST `SAMLResponse`, XML, or missing `AuthnStatement`. | Use SAML 2.0 HTTP-POST with one unencrypted assertion. |
+| `saml_status` | Non-`Success` SAML `StatusCode`. | Check your identity provider's sign-in logs (assignment or MFA policy). |
+| `saml_encrypted` | Assertion is encrypted. | Turn off assertion encryption at your identity provider. |
+| `saml_signature` | Missing, unsupported, or unverified signature. | Sign assertion/response with enveloped `xml-exc-c14n#` using a certificate listed in `certificates`. |
+| `saml_signature_algorithm` | Disallowed digest/signature algorithm (such as SHA-1) or mismatched ECDSA curve/digest. | Use RSA PKCS#1 v1.5 with SHA-256/384/512, or ECDSA P-256/SHA-256, P-384/SHA-384, or P-521/SHA-512. |
+| `saml_certificate_expired` | Only an expired/not-yet-valid certificate matched. | [Rotate signing certificates](#rotate-signing-certificates) and sync host clocks. |
+| `saml_issuer` | `Issuer` does not match `idp_entity_id`. | Match `idp_entity_id` verbatim (scheme and trailing slash). |
+| `saml_recipient` | `Recipient` or `Destination` does not match ACS URL. | Set ACS/Recipient URL to `<listeners.auth.public_url>/auth/saml/acs` with no trailing slash. |
+| `saml_request_id` | `InResponseTo` missing or mismatched. | Ensure your identity provider echoes `AuthnRequest` `ID` into `InResponseTo`. |
+| `saml_validity` | Clock outside `NotBefore`/`NotOnOrAfter` or non-UTC time. | Sync clocks with NTP and send UTC (`...Z`) timestamps. |
+| `saml_audience` | Missing or wrong `AudienceRestriction`, or unsupported condition (`OneTimeUse`, `ProxyRestriction`). | Set Audience URI to `<listeners.auth.public_url>/auth/saml/metadata` and remove unsupported conditions. |
+| `saml_name_id` | Missing, encrypted, `transient`, oversized, or qualifier-mismatched `NameID`. | Send a persistent unencrypted `NameID`. |
+| `not_invited` | `admission = "invited"` found no matching member. | Add the person in **Settings → Members**. |
+
+<div id="common-issues" />
+
+- **HTTP `413 Payload Too Large` at `/auth/saml/acs`:** Trim oversized SAML attributes (such as large group lists) to stay under 256 KiB.

@@ -8,8 +8,8 @@ use serde_json::Value;
 use crate::prompt::ToolText;
 
 use super::{
-    Block, Message, ModelCall, ModelError, Protocol, Reply, Role, ToolCall, Usage,
-    reasoning_matches, tool_parameters,
+    Block, FunctionTool, Message, ModelCall, ModelError, Protocol, Reply, Role, ToolCall, Usage,
+    reasoning_matches,
 };
 
 /// Serializes a Chat Completions request body.
@@ -184,26 +184,13 @@ impl<'a> From<&'a ToolCall> for ChatToolCall<&'a str> {
 #[derive(Serialize)]
 #[serde(tag = "type", rename = "function")]
 struct ChatTool<'a> {
-    function: FunctionDeclaration<'a>,
-}
-
-#[derive(Serialize)]
-struct FunctionDeclaration<'a> {
-    name: &'a str,
-    description: &'a str,
-    parameters: Value,
-    strict: bool,
+    function: FunctionTool<'a>,
 }
 
 impl<'a> From<&'a ToolText> for ChatTool<'a> {
     fn from(tool: &'a ToolText) -> Self {
         Self {
-            function: FunctionDeclaration {
-                name: tool.name,
-                description: tool.description,
-                parameters: tool_parameters(tool),
-                strict: false,
-            },
+            function: FunctionTool::from(tool),
         }
     }
 }

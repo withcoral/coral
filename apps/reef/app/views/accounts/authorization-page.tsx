@@ -25,8 +25,8 @@ export function AuthorizationPage({
   const returnsToAgent = back === 'agent'
   const returnsToRun = back === 'run'
   const startAgain = returnsToAgent
-    ? 'Return to the agent to start another connection.'
-    : 'Return to the account settings to start another connection.'
+    ? 'To try again, return to the agent.'
+    : 'To try again, return to account settings.'
   return (
     <ManagementLayout breadcrumbs={trail(v.parents, 'Connect account')}>
       {v.scope === 'agent' && (
@@ -39,14 +39,14 @@ export function AuthorizationPage({
       ) : v.state === 'failed' ? (
         <Banner variant="error">
           {v.applicationFailure
-            ? 'Ask the provider owner to repair the OAuth application.'
+            ? 'Sign-in failed because this provider is misconfigured. Ask the provider owner to check its sign-in settings.'
             : oauthFailureMessage(v.failure)}{' '}
           {!v.applicationFailure && !returnsToRun && startAgain}
         </Banner>
       ) : v.state === 'expired' || v.state === 'canceled' ? (
         <Banner variant="warning">
-          {v.state === 'expired' ? 'This connection expired.' : 'This connection was canceled.'}{' '}
-          {returnsToRun ? 'Return to your run to check its current state.' : startAgain}
+          {v.state === 'expired' ? 'This connection request expired.' : 'Connection canceled.'}{' '}
+          {returnsToRun ? "To check your run's status, return to the run." : startAgain}
         </Banner>
       ) : null}
       {v.retryPath && (v.state === 'failed' || v.state === 'expired' || v.state === 'canceled') && (
@@ -106,7 +106,7 @@ export function AuthorizationPage({
       )}
       {v.state === 'succeeded' && v.automaticRefresh === false && (
         <Banner variant="info">
-          This account cannot refresh automatically. Reconnect when access expires.
+          Access doesn't renew automatically. Reconnect when it expires.
         </Banner>
       )}
       {v.grantedScope && (
@@ -115,8 +115,8 @@ export function AuthorizationPage({
       {v.state === 'succeeded' && (
         <Typography.BodySmall as="p">
           {returnsToRun
-            ? 'Your run may still need approval. Return to your run to check its current state.'
-            : 'Return to the account settings. Check the account before you make calls.'}
+            ? 'Your run may still need approval. To check its status, return to the run.'
+            : 'You can now return to account settings.'}
         </Typography.BodySmall>
       )}
       {!open && (
@@ -132,11 +132,11 @@ export function AuthorizationPage({
 
 const backLabels = {
   agent: 'Back to agent',
-  run: 'Return to run',
+  run: 'Back to run',
   activity: 'Back to activity',
-  settings: 'Return to settings',
-  accounts: 'Return to accounts',
-  account: 'Return to account',
+  settings: 'Back to settings',
+  accounts: 'Back to accounts',
+  account: 'Back to account',
   other: 'Go back',
 }
 

@@ -34,7 +34,7 @@ export function coverageLine(coverage: SearchCoverage): CoverageLine {
         detail: null,
       }
     case 'empty':
-      return { subject, label: 'none match', tone: 'neutral', detail: null }
+      return { subject, label: 'no matches', tone: 'neutral', detail: null }
     case 'skipped':
       return { subject, label: 'skipped by the provider filter', tone: 'neutral', detail: null }
     case 'partial':
@@ -43,7 +43,7 @@ export function coverageLine(coverage: SearchCoverage): CoverageLine {
         label:
           coverage.failed > 0
             ? `${coverage.failed} of ${coverage.eligible} ${unit} failed`
-            : 'some are not indexed yet',
+            : 'still updating',
         tone: 'warning',
         detail: 'Results may be missing.',
       }
@@ -53,7 +53,7 @@ export function coverageLine(coverage: SearchCoverage): CoverageLine {
 }
 
 /** The tint of the whole strip: the worst state on the page. */
-export function worstTone(coverage: SearchCoverage[]): 'neutral' | 'warning' | 'error' {
+export function worstTone(coverage: SearchCoverage[]): Exclude<CoverageTone, 'success'> {
   const tones = coverage.map((row) => coverageLine(row).tone)
   if (tones.includes('error')) return 'error'
   return tones.includes('warning') ? 'warning' : 'neutral'

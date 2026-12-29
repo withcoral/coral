@@ -12,7 +12,13 @@ const dirname = import.meta.dirname
 /** Build settings shared with `vitest.stories.config.ts`. */
 export const shared = {
   optimizeDeps: {
-    include: ['@vanilla-extract/recipes/createRuntimeFn'],
+    include: [
+      '@vanilla-extract/recipes/createRuntimeFn',
+      // Avoid reloading browser tests when the first source viewer loads Prettier.
+      'prettier/plugins/babel',
+      'prettier/plugins/estree',
+      'prettier/standalone',
+    ],
   },
   plugins: [react(), babel({ presets: [reactCompilerPreset()] }), vanillaExtractPlugin()],
   resolve: {

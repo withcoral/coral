@@ -1,6 +1,7 @@
 import { Code, ConnectError } from '@connectrpc/connect'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { authRouteTestArgs } from '@/auth/server-context.test-helper'
+import { OrganizationWorkspaceOrder } from '@/generated/coral/management/v1/organization_workspace_pb'
 import { WorkspaceState } from '@/generated/coral/management/v1/workspace_pb'
 import { fakeManagementTransport } from '@/lib/management.test-support'
 import { action, loader } from './organization-workspaces'
@@ -24,12 +25,21 @@ let refuse: ConnectError | null
 let refuseOwner: { owner: string; error: ConnectError } | null
 /** Every owner the action asked Coral to assign, refused or not. */
 let tried: string[]
+let lastListRequest: {
+  pageToken: string
+  orderBy: OrganizationWorkspaceOrder
+  state: WorkspaceState
+  query: string
+} | null
+let appliedOrder: OrganizationWorkspaceOrder
 
 beforeEach(() => {
   calls = []
   refuse = null
   refuseOwner = null
   tried = []
+  lastListRequest = null
+  appliedOrder = OrganizationWorkspaceOrder.NAME_ASC
   const mutation = (method: string) => (request: object) => {
     if (refuse) throw refuse
     // Only the fields the form set, without the message's own metadata.
@@ -42,8 +52,9 @@ beforeEach(() => {
       getCurrentOrganizationMembership: () => member('ada'),
     },
     organizationWorkspaces: {
-      listOrganizationWorkspaces: ({ pageToken }) => {
+      listOrganizationWorkspaces: ({ pageToken, orderBy, state, query }) => {
         if (refuse) throw refuse
+        lastListRequest = { pageToken, orderBy, state, query }
         return {
           workspaces: [
             {
@@ -61,6 +72,7 @@ beforeEach(() => {
             },
           ],
           nextPageToken: pageToken ? '' : 'p2',
+          appliedOrder,
         }
       },
       assignWorkspaceOwner: (request) => {
@@ -139,7 +151,7 @@ it.each([
     'a restore',
     { intent: 'restoreWorkspace' },
     ['restore', { name, etag: 'v1' }],
-    'Workspace restored. Other access restrictions still apply.',
+    'Workspace restored.',
   ],
 ])('applies %s', async (_, fields, call, message) => {
   const result = await submit(fields)
@@ -191,7 +203,7 @@ it.each([
     [bo, ada, cy],
     [bo],
     409,
-    'Coral could not assign 1 of 3 owners. This person does not have an enabled organization membership. Choose another person.',
+    "Couldn't assign 1 of 3 owners. This person's organization membership isn't active. Choose someone else.",
   ],
   [
     'stops when the workspace is archived',
@@ -200,7 +212,7 @@ it.each([
     [ada, bo],
     [bo, cy],
     409,
-    'Coral could not assign 2 of 3 owners. This workspace is archived. Restore it before you assign an owner.',
+    "Couldn't assign 2 of 3 owners. This workspace is archived. To assign an owner, restore it first.",
   ],
   [
     'stops when Coral is not available',
@@ -209,7 +221,7 @@ it.each([
     [bo],
     [bo, ada],
     503,
-    'Coral could not assign 2 of 2 owners. Coral could not assign this owner. Coral is not available.',
+    "Couldn't assign 2 of 2 owners. Couldn't assign this owner. Coral is temporarily unavailable. Try again in a moment.",
   ],
 ])('%s', async (_, owners, error, attempted, refused, status, message) => {
   refuseOwner = { owner: bo, error }
@@ -222,10 +234,10 @@ it.each([
 // Catches: a refusal that tells an organization owner to use workspace
 // settings they cannot open, or that hides why the person cannot be an owner.
 it.each([
-  ['WORKSPACE_ARCHIVED', 'This workspace is archived. Restore it before you assign an owner.'],
+  ['WORKSPACE_ARCHIVED', 'This workspace is archived. To assign an owner, restore it first.'],
   [
     'OWNER_TARGET_NOT_ENABLED',
-    'This person does not have an enabled organization membership. Choose another person.',
+    "This person's organization membership isn't active. Choose someone else.",
   ],
 ])('explains the refusal %s in the form', async (reason, error) => {
   refuse = new ConnectError(reason, Code.FailedPrecondition)
@@ -253,4 +265,26 @@ it.each([
 ])('refuses %s', async (_, fields) => {
   expect((await thrown(submit(fields)))?.status).toBe(400)
   expect(calls).toEqual([])
+})
+
+it('forwards sort, state, query, and pageToken to Coral and reports serverApplied', async () => {
+  appliedOrder = OrganizationWorkspaceOrder.STATE_DESC
+  const result = await load('?sort=state&dir=desc&state=archived&q=cy&page=p2')
+  expect(lastListRequest).toEqual({
+    pageToken: 'p2',
+    orderBy: OrganizationWorkspaceOrder.STATE_DESC,
+    state: WorkspaceState.ARCHIVED,
+    query: 'cy',
+  })
+  expect(result.data.list).toEqual({
+    column: 'state',
+    direction: 'descending',
+    state: 'archived',
+    query: 'cy',
+    serverApplied: true,
+  })
+
+  appliedOrder = OrganizationWorkspaceOrder.UNSPECIFIED
+  const legacy = await load()
+  expect(legacy.data.list.serverApplied).toBe(false)
 })

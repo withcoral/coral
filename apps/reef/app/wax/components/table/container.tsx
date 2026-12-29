@@ -12,9 +12,10 @@ import {
   type RefObject,
 } from 'react'
 import { Container as ScrollArea } from '@/wax/components/scroll-area'
+import { shownHeight, SIDEWAYS_ATTRIBUTE } from '@/wax/utils/scroll-padding'
 
 import { usePinnedGroup } from './pinned-group'
-import { ReadingPosition } from './reading-position'
+import { ReadingPosition, type ReadingProps } from './reading-position'
 
 import type { Column } from './columns'
 import { columnStyle } from './columns'
@@ -110,7 +111,7 @@ type ContainerFixedLayoutProps = ContainerFixedBaseProps &
       }
   )
 
-interface ContainerScrollLayoutProps extends ContainerBaseProps {
+interface ContainerScrollLayoutProps extends ContainerBaseProps, ReadingProps {
   /** Bordered, two-axis scroll port with sticky headings. The flex parent bounds its height. */
   layout: 'scroll'
   maxRows?: never
@@ -127,17 +128,6 @@ interface ContainerScrollLayoutProps extends ContainerBaseProps {
    * under the head, or null before the first one, whenever it changes.
    */
   onPinnedGroupChange?: (id: string | null) => void
-  /** Keep visible record keys fixed during live updates and restore bounded navigation history. */
-  readingKey?: string
-  /** No formerly visible record survives; the table retains the nearest valid scroll offset. */
-  onReadingPositionLost?: () => void
-  /** Temporarily concealed content must not erase identity-only coordinates. */
-  readingPaused?: boolean
-  /** Follow insertions only at the global edge selected by the caller, never a local page top. */
-  readingFollowStart?: boolean
-  onReadingStartChange?: (atStart: boolean) => void
-  /** Reveal an explicitly selected record once, without moving it on each update. */
-  revealRecord?: string
   /**
    * Reports the `recordKey`s on screen, first to last, whenever they change. A
    * pinned heading counts while any row of its group is on screen. Needs `readingKey`.
@@ -146,15 +136,8 @@ interface ContainerScrollLayoutProps extends ContainerBaseProps {
 }
 
 export type ContainerProps = PropsWithChildren<
-  | ((ContainerAutoLayoutProps | ContainerFixedLayoutProps) & {
-      readingKey?: never
-      onReadingPositionLost?: never
-      readingPaused?: never
-      readingFollowStart?: never
-      onReadingStartChange?: never
-      revealRecord?: never
-      onVisibleRecordsChange?: never
-    })
+  | ((ContainerAutoLayoutProps | ContainerFixedLayoutProps) &
+      Partial<Record<keyof ReadingProps | 'onVisibleRecordsChange', never>>)
   | ContainerScrollLayoutProps
 >
 
@@ -261,7 +244,8 @@ export function Container({
 /**
  * Whether a scroll table is too short to pin its group headings: the headings one above
  * the other, one for each level of groups it holds, would leave no room for a row under
- * them. Its headings then scroll with their rows, so every row can still show in full.
+ * them, above the lane at its foot when it scrolls sideways. Its headings then scroll with
+ * their rows, so every row can still show in full.
  */
 function useUnpinnedHeadings(
   table: RefObject<HTMLDivElement | null>,
@@ -282,15 +266,20 @@ function useUnpinnedHeadings(
         )
       // A row as tall as a heading, under every level of headings.
       setUnpinned(
-        levels > 0 && element.clientHeight - headingHeight < (levels + 1) * groupHeadingHeight,
+        levels > 0 && shownHeight(element) - headingHeight < (levels + 1) * groupHeadingHeight,
       )
     }
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(element)
-    // Groups open and close between resizes, which changes how many levels pin.
+    // Groups open and close between resizes, which changes how many levels pin, and the
+    // lane comes and goes with no resize.
     const mutations = new MutationObserver(measure)
-    mutations.observe(element, { childList: true, subtree: true })
+    mutations.observe(element, {
+      attributeFilter: [SIDEWAYS_ATTRIBUTE],
+      childList: true,
+      subtree: true,
+    })
     return () => {
       observer.disconnect()
       mutations.disconnect()

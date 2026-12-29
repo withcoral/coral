@@ -45,6 +45,7 @@ pub use reach::{reaches, unreached_tools_in_transaction};
 mod configuration_tests;
 mod repository;
 mod search;
+mod setup;
 pub use search::{
     ActiveGeneration, ActiveProvider, GenerationEntries, ToolEntry,
     active_generation_declaration_fields_in_transaction, active_generations_in_transaction,
@@ -65,6 +66,8 @@ pub use program_setup::{
 };
 #[cfg(test)]
 mod setup_tests;
+#[cfg(any(test, feature = "test-fixtures"))]
+mod test_fixtures;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod test_fixtures_repository;
 mod types;
@@ -95,19 +98,22 @@ pub mod usage_repository;
 
 pub use publication::{
     ActivatedGeneration, ProviderPublication, ProviderPublicationId, ProviderPublicationOutcome,
-    ProviderRegenerationPublication, ProviderRegenerationRequest, ProviderRenamer,
+    ProviderRegenerationPublication, ProviderRegenerationRequest, ProviderRenamer, Publication,
     WorkspaceProviderPublicationRequest, WorkspaceProviderPublisher,
 };
+#[cfg(any(test, feature = "test-fixtures"))]
+pub use types::{AdministrativeLifecycleEvent, LifecycleAction, LifecycleActor, LifecycleOutcome};
 pub use types::{
-    AdministrativeLifecycleEvent, InvocationToolVerification, LifecycleAction, LifecycleActor,
-    LifecycleOutcome, ManagementRequestId, Provider, ProviderDisplayName, ProviderId,
+    InvocationToolVerification, ManagementRequestId, Provider, ProviderDisplayName, ProviderId,
     ProviderSearchCatalog, ProviderSetup, ProviderSetupId, ProviderSetupState, ProviderState,
     ResolvedCallPath, ResolvedInvocationTool, SetupRequest, ToolAuthoringMaterial,
 };
+#[cfg(not(any(test, feature = "test-fixtures")))]
+pub(crate) use types::{LifecycleAction, LifecycleActor, LifecycleOutcome};
 
 pub use access::{CredentialRoute, ProviderAccess, ProviderCallRoot, ProviderNamespace, RouteFit};
 use account::setup as setup_credentials;
-use coral_catalog::{MaterializedTool, ProviderSetupInput, ToolKey};
+use coral_catalog::{ProviderSetupInput, ToolKey};
 use publication::materialization::{CatalogMaterializer, Materializer};
 #[cfg(test)]
 use publication::{NoopPublicationObserver, PublicationObserver, PublicationPoint};
@@ -280,60 +286,6 @@ impl ProviderModule {
         }
     }
 
-    /// Pins one exact OpenAPI input in an active Workspace.
-    ///
-    /// Structural catalog validation occurs during Publication.
-    ///
-    /// # Errors
-    ///
-    /// Returns an authority, lifecycle, input, or persistence failure. Failure
-    /// creates neither the Setup nor its lifecycle Event.
-    pub async fn create_openapi_setup(
-        &self,
-        context: &ChangeContext,
-        workspace_id: &WorkspaceId,
-        document: OpenApiDocument,
-    ) -> Result<ProviderSetup, Error> {
-        self.create_workspace_setup(context, workspace_id, document.into())
-            .await
-    }
-
-    /// Pins one exact normalized MCP discovery snapshot in an active Workspace.
-    ///
-    /// Structural catalog validation occurs during Publication.
-    ///
-    /// # Errors
-    ///
-    /// Returns an authority, lifecycle, input, or persistence failure. Failure
-    /// creates neither the Setup nor its lifecycle Event.
-    pub async fn create_mcp_setup(
-        &self,
-        context: &ChangeContext,
-        workspace_id: &WorkspaceId,
-        snapshot: McpDiscoverySnapshot,
-    ) -> Result<ProviderSetup, Error> {
-        self.create_workspace_setup(context, workspace_id, snapshot.into())
-            .await
-    }
-
-    async fn create_workspace_setup(
-        &self,
-        context: &ChangeContext,
-        workspace_id: &WorkspaceId,
-        setup_input: ProviderSetupInput,
-    ) -> Result<ProviderSetup, Error> {
-        self.create_setup(
-            context,
-            &workspace_id.clone(),
-            Some(setup_input),
-            &std::collections::BTreeMap::new(),
-            None,
-            None,
-            input::SetupPurpose::Create(None),
-        )
-        .await
-    }
-
     /// Pins exact input and anonymously inspected authorization metadata atomically.
     /// No input-acquisition path can seal an account credential.
     #[expect(
@@ -358,9 +310,7 @@ impl ProviderModule {
         let expires_at = setup_credentials::setup_deadline(context.occurred_at())?;
         let requirement = metadata
             .as_ref()
-            .and_then(|metadata| metadata.requirement.as_ref())
-            .map(setup_credentials::StoredRequirement::to_storage)
-            .transpose()?;
+            .and_then(|metadata| metadata.requirement.as_ref());
         let setup = ProviderSetup::new(
             ProviderSetupId::generate(),
             owner.clone(),
@@ -388,7 +338,7 @@ impl ProviderModule {
                 setup_input: setup_input.as_ref(),
                 source_analysis: source_analysis.as_deref(),
                 actor_user_id: Some(context.actor().user_id()),
-                authorization_requirement: requirement.as_deref(),
+                authorization_requirement: requirement,
             },
         )
         .await?;
@@ -456,51 +406,6 @@ impl ProviderModule {
             .map(|loaded| loaded.setup)
     }
 
-    /// Inspects one Tool in a Provider's current Materialized Catalog.
-    ///
-    /// Administrative inspection remains available while a Provider is revoked
-    /// or unavailable; those lifecycle facts gate discovery and execution only.
-    /// The private Provider Generation remains inside the Module; callers name
-    /// the stable Provider-plus-Tool-Key address only.
-    ///
-    /// # Errors
-    ///
-    /// Requires current Workspace Owner authority. An absent Provider,
-    /// Generation, Catalog, or Tool returns [`Error::ToolNotFound`].
-    pub async fn inspect_tool(
-        &self,
-        actor: &AuthenticatedUser,
-        workspace_id: &WorkspaceId,
-        provider_id: &ProviderId,
-        tool_key: &ToolKey,
-    ) -> Result<MaterializedTool, Error> {
-        let mut transaction = self.database.begin_read_snapshot().await?;
-        let evidence = self
-            .workspaces
-            .check_in_transaction(
-                &mut transaction,
-                actor,
-                workspace_id,
-                WorkspaceAction::Inspect,
-            )
-            .await?;
-        require_owner(&evidence)?;
-        let generation_id = repository::current_provider(
-            &mut transaction,
-            workspace_id,
-            repository::ProviderKey::Id(provider_id),
-            coral_db::RowLock::None,
-        )
-        .await?
-        .map(|stored| stored.generation_id)
-        .ok_or(Error::ToolNotFound)?;
-        let tool = coral_catalog::tool_in_transaction(&mut transaction, &generation_id, tool_key)
-            .await?
-            .ok_or(Error::ToolNotFound)?;
-        transaction.rollback().await?;
-        Ok(tool)
-    }
-
     /// Disables the exact Workspace-owned Provider that the caller read at
     /// `if_match`.
     ///
@@ -554,6 +459,7 @@ impl ProviderModule {
     /// # Errors
     ///
     /// Requires current Workspace Owner authority.
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub async fn list_lifecycle_events(
         &self,
         actor: &AuthenticatedUser,
@@ -904,7 +810,7 @@ pub async fn builtin_tool_paths_in_transaction(
     let Some(active) = repository::current_provider(
         transaction,
         workspace_id,
-        repository::ProviderKey::CallRoot(&ProviderCallRoot::Builtin),
+        repository::ProviderKey::CallRoot(&ProviderCallRoot::BUILTIN),
         coral_db::RowLock::None,
     )
     .await?
@@ -1164,14 +1070,18 @@ async fn reached_tool(
         // Every Principal reaches an Owner-added Provider's Tools, so
         // resolution reads no Workspace authority for it.
         ProviderCallRoot::Owner(_) => None,
-        ProviderCallRoot::Builtin => match caller.authority(transaction, workspace_id).await? {
-            Some(authority) => authority.effective_user_role(),
-            None => return Ok(None),
-        },
+        ProviderCallRoot::CoralDefined(CoralDefinedProvider::Builtin) => {
+            match caller.authority(transaction, workspace_id).await? {
+                Some(authority) => authority.effective_user_role(),
+                None => return Ok(None),
+            }
+        }
         // No Generation holds a Private or Shared Tool: coral-tools keeps
         // them, and a Run reaches one with the definition it linked, through
         // `ProviderModule::resolve_authored_tool_in_transaction`.
-        ProviderCallRoot::Private | ProviderCallRoot::Shared => return Ok(None),
+        ProviderCallRoot::CoralDefined(
+            CoralDefinedProvider::Private | CoralDefinedProvider::Shared,
+        ) => return Ok(None),
     };
     Ok(
         reached_tool_by_root(transaction, workspace_id, &call_root, relative_path)
@@ -1209,9 +1119,13 @@ pub async fn resolve_owner_tool_in_transaction(
     };
     match call_root {
         ProviderCallRoot::Owner(_) => {}
-        ProviderCallRoot::Builtin => panic!("{call_path} needs a caller"),
+        ProviderCallRoot::CoralDefined(CoralDefinedProvider::Builtin) => {
+            panic!("{call_path} needs a caller")
+        }
         // No Generation holds a Private or Shared Tool.
-        ProviderCallRoot::Private | ProviderCallRoot::Shared => return Ok(None),
+        ProviderCallRoot::CoralDefined(
+            CoralDefinedProvider::Private | CoralDefinedProvider::Shared,
+        ) => return Ok(None),
     }
     let reached =
         reached_tool_by_root(transaction, workspace_id, &call_root, relative_path).await?;

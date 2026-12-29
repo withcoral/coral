@@ -47,14 +47,9 @@ async fn callback(
         .unwrap()
         .1
         .into_owned();
+    let _ = owner;
     accounts
-        .complete_oauth(
-            context,
-            owner,
-            pending.id,
-            &state,
-            Secret::new("code-canary".into()).unwrap(),
-        )
+        .complete_account_code(context, &state, "code-canary")
         .await
         .unwrap()
 }
@@ -363,12 +358,9 @@ async fn refresh_distinguishes_temporary_failure_renewal_and_reconnection() {
         renewed.configured_by_user_id,
         metadata.configured_by_user_id
     );
-    let status = accounts
-        .credential_status(&context, &owner, provider.id(), account_id)
-        .await
-        .unwrap();
-    assert!(!status.requires_authorization);
-    assert_eq!(status.granted_scope, "read write extra");
+    assert_eq!(renewed.id, account_id);
+    assert_eq!(renewed.state, crate::account::AccountState::Ready);
+    assert_eq!(renewed.granted_scope, "read write extra");
     assert_eq!(replacement.account_id, original.account_id);
     assert_eq!(
         accounts
@@ -428,10 +420,18 @@ async fn refresh_distinguishes_temporary_failure_renewal_and_reconnection() {
         "narrowed-canary"
     );
     let status = accounts
-        .credential_status(&context, &owner, provider.id(), account_id)
+        .get_account(
+            &context,
+            &owner,
+            provider.id(),
+            &crate::account::AccountScope::User,
+        )
         .await
+        .unwrap()
+        .account
         .unwrap();
-    assert!(!status.requires_authorization);
+    assert_eq!(status.id, account_id);
+    assert_eq!(status.state, crate::account::AccountState::Ready);
     assert_eq!(status.granted_scope, "read");
     server.reset().await;
     Mock::given(method("POST")).and(path("/token"))
@@ -460,12 +460,20 @@ async fn refresh_distinguishes_temporary_failure_renewal_and_reconnection() {
         .await,
         Err(crate::Error::AccountRequired)
     ));
-    assert!(
+    assert_eq!(
         accounts
-            .credential_status(&context, &owner, provider.id(), account_id)
+            .get_account(
+                &context,
+                &owner,
+                provider.id(),
+                &crate::account::AccountScope::User,
+            )
             .await
             .unwrap()
-            .requires_authorization
+            .account
+            .unwrap()
+            .state,
+        crate::account::AccountState::ReconnectRequired
     );
     let events = accounts
         .list_user_lifecycle_events(&context, workspace.id())
@@ -665,10 +673,18 @@ async fn a_renewed_token_survives_an_application_status_write_failure() {
         "with the fault removed, a renewal clears the failed status"
     );
     let status = accounts
-        .credential_status(&context, workspace.id(), provider.id(), account_id)
+        .get_account(
+            &context,
+            workspace.id(),
+            provider.id(),
+            &crate::account::AccountScope::User,
+        )
         .await
+        .unwrap()
+        .account
         .unwrap();
-    assert!(!status.requires_authorization);
+    assert_eq!(status.id, account_id);
+    assert_eq!(status.state, crate::account::AccountState::Ready);
 }
 
 #[tokio::test]
@@ -1223,12 +1239,20 @@ async fn contract_change_keeps_account_identity_but_only_new_authorization_resto
                 .expose(),
             "winning-reconnect-canary"
         );
-        assert!(
-            !accounts
-                .credential_status(&context, &owner, provider.id(), account_id)
+        assert_eq!(
+            accounts
+                .get_account(
+                    &context,
+                    &owner,
+                    provider.id(),
+                    &crate::account::AccountScope::User,
+                )
                 .await
                 .unwrap()
-                .requires_authorization,
+                .account
+                .unwrap()
+                .state,
+            crate::account::AccountState::Ready,
             "a late refresh success or rejection cannot overwrite reconnect"
         );
     }
@@ -1512,8 +1536,6 @@ async fn disconnect_and_expired_claim_fence_late_refresh_success_and_rejection()
     }
 }
 
-coral_test_support::provider_setup_fixtures!(crate);
-
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
@@ -1782,4 +1804,53 @@ async fn invocation_connection_requests_wait_for_the_user_and_resolve_once_conne
         resolve(&member, "caller", Some(expiring), 20 + 900_000_000_000).await,
         Err(crate::Error::AccountConnectionExpired)
     ));
+}
+
+#[tokio::test]
+async fn oauth_client_failure_updates_notify_observers_only_when_status_changes() {
+    const BARRIER: coral_db::Signal = coral_db::Signal::new("oauth_client_status_test");
+    let h = crate::setup_tests::harness().await;
+    let (actor, workspace) =
+        crate::setup_tests::workspace_owner(&h, "user:client-failure-notify").await;
+    let context = change_context(actor, 10, '1');
+    let owner = workspace.id();
+    let provider = publish_provider(
+        &h.providers,
+        &context,
+        owner,
+        super::account_tests::CREDENTIAL_REQUIRED_OPENAPI,
+        "clientStatus",
+        CredentialRoute::Caller,
+    )
+    .await;
+    // The change notification precedes the named signal on both backends.
+    // Wait for the publication's notifications before subscribing to changes.
+    let mut barrier = h.database.subscribe_signal(BARRIER).unwrap();
+    let mut tx = h.database.begin().await.unwrap();
+    tx.ring_on_commit(BARRIER);
+    tx.commit().await.unwrap();
+    barrier.changed().await.unwrap();
+
+    let mut observer = h.database.subscribe_changes().unwrap();
+    for (failure, expected_wake) in [
+        (None, false),
+        (Some("oauth_client_configuration"), true),
+        (Some("oauth_client_configuration"), false),
+        (None, true),
+        (None, false),
+    ] {
+        let mut tx = h.database.begin().await.unwrap();
+        crate::repository::set_oauth_client_failure(&mut tx, owner, provider.id(), failure)
+            .await
+            .unwrap();
+        tx.ring_on_commit(BARRIER);
+        tx.commit().await.unwrap();
+        barrier.changed().await.unwrap();
+        let woke = tokio::select! {
+            biased;
+            result = observer.changed() => { result.unwrap(); true }
+            () = std::future::ready(()) => false,
+        };
+        assert_eq!(woke, expected_wake, "setting status to {failure:?}");
+    }
 }

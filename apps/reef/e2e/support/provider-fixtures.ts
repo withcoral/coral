@@ -348,6 +348,14 @@ export async function oauthApiServer(
   }
 }
 
+function methodNotFound(response: ServerResponse, id: unknown): void {
+  json(response, 200, {
+    jsonrpc: '2.0',
+    id,
+    error: { code: -32601, message: 'Method not found' },
+  })
+}
+
 /** A Streamable HTTP MCP server that needs a bearer token before it lists anything. */
 export async function bearerMcpServer(
   test: TestContext,
@@ -400,11 +408,14 @@ export async function bearerMcpServer(
               },
             ],
       }
-    } else {
+    } else if (message.method === 'tools/call') {
       counts.calls++
       result = {
         content: [{ type: 'text', text: 'Hello from the bearer fixture' }],
       }
+    } else {
+      methodNotFound(response, message.id)
+      return
     }
     json(response, 200, { jsonrpc: '2.0', id: message.id, result })
   })
@@ -653,11 +664,14 @@ export async function oauthMcpServer(
             ...(state.invalidCatalog ? [{ name: 'lookup', inputSchema: { type: 'object' } }] : []),
           ],
         }
-      } else {
+      } else if (message.method === 'tools/call') {
         counts.calls++
         result = {
           content: [{ type: 'text', text: 'Hello from the OAuth fixture' }],
         }
+      } else {
+        methodNotFound(response, message.id)
+        return
       }
       json(response, 200, { jsonrpc: '2.0', id: message.id, result })
       return

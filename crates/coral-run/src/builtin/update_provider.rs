@@ -79,7 +79,7 @@ impl UpdateProvider {
         let request_headers = || {
             self.arguments
                 .choices
-                .over(saved.configuration())
+                .over(saved.configuration.clone())
                 .request_headers
         };
         Ok(match &self.arguments.source {

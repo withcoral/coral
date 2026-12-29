@@ -19,7 +19,8 @@ use super::consent::Resolver;
 use crate::Error;
 
 /// Operator policy for choosing a new automatic client identity.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum ClientBootstrapPolicy {
     /// A metadata document when the server supports it and the document URL
     /// resolves to public addresses; otherwise registration.
@@ -480,6 +481,24 @@ mod tests {
                 ),
                 _ => panic!("{case}: {chosen:?}, expected {expected:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn policy_deserializes_from_kebab_case() {
+        for (input, expected) in [
+            ("\"automatic\"", ClientBootstrapPolicy::Automatic),
+            (
+                "\"prefer-client-id-metadata-document\"",
+                ClientBootstrapPolicy::PreferClientIdMetadataDocument,
+            ),
+            (
+                "\"dynamic-client-registration-only\"",
+                ClientBootstrapPolicy::DynamicClientRegistrationOnly,
+            ),
+        ] {
+            let parsed: ClientBootstrapPolicy = serde_json::from_str(input).unwrap();
+            assert_eq!(parsed, expected, "{input}");
         }
     }
 }

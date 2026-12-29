@@ -1,19 +1,19 @@
 #!/bin/sh
-# Image tests for the Coral runtime and Reef images, on fresh state only.
+# Image tests for Coral, Reef and the Run Executor, on fresh state only.
 #
 #   docker/image-test.sh [runtime] [reef] [pair] [run-executor]
 #
 # With no argument it runs all four parts. A workflow that holds one image
 # names the part it can run:
 #
-#   runtime       needs CORAL_IMAGE: the entrypoint contract and a serving
+#   runtime       needs CORAL_IMAGE and CORAL_WEB_IMAGE: the entrypoint contract and a serving
 #                 runtime.
 #   reef          needs CORAL_WEB_IMAGE: the accepted and rejected
 #                 configurations.
 #   pair          needs both: a first start, with Reef in the runtime's
 #                 network namespace and every listener answering health and
 #                 readiness.
-#   run-executor  needs both: a Run Executor in its own container dials the
+#   run-executor  needs all three images: a Run Executor in its own container dials the
 #                 runtime across a container network and runs a Program.
 #
 # Product journeys belong to Reel, which runs the same binaries. Each probe
@@ -23,6 +23,7 @@ set -eu
 
 ENGINE=${CONTAINER_ENGINE:-docker}
 CORAL_IMAGE=${CORAL_IMAGE:-coral:local}
+CORAL_EXECUTOR_IMAGE=${CORAL_EXECUTOR_IMAGE:-coral-run-executor:local}
 CORAL_WEB_IMAGE=${CORAL_WEB_IMAGE:-coral-web:local}
 prefix="coral-image-test-$$"
 config_path=/var/lib/coral/config/config.toml
@@ -76,7 +77,7 @@ start() {
     image=$2
     shift 2
     containers="$containers $container"
-    "$ENGINE" run -d --name "$container" "$@" "$image" >/dev/null
+    "$ENGINE" run -d --health-interval=1s --name "$container" "$@" "$image" >/dev/null
 }
 
 remove() {
@@ -91,13 +92,17 @@ state() {
     "$ENGINE" inspect --format '{{.State.Status}}' "$1"
 }
 
-# Runs the image's declared HEALTHCHECK inside the container. An engine's own
-# health status depends on its scheduler; the declared command does not. exec
-# bypasses the HEALTHCHECK timeout, so the probe gets its own deadline.
+# Use the engine's own exec-form health check, including its timeout.
 healthcheck() {
-    check=$("$ENGINE" inspect --format '{{index .Config.Healthcheck.Test 1}}' "$1")
-    "$ENGINE" exec "$1" timeout 5 /bin/sh -c "$check" >/dev/null 2>&1
+    if [ "$podman" = true ]; then
+        "$ENGINE" healthcheck run "$1" >/dev/null 2>&1
+    else
+        [ "$("$ENGINE" inspect --format '{{.State.Health.Status}}' "$1")" = healthy ]
+    fi
 }
+
+podman=false
+if "$ENGINE" --version | grep -qi podman; then podman=true; fi
 
 wait_healthy() {
     attempts=0
@@ -158,20 +163,31 @@ assert_status() {
     [ "$status" = "$3" ] || fail "$2 answered $status, expected $3"
 }
 
+# Use Reef's Node binary as a test helper. The runtime has no shell or
+# coreutils. Nothing is installed in (or written to) the running container.
+inspect_processes() {
+    "$ENGINE" run --rm --network none --read-only --pid "container:$1" --user 65532:0 \
+        --entrypoint node "$CORAL_WEB_IMAGE" -e "$2"
+}
+
 assert_identity() {
-    identity=$("$ENGINE" exec "$1" /bin/sh -c 'echo "$(id -u):$(id -g)"')
+    identity=$(inspect_processes "$1" '
+        const status = require("node:fs").readFileSync("/proc/1/status", "utf8")
+        console.log(status.match(/^Uid:\s+(\d+)/m)[1] + ":" + status.match(/^Gid:\s+(\d+)/m)[1])
+    ')
     [ "$identity" = "$2" ] || fail "$1 runs as $identity, expected $2"
 }
 
-# Compare by digest: command substitution strips trailing newlines, so a
-# string compare cannot prove a verbatim write.
+# Compare by digest so a trailing newline matters.
 config_digest() {
-    "$ENGINE" run --rm -v "$1:/var/lib/coral" --entrypoint /bin/sh "$CORAL_IMAGE" \
-        -c "sha256sum < $config_path | cut -d' ' -f1"
+    "$ENGINE" run --rm --network none --read-only --user 65532:0 -v "$1:/var/lib/coral:ro" \
+        --entrypoint node "$CORAL_WEB_IMAGE" -e \
+        'console.log(require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync(process.argv[1])).digest("hex"))' "$config_path"
 }
 
 digest_of_stdin() {
-    "$ENGINE" run --rm -i --entrypoint /bin/sh "$CORAL_IMAGE" -c "sha256sum | cut -d' ' -f1"
+    "$ENGINE" run --rm --network none --read-only -i --entrypoint node "$CORAL_WEB_IMAGE" -e \
+        'console.log(require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync(0)).digest("hex"))'
 }
 
 # start_reef <name> <auth mode> <endpoint> [run options...]
@@ -197,6 +213,9 @@ test_runtime() {
     wait_healthy "$container"
     assert_log "$container" 'wrote starter'
     assert_identity "$container" 65532:0
+    if "$ENGINE" exec "$container" /usr/local/bin/coral health-check --address 127.0.0.1:1 >/dev/null 2>&1; then
+        fail 'health-check reported an unreachable listener as ready'
+    fi
     remove "$container"
 
     # A restart without CORAL_CONFIG reuses the state and never rewrites the config.
@@ -255,14 +274,15 @@ public_url = "http://127.0.0.1:3000"
     # the path fails fast and stays as it was.
     new_volume mounted
     mounted=$volume
-    "$ENGINE" run --rm -v "$mounted:/var/lib/coral" --entrypoint /bin/sh "$CORAL_IMAGE" \
-        -c "mkdir -p $config_path"
+    "$ENGINE" run --rm --network none --user 0:0 -v "$mounted:/var/lib/coral" --entrypoint node "$CORAL_WEB_IMAGE" \
+        -e 'const fs = require("node:fs"); fs.mkdirSync(process.argv[1], {recursive: true}); fs.chownSync("/var/lib/coral/config", 65532, 0)' "$config_path"
     start coral-config-mounted "$CORAL_IMAGE" -v "$mounted:/var/lib/coral" \
         -e CORAL_CONFIG="$supplied"
     assert_failed "$container"
     assert_log "$container" 'CORAL_CONFIG is set but'
-    "$ENGINE" run --rm -v "$mounted:/var/lib/coral" --entrypoint /bin/sh "$CORAL_IMAGE" \
-        -c "[ -d $config_path ]" || fail 'CORAL_CONFIG replaced a directory at the config path'
+    "$ENGINE" run --rm --network none --user 65532:0 -v "$mounted:/var/lib/coral:ro" --entrypoint node "$CORAL_WEB_IMAGE" \
+        -e 'process.exit(require("node:fs").statSync(process.argv[1]).isDirectory() ? 0 : 1)' "$config_path" ||
+        fail 'CORAL_CONFIG replaced a directory at the config path'
 
     # Semantic search is on by default: the runtime finds the model that the
     # image holds, with no network to download it from.
@@ -284,7 +304,7 @@ public_url = "http://127.0.0.1:3000"
     start coral-readonly "$CORAL_IMAGE" -v "$volume:/var/lib/coral:ro"
     assert_failed "$container"
     assert_log "$container" 'coral-entrypoint: FATAL'
-    assert_log "$container" "run with '--user <uid>:0'"
+    assert_log "$container" "Run with '--user <uid>:0'"
 }
 
 # Reef's own /healthz needs no Coral peer, so each configuration runs alone.
@@ -292,9 +312,17 @@ test_reef() {
     # Sign-in off is legal and noisy.
     start_reef reef-local ' DISABLED ' http://127.0.0.1:14555
     wait_healthy "$container"
-    assert_log "$container" 'WARNING: CORAL_WEB_AUTH_MODE=disabled'
+    assert_log "$container" 'WARNING: Coral web authentication is disabled'
     assert_identity "$container" 1000:1000
     remove "$container"
+
+    # The bundled server must reject incomplete container settings before listening.
+    start_reef reef-missing-mode '' http://127.0.0.1:14555
+    assert_failed "$container"
+    assert_log "$container" 'CORAL_WEB_AUTH_MODE must be set'
+    start_reef reef-missing-endpoint disabled ''
+    assert_failed "$container"
+    assert_log "$container" 'CORAL_ENDPOINT must be set'
 
     # With sign-in on, loopback cleartext needs no opt-in, and cleartext to
     # another host needs an explicit one.
@@ -368,13 +396,20 @@ request.end(Buffer.concat([header, message]));
 
 # The user id of each `coral run-executor` process in <container>.
 run_executor_users() {
-    "$ENGINE" exec "$1" /bin/sh -c '
-for status in /proc/[0-9]*/status; do
-    dir=${status%/status}
-    if tr "\0" " " < "$dir/cmdline" 2>/dev/null | grep -q "^/usr/local/bin/coral run-executor "; then
-        sed -n "s/^Uid:[[:space:]]*\([0-9]*\).*/\1/p" "$status"
-    fi
-done'
+    inspect_processes "$1" '
+        const fs = require("node:fs")
+        for (const pid of fs.readdirSync("/proc").filter(name => /^\d+$/.test(name))) {
+            try {
+                const args = fs.readFileSync("/proc/" + pid + "/cmdline", "utf8").split("\0")
+                if (args[1] === "run-executor") {
+                    const status = fs.readFileSync("/proc/" + pid + "/status", "utf8")
+                    console.log(status.match(/^Uid:\s+(\d+)/m)[1])
+                }
+            } catch (error) {
+                if (error.code !== "ENOENT") throw error
+            }
+        }
+    '
 }
 
 # A first start: the runtime on its starter config, and Reef in its network
@@ -403,17 +438,17 @@ test_pair() {
     remove "$coral"
 }
 
-# start_run_executor <name> <coral address> [run options...]: the runtime
-# image as a Run Executor, with no volume on a read-only root.
+# start_run_executor <name> <coral address> [run options...]: the dedicated
+# Run Executor image, with no volume on a read-only root.
 start_run_executor() {
     container="$prefix-$1"
     address=$2
     shift 2
     containers="$containers $container"
-    "$ENGINE" run -d --name "$container" --read-only \
+    "$ENGINE" run -d --health-interval=1s --name "$container" --read-only \
         -e CORAL_RUN_EXECUTOR_TOKEN="$run_executor_token" \
-        -e CORAL_HEALTHCHECK_ADDR=127.0.0.1:14558 \
-        "$@" "$CORAL_IMAGE" \
+        --cap-drop ALL --security-opt no-new-privileges \
+        "$@" "$CORAL_EXECUTOR_IMAGE" \
         run-executor --coral-address "$address" --health-listen 0.0.0.0:14558 >/dev/null
 }
 
@@ -448,7 +483,15 @@ local_run_executors = false
     start_run_executor executor http://coral:14557 --network "$network"
     executor=$container
     wait_healthy "$executor"
-    assert_identity "$executor" 65532:0
+    assert_identity "$executor" 65532:65532
+    # Inspect the filesystem from outside. Customer programs need neither
+    # the search model nor the old shell and gRPC probe.
+    files=$("$ENGINE" export "$executor" | tar -tf -)
+    if printf '%s\n' "$files" | grep -Eq \
+        -e '^([.]/)?opt/coral/models(/|$)' \
+        -e '(^|/)(sh|ash|bash|dash|ksh|zsh|busybox|grpc_health_probe)$'; then
+        fail 'the Run Executor contains a search model, a shell or grpc_health_probe'
+    fi
     start_reef executor-reef disabled http://127.0.0.1:14555 --network "container:$coral"
     reef=$container
     wait_healthy "$reef"

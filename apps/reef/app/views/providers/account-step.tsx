@@ -29,7 +29,7 @@ import {
   signInLabel,
   UnknownMethod,
 } from './setup-steps'
-import type { FormContext, SetupView, StepperResult } from './types'
+import type { FormContext, RecipeOAuthClientView, SetupView, StepperResult } from './types'
 import { StepFrame } from './step-frame'
 import * as styles from './providers.css'
 
@@ -58,6 +58,7 @@ export function AccountStep({
   callbackUrl,
   backPath,
   documentationUrl = null,
+  recipeOAuthClient = null,
   secretStores = [],
   disabled = false,
 }: {
@@ -73,6 +74,8 @@ export function AccountStep({
   backPath: string
   /** Where the recipe says to find the credentials to enter. */
   documentationUrl?: string | null
+  /** What the recipe says about its OAuth application at sign-in. */
+  recipeOAuthClient?: RecipeOAuthClientView | null
   /** The stores the shared account can name. */
   secretStores?: OfferedSecretStore[]
   disabled?: boolean
@@ -147,7 +150,7 @@ export function AccountStep({
   // Said on the options it qualifies, not as a line of its own under them.
   const refresh =
     held && setup.automaticRefresh === false
-      ? ' This account cannot refresh automatically. Reconnect when access expires.'
+      ? " Access doesn't renew automatically; reconnect when it expires."
       : ''
   // What keeping the account in hand means: said on its option, and again on the
   // add that a sign-in or save from this question starts.
@@ -172,7 +175,7 @@ export function AccountStep({
   )
   const failed = publicationFailure(attempt, setup, result)
   const publicationResult =
-    failed && !result?.failed ? { error: result?.error ?? null, credential: null, failed } : result
+    failed && !result?.failed ? { error: result?.error ?? null, failed } : result
   const publication = usePublication({
     attempt: submission,
     setup,
@@ -199,7 +202,7 @@ export function AccountStep({
         <div className={styles.wideField}>
           <Radio.Group layout="stack" aria-label="Whose account does it use?" value="none">
             <Radio.Item variant="card" value="none" description={audience.free}>
-              No account needed
+              No account
             </Radio.Item>
           </Radio.Group>
         </div>
@@ -275,7 +278,7 @@ export function AccountStep({
                     variant="card"
                     value="own-later"
                     description={
-                      held ? `Coral discards this sign-in. ${audience.later}` : audience.later
+                      held ? `Does not keep this sign-in. ${audience.later}` : audience.later
                     }
                   >
                     Connect later
@@ -288,6 +291,8 @@ export function AccountStep({
             <OAuthApplicationBlock
               setup={setup}
               callbackUrl={callbackUrl}
+              defaultClientId={recipeOAuthClient?.defaultClientId}
+              clientConfigHintMarkdown={recipeOAuthClient?.hintMarkdown}
               clientSecretInput={
                 <>
                   <Typography.BodySmallStrong as="label" htmlFor={secretId}>
@@ -309,9 +314,7 @@ export function AccountStep({
       {entering ? (
         <Dialog.Root open={confirming} onOpenChange={setConfirming}>
           <Dialog.Trigger render={<Button.Container variant="primary" disabled={pending} />}>
-            <Button.Text>
-              {shared ? 'Connect the shared account' : 'Connect your account'}
-            </Button.Text>
+            <Button.Text>{shared ? 'Connect shared account' : 'Connect your account'}</Button.Text>
           </Dialog.Trigger>
           <Dialog.Portal>
             <Dialog.Backdrop />

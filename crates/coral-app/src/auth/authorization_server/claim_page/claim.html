@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Claim Coral · Coral</title>
+  <title>Set up organization · Coral</title>
   <style>@@styles@@</style>
 </head>
 <body>
@@ -18,8 +18,8 @@
             </g>
           </svg>
         </span>
-        <h1 id="claim-title">Claim Coral</h1>
-        <p>Create the first organization owner.</p>
+        <h1 id="claim-title">Set up your Coral organization</h1>
+        <p>@@intro@@</p>
       </header>@@error@@
       <form class="sign-in-form" method="post" action="/claim">
         <input type="hidden" name="ticket" value="@@ticket@@">
@@ -29,13 +29,13 @@
         </div>
         <div class="field">
           <label for="name">Name</label>
-          <input id="name" name="name" type="text" value="@@name@@" autocomplete="name" required>
+          <input id="name" name="name" type="text" value="@@name@@" autocomplete="name"@@name_required@@>
         </div>
         <div class="field">
           <label for="password">Password</label>
           <input id="password" name="password" type="password" autocomplete="new-password" required>
         </div>
-        <button class="primary" type="submit">Create owner</button>
+        <button class="primary" type="submit">Create owner account</button>
       </form>
     </section>
   </main>

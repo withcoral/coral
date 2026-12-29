@@ -77,8 +77,9 @@ async fn launch_selects_local_outbound_defaults_for_local_experiences() {
             desktop,
             ..Launch::default()
         };
-        let prepared = launch
-            .configure(ServerBuilder::new().with_config_dir(temp.path()))
+        let prepared = ServerBuilder::new()
+            .with_launch(launch)
+            .with_config_dir(temp.path())
             .prepare()
             .await
             .unwrap();
@@ -479,9 +480,13 @@ async fn the_launchs_clock_dates_an_agents_requests_past_the_listener() {
         clock: Some(std::sync::Arc::new(clock.clone())),
         ..Launch::default()
     };
-    let server = start(launch.configure(ServerBuilder::new().with_config_dir(temp.path())))
-        .await
-        .expect("start composed server");
+    let server = start(
+        ServerBuilder::new()
+            .with_launch(launch)
+            .with_config_dir(temp.path()),
+    )
+    .await
+    .expect("start composed server");
     let owner = local_organization_owner();
     let context = ChangeContext::new(
         owner.clone(),
@@ -1078,7 +1083,27 @@ async fn lifecycle_http_bearer_authentication_rotation_and_status_mapping() {
         .unwrap();
     assert_eq!(untouched, serde_json::json!({ "outcome": "not_found" }));
 
-    // Both primary and rotated tokens are admitted.
+    // Both primary and rotated tokens are admitted. Keep a second enabled
+    // Organization Owner on record so removing `invited-owner@example.test`
+    // does not fall back to suspension for the last Organization Owner.
+    let keeper: serde_json::Value = client
+        .post(format!("{base}/lifecycle/v1/owners/designate"))
+        .bearer_auth(token_primary)
+        .json(&serde_json::json!({
+            "email": "keeper-owner@example.test",
+            "name": "Keeper Owner"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        keeper.get("outcome").and_then(serde_json::Value::as_str),
+        Some("created")
+    );
+
     let created: serde_json::Value = client
         .post(format!("{base}/lifecycle/v1/owners/designate"))
         .bearer_auth(token_primary)
@@ -1188,7 +1213,7 @@ async fn lifecycle_http_bearer_authentication_rotation_and_status_mapping() {
         .post(format!("{base}/lifecycle/v1/cloud/state"))
         .bearer_auth(token_primary)
         .json(&serde_json::json!({
-            "plan": "enterprise",
+            "edition": "enterprise",
             "features": [],
             "executionsPausedReason": null
         }))
@@ -1253,7 +1278,7 @@ async fn lifecycle_cloud_state_push_authenticates_validates_and_updates_live_edi
     let unauth = client
         .post(&endpoint)
         .json(&serde_json::json!({
-            "plan": "enterprise",
+            "edition": "enterprise",
             "features": ["external-secret-stores"],
             "executionsPausedReason": null
         }))
@@ -1267,7 +1292,7 @@ async fn lifecycle_cloud_state_push_authenticates_validates_and_updates_live_edi
         .post(&endpoint)
         .bearer_auth(token)
         .json(&serde_json::json!({
-            "plan": "enterprise",
+            "edition": "enterprise",
             "features": [],
             "unexpected": true
         }))
@@ -1281,7 +1306,7 @@ async fn lifecycle_cloud_state_push_authenticates_validates_and_updates_live_edi
         .post(&endpoint)
         .bearer_auth(token)
         .json(&serde_json::json!({
-            "plan": "enterprise",
+            "edition": "enterprise",
             "features": ["external-secret-stores"],
             "executionsPausedReason": "payment_required"
         }))
@@ -1309,72 +1334,6 @@ async fn user_identifier_rows(dir: &std::path::Path) -> Vec<(String, String, Str
         .unwrap()
 }
 
-/// Every sign-in mode (`oidc`, `built-in`, and a registered mode) reports its
-/// own mode name on the running runtime, and local mode reports none.
-#[tokio::test]
-async fn runtime_reports_the_configured_sign_in_mode_in_every_mode() {
-    let cases = [
-        ("local mode without [auth]", None, false, false, None),
-        (
-            "OIDC with omitted mode",
-            Some(
-                "issuer = 'https://accounts.example.test'\n\
-                 client_id = 'upstream-client'\nclient_secret = 'test-secret'\n",
-            ),
-            false,
-            false,
-            Some("oidc"),
-        ),
-        (
-            "OIDC with explicit mode",
-            Some(
-                "mode = 'oidc'\nissuer = 'https://accounts.example.test'\n\
-                 client_id = 'upstream-client'\nclient_secret = 'test-secret'\n",
-            ),
-            false,
-            false,
-            Some("oidc"),
-        ),
-        (
-            "registered sign-in mode",
-            Some("mode = 'test'\nsign_in_url = 'https://idp.example.test/start'\n"),
-            true,
-            false,
-            Some("test"),
-        ),
-        (
-            "Built-in Sign-in",
-            Some("mode = 'built-in'\n"),
-            false,
-            true,
-            Some("built-in"),
-        ),
-    ];
-
-    for (case, provider, register_test_mode, enable_built_in, expected_mode) in cases {
-        let temp = TempDir::new().unwrap();
-        match provider {
-            Some(provider_toml) => write_auth_config_with_provider(temp.path(), provider_toml),
-            None => coral_test_support::write_server_config(temp.path(), WEB),
-        }
-        let mut builder = ServerBuilder::new().with_config_dir(temp.path());
-        if register_test_mode {
-            builder = builder.with_extensions(super::Extensions {
-                sign_in_modes: crate::auth::test_config::test_modes(),
-                ..super::Extensions::default()
-            });
-        }
-        if enable_built_in {
-            builder = builder.with_built_in_sign_in();
-        }
-        let server = start(builder)
-            .await
-            .unwrap_or_else(|error| panic!("{case}: {error}"));
-        assert_eq!(server.sign_in_mode(), expected_mode, "{case}");
-        server.shutdown().await.unwrap();
-    }
-}
-
 /// Built-in Sign-in starts cleanly on an empty database and keeps starting
 /// once Built-in Users (with or without a Sign-in Credential) exist.
 #[tokio::test]
@@ -1386,13 +1345,9 @@ async fn built_in_sign_in_starts_when_no_user_holds_a_user_identifier() {
     let now = UnixNanos::new(1_800_000_000_000_000_000);
     let temp = TempDir::new().unwrap();
     write_auth_config_with_provider(temp.path(), "mode = 'built-in'\n");
-    let server = start(
-        ServerBuilder::new()
-            .with_built_in_sign_in()
-            .with_config_dir(temp.path()),
-    )
-    .await
-    .expect("fresh database starts with built-in");
+    let server = start(ServerBuilder::new().with_config_dir(temp.path()))
+        .await
+        .expect("fresh database starts with built-in");
     assert_eq!(server.sign_in_mode(), Some("built-in"));
     let directory = UserDirectory::new(server.grpc.database());
     let owner = directory
@@ -1421,13 +1376,9 @@ async fn built_in_sign_in_starts_when_no_user_holds_a_user_identifier() {
         .unwrap();
     server.shutdown().await.unwrap();
 
-    let restarted = start(
-        ServerBuilder::new()
-            .with_built_in_sign_in()
-            .with_config_dir(temp.path()),
-    )
-    .await
-    .expect("Built-in Users without User Identifiers still start with built-in");
+    let restarted = start(ServerBuilder::new().with_config_dir(temp.path()))
+        .await
+        .expect("Built-in Users without User Identifiers still start with built-in");
     assert_eq!(restarted.sign_in_mode(), Some("built-in"));
     restarted.shutdown().await.unwrap();
 }
@@ -1470,13 +1421,7 @@ async fn built_in_sign_in_refuses_to_start_while_a_user_holds_a_user_identifier(
         assert_eq!(recorded_user_id, user_id.as_str(), "{case}");
 
         write_auth_config_with_provider(temp.path(), "mode = 'built-in'\n");
-        let Err(error) = start(
-            ServerBuilder::new()
-                .with_built_in_sign_in()
-                .with_config_dir(temp.path()),
-        )
-        .await
-        else {
+        let Err(error) = start(ServerBuilder::new().with_config_dir(temp.path())).await else {
             panic!("{case}: built-in must refuse to start while a User holds a User Identifier");
         };
         assert!(
@@ -1547,13 +1492,9 @@ async fn runtime_exposes_claim_url_only_for_unclaimed_built_in_sign_in() {
              [auth.provider]\nmode = 'built-in'\n"
         ),
     );
-    let unclaimed = start(
-        ServerBuilder::new()
-            .with_config_dir(built_in_dir.path())
-            .with_built_in_sign_in(),
-    )
-    .await
-    .unwrap();
+    let unclaimed = start(ServerBuilder::new().with_config_dir(built_in_dir.path()))
+        .await
+        .unwrap();
     let claim_url = unclaimed
         .first_owner_claim_url()
         .expect("unclaimed built-in runtime exposes claim URL");
@@ -1581,13 +1522,298 @@ async fn runtime_exposes_claim_url_only_for_unclaimed_built_in_sign_in() {
         .unwrap();
     unclaimed.shutdown().await.unwrap();
 
-    let claimed = start(
-        ServerBuilder::new()
-            .with_config_dir(built_in_dir.path())
-            .with_built_in_sign_in(),
-    )
-    .await
-    .unwrap();
+    let claimed = start(ServerBuilder::new().with_config_dir(built_in_dir.path()))
+        .await
+        .unwrap();
     assert_eq!(claimed.first_owner_claim_url(), None);
     claimed.shutdown().await.unwrap();
+}
+
+/// Composed runtime test: a registered `ProvisioningModeFactory` mounts its
+/// routes on `[listeners.auth]`, accepts rotated bearer tokens, receives
+/// `started(now)` once from the runtime's clock, and reports `is_enabled()`
+/// live without caching.
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end composed runtime check for unconfigured and registered provisioning modes"
+)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "re-executes this exact test in a child process so token_env can be supplied without mutating process environment"
+)]
+fn runtime_mounts_registered_provisioning_mode_calls_started_and_reports_live_enabled() {
+    const CHILD_MARKER: &str = "CORAL_PROVISIONING_RUNTIME_TEST_CHILD";
+    const TOKEN_A_ENV: &str = "CORAL_TEST_PROVISIONING_TOKEN_A";
+    const TOKEN_B_ENV: &str = "CORAL_TEST_PROVISIONING_TOKEN_B";
+    const TOKEN_A: &str = "composed-provisioning-token-alpha-0123456789";
+    const TOKEN_B: &str = "composed-provisioning-token-bravo-0123456789";
+    const TEST_NAME: &str = "bootstrap::runtime::tests::runtime_mounts_registered_provisioning_mode_calls_started_and_reports_live_enabled";
+
+    if std::env::var_os(CHILD_MARKER).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args(["--exact", TEST_NAME, "--nocapture"])
+            .env(CHILD_MARKER, "1")
+            .env(TOKEN_A_ENV, TOKEN_A)
+            .env(TOKEN_B_ENV, TOKEN_B)
+            .output()
+            .expect("spawn child test process");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            stdout.contains("1 passed"),
+            "child process did not run {TEST_NAME}:\n{stdout}"
+        );
+        return;
+    }
+
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            use std::sync::Arc;
+
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let now = coral_db::UnixNanos::new(1_820_000_000_000_000_000);
+            let clock = Arc::new(coral_test_support::ManualClock::starting_at(now));
+
+            // 1. Without `[auth.provisioning]`: no provisioning mode, disabled, 404 on auth.
+            let plain_dir = TempDir::new().unwrap();
+            write_authenticated_config(plain_dir.path());
+            let plain = start(ServerBuilder::new().with_config_dir(plain_dir.path()))
+                .await
+                .unwrap();
+            assert_eq!(plain.provisioning_mode(), None);
+            assert!(!plain.is_provisioning_enabled());
+            let plain_auth = plain.auth_http_addr().unwrap();
+            assert_eq!(
+                client
+                    .get(format!(
+                        "http://{plain_auth}{}",
+                        coral_provisioning::testing::TEST_STATUS_PATH
+                    ))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                404
+            );
+            plain.shutdown().await.unwrap();
+
+            // 2. With `[auth.provisioning]` and a registered factory: mounts routes on
+            // `[listeners.auth]`, calls `started(now)`, honors rotated tokens, and toggles
+            // `is_enabled()` live.
+            let dir = TempDir::new().unwrap();
+            write_auth_config_with_provider(dir.path(), "mode = 'built-in'\n");
+            let existing = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+            std::fs::write(
+                dir.path().join("config.toml"),
+                format!(
+                    "{existing}\n[auth.provisioning]\nmode = 'test-directory'\n\
+                     token_env = ['{TOKEN_A_ENV}', '{TOKEN_B_ENV}']\n\
+                     allow_owner_invitations = false\n"
+                ),
+            )
+            .unwrap();
+            let factory = Arc::new(coral_provisioning::testing::TestProvisioningModeFactory::new());
+            let server = start(
+                ServerBuilder::new()
+                    .with_config_dir(dir.path())
+                    .with_clock(clock)
+                    .with_extensions(super::Extensions {
+                        provisioning_modes: coral_provisioning::ProvisioningModes::default()
+                            .with(factory.clone()),
+                        ..super::Extensions::default()
+                    }),
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(server.provisioning_mode(), Some("test-directory"));
+            assert_eq!(server.invite_mode, coral_workspace::InviteMode::None);
+            assert_eq!(factory.started_calls(), 1);
+            assert_eq!(factory.started_at(), Some(now));
+            assert_eq!(
+                factory.captured_environment(),
+                Some(coral_provisioning::testing::CapturedEnvironment {
+                    coral_url: "https://auth.example.test/".to_owned(),
+                    token_count: 2,
+                    link_by: None,
+                    allow_owner_invitations: false,
+                })
+            );
+            assert!(server.is_provisioning_enabled());
+
+            let auth_addr = server.auth_http_addr().unwrap();
+            let status_url = format!(
+                "http://{auth_addr}{}",
+                coral_provisioning::testing::TEST_STATUS_PATH
+            );
+            assert_eq!(client.get(&status_url).send().await.unwrap().status(), 401);
+            assert_eq!(
+                client
+                    .get(&status_url)
+                    .bearer_auth(TOKEN_A)
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                200
+            );
+            assert_eq!(
+                client
+                    .get(&status_url)
+                    .bearer_auth(TOKEN_B)
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                200
+            );
+
+            factory.set_enabled(false);
+            assert!(!server.is_provisioning_enabled());
+            assert_eq!(
+                client
+                    .get(&status_url)
+                    .bearer_auth(TOKEN_A)
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                403
+            );
+
+            factory.set_enabled(true);
+            assert!(server.is_provisioning_enabled());
+            assert_eq!(
+                client
+                    .get(format!("http://{auth_addr}/readyz"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                200
+            );
+
+            server.shutdown().await.unwrap();
+        });
+}
+
+/// Copies the already-migrated, checkpointed SQLite state database and v1 state
+/// marker from `from` into `to` so concurrent runtime startups do not repeat
+/// the full migration chain or contend on SQLite DDL fsyncs.
+fn copy_migrated_state_db(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::copy(from.join("state-format"), to.join("state-format")).unwrap();
+    std::fs::copy(from.join("coral.db"), to.join("coral.db")).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn runtime_reports_the_configured_sign_in_mode_in_every_mode() {
+    use coral_workspace::InviteMode;
+    use sqlx::Connection as _;
+
+    // 1. Local mode without `[auth]`. Also seeds a clean migrated `coral.db`
+    // with no users so the remaining 5 modes can start concurrently without
+    // repeating SQLite migrations.
+    let local_dir = TempDir::new().unwrap();
+    coral_test_support::write_server_config(local_dir.path(), WEB);
+    let local_server = start(ServerBuilder::new().with_config_dir(local_dir.path()))
+        .await
+        .unwrap();
+    assert_eq!(
+        (local_server.sign_in_mode(), local_server.invite_mode),
+        (None, InviteMode::None)
+    );
+    local_server.shutdown().await.unwrap();
+
+    // Flush the WAL into `coral.db` so each copy is self-contained without
+    // racing on transient `-wal`/`-shm` sidecar files.
+    let mut conn = state_database(local_dir.path()).await;
+    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    conn.close().await.unwrap();
+
+    let run_auth_case = |provider_toml: &'static str,
+                         extensions: super::Extensions,
+                         expected_mode: Option<&'static str>,
+                         expected_invite: InviteMode| {
+        let dir = TempDir::new().unwrap();
+        copy_migrated_state_db(local_dir.path(), dir.path());
+        write_auth_config_with_provider(dir.path(), provider_toml);
+        async move {
+            let server = start(
+                ServerBuilder::new()
+                    .with_config_dir(dir.path())
+                    .with_extensions(extensions),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                (server.sign_in_mode(), server.invite_mode),
+                (expected_mode, expected_invite),
+                "provider_toml:\n{provider_toml}"
+            );
+            server.shutdown().await.unwrap();
+            drop(dir);
+        }
+    };
+
+    tokio::join!(
+        // 2. OIDC with omitted `mode`.
+        run_auth_case(
+            "issuer = 'https://accounts.example.test'\n\
+             client_id = 'upstream-client'\n\
+             client_secret = 'test-secret'\n",
+            super::Extensions::default(),
+            Some("oidc"),
+            InviteMode::None,
+        ),
+        // 3. OIDC with explicit `mode = 'oidc'`.
+        run_auth_case(
+            "mode = 'oidc'\n\
+             issuer = 'https://accounts.example.test'\n\
+             client_id = 'upstream-client'\n\
+             client_secret = 'test-secret'\n",
+            super::Extensions::default(),
+            Some("oidc"),
+            InviteMode::None,
+        ),
+        // 4. OIDC with `mode = 'oidc'` + `admission = 'invited'`.
+        run_auth_case(
+            "mode = 'oidc'\n\
+             admission = 'invited'\n\
+             issuer = 'https://accounts.example.test'\n\
+             client_id = 'upstream-client'\n\
+             client_secret = 'test-secret'\n",
+            super::Extensions::default(),
+            Some("oidc"),
+            InviteMode::IdentityProvider,
+        ),
+        // 5. Registered sign-in mode (`mode = 'test'`).
+        run_auth_case(
+            "mode = 'test'\n\
+             sign_in_url = 'https://idp.example.test/start'\n",
+            super::Extensions {
+                sign_in_modes: crate::auth::test_config::test_modes(),
+                ..super::Extensions::default()
+            },
+            Some("test"),
+            InviteMode::None,
+        ),
+        // 6. Built-in Sign-in (`mode = 'built-in'`).
+        run_auth_case(
+            "mode = 'built-in'\n",
+            super::Extensions::default(),
+            Some("built-in"),
+            InviteMode::CredentialLink,
+        ),
+    );
 }

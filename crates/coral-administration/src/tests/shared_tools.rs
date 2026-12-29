@@ -2,18 +2,17 @@
 //! discover, and Universal Search hears of a publish and of a removal after
 //! each commits. Publishing and removal rules are tested at their owner,
 //! coral-tools.
+use super::TestBase;
 use crate::SharedToolWorkflow;
 use coral_catalog::ToolAccessState;
 use coral_search::{SearchIndex, SearchQuery, SearchRequest, UniversalSearchModule};
-use coral_test_support::{TEST_COMPILATION_TIMEOUT, TestDatabase, change, provision_user};
+use coral_test_support::change;
 use coral_tools::{
-    AuthoredToolDescription, AuthoredToolSource, IsolateLimits, PrivateToolChangeContext,
-    PrivateToolModule, PrivateToolPath, PrivateToolSave, SharedToolModule, SharedToolOrigin,
-    SharedToolPath, SharedToolPublish,
+    AuthoredToolDescription, AuthoredToolSource, PrivateToolChangeContext, PrivateToolPath,
+    PrivateToolSave, SharedToolOrigin, SharedToolPath, SharedToolPublish,
 };
 use coral_workspace::{
     AuthenticatedPrincipal, AuthenticatedUser, OrganizationRole, TraceId, WorkspaceId,
-    WorkspaceModule,
 };
 
 const SHARED: &str = "coral.shared.tides.summarize";
@@ -22,7 +21,7 @@ const SOURCE: &str = "export default async function summarize() { return 'high a
 /// One Workspace with the Providers Coral defines, whose Owner has the
 /// Private Tool `draft` to publish.
 struct Fixture {
-    db: TestDatabase,
+    base: TestBase,
     index: SearchIndex,
     search: UniversalSearchModule,
     workflow: SharedToolWorkflow,
@@ -32,54 +31,44 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
-        let db = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
-        let database = db.database();
-        let workspaces = WorkspaceModule::new(database.clone());
-        let index = SearchIndex::new(database.clone(), std::time::Duration::from_mins(5));
-        let owner = provision_user(database.clone(), "user:owner", OrganizationRole::Member).await;
-        let workspace =
-            super::workspace_with_coral_defined_providers(&database, &workspaces, &index, &owner)
-                .await;
-        PrivateToolModule::new(
-            database.clone(),
-            workspaces.clone(),
-            IsolateLimits::default(),
-            TEST_COMPILATION_TIMEOUT,
+        let base = TestBase::new().await;
+        let index = SearchIndex::new(base.database.clone(), std::time::Duration::from_mins(5));
+        let owner = base.user("user:owner", OrganizationRole::Member).await;
+        let workspace = super::workspace_with_coral_defined_providers(
+            &base.database,
+            &base.workspaces,
+            &index,
+            &owner,
         )
-        .expect("start the Private Tool compiler")
-        .save(
-            &PrivateToolChangeContext::new(
-                AuthenticatedPrincipal::user(owner.clone()),
-                coral_db::UnixNanos::new(20),
-                TraceId::parse(&"2".repeat(32)).unwrap(),
-            ),
-            &workspace,
-            PrivateToolSave::new(
-                PrivateToolPath::parse("draft").unwrap(),
-                AuthoredToolDescription::parse("A private draft").unwrap(),
-                AuthoredToolSource::parse(SOURCE).unwrap(),
-            ),
-        )
-        .await
-        .expect("save the draft");
-        let search = UniversalSearchModule::new(database.clone(), workspaces.clone());
-        let shared_tools = SharedToolModule::new(
-            database.clone(),
-            workspaces,
-            IsolateLimits::default(),
-            TEST_COMPILATION_TIMEOUT,
-        )
-        .expect("start the Shared Tool compiler");
+        .await;
+        base.private_tools()
+            .save(
+                &PrivateToolChangeContext::new(
+                    AuthenticatedPrincipal::user(owner.clone()),
+                    coral_db::UnixNanos::new(20),
+                    TraceId::parse(&"2".repeat(32)).unwrap(),
+                ),
+                &workspace,
+                PrivateToolSave::new(
+                    PrivateToolPath::parse("draft").unwrap(),
+                    AuthoredToolDescription::parse("A private draft").unwrap(),
+                    AuthoredToolSource::parse(SOURCE).unwrap(),
+                ),
+            )
+            .await
+            .expect("save the draft");
+        let search = UniversalSearchModule::new(base.database.clone(), base.workspaces.clone());
+        let shared_tools = base.shared_tools();
         // The Workspace's own Providers are indexed before a test publishes.
         index.settled().await;
         Self {
             workflow: SharedToolWorkflow::new(
-                database,
+                base.database.clone(),
                 shared_tools,
                 search.clone(),
                 index.clone(),
             ),
-            db,
+            base,
             index,
             search,
             owner,
@@ -122,7 +111,7 @@ impl Fixture {
 
     /// How many Shared Tool rows the search index holds in the Workspace.
     async fn indexed_rows(&self) -> usize {
-        super::indexed_rows(&self.db.database(), &self.workspace, "shared_tool").await
+        super::indexed_rows(&self.base.database, &self.workspace, "shared_tool").await
     }
 }
 

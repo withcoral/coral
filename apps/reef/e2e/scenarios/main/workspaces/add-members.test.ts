@@ -45,9 +45,7 @@ test('An Organization Owner adds several people at once and retries only the ref
         await pickPerson(page, alice.email)
         await pickPerson(page, bob.email)
         await dialog.getByRole('button', { name: 'Add 2 members', exact: true }).click()
-        await dialog
-          .getByText(new RegExp(`^Coral added ${alice.label}\\. ${bob.email}: `))
-          .waitFor()
+        await dialog.getByText(new RegExp(`^Added ${alice.label}\\. ${bob.email}: `)).waitFor()
         await dialog.getByRole('button', { name: `Remove ${bob.email}`, exact: true }).waitFor()
         // The dialog keeps only the refused people once the page reloads.
         await expect

@@ -7,6 +7,7 @@ use coral_catalog::{
     ProviderSetupInputKind,
 };
 use coral_db::UnixNanos;
+#[cfg(any(test, feature = "test-fixtures"))]
 use coral_telemetry::TraceId;
 use coral_workspace::{AuthoritySource, IfMatch, UserId};
 use uuid::Uuid;
@@ -117,20 +118,8 @@ pub enum ProviderSetupState {
 }
 
 impl ProviderSetupState {
-    pub(crate) const fn as_storage_str(&self) -> &'static str {
-        match self {
-            Self::AwaitingConfiguration => "awaiting_configuration",
-            Self::AwaitingAuthorization => "awaiting_authorization",
-            Self::AwaitingDiscovery => "awaiting_discovery",
-            Self::Ready | Self::Consumed(_) => "ready",
-            Self::Expired => "expired",
-            Self::Canceled => "canceled",
-        }
-    }
-
     /// Whether the Setup still awaits authorization or discovery.
-    #[must_use]
-    pub const fn is_pre_ready(&self) -> bool {
+    const fn is_pre_ready(&self) -> bool {
         matches!(
             self,
             Self::AwaitingConfiguration | Self::AwaitingAuthorization | Self::AwaitingDiscovery
@@ -481,13 +470,6 @@ impl ProviderSearchCatalog {
         Self { active, tools }
     }
 
-    /// Returns the Provider with its active Generation, as the cheap
-    /// Provider reads return it.
-    #[must_use]
-    pub const fn active_provider(&self) -> &crate::ActiveProvider {
-        &self.active
-    }
-
     /// Returns the stable underlying Provider identity.
     #[must_use]
     pub const fn provider_id(&self) -> &ProviderId {
@@ -633,10 +615,10 @@ pub struct ResolvedCallPath<'a> {
     relative_path: &'a str,
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 impl<'a> ResolvedCallPath<'a> {
     /// The Call Path `relative_path` under `call_root`, as if a Tool had
     /// been found there.
-    #[cfg(any(test, feature = "test-fixtures"))]
     #[must_use]
     pub const fn fixture(call_root: &'a ProviderCallRoot, relative_path: &'a str) -> Self {
         Self {
@@ -721,6 +703,10 @@ impl ResolvedInvocationTool {
 }
 
 /// Provider-domain Administrative Lifecycle Event action.
+#[cfg_attr(
+    not(any(test, feature = "test-fixtures")),
+    expect(unreachable_pub, reason = "re-exported only under test-fixtures")
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LifecycleAction {
     /// Mutable Provider display metadata changed.
@@ -778,6 +764,10 @@ pub enum LifecycleAction {
 }
 
 /// Safe accepted or terminal outcome carried by a Provider lifecycle Event.
+#[cfg_attr(
+    not(any(test, feature = "test-fixtures")),
+    expect(unreachable_pub, reason = "re-exported only under test-fixtures")
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LifecycleOutcome {
     /// A Provider Setup was accepted.
@@ -797,6 +787,7 @@ impl LifecycleOutcome {
         }
     }
 
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub(crate) fn from_storage_str(value: &str) -> Result<Self, Error> {
         match value {
             "accepted" => Ok(Self::Accepted),
@@ -810,6 +801,10 @@ impl LifecycleOutcome {
 }
 
 /// Accountable actor for one accepted Provider-domain change.
+#[cfg_attr(
+    not(any(test, feature = "test-fixtures")),
+    expect(unreachable_pub, reason = "re-exported only under test-fixtures")
+)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LifecycleActor {
     /// A User acted with the recorded authority.
@@ -824,6 +819,7 @@ pub enum LifecycleActor {
 }
 
 /// Safe immutable evidence of an accepted Provider-domain change.
+#[cfg(any(test, feature = "test-fixtures"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdministrativeLifecycleEvent {
     workspace_id: Option<WorkspaceId>,
@@ -836,6 +832,7 @@ pub struct AdministrativeLifecycleEvent {
     trace_id: TraceId,
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 impl AdministrativeLifecycleEvent {
     #[expect(
         clippy::too_many_arguments,

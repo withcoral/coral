@@ -24,7 +24,11 @@
   const freeze = Object.freeze;
   const create = Object.create;
   const keys = Object.keys;
+  const hasOwn = Object.hasOwn;
   const isArray = Array.isArray;
+  const NativeWeakSet = WeakSet;
+  const weakSetAdd = WeakSet.prototype.add;
+  const weakSetHas = WeakSet.prototype.has;
   const NativeProxy = Proxy;
   const NativePromise = Promise;
   const nativePromiseResolve = Promise.resolve;
@@ -35,13 +39,53 @@
   const numberIsFinite = Number.isFinite;
   const IDENTIFIER = /^[A-Za-z_$][0-9A-Za-z_$]*$/u;
 
+  const toolErrors = new NativeWeakSet();
+  const TOOL_ERROR_OPTIONAL_FIELDS = freeze([
+    'traceId',
+    'suggestions',
+    'status',
+    'data',
+    'metadata',
+  ]);
+  const TOOL_ERROR_OUTCOME_FIELDS = freeze(['status', 'data', 'metadata']);
+
   class ToolError extends NativeError {
     // oxlint-disable-next-line constructor-super -- Programs must not construct a ToolError.
     constructor() {
       throw new NativeTypeError('ToolError cannot be constructed');
     }
+
+    toJSON() {
+      if (!reflectApply(weakSetHas, toolErrors, [this])) {
+        throw new NativeTypeError('ToolError.prototype.toJSON requires a ToolError');
+      }
+      const name = this.name;
+      const message = this.message;
+      const fields = create(null);
+      const setField = (key, value) => {
+        fields[key] = {
+          __proto__: null,
+          value,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        };
+      };
+      setField('name', typeof name === 'string' ? name : 'ToolError');
+      setField('message', typeof message === 'string' ? message : '');
+      setField('code', this.code);
+      for (let index = 0; index < TOOL_ERROR_OPTIONAL_FIELDS.length; index += 1) {
+        const key = TOOL_ERROR_OPTIONAL_FIELDS[index];
+        if (hasOwn(this, key)) {
+          const value = this[key];
+          if (value !== undefined) setField(key, value);
+        }
+      }
+      return defineProperties({}, fields);
+    }
   }
   Object.defineProperty(ToolError.prototype, 'name', { value: 'ToolError' });
+  Object.freeze(ToolError.prototype.toJSON);
   Object.freeze(ToolError.prototype);
   Object.freeze(ToolError);
 
@@ -395,27 +439,41 @@
   return (code, message, traceId, stack, outcome, suggestions) => {
     const error = new NativeError(message);
     setPrototypeOf(error, ToolError.prototype);
-    defineProperties(error, {
-      code: { __proto__: null, value: code },
-      stack: { __proto__: null, value: stack, writable: true, configurable: true },
-    });
+    const fields = create(null);
+    const setReadOnly = (key, value) => {
+      fields[key] = {
+        __proto__: null,
+        value,
+        enumerable: true,
+        writable: false,
+        configurable: false,
+      };
+    };
+    setReadOnly('code', code);
+    fields.stack = {
+      __proto__: null,
+      value: stack,
+      enumerable: false,
+      writable: true,
+      configurable: true,
+    };
     if (traceId !== undefined) {
-      defineProperties(error, { traceId: { __proto__: null, value: traceId } });
+      setReadOnly('traceId', traceId);
     }
     if (suggestions !== undefined) {
-      defineProperties(error, {
-        suggestions: { __proto__: null, value: freeze(suggestions) },
-      });
+      setReadOnly('suggestions', freeze(suggestions));
     }
     if (outcome !== undefined) {
-      if (outcome.status !== undefined) {
-        defineProperties(error, { status: { __proto__: null, value: outcome.status } });
+      for (let index = 0; index < TOOL_ERROR_OUTCOME_FIELDS.length; index += 1) {
+        const key = TOOL_ERROR_OUTCOME_FIELDS[index];
+        if (hasOwn(outcome, key)) {
+          const value = outcome[key];
+          if (value !== undefined) setReadOnly(key, value);
+        }
       }
-      defineProperties(error, {
-        data: { __proto__: null, value: outcome.data },
-        metadata: { __proto__: null, value: outcome.metadata },
-      });
     }
+    defineProperties(error, fields);
+    reflectApply(weakSetAdd, toolErrors, [error]);
     return error;
   };
 })();

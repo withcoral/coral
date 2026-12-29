@@ -61,9 +61,7 @@ test('Update asks again for a tool-specific server whose saved choice is no long
       )
       // The saved value is no longer one the document offers, so the field
       // says so and Next waits rather than posting for the same answer.
-      await page
-        .getByText('Choose a value this document offers for site.', { exact: true })
-        .waitFor()
+      await page.getByText('Choose one of the allowed values for site.', { exact: true }).waitFor()
       // Next stays reachable from the keyboard. Pressing it moves focus to the
       // field that holds it back and posts nothing.
       const next = page.getByRole('button', { name: 'Next', exact: true })
@@ -157,7 +155,7 @@ test('Update retains saved choices and requires acceptance only for incompatible
         const confirm = page.getByRole('dialog', { name: 'Save changes?' })
         await confirm
           .getByText(
-            'Save removes the existing account credentials. To switch back, connect new accounts.',
+            'Saving removes existing account credentials. If you switch back later, reconnect your accounts.',
             { exact: true },
           )
           .waitFor()

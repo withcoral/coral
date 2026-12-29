@@ -1,4 +1,4 @@
-//! The Coral Instance (ADR 0025): one running Coral server process, named by
+//! The Coral Instance (ADR 0027): one running Coral server process, named by
 //! a random id it generates each time it starts.
 
 use std::fmt;

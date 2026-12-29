@@ -1,6 +1,4 @@
 import { spawn, spawnSync } from 'node:child_process'
-import { resolve } from 'node:path'
-import type { Writable } from 'node:stream'
 import {
   bootstrapConfig,
   commandOptions,
@@ -101,6 +99,7 @@ try {
     'E2E_FFMPEG_BINARY',
     'E2E_HARNESS_PROBES',
     'E2E_CORAL_BINARY',
+    'E2E_PREBUILT_REEF',
     'E2E_DESKTOP_EXECUTABLE',
     'E2E_SUITE',
     'E2E_DATABASE',
@@ -134,25 +133,19 @@ try {
     const childEnv = { ...env }
     if (!needsDatabase) delete childEnv.E2E_POSTGRES_TEST_URL
     if (windows && command === 'npm' && !npmCli) throw new Error('Start Reel with npm on Windows')
-    const commandLine =
+    const [executable, ...executableArgs] =
       windows && command === 'npm' ? [process.execPath, npmCli!, ...args] : [command, ...args]
-    const child = spawn(
-      process.execPath,
-      [resolve(reefRoot, 'e2e/scripts/owned-command.mjs'), ...commandLine],
-      {
-        cwd,
-        env: childEnv,
-        stdio: ['inherit', 'inherit', 'inherit', 'pipe'],
-        // A process group lets the runner stop the whole command on POSIX. On
-        // Windows a detached child gets its own console window instead.
-        detached: !windows,
-      },
-    )
-    const gate = child.stdio[3] as Writable | null
+    const child = spawn(executable, executableArgs, {
+      cwd,
+      env: childEnv,
+      stdio: 'inherit',
+      // A process group lets the runner stop the whole command on POSIX. On
+      // Windows a detached child gets its own console window instead.
+      detached: !windows,
+    })
     const exited = new Promise<number | null>((settle, reject) => {
       child.once('error', reject)
       child.once('exit', settle)
-      gate?.once('error', reject)
     })
     void exited.catch(() => {})
     currentGroup = child.pid
@@ -166,18 +159,10 @@ try {
     process.on('SIGINT', forceStop)
     process.on('SIGTERM', forceStop)
     try {
-      if (!gate) throw new Error('Command startup pipe is unavailable')
-      if (!interrupted) gate.end('start')
-      else gate.end()
-      if (interrupted) {
-        stopGroup('SIGTERM')
-        forceStop()
-      }
       const code = await exited
       if (code !== 0) throw new Error(`${command} failed (${code ?? 'signal'})`)
     } finally {
       clearTimeout(timer)
-      gate?.destroy()
       // A killed test runner can leave its application children alive. Stop only
       // this command's group before releasing its disposable database.
       stopGroup('SIGKILL')
@@ -186,6 +171,7 @@ try {
       process.off('SIGTERM', forceStop)
     }
   }
+  const prebuiltReef = env.E2E_PREBUILT_REEF === '1'
   if (!env.E2E_BASE_URL && !installedDesktop && !install) {
     if (!env.E2E_CORAL_BINARY)
       await run('cargo', ['build', '--locked', '-p', 'coral-ee', '--bin', 'coral-ee'], repoRoot)
@@ -208,9 +194,9 @@ try {
         ],
         desktopRoot,
       )
-    } else await run('npm', ['run', 'build'], reefRoot)
+    } else if (!prebuiltReef) await run('npm', ['run', 'build'], reefRoot)
   }
-  await run('npm', ['run', 'e2e:proto:gen'], reefRoot)
+  if (!prebuiltReef) await run('npm', ['run', 'e2e:proto:gen'], reefRoot)
   await run(
     process.execPath,
     [

@@ -4,6 +4,14 @@ use coral_test_support::TestDatabase;
 use super::*;
 use crate::{MaterializationOutcome, McpDiscoverySnapshot, OpenApiDocument};
 
+async fn load_catalog_tools(
+    transaction: &mut Transaction<'_>,
+    generation_id: &ProviderGenerationId,
+) -> Result<Vec<MaterializedTool>, Error> {
+    let contract = retained_credential_contract(transaction, generation_id).await?;
+    catalog_tools_under(transaction, generation_id, &contract).await
+}
+
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
@@ -71,9 +79,6 @@ async fn catalog_preserves_retained_generations_and_tools() {
                 .unwrap(),
             graph
         );
-        verify_generation(&mut transaction, &generation_id)
-            .await
-            .unwrap();
         assert_eq!(
             load_catalog_tools(&mut transaction, &generation_id)
                 .await
@@ -204,7 +209,7 @@ async fn summary_pages_are_bounded_and_do_not_load_tool_definitions() {
         assert!(page.len() <= 3);
         let more = page.len() > 2;
         page.truncate(2);
-        after = page.last().map(|tool| tool.key.clone());
+        after = page.last().map(|tool| tool.listing.key.clone());
         actual.extend(page);
         if !more {
             break;
@@ -212,14 +217,14 @@ async fn summary_pages_are_bounded_and_do_not_load_tool_definitions() {
     }
     assert_eq!(actual.len(), expected.len());
     for (summary, tool) in actual.iter().zip(&expected) {
-        assert_eq!(&summary.key, tool.key());
-        assert_eq!(summary.relative_path, tool.relative_path());
+        assert_eq!(&summary.listing.key, tool.key());
+        assert_eq!(summary.listing.relative_path, tool.relative_path());
         assert_eq!(summary.summary, tool.summary());
         assert_eq!(summary.description, tool.presentation().description());
-        assert_eq!(summary.tags, tool.presentation().tags());
-        assert_eq!(summary.hints, tool.hints());
-        assert_eq!(summary.availability, tool.availability());
-        assert_eq!(summary.diagnostics, tool.diagnostics());
+        assert_eq!(summary.listing.tags, tool.presentation().tags());
+        assert_eq!(summary.listing.policy.hints(), tool.hints());
+        assert_eq!(summary.listing.availability, tool.availability());
+        assert_eq!(summary.listing.diagnostics, tool.diagnostics());
     }
     // An invalid summary outside the first page (and its lookahead) must not
     // affect it: filtering and LIMIT happen before row decoding.
@@ -273,7 +278,7 @@ async fn listing_pages_and_a_summary_by_path_read_the_catalog() {
     .await
     .unwrap()
     .unwrap();
-    assert_eq!(&summary.key, first.key());
+    assert_eq!(&summary.listing.key, first.key());
     assert_eq!(summary.description, first.presentation().description());
     assert!(
         crate::tool_summary_by_relative_path_in_transaction(&mut tx, &generation, "no.such.tool")
@@ -355,8 +360,11 @@ async fn summary_pages_use_ordinal_keys_independently_of_database_locale() {
                 .unwrap();
         let more = page.len() > 2;
         page.truncate(2);
-        after = page.last().map(|tool| tool.key.clone());
-        actual.extend(page.into_iter().map(|tool| tool.key.as_str().to_owned()));
+        after = page.last().map(|tool| tool.listing.key.clone());
+        actual.extend(
+            page.into_iter()
+                .map(|tool| tool.listing.key.as_str().to_owned()),
+        );
         if !more {
             break;
         }
@@ -502,7 +510,7 @@ async fn upgrade_renames_what_a_generation_stored_about_its_tools() {
 
     let mut transaction = database.begin_read_snapshot().await.unwrap();
     for (generation, tools) in [&openapi, &builtin].into_iter().zip(before) {
-        verify_generation(&mut transaction, generation)
+        generation_fingerprint(&mut transaction, generation)
             .await
             .unwrap();
         assert_eq!(

@@ -11,8 +11,10 @@ export const root = style({
 })
 export const header = style({
   display: 'flex',
+  flexWrap: 'wrap',
   alignItems: 'center',
-  gap: 12,
+  columnGap: 12,
+  rowGap: 6,
   flexShrink: 0,
 })
 export const location = style({

@@ -188,8 +188,6 @@ components:
 
 use crate::tests::*;
 
-coral_test_support::provider_setup_fixtures!(crate);
-
 mod creation;
 mod evidence;
 mod expiry;
@@ -254,7 +252,7 @@ async fn publishes_workspace_provider_catalog_and_access_atomically() {
     assert_eq!(published.owner(), &workspace.id().clone());
     assert_eq!(published.display_name(), "Weather");
     let tool = providers
-        .inspect_tool(
+        .materialized_tool(
             &owner,
             workspace.id(),
             published.id(),
@@ -360,7 +358,7 @@ async fn successful_regeneration_atomically_activates_current_material_and_retai
     )
     .await;
     let provider_inspections = providers
-        .inspect_providers(&fixture.owner, &fixture.workspace_id)
+        .listed_providers(&fixture.owner, &fixture.workspace_id)
         .await
         .expect("list initial Providers")
         .iter()
@@ -400,7 +398,7 @@ async fn successful_regeneration_atomically_activates_current_material_and_retai
     );
     assert!(matches!(
         providers
-            .inspect_tool(
+            .materialized_tool(
                 &fixture.owner,
                 &fixture.workspace_id,
                 &fixture.provider_id,
@@ -411,7 +409,7 @@ async fn successful_regeneration_atomically_activates_current_material_and_retai
     ));
     assert_eq!(
         providers
-            .inspect_tool(
+            .materialized_tool(
                 &fixture.owner,
                 &fixture.workspace_id,
                 &fixture.provider_id,
@@ -429,7 +427,7 @@ async fn successful_regeneration_atomically_activates_current_material_and_retai
     );
     assert_eq!(
         providers
-            .inspect_providers(&fixture.owner, &fixture.workspace_id)
+            .listed_providers(&fixture.owner, &fixture.workspace_id)
             .await
             .expect("list updated Providers")
             .iter()
@@ -655,7 +653,7 @@ async fn failed_regeneration_consumes_setup_and_leaves_active_material_and_provi
     )
     .await;
     let provider_inspections = providers
-        .inspect_providers(&fixture.owner, &fixture.workspace_id)
+        .listed_providers(&fixture.owner, &fixture.workspace_id)
         .await
         .expect("list initial Providers");
     let replacement_setup = fixture
@@ -695,7 +693,7 @@ async fn failed_regeneration_consumes_setup_and_leaves_active_material_and_provi
     );
     assert_eq!(
         providers
-            .inspect_tool(
+            .materialized_tool(
                 &fixture.owner,
                 &fixture.workspace_id,
                 &fixture.provider_id,
@@ -713,7 +711,7 @@ async fn failed_regeneration_consumes_setup_and_leaves_active_material_and_provi
     );
     assert_eq!(
         providers
-            .inspect_providers(&fixture.owner, &fixture.workspace_id)
+            .listed_providers(&fixture.owner, &fixture.workspace_id)
             .await
             .expect("list unchanged Providers"),
         provider_inspections
@@ -785,7 +783,7 @@ async fn regeneration_materialization_holds_no_transaction_and_preserves_indepen
 
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         providers
-            .inspect_tool(
+            .materialized_tool(
                 &fixture.owner,
                 &fixture.workspace_id,
                 &fixture.provider_id,
@@ -817,7 +815,7 @@ async fn regeneration_materialization_holds_no_transaction_and_preserves_indepen
     );
     assert_eq!(
         providers
-            .inspect_providers(&fixture.owner, &fixture.workspace_id)
+            .listed_providers(&fixture.owner, &fixture.workspace_id)
             .await
             .expect("list Providers after activation")
             .len(),
@@ -1173,7 +1171,7 @@ async fn archived_workspace_permits_exact_replay_and_safe_inspection() {
         ProviderSetupState::Consumed(_)
     ));
     providers
-        .inspect_tool(
+        .materialized_tool(
             &owner,
             workspace.id(),
             &provider_id,
@@ -1275,7 +1273,7 @@ async fn malformed_openapi_records_terminal_structural_failures() {
         .published_provider()
         .expect("catalog containing malformed Tool");
     let malformed = providers
-        .inspect_tool(
+        .materialized_tool(
             &owner,
             workspace.id(),
             malformed_provider.id(),
@@ -1320,7 +1318,7 @@ async fn malformed_openapi_records_terminal_structural_failures() {
         .expect("published catalog")
         .id();
     let tool = providers
-        .inspect_tool(
+        .materialized_tool(
             &owner,
             workspace.id(),
             provider_id,
@@ -1335,7 +1333,7 @@ async fn malformed_openapi_records_terminal_structural_failures() {
     );
     assert_eq!(
         providers
-            .inspect_tool(
+            .materialized_tool(
                 &owner,
                 workspace.id(),
                 provider_id,
@@ -1929,15 +1927,7 @@ async fn provider_authority_ignores_a_disabled_users_retained_workspace_role() {
         )
         .await
         .unwrap();
-    coral_workspace::OrganizationModule::new(fixture.database())
-        .set_enabled(
-            &change_context(administrator, 2, '2'),
-            owner.user_id(),
-            &IfMatch::any(),
-            false,
-        )
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&fixture.database(), owner.user_id(), true).await;
     assert!(
         matches!(
             providers
@@ -1967,10 +1957,6 @@ async fn provider_authority_ignores_a_disabled_users_retained_workspace_role() {
 }
 
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one Publication is followed through its publisher's disablement and restoration"
-)]
 async fn final_commit_refreshes_the_publishers_organization_membership() {
     let (fixture, database, workspaces) = test_foundation().await;
     let creator = organization_user(
@@ -1993,17 +1979,9 @@ async fn final_commit_refreshes_the_publishers_organization_membership() {
     )
     .await;
     crate::tests::join_as_owner(&workspaces, &organization_owner, workspace.id()).await;
-    let organization = coral_workspace::OrganizationModule::new(database.clone());
-    let administrator = organization_user(
-        database.clone(),
-        "user:organization-admin",
-        OrganizationRole::Owner,
-    )
-    .await;
-    let administrator = change_context(administrator, 495, 'd');
     let materializer = TestMaterializer::gated();
     let providers = ProviderModule::with_test_dependencies(
-        database,
+        database.clone(),
         workspaces,
         materializer.clone(),
         Arc::new(NoopPublicationObserver),
@@ -2034,15 +2012,7 @@ async fn final_commit_refreshes_the_publishers_organization_membership() {
         })
     };
     materializer.held().await;
-    organization
-        .set_enabled(
-            &administrator,
-            organization_owner.user_id(),
-            &IfMatch::any(),
-            false,
-        )
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&database, organization_owner.user_id(), true).await;
     materializer.release();
 
     let error = publishing
@@ -2053,15 +2023,7 @@ async fn final_commit_refreshes_the_publishers_organization_membership() {
         error,
         crate::Error::Workspace(coral_workspace::Error::WorkspaceNotFound)
     ));
-    organization
-        .set_enabled(
-            &administrator,
-            organization_owner.user_id(),
-            &IfMatch::any(),
-            true,
-        )
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&database, organization_owner.user_id(), false).await;
     assert_eq!(
         providers
             .get_setup(&organization_owner, workspace.id(), setup.id())
@@ -2260,240 +2222,6 @@ impl PublicationObserver for PauseFirstTerminalAttempt {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-enum Flow {
-    Creation,
-    Regeneration,
-}
-
-#[derive(Clone, Copy, Debug)]
-enum Fault {
-    /// The request is canceled while it materializes.
-    CanceledWhileMaterializing,
-    /// The request stops after staging its terminal writes, before commit.
-    LostBeforeCommit,
-    /// The response is lost after the terminal commit.
-    LostAfterCommit,
-}
-
-/// What a caller can observe about a Publication attempt.
-#[derive(Debug, PartialEq)]
-struct PublicationState {
-    outcome: Option<ProviderPublicationOutcome>,
-    setup: ProviderSetupState,
-    paths: Vec<String>,
-    events: Vec<crate::tests::EventKind>,
-}
-
-#[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one table drives every crash and replay row through the same observations"
-)]
-async fn interrupted_publications_leave_no_outcome_or_replay_the_committed_one() {
-    use Fault::{CanceledWhileMaterializing, LostAfterCommit, LostBeforeCommit};
-    use Flow::{Creation, Regeneration};
-    use ProviderPublicationOutcome::{Failed, Succeeded};
-    // (flow, fault, document, committed outcome; None leaves the Setup reusable)
-    let rows = [
-        (
-            Creation,
-            CanceledWhileMaterializing,
-            CREDENTIAL_FREE_OPENAPI,
-            None,
-        ),
-        (
-            Regeneration,
-            CanceledWhileMaterializing,
-            UPDATED_CREDENTIAL_FREE_OPENAPI,
-            None,
-        ),
-        (Creation, LostBeforeCommit, CREDENTIAL_FREE_OPENAPI, None),
-        (
-            Regeneration,
-            LostBeforeCommit,
-            UPDATED_CREDENTIAL_FREE_OPENAPI,
-            None,
-        ),
-        (
-            Creation,
-            LostAfterCommit,
-            CREDENTIAL_FREE_OPENAPI,
-            Some(Succeeded),
-        ),
-        (
-            Creation,
-            LostAfterCommit,
-            STRUCTURALLY_INVALID_OPENAPI,
-            Some(Failed),
-        ),
-        (
-            Regeneration,
-            LostAfterCommit,
-            UPDATED_CREDENTIAL_FREE_OPENAPI,
-            Some(Succeeded),
-        ),
-        (
-            Regeneration,
-            LostAfterCommit,
-            STRUCTURALLY_INVALID_OPENAPI,
-            Some(Failed),
-        ),
-    ];
-    for (flow, fault, document, committed) in rows {
-        let row = format!("{flow:?} {fault:?} {committed:?}");
-        let (_database, database, workspaces) = test_foundation().await;
-        let default_providers = ProviderModule::with_running_catalog(
-            DestinationPolicy::default(),
-            database.clone(),
-            workspaces.clone(),
-        );
-        let fixture = WorkspaceRegenerationFixture::new(
-            &workspaces,
-            &default_providers,
-            "user:interrupted-publication",
-            "14000000-0000-4000-8000-000000000040",
-        )
-        .await;
-        let setup = fixture
-            .replacement_setup(&default_providers, document, 40, '4')
-            .await;
-        let materializer = TestMaterializer::gated();
-        let hold = HoldForever::at(match fault {
-            LostBeforeCommit => PublicationPoint::TerminalCommit,
-            CanceledWhileMaterializing | LostAfterCommit => PublicationPoint::Committed,
-        });
-        let observer: Arc<dyn PublicationObserver> = match fault {
-            CanceledWhileMaterializing => Arc::new(NoopPublicationObserver),
-            LostBeforeCommit | LostAfterCommit => hold.clone(),
-        };
-        let gated = ProviderModule::with_test_dependencies(
-            database.clone(),
-            workspaces.clone(),
-            materializer.clone(),
-            observer.clone(),
-        );
-        let providers = ProviderModule::with_test_dependencies(
-            database,
-            workspaces,
-            TestMaterializer::counting(),
-            observer,
-        );
-        let creation = publication_request(
-            &fixture.workspace_id,
-            setup.id(),
-            "weather_interrupted",
-            CredentialRoute::None,
-            "14000000-0000-4000-8000-000000000041",
-        );
-        let regeneration = fixture.request(setup.id(), "14000000-0000-4000-8000-000000000041");
-        let publish = |providers: &ProviderModule, at: i64| {
-            let providers = providers.clone();
-            let owner = fixture.owner.clone();
-            let (creation, regeneration) = (creation.clone(), regeneration.clone());
-            async move {
-                let context = change_context(owner, at, '5');
-                match flow {
-                    Creation => providers
-                        .publish_workspace_provider(&context, creation)
-                        .await
-                        .map(|terminal| {
-                            let terminal = terminal.skip_search();
-                            (terminal.id().clone(), terminal.outcome())
-                        }),
-                    Regeneration => providers
-                        .regenerate_provider(&context, &IfMatch::any(), regeneration)
-                        .await
-                        .map(|terminal| {
-                            let terminal = terminal.skip_search();
-                            (terminal.id().clone(), terminal.outcome())
-                        }),
-                }
-            }
-        };
-        let state = async |providers: &ProviderModule| {
-            let outcome = match flow {
-                Creation => providers
-                    .get_publication(&fixture.owner, &fixture.workspace_id, creation.request_id())
-                    .await
-                    .map(|terminal| terminal.outcome()),
-                Regeneration => providers
-                    .get_regeneration_publication(
-                        &fixture.owner,
-                        regeneration.owner(),
-                        regeneration.request_id(),
-                    )
-                    .await
-                    .map(|terminal| terminal.outcome()),
-            };
-            PublicationState {
-                outcome: match outcome {
-                    Ok(outcome) => Some(outcome),
-                    Err(crate::Error::ProviderPublicationNotFound) => None,
-                    Err(error) => panic!("inspect the Publication: {error:?}"),
-                },
-                setup: providers
-                    .get_setup(&fixture.owner, &fixture.workspace_id, setup.id())
-                    .await
-                    .expect("inspect the Setup")
-                    .state(),
-                paths: tool_authoring_paths(providers, &fixture.workspace_id).await,
-                events: lifecycle_actions(&fixture.events(providers).await),
-            }
-        };
-        let before = state(&providers).await;
-
-        let interrupted = tokio::spawn(match fault {
-            CanceledWhileMaterializing => publish(&gated, 50),
-            LostBeforeCommit | LostAfterCommit => publish(&providers, 50),
-        });
-        match fault {
-            CanceledWhileMaterializing => materializer.held().await,
-            LostBeforeCommit | LostAfterCommit => hold.held().await,
-        }
-        interrupted.abort();
-        assert!(interrupted.await.unwrap_err().is_cancelled(), "{row}");
-        let after = state(&providers).await;
-        assert_eq!(after.outcome, committed, "{row}");
-
-        let Some(outcome) = committed else {
-            assert_eq!(after, before, "{row}: nothing changed");
-            let (_, retried) = publish(&providers, 60).await.expect("retry the Setup");
-            assert_eq!(retried, Succeeded, "{row}: the Setup is reusable");
-            continue;
-        };
-        let (id, _) = publish(&providers, 60).await.expect("replay the result");
-        assert!(
-            matches!(&after.setup, ProviderSetupState::Consumed(consumed) if *consumed == id),
-            "{row}: {:?}",
-            after.setup
-        );
-        if let Regeneration = flow {
-            // A later update makes any reactivation by the replay visible.
-            let later = fixture
-                .replacement_setup(&providers, LATEST_CREDENTIAL_FREE_OPENAPI, 70, '7')
-                .await;
-            providers
-                .regenerate_provider(
-                    &change_context(fixture.owner.clone(), 80, '8'),
-                    &IfMatch::any(),
-                    fixture.request(later.id(), "14000000-0000-4000-8000-000000000042"),
-                )
-                .await
-                .expect("activate a later update")
-                .skip_search();
-        }
-        let settled = state(&providers).await;
-        let (replayed, replayed_outcome) = publish(&providers, 90).await.expect("replay again");
-        assert_eq!((replayed, replayed_outcome), (id, outcome), "{row}");
-        assert_eq!(
-            state(&providers).await,
-            settled,
-            "{row}: the replay changes nothing"
-        );
-    }
-}
-
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
@@ -2544,7 +2272,7 @@ async fn mixed_mcp_publication_atomically_persists_valid_unsupported_and_resourc
         .id();
 
     let lookup = providers
-        .inspect_tool(
+        .materialized_tool(
             &owner,
             workspace.id(),
             provider_id,
@@ -2579,7 +2307,7 @@ async fn mixed_mcp_publication_atomically_persists_valid_unsupported_and_resourc
     );
 
     let unsupported = providers
-        .inspect_tool(
+        .materialized_tool(
             &owner,
             workspace.id(),
             provider_id,
@@ -2603,7 +2331,7 @@ async fn mixed_mcp_publication_atomically_persists_valid_unsupported_and_resourc
     );
 
     let resource_read = providers
-        .inspect_tool(
+        .materialized_tool(
             &owner,
             workspace.id(),
             provider_id,
@@ -2852,7 +2580,7 @@ async fn concurrent_workspace_publications_record_one_terminal_namespace_conflic
     );
     assert_eq!(
         providers
-            .inspect_providers(owner, workspace_id)
+            .listed_providers(owner, workspace_id)
             .await
             .expect("Providers")
             .len(),
@@ -2977,7 +2705,7 @@ async fn current_tool_paths(
     let mut paths = BTreeMap::new();
     for key in keys {
         let tool = providers
-            .inspect_tool(
+            .materialized_tool(
                 &fixture.owner,
                 &fixture.workspace_id,
                 &fixture.provider_id,
@@ -3007,4 +2735,485 @@ fn collision_openapi(operation_ids: &[&str]) -> String {
     format!(
         "openapi: 3.1.0\ninfo:\n  title: Collision catalog\n  version: \"1\"\nservers:\n  - url: https://api.example.test\npaths:\n{paths}"
     )
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "single table-driven crash-recovery matrix covering all 8 creation/regeneration fault points"
+)]
+async fn interrupted_publications_leave_no_outcome_or_replay_the_committed_one() {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Flow {
+        Creation,
+        Regeneration,
+    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Fault {
+        CanceledWhileMaterializing,
+        LostBeforeCommit,
+        LostAfterCommit,
+    }
+    #[derive(Debug, PartialEq, Eq)]
+    struct PublicationState {
+        outcome: Option<ProviderPublicationOutcome>,
+        setup: ProviderSetupState,
+        paths: BTreeMap<String, String>,
+        events: Vec<crate::AdministrativeLifecycleEvent>,
+    }
+
+    async fn read_state(
+        providers: &ProviderModule,
+        owner: &AuthenticatedUser,
+        workspace_id: &WorkspaceId,
+        flow: Flow,
+        request_id: &ManagementRequestId,
+        setup_id: &crate::ProviderSetupId,
+    ) -> PublicationState {
+        let outcome = match flow {
+            Flow::Creation => match providers
+                .get_publication(owner, workspace_id, request_id)
+                .await
+            {
+                Ok(publication) => Some(publication.outcome()),
+                Err(crate::Error::ProviderPublicationNotFound) => None,
+                Err(error) => panic!("unexpected creation lookup error: {error:?}"),
+            },
+            Flow::Regeneration => match providers
+                .get_regeneration_publication(owner, workspace_id, request_id)
+                .await
+            {
+                Ok(publication) => Some(publication.outcome()),
+                Err(crate::Error::ProviderPublicationNotFound) => None,
+                Err(error) => panic!("unexpected regeneration lookup error: {error:?}"),
+            },
+        };
+        let setup = providers
+            .get_setup(owner, workspace_id, setup_id)
+            .await
+            .expect("inspect Setup")
+            .state();
+        let mut paths = BTreeMap::new();
+        for provider in providers
+            .listed_providers(owner, workspace_id)
+            .await
+            .expect("list Providers")
+        {
+            for key in ["getForecast", "getCurrentWeather", "getLatestWeather"] {
+                if let Ok(tool) = providers
+                    .materialized_tool(
+                        owner,
+                        workspace_id,
+                        provider.id(),
+                        &ToolKey::parse(key).unwrap(),
+                    )
+                    .await
+                {
+                    paths.insert(
+                        format!("{}:{key}", provider.id()),
+                        tool.relative_path().to_owned(),
+                    );
+                }
+            }
+        }
+        let events = providers
+            .list_lifecycle_events(owner, workspace_id)
+            .await
+            .expect("list lifecycle Events");
+        PublicationState {
+            outcome,
+            setup,
+            paths,
+            events,
+        }
+    }
+
+    let (fixture, database, workspaces) = test_foundation().await;
+    let owner = organization_user(
+        fixture.database(),
+        "user:interrupted-pub",
+        OrganizationRole::Member,
+    )
+    .await;
+    let default_providers = ProviderModule::with_running_catalog(
+        DestinationPolicy::default(),
+        database.clone(),
+        workspaces.clone(),
+    );
+
+    let rows = [
+        (
+            Flow::Creation,
+            Fault::CanceledWhileMaterializing,
+            CREDENTIAL_FREE_OPENAPI,
+            None,
+        ),
+        (
+            Flow::Regeneration,
+            Fault::CanceledWhileMaterializing,
+            UPDATED_CREDENTIAL_FREE_OPENAPI,
+            None,
+        ),
+        (
+            Flow::Creation,
+            Fault::LostBeforeCommit,
+            CREDENTIAL_FREE_OPENAPI,
+            None,
+        ),
+        (
+            Flow::Regeneration,
+            Fault::LostBeforeCommit,
+            UPDATED_CREDENTIAL_FREE_OPENAPI,
+            None,
+        ),
+        (
+            Flow::Creation,
+            Fault::LostAfterCommit,
+            CREDENTIAL_FREE_OPENAPI,
+            Some(ProviderPublicationOutcome::Succeeded),
+        ),
+        (
+            Flow::Creation,
+            Fault::LostAfterCommit,
+            STRUCTURALLY_INVALID_OPENAPI,
+            Some(ProviderPublicationOutcome::Failed),
+        ),
+        (
+            Flow::Regeneration,
+            Fault::LostAfterCommit,
+            UPDATED_CREDENTIAL_FREE_OPENAPI,
+            Some(ProviderPublicationOutcome::Succeeded),
+        ),
+        (
+            Flow::Regeneration,
+            Fault::LostAfterCommit,
+            STRUCTURALLY_INVALID_OPENAPI,
+            Some(ProviderPublicationOutcome::Failed),
+        ),
+    ];
+
+    for (index, (flow, fault, document, committed_outcome)) in rows.into_iter().enumerate() {
+        let label = format!("row#{index}({flow:?}/{fault:?}/{committed_outcome:?})");
+        let workspace = workspaces
+            .create(
+                &change_context(owner.clone(), 10 + i64::try_from(index).unwrap(), '1'),
+                WorkspaceDisplayName::parse(&format!("Interrupted {index}")).unwrap(),
+            )
+            .await
+            .expect("create Workspace");
+        let workspace_id = workspace.id().clone();
+
+        let existing_provider_id = match flow {
+            Flow::Creation => None,
+            Flow::Regeneration => {
+                let init_setup = default_providers
+                    .prepare_openapi_fixture(
+                        &change_context(owner.clone(), 20, '2'),
+                        &workspace_id,
+                        OpenApiDocument::parse(CREDENTIAL_FREE_OPENAPI).unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                let init_req_id = format!("91000000-0000-4000-8000-{index:012}");
+                let init_pub = default_providers
+                    .publish_workspace_provider(
+                        &change_context(owner.clone(), 30, '3'),
+                        publication_request(
+                            &workspace_id,
+                            init_setup.id(),
+                            "weather",
+                            CredentialRoute::None,
+                            &init_req_id,
+                        ),
+                    )
+                    .await
+                    .unwrap()
+                    .skip_search();
+                Some(init_pub.published_provider().unwrap().id().clone())
+            }
+        };
+
+        let setup = default_providers
+            .prepare_openapi_fixture(
+                &change_context(owner.clone(), 40, '4'),
+                &workspace_id,
+                OpenApiDocument::parse(document).unwrap(),
+            )
+            .await
+            .unwrap();
+        let req_id_str = format!("92000000-0000-4000-8000-{index:012}");
+        let request_id = ManagementRequestId::parse(&req_id_str).unwrap();
+
+        let before = read_state(
+            &default_providers,
+            &owner,
+            &workspace_id,
+            flow,
+            &request_id,
+            setup.id(),
+        )
+        .await;
+
+        let (fault_providers, gated_mat, hold_obs): (
+            ProviderModule,
+            Option<Arc<TestMaterializer>>,
+            Option<Arc<crate::tests::HoldForever>>,
+        ) = match fault {
+            Fault::CanceledWhileMaterializing => {
+                let mat = TestMaterializer::gated();
+                let providers = ProviderModule::with_test_dependencies(
+                    database.clone(),
+                    workspaces.clone(),
+                    mat.clone(),
+                    Arc::new(NoopPublicationObserver),
+                );
+                (providers, Some(mat), None)
+            }
+            Fault::LostBeforeCommit => {
+                let hold = crate::tests::HoldForever::at(PublicationPoint::TerminalCommit);
+                let providers = ProviderModule::with_test_dependencies(
+                    database.clone(),
+                    workspaces.clone(),
+                    Arc::new(CatalogMaterializer(DestinationPolicy::default())),
+                    hold.clone(),
+                );
+                (providers, None, Some(hold))
+            }
+            Fault::LostAfterCommit => {
+                let hold = crate::tests::HoldForever::at(PublicationPoint::Committed);
+                let providers = ProviderModule::with_test_dependencies(
+                    database.clone(),
+                    workspaces.clone(),
+                    Arc::new(CatalogMaterializer(DestinationPolicy::default())),
+                    hold.clone(),
+                );
+                (providers, None, Some(hold))
+            }
+        };
+
+        let creation_req = || {
+            publication_request(
+                &workspace_id,
+                setup.id(),
+                "weather",
+                CredentialRoute::None,
+                &req_id_str,
+            )
+        };
+        let regen_req = || {
+            ProviderRegenerationRequest::new(
+                request_id.clone(),
+                workspace_id.clone(),
+                existing_provider_id.clone().unwrap(),
+                setup.id().clone(),
+                1,
+            )
+        };
+
+        let task = match flow {
+            Flow::Creation => {
+                let p = fault_providers.clone();
+                let ctx = change_context(owner.clone(), 50, '5');
+                let req = creation_req();
+                tokio::spawn(async move {
+                    p.publish_workspace_provider(&ctx, req)
+                        .await
+                        .map(|r| r.skip_search().outcome())
+                })
+            }
+            Flow::Regeneration => {
+                let p = fault_providers.clone();
+                let ctx = change_context(owner.clone(), 50, '5');
+                let req = regen_req();
+                tokio::spawn(async move {
+                    p.regenerate_provider(&ctx, &IfMatch::any(), req)
+                        .await
+                        .map(|r| r.skip_search().outcome())
+                })
+            }
+        };
+
+        if let Some(mat) = gated_mat {
+            mat.held().await;
+        }
+        if let Some(hold) = hold_obs {
+            hold.held().await;
+        }
+        task.abort();
+        assert!(
+            task.await.unwrap_err().is_cancelled(),
+            "{label}: task was aborted"
+        );
+
+        let after = read_state(
+            &default_providers,
+            &owner,
+            &workspace_id,
+            flow,
+            &request_id,
+            setup.id(),
+        )
+        .await;
+        assert_eq!(after.outcome, committed_outcome, "{label}: outcome");
+
+        match committed_outcome {
+            None => {
+                assert_eq!(after, before, "{label}: full state unchanged");
+                let retried_outcome = match flow {
+                    Flow::Creation => default_providers
+                        .publish_workspace_provider(
+                            &change_context(owner.clone(), 60, '6'),
+                            creation_req(),
+                        )
+                        .await
+                        .unwrap()
+                        .skip_search()
+                        .outcome(),
+                    Flow::Regeneration => default_providers
+                        .regenerate_provider(
+                            &change_context(owner.clone(), 60, '6'),
+                            &IfMatch::any(),
+                            regen_req(),
+                        )
+                        .await
+                        .unwrap()
+                        .skip_search()
+                        .outcome(),
+                };
+                assert_eq!(
+                    retried_outcome,
+                    ProviderPublicationOutcome::Succeeded,
+                    "{label}: retry succeeds"
+                );
+            }
+            Some(expected_outcome) => {
+                let (replayed_id, replayed_outcome) = match flow {
+                    Flow::Creation => {
+                        let pub_res = default_providers
+                            .publish_workspace_provider(
+                                &change_context(owner.clone(), 60, '6'),
+                                creation_req(),
+                            )
+                            .await
+                            .unwrap()
+                            .skip_search();
+                        (pub_res.id().clone(), pub_res.outcome())
+                    }
+                    Flow::Regeneration => {
+                        let pub_res = default_providers
+                            .regenerate_provider(
+                                &change_context(owner.clone(), 60, '6'),
+                                &IfMatch::any(),
+                                regen_req(),
+                            )
+                            .await
+                            .unwrap()
+                            .skip_search();
+                        (pub_res.id().clone(), pub_res.outcome())
+                    }
+                };
+                assert_eq!(
+                    replayed_outcome, expected_outcome,
+                    "{label}: replay outcome"
+                );
+                assert_eq!(
+                    after.setup,
+                    ProviderSetupState::Consumed(replayed_id.clone()),
+                    "{label}: setup consumed by committed publication"
+                );
+                let after_replay = read_state(
+                    &default_providers,
+                    &owner,
+                    &workspace_id,
+                    flow,
+                    &request_id,
+                    setup.id(),
+                )
+                .await;
+                assert_eq!(
+                    after_replay, after,
+                    "{label}: replay leaves durable state unchanged"
+                );
+
+                if flow == Flow::Regeneration {
+                    let later_setup = default_providers
+                        .prepare_openapi_fixture(
+                            &change_context(owner.clone(), 70, '7'),
+                            &workspace_id,
+                            OpenApiDocument::parse(LATEST_CREDENTIAL_FREE_OPENAPI).unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    let later_req_id =
+                        ManagementRequestId::parse(&format!("93000000-0000-4000-8000-{index:012}"))
+                            .unwrap();
+                    let later_version = default_providers
+                        .listed_providers(&owner, &workspace_id)
+                        .await
+                        .unwrap()
+                        .into_iter()
+                        .find(|provider| Some(provider.id()) == existing_provider_id.as_ref())
+                        .expect("existing Provider")
+                        .access()
+                        .version();
+                    let later_pub = default_providers
+                        .regenerate_provider(
+                            &change_context(owner.clone(), 80, '8'),
+                            &IfMatch::any(),
+                            ProviderRegenerationRequest::new(
+                                later_req_id,
+                                workspace_id.clone(),
+                                existing_provider_id.clone().unwrap(),
+                                later_setup.id().clone(),
+                                later_version,
+                            ),
+                        )
+                        .await
+                        .unwrap()
+                        .skip_search();
+                    assert_eq!(
+                        later_pub.outcome(),
+                        ProviderPublicationOutcome::Succeeded,
+                        "{label}: later regeneration succeeds"
+                    );
+                    let after_later = read_state(
+                        &default_providers,
+                        &owner,
+                        &workspace_id,
+                        flow,
+                        &request_id,
+                        setup.id(),
+                    )
+                    .await;
+                    let replayed_again = default_providers
+                        .regenerate_provider(
+                            &change_context(owner.clone(), 90, '9'),
+                            &IfMatch::any(),
+                            regen_req(),
+                        )
+                        .await
+                        .unwrap()
+                        .skip_search();
+                    assert_eq!(
+                        (replayed_again.id().clone(), replayed_again.outcome()),
+                        (replayed_id, expected_outcome),
+                        "{label}: later replay returns original result"
+                    );
+                    let after_second_replay = read_state(
+                        &default_providers,
+                        &owner,
+                        &workspace_id,
+                        flow,
+                        &request_id,
+                        setup.id(),
+                    )
+                    .await;
+                    assert_eq!(
+                        after_second_replay, after_later,
+                        "{label}: replaying older request does not reactivate older Generation"
+                    );
+                }
+            }
+        }
+    }
 }

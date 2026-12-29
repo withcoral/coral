@@ -409,7 +409,12 @@ impl Changes {
             assert_eq!(evidence.workspace().id(), &self.workspace);
             listed.push(("Workspace inspections", WORKSPACE, metadata));
         }
-        for found in module.list_organization_workspaces(owner).await.unwrap() {
+        for found in module
+            .list_organization_workspaces(owner, &coral_test_support::page_request(None, 100))
+            .await
+            .unwrap()
+            .items
+        {
             let name = if found.workspace.id() == &self.workspace {
                 WORKSPACE
             } else {
@@ -418,9 +423,14 @@ impl Changes {
             listed.push(("Organization Workspaces", name, found.metadata));
         }
         for (membership, metadata, ..) in module
-            .inspect_memberships(owner, &self.workspace)
+            .inspect_memberships(
+                owner,
+                &self.workspace,
+                &coral_test_support::page_request(None, 100),
+            )
             .await
             .unwrap()
+            .items
         {
             let name = if membership.user_id() == owner.user_id() {
                 OWNER_MEMBERSHIP
@@ -429,7 +439,16 @@ impl Changes {
             };
             listed.push(("Workspace Member inspections", name, metadata));
         }
-        for inspection in module.inspect_agents(owner, &self.workspace).await.unwrap() {
+        for inspection in module
+            .inspect_agents(
+                owner,
+                &self.workspace,
+                &coral_test_support::page_request(None, 100),
+            )
+            .await
+            .unwrap()
+            .items
+        {
             listed.push(("Agent inspections", AGENT, inspection.agent_metadata));
             listed.push((
                 "Agent inspections",
@@ -526,8 +545,8 @@ impl Changes {
                     )
                     .await?;
                 self.agent = Some((
-                    issued.agent.principal().id().clone(),
-                    issued.registration.id().clone(),
+                    issued.inspection.agent.principal().id().clone(),
+                    issued.inspection.registration.id().clone(),
                 ));
                 Ok(())
             }
@@ -942,8 +961,8 @@ async fn a_creation_and_a_rotation_return_the_version_and_the_times_they_leave()
         )
         .await
         .unwrap();
-    let agent = created.agent.principal().id().clone();
-    let registration = created.registration.id().clone();
+    let agent = created.inspection.agent.principal().id().clone();
+    let registration = created.inspection.registration.id().clone();
     // What the inspection of the Agent shows: the rows as they are.
     let shown = || async {
         let inspection = module
@@ -953,7 +972,10 @@ async fn a_creation_and_a_rotation_return_the_version_and_the_times_they_leave()
         (inspection.agent_metadata, inspection.registration_metadata)
     };
     assert_eq!(
-        (created.agent_metadata, created.registration_metadata),
+        (
+            created.inspection.agent_metadata,
+            created.inspection.registration_metadata
+        ),
         (at(1, 20), at(1, 20))
     );
     assert_eq!(shown().await, (at(1, 20), at(1, 20)));
@@ -964,7 +986,7 @@ async fn a_creation_and_a_rotation_return_the_version_and_the_times_they_leave()
             &change(owner.clone(), 30, '3'),
             workspace,
             &agent,
-            &IfMatch::version(created.agent_metadata.version),
+            &IfMatch::version(created.inspection.agent_metadata.version),
             AgentState::Disabled,
         )
         .await
@@ -987,7 +1009,7 @@ async fn a_creation_and_a_rotation_return_the_version_and_the_times_they_leave()
     };
     set_enabled(
         40,
-        IfMatch::version(created.registration_metadata.version),
+        IfMatch::version(created.inspection.registration_metadata.version),
         false,
     )
     .await
@@ -1007,7 +1029,10 @@ async fn a_creation_and_a_rotation_return_the_version_and_the_times_they_leave()
         .await
         .unwrap();
     assert_eq!(
-        (rotated.agent_metadata, rotated.registration_metadata),
+        (
+            rotated.inspection.agent_metadata,
+            rotated.inspection.registration_metadata
+        ),
         (at(2, 30), at(3, 50))
     );
     assert_eq!(shown().await, (at(2, 30), at(3, 50)));
@@ -1019,7 +1044,7 @@ async fn a_creation_and_a_rotation_return_the_version_and_the_times_they_leave()
     assert_eq!(shown().await, (at(2, 30), at(3, 50)));
     set_enabled(
         70,
-        IfMatch::version(rotated.registration_metadata.version),
+        IfMatch::version(rotated.inspection.registration_metadata.version),
         true,
     )
     .await
@@ -1208,9 +1233,14 @@ async fn an_agent_without_times_is_shown_and_another_corals_change_shows_in_its_
             .await
             .expect("inspect the Agent of an older Coral");
         let listed = module
-            .inspect_agents(&owner, workspace)
+            .inspect_agents(
+                &owner,
+                workspace,
+                &coral_test_support::page_request(None, 100),
+            )
             .await
-            .expect("list the Agent of an older Coral");
+            .expect("list the Agent of an older Coral")
+            .items;
         let [listed] = listed.as_slice() else {
             panic!("the Workspace has one Agent: {listed:?}");
         };

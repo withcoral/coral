@@ -1,5 +1,3 @@
-import { readDesktopFile } from './desktop-file'
-
 /**
  * Whether the runtime runs semantic search. Without a `search` section in
  * `desktop.json`, it does: the runtime's default.
@@ -7,14 +5,14 @@ import { readDesktopFile } from './desktop-file'
 export type Search = { semantic: boolean }
 
 /**
- * Reads the `search` section of `desktop.json`. Desktop never writes it; the
+ * Validates the `search` section of `desktop.json`. Desktop never writes it; the
  * person sets it while Coral is not running.
  *
  * Throws when the section is invalid, so that a mistake never turns semantic
  * search back on.
  */
-export async function readSearch(file: string): Promise<Search> {
-  const section = (await readDesktopFile(file)).search
+export function parseSearch(file: string, sections: Record<string, unknown>): Search {
+  const section = sections.search
   if (section === undefined) return { semantic: true }
   if (typeof section !== 'object' || section === null || Array.isArray(section))
     throw new Error(`${file}: search must be an object`)

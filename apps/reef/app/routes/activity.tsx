@@ -1,11 +1,6 @@
 import { data } from 'react-router'
 import type { Route } from './+types/activity'
-import {
-  management,
-  managementFailure,
-  privateHeaders,
-  workspaceName,
-} from '@/lib/management.server'
+import { management, managementFailure, workspaceName } from '@/lib/management.server'
 import { loadActivity } from '@/lib/activity.server'
 import { activityProviderMarks } from '@/lib/providers.server'
 import { loadActivityPage } from '@/lib/activity-page-fetch'
@@ -26,7 +21,7 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
       authorizedWorkspace(context, params.workspace),
       activityProviderMarks(api, workspaceName(params.workspace), request),
     ])
-    return data({ ...page, workspace, providerMarks }, { headers: privateHeaders })
+    return data({ ...page, workspace, providerMarks })
   } catch (error) {
     managementFailure(error)
   }

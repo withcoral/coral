@@ -1,29 +1,22 @@
-import type { ReactNode, Ref } from 'react'
+import type { Ref } from 'react'
 
-import type { ButtonSize, ButtonVariant } from '@/wax/components/button/button.css'
 import type { IconName } from '@/wax/components/icon'
 import { Tooltip, type TooltipProps } from '@/wax/components/tooltip'
 
-import { Container } from './container'
+import { Container, type ButtonBaseProps } from './container'
 import { Icon } from './icon'
-import { useCopy } from './use-copy'
+import { useCopy, type UseCopyOptions } from './use-copy'
 
-interface CopyButtonProps {
-  ariaLabel?: string
-  children?: ReactNode
-  className?: string
-  disabled?: boolean
-  /** What the failure toast tells the reader to do. */
-  failureDescription?: string
+interface CopyButtonProps
+  extends
+    Pick<ButtonBaseProps, 'ariaLabel' | 'children' | 'className' | 'disabled' | 'size' | 'variant'>,
+    UseCopyOptions {
   iconName?: IconName
-  onCopy?: () => void
   ref?: Ref<HTMLButtonElement>
-  size?: ButtonSize
   textToCopy: string
   /** Wraps the button in a tooltip with this text. */
   tooltipText?: string
   tooltipSide?: TooltipProps['side']
-  variant?: ButtonVariant
 }
 
 /**

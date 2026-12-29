@@ -251,6 +251,14 @@ async fn an_invalid_argument_names_what_to_correct() {
         ),
         (json!({ "offset": -1 }), " at `offset`: expected u32"),
         (
+            json!({ "paths": [] }),
+            " at `paths`: pass 1 to 32 call paths",
+        ),
+        (
+            json!({ "paths": vec!["coral.search"; coral_catalog::SEARCH_PATHS_MAX + 1] }),
+            " at `paths`: pass 1 to 32 call paths",
+        ),
+        (
             json!({ "paths": ["coral.getPolicy"], "types": ["Missing"] }),
             " at `types`: Type \"Missing\" is not declared by this path. Coral cannot list the \
              types it declares.",

@@ -42,7 +42,8 @@ fn error(error: &coral_usage::Error) -> Status {
 
 impl GrpcServices {
     fn usage(&self) -> Result<&coral_usage::UsageData, Status> {
-        self.usage
+        self.deps
+            .usage
             .as_ref()
             .ok_or_else(|| status::safe_status(tonic::Code::Unimplemented, "UNIMPLEMENTED"))
     }
@@ -50,7 +51,6 @@ impl GrpcServices {
 
 #[tonic::async_trait]
 impl wire::usage_data_service_server::UsageDataService for GrpcServices {
-    #[tracing::instrument(skip_all, name = "coral.private.get_usage_data")]
     async fn get_usage_data(
         &self,
         request: Request<wire::GetUsageDataRequest>,
@@ -64,7 +64,6 @@ impl wire::usage_data_service_server::UsageDataService for GrpcServices {
         Ok(Response::new(view(data)))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.set_usage_data_sharing")]
     async fn set_usage_data_sharing(
         &self,
         request: Request<wire::SetUsageDataSharingRequest>,

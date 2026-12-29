@@ -160,7 +160,7 @@ const SECTIONS: &str = "\
 - Send only the statements inside the function, with `await` and `return` at the top level. Do not wrap them in a function.
 - Call tools by the complete call path that `search` returns: `coral.providers.<name>.…`, `coral.shared.…` or `coral.private.…`.
 - Only provider tools reach the network. Coral does not paginate or retry. Concurrent calls may return HTTP 429.
-- A failed call throws `coral.ToolError`; its `status` and `data` describe the failure, its message does not.
+- A failed call throws `coral.ToolError`; its `status` and `data` describe the failure.
 - The return value is the run's final value.
 
 ## Lead
@@ -304,11 +304,11 @@ const SEARCH_PARAMETERS: &str = r#"{
       "minimum": 0
     },
     "paths": {
-      "description": "1 to 10 complete call paths whose declarations to read. Pass it without query, provider, limit and offset.",
+      "description": "1 to 32 complete call paths whose declarations to read. Pass it without query, provider, limit and offset.",
       "type": "array",
       "items": { "type": "string", "maxLength": 1024 },
       "minItems": 1,
-      "maxItems": 10
+      "maxItems": 32
     },
     "types": {
       "description": "Type names from the declaration of the one path in paths, returned whole instead of the declaration.",

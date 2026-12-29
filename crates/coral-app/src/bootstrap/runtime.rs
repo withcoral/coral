@@ -31,10 +31,15 @@ pub struct Extensions {
     /// The Secret Store kinds this binary adds to the `env` kind every build
     /// has. A store of any other kind shows as a kind the build lacks.
     pub secret_store_kinds: coral_secret_store::SecretStoreKinds,
-    /// The sign-in modes this binary adds to the `oidc` mode every build
-    /// has. A `mode` in `[auth.provider]` that names no mode refuses the start.
-    /// `oidc` is the build's own: a mode registered under that name never runs.
+    /// The sign-in modes this binary adds to the `oidc` and `built-in` modes
+    /// every build has. A `mode` in `[auth.provider]` that names no mode
+    /// refuses the start. `oidc` and `built-in` are the build's own: a mode
+    /// registered under either name never runs.
     pub sign_in_modes: coral_sign_in::SignInModes,
+    /// The provisioning modes this binary adds. Core registers none, so a
+    /// `[auth.provisioning]` section in a build that adds no matching mode
+    /// refuses the start.
+    pub provisioning_modes: coral_provisioning::ProvisioningModes,
     /// The Enterprise Features this binary contains, which Reef shows with
     /// their state. Core registers none.
     pub enterprise_features: coral_edition::EnterpriseFeatures,
@@ -58,7 +63,7 @@ pub type MigrationReport = std::sync::Arc<dyn Fn(MigrationProgress<'_>) + Send +
 /// What the launching process says about this launch.
 ///
 /// [`Launch::from_env`] reads it once at process bootstrap.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Launch {
     /// Desktop owns this launch and its local outbound defaults.
     pub desktop: bool,
@@ -94,49 +99,13 @@ pub struct Launch {
 }
 
 impl Launch {
-    /// Passes this launch to `builder`.
-    fn configure(self, builder: ServerBuilder) -> ServerBuilder {
-        let builder = builder.with_extensions(self.extensions);
-        let builder = match self.sub_agent_factory {
-            Some(factory) => builder.with_sub_agent_factory(factory),
-            None => builder,
-        };
-        let builder = match self.run_executor_program {
-            Some(program) => builder.with_run_executor_program(program),
-            None => builder,
-        };
-        let builder = match self.service_version {
-            Some(version) => builder.with_service_version(version),
-            None => builder,
-        };
-        let builder = match self.local_web_url {
-            Some(url) => builder.with_local_web_url(url),
-            None => builder,
-        };
-        let builder = match self.config_dir {
-            Some(config_dir) => builder.with_config_dir(config_dir),
-            None => builder,
-        };
-        let builder = match self.usage_environment {
-            Some(environment) => builder.with_usage_environment(environment),
-            None => builder,
-        };
-        let builder = match self.migration_report {
-            Some(report) => builder.with_migration_report(report),
-            None => builder,
-        };
-        let builder = match self.clock {
-            Some(clock) => builder.with_clock(clock),
-            None => builder,
-        };
-        if self.desktop {
-            // Desktop owns this launch default even if its operator configures sign-in.
-            builder
-                .with_desktop_launch()
-                .with_outbound_defaults(LOCAL_OUTBOUND_DEFAULTS)
-        } else {
-            builder
-        }
+    /// The one clock of this Coral Instance: the host's, unless a test
+    /// drives its own. Everything that issues or verifies a credential reads
+    /// it, so a token is dated and checked by the same clock.
+    pub(crate) fn clock(&self) -> Arc<dyn coral_db::Clock> {
+        self.clock
+            .clone()
+            .unwrap_or_else(|| Arc::new(coral_db::SystemClock))
     }
 }
 
@@ -212,8 +181,8 @@ fn cleanup_clause(cleanup: Option<&ShutdownFailures>) -> String {
 ///
 /// Returns an error when state initialization or a listener fails to start.
 pub async fn start_runtime(launch: Launch) -> Result<RunningRuntime, RuntimeError> {
-    let builder = launch
-        .configure(ServerBuilder::configured_standalone_grpc())
+    let builder = ServerBuilder::configured_standalone_grpc()
+        .with_launch(launch)
         .prepare()
         .await?;
     start_prepared(builder).await
@@ -309,6 +278,9 @@ pub struct RunningRuntime {
     mcp_http: RunningMcpHttpServer,
     lifecycle: Option<RunningLifecycleServer>,
     sign_in_mode: Option<coral_sign_in::ModeName>,
+    provisioning_mode: Option<coral_provisioning::ProvisioningModeName>,
+    #[cfg(test)]
+    invite_mode: coral_workspace::InviteMode,
 }
 
 impl RunningRuntime {
@@ -395,6 +367,25 @@ impl RunningRuntime {
         self.sign_in_mode.map(coral_sign_in::ModeName::as_str)
     }
 
+    /// The provisioning mode configured in `[auth.provisioning]`, or `None`
+    /// when inbound provisioning is not configured.
+    #[must_use]
+    pub fn provisioning_mode(&self) -> Option<&'static str> {
+        self.provisioning_mode
+            .map(coral_provisioning::ProvisioningModeName::as_str)
+    }
+
+    /// Whether a configured inbound provisioning mode is currently enabled.
+    ///
+    /// Queried live on every call (never cached at startup). Returns `false`
+    /// when `[auth.provisioning]` is not configured.
+    #[must_use]
+    pub fn is_provisioning_enabled(&self) -> bool {
+        self.auth_support
+            .as_ref()
+            .is_some_and(RunningCoralAuthorizationServer::is_provisioning_enabled)
+    }
+
     /// The state of the search model's files. `None` when `[search]
     /// semantic_search_enabled` is off: then nothing looks for the files
     /// and nothing downloads them.
@@ -448,7 +439,12 @@ impl RunningRuntime {
                 mcp_http,
                 lifecycle,
                 sign_in_mode: _,
+                provisioning_mode: _,
+                #[cfg(test)]
+                invite_mode,
             } = self;
+            #[cfg(test)]
+            let _ = invite_mode;
             grpc.drain_runs().await;
             shutdown_components(grpc, auth_support, Some(mcp_http), lifecycle)
                 .await
@@ -491,6 +487,9 @@ async fn start_inner(builder: PreparedServerBuilder) -> Result<RunningRuntime, R
     let sign_in_mode = session_auth
         .as_ref()
         .map(super::server_config::SessionAuthSettings::sign_in_mode);
+    let provisioning_mode = session_auth
+        .as_ref()
+        .and_then(super::server_config::SessionAuthSettings::provisioning_mode);
 
     // The `Engine` first, then each listener over it.
     let Composition {
@@ -503,6 +502,8 @@ async fn start_inner(builder: PreparedServerBuilder) -> Result<RunningRuntime, R
         .compose(session_auth)
         .await
         .map_err(RuntimeError::StartGrpc)?;
+    #[cfg(test)]
+    let invite_mode = private_listeners.invite_mode;
     let grpc = private_listeners
         .serve(engine)
         .await
@@ -560,6 +561,9 @@ async fn start_inner(builder: PreparedServerBuilder) -> Result<RunningRuntime, R
         mcp_http,
         lifecycle,
         sign_in_mode,
+        provisioning_mode,
+        #[cfg(test)]
+        invite_mode,
     })
 }
 

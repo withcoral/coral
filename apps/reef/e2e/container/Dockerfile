@@ -33,6 +33,10 @@ RUN --mount=type=cache,target=/root/.npm \
       && cp "$zip" "/root/.cache/electron/$(basename "$(dirname "$zip")")/"; \
     done
 WORKDIR /workspace
+COPY crates/coral-grpc/proto crates/coral-grpc/proto
+COPY apps/reef apps/reef
+RUN npm run build --prefix apps/reef \
+ && npm run e2e:proto:gen --prefix apps/reef
 COPY . .
 ARG TARGETARCH
 ARG CORAL_GIT_SHA

@@ -79,7 +79,7 @@ async fn rejected_regeneration(change: InterveningChange) {
         .unwrap();
     let tool_key = ToolKey::parse("getForecast").unwrap();
     let original_tool = default_providers
-        .inspect_tool(
+        .materialized_tool(
             &fixture.owner,
             &fixture.workspace_id,
             &fixture.provider_id,
@@ -198,7 +198,7 @@ async fn rejected_regeneration(change: InterveningChange) {
     );
     assert_eq!(
         providers
-            .inspect_tool(
+            .materialized_tool(
                 &inspector,
                 &fixture.workspace_id,
                 &fixture.provider_id,
@@ -210,7 +210,7 @@ async fn rejected_regeneration(change: InterveningChange) {
     );
     assert_eq!(
         providers
-            .inspect_providers(&inspector, &fixture.workspace_id)
+            .listed_providers(&inspector, &fixture.workspace_id)
             .await
             .unwrap()
             .iter()

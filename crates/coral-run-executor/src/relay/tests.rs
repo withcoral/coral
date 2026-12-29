@@ -21,7 +21,7 @@ use crate::pull::tests::{
     answer, busy_stream as open_busy, compile_42, compiled, dialed_stream as open, fill_compile,
     in_line, next_compile, up,
 };
-use crate::relay_repository::{Take, count, take_oldest};
+use crate::relay_repository::{Take, count, stamps, take_oldest};
 use crate::{CompileError, CompilerClient, PullStreamCompiler, PullStreams, Unavailable};
 
 /// One Coral Instance: its pull streams, its compiler client, and its
@@ -221,6 +221,9 @@ async fn a_row_nobody_serves_fails_at_the_requesters_bound_and_is_gone() {
     let request = tracing::info_span!("a request whose row nobody serves");
     let call = compiling_under(request, &requester.compiler, Duration::from_secs(2));
     rows_reach(&database.database(), 1).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(2)).await;
+    tokio::time::resume();
     assert_eq!(
         call.await.unwrap(),
         Err(CompileError::Unavailable(Unavailable::NoCompiler))
@@ -260,6 +263,9 @@ async fn a_row_served_whose_compile_runs_out_of_time_fails_as_timed_out_and_is_g
         matches!(sent, Ok(Some(Ok(_)))),
         "the call went down the stream"
     );
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(2)).await;
+    tokio::time::resume();
     assert_eq!(call.await.unwrap(), Err(CompileError::TimedOut));
     assert_eq!(
         count(&database.database()).await.unwrap(),
@@ -270,39 +276,6 @@ async fn a_row_served_whose_compile_runs_out_of_time_fails_as_timed_out_and_is_g
     assert_eq!(
         run_executor_fields(&span),
         [None, None, Some("true".into())]
-    );
-}
-
-#[tokio::test]
-async fn a_row_whose_taker_stopped_fails_as_a_stopped_compiler_and_is_gone() {
-    let database = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
-    // No stream with room anywhere, so only the stopped taker takes it.
-    let (requester, [_server]) = instances(&database).await;
-    let call = compiling(&requester.compiler, Duration::from_secs(3));
-    rows_reach(&database.database(), 1).await;
-
-    // Simulates a taker that stops after it takes the row: the test takes
-    // it directly and never answers.
-    let db = database.database();
-    let mut transaction = db.begin().await.unwrap();
-    let take = Take {
-        taker: "stopped",
-        deadline_after: coral_db::UnixNanos::new(0),
-        from: None,
-    };
-    let taken = take_oldest(&mut transaction, take).await.unwrap();
-    transaction.commit().await.unwrap();
-    assert!(taken.is_some(), "the row is taken");
-
-    assert_eq!(
-        call.await.unwrap(),
-        Err(CompileError::Unavailable(Unavailable::Stopped)),
-        "not a compile timeout: nothing compiled it"
-    );
-    assert_eq!(
-        count(&database.database()).await.unwrap(),
-        0,
-        "the row is gone"
     );
 }
 
@@ -488,5 +461,111 @@ async fn a_relayed_call_waits_in_line_with_the_callers_where_it_is_served() {
         held,
         Ok(true),
         "the answer frees the unit for the caller there"
+    );
+}
+
+// Catches: `CompileRelay` stamping or judging relayed compile rows with the
+// host's wall clock instead of its injected `coral_db::Clock`.
+#[tokio::test]
+async fn compile_relay_dates_relayed_rows_on_its_injected_clock() {
+    let database = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let start_at = coral_db::UnixNanos::new(978_307_200_000_000_000);
+    let clock = Arc::new(coral_test_support::ManualClock::starting_at(start_at));
+    let requester_streams = PullStreams::default();
+    let requester = PullStreamCompiler::relayed(
+        requester_streams,
+        None,
+        CompileRelay::new(database.database(), "requester").with_clock(clock.clone()),
+    );
+    let server_streams = PullStreams::default();
+    let server_relay = CompileRelay::new(database.database(), "server").with_clock(clock);
+    let pickup = tokio::spawn(server_relay.serve(server_streams.clone()));
+    let (stream, mut sent) = open_busy(&server_streams);
+
+    let budget = Duration::from_secs(5);
+    let call = compiling(&requester, budget);
+    rows_reach(&database.database(), 1).await;
+    let recorded = stamps(&database.database()).await.unwrap();
+    let [(created_at, deadline)] = recorded.as_slice() else {
+        panic!("expected one waiting compile row, got {recorded:?}");
+    };
+    assert_eq!(*created_at, start_at);
+    assert!(
+        *deadline > start_at && *deadline <= start_at.saturating_add(budget),
+        "{deadline:?}"
+    );
+
+    server_streams.let_go(stream);
+    answer(&server_streams, stream, &mut sent).await;
+    assert_eq!(call.await.unwrap().as_deref(), Ok("42"));
+    pickup.abort();
+}
+
+#[tokio::test]
+async fn a_row_whose_taker_stopped_fails_as_a_stopped_compiler_and_is_gone() {
+    let database = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let requester = instance(database.database(), "requester");
+
+    // Generous headroom so database insert, observe, and claim always complete
+    // before UNTAKEN_RESERVE (100 ms); once the requester has observed the
+    // committed take, advance Tokio time past the deadline explicitly.
+    let call = compiling(&requester.compiler, Duration::from_secs(30));
+    rows_reach(&database.database(), 1).await;
+
+    let db = database.database();
+    let mut tx = db.begin().await.unwrap();
+    let taken = take_oldest(
+        &mut tx,
+        Take {
+            taker: "stopped",
+            deadline_after: coral_db::UnixNanos::new(0),
+            from: None,
+        },
+    )
+    .await
+    .unwrap();
+    let before_commit = database.statements_sent();
+    tx.commit().await.unwrap();
+    assert!(taken.is_some(), "the simulated taker claimed the row");
+
+    // Wait for the requester to start a post-commit status read (woken by
+    // `take_oldest`'s change signal), then advance one LOOK_AGAIN tick and
+    // observe a subsequent status read so we know the first read completed and
+    // recorded `taken = true` before advancing past `taken_until`.
+    let wait_for_read = |baseline: u64| {
+        let database = &database;
+        async move {
+            while database.statements_sent() <= baseline {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), wait_for_read(before_commit))
+        .await
+        .expect("requester wakes after take commit");
+    let after_first_read = database.statements_sent();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while database.statements_sent() <= after_first_read {
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_millis(1_100)).await;
+            tokio::time::resume();
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("requester completes post-take status read and re-enters wait");
+
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(30)).await;
+    tokio::time::resume();
+
+    assert_eq!(
+        call.await.unwrap(),
+        Err(CompileError::Unavailable(Unavailable::Stopped))
+    );
+    assert_eq!(
+        count(&database.database()).await.unwrap(),
+        0,
+        "the requester deletes its row"
     );
 }

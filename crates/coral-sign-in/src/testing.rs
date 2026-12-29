@@ -62,18 +62,21 @@ struct Settings {
     refuse: bool,
     #[serde(default)]
     first_owner: Option<String>,
-    #[serde(default)]
-    same_site: TestSameSite,
+    #[serde(default, deserialize_with = "deserialize_same_site")]
+    same_site: SameSite,
     #[serde(default)]
     hide_static_assets: bool,
 }
 
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum TestSameSite {
-    #[default]
-    Lax,
-    None,
+fn deserialize_same_site<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<SameSite, D::Error> {
+    let value = String::deserialize(deserializer)?;
+    match value.as_str() {
+        "lax" => Ok(SameSite::Lax),
+        "none" => Ok(SameSite::None),
+        _ => Err(serde::de::Error::custom("must be `lax` or `none`")),
+    }
 }
 
 struct TestMode {
@@ -105,10 +108,7 @@ impl SignInModeFactory for TestModeFactory {
             sign_in_url,
             refuse: settings.refuse,
             first_owner: settings.first_owner,
-            same_site: match settings.same_site {
-                TestSameSite::Lax => SameSite::Lax,
-                TestSameSite::None => SameSite::None,
-            },
+            same_site: settings.same_site,
             hide_static_assets: settings.hide_static_assets,
             coral_url: environment.coral_url.clone(),
         }))

@@ -51,14 +51,6 @@ impl DeclarationPath {
         self.append(&suffix)
     }
 
-    /// Appends one TypeScript numeric-literal property.
-    #[must_use]
-    pub fn numeric_property(&self, literal: &str) -> Option<Self> {
-        valid_numeric_literal(literal)
-            .then(|| format!("[{literal}]"))
-            .and_then(|suffix| self.append(&suffix))
-    }
-
     /// Appends a readable index-signature segment.
     #[must_use]
     pub fn index(&self) -> Option<Self> {

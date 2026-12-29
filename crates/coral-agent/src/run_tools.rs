@@ -132,7 +132,7 @@ impl RunTools {
         started
             .unwrap_or_else(PoisonError::into_inner)
             .push(accepted.run_id().clone());
-        // The record that keeps this Run's Program from calling the agent.
+        // A previous-release Instance's guard still reads this record during a rolling upgrade.
         let (workspace_id, task_id) = (&caller.workspace_id, &caller.task_id);
         let run = repository::insert_sub_agent_run(
             &self.database,
@@ -362,18 +362,20 @@ impl Failure {
 /// failures a model can act on, and one general message for the rest.
 pub(crate) fn task_failure(error: coral_task::Error) -> Failure {
     use coral_task::Error;
+    if let Some(refusal) = error.workspace_refusal() {
+        return refusal_failure(refusal);
+    }
     match error {
-        Error::InvalidInput(message) => Failure::shown("invalid_input", message),
+        Error::InvalidInput(message)
+        | Error::Workspace(coral_workspace::Error::InvalidInput(message)) => {
+            Failure::shown("invalid_input", message)
+        }
         Error::TaskNotFound => Failure::shown("task_not_found", "Task was not found."),
         Error::TaskClosed => Failure::shown(
             "task_closed",
             "The Task has ended and runs no more Programs.",
         ),
-        Error::WorkspaceNotFound => refusal_failure(AuthorityRefusal::WorkspaceNotFound),
         Error::PermissionDenied(_) => refusal_failure(AuthorityRefusal::PermissionDenied),
-        Error::Workspace(error) => error
-            .refusal()
-            .map_or_else(Failure::internal, refusal_failure),
         Error::Search(error) => safe_or_internal(error.safe_rejection()),
         Error::Tools(error) => safe_or_internal(error.safe_rejection()),
         Error::Run(error) => run_failure(error),

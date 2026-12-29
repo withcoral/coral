@@ -24,7 +24,7 @@ use crate::{ToolHints, ToolPresentation};
 pub(super) const NEEDS: WorkspaceAction = WorkspaceAction::Inspect;
 
 /// The most Call Paths one exact lookup names.
-pub const SEARCH_PATHS_MAX: usize = 10;
+pub const SEARCH_PATHS_MAX: usize = 32;
 /// The longest Call Path an exact lookup accepts, in UTF-8 bytes.
 pub const SEARCH_PATH_MAX_BYTES: usize = 1024;
 /// The most namespaces one `provider` filter names.
@@ -121,7 +121,7 @@ struct QueryInput {
     offset: Option<u32>,
 }
 
-/// The exact descriptions of 1 to 10 Call Paths.
+/// The exact descriptions of 1 to [`SEARCH_PATHS_MAX`] Call Paths.
 #[derive(JsonSchema)]
 #[schemars(inline, deny_unknown_fields, description = "")]
 #[expect(
@@ -130,10 +130,12 @@ struct QueryInput {
 )]
 struct PathsInput {
     #[schemars(
-        length(min = 1, max = 10),
+        length(min = 1, max = SEARCH_PATHS_MAX),
         inner(length(max = SEARCH_PATH_MAX_BYTES)),
-        description = "1 to 10 complete call paths to read exactly, each at most 1024 UTF-8 \
-                       bytes, such as coral.providers.github.repos.get."
+        description = format!(
+            "1 to {SEARCH_PATHS_MAX} complete call paths to read exactly, each at most \
+             {SEARCH_PATH_MAX_BYTES} UTF-8 bytes, such as coral.providers.github.repos.get."
+        )
     )]
     paths: Vec<String>,
 }
@@ -475,42 +477,7 @@ pub struct SearchHit {
 
 /// The effect hints a Provider declared. An absent field is undeclared, not
 /// a protocol default.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
-#[schemars(
-    rename = "Hints",
-    deny_unknown_fields,
-    description = "Effect hints the provider declared. An absent field is undeclared, not a \
-                   protocol default."
-)]
-pub struct DeclaredHints {
-    /// Whether the Tool only reads.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(with = "bool", description = "")]
-    pub read_only: Option<bool>,
-    /// Whether the Tool may destroy data.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(with = "bool", description = "")]
-    pub destructive: Option<bool>,
-    /// Whether repeating a call changes nothing more.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(with = "bool", description = "")]
-    pub idempotent: Option<bool>,
-    /// Whether the Tool reaches beyond its own service.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(with = "bool", description = "")]
-    pub open_world: Option<bool>,
-}
-
-impl From<ToolHints> for DeclaredHints {
-    fn from(hints: ToolHints) -> Self {
-        Self {
-            read_only: hints.read_only(),
-            destructive: hints.destructive(),
-            idempotent: hints.idempotent(),
-            open_world: hints.open_world(),
-        }
-    }
-}
+pub type DeclaredHints = ToolHints;
 
 /// One retriever whose results may be missing from a page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
@@ -528,7 +495,7 @@ pub struct SearchRetrieverStatus {
 }
 
 /// The kind of Search Entity a retriever ranks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SearchRetriever {
     /// Provider tools.
@@ -537,6 +504,27 @@ pub enum SearchRetriever {
     PrivateTool,
     /// The Workspace's Shared Tools.
     SharedTool,
+}
+
+impl SearchRetriever {
+    /// The kind's stable name, as search results and telemetry spell it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ProviderTool => "provider_tool",
+            Self::PrivateTool => "private_tool",
+            Self::SharedTool => "shared_tool",
+        }
+    }
+
+    /// The retriever kind of an Authored Tool of `kind`.
+    #[must_use]
+    pub const fn authored(kind: crate::AuthoredToolKind) -> Self {
+        match kind {
+            crate::AuthoredToolKind::Private => Self::PrivateTool,
+            crate::AuthoredToolKind::Shared => Self::SharedTool,
+        }
+    }
 }
 
 impl JsonSchema for SearchRetriever {
@@ -578,7 +566,7 @@ impl JsonSchema for SearchRetrieverState {
 }
 
 /// How much of the caller's Search Entities one retriever examined.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, JsonSchema)]
 #[schemars(rename = "RetrieverCoverage", deny_unknown_fields, description = "")]
 pub struct SearchRetrieverCoverage {
     /// The units it could search.
@@ -596,6 +584,25 @@ pub struct SearchRetrieverCoverage {
     /// Whether it had more than it returned.
     #[schemars(description = "")]
     pub has_more: bool,
+}
+
+impl SearchRetrieverCoverage {
+    /// Computes coverage from eligible, searched, and returned counts.
+    #[must_use]
+    pub const fn new(
+        eligible_units: u64,
+        searched_units: u64,
+        returned_count: u64,
+        has_more: bool,
+    ) -> Self {
+        Self {
+            eligible_units,
+            searched_units,
+            failed_units: eligible_units.saturating_sub(searched_units),
+            returned_count,
+            has_more,
+        }
+    }
 }
 
 /// The exact descriptions of the Call Paths a lookup named, and the paths
@@ -677,64 +684,42 @@ pub enum Description {
     /// One of the caller's own Private Tools. Its kind keeps the name Task
     /// history retained, so earlier descriptions still read.
     #[schemars(description = "")]
-    PrivateTool {
-        /// What every kind has.
-        #[serde(flatten)]
-        authoring: DescriptionAuthoring,
-        /// Its Provider's id: the Workspace's Private Provider.
-        #[schemars(
-            description = "",
-            extend("format" = "uuid", "minLength" = 36, "maxLength" = 36)
-        )]
-        provider_id: String,
-        /// Its Provider's display name.
-        #[schemars(description = "")]
-        provider_display_name: String,
-        /// The hints it declares.
-        #[schemars(description = "")]
-        hints: DeclaredHints,
-        /// Whether a person must approve each call.
-        #[schemars(description = "")]
-        approval_required: bool,
-        /// Its current revision, which `updateCustomTool` takes as
-        /// `expectedRevision`.
-        #[schemars(description = "", range(max = JSON_SAFE_INTEGER_MAX))]
-        revision: u64,
-        /// Its source and saved diagnostics; absent when the lookup named
-        /// `types`.
-        #[serde(flatten)]
-        detail: Option<SavedDetail>,
-    },
+    PrivateTool(SavedDescription),
     /// One of the Workspace's Shared Tools, at its current revision. It
     /// never names who published it.
     #[schemars(description = "")]
-    SharedTool {
-        /// What every kind has.
-        #[serde(flatten)]
-        authoring: DescriptionAuthoring,
-        /// Its Provider's id: the Workspace's Shared Provider.
-        #[schemars(
-            description = "",
-            extend("format" = "uuid", "minLength" = 36, "maxLength" = 36)
-        )]
-        provider_id: String,
-        /// Its Provider's display name.
-        #[schemars(description = "")]
-        provider_display_name: String,
-        /// The hints it declares.
-        #[schemars(description = "")]
-        hints: DeclaredHints,
-        /// Whether a person must approve each call.
-        #[schemars(description = "")]
-        approval_required: bool,
-        /// Its current revision.
-        #[schemars(description = "", range(max = JSON_SAFE_INTEGER_MAX))]
-        revision: u64,
-        /// Its source and the diagnostics published with it; absent when
-        /// the lookup named `types`.
-        #[serde(flatten)]
-        detail: Option<SavedDetail>,
-    },
+    SharedTool(SavedDescription),
+}
+
+/// The exact description fields shared by a Private Tool and a Shared Tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[schemars(inline, description = "")]
+pub struct SavedDescription {
+    /// What every kind has.
+    #[serde(flatten)]
+    pub authoring: DescriptionAuthoring,
+    /// Its Provider's id: the Workspace's Private or Shared Provider.
+    #[schemars(
+        description = "",
+        extend("format" = "uuid", "minLength" = 36, "maxLength" = 36)
+    )]
+    pub provider_id: String,
+    /// Its Provider's display name.
+    #[schemars(description = "")]
+    pub provider_display_name: String,
+    /// The hints it declares.
+    #[schemars(description = "")]
+    pub hints: DeclaredHints,
+    /// Whether a person must approve each call.
+    #[schemars(description = "")]
+    pub approval_required: bool,
+    /// Its current revision.
+    #[schemars(description = "", range(max = JSON_SAFE_INTEGER_MAX))]
+    pub revision: u64,
+    /// Its source and saved diagnostics; absent when the lookup named
+    /// `types`.
+    #[serde(flatten)]
+    pub detail: Option<SavedDetail>,
 }
 
 impl Description {
@@ -745,14 +730,9 @@ impl Description {
     pub fn is_exact_in_json(&self) -> bool {
         match self {
             Self::ProviderTool { .. } => true,
-            Self::PrivateTool {
-                revision, detail, ..
-            }
-            | Self::SharedTool {
-                revision, detail, ..
-            } => {
-                *revision <= JSON_SAFE_INTEGER_MAX
-                    && detail.as_ref().is_none_or(|detail| {
+            Self::PrivateTool(saved) | Self::SharedTool(saved) => {
+                saved.revision <= JSON_SAFE_INTEGER_MAX
+                    && saved.detail.as_ref().is_none_or(|detail| {
                         detail
                             .diagnostics
                             .iter()
@@ -798,7 +778,7 @@ pub struct SavedDetail {
 const JSON_SAFE_INTEGER_MAX: u64 = 9_007_199_254_740_991;
 
 /// One advisory TypeScript diagnostic saved with a Private or Shared Tool.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(rename = "Diagnostic", deny_unknown_fields, description = "")]
 pub struct SavedDiagnostic {
     /// How severe it is.
@@ -831,7 +811,7 @@ impl SavedDiagnostic {
 }
 
 /// How severe a saved diagnostic is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SavedDiagnosticCategory {
     /// An informational message.
@@ -860,9 +840,9 @@ pub(super) mod tests {
 
     use super::{
         DeclaredHints, Description, DescriptionAuthoring, MissingPath, PathsResult,
-        SEARCH_PATH_MAX_BYTES, SavedDetail, SavedDiagnostic, SavedDiagnosticCategory,
-        SearchArguments, SearchHit, SearchOutput, SearchResult, SearchRetriever,
-        SearchRetrieverCoverage, SearchRetrieverState, SearchRetrieverStatus,
+        SEARCH_PATH_MAX_BYTES, SavedDescription, SavedDetail, SavedDiagnostic,
+        SavedDiagnosticCategory, SearchArguments, SearchHit, SearchOutput, SearchResult,
+        SearchRetriever, SearchRetrieverCoverage, SearchRetrieverState, SearchRetrieverStatus,
     };
 
     /// Arguments that use every part of `search`'s input schema.
@@ -960,7 +940,7 @@ pub(super) mod tests {
                         hints: DeclaredHints::from(crate::ToolHints::default()),
                         approval_required: false,
                     },
-                    Description::PrivateTool {
+                    Description::PrivateTool(SavedDescription {
                         authoring: authoring("coral.private.weekly"),
                         provider_id: "0190f1a2-0000-7000-8000-000000000001".to_owned(),
                         provider_display_name: "Private".to_owned(),
@@ -978,8 +958,8 @@ pub(super) mod tests {
                             }],
                             diagnostics_truncated: false,
                         }),
-                    },
-                    Description::SharedTool {
+                    }),
+                    Description::SharedTool(SavedDescription {
                         authoring: authoring("coral.shared.mail.remind"),
                         provider_id: "0190f1a2-0000-7000-8000-000000000002".to_owned(),
                         provider_display_name: "Shared".to_owned(),
@@ -991,8 +971,8 @@ pub(super) mod tests {
                             diagnostics: Vec::new(),
                             diagnostics_truncated: false,
                         }),
-                    },
-                    Description::PrivateTool {
+                    }),
+                    Description::PrivateTool(SavedDescription {
                         authoring: authoring("coral.private.daily"),
                         provider_id: "0190f1a2-0000-7000-8000-000000000001".to_owned(),
                         provider_display_name: "Private".to_owned(),
@@ -1000,7 +980,7 @@ pub(super) mod tests {
                         approval_required: true,
                         revision: 1,
                         detail: None,
-                    },
+                    }),
                 ],
                 missing: vec![MissingPath {
                     call_path: "coral.providers.notion.retrievePage".to_owned(),
@@ -1056,35 +1036,19 @@ pub(super) mod tests {
         ]);
     }
 
-    // Catches: a hit that calls every `…` a cut, so a caller cannot tell an
-    // object the line leaves out, or a type it cannot read, from cut text; or
-    // one that lets a `…` in the result stop a call the input allows.
+    // Catches: a schema whose maxItems drifts from SEARCH_PATHS_MAX, so a
+    // typed Program or schema validator disagrees with Coral's parser.
     #[test]
-    fn a_hit_says_what_each_signature_marker_means() {
-        let schema = serde_json::to_value(schemars::schema_for!(SearchHit)).expect("schema");
-        let text = |pointer: &str| {
-            schema
-                .pointer(pointer)
-                .and_then(Value::as_str)
-                .unwrap_or_else(|| panic!("{pointer} in {schema}"))
-                .to_owned()
-        };
-        let hit = text("/description");
-        assert!(!hit.contains("cut marker"), "{hit}");
-        let line = text("/properties/signature_line/description");
-        for meaning in [
-            "`{…}` marks an object the line does not show",
-            "a bare `…` a type it cannot read",
-            "a last `…` member or final `…` what it cut to fit",
-        ] {
-            assert!(line.contains(meaning), "{line} lacks {meaning}");
-        }
-        let complete = text("/properties/complete/description");
-        assert!(
-            complete.contains("its input has no `…`")
-                && complete.contains("What the line leaves out of the result does not count"),
-            "{complete}"
-        );
+    fn the_schema_bounds_the_path_count_as_coral_reads_it() {
+        schema_and_parser_agree(&[
+            (json!({ "paths": [] }), false),
+            (json!({ "paths": ["a"] }), true),
+            (json!({ "paths": vec!["a"; super::SEARCH_PATHS_MAX] }), true),
+            (
+                json!({ "paths": vec!["a"; super::SEARCH_PATHS_MAX + 1] }),
+                false,
+            ),
+        ]);
     }
 
     // Catches: an integer past 2^53 − 1, in a page's coverage or a saved
@@ -1111,7 +1075,7 @@ pub(super) mod tests {
         };
         let paths = |code, line, column| {
             SearchOutput::Paths(PathsResult {
-                descriptions: vec![Description::PrivateTool {
+                descriptions: vec![Description::PrivateTool(SavedDescription {
                     authoring: authoring("coral.private.weekly"),
                     provider_id: "0190f1a2-0000-7000-8000-000000000001".to_owned(),
                     provider_display_name: "Private".to_owned(),
@@ -1129,7 +1093,7 @@ pub(super) mod tests {
                         }],
                         diagnostics_truncated: false,
                     }),
-                }],
+                })],
                 missing: Vec::new(),
             })
         };

@@ -5,13 +5,17 @@
 //! one also finds a User there. The store for User Identifiers finds every User
 //! at sign-in in this release.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use coral_db::{QueryExecutor, RowLock, Transaction};
-use sea_query::{ColumnRef, Expr, ExprTrait as _, Iden, Query, UnionType};
+use coral_db::{QueryExecutor, RowLock, Transaction, UnixNanos};
+use sea_query::{Alias, ColumnRef, Expr, ExprTrait as _, Iden, JoinType, Query, UnionType};
 
-use crate::user_identifiers::repository::UserIdentifiers;
-use crate::{Error, UpstreamLogin, UserId};
+use crate::user_identifiers::repository::{
+    DIRECTORY_KIND_NAMES, SIGN_IN_KIND_NAMES, UserIdentifiers,
+    unicode_case_insensitive_candidate_expr,
+};
+use crate::user_identifiers::{SignInIdentifierMatch, UserIdentifierKind};
+use crate::{DirectoryUserFilter, Error, UpstreamLogin, UserId};
 
 #[derive(sqlx::FromRow)]
 struct UserIdRow {
@@ -30,10 +34,10 @@ struct UpstreamSubjectRow {
 }
 
 /// The identity provider's issuer and Subject stored on a User's `users` row.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct UpstreamSubject {
-    pub(crate) issuer: String,
-    pub(crate) subject: String,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct UpstreamSubject<S = String> {
+    pub(crate) issuer: S,
+    pub(crate) subject: S,
 }
 
 /// What `users` holds for a User's upstream issuer and Subject.
@@ -60,8 +64,8 @@ enum Users {
     LastLoginAtUnixNanos,
 }
 
-/// The User whose `users.subject` is `subject` and who holds no User
-/// Identifier in the store.
+/// The User whose `users.subject` is `subject` and who holds no sign-in
+/// identifier (`subject` or `name_id`) in the store.
 pub(super) async fn find_unlinked_subject(
     transaction: &mut Transaction<'_>,
     subject: &str,
@@ -72,7 +76,7 @@ pub(super) async fn find_unlinked_subject(
                 .column(Users::UserId)
                 .from(Users::Table)
                 .and_where(Expr::col(Users::Subject).eq(subject))
-                .and_where(no_stored_identifier((Users::Table, Users::UserId)))
+                .and_where(no_stored_sign_in_identifier((Users::Table, Users::UserId)))
                 .to_owned(),
         )
         .await?;
@@ -84,6 +88,57 @@ pub(super) async fn find_unlinked_subject(
         })
     })
     .transpose()
+}
+
+#[derive(sqlx::FromRow)]
+struct UserSubjectRow {
+    user_id: String,
+    subject: String,
+}
+
+/// Every User whose legacy `users.subject` matches `subject` under Rust
+/// Unicode `str::to_lowercase()` and who holds no sign-in identifier
+/// (`subject` or `name_id`) in `user_identifiers`.
+pub(super) async fn find_unlinked_subject_candidates(
+    transaction: &mut Transaction<'_>,
+    subject: &str,
+) -> Result<Vec<SignInIdentifierMatch>, Error> {
+    let target_lower = subject.to_lowercase();
+    let system = transaction.system();
+    let rows: Vec<UserSubjectRow> = transaction
+        .fetch_all(
+            Query::select()
+                .columns([Users::UserId, Users::Subject])
+                .from(Users::Table)
+                .and_where(Expr::col(Users::Subject).is_not_null())
+                .and_where(no_stored_sign_in_identifier((Users::Table, Users::UserId)))
+                .and_where(unicode_case_insensitive_candidate_expr(
+                    system,
+                    Expr::col(Users::Subject),
+                    &target_lower,
+                ))
+                .order_by_expr(
+                    coral_db::text_key_order(system, Users::UserId),
+                    sea_query::Order::Asc,
+                )
+                .to_owned(),
+        )
+        .await?;
+    let mut matches = Vec::new();
+    for row in rows {
+        if row.subject.to_lowercase() == target_lower {
+            let user_id = UserId::parse(&row.user_id).map_err(|_error| {
+                Error::CorruptData(
+                    "authentication directory row has invalid Coral User identity".into(),
+                )
+            })?;
+            matches.push(SignInIdentifierMatch {
+                user_id,
+                value: row.subject,
+            });
+        }
+    }
+    Ok(matches)
 }
 
 /// Adds the `users` row of a new User, with the issuer and the Subject that
@@ -107,7 +162,7 @@ pub(super) async fn insert_user(
     Ok(())
 }
 
-pub(super) async fn insert_user_columns(
+pub(crate) async fn insert_user_columns(
     transaction: &mut Transaction<'_>,
     user_id: &UserId,
     issuer: Option<&str>,
@@ -141,18 +196,12 @@ pub(super) async fn insert_user_columns(
     Ok(())
 }
 
-/// OIDC `(issuer, subject)` columns written when binding an unjoined `users` row.
-pub(super) struct OidcSubjectColumns<'a> {
-    pub(super) issuer: &'a str,
-    pub(super) subject: &'a str,
-}
-
 /// Records `oidc_subject` and `display_name` on an unjoined `users` row when
 /// an upstream identity is bound to it.
 pub(super) async fn bind_unjoined_user_columns(
     transaction: &mut Transaction<'_>,
     user_id: &UserId,
-    oidc_subject: Option<OidcSubjectColumns<'_>>,
+    oidc_subject: Option<UpstreamSubject<&str>>,
     display_name: Option<&str>,
 ) -> Result<(), Error> {
     if oidc_subject.is_none() && display_name.is_none() {
@@ -164,7 +213,7 @@ pub(super) async fn bind_unjoined_user_columns(
         .and_where(Expr::col(Users::UserId).eq(user_id.as_str()))
         .and_where(Expr::col(Users::Issuer).is_null())
         .and_where(Expr::col(Users::Subject).is_null());
-    if let Some(OidcSubjectColumns { issuer, subject }) = oidc_subject {
+    if let Some(UpstreamSubject { issuer, subject }) = oidc_subject {
         update.values([
             (Users::Issuer, Expr::val(Some(issuer.to_string()))),
             (Users::Subject, Expr::val(Some(subject.to_string()))),
@@ -192,58 +241,73 @@ pub(crate) async fn fetch_user_id_set(
         .collect()
 }
 
-fn no_stored_identifier(user: impl sea_query::IntoColumnRef) -> Expr {
+fn has_stored_sign_in_identifier_expr(member_user_id: Expr) -> Expr {
     Expr::exists(
         Query::select()
             .expr(Expr::val(1_i64))
             .from(UserIdentifiers::Table)
-            .and_where(Expr::col((UserIdentifiers::Table, UserIdentifiers::UserId)).equals(user))
+            .and_where(
+                Expr::col((UserIdentifiers::Table, UserIdentifiers::UserId)).eq(member_user_id),
+            )
+            .and_where(
+                Expr::col((UserIdentifiers::Table, UserIdentifiers::Kind))
+                    .is_in(SIGN_IN_KIND_NAMES),
+            )
             .to_owned(),
     )
-    .not()
 }
 
-/// Restricts `query` to rows whose `user` holds neither a User Identifier in
-/// `user_identifiers` nor a legacy Subject on `users.subject`.
+fn no_stored_sign_in_identifier(user: impl sea_query::IntoColumnRef) -> Expr {
+    has_stored_sign_in_identifier_expr(Expr::col(user)).not()
+}
+
+/// SQL predicate: whether `member_user_id` holds an Identity Provider sign-in
+/// identifier (`subject` or `name_id`) in `user_identifiers`, or a legacy OIDC
+/// Subject on `users.subject`.
+fn has_sign_in_identifier_expr(member_user_id: Expr) -> Expr {
+    let in_store = has_stored_sign_in_identifier_expr(member_user_id.clone());
+    let on_users = Expr::exists(
+        Query::select()
+            .expr(Expr::val(1_i64))
+            .from(Users::Table)
+            .and_where(Expr::col((Users::Table, Users::UserId)).eq(member_user_id))
+            .and_where(Expr::col((Users::Table, Users::Subject)).is_not_null())
+            .to_owned(),
+    );
+    in_store.or(on_users)
+}
+
+/// Restricts `query` to rows whose `user` holds neither an Identity Provider
+/// sign-in identifier (`subject` or `name_id`) in `user_identifiers` nor a
+/// legacy Subject on `users.subject`. Directory identifiers alone do not
+/// exclude a User.
 pub(crate) fn restrict_without_upstream_identity(
     query: &mut sea_query::SelectStatement,
     user: ColumnRef,
 ) {
-    query
-        .and_where(no_stored_identifier(user.clone()))
-        .and_where(
-            Expr::exists(
-                Query::select()
-                    .expr(Expr::val(1_i64))
-                    .from(Users::Table)
-                    .and_where(Expr::col((Users::Table, Users::UserId)).equals(user))
-                    .and_where(Expr::col((Users::Table, Users::Subject)).is_not_null())
-                    .to_owned(),
-            )
-            .not(),
-        );
+    query.and_where(has_sign_in_identifier_expr(Expr::col(user)).not());
 }
 
-/// Every current Organization Member holding a User Identifier in the store or
-/// a Subject from before the store on `users.subject`, read in one statement.
-pub(super) async fn current_member_identifier_holders(
+/// Every User selected by `restrict` who holds an Identity Provider sign-in
+/// identifier (`subject` or `name_id`) in the store or a Subject from before
+/// the store on `users.subject`, read in one statement.
+async fn upstream_identity_holders(
     tx: &mut Transaction<'_>,
+    restrict: impl Fn(&mut sea_query::SelectStatement, ColumnRef),
 ) -> Result<HashSet<UserId>, Error> {
     let mut legacy = Query::select();
     legacy
         .column(Users::UserId)
         .from(Users::Table)
         .and_where(Expr::col(Users::Subject).is_not_null());
-    coral_workspace::organization_member_repository::restrict_current_members(
-        &mut legacy,
-        ColumnRef::Column(Users::UserId.into()),
-    );
+    restrict(&mut legacy, ColumnRef::Column(Users::UserId.into()));
 
     let mut identifiers = Query::select();
     identifiers
         .column(UserIdentifiers::UserId)
-        .from(UserIdentifiers::Table);
-    coral_workspace::organization_member_repository::restrict_current_members(
+        .from(UserIdentifiers::Table)
+        .and_where(Expr::col(UserIdentifiers::Kind).is_in(SIGN_IN_KIND_NAMES));
+    restrict(
         &mut identifiers,
         ColumnRef::Column(UserIdentifiers::UserId.into()),
     );
@@ -254,6 +318,255 @@ pub(super) async fn current_member_identifier_holders(
         identifiers,
         "authentication directory row has invalid Coral User identity",
     )
+    .await
+}
+
+/// Reads one sorted, filtered forward page of current Organization Memberships
+/// (up to `query.size + 1` rows) inside an already Owner-authorized snapshot,
+/// composing the workspace member table with `coral-auth`'s joined predicates.
+pub(super) async fn list_organization_memberships_query(
+    tx: &mut Transaction<'_>,
+    invite_mode: coral_workspace::InviteMode,
+    built_in_sign_in: bool,
+    query: &coral_workspace::OrganizationMembershipQuery,
+) -> Result<Vec<coral_workspace::OrganizationMembership>, Error> {
+    let joined_predicate = |member_user_id: Expr| {
+        if built_in_sign_in || invite_mode == coral_workspace::InviteMode::CredentialLink {
+            crate::sign_in_credentials::repository::has_credential_expr(member_user_id)
+        } else {
+            has_sign_in_identifier_expr(member_user_id)
+        }
+    };
+    Ok(
+        coral_workspace::organization_member_repository::current_memberships_query(
+            tx,
+            query,
+            invite_mode,
+            joined_predicate,
+        )
+        .await?,
+    )
+}
+
+/// Auth-owned timestamps and Directory identifiers for one User.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectoryUserMetadata {
+    /// User creation timestamp (`users.created_at_unix_nanos`).
+    pub created_at: UnixNanos,
+    /// Exact stored `directory_user_name`, when present.
+    pub user_name: Option<String>,
+    /// Exact stored `directory_external_id`, when present.
+    pub external_id: Option<String>,
+    /// Latest `linked_at_unix_nanos` across Directory identifiers, when present.
+    pub max_directory_linked_at: Option<UnixNanos>,
+}
+
+#[derive(sqlx::FromRow)]
+struct DirectoryUserMetadataRow {
+    user_id: String,
+    created_at_unix_nanos: UnixNanos,
+    user_name: Option<String>,
+    user_name_linked_at: Option<UnixNanos>,
+    external_id: Option<String>,
+    external_id_linked_at: Option<UnixNanos>,
+}
+
+/// Counts and reads one page of visible Directory-managed current (`removed = 0`)
+/// Organization Memberships matching `filter`, ordered by `UserId` in byte order.
+pub(super) async fn list_visible_directory_memberships_query(
+    tx: &mut Transaction<'_>,
+    filter: &DirectoryUserFilter,
+    offset: u64,
+    limit: u64,
+) -> Result<(u64, Vec<coral_workspace::OrganizationMembership>), Error> {
+    let user_name_lower = filter.user_name.as_deref().map(str::to_lowercase);
+    let external_id = filter.external_id.as_deref();
+    let workspace_filter =
+        coral_workspace::organization_member_repository::DirectoryMembershipFilter {
+            user_id: filter.user_id.as_deref(),
+            email: filter.email.as_deref(),
+            active: filter.active,
+        };
+    let directory_predicate = |member_user_id: Expr| {
+        let mut pred = Expr::exists(
+            Query::select()
+                .expr(Expr::val(1_i64))
+                .from(UserIdentifiers::Table)
+                .and_where(
+                    Expr::col((UserIdentifiers::Table, UserIdentifiers::UserId))
+                        .eq(member_user_id.clone()),
+                )
+                .and_where(
+                    Expr::col((UserIdentifiers::Table, UserIdentifiers::Kind))
+                        .is_in(DIRECTORY_KIND_NAMES),
+                )
+                .to_owned(),
+        );
+        if let Some(lower) = user_name_lower.as_deref() {
+            pred = pred.and(Expr::exists(
+                Query::select()
+                    .expr(Expr::val(1_i64))
+                    .from(UserIdentifiers::Table)
+                    .and_where(
+                        Expr::col((UserIdentifiers::Table, UserIdentifiers::UserId))
+                            .eq(member_user_id.clone()),
+                    )
+                    .and_where(
+                        Expr::col((UserIdentifiers::Table, UserIdentifiers::Kind))
+                            .eq(UserIdentifierKind::DirectoryUserName.as_str()),
+                    )
+                    .and_where(
+                        Expr::col((UserIdentifiers::Table, UserIdentifiers::LowercaseValue))
+                            .eq(lower),
+                    )
+                    .to_owned(),
+            ));
+        }
+        if let Some(ext) = external_id {
+            pred = pred.and(Expr::exists(
+                Query::select()
+                    .expr(Expr::val(1_i64))
+                    .from(UserIdentifiers::Table)
+                    .and_where(
+                        Expr::col((UserIdentifiers::Table, UserIdentifiers::UserId))
+                            .eq(member_user_id),
+                    )
+                    .and_where(
+                        Expr::col((UserIdentifiers::Table, UserIdentifiers::Kind))
+                            .eq(UserIdentifierKind::DirectoryExternalId.as_str()),
+                    )
+                    .and_where(Expr::col((UserIdentifiers::Table, UserIdentifiers::Value)).eq(ext))
+                    .to_owned(),
+            ));
+        }
+        pred
+    };
+    Ok(
+        coral_workspace::organization_member_repository::directory_memberships_page_query(
+            tx,
+            &workspace_filter,
+            directory_predicate,
+            offset,
+            limit,
+        )
+        .await?,
+    )
+}
+
+/// Reads `users.created_at_unix_nanos` and stored Directory identifiers for
+/// each User in `users`, in one statement.
+pub(super) async fn directory_user_metadata_among(
+    tx: &mut Transaction<'_>,
+    users: &[&UserId],
+) -> Result<HashMap<UserId, DirectoryUserMetadata>, Error> {
+    if users.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let ui_name = Alias::new("ui_dir_name");
+    let ui_ext = Alias::new("ui_dir_ext");
+    let rows: Vec<DirectoryUserMetadataRow> = tx
+        .fetch_all(
+            Query::select()
+                .column((Users::Table, Users::UserId))
+                .column((Users::Table, Users::CreatedAtUnixNanos))
+                .expr_as(
+                    Expr::col((ui_name.clone(), UserIdentifiers::Value)),
+                    Alias::new("user_name"),
+                )
+                .expr_as(
+                    Expr::col((ui_name.clone(), UserIdentifiers::LinkedAtUnixNanos)),
+                    Alias::new("user_name_linked_at"),
+                )
+                .expr_as(
+                    Expr::col((ui_ext.clone(), UserIdentifiers::Value)),
+                    Alias::new("external_id"),
+                )
+                .expr_as(
+                    Expr::col((ui_ext.clone(), UserIdentifiers::LinkedAtUnixNanos)),
+                    Alias::new("external_id_linked_at"),
+                )
+                .from(Users::Table)
+                .join_as(
+                    JoinType::LeftJoin,
+                    UserIdentifiers::Table,
+                    ui_name.clone(),
+                    Expr::col((ui_name.clone(), UserIdentifiers::UserId))
+                        .equals((Users::Table, Users::UserId))
+                        .and(
+                            Expr::col((ui_name, UserIdentifiers::Kind))
+                                .eq(UserIdentifierKind::DirectoryUserName.as_str()),
+                        ),
+                )
+                .join_as(
+                    JoinType::LeftJoin,
+                    UserIdentifiers::Table,
+                    ui_ext.clone(),
+                    Expr::col((ui_ext.clone(), UserIdentifiers::UserId))
+                        .equals((Users::Table, Users::UserId))
+                        .and(
+                            Expr::col((ui_ext, UserIdentifiers::Kind))
+                                .eq(UserIdentifierKind::DirectoryExternalId.as_str()),
+                        ),
+                )
+                .and_where(
+                    Expr::col((Users::Table, Users::UserId))
+                        .is_in(users.iter().map(|user| user.as_str())),
+                )
+                .to_owned(),
+        )
+        .await?;
+    let mut result = HashMap::with_capacity(rows.len());
+    for row in rows {
+        let user_id = UserId::parse(&row.user_id).map_err(|_error| {
+            Error::CorruptData(
+                "authentication directory row has invalid Coral User identity".into(),
+            )
+        })?;
+        let max_directory_linked_at = match (row.user_name_linked_at, row.external_id_linked_at) {
+            (Some(a), Some(b)) => Some(std::cmp::max(a, b)),
+            (Some(a), None) | (None, Some(a)) => Some(a),
+            (None, None) => None,
+        };
+        result.insert(
+            user_id,
+            DirectoryUserMetadata {
+                created_at: row.created_at_unix_nanos,
+                user_name: row.user_name,
+                external_id: row.external_id,
+                max_directory_linked_at,
+            },
+        );
+    }
+    Ok(result)
+}
+
+/// The Users among `users` holding a User Identifier in the store or a Subject
+/// from before the store on `users.subject`, read in one statement.
+pub(super) async fn identifier_holders_among(
+    tx: &mut Transaction<'_>,
+    users: &[&UserId],
+) -> Result<HashSet<UserId>, Error> {
+    if users.is_empty() {
+        return Ok(HashSet::new());
+    }
+    upstream_identity_holders(tx, |query, user| {
+        query.and_where(Expr::col(user).is_in(users.iter().map(|id| id.as_str())));
+    })
+    .await
+}
+
+/// Every current Organization Member with `email` holding a User Identifier in
+/// the store or a Subject from before the store on `users.subject`, read in
+/// one statement without expanding candidate IDs into bind parameters.
+pub(crate) async fn current_member_identifier_holders_with_email(
+    tx: &mut Transaction<'_>,
+    email: &str,
+) -> Result<HashSet<UserId>, Error> {
+    upstream_identity_holders(tx, |query, user| {
+        coral_workspace::organization_member_repository::restrict_current_members_with_email(
+            query, user, email,
+        );
+    })
     .await
 }
 

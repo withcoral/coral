@@ -121,7 +121,24 @@ export async function withDesktopApp(
   return exit
 }
 
-/** Copies a workspace's own MCP URL from its row in the switcher and reads the system clipboard. */
+// The tray and the application menu share the switch. Xvfb has no system tray.
+export function switchNotifications(app: ElectronApplication, toggle = false) {
+  return app.evaluate(({ Menu }, click) => {
+    const item = () => {
+      for (const menu of Menu.getApplicationMenu()!.items) {
+        const found = menu.submenu?.items.find(
+          (entry: { label: string }) => entry.label === 'Show notifications',
+        )
+        if (found) return found
+      }
+      throw new Error('No Show notifications switch')
+    }
+    if (click) item().click()
+    return item().checked
+  }, toggle)
+}
+
+/** Copies a workspace's own MCP URL from its Overview and reads the system clipboard. */
 export async function copyMcpEndpoint(page: Page, app: ElectronApplication, workspace: string) {
   const nav = page.getByRole('navigation', { name: 'Coral', exact: true })
   await copyWorkspaceMcpUrl(page, workspace, nav)

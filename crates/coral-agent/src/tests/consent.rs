@@ -78,16 +78,14 @@ impl Lead {
 
     async fn turn_off(&self, settings: &Settings) {
         let user = self.user();
-        let listed = settings
+        let builtin = settings
             .providers
-            .inspect_providers(&user, &self.workspace_id);
-        let listed = listed.await.unwrap();
-        let builtin = listed
-            .iter()
-            .find(|one| one.call_root().as_str() == "coral")
+            .builtin_provider(&self.workspace_id)
+            .await
+            .unwrap()
             .unwrap();
         let agent = coral_catalog::ToolKey::parse("agent").unwrap();
-        let agent = ToolPolicyTarget::new(self.workspace_id.clone(), builtin.id().clone(), agent);
+        let agent = ToolPolicyTarget::new(self.workspace_id.clone(), builtin, agent);
         let off = ToolAccessState::Disabled;
         let context = change(user, 4, '4');
         let set = settings.policies.set_access_state(&context, agent, off);
@@ -140,80 +138,6 @@ async fn a_turn_starts_only_where_the_owner_turned_the_tool_on_and_sends_what_wa
     let body: Value = request.body_json().unwrap();
     assert_eq!(body.get("model"), Some(&json!(MODEL)));
     assert_eq!(body.get("reasoning_effort"), Some(&json!("high")));
-}
-
-// Catches: a running Turn that calls the model again, or starts what the model's last reply asks
-// for, after its Workspace's Owner turned the Tool off, or after the base URL changed or the model
-// was removed, and one that leaves its Runs going.
-#[tokio::test]
-async fn a_running_turn_stops_once_its_workspace_may_no_longer_use_the_model() {
-    enum Withdrawn {
-        TurnedOff,
-        Moved,
-        Removed,
-    }
-    for (withdrawn, says) in [
-        (Withdrawn::TurnedOff, "turned off in this workspace"),
-        (Withdrawn::Moved, "moved or removed"),
-        (Withdrawn::Removed, "moved or removed"),
-    ] {
-        let lead = Lead::new().await;
-        let (settings, tools) = lead.settings().await;
-        let task_id = lead.task().await;
-        let endless = json!({"task_id": task_id.as_str(), "intent": "Loop", "program": "while (true) {}", "wait_ms": 0});
-        let endless = tool_calls(&[tool_call("call_1", "exec", &endless)]);
-        Mock::given(any())
-            .respond_with(endless.clone())
-            .up_to_n_times(1)
-            .mount(&lead.model)
-            .await;
-        let (arrived, release) = lead.hold_first_reply(endless.clone()).await;
-        lead.model_answers(endless).await;
-        let model = lead.set_model(&settings).await;
-        lead.turn_on(&settings, &model).await;
-        let agent = json!({"task_id": task_id.as_str(), "message": MESSAGE});
-        let started = result(call(&*tools, &lead.caller(), "agent", agent).await);
-        arrived.await.unwrap();
-
-        let context = change(lead.user(), 5, '5');
-        let if_match = IfMatch::parse(&model.etag().to_string()).unwrap();
-        match withdrawn {
-            Withdrawn::TurnedOff => lead.turn_off(&settings).await,
-            Withdrawn::Moved => {
-                let entered = EnteredSettings {
-                    base_url: "https://b.example/v1".to_owned(),
-                    ..lead.entered()
-                };
-                let keep = ApiKeyChange::Keep;
-                let moved = settings.models.change(&context, &if_match, &entered, keep);
-                moved.await.unwrap();
-            }
-            Withdrawn::Removed => settings.models.remove(&context, &if_match).await.unwrap(),
-        }
-        release.send(()).unwrap();
-
-        let wait = json!({"sub_agent_id": field(&started, "sub_agent_id"), "wait_ms": 30_000});
-        let waited = result(call(&*tools, &lead.caller(), "agent", wait).await);
-        assert_eq!(field(&waited, "state"), "failed", "{waited}");
-        let failure = field(&waited, "failure")
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
-        assert!(failure.contains(says), "{failure}");
-        assert_eq!(
-            lead.model.received_requests().await.unwrap().len(),
-            2,
-            "{says}"
-        );
-        // The first reply's Run. The second reply asked for one that did not start.
-        let steps = field(&waited, "steps").as_array().unwrap();
-        let started = steps.iter().map(|step| step.get("run_id").is_some());
-        let started: Vec<bool> = started.collect();
-        assert_eq!(started, [true, false], "{says}: {waited}");
-        let run = json!({"run_id": waited.pointer("/steps/0/run_id"), "wait_ms": 30_000});
-        let run = result(call(&*tools, &lead.caller(), "wait", run).await);
-        assert_eq!(field(&run, "state"), "canceled", "{says}: {run}");
-    }
 }
 
 // Catches: a model that could not be read counted as an Owner's withdrawal, or the reverse, and a
@@ -363,4 +287,160 @@ async fn a_test_says_how_the_model_answered_and_keeps_a_stored_key_to_its_base_u
         "{denied:?}"
     );
     assert!(lead.model.received_requests().await.unwrap().is_empty());
+}
+
+// Catches: a running Turn continuing to execute tool calls or call the model
+// after its Workspace turns off the Sub-agent, moves the model base URL, or
+// removes the model, or leaving its started Run running after withdrawal.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies all three model-consent withdrawal actions against a shared Lead"
+)]
+async fn a_running_turn_stops_once_its_workspace_may_no_longer_use_the_model() {
+    #[derive(Clone, Copy, Debug)]
+    enum Withdrawal {
+        TurnedOff,
+        Moved,
+        Removed,
+    }
+
+    let lead = Lead::new().await;
+    let (settings, tools) = lead.settings().await;
+    let caller = lead.caller();
+    let mut current_model = lead.set_model(&settings).await;
+
+    for (withdrawal, expected_phrase) in [
+        (Withdrawal::TurnedOff, "turned off in this workspace"),
+        (Withdrawal::Moved, "moved or removed"),
+        (Withdrawal::Removed, "moved or removed"),
+    ] {
+        if matches!(withdrawal, Withdrawal::Removed) {
+            let context = change(lead.user(), 6, '6');
+            let if_match = IfMatch::parse(&current_model.etag().to_string()).unwrap();
+            current_model = settings
+                .models
+                .change(&context, &if_match, &lead.entered(), ApiKeyChange::Keep)
+                .await
+                .unwrap();
+        }
+        lead.turn_on(&settings, &current_model).await;
+        lead.model.reset().await;
+
+        let task_id = lead.task().await;
+        let first_exec = tool_call(
+            "call_1",
+            "exec",
+            &json!({
+                "task_id": task_id.as_str(),
+                "intent": "Loop",
+                "program": "while (true) {}",
+                "wait_ms": 0,
+            }),
+        );
+        let second_exec = tool_call(
+            "call_2",
+            "exec",
+            &json!({
+                "task_id": task_id.as_str(),
+                "intent": "Second",
+                "program": "return 1;",
+                "wait_ms": 0,
+            }),
+        );
+        Mock::given(any())
+            .respond_with(tool_calls(&[first_exec]))
+            .up_to_n_times(1)
+            .mount(&lead.model)
+            .await;
+        let (arrived, release) = lead.hold_first_reply(tool_calls(&[second_exec])).await;
+        lead.model_answers(reply("Should not be called.")).await;
+
+        let started = result(
+            call(
+                &*tools,
+                &caller,
+                "agent",
+                json!({"task_id": task_id.as_str(), "message": MESSAGE}),
+            )
+            .await,
+        );
+        let sub_agent_id = field(&started, "sub_agent_id").as_str().unwrap().to_owned();
+        arrived.await.unwrap();
+
+        match withdrawal {
+            Withdrawal::TurnedOff => {
+                lead.turn_off(&settings).await;
+            }
+            Withdrawal::Moved => {
+                let context = change(lead.user(), 5, '5');
+                let if_match = IfMatch::parse(&current_model.etag().to_string()).unwrap();
+                let moved = EnteredSettings {
+                    base_url: "https://b.example/v1".to_owned(),
+                    ..lead.entered()
+                };
+                current_model = settings
+                    .models
+                    .change(&context, &if_match, &moved, ApiKeyChange::Keep)
+                    .await
+                    .unwrap();
+            }
+            Withdrawal::Removed => {
+                let context = change(lead.user(), 7, '7');
+                let if_match = IfMatch::parse(&current_model.etag().to_string()).unwrap();
+                settings.models.remove(&context, &if_match).await.unwrap();
+            }
+        }
+        release.send(()).unwrap();
+
+        let waited = result(
+            call(
+                &*tools,
+                &caller,
+                "agent",
+                json!({"sub_agent_id": &sub_agent_id, "wait_ms": 30_000}),
+            )
+            .await,
+        );
+        assert_eq!(
+            field(&waited, "state"),
+            "failed",
+            "{withdrawal:?}: {waited}"
+        );
+        let failure = field(&waited, "failure").as_str().unwrap();
+        assert!(
+            failure.contains(expected_phrase),
+            "{withdrawal:?}: expected `{expected_phrase}` in `{failure}`"
+        );
+        assert_eq!(
+            lead.model.received_requests().await.unwrap().len(),
+            2,
+            "{withdrawal:?}: must not call model a 3rd time"
+        );
+        let steps = field(&waited, "steps").as_array().unwrap();
+        let started_flags: Vec<bool> = steps
+            .iter()
+            .map(|step| step.get("run_id").is_some_and(|id| !id.is_null()))
+            .collect();
+        assert_eq!(
+            started_flags,
+            [true, false],
+            "{withdrawal:?}: first Run started; second reply's call must not start a Run: {waited}"
+        );
+        let first_run = field(steps.first().unwrap(), "run_id");
+        let run = result(
+            call(
+                &*tools,
+                &caller,
+                "wait",
+                json!({"run_id": first_run, "wait_ms": 30_000}),
+            )
+            .await,
+        );
+        assert_eq!(
+            field(&run, "state"),
+            "canceled",
+            "{withdrawal:?}: first Run must be canceled: {run}"
+        );
+    }
 }

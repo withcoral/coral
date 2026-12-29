@@ -6,9 +6,9 @@ description: Spaces, messages and read states from Google Chat.
 icons:
   light: logo.svg
 
-# Google Workspace Developer Preview Program enrollment is required.
 # Enable the product API and MCP API in your Google Cloud project.
 # Configure a web application OAuth client with Coral's callback URL.
+# Configure a Chat app in the Chat API's settings for write operations.
 # https://developers.google.com/workspace/guides/configure-mcp-servers
 source:
   mcp:
@@ -21,7 +21,8 @@ authentication:
     oauth:
       method: oauth_discovery
       label: Sign in with Google
-      description: Join the Workspace developer preview. Configure your Google OAuth application before you sign in.
+      description: Select "Use this client for an AI-powered agent" on your Google OAuth client. To send messages or make other changes, configure a Chat app in the Chat API's settings.
+      client_config_hint_generator: google_chat_mcp_agent
       documentation_url: https://developers.google.com/workspace/guides/configure-mcp-servers
       flow: authorization_code
       client:

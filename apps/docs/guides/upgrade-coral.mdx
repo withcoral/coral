@@ -1,0 +1,68 @@
+---
+title: "Upgrade Coral"
+description: "Upgrade Coral Desktop, Docker Compose, or Kubernetes deployments."
+---
+
+Upgrade an existing Coral installation to a newer release.
+
+**What this assumes:** You have an existing [Desktop app](/quick-starts/desktop-app), [Docker Compose](/guides/deploy-with-docker-compose), or [Kubernetes](/guides/deploy-on-kubernetes) deployment and understand Coral's [architecture](/learn/architecture).
+
+## Desktop app {#desktop-app}
+
+Coral Desktop downloads updates automatically in the background.
+
+1. When an update is ready, select **Restart to Update**, or quit and reopen Coral to apply it.
+2. To check manually, select **Check for Updates…** in the **Coral** menu (macOS) or **Help** menu (Linux and Windows).
+3. On Linux, keep the AppImage in a writable folder so Coral can replace it in place.
+
+## Shared server checklist {#shared-server}
+
+Coral applies database migrations automatically at startup—there is no separate migration command.
+
+1. Read the [release notes](https://github.com/withcoral/coral/releases) for every release between your current version and the target version.
+2. Back up Coral's state:
+   - **SQLite:** stop Coral, then copy the volume mounted at `/var/lib/coral` (database and `credentials.key`).
+   - **Postgres:** take a database dump or snapshot and keep `CORAL_CREDENTIALS_KEY` alongside it.
+3. Upgrade both `coral` and `coral-web` to the same version.
+
+## Docker Compose {#docker-compose}
+
+Run these commands in the folder containing your compose file:
+
+1. Back up state (Postgres dump/snapshot, or archive the SQLite volume):
+
+   ```shell
+   docker compose stop coral-web coral
+   docker run --rm --volumes-from "$(docker compose ps -aq coral)" -v "$PWD":/backup busybox \
+     tar czf /backup/coral-state.tar.gz -C /var/lib/coral .
+   ```
+
+2. Update pinned image tags (for example `ghcr.io/withcoral/coral:<version>` and `ghcr.io/withcoral/coral-web:<version>`).
+3. Pull and start the new images:
+
+   ```shell
+   docker compose pull coral coral-web
+   docker compose up -d coral coral-web
+   ```
+
+To roll back SQLite, stop both containers, restore the old image tags, unpack the backup archive, and start again:
+
+```shell
+docker compose stop coral-web coral
+docker run --rm --volumes-from "$(docker compose ps -aq coral)" -v "$PWD":/backup busybox \
+  sh -c 'find /var/lib/coral -mindepth 1 -delete && tar xzf /backup/coral-state.tar.gz -C /var/lib/coral'
+docker compose up -d coral coral-web
+```
+
+## Kubernetes {#kubernetes}
+
+1. Back up Postgres and keep `CORAL_CREDENTIALS_KEY`.
+2. Upgrade the Helm release without `--atomic` (Coral migrates Postgres on start, so `--atomic` would roll back after migrating):
+
+   ```shell
+   helm upgrade coral oci://ghcr.io/withcoral/charts/coral --version <version> \
+     --namespace coral -f values.yaml --wait --timeout 20m
+   ```
+
+   Pods roll one at a time. If you skipped a required intermediate release, the new `coral` pods refuse to start and log the version to upgrade to first. Upgrade one required step at a time.
+3. To roll back one release, run `helm rollback coral --namespace coral`. To go back further, restore your database backup.

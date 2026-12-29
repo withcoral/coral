@@ -49,6 +49,8 @@ export function startUpdates(options: {
   stopCoral: () => Promise<void>
   resumeCoral: () => void
   onMenuChange: () => void
+  /** Marks Coral's icon while an update waits to install. */
+  showReady: (ready: boolean) => void
 }): Updates {
   const updater = platformUpdater(options.appImage)
   const log = (message: unknown) => options.log(`updates: ${String(message)}`)
@@ -74,7 +76,7 @@ export function startUpdates(options: {
       }
     },
     onChange: () => {
-      showReady(updates.ready() !== null)
+      options.showReady(updates.ready() !== null)
       options.onMenuChange()
     },
     progress: showProgress,
@@ -84,14 +86,6 @@ export function startUpdates(options: {
   setTimeout(() => void updates.check({ interactive: false }), FIRST_CHECK_DELAY_MS)
   setInterval(() => void updates.check({ interactive: false }), CHECK_INTERVAL_MS)
   return updates
-}
-
-// Marks Coral's icon while an update waits to install: a badge on the Dock,
-// or a count of 1 on Linux launchers that show one. Windows has no badge; its
-// taskbar overlay needs an icon of its own.
-function showReady(ready: boolean) {
-  if (process.platform === 'darwin') app.dock?.setBadge(ready ? '•' : '')
-  else if (process.platform === 'linux') app.setBadgeCount(ready ? 1 : 0)
 }
 
 // Shows a download's progress on Coral's Dock or taskbar icon. Electron draws
@@ -151,9 +145,9 @@ function validAppImage(path: string | undefined | null): string | null {
 }
 
 const STEP_FAILURES = {
-  check: 'Coral could not check for updates',
-  download: 'Coral could not download the update',
-  install: 'Coral could not install the update',
+  check: "Couldn't check for updates",
+  download: "Couldn't download the update",
+  install: "Couldn't install the update",
 } as const
 
 const prompts: UpdatePrompts = {
@@ -167,9 +161,9 @@ const prompts: UpdatePrompts = {
   notReady: async (version) => {
     const { response } = await dialog.showMessageBox({
       type: 'info',
-      message: `Coral ${version} is not ready to install yet.`,
-      detail: 'Try again later.',
-      buttons: ['Release Notes', 'OK'],
+      message: `Coral ${version} isn't available yet`,
+      detail: 'This update is still being prepared. Check back in a few minutes.',
+      buttons: ['Release notes', 'OK'],
       defaultId: 1,
       cancelId: 1,
     })
@@ -179,26 +173,29 @@ const prompts: UpdatePrompts = {
     const { response } = await dialog.showMessageBox({
       type: 'info',
       message: `Coral ${version} is ready`,
-      detail: 'Restart Coral to update now.',
-      buttons: ['Restart to Update', 'Release Notes', 'Later'],
+      detail: 'Restart Coral to install the update.',
+      buttons: ['Restart to update', 'Release notes', 'Later'],
       defaultId: 0,
       cancelId: 2,
     })
     if (response === 1) openReleaseNotes(version)
     return response === 0
   },
-  failed: async (step, error) => {
+  failed: async (step) => {
     await dialog.showMessageBox({
       type: 'error',
       message: STEP_FAILURES[step],
-      detail: `${error instanceof Error ? error.message : String(error)}\n\nTry again later.`,
+      detail:
+        step === 'install'
+          ? 'Close Coral and try again later.'
+          : 'Check your internet connection and try again later.',
     })
   },
   notifyReady: (_version, restart) => {
     if (!Notification.isSupported()) return
     const notification = new Notification({
-      title: 'Update ready',
-      body: 'Restart Coral to update now.',
+      title: 'Coral update ready',
+      body: 'Click to restart and install.',
     })
     notification.on('click', restart)
     notification.show()

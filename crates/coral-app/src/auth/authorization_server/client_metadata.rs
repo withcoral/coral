@@ -449,7 +449,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn delegates_client_id_url_shape_to_public_metadata_policy() {
+    async fn rejects_invalid_or_rewritten_client_ids_before_fetching() {
         let resolver = HttpClientMetadataResolver::with_fetcher(
             PUBLIC_ISSUER,
             &BTreeSet::new(),
@@ -459,27 +459,6 @@ mod tests {
         for client_id in [
             "http://client.example.test/client.json",
             "https://localhost/client.json",
-            "https://client.example.test",
-            "https://user:secret@client.example.test/client.json",
-            "https://client.example.test/a/../client.json",
-            "https://client.example.test/client.json#fragment",
-        ] {
-            assert_eq!(
-                resolver.resolve(client_id).await.expect_err(client_id),
-                ClientMetadataError::InvalidClientId
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn rejects_client_ids_that_are_not_their_own_fetched_url() {
-        let resolver = HttpClientMetadataResolver::with_fetcher(
-            PUBLIC_ISSUER,
-            &BTreeSet::new(),
-            Arc::new(PanicFetcher),
-        )
-        .expect("resolver");
-        for client_id in [
             // Each of these parses, and parsing rewrites it into a URL that
             // names a different — or differently spelled — document than the ID
             // Coral was handed. The tab case is the sharpest: it fetches

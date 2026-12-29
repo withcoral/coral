@@ -1,4 +1,4 @@
-//! The Policy Enforcement Point's facts and decision (ADR 0018): one loader
+//! The Policy Enforcement Point's facts and decision (ADR 0027): one loader
 //! reads the shared Workspace, Provider, policy and Account facts a batch of
 //! ready Invocations depends on, under the lock mode the caller chooses, and
 //! one evaluator decides each Invocation in memory against those facts, the

@@ -53,6 +53,11 @@ impl<'raw> Document<'raw> {
         })
     }
 
+    /// The parsed root TOML table, before [`Self::decode`] consumes it.
+    pub(crate) fn table(&self) -> &DeTable<'raw> {
+        self.0.get_ref()
+    }
+
     /// Deserializes `T` from the document. A failure names
     /// the key path of the rejected value.
     pub(crate) fn decode<T: DeserializeOwned>(self) -> Result<T, ConfigDecodeError> {

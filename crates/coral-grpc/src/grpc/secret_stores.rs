@@ -1,6 +1,6 @@
 use super::status::invalid;
 use super::workspaces::{administration_error, change, error, state, workspace_id};
-use super::{GrpcServices, management as wire};
+use super::{GrpcServices, ResourcePath, management as wire};
 use coral_administration::GrantedSecretStore;
 use coral_secret_store::{ReferenceForm, SecretStoreKind, SecretStoreName, StoreStatus};
 use coral_workspace::{ChangeContext, RequestId};
@@ -40,10 +40,9 @@ fn reference_form(form: &ReferenceForm) -> wire::SecretReferenceForm {
     }
 }
 
-fn store_name(name: &str) -> Result<SecretStoreName, Status> {
-    name.strip_prefix("secretStores/")
-        .and_then(|store| SecretStoreName::parse(store).ok())
-        .ok_or_else(invalid)
+pub(super) fn store_name(name: &str) -> Result<SecretStoreName, Status> {
+    let store = ResourcePath::new(name).root("secretStores")?;
+    SecretStoreName::parse(store).map_err(|_error| invalid())
 }
 
 fn granted(store: &GrantedSecretStore) -> wire::SecretStore {
@@ -75,7 +74,6 @@ impl GrpcServices {
 
 #[tonic::async_trait]
 impl wire::secret_store_service_server::SecretStoreService for GrpcServices {
-    #[tracing::instrument(skip_all, name = "coral.private.list_secret_stores")]
     async fn list_secret_stores(
         &self,
         request: Request<wire::ListSecretStoresRequest>,
@@ -95,7 +93,6 @@ impl wire::secret_store_service_server::SecretStoreService for GrpcServices {
         }))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.list_secret_store_grants")]
     async fn list_secret_store_grants(
         &self,
         request: Request<wire::ListSecretStoreGrantsRequest>,
@@ -119,7 +116,6 @@ impl wire::secret_store_service_server::SecretStoreService for GrpcServices {
         }))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.list_workspace_secret_stores")]
     async fn list_workspace_secret_stores(
         &self,
         request: Request<wire::ListWorkspaceSecretStoresRequest>,
@@ -139,7 +135,6 @@ impl wire::secret_store_service_server::SecretStoreService for GrpcServices {
         }))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.grant_secret_store")]
     async fn grant_secret_store(
         &self,
         request: Request<wire::GrantSecretStoreRequest>,
@@ -160,7 +155,6 @@ impl wire::secret_store_service_server::SecretStoreService for GrpcServices {
         Ok(Response::new(wire::GrantSecretStoreResponse {}))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.revoke_secret_store")]
     async fn revoke_secret_store(
         &self,
         request: Request<wire::RevokeSecretStoreRequest>,

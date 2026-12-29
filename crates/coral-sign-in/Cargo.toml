@@ -29,4 +29,3 @@ url.workspace = true
 
 [dev-dependencies]
 tracing.workspace = true
-tokio = { workspace = true, features = ["macros", "rt"] }

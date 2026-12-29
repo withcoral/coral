@@ -22,7 +22,7 @@ export function useReadRecipe(form: FormContext, basePath: string) {
     if (!fetcher.data?.error || announced.current === fetcher.data) return
     announced.current = fetcher.data
     addToast('error', {
-      title: `Coral could not read ${chosen?.displayName ?? 'the source'}`,
+      title: `Couldn't read ${chosen?.displayName ?? 'the source'}`,
       description: fetcher.data.error,
     })
   }, [fetcher.data, chosen])

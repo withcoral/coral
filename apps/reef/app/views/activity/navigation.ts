@@ -6,12 +6,7 @@ import {
   readingWindow,
   type ActivityViewport,
 } from '@/lib/activity-live-types'
-import {
-  activityFilter,
-  activityFilterKey,
-  listedRows,
-  trimActivityFilter,
-} from '@/lib/activity-filter'
+import { activityFilter, activityFilterKey, trimActivityFilter } from '@/lib/activity-filter'
 import {
   liveScopeOf,
   liveValue,
@@ -458,7 +453,7 @@ function latestTarget(page: ActivityPage, now: number, actionable: boolean): Liv
   const current = liveRun(page.selectedRow)
   if (current && liveHold(page) && !page.liveLatest?.heldOutside) return { kind: 'run', ...current }
   if (page.hasBefore) return { kind: 'newest' }
-  const roots = listedRows(page, page.rows).filter(
+  const roots = page.rows.filter(
     (root) => root.kind === 'run' || (root.kind === 'task' && recentTask(root, now)),
   )
   const next = actionable ? page.liveLatest?.action : undefined
@@ -808,17 +803,4 @@ export function stepOperation(
     if (ancestors.has(next.parents[0])) return next
   }
   return null
-}
-
-/**
- * The position among its Run's records, as Coral ordered them, of a record inside a
- * Run: a Tool Invocation or any Program Run Event, its lifecycle included.
- * Undefined for any other record, such as the Run itself, or when its Run's
- * loaded window does not hold it.
- */
-export function orderedRecordPosition(page: ActivityPage, row: ActivityRow | null) {
-  if (row?.kind !== 'invocation' && row?.kind !== 'output') return undefined
-  const branch = page.branches[row.run]
-  if (!branch || branch.unavailable) return undefined
-  return branch.rows.find((item) => item.name === row.name)?.position
 }

@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { access, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 
@@ -279,6 +279,11 @@ export async function refreshRunPages(runDir: string) {
 async function writePage(dir: string, page: StaticDocument) {
   // Publish styles before HTML. The content-addressed name keeps old HTML valid
   // while another worker or a newer build refreshes the page.
-  await publish(join(dir, page.stylesheet), page.css)
+  const stylesheetPath = join(dir, page.stylesheet)
+  const exists = await access(stylesheetPath).then(
+    () => true,
+    () => false,
+  )
+  if (!exists) await publish(stylesheetPath, page.css)
   await publish(join(dir, 'index.html'), page.html)
 }

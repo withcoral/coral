@@ -3,7 +3,6 @@ import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ExecutionSourceSplit } from './execution-source-split'
-import { PanelHeader } from './panel'
 import type { ActivityRow, ProgramError, RunDetail } from './types'
 
 afterEach(() => {
@@ -109,19 +108,6 @@ const outputRow = (eventKind: string): Extract<ActivityRow, { kind: 'output' }> 
   agent: '',
 })
 
-// Catches: the source pane heading the accepted program, marking it read-only, or offering
-// a Follow selection toggle, whose off state left a new record's line out of view.
-it('shows the accepted program under no heading, read-only label or Follow toggle', () => {
-  markup()
-  expect(screen.getByText('Selected record detail')).toBeInTheDocument()
-  expect(document.querySelector('[data-line="1"]')).toHaveTextContent(
-    'export default async function program() {',
-  )
-  for (const gone of ['Accepted program source', 'Read-only snapshot', 'Follow selection'])
-    expect(screen.queryByText(gone)).not.toBeInTheDocument()
-  expect(screen.queryByRole('switch')).not.toBeInTheDocument()
-})
-
 // Catches: a missing-location banner for a record that has no call of its own to locate.
 it.each([
   ['the Run itself, which did not fail', {}],
@@ -149,33 +135,6 @@ it.each([
   markup(props)
   expect(screen.queryByText('Source location unavailable')).not.toBeInTheDocument()
   expect(document.querySelectorAll('[data-highlighted]')).toHaveLength(0)
-})
-
-// Catches: the split adding a Run header of its own above the selected record's header,
-// or the record's header losing the drawer's close control.
-it('adds no header of its own and gives the close control to the selected record', () => {
-  render(
-    <ExecutionSourceSplit
-      context={context({
-        run: { ...run, intent: 'Send reminders', actorLabel: 'Billing bot' },
-      })}
-      locatable
-      selectedRow={null}
-      close={<button type="button">Close details</button>}
-    >
-      <PanelHeader icon="Circle" tone="gray" title="Selected record title" status={null} />
-    </ExecutionSourceSplit>,
-  )
-  expect(screen.queryByText('Send reminders')).not.toBeInTheDocument()
-  expect(screen.queryByText(/Billing bot/)).not.toBeInTheDocument()
-  const [heading, ...others] = screen.getAllByRole('heading')
-  expect(others).toHaveLength(0)
-  expect(heading).toHaveTextContent('Selected record title')
-  expect(screen.getAllByRole('button', { name: 'Close details' })).toEqual([
-    within(heading!.closest('header')!).getByRole('button', {
-      name: 'Close details',
-    }),
-  ])
 })
 
 it('highlights the exact line a failed Run threw from, when the Run itself is selected', () => {
@@ -209,36 +168,41 @@ it('never attributes the parent Run’s failure location to a tool selection', (
   expect(document.querySelector('[data-line="2"]')).not.toHaveAttribute('data-highlighted')
 })
 
-it('highlights the line Coral stored for the selected record, in the snapshot it names', () => {
+it('highlights the stored tool line and shows the tool and the program in formatted view', async () => {
   const privateTool = 'workspaces/finance/privateTools/notify'
-  markup({
-    context: matchableContext({
-      linkedSharedTools: [],
-      linkedPrivateTools: [
-        {
-          privateTool,
-          path: 'billing.notify',
-          source: 'export default async () => {\n  console.log("sent")\n}',
-        },
-      ],
-    }),
-    locatable: false,
-    selectedRow: {
-      kind: 'output',
-      name: `${run.name}/events/1`,
-      workspace: 'workspaces/finance',
-      run: run.name,
-      label: 'log #1',
-      startedAt: run.startedAt,
-      eventKind: 'program.logged',
-      agent: '',
-      sourceLocation: { document: { kind: 'private_tool', privateTool }, line: 2, column: 11 },
-    },
+  const detail = context({
+    source: 'const x=1;return x;',
+    linkedPrivateTools: [
+      {
+        privateTool,
+        path: 'billing.notify',
+        source: 'export default () => {\n  console.log("sent")\n}',
+      },
+    ],
   })
-  expect(screen.getByText('Private tool snapshot: billing.notify')).toBeInTheDocument()
-  expect(document.querySelector('[data-line="2"]')).toHaveAttribute('data-highlighted', 'true')
-  // Catches: the highlight told only by color, with no text a screen reader announces.
+  const log: ActivityRow = {
+    ...outputRow('program.logged'),
+    sourceLocation: { document: { kind: 'private_tool', privateTool }, line: 2, column: 11 },
+  }
+  const split = (row: ActivityRow | null) => (
+    <ExecutionSourceSplit context={detail} locatable={!row} selectedRow={row}>
+      <p>Selected record detail</p>
+    </ExecutionSourceSplit>
+  )
+  const { rerender } = render(split(log))
+  expect(screen.getByText('Private tool: billing.notify')).toBeInTheDocument()
   expect(screen.getByRole('status')).toHaveTextContent('Line 2')
+  // Every source opens formatted whenever Prettier changes it, with the stored line mapped.
+  const toggle = await screen.findByRole('button', { name: 'Format code', pressed: true })
+  expect(toggle).toBeEnabled()
+  expect(document.body).toHaveTextContent('console.log("sent");')
+  await userEvent.click(toggle)
+  expect(screen.getByRole('button', { name: 'Format code', pressed: false })).toBeEnabled()
+
+  // The tool's choice must not carry over to the one-line program.
+  rerender(split(null))
+  expect(await screen.findByRole('button', { name: 'Format code', pressed: true })).toBeEnabled()
+  expect(screen.getByRole('region', { name: 'Program source' })).toHaveTextContent('const x = 1;')
 })
 
 // Catches: a tool, log or emission with no stored location shown without saying so,
@@ -251,11 +215,6 @@ it.each([
   markup({ context: matchableContext(), locatable: false, selectedRow })
   expect(screen.getByText('Source location unavailable')).toBeInTheDocument()
   expect(document.querySelectorAll('[data-highlighted]')).toHaveLength(0)
-})
-
-it('starts the split balanced 50/50 of the actual available space', () => {
-  markup()
-  expect(screen.getByRole('separator', { name: /resize/i })).toHaveAttribute('aria-valuenow', '50')
 })
 
 it('moves the split on a resize, clamped so neither pane shrinks past its minimum', async () => {
@@ -278,32 +237,46 @@ it('moves the split on a resize, clamped so neither pane shrinks past its minimu
   expect(separator).toHaveAttribute('aria-valuenow', '70')
 })
 
-it('keeps the split size and the source when the children remount for a new record', async () => {
-  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({
-    top: 0,
-    bottom: 400,
-    left: 0,
-    right: 0,
-    height: 400,
-    width: 0,
-  } as DOMRect)
+it('toggles formatting without losing the selected call or changing the copied source', async () => {
+  const source = 'const token="abc";await coral.providers.mail.send({token});'
   const user = userEvent.setup()
-  const { rerender } = render(
-    <ExecutionSourceSplit context={context()} locatable selectedRow={null}>
-      <p key="a">First selected record</p>
-    </ExecutionSourceSplit>,
-  )
-  const separator = screen.getByRole('separator', { name: /resize/i })
-  separator.focus()
-  await user.keyboard('{ArrowDown}')
-  expect(separator).toHaveAttribute('aria-valuenow', '54')
-  const code = document.querySelector('[data-line="1"]')!.closest('pre')
-  rerender(
-    <ExecutionSourceSplit context={context()} locatable selectedRow={null}>
-      <p key="b">Second selected record</p>
-    </ExecutionSourceSplit>,
-  )
-  expect(screen.getByText('Second selected record')).toBeInTheDocument()
-  expect(screen.getByRole('separator', { name: /resize/i })).toHaveAttribute('aria-valuenow', '54')
-  expect(document.querySelector('[data-line="1"]')!.closest('pre')).toBe(code)
+  const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined)
+  markup({
+    context: context({ source }),
+    locatable: false,
+    selectedRow: {
+      ...invocationRow,
+      sourceLocation: {
+        document: { kind: 'program' },
+        line: 1,
+        column: source.indexOf('send') + 1,
+      },
+    },
+  })
+
+  const pane = screen.getByRole('region', { name: 'Program source' })
+  const toggle = await screen.findByRole('button', { name: 'Format code', pressed: true })
+  expect(screen.getByRole('status')).toHaveTextContent('Line 2')
+  expect(pane).toHaveTextContent('mail.send({ token })')
+  await user.click(screen.getByRole('button', { name: 'Copy Program source' }))
+  expect(writeText).toHaveBeenCalledWith(source)
+
+  await user.click(toggle)
+  expect(toggle).toHaveAttribute('aria-pressed', 'false')
+  expect(screen.getByRole('status')).toHaveTextContent('Line 1')
+  expect(pane).toHaveTextContent(source)
+
+  await user.click(screen.getByRole('button', { name: 'Expand Program source' }))
+  const dialog = within(await screen.findByRole('dialog', { name: 'Program source' }))
+  const find = dialog.getByRole('searchbox', { name: 'Find in Program source' })
+  await user.type(find, 'token=')
+  expect(dialog.getByText('1 of 1')).toBeInTheDocument()
+  await user.click(dialog.getByRole('button', { name: 'Format code', pressed: false }))
+  expect(await dialog.findByText('No matches')).toBeInTheDocument()
+  expect(dialog.getByText('Line 2')).toBeInTheDocument()
+  // The dialog starts with the pane's view but leaves the pane untouched.
+  expect(toggle).toHaveAttribute('aria-pressed', 'false')
+  await user.click(dialog.getByRole('button', { name: 'Close' }))
+  expect(screen.getByRole('status')).toHaveTextContent('Line 1')
+  expect(pane).toHaveTextContent(source)
 })

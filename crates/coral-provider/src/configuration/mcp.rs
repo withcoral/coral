@@ -1,5 +1,5 @@
 //! MCP has one destination and discovered OAuth facts, never metadata overrides.
-use crate::{Error, repository::LoadedSetup, setup_credentials::StoredRequirement};
+use crate::{Error, repository::LoadedSetup};
 use coral_catalog::AuthenticationConfiguration;
 use coral_catalog::{
     ConfigurationFieldError, ProviderConfiguration, ProviderConfigurationReview,
@@ -21,16 +21,8 @@ pub(super) fn source(loaded: &LoadedSetup) -> Result<String, Error> {
     }
 }
 
-pub(super) fn requirement(loaded: &LoadedSetup) -> Result<Option<StoredRequirement>, Error> {
-    loaded
-        .authorization_requirement
-        .as_deref()
-        .map(StoredRequirement::parse)
-        .transpose()
-}
-
 pub(super) fn detected(loaded: &LoadedSetup) -> Result<Contract, Error> {
-    if let Some(requirement) = requirement(loaded)? {
+    if let Some(requirement) = loaded.authorization_requirement.as_ref() {
         return Ok(requirement.contract(None));
     }
     match loaded.setup_input.as_ref() {
@@ -48,7 +40,7 @@ pub(super) fn detected_method(
     kind: coral_catalog::AuthenticationKind,
 ) -> Result<Contract, Error> {
     if kind == coral_catalog::AuthenticationKind::OAuthDeviceCode
-        && let Some(mut requirement) = requirement(loaded)?
+        && let Some(mut requirement) = loaded.authorization_requirement.clone()
     {
         let endpoint = requirement
             .device_authorization_endpoint

@@ -84,13 +84,10 @@ impl AccountModule {
                 authorization_id: authorization.id,
             })
         } else {
-            let completion = self
-                .complete_setup_callback(context, None, state, response)
+            let (owner, setup_id) = self
+                .complete_setup_callback(context, state, response)
                 .await?;
-            Ok(CallbackCompletion::Setup {
-                owner: completion.owner,
-                setup_id: completion.setup_id,
-            })
+            Ok(CallbackCompletion::Setup { owner, setup_id })
         }
     }
 }

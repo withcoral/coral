@@ -229,16 +229,6 @@ mod tests {
         }
     }
 
-    /// A fresh install owns no Workspace or Provider. Readiness is a question
-    /// about this service, not about what has been put in it, so an empty
-    /// instance whose database answers is ready to serve.
-    #[tokio::test]
-    async fn an_instance_with_a_reachable_database_reports_ready() {
-        let fixture = readiness_fixture().await;
-
-        assert!(fixture.readiness.is_ready().await);
-    }
-
     /// The fault this probe exists to report: every RPC worth routing here
     /// reads or writes the database, so a server that cannot reach it can
     /// answer nothing and must leave the rotation.
@@ -259,7 +249,10 @@ mod tests {
     async fn a_stopping_instance_reports_unready_despite_a_cached_ready_answer() {
         let fixture = readiness_fixture().await;
         let shared = fixture.readiness.clone();
-        assert!(fixture.readiness.is_ready().await);
+        assert!(
+            fixture.readiness.is_ready().await,
+            "an empty instance is ready"
+        );
 
         fixture.readiness.stop_serving();
 

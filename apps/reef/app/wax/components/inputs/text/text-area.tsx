@@ -4,26 +4,11 @@ import classNames from 'classnames'
 import { Container as ScrollArea } from '@/wax/components/scroll-area'
 
 import * as styles from './text-area.css'
+import type { TextFieldProps } from './text-field-props'
 
-export interface TextAreaProps {
-  ariaLabel?: string
-  ariaDescribedBy?: string
+export interface TextAreaProps extends TextFieldProps<HTMLTextAreaElement> {
   monospace?: boolean
-  required?: boolean
-  autoFocus?: boolean
-  className?: string
-  disabled?: boolean
-  id?: string
-  invalid?: boolean
-  name?: string
-  onBlur?: () => void
-  onChange?: (value: string) => void
-  onFocus?: () => void
-  onKeyDown?: (event: React.KeyboardEvent<HTMLTextAreaElement>) => void
-  placeholder?: string
-  ref?: React.Ref<HTMLTextAreaElement>
   rows?: number
-  value?: string
 }
 
 export function TextArea({

@@ -75,7 +75,7 @@ test('Escape does not close the editor while the rename saves', async () => {
   await vi.waitFor(() => expect(submissions).toHaveLength(1))
   await user.keyboard('{Escape}')
   expect(input()).toHaveAttribute('readonly')
-  await act(async () => submissions[0]!.respond({ error: null, credential: null }))
+  await act(async () => submissions[0]!.respond({ error: null }))
   await vi.waitFor(() => expect(input()).toBeNull())
 })
 

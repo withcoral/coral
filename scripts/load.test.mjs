@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { Toxiproxy, parseArgs, plan } from './load.mjs'
+import { Toxiproxy, parseArgs, plan, summarize } from './load.mjs'
 
 /** Answers every toxiproxy API call with the status configured for its method, recording the calls and their bodies. */
 function stubToxiproxyApi(t, statusByMethod) {
@@ -61,4 +61,22 @@ test('the defaults run every cell once per latency step', async () => {
     ['run_emit_load', 'postgres-emit-64k-0ms'],
     ['run_concurrent_runs_load', 'postgres-concurrent-20-0ms'],
   ])
+})
+
+test('fan-out summary renders the recorded Run state directly', async () => {
+  const options = await parseArgs([])
+  const rendered = summarize(
+    [
+      {
+        cell: 'fanout',
+        backend: 'postgres',
+        calls: 30,
+        run: { state: 'canceled', all_visible_after_ms: 1200, all_visible: true },
+        phases: [],
+        invocations: {},
+      },
+    ],
+    options,
+  )
+  assert.match(rendered, /\| postgres 30 calls \| 1\.2 s \| canceled \|/)
 })

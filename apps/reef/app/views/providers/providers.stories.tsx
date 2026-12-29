@@ -23,7 +23,6 @@ const meta = {
               ? new Promise(() => {})
               : {
                   error: context.parameters.dialogError ?? null,
-                  credential: null,
                 },
         },
       ])
@@ -131,7 +130,7 @@ export const ConfigurationDeclaredBearer: Story = {
 }
 async function chooseSignIn(canvasElement: HTMLElement, method: string) {
   const field = within(canvasElement).getByRole('group', { name: 'Sign-in' })
-  await userEvent.click(within(field).getByRole('button'))
+  await userEvent.click(within(field).getByRole('button', { name: /^Sign-in method/ }))
   const body = within(canvasElement.ownerDocument.body)
   await userEvent.click(await body.findByRole('menuitemradio', { name: method }))
 }
@@ -142,7 +141,9 @@ export const ConfigurationOverridesDocument: Story = {
   play: async ({ canvas, canvasElement }) => {
     await chooseSignIn(canvasElement, 'Bearer token')
     await expect(
-      within(canvas.getByRole('group', { name: 'Sign-in' })).getByRole('button'),
+      within(canvas.getByRole('group', { name: 'Sign-in' })).getByRole('button', {
+        name: /^Sign-in method/,
+      }),
     ).toHaveTextContent('Bearer token')
   },
 }
@@ -153,7 +154,6 @@ export const ConfigurationFieldError: Story = {
       setup={configurationSetup}
       result={{
         error: 'Choose a server and complete its variables.',
-        credential: null,
       }}
     />
   ),
@@ -286,7 +286,6 @@ export const ConfigurationRefusedAutomaticClient: Story = {
       }}
       result={{
         error: null,
-        credential: null,
         configurationErrors: {
           'application.client_id':
             'The service did not accept automatic client registration. ' +
@@ -352,7 +351,6 @@ export const ConfigurationRejectedOAuthDraft: Story = {
       setup={configurationSetup}
       result={{
         error: null,
-        credential: null,
         configurationErrors: {
           'application.parameters': 'Enter each authorization parameter once.',
         },
@@ -794,7 +792,6 @@ export const StepWhereIsItInvalid: Story = {
       setup={null}
       result={{
         error: 'Coral could not read it. Check the address and any bearer token.',
-        credential: null,
       }}
     />
   ),
@@ -1132,7 +1129,6 @@ export const StepAccountFailed: Story = {
       result={{
         error:
           'Coral could not save the bearer token or API key. Reload the page to check whether Coral applied the change before you submit it again.',
-        credential: null,
       }}
     />
   ),
@@ -1198,7 +1194,6 @@ export const StepNameItFailed: Story = {
       setup={setupReady}
       result={{
         error: null,
-        credential: null,
         failed: 'The document declares no server URL Coral can call.',
       }}
     />
@@ -1277,7 +1272,6 @@ export const UpdatePublicationFailedAfterReplay: Story = {
       result={{
         failed: 'The document declares duplicate tools.',
         error: null,
-        credential: null,
       }}
     />
   ),
@@ -1290,9 +1284,9 @@ export const StepExpired: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     // A typed URL starts again from the URL its Setup read.
-    await expect(canvas.getByText('This setup has expired')).toBeVisible()
+    await expect(canvas.getByText('This step expired')).toBeVisible()
     await expect(canvas.getByRole('button', { name: 'Start again' })).toBeEnabled()
-    await expect(canvas.getByRole('link', { name: 'Back to providers' })).toHaveAttribute(
+    await expect(canvas.getByRole('link', { name: 'Back to tools' })).toHaveAttribute(
       'href',
       '/workspaces/demo/providers',
     )
@@ -1320,7 +1314,7 @@ export const StepExpiredUploadedDocument: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     // Reef does not keep an uploaded document, so you choose it again.
-    await expect(canvas.getByText('Upload the document again to continue.')).toBeVisible()
+    await expect(canvas.getByText('To continue, upload the document again.')).toBeVisible()
     await expect(canvas.queryByRole('button', { name: 'Start again' })).toBeNull()
     await expect(canvas.getByRole('link', { name: 'Choose a source' })).toBeVisible()
   },
@@ -1394,7 +1388,6 @@ export const UpdateFailed: Story = {
       form={form}
       result={{
         error: null,
-        credential: null,
         failed: 'The new document needs a different sign-in than the current account provides.',
       }}
     />
@@ -1747,7 +1740,7 @@ export const RefreshSavedSource: Story = {
     />
   ),
   play: async ({ canvas }) => {
-    await expect(canvas.getByRole('button', { name: 'Read tools' })).toBeEnabled()
+    await expect(canvas.getByRole('button', { name: 'Refresh tools' })).toBeEnabled()
     await expect(canvas.queryByRole('heading', { name: 'Changes' })).not.toBeInTheDocument()
     await expect(canvas.queryByRole('heading', { name: 'Review' })).not.toBeInTheDocument()
     await expect(canvas.queryByRole('button', { name: 'Change source' })).not.toBeInTheDocument()

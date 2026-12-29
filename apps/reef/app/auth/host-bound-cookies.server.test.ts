@@ -1,7 +1,7 @@
 import { type Browser, chromium } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-import { csrfTokenForRequest, validateCsrfToken } from './csrf.server'
+import { csrfTokenForRequest, readCsrfValidatedForm } from './csrf.server'
 import {
   commitCoralWebSession,
   commitOAuthTransaction,
@@ -96,11 +96,11 @@ describe('hosted Reef cookies', () => {
     await expect(coralWebSessionHandle(request, config)).resolves.toBe(alice.handle)
     await expect(readOAuthTransaction(request, config)).resolves.toBeNull()
     await expect(
-      validateCsrfToken(postRequest(cookieHeader, aliceCsrf.token), config, alice),
-    ).resolves.toBe(true)
+      readCsrfValidatedForm(postRequest(cookieHeader, aliceCsrf.token), config, alice),
+    ).resolves.toBeInstanceOf(FormData)
     await expect(
-      validateCsrfToken(postRequest(cookieHeader, malloryCsrf.token), config, alice),
-    ).resolves.toBe(false)
+      readCsrfValidatedForm(postRequest(cookieHeader, malloryCsrf.token), config, alice),
+    ).resolves.toBeNull()
   }, 30_000)
 })
 

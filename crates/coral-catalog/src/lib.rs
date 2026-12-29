@@ -24,8 +24,8 @@ pub use builtin::{
     ListedProviderState, ListedSetup, ListedSetupState, MissingPath, NON_TOOL_ROOT_MEMBERS,
     PathsResult, ProviderArgument, ProviderFacts, ProviderSourceArgument, ProviderSourceOutput,
     RemoveToolArguments, RemovedToolResult, SEARCH_PATH_MAX_BYTES, SEARCH_PATHS_MAX,
-    SEARCH_PROVIDERS_MAX, SavedDetail, SavedDiagnostic, SavedDiagnosticCategory, SavedToolResult,
-    SearchArguments, SearchHit, SearchOutput, SearchResult, SearchRetriever,
+    SEARCH_PROVIDERS_MAX, SavedDescription, SavedDetail, SavedDiagnostic, SavedDiagnosticCategory,
+    SavedToolResult, SearchArguments, SearchHit, SearchOutput, SearchResult, SearchRetriever,
     SearchRetrieverCoverage, SearchRetrieverState, SearchRetrieverStatus, SourceChange,
     ToolSaveArguments, UpdatePolicyArguments, UpdatePolicyResult, UpdateProviderArguments,
     UpdateProviderResult,
@@ -126,6 +126,7 @@ pub use inspection::{ToolListing, ToolSummary};
 pub use mcp::{
     MCP_DISCOVERY_SNAPSHOT_MAX_BYTES, MCP_PROTOCOL_VERSIONS, McpDiscoverySnapshot,
     McpExecutionBinding, McpInvocationMethod, McpTaskSupport, McpToolAnnotations, McpTransport,
+    is_modern_mcp_protocol_version,
 };
 pub use openapi::{
     HTTP_RESULT, HttpContentBinding, HttpCredentialSlot, HttpEncodingBinding, HttpExecutionBinding,
@@ -359,18 +360,6 @@ pub async fn tool_paths_in_transaction(
     repository::load_tool_paths(transaction, generation_id).await
 }
 
-/// Verifies one active private Generation and complete Catalog package.
-///
-/// # Errors
-///
-/// Returns a persistence or corrupt-package failure.
-pub async fn verify_generation_in_transaction(
-    transaction: &mut Transaction<'_>,
-    generation_id: &ProviderGenerationId,
-) -> Result<(), Error> {
-    repository::verify_generation(transaction, generation_id).await
-}
-
 /// Reads the stored publication times of owner-selected Generations in bounded
 /// batches. These timestamps precede the publication transaction's commit.
 ///
@@ -582,19 +571,6 @@ pub async fn tool_summary_by_relative_path_in_transaction(
     relative_path: &str,
 ) -> Result<Option<ToolSummary>, Error> {
     repository::load_tool_summary_by_relative_path(transaction, generation_id, relative_path).await
-}
-
-/// Loads the bounded current catalog for authorized administrative inspection.
-///
-/// Unavailable Tools remain visible with their structural diagnostics.
-///
-/// # Errors
-/// Returns persistence or corrupt-package failures.
-pub async fn tools_in_transaction(
-    transaction: &mut Transaction<'_>,
-    generation_id: &ProviderGenerationId,
-) -> Result<Vec<MaterializedTool>, Error> {
-    repository::load_catalog_tools(transaction, generation_id).await
 }
 
 /// Loads one Tool by its exact Generation-relative Call Path projection.

@@ -1,12 +1,34 @@
 # Documentation guidance
 
-- Public pages are MDX with YAML frontmatter. Navigation and Mintlify settings
-  live in `docs.json`.
+- Public pages are MDX with YAML frontmatter. Navigation, redirects, and
+  Mintlify settings live in `docs.json`.
 - Document public behavior and the minimum operational knowledge that readers
   need. Prefer the best existing page over a new page, and do not publish
   internal agent process.
-- Use second person, root-relative internal links, language tags on code blocks,
-  and alt text on images. Test code examples.
+- The site is organized into **Quick starts** (Shared server and Desktop app),
+  **Learn** (concepts in learning-graph order with one home per fact),
+  **Guides** (single-task instructions), and **Reference** (hand-written entries
+  checked against source).
+- Keep one home per fact and link to it instead of restating. Link every
+  inline-code export mention (MCP tools, `coral.*` runtime APIs, `config.toml`
+  tables, and `coral.*` metrics) in Quick starts, Learn, and Guides to its
+  entry in Reference, and link every Reference page and entry back to Learn.
+- Use simple declarative second-person English, root-relative internal links,
+  explicit language tags on code blocks, and alt text on images.
+- Public terminology conventions (faithful to `GLOSSARY.md` senses):
+  - Lowercase core nouns: `workspace`, `provider`, `tool`, `program`, `run`,
+    `task`, `account`, `account setting`, `secret store`, `custom tool`,
+    `private tool`, `shared tool`, `agent`, `agent API key`, `usage reports`,
+    `credential link`, `license`, `enterprise features`, `marketplace agreement`.
+  - Capitalized proper product names and UI labels: `Coral UI`, `Allow`, `Ask`,
+    `Block`, `Built-in Sign-in`, `Run Executor`, `Universal Search`,
+    `Community Edition`, `Enterprise Edition`.
+- Run `make docs-checks` after editing docs or public config/MCP/metric
+  surfaces. When adding, renaming, or moving pages or headings, run
+  `node scripts/check-docs.mjs --write-urls` to update `apps/docs/urls.txt`, and
+  add a redirect in `docs.json` (for removed pages) or an anchor alias
+  (`<div id="old-anchor" />`, placed outside `<Tab>` panels) for removed
+  headings.
 
 ## Publishing
 

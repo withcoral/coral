@@ -95,7 +95,7 @@ export function EditConfigurationPage({
   const accounts = attempt.task === 'accounts'
   const refresh = (attempt.task ?? 'refresh') === 'refresh'
   const title = refresh
-    ? 'Check for updates'
+    ? 'Refresh tools'
     : accounts
       ? 'Change account setting'
       : 'Edit configuration'
@@ -220,7 +220,7 @@ export function EditConfigurationPage({
   const connect = (
     <Dialog.Root open={signingIn} onOpenChange={setSigningIn}>
       <Dialog.Trigger render={<Button.Container variant="primary" disabled={pending} />}>
-        <Button.Text>Connect the shared account</Button.Text>
+        <Button.Text>Connect shared account</Button.Text>
       </Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Backdrop />
@@ -249,7 +249,7 @@ export function EditConfigurationPage({
               Cancel
             </Button.TextButton>
             <DocumentSubmitButton form={signInFormId} disabled={pending}>
-              {oauth ? 'Sign in and share the account' : 'Save and share the account'}
+              {oauth ? 'Sign in and share' : 'Save and share'}
             </DocumentSubmitButton>
           </Dialog.Actions>
         </Dialog.Popup>
@@ -432,22 +432,22 @@ export function EditConfigurationPage({
               <Dialog.Title>Save changes?</Dialog.Title>
               <Dialog.Description>
                 {settingChanged
-                  ? 'Save removes the existing account credentials. To switch back, connect new accounts.'
+                  ? 'Saving removes existing account credentials. If you switch back later, reconnect your accounts.'
                   : accessUnknown && !requiresInterruptionAcceptance && !grant
                     ? 'Accounts may need to reconnect after you save.'
                     : !needsConsent
-                      ? 'Save the confirmed configuration.'
+                      ? 'Apply these configuration changes?'
                       : route === 'caller'
                         ? audience.reconnect
-                        : 'This change replaces the shared account authorization. Pending calls cannot switch accounts.'}
+                        : 'Replaces the shared account. Calls already in progress cannot switch to the new account.'}
               </Dialog.Description>
               {setup.configuration?.diagnostic && (
                 <Banner variant="warning">{setup.configuration.diagnostic}</Banner>
               )}
               {setup.configuration?.interruptsAccess === null && (
                 <Typography.BodySmall as="p">
-                  Coral cannot check account access for this configuration. Read the diagnostics
-                  before you save.
+                  Couldn't verify whether existing accounts will keep working. Review the warnings
+                  above before saving.
                 </Typography.BodySmall>
               )}
               {result?.error && <Banner variant="error">{result.error}</Banner>}

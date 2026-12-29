@@ -56,7 +56,7 @@ test('Row actions keep the last Owner and removing another person keeps the admi
       await page.goto(path)
       const lastOwner = page
         .getByRole('dialog')
-        .getByText('This workspace must keep one owner. Assign another owner first.', {
+        .getByText('This workspace needs at least one owner. Assign another owner first.', {
           exact: true,
         })
       const ownMembership = () =>

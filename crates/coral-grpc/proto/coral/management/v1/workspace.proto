@@ -97,6 +97,8 @@ message Workspace {
   string organization_mcp_endpoint = 13;
   // How an Organization Owner invites people in this deployment.
   InviteMode invite_mode = 14;
+  // Whether an Organization Owner can resend an invitation to an unjoined Member.
+  optional bool can_resend_invitation = 15;
 }
 
 // First-party creation request.

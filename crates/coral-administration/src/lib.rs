@@ -37,15 +37,16 @@
 //! exact rule, and hands search the Private Tool's id after the commit.
 //!
 //! [`AccessLifecycleModule`] removes Workspace Membership (including self-service
-//! leave), Organization Membership, or an exact Workspace-owned Agent, and
-//! manually disables or re-enables Organization Memberships. Callers submit one
-//! command with its change context and target, not a cleanup scope list.
+//! leave), Organization Membership, or an exact Workspace-owned Agent. Callers
+//! submit one command with its change context and target, not a cleanup scope
+//! list.
 //!
 //! Workspace authorizes and locks the mutation and prepares transaction-bound
 //! lost-access evidence. Provider retires credentials and pending workflows;
 //! Tools removes current Private Tools and writes private deletion evidence;
 //! Policy removes the exact rules that name those Private Tools;
 //! Auth retires the Refresh Grants for the access being removed.
+//! Notifications removes subscriptions when Organization Membership ends.
 //! Workspace then removes authority in the caller's transaction. Standalone
 //! commands open and commit that transaction; [`AccessLifecycleModule::apply_in_transaction`]
 //! joins an existing one without committing. Any failed facet or lifecycle event
@@ -62,11 +63,13 @@
 //! Owner the stores granted to their Workspace.
 //!
 //! This Module depends on Workspace (with its Organization governance), Provider,
-//! Tools, Policy, Auth, Secret Store, and the private database foundation. It
+//! Tools, Policy, Auth, Notifications, Secret Store, and the private database foundation. It
 //! never calls Run or Task, deletes retained history, initializes a compiler, or
 //! performs network revocation. For access removal, current authority at the
 //! commit is sufficient to block later dispatch at the Policy Enforcement Point;
 //! no post-commit cleanup is required.
+mod credentials;
+mod directory_provisioning;
 mod logins;
 mod people_directory;
 mod private_tools;
@@ -76,12 +79,21 @@ mod shared_tools;
 mod sub_agent_model;
 mod tool_rules;
 mod upstream_lifecycle;
+mod web_push;
 mod workspaces;
 
+pub use credentials::{change_web_session_password, consume_credential_link};
+pub use directory_provisioning::{
+    DirectoryIdentifierKind, DirectoryLinkMapping, DirectoryProvisioningError,
+    DirectoryProvisioningWorkflow, DirectoryRequestContext, DirectorySignInTarget,
+    DirectoryUserAttributes, DirectoryUserFilter, DirectoryUserInput, DirectoryUserList,
+    DirectoryUserPatch, DirectoryUserRecord, DirectoryUserUpdate, MAX_DIRECTORY_LIST_COUNT,
+    OptionalFieldPatch,
+};
 pub use logins::LoginWorkflow;
 pub use people_directory::{
-    DIRECTORY_REQUEST_TIMEOUT, DirectoryHook, DirectoryToken, OrganizationPeopleWorkflow,
-    PeopleError,
+    DIRECTORY_REQUEST_TIMEOUT, DirectoryHook, DirectoryToken, InvitedOrganizationMember,
+    OrganizationPeopleWorkflow, PeopleError,
 };
 pub use private_tools::PrivateToolWorkflow;
 pub use providers::ProviderWorkflow;
@@ -94,9 +106,11 @@ pub use upstream_lifecycle::{
     DesignateOwner, DesignatedOwner, LifecycleError, LifecycleTarget, MemberSyncOutcome,
     SyncMember, UpstreamLifecycleWorkflow,
 };
+pub use web_push::{SubscriptionChange, update_web_push};
 pub use workspaces::WorkspaceWorkflow;
 
 use coral_db::{Database, Transaction};
+pub use coral_workspace::DirectoryProvisioning;
 use coral_workspace::{
     AccessRemovalTarget, ChangeContext, IfMatch, PrincipalId, UserId, WorkspaceId, WorkspaceModule,
 };
@@ -107,19 +121,39 @@ use std::sync::Arc;
 pub struct AccessLifecycleModule {
     database: Arc<Database>,
     workspaces: WorkspaceModule,
+    directory_provisioning: DirectoryProvisioning,
     #[cfg(test)]
     pause_after_prepare: Option<Arc<RemovalGate>>,
 }
 impl AccessLifecycleModule {
-    /// Composes access removal over the initialized domain database.
+    /// Composes access removal over the initialized domain database, defaulting
+    /// to [`DirectoryProvisioning::Unconfigured`].
     #[must_use]
     pub const fn new(database: Arc<Database>, workspaces: WorkspaceModule) -> Self {
         Self {
             database,
             workspaces,
+            directory_provisioning: DirectoryProvisioning::Unconfigured,
             #[cfg(test)]
             pause_after_prepare: None,
         }
+    }
+
+    /// Configures whether a Directory provisioning mode is active for
+    /// Organization Membership removal checks.
+    #[must_use]
+    pub const fn with_directory_provisioning(
+        mut self,
+        directory_provisioning: DirectoryProvisioning,
+    ) -> Self {
+        self.directory_provisioning = directory_provisioning;
+        self
+    }
+
+    /// Whether a Directory provisioning mode is configured on this Module.
+    #[must_use]
+    pub const fn directory_provisioning(&self) -> DirectoryProvisioning {
+        self.directory_provisioning
     }
     /// Removes the Workspace Membership that the caller read at `if_match`,
     /// and the User's current private work there.
@@ -144,8 +178,10 @@ impl AccessLifecycleModule {
     /// `transfer_to` becomes the designated Owner of every Workspace the User solely owns.
     /// # Errors
     /// Rejects a Membership that changed since, missing authority, removal of the
-    /// last enabled Organization Owner, and a sole Workspace Owner without an
-    /// enabled transfer target.
+    /// last enabled Organization Owner, removal of an active Directory-managed
+    /// User while Directory provisioning is configured
+    /// ([`coral_workspace::Error::DirectoryManagedUserActive`]), and a sole
+    /// Workspace Owner without an enabled transfer target.
     pub async fn remove_organization_member(
         &self,
         context: &ChangeContext,
@@ -162,37 +198,6 @@ impl AccessLifecycleModule {
             },
         )
         .await
-    }
-    /// Manually disables or re-enables the Organization Membership that the
-    /// caller read at `if_match`, retiring the User's active Refresh Grants and
-    /// cascading Web Sessions when disabling while preserving retained work and
-    /// `upstream_disabled`.
-    /// # Errors
-    /// Rejects absent authority, a Membership that changed since, and disabling
-    /// the last enabled Organization Owner, rolling back any failed step.
-    pub async fn set_organization_member_enabled(
-        &self,
-        context: &ChangeContext,
-        user: &UserId,
-        if_match: &IfMatch,
-        enabled: bool,
-    ) -> Result<
-        (
-            coral_workspace::OrganizationMembership,
-            coral_workspace::UserProfile,
-        ),
-        Error,
-    > {
-        let mut tx = self.database.begin().await?;
-        let updated = coral_workspace::OrganizationModule::set_enabled_in_transaction(
-            &mut tx, context, user, if_match, enabled,
-        )
-        .await?;
-        if !enabled {
-            coral_auth::user_tokens::retire_user_grants_in_transaction(&mut tx, user).await?;
-        }
-        tx.commit().await?;
-        Ok(updated)
     }
     /// Removes the current work and Registration of the Agent that the caller
     /// read at `if_match`, retaining attribution.
@@ -240,7 +245,12 @@ impl AccessLifecycleModule {
     ) -> Result<(), Error> {
         let prepared = self
             .workspaces
-            .prepare_access_removal_in_transaction(tx, context, target)
+            .prepare_access_removal_with_provisioning_in_transaction(
+                tx,
+                context,
+                target,
+                self.directory_provisioning,
+            )
             .await?;
         #[cfg(test)]
         if let Some(gate) = &self.pause_after_prepare {
@@ -275,6 +285,9 @@ impl AccessLifecycleModule {
             tx, context, &prepared,
         )
         .await?;
+        if let Some(user) = prepared.departing_organization_member() {
+            coral_notifications::remove_user_subscriptions_in_transaction(tx, user).await?;
+        }
         self.workspaces
             .apply_access_removal_in_transaction(tx, context, prepared)
             .await?;

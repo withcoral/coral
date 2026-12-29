@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { expect, waitFor } from 'storybook/test'
 
 import { Button, Radio } from '@/wax/components'
+import { press } from '@/wax/storybook/browser'
 
 const meta = {
   parameters: {
@@ -32,10 +33,36 @@ export const Default: Story = {
     await expect(openapi).toBeChecked()
     await expect(openapi.getBoundingClientRect().width).toBe(18)
 
-    openapi.focus()
-    await expect(getComputedStyle(openapi.closest('label')!).outlineStyle).toBe('solid')
+    // A real Tab enters keyboard modality even after another story used the mouse.
+    if (await press('{Tab}')) {
+      await expect(openapi).toHaveFocus()
+      await expect(getComputedStyle(openapi.closest('label')!).outlineStyle).toBe('solid')
+    } else {
+      openapi.focus()
+    }
     await userEvent.keyboard('{ArrowRight}')
     await expect(mcp).toBeChecked()
+  },
+}
+
+export const EqualColumns: Story = {
+  render: () => (
+    <div style={{ width: 320 }}>
+      <Radio.Group layout="columns" aria-label="Frequency" defaultValue="weekly">
+        <Radio.Item value="daily">Daily</Radio.Item>
+        <Radio.Item value="weekly">Weekly</Radio.Item>
+        <Radio.Item value="monthly">Monthly</Radio.Item>
+      </Radio.Group>
+    </div>
+  ),
+  play: async ({ canvas }) => {
+    const [first, ...others] = canvas
+      .getAllByRole('radio')
+      .map((radio) => radio.closest('label')!.getBoundingClientRect())
+    for (const other of others) {
+      await expect(other.top).toBe(first.top)
+      await expect(other.width).toBeCloseTo(first.width, 1)
+    }
   },
 }
 

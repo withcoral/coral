@@ -20,12 +20,15 @@ async fn finish_issuance(
         crate::profile::read_profile(&mut transaction, agent.created_by()).await?;
     transaction.commit().await?;
     Ok(IssuedAgentCredential {
-        agent,
-        registration,
-        agent_metadata,
-        registration_metadata,
+        inspection: crate::AgentInspection {
+            agent,
+            agent_metadata,
+            registration,
+            registration_metadata,
+            workspace_state: crate::WorkspaceState::Active,
+            creator_profile,
+        },
         credential,
-        creator_profile,
     })
 }
 

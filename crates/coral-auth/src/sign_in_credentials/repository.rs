@@ -35,7 +35,7 @@ struct CredentialRow {
     last_failed_at_unix_nanos: Option<UnixNanos>,
 }
 
-pub(super) struct StoredCredential {
+pub(crate) struct StoredCredential {
     pub(super) password_hash: PasswordHash,
     pub(super) set_at: UnixNanos,
     pub(super) failed_attempts: i64,
@@ -129,19 +129,34 @@ pub(super) async fn find_credential(
     }))
 }
 
-/// Every current Organization Member holding a Sign-in Credential, read in one
-/// statement.
-pub(super) async fn current_member_holders(
+/// SQL predicate: whether `member_user_id` holds a Sign-in Credential.
+pub(crate) fn has_credential_expr(member_user_id: Expr) -> Expr {
+    Expr::exists(
+        Query::select()
+            .expr(Expr::val(1_i64))
+            .from(SignInCredentials::Table)
+            .and_where(
+                Expr::col((SignInCredentials::Table, SignInCredentials::UserId)).eq(member_user_id),
+            )
+            .to_owned(),
+    )
+}
+
+/// The Users among `users` holding a Sign-in Credential, read in one statement.
+pub(super) async fn holders_among(
     tx: &mut Transaction<'_>,
+    users: &[&UserId],
 ) -> Result<HashSet<UserId>, crate::Error> {
-    let mut query = Query::select();
-    query
+    if users.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let query = Query::select()
         .column(SignInCredentials::UserId)
-        .from(SignInCredentials::Table);
-    coral_workspace::organization_member_repository::restrict_current_members(
-        &mut query,
-        ColumnRef::Column(SignInCredentials::UserId.into()),
-    );
+        .from(SignInCredentials::Table)
+        .and_where(
+            Expr::col(SignInCredentials::UserId).is_in(users.iter().map(|user| user.as_str())),
+        )
+        .to_owned();
     crate::repository::fetch_user_id_set(
         tx,
         query,
@@ -151,7 +166,8 @@ pub(super) async fn current_member_holders(
 }
 
 /// Whether some current Organization Member holds a Sign-in Credential and no
-/// User Identifier (neither in `user_identifiers` nor on `users.subject`).
+/// Identity Provider sign-in identifier (`subject`/`name_id` in
+/// `user_identifiers`, or legacy `users.subject`).
 pub(super) async fn has_unjoined_current_member(
     tx: &mut Transaction<'_>,
 ) -> Result<bool, coral_db::Error> {

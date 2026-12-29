@@ -106,6 +106,7 @@ expect() {
 
 expect 'the first release with a chart skips' v1.11.0 '' '' ''
 expect 'the newest stable release before' v1.13.0 '1.11.0 1.12.0' '1.11.0 1.12.0' '1.12.0'
+expect 'a commit upgrades from the newest stable release it holds' HEAD '1.12.0 1.13.0' '1.12.0 1.13.0' '1.13.0'
 expect 'a beta upgrades from the stable release before it' v1.13.0-beta.1 '1.11.0 1.12.0' '1.11.0 1.12.0' '1.12.0'
 expect 'a release that never shipped its chart is passed over' v1.13.0 '1.11.0' '1.11.0' '1.11.0'
 expect 'with none shipped the gate skips, though GHCR denies each read' v1.13.0 '' '' ''

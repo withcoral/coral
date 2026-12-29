@@ -6,15 +6,34 @@ use coral_catalog::{
     McpDiscoverySnapshot, OpenApiDocument, ProviderGenerationId, ProviderSetupInput,
     ProviderSetupInputDigest, ProviderSetupInputKind,
 };
-use coral_db::{Database, QueryExecutor, Transaction, UnixNanos};
+#[cfg(any(test, feature = "test-fixtures"))]
+use coral_db::Database;
+use coral_db::{QueryExecutor, Transaction, UnixNanos};
 use coral_telemetry::TraceId;
-use coral_workspace::{AuthoritySource, UserId};
+#[cfg(any(test, feature = "test-fixtures"))]
+use coral_workspace::AuthoritySource;
+use coral_workspace::UserId;
 
+#[cfg(any(test, feature = "test-fixtures"))]
+use crate::AdministrativeLifecycleEvent;
 use crate::{
-    AdministrativeLifecycleEvent, Error, LifecycleAction, LifecycleActor, LifecycleOutcome,
-    Provider, ProviderDisplayName, ProviderId, ProviderPublicationId, ProviderSetup,
-    ProviderSetupId, ProviderSetupState, ProviderState,
+    Error, LifecycleAction, LifecycleActor, LifecycleOutcome, Provider, ProviderDisplayName,
+    ProviderId, ProviderPublicationId, ProviderSetup, ProviderSetupId, ProviderSetupState,
+    ProviderState,
 };
+
+impl ProviderSetupState {
+    const fn as_storage_str(&self) -> &'static str {
+        match self {
+            Self::AwaitingConfiguration => "awaiting_configuration",
+            Self::AwaitingAuthorization => "awaiting_authorization",
+            Self::AwaitingDiscovery => "awaiting_discovery",
+            Self::Ready | Self::Consumed(_) => "ready",
+            Self::Expired => "expired",
+            Self::Canceled => "canceled",
+        }
+    }
+}
 
 impl ProviderState {
     const fn as_storage_str(self) -> &'static str {
@@ -74,6 +93,8 @@ enum ProviderRecords {
     DisplayName,
     ActiveGenerationId,
     SourceUrl,
+    AuthorizationRequirement,
+    AuthorizationRequirementGenerationId,
     ResourceVersion,
     State,
     CreatedAtUnixNanos,
@@ -111,8 +132,8 @@ pub(super) struct LoadedSetup {
     pub(super) setup_input: Option<ProviderSetupInput>,
     /// The configuring User of a pre-ready Setup.
     pub(super) actor_user_id: Option<UserId>,
-    /// Serialized discovered authorization requirement of a pre-ready Setup.
-    pub(super) authorization_requirement: Option<String>,
+    /// Discovered authorization requirement of an MCP Setup.
+    pub(super) authorization_requirement: Option<crate::setup_credentials::StoredRequirement>,
     pub(super) initial_request_headers: std::collections::BTreeMap<String, String>,
     /// Safe code of the last failed discovery attempt.
     pub(super) discovery_failure_code: Option<String>,
@@ -323,7 +344,11 @@ impl SetupRow {
             .with_request(request),
             setup_input,
             actor_user_id,
-            authorization_requirement: self.authorization_requirement,
+            authorization_requirement: self
+                .authorization_requirement
+                .as_deref()
+                .map(crate::setup_credentials::StoredRequirement::parse)
+                .transpose()?,
             initial_request_headers: serde_json::from_str(&self.initial_request_headers)
                 .map_err(|_invalid| Error::CorruptData("invalid initial request headers".into()))?,
             discovery_failure_code: self.discovery_failure_code,
@@ -339,12 +364,9 @@ pub(super) struct ProviderWithActiveGeneration {
 
 #[derive(Debug, FromRow)]
 struct ProviderWithActiveGenerationRow {
-    id: String,
-    workspace_id: Option<String>,
+    #[sqlx(flatten)]
+    access: crate::access::ProviderAccessRow,
     display_name: String,
-    namespace: String,
-    credential_route: String,
-    account_setting_version: i64,
     active_generation_id: String,
     source_url: Option<String>,
     resource_version: i64,
@@ -354,33 +376,19 @@ struct ProviderWithActiveGenerationRow {
 
 impl ProviderWithActiveGenerationRow {
     fn decode(self) -> Result<ProviderWithActiveGeneration, Error> {
-        let id = ProviderId::parse(&self.id)
-            .map_err(|_error| Error::CorruptData("Provider has invalid identity".to_string()))?;
-        let owner = decode_owner(self.workspace_id.as_deref(), "Provider")?;
+        let access = self.access.decode()?;
         let display_name = ProviderDisplayName::parse(&self.display_name).map_err(|_error| {
             Error::CorruptData("Provider has invalid display metadata".to_string())
         })?;
-        let call_root = crate::ProviderCallRoot::parse(&self.namespace)
-            .map_err(|_error| Error::CorruptData("Provider has invalid Call Root".to_string()))?;
         let generation_id =
             ProviderGenerationId::parse(&self.active_generation_id).map_err(|_error| {
                 Error::CorruptData("Provider has invalid active Generation".to_string())
             })?;
         let state = ProviderState::from_storage_str(&self.state)?;
         Ok(ProviderWithActiveGeneration {
-            provider: Provider::new(
-                crate::ProviderAccess::new(
-                    id,
-                    owner,
-                    call_root,
-                    crate::CredentialRoute::from_storage_str(&self.credential_route)?,
-                    self.account_setting_version,
-                ),
-                display_name,
-                state,
-            )
-            .with_version(self.resource_version)
-            .with_icon_digest(self.icon_digest),
+            provider: Provider::new(access, display_name, state)
+                .with_version(self.resource_version)
+                .with_icon_digest(self.icon_digest),
             generation_id,
             source_url: self.source_url,
         })
@@ -419,6 +427,7 @@ impl LifecycleAction {
         }
     }
 
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub(crate) fn from_storage_str(value: &str) -> Result<Self, Error> {
         match value {
             "provider_setup.created" => Ok(Self::SetupCreated),
@@ -454,6 +463,7 @@ impl LifecycleAction {
     }
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 #[derive(Debug, FromRow)]
 struct LifecycleEventRow {
     workspace_id: Option<String>,
@@ -467,6 +477,7 @@ struct LifecycleEventRow {
     trace_id: String,
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 impl LifecycleEventRow {
     fn decode(self) -> Result<AdministrativeLifecycleEvent, Error> {
         let workspace_id = self
@@ -545,7 +556,7 @@ pub(super) struct NewSetup<'a> {
     pub(super) setup_input: Option<&'a ProviderSetupInput>,
     pub(super) source_analysis: Option<&'a crate::configuration::preparation::SourceAnalysis>,
     pub(super) actor_user_id: Option<&'a UserId>,
-    pub(super) authorization_requirement: Option<&'a str>,
+    pub(super) authorization_requirement: Option<&'a crate::setup_credentials::StoredRequirement>,
     pub(super) initial_request_headers: &'a std::collections::BTreeMap<String, String>,
 }
 
@@ -554,6 +565,10 @@ pub(super) async fn insert_setup(
     new: NewSetup<'_>,
 ) -> Result<(), Error> {
     let setup = new.setup;
+    let authorization_requirement = new
+        .authorization_requirement
+        .map(crate::setup_credentials::StoredRequirement::to_storage)
+        .transpose()?;
     let statement = Query::insert()
         .into_table(ProviderSetups::Table)
         .columns(setup_columns())
@@ -577,7 +592,7 @@ pub(super) async fn insert_setup(
             Expr::val(setup.input_url().map(str::to_owned)),
             Expr::val(new.actor_user_id.map(UserId::as_str)),
             Expr::val(setup.expires_at()),
-            Expr::val(new.authorization_requirement.map(str::to_owned)),
+            Expr::val(authorization_requirement),
             Expr::val(serde_json::to_string(new.initial_request_headers)?),
             Expr::val(Option::<String>::None),
             Expr::val(Option::<String>::None),
@@ -631,23 +646,18 @@ pub(super) async fn pin_setup_input(
     Ok(transaction.execute(statement).await? == 1)
 }
 
-/// Moves a pre-ready Setup between its states, fenced on the expected current state.
-pub(super) async fn update_setup_state(
+/// Only the held state can change. Consumed Setups still store "ready".
+pub(super) async fn transition_setup(
     transaction: &mut Transaction<'_>,
-    owner: &WorkspaceId,
-    setup_id: &ProviderSetupId,
-    from: &[ProviderSetupState],
+    setup: &ProviderSetup,
     to: &ProviderSetupState,
 ) -> Result<bool, Error> {
     let statement = Query::update()
         .table(ProviderSetups::Table)
         .value(ProviderSetups::State, to.as_storage_str())
-        .and_where(exact_setup_owner(owner))
-        .and_where(Expr::col(ProviderSetups::Id).eq(setup_id.to_string()))
-        .and_where(
-            Expr::col(ProviderSetups::State)
-                .is_in(from.iter().map(ProviderSetupState::as_storage_str)),
-        )
+        .and_where(exact_setup_owner(setup.owner()))
+        .and_where(Expr::col(ProviderSetups::Id).eq(setup.id().to_string()))
+        .and_where(Expr::col(ProviderSetups::State).eq(setup.state().as_storage_str()))
         .and_where(Expr::col(ProviderSetups::ConsumedByPublicationId).is_null())
         .to_owned();
     Ok(transaction.execute(statement).await? == 1)
@@ -672,23 +682,43 @@ pub(super) async fn set_setup_discovery_failure(
     Ok(())
 }
 
-pub(super) async fn set_setup_authorization_requirement(
+/// Return the confirmed values to review without re-encoding them. A challenge
+/// from a superseded discovery must leave the newer configuration untouched.
+pub(super) async fn reopen_setup_review(
     transaction: &mut Transaction<'_>,
-    owner: &WorkspaceId,
-    setup_id: &ProviderSetupId,
-    requirement: &str,
-) -> Result<(), Error> {
+    loaded: &LoadedSetup,
+    revision: i64,
+    requirement: Option<&crate::account::setup::StoredRequirement>,
+    failure: &str,
+) -> Result<bool, Error> {
+    let setup = &loaded.setup;
     let statement = Query::update()
         .table(ProviderSetups::Table)
         .value(
-            ProviderSetups::AuthorizationRequirement,
-            Expr::val(requirement),
+            ProviderSetups::State,
+            ProviderSetupState::AwaitingConfiguration.as_storage_str(),
         )
-        .and_where(exact_setup_owner(owner))
-        .and_where(Expr::col(ProviderSetups::Id).eq(setup_id.to_string()))
+        .value(
+            ProviderSetups::AuthorizationRequirement,
+            requirement
+                .map(crate::account::setup::StoredRequirement::to_storage)
+                .transpose()?,
+        )
+        .value(ProviderSetups::ConfigurationRevision, revision)
+        .value(ProviderSetups::ConfigurationPreview, Option::<String>::None)
+        .value(ProviderSetups::DiscoveryFailureCode, failure)
+        .and_where(exact_setup_owner(setup.owner()))
+        .and_where(Expr::col(ProviderSetups::Id).eq(setup.id().to_string()))
+        .and_where(
+            Expr::col(ProviderSetups::State)
+                .eq(ProviderSetupState::AwaitingDiscovery.as_storage_str()),
+        )
+        .and_where(
+            Expr::col(ProviderSetups::ConfigurationRevision).eq(loaded.configuration_revision),
+        )
+        .and_where(Expr::col(ProviderSetups::ConsumedByPublicationId).is_null())
         .to_owned();
-    transaction.execute(statement).await?;
-    Ok(())
+    Ok(transaction.execute(statement).await? == 1)
 }
 
 pub(super) async fn prepare_update_configuration(
@@ -794,17 +824,14 @@ pub(super) async fn apply_setup_confirmation(
     Ok(transaction.execute(statement).await? == 1)
 }
 
-/// Saves a configuration, its revision and a state with no revision
-/// predicate. Its callers own the fence: Update preparation writes the Setup
-/// it has just created, and discovery writes under its credential fence. A
-/// confirmation goes through [`apply_setup_confirmation`].
-pub(super) async fn confirm_setup_configuration(
+/// Seed the draft on a newly prepared Update. Only a later confirmation
+/// can accept these values.
+pub(super) async fn seed_update_configuration(
     transaction: &mut Transaction<'_>,
     owner: &WorkspaceId,
     id: &ProviderSetupId,
     configuration: &str,
     revision: i64,
-    state: &ProviderSetupState,
 ) -> Result<(), Error> {
     transaction
         .execute(
@@ -812,8 +839,6 @@ pub(super) async fn confirm_setup_configuration(
                 .table(ProviderSetups::Table)
                 .value(ProviderSetups::Configuration, configuration)
                 .value(ProviderSetups::ConfigurationRevision, revision)
-                .value(ProviderSetups::ConfigurationPreview, Option::<String>::None)
-                .value(ProviderSetups::State, state.as_storage_str())
                 .and_where(exact_setup_owner(owner))
                 .and_where(Expr::col(ProviderSetups::Id).eq(id.to_string()))
                 .to_owned(),
@@ -964,6 +989,7 @@ pub(super) async fn consume_setup(
         )
         .and_where(exact_setup_owner(owner))
         .and_where(Expr::col(ProviderSetups::Id).eq(setup_id.to_string()))
+        .and_where(Expr::col(ProviderSetups::State).eq(ProviderSetupState::Ready.as_storage_str()))
         .and_where(Expr::col(ProviderSetups::ConsumedByPublicationId).is_null())
         .to_owned();
     Ok(transaction.execute(statement).await? == 1)
@@ -1024,7 +1050,7 @@ pub(super) async fn active_added_provider_names(
         )
         .and_where(Expr::col(ProviderRecords::State).eq(ProviderState::Active.as_storage_str()))
         .and_where(
-            Expr::col(ProviderRecords::Namespace).ne(crate::ProviderCallRoot::Builtin.as_str()),
+            Expr::col(ProviderRecords::Namespace).ne(crate::ProviderCallRoot::BUILTIN.as_str()),
         )
         .to_owned();
     let rows: Vec<(Option<String>, String)> = transaction.fetch_all(query).await?;
@@ -1045,8 +1071,8 @@ pub(super) async fn catalog_active_generations(
 ) -> Result<Vec<crate::ActiveGeneration>, Error> {
     let mut query = active_generation_query();
     query.and_where(Expr::col(ProviderRecords::Namespace).is_not_in([
-        crate::ProviderCallRoot::Private.as_str(),
-        crate::ProviderCallRoot::Shared.as_str(),
+        crate::ProviderCallRoot::PRIVATE.as_str(),
+        crate::ProviderCallRoot::SHARED.as_str(),
     ]));
     fetch_active_generations(transaction, query).await
 }
@@ -1056,7 +1082,7 @@ pub(super) async fn catalog_active_generations(
 pub(super) async fn builtin_active_generations(
     transaction: &mut Transaction<'_>,
 ) -> Result<Vec<crate::ActiveGeneration>, Error> {
-    root_active_generations(transaction, &crate::ProviderCallRoot::Builtin).await
+    root_active_generations(transaction, &crate::ProviderCallRoot::BUILTIN).await
 }
 
 /// The active Generation of one Workspace's Built-in Provider.
@@ -1067,7 +1093,7 @@ pub(super) async fn workspace_builtin_generation(
     let mut query = active_generation_query();
     query
         .and_where(
-            Expr::col(ProviderRecords::Namespace).eq(crate::ProviderCallRoot::Builtin.as_str()),
+            Expr::col(ProviderRecords::Namespace).eq(crate::ProviderCallRoot::BUILTIN.as_str()),
         )
         .and_where(Expr::col(ProviderRecords::WorkspaceId).eq(workspace_id.to_string()));
     let mut active = fetch_active_generations(transaction, query).await?;
@@ -1211,15 +1237,149 @@ pub(super) async fn current_provider(
     row.map(ProviderWithActiveGenerationRow::decode).transpose()
 }
 
-pub(super) async fn update_source_url(
+/// Source provenance stored beside `source_url` on a Provider record.
+/// `generation_id` records the active Generation that `requirement` was written
+/// for so rolling-upgrade readers detect rows created or regenerated to another
+/// Generation by an older Coral.
+pub(super) struct ProviderSourceProvenance {
+    pub(super) requirement: Option<crate::setup_credentials::StoredRequirement>,
+    pub(super) generation_id: Option<ProviderGenerationId>,
+}
+
+/// Result of checking a Provider's stored authorization requirement against an
+/// expected Generation.
+pub(super) enum StampedRequirement<T> {
+    /// The stamp matched the expected Generation; the stored value (or `None`
+    /// for a server with no OAuth metadata) is authoritative.
+    Current(Option<T>),
+    /// The row is unstamped or stamped for another Generation.
+    Stale,
+}
+
+impl ProviderSourceProvenance {
+    /// Returns the stored requirement when its Generation stamp matches
+    /// `expected_generation`, or [`StampedRequirement::Stale`] otherwise.
+    pub(super) fn requirement_for(
+        &self,
+        expected_generation: &ProviderGenerationId,
+    ) -> StampedRequirement<&crate::setup_credentials::StoredRequirement> {
+        if self.generation_id.as_ref() == Some(expected_generation) {
+            StampedRequirement::Current(self.requirement.as_ref())
+        } else {
+            StampedRequirement::Stale
+        }
+    }
+
+    /// Consumes the stored requirement when its Generation stamp matches
+    /// `expected_generation`, or returns [`StampedRequirement::Stale`] otherwise.
+    pub(super) fn into_requirement_for(
+        self,
+        expected_generation: &ProviderGenerationId,
+    ) -> StampedRequirement<crate::setup_credentials::StoredRequirement> {
+        if self.generation_id.as_ref() == Some(expected_generation) {
+            StampedRequirement::Current(self.requirement)
+        } else {
+            StampedRequirement::Stale
+        }
+    }
+}
+
+/// Source provenance written to a Provider record after a succeeded Publication.
+pub(super) struct SourceProvenanceUpdate<'a> {
+    pub(super) source_url: Option<&'a str>,
+    pub(super) authorization_requirement: Option<&'a crate::setup_credentials::StoredRequirement>,
+    pub(super) authorization_requirement_generation_id: Option<&'a ProviderGenerationId>,
+}
+
+pub(super) async fn provider_source_provenance(
     transaction: &mut Transaction<'_>,
     owner: &WorkspaceId,
     provider_id: &ProviderId,
-    source_url: Option<&str>,
+) -> Result<ProviderSourceProvenance, Error> {
+    let row: Option<(Option<String>, Option<String>)> = transaction
+        .fetch_optional(
+            Query::select()
+                .columns([
+                    ProviderRecords::AuthorizationRequirement,
+                    ProviderRecords::AuthorizationRequirementGenerationId,
+                ])
+                .from(ProviderRecords::Table)
+                .and_where(exact_provider_owner(owner))
+                .and_where(Expr::col(ProviderRecords::Id).eq(provider_id.to_string()))
+                .to_owned(),
+        )
+        .await?;
+    let Some((requirement, generation_id)) = row else {
+        return Ok(ProviderSourceProvenance {
+            requirement: None,
+            generation_id: None,
+        });
+    };
+    Ok(ProviderSourceProvenance {
+        requirement: requirement
+            .as_deref()
+            .map(crate::setup_credentials::StoredRequirement::parse)
+            .transpose()?,
+        generation_id: generation_id
+            .as_deref()
+            .map(ProviderGenerationId::parse)
+            .transpose()
+            .map_err(|_error| {
+                Error::CorruptData(
+                    "Provider has invalid authorization requirement Generation".to_string(),
+                )
+            })?,
+    })
+}
+
+/// Reads the discovered OAuth requirement recorded on one MCP Setup row, if any.
+pub(super) async fn mcp_setup_authorization_requirement(
+    transaction: &mut Transaction<'_>,
+    owner: &WorkspaceId,
+    setup_id: &ProviderSetupId,
+) -> Result<Option<crate::setup_credentials::StoredRequirement>, Error> {
+    let row: Option<(Option<String>,)> = transaction
+        .fetch_optional(
+            Query::select()
+                .column(ProviderSetups::AuthorizationRequirement)
+                .from(ProviderSetups::Table)
+                .and_where(exact_setup_owner(owner))
+                .and_where(Expr::col(ProviderSetups::Id).eq(setup_id.to_string()))
+                .and_where(
+                    Expr::col(ProviderSetups::InputKind).eq(ProviderSetupInputKind::Mcp.as_str()),
+                )
+                .to_owned(),
+        )
+        .await?;
+    row.and_then(|(requirement,)| requirement)
+        .as_deref()
+        .map(crate::setup_credentials::StoredRequirement::parse)
+        .transpose()
+}
+
+pub(super) async fn update_source_provenance(
+    transaction: &mut Transaction<'_>,
+    owner: &WorkspaceId,
+    provider_id: &ProviderId,
+    update: SourceProvenanceUpdate<'_>,
 ) -> Result<(), Error> {
+    let encoded_requirement = update
+        .authorization_requirement
+        .map(crate::setup_credentials::StoredRequirement::to_storage)
+        .transpose()?;
     let statement = Query::update()
         .table(ProviderRecords::Table)
-        .value(ProviderRecords::SourceUrl, source_url)
+        .value(ProviderRecords::SourceUrl, update.source_url)
+        .value(
+            ProviderRecords::AuthorizationRequirement,
+            encoded_requirement,
+        )
+        .value(
+            ProviderRecords::AuthorizationRequirementGenerationId,
+            update
+                .authorization_requirement_generation_id
+                .map(ToString::to_string),
+        )
         .and_where(exact_provider_owner(owner))
         .and_where(Expr::col(ProviderRecords::Id).eq(provider_id.to_string()))
         .to_owned();
@@ -1268,7 +1428,7 @@ pub(super) async fn activate_builtin_generation(
         replacement_generation_id,
     );
     statement.and_where(
-        Expr::col(ProviderRecords::Namespace).eq(crate::ProviderCallRoot::Builtin.as_str()),
+        Expr::col(ProviderRecords::Namespace).eq(crate::ProviderCallRoot::BUILTIN.as_str()),
     );
     Ok(transaction.execute(statement).await? == 1)
 }
@@ -1427,6 +1587,7 @@ pub(super) async fn insert_scoped_lifecycle_event(
     Ok(())
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 pub(super) async fn list_lifecycle_events(
     database: &Database,
     workspace_id: &WorkspaceId,
@@ -1434,6 +1595,7 @@ pub(super) async fn list_lifecycle_events(
     list_scoped_lifecycle_events(database, workspace_id, None).await
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 pub(super) async fn list_scoped_lifecycle_events(
     database: &Database,
     workspace_id: &WorkspaceId,
@@ -1495,12 +1657,19 @@ pub(crate) async fn set_oauth_client_failure(
     provider: &ProviderId,
     failure: Option<&str>,
 ) -> Result<(), Error> {
-    tx.execute(
+    let changed_predicate = match failure {
+        Some(code) => Expr::col(ProviderRecords::OauthClientFailureCode)
+            .is_null()
+            .or(Expr::col(ProviderRecords::OauthClientFailureCode).ne(code)),
+        None => Expr::col(ProviderRecords::OauthClientFailureCode).is_not_null(),
+    };
+    tx.execute_change(
         Query::update()
             .table(ProviderRecords::Table)
             .value(ProviderRecords::OauthClientFailureCode, failure)
             .and_where(exact_provider_owner(owner))
             .and_where(Expr::col(ProviderRecords::Id).eq(provider.to_string()))
+            .and_where(changed_predicate)
             .to_owned(),
     )
     .await?;

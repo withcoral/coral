@@ -169,7 +169,7 @@ it('passes on the refusal when the caller is not an organization owner', async (
   refuse = new ConnectError('permission denied', Code.PermissionDenied)
   await expect(load()).rejects.toMatchObject({ status: 403 })
   expect(await refused({ ...form, etag })).toMatchObject({
-    data: { message: 'You do not have permission for this action.' },
+    data: { message: "You don't have permission for this action." },
     init: { status: 403 },
   })
 })
@@ -227,13 +227,21 @@ const typed = {
 // Catches: a refusal shown away from its field, one that loses what the person typed, and one
 // that sends the API key back to the browser.
 it.each([
-  ['INVALID_BASE_URL', 'baseUrl', 'Enter an http or https URL.'],
-  ['DESTINATION_NOT_PERMITTED', 'baseUrl', 'This deployment does not permit this URL.'],
+  [
+    'INVALID_BASE_URL',
+    'baseUrl',
+    'Enter an http:// or https:// URL without credentials, ? parameters, or # fragments.',
+  ],
+  [
+    'DESTINATION_NOT_PERMITTED',
+    'baseUrl',
+    "This URL isn't allowed by your organization's network settings.",
+  ],
   ['INVALID_MODEL', 'model', 'Enter a model name of 200 characters or fewer.'],
   ['INVALID_API_KEY', 'apiKey', 'Enter an API key without line breaks'],
   ['INVALID_CONTEXT_WINDOW', 'contextWindow', 'Enter a whole number, 48,000 or more.'],
   ['INVALID_REQUEST_ARGS', 'requestArgs', 'Enter a JSON object of 16 KB or less.'],
-  ['REQUEST_ARG_NOT_ALLOWED', 'requestArgs', 'Remove each name that is not in the list below.'],
+  ['REQUEST_ARG_NOT_ALLOWED', 'requestArgs', 'Use only the allowed keys listed below.'],
 ])('shows %s at its field and keeps what the person typed', async (reason, field, message) => {
   refuse = coralRefusal(Code.InvalidArgument, reason)
   const result = await refused({
@@ -282,7 +290,7 @@ it.each([
   expect(result.data).not.toHaveProperty('field')
   expect(result.data).toHaveProperty(
     'message',
-    expect.stringContaining(`Another person ${message} after you opened this page.`),
+    expect.stringContaining(`Someone else ${message} while you were editing.`),
   )
   expect(JSON.stringify(result)).not.toContain('sk-secret')
 })
@@ -334,7 +342,7 @@ it('removes the model with the etag on the page, and says why when it cannot', a
   expect(sent).toEqual([{ method: 'delete', etag }])
   refuse = coralRefusal(Code.Aborted, 'ETAG_MISMATCH')
   expect(await post({ intent: 'remove', etag })).toMatchObject({
-    data: { error: expect.stringMatching(/^Coral could not remove the model\. .*Reload the page/) },
+    data: { error: expect.stringMatching(/^Couldn't remove the model\. .*Reload the page/) },
     init: { status: 409 },
   })
 })

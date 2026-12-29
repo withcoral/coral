@@ -35,7 +35,7 @@ impl Fixture {
             .clone()
     }
 
-    async fn searched_roots(
+    pub(super) async fn searched_roots(
         &self,
         query: &str,
         window: &ActivityWindow,
@@ -76,6 +76,7 @@ async fn a_query_keeps_tasks_whose_intent_or_run_submission_intent_contains_it()
     let by_discovery = f.goal_with("Unrelated goal").await;
     f.commands
         .search(
+            &f.search,
             &f.call(&by_discovery, "Find billing tools"),
             coral_search::SearchInput::default(),
         )
@@ -186,9 +187,9 @@ async fn a_query_of_the_longest_length_reads_without_a_database_error() {
 }
 
 /// The intent of a Task's earliest matching Run, and how many Runs match.
-type Matching = Option<(String, u32)>;
+pub(super) type Matching = Option<(String, u32)>;
 
-fn matching_runs(rows: &[ActivityRoot]) -> Vec<(TaskId, Matching)> {
+pub(super) fn matching_runs(rows: &[ActivityRoot]) -> Vec<(TaskId, Matching)> {
     rows.iter()
         .map(|row| match row {
             ActivityRoot::Task(task) => (
@@ -216,6 +217,7 @@ async fn each_task_on_the_page_says_its_earliest_matching_intent_and_counts_them
     let chores = f.goal_with("Weekly chores").await;
     f.commands
         .search(
+            &f.search,
             &f.call(&chores, "Find invoice tools"),
             coral_search::SearchInput::default(),
         )

@@ -24,7 +24,7 @@ fn context_impact(
 }
 
 /// Qualified, non-authorizing Task identity.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TaskIdentity {
     /// Owning Workspace.
     pub workspace: WorkspaceId,
@@ -42,18 +42,30 @@ pub enum ActivityIdentity {
 }
 /// Bounded root window, ordered by start time, newest first.
 #[derive(Clone, Debug, Default)]
-pub enum ActivityWindow {
+pub enum ActivityWindow<Id = ActivityIdentity> {
     /// First page.
     #[default]
     Edge,
     /// Strict predecessors.
-    Before(ActivityIdentity),
+    Before(Id),
     /// Strict successors.
-    After(ActivityIdentity),
+    After(Id),
     /// Include this exact root and its successors without filtering other roots.
-    At(ActivityIdentity),
+    At(Id),
     /// Refresh only these bounded identities under current authority. Never fill gaps.
-    Records(Vec<ActivityIdentity>),
+    Records(Vec<Id>),
+}
+impl<Id> ActivityWindow<Id> {
+    /// Projects each anchor or retained identity in this window.
+    pub(crate) fn map<T>(&self, mut project: impl FnMut(&Id) -> T) -> ActivityWindow<T> {
+        match self {
+            Self::Edge => ActivityWindow::Edge,
+            Self::Before(id) => ActivityWindow::Before(project(id)),
+            Self::After(id) => ActivityWindow::After(project(id)),
+            Self::At(id) => ActivityWindow::At(project(id)),
+            Self::Records(ids) => ActivityWindow::Records(ids.iter().map(project).collect()),
+        }
+    }
 }
 /// One summary-only root. Attributed Runs occur under their Task, never twice.
 pub enum ActivityRoot {
@@ -74,10 +86,10 @@ impl ActivityRoot {
         }
     }
 }
-/// One authorized root window.
-pub struct ActivityRoots {
-    /// Bounded ordered summaries.
-    pub rows: Vec<ActivityRoot>,
+/// One authorized window page of bounded ordered rows.
+pub struct ActivityWindowPage<T> {
+    /// Bounded ordered rows.
+    pub rows: Vec<T>,
     /// Earlier pages exist.
     pub has_before: bool,
     /// Later pages exist.
@@ -85,6 +97,8 @@ pub struct ActivityRoots {
     /// Requested anchor or all nonempty retained identities are no longer available.
     pub anchor_unavailable: bool,
 }
+/// One authorized root window.
+pub type ActivityRoots = ActivityWindowPage<ActivityRoot>;
 /// Bounded chronological tool window, including direct-link seeking.
 #[derive(Clone, Debug, Default)]
 pub enum InteractionWindow {
@@ -185,42 +199,52 @@ impl TaskModule {
         let page =
             crate::repository::activity::roots(&mut tx, &authority, window, limit, query).await?;
         let anchor_unavailable = page.anchor_unavailable
-            || (page.identities.is_empty()
+            || (page.rows.is_empty()
                 && matches!(window, ActivityWindow::Records(ids) if !ids.is_empty()));
+        let task_ids: Vec<_> = page
+            .rows
+            .iter()
+            .filter_map(|identity| match identity {
+                ActivityIdentity::Task(workspace, task) => Some(TaskIdentity {
+                    workspace: workspace.clone(),
+                    task: task.clone(),
+                }),
+                ActivityIdentity::Run(..) => None,
+            })
+            .collect();
+        let run_ids = page.rows.iter().filter_map(|identity| match identity {
+            ActivityIdentity::Run(workspace, id) => Some((workspace, id)),
+            ActivityIdentity::Task(..) => None,
+        });
+        let mut tasks =
+            crate::repository::activity::tasks_in_scope(&mut tx, &authority, &task_ids).await?;
+        let totals =
+            crate::repository::activity::task_context_totals(&mut tx, &authority, &task_ids)
+                .await?;
         let mut matching_runs = match query {
             Some(query) => {
-                let tasks: Vec<_> = page
-                    .identities
-                    .iter()
-                    .filter_map(|identity| match identity {
-                        ActivityIdentity::Task(workspace, id) => Some((workspace, id)),
-                        ActivityIdentity::Run(..) => None,
-                    })
-                    .collect();
-                crate::repository::activity::matching_runs(&mut tx, &tasks, query).await?
+                crate::repository::activity::matching_runs(&mut tx, &task_ids, query).await?
             }
             None => std::collections::BTreeMap::new(),
         };
-        let mut rows = Vec::with_capacity(page.identities.len());
-        for identity in page.identities {
+        let run_summaries = runs
+            .summaries_in_transaction(&mut tx, &authority, run_ids)
+            .await?;
+        let mut rows = Vec::with_capacity(page.rows.len());
+        for identity in page.rows {
             rows.push(match identity {
-                ActivityIdentity::Task(workspace, id) => {
-                    let mut task = self
-                        .visible_in_transaction(&mut tx, actor, &workspace, &id)
-                        .await?;
-                    let totals = crate::repository::activity::context_totals(
-                        &mut tx, &authority, &workspace, &id,
-                    )
-                    .await?;
-                    task.context_impact = Some(context_impact(&totals));
+                ActivityIdentity::Task(workspace, task) => {
+                    let key = TaskIdentity { workspace, task };
+                    let mut task = tasks.remove(&key).ok_or(Error::TaskNotFound)?;
+                    let task_totals = totals.get(&key).copied().unwrap_or_default();
+                    task.context_impact = Some(context_impact(&task_totals));
                     task.intent_match = query.map(|query| query.matches(task.intent()));
-                    task.matching_runs = matching_runs.remove(&(workspace, id));
+                    task.matching_runs = matching_runs.remove(&key);
                     ActivityRoot::Task(task)
                 }
-                ActivityIdentity::Run(workspace, id) => ActivityRoot::Run(
-                    runs.summary_in_transaction(&mut tx, &authority, &workspace, &id)
-                        .await?,
-                ),
+                ActivityIdentity::Run(workspace, id) => {
+                    ActivityRoot::Run(run_summaries.of(&workspace, &id)?)
+                }
             });
         }
         tx.commit().await?;
@@ -253,8 +277,7 @@ impl TaskModule {
             .activity_authority(&mut tx, actor, identity, selection)
             .await?;
         let totals =
-            crate::repository::activity::context_totals(&mut tx, &authority, workspace, task)
-                .await?;
+            crate::repository::activity::context_totals(&mut tx, &authority, identity).await?;
         goal.context_impact = Some(context_impact(&totals));
         if let InteractionWindow::Viewport { preceding, .. } = window
             && *preceding >= limit
@@ -281,15 +304,22 @@ impl TaskModule {
         let page =
             crate::interaction_repository::activity_page(&mut tx, workspace, task, window, limit)
                 .await?;
-        let interactions = page.rows;
+        let mut interactions = page.rows;
         let has_more = interactions.len() > usize::from(limit);
-        let mut rows = Vec::with_capacity(usize::from(limit));
-        for interaction in interactions.into_iter().take(usize::from(limit)) {
+        interactions.truncate(usize::from(limit));
+        let summaries = runs
+            .summaries_in_transaction(
+                &mut tx,
+                &authority,
+                interactions
+                    .iter()
+                    .filter_map(|interaction| interaction.run.as_ref().map(|id| (workspace, id))),
+            )
+            .await?;
+        let mut rows = Vec::with_capacity(interactions.len());
+        for interaction in interactions {
             let run = if let Some(id) = &interaction.run {
-                match runs
-                    .summary_in_transaction(&mut tx, &authority, workspace, id)
-                    .await
-                {
+                match summaries.of(workspace, id) {
                     Ok(run) => Some(run),
                     Err(coral_run::Error::RunNotFound) => None,
                     Err(error) => return Err(error.into()),

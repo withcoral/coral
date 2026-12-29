@@ -29,13 +29,14 @@ use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 use crate::authoring::{
-    Authoring, PreparedAuthoredTool, Typing, missing_linked_tool, tool_paths_overlap, v8_compiler,
+    Authoring, PreparedAuthoredTool, Typing, missing_linked_tool, tool_paths_overlap,
 };
 use crate::tool_typing::ToolDeclarationReader;
 use crate::types::AuthoredToolPath;
 use crate::types::{
     AuthoredToolDeclaration, AuthoredToolDeclarationFieldProjection, AuthoredToolDescription,
-    AuthoredToolDiagnostic, AuthoredToolSource, PrivateToolId, PrivateToolPath, authored_tool_path,
+    AuthoredToolDiagnostic, AuthoredToolSource, CompiledAuthoredTool, PrivateToolId,
+    PrivateToolPath, authored_tool_path,
 };
 use crate::{Error, repository, shared_tool_repository};
 
@@ -231,18 +232,9 @@ impl SharedToolPublish {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SharedToolRevision {
     pub(crate) shared_tool_id: SharedToolId,
-    pub(crate) revision: u64,
-    pub(crate) description: AuthoredToolDescription,
+    pub(crate) summary: SharedToolRevisionSummary,
     pub(crate) source: AuthoredToolSource,
-    pub(crate) declaration: AuthoredToolDeclaration,
-    pub(crate) declaration_field_projection: AuthoredToolDeclarationFieldProjection,
-    pub(crate) diagnostics: Vec<AuthoredToolDiagnostic>,
-    pub(crate) diagnostics_truncated: bool,
-    pub(crate) content_hash: String,
-    pub(crate) default_access_state: ToolAccessState,
-    pub(crate) published_by: UserId,
-    pub(crate) origin: SharedToolRevisionOrigin,
-    pub(crate) published_at: UnixNanos,
+    pub(crate) compiled: CompiledAuthoredTool,
 }
 
 impl SharedToolRevision {
@@ -255,13 +247,13 @@ impl SharedToolRevision {
     /// Returns the revision number, from 1.
     #[must_use]
     pub const fn revision(&self) -> u64 {
-        self.revision
+        self.summary.revision()
     }
 
     /// Returns the exact published description.
     #[must_use]
     pub const fn description(&self) -> &AuthoredToolDescription {
-        &self.description
+        self.summary.description()
     }
 
     /// Returns the exact published source.
@@ -273,55 +265,55 @@ impl SharedToolRevision {
     /// Returns the declaration emitted from the source.
     #[must_use]
     pub const fn declaration(&self) -> &AuthoredToolDeclaration {
-        &self.declaration
+        &self.compiled.declaration
     }
 
     /// Returns the searchable declaration fields, or why they are missing.
     #[must_use]
     pub const fn declaration_field_projection(&self) -> &AuthoredToolDeclarationFieldProjection {
-        &self.declaration_field_projection
+        &self.compiled.declaration_field_projection
     }
 
     /// Returns the advisory diagnostics retained with the revision.
     #[must_use]
     pub fn diagnostics(&self) -> &[AuthoredToolDiagnostic] {
-        &self.diagnostics
+        &self.compiled.diagnostics
     }
 
     /// Returns whether diagnostics beyond the retention bound were omitted.
     #[must_use]
     pub const fn diagnostics_truncated(&self) -> bool {
-        self.diagnostics_truncated
+        self.compiled.diagnostics_truncated
     }
 
     /// Returns the lowercase hex SHA-256 of the description and source.
     #[must_use]
     pub fn content_hash(&self) -> &str {
-        &self.content_hash
+        self.summary.content_hash()
     }
 
     /// Returns the default Tool Access State the Owner chose at publish.
     #[must_use]
     pub const fn default_access_state(&self) -> ToolAccessState {
-        self.default_access_state
+        self.summary.default_access_state()
     }
 
     /// Returns the Workspace Owner who published it: attribution only.
     #[must_use]
     pub const fn published_by(&self) -> &UserId {
-        &self.published_by
+        self.summary.published_by()
     }
 
     /// Returns what it copied.
     #[must_use]
     pub const fn origin(&self) -> &SharedToolRevisionOrigin {
-        &self.origin
+        self.summary.origin()
     }
 
     /// Returns when it was published.
     #[must_use]
     pub const fn published_at(&self) -> UnixNanos {
-        self.published_at
+        self.summary.published_at()
     }
 }
 
@@ -828,7 +820,7 @@ impl SharedToolModule {
         compilation_timeout: Duration,
     ) -> Self {
         Self {
-            authoring: Authoring::new(database.clone(), v8_compiler(compiler), compilation_timeout),
+            authoring: Authoring::new(database.clone(), compiler, compilation_timeout),
             clock: Arc::new(coral_db::SystemClock),
             database,
             workspaces,
@@ -900,7 +892,7 @@ impl SharedToolModule {
         };
         // The transaction stores the declaration compiled here, so this is
         // the one to compare with what the Owner saw.
-        if prepared.compiled.declaration.as_str() != reviewed {
+        if prepared.compiled.compiled.declaration.as_str() != reviewed {
             return Err(Error::SharedToolDeclarationChanged);
         }
         let mut transaction = self.database.begin().await?;
@@ -1182,9 +1174,9 @@ impl SharedToolModule {
             .await?;
         let review = SharedToolReview {
             previous,
-            declaration: compiled.declaration.clone(),
-            diagnostics: compiled.diagnostics.clone(),
-            diagnostics_truncated: compiled.diagnostics_truncated,
+            declaration: compiled.compiled.declaration.clone(),
+            diagnostics: compiled.compiled.diagnostics.clone(),
+            diagnostics_truncated: compiled.compiled.diagnostics_truncated,
             called_tools: compiled.called_tools(),
             shared_tools,
             runtime_built_paths: compiled.tools.runtime_built_paths(),
@@ -1279,7 +1271,7 @@ impl SharedToolModule {
             compiled,
             origin,
         )?;
-        let revision = tool.current.revision;
+        let revision = tool.current.revision();
         match &record {
             None => shared_tool_repository::insert_record(transaction, &tool).await?,
             Some(record) => {
@@ -1501,18 +1493,17 @@ fn next_revision(
         created_at,
         current: SharedToolRevision {
             shared_tool_id: id.clone(),
-            revision,
-            content_hash: content_hash(&publish.description, &publish.source),
-            description: publish.description.clone(),
+            summary: SharedToolRevisionSummary {
+                revision,
+                description: publish.description.clone(),
+                content_hash: content_hash(&publish.description, &publish.source),
+                default_access_state: publish.default_access_state,
+                published_by: context.actor().user_id().clone(),
+                origin,
+                published_at: occurred_at,
+            },
             source: publish.source.clone(),
-            declaration: compiled.declaration,
-            declaration_field_projection: compiled.declaration_field_projection,
-            diagnostics: compiled.diagnostics,
-            diagnostics_truncated: compiled.diagnostics_truncated,
-            default_access_state: publish.default_access_state,
-            published_by: context.actor().user_id().clone(),
-            origin,
-            published_at: occurred_at,
+            compiled: compiled.compiled,
         },
         id,
     })
@@ -1584,7 +1575,7 @@ async fn read_origin(
             .ok_or(Error::SharedToolSourceUnreadable)?;
             // A restore publishes that revision's content again, so the
             // revision it names is the content the Owner reviewed.
-            if restored.source != publish.source || restored.description != publish.description {
+            if restored.source != publish.source || restored.description() != &publish.description {
                 return Err(Error::SharedToolRestoreDiffers);
             }
             Ok(SharedToolRevisionOrigin::Revision(*revision))

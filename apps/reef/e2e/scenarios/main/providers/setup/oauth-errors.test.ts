@@ -34,13 +34,13 @@ test('Denied OAuth consent settles the setup and allows a new sign-in', async (c
     })
     await step('Retain the terminal result after reload without requesting a token', async () => {
       await page
-        .getByText('You denied access. Sign in again to approve access.', {
+        .getByText('Access was not granted. To approve access, sign in again.', {
           exact: false,
         })
         .waitFor()
       await page.reload()
       await page
-        .getByText('You denied access. Sign in again to approve access.', {
+        .getByText('Access was not granted. To approve access, sign in again.', {
           exact: false,
         })
         .waitFor()

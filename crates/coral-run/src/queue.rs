@@ -32,7 +32,7 @@ impl RunModule {
         if !metric::enabled() {
             return Ok(());
         }
-        let read = read(&self.database, clock).await;
+        let read = read(&self.shared.database, clock).await;
         metric::run_queue_read(read.as_ref().ok().copied());
         read.map(drop)
     }

@@ -9,7 +9,6 @@ import {
   management,
   managementFailure,
   mutationForm,
-  privateHeaders,
   registrationName,
   resourcePath,
   workspaceName,
@@ -28,15 +27,12 @@ export async function loader({ context, params }: Route.LoaderArgs) {
       api.agents.getAgent({ name }),
       api.registrations.getAgentRegistration({ name: registrationName(name) }),
     ])
-    return data(
-      {
-        workspace: workspaceView(workspace),
-        agent: agentView(agent),
-        registration: registrationView(registration),
-        form: formContext(context),
-      },
-      { headers: privateHeaders },
-    )
+    return data({
+      workspace: workspaceView(workspace),
+      agent: agentView(agent),
+      registration: registrationView(registration),
+      form: formContext(context),
+    })
   } catch (error) {
     managementFailure(error)
   }
@@ -56,7 +52,7 @@ export async function action({ request, context, params }: Route.ActionArgs) {
           etag,
           requestId: field(form, 'requestId'),
         })
-        return data({ error: null, credential: issued.credential }, { headers: privateHeaders })
+        return data({ error: null, credential: issued.credential })
       }
       case 'agentState':
         await api.agents.updateAgent({
@@ -97,35 +93,26 @@ export async function action({ request, context, params }: Route.ActionArgs) {
       }
       case 'delete':
         await api.agents.deleteAgent({ name, etag })
-        return redirect(`${resourcePath(workspaceName(params.workspace))}/agents`, {
-          headers: privateHeaders,
-        })
+        return redirect(`${resourcePath(workspaceName(params.workspace))}/agents`)
       default:
         throw new Response('Invalid action', { status: 400 })
     }
     const messages: Record<string, string> = {
-      agentState:
-        form.get('state') === 'enabled'
-          ? 'Agent enabled. Other access restrictions still apply.'
-          : 'Agent disabled.',
-      registrationState: 'API access saved. Other access restrictions still apply.',
-      expiration: 'Expiration date saved. Other access restrictions still apply.',
+      agentState: form.get('state') === 'enabled' ? 'Agent enabled.' : 'Agent disabled.',
+      registrationState: 'API access saved.',
+      expiration: 'Expiration date saved.',
     }
-    return data(
-      {
-        error: null,
-        credential: null,
-        message: messages[intent],
-      },
-      { headers: privateHeaders },
-    )
+    return data({
+      error: null,
+      message: messages[intent],
+    })
   } catch (error) {
     const failures: Record<string, string> = {
-      rotate: 'Coral could not replace the API key. ',
-      agentState: 'Coral could not enable or disable the agent. ',
-      registrationState: 'Coral could not change API access. ',
-      expiration: 'Coral could not save the expiration date. ',
-      delete: 'Coral could not delete the agent. ',
+      rotate: "Couldn't replace the API key. ",
+      agentState: "Couldn't update the agent status. ",
+      registrationState: "Couldn't update API access. ",
+      expiration: "Couldn't save the expiration date. ",
+      delete: "Couldn't delete the agent. ",
     }
     return actionFailure(error, failures[intent])
   }

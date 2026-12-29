@@ -479,14 +479,9 @@ impl ToolSummaryRow {
         }
         let listing = self.listing.decode()?;
         Ok(crate::ToolSummary {
-            key: listing.key,
-            relative_path: listing.relative_path,
+            listing,
             summary: self.summary,
             description: self.description,
-            tags: listing.tags,
-            hints: listing.policy.hints(),
-            availability: listing.availability,
-            diagnostics: listing.diagnostics,
         })
     }
 }
@@ -1198,22 +1193,6 @@ pub(super) async fn load_stored_schema_graph(
     Ok(StoredSchemaGraph(schema_graph_json))
 }
 
-pub(super) async fn verify_generation(
-    transaction: &mut Transaction<'_>,
-    generation_id: &ProviderGenerationId,
-) -> Result<(), Error> {
-    let row = load_generation(transaction, generation_id).await?;
-    let (stored_id, _input_digest, schema_graph) = row.decode()?;
-    let tools = load_catalog_tools(transaction, &stored_id).await?;
-    verify_tool_schema_references(&schema_graph, &tools)?;
-    if tools.is_empty() {
-        return Err(Error::CorruptData(
-            "Materialized Catalog contains no Tools".to_string(),
-        ));
-    }
-    Ok(())
-}
-
 pub(super) async fn available_search_targets(
     transaction: &mut Transaction<'_>,
     generation_id: &ProviderGenerationId,
@@ -1406,14 +1385,6 @@ pub(super) async fn load_tool_summary_by_relative_path(
         )
         .await?;
     row.map(ToolSummaryRow::decode).transpose()
-}
-
-pub(super) async fn load_catalog_tools(
-    transaction: &mut Transaction<'_>,
-    generation_id: &ProviderGenerationId,
-) -> Result<Vec<MaterializedTool>, Error> {
-    let contract = retained_credential_contract(transaction, generation_id).await?;
-    catalog_tools_under(transaction, generation_id, &contract).await
 }
 
 /// Every Tool of a Generation whose credential contract is `contract`.

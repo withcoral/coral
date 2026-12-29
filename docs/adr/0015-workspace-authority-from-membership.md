@@ -4,36 +4,32 @@ status: accepted
 
 # Workspace authority comes only from a Workspace Membership
 
-An Organization Owner used to hold Owner authority in every Workspace without a Membership. The need was an IT admin who
-can see and recover any Workspace. That answer was much bigger than the need: the Organization Owner became a working
-Owner everywhere and appeared in Workspaces nobody had invited them to. Authority inside a Workspace now comes only from
-a Workspace Membership. Removing one always ends access there and clears that User's stored Provider Account
-credentials and Saved Functions.
+An Organization Owner previously held implicit Owner authority in every Workspace, making them an uninvited working
+Owner everywhere. Workspace authority now comes exclusively from a Workspace Membership: removing a Membership ends
+access and clears that User's stored Provider Account credentials and Private Tools.
 
-An Organization Owner keeps a small governance surface over Workspaces they are not in: list them with their state and
-designated Owners, assign a designated Owner (themselves included), archive and restore, and grant a Secret Store to a
-Workspace or revoke that grant (ADR 0036), which shows them nothing inside it. Assigning themselves is the explicit, recorded way in.
-Rejected: a separate IT admin or auditor role, which self-assignment makes unnecessary for now.
+An Organization Owner retains only a narrow governance surface over Workspaces they are not in: listing them with
+their state and designated Owners, assigning a designated Owner (including themselves as an explicit, audited way in),
+archiving/restoring, and granting or revoking Secret Stores
+([ADR 0036](0036-credential-fields-read-from-a-secret-store-by-reference.md)). Rejected: a separate IT admin or auditor
+role, which explicit self-assignment makes unnecessary.
 
 ## Every Workspace keeps a designated Owner
 
-Leaving, removal and demotion of the last designated Owner are denied, and removing the Organization Membership of a
-sole Owner needs a transfer target. The rule counts Owners on record, enabled or not. Within Coral, only the
-Organization needs a count of enabled Owners, because no Coral role sits above it; a Workspace has the Organization
-Owner above it. So suspending a person never changes ownership, and there is no "needs an Owner" state. The accepted cost: a Workspace whose remaining
-Owner is disabled has nobody to administer it until an Organization Owner assigns someone. Rejected: archiving a
-Workspace automatically when its last Owner leaves, which would stop every Agent and Member in it.
+Leaving, removing, or demoting a Workspace's last designated Owner is refused, and removing a sole Owner's Organization
+Membership requires a transfer target. This counts designated Owners on record whether enabled or suspended, because an
+Organization Owner sits above every Workspace to reassign ownership if needed (only the Organization itself enforces a
+minimum of one enabled Owner). Rejected: auto-archiving a Workspace when its last Owner leaves, which would stop active
+Members and Agents.
 
-## Identity-provider deprovisioning
+## Upstream deprovisioning suspends, never removes
 
-Deprovisioning from an identity provider suspends a joined User, ends their Refresh Grants and Web Sessions, and never
-removes the Organization Membership, even on a hard delete ([#3619](https://github.com/withcoral/coral/issues/3619)).
-Removal deletes credentials and Private Tools and can need a transfer target, so a person decides it. Only an unjoined
-invitation—a User created from an email who holds no identifier from an identity provider and is not the sole designated
-Owner of a Workspace—is removed when removed upstream.
-
-Suspension of a joined Membership comes only from an upstream identity directory; within Coral, an Organization Owner
-ends a person's access by removing the Membership ([#3718](https://github.com/withcoral/coral/issues/3718)), so Reef
-never holds a Coral-local disable switch that competes with the directory's. While Coral denies demoting or removing
-the last enabled Organization Owner, upstream suspension may suspend the last enabled Organization Owner, because the
-directory or operator sits above the deployment and can designate a replacement Organization Owner to recover.
+Deprovisioning from an upstream directory or lifecycle listener suspends a joined User and ends their Refresh Grants
+and Web Sessions, never removing their Organization Membership ([#3619](https://github.com/withcoral/coral/issues/3619),
+[ADR 0049](0049-a-directory-manages-people-through-stable-coral-user-ids.md)). Because removal destroys credentials and
+Private Tools and may require ownership transfer, a human Organization Owner decides it. For upstream removals, only
+the lifecycle listener may remove an unjoined email invitation (holding no User Identifier, Sign-in Credential, or sole
+Workspace ownership).
+Suspension comes solely from upstream—Reef has no separate disable switch
+([#3718](https://github.com/withcoral/coral/issues/3718))—and can suspend even the last enabled Organization Owner
+(recoverable via the lifecycle listener).

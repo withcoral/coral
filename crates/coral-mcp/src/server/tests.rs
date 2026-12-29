@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 /// A Run Module over `database`. Nothing takes its Runs: an accepted Run
 /// waits for a take, and none of these tests runs a Program.
 fn run_module(database: &Arc<coral_db::Database>, workspaces: &WorkspaceModule) -> RunModule {
-    RunModule::new(
-        coral_outbound::DestinationPolicy::default(),
+    RunModule::with_compiler_client(
+        coral_run::RunOutbound::new(coral_outbound::DestinationPolicy::default()),
         database.clone(),
         workspaces.clone(),
         coral_provider::ProviderModule::with_running_catalog(
@@ -26,6 +26,7 @@ fn run_module(database: &Arc<coral_db::Database>, workspaces: &WorkspaceModule) 
         ),
         RuntimeLimits::default()
             .with_compilation_timeout(coral_test_support::TEST_COMPILATION_TIMEOUT),
+        coral_run_executor::testing::LazyTestCompiler::client(),
         coral_run::CoralInstanceId::generate(),
     )
     .unwrap()
@@ -38,29 +39,29 @@ fn server_on(
     runs: RunModule,
     principal: AuthenticatedPrincipal,
     workspace: WorkspaceId,
-) -> CoreTools {
+) -> McpServer {
     let tasks = TaskModule::new(database.clone(), workspaces.clone());
     let search = UniversalSearchModule::new(database.clone(), workspaces.clone());
-    let commands = TaskCommands::new(tasks.clone(), search.clone(), runs.clone());
-    CoreTools::new(
-        McpRuntime {
-            modules: crate::McpModules::new(
-                workspaces,
-                tasks,
-                commands,
-                runs,
-                search,
-                crate::HumanInterfaceUrl::parse("https://reef.example.test").unwrap(),
-            ),
+    let commands = TaskCommands::new(tasks.clone(), runs.clone());
+    McpServer::new(
+        crate::McpModules::new(
+            workspaces,
+            tasks,
+            commands,
+            runs,
+            search,
+            crate::HumanInterfaceUrl::parse("https://reef.example.test").unwrap(),
+        ),
+        McpCaller::new(
             principal,
-            now: coral_db::Clock::now(&coral_db::SystemClock),
-        },
-        workspace,
+            workspace,
+            coral_db::Clock::now(&coral_db::SystemClock),
+        ),
     )
 }
 
 /// The local owner's MCP server on a new Workspace.
-async fn workspace_server() -> (TestDatabase, CoreTools) {
+async fn workspace_server() -> (TestDatabase, McpServer) {
     let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
     let database = fixture.database();
     let user = local_organization_owner();
@@ -84,15 +85,15 @@ async fn workspace_server() -> (TestDatabase, CoreTools) {
     (fixture, server)
 }
 
-async fn accepted_unlaunched_run() -> (TestDatabase, CoreTools, RunId) {
+async fn accepted_unlaunched_run() -> (TestDatabase, McpServer, RunId) {
     let (fixture, server) = workspace_server().await;
-    let runs = &server.runtime.modules.runs;
+    let runs = &server.modules.runs;
     // Commit acceptance without launching execution. There can be no authored output,
     // human actions, or terminal transition to wake the observation early.
     let prepared = runs
         .prepare(
-            &server.runtime.principal,
-            &server.workspace_id,
+            server.caller.principal(),
+            server.caller.workspace_id(),
             RunSubmission::new(
                 ProgramSource::parse("return 1;").unwrap(),
                 RunTimeout::from_millis(60_000).unwrap(),
@@ -146,7 +147,7 @@ async fn a_caller_that_lost_the_workspace_is_refused_the_tool_list() {
 }
 
 /// Calls `wait` on `run_id` and returns its structured update.
-async fn wait(server: &CoreTools, run_id: &RunId, wait_ms: Option<Value>) -> Value {
+async fn wait(server: &McpServer, run_id: &RunId, wait_ms: Option<Value>) -> Value {
     let mut arguments = json!({"run_id": run_id.to_string()});
     if let Some(wait_ms) = wait_ms {
         arguments
@@ -207,7 +208,7 @@ async fn omitted_null_and_zero_wait_observe_immediately_but_positive_wait_waits(
 
 /// Calls `tool` and returns its structured result, or its failure's code.
 async fn call(
-    server: &CoreTools,
+    server: &McpServer,
     tool: &'static str,
     arguments: &Value,
 ) -> Result<Value, &'static str> {
@@ -354,7 +355,6 @@ fn run_error_codes() -> Vec<(coral_run::Error, &'static str)> {
         ),
         (Error::ProgramRuntimeUnavailable("bad".into()), internal),
         (Error::ProgramWorkerStopped, internal),
-        (Error::Clock("bad".into()), internal),
         (Error::IdentifierIssuance("bad".into()), internal),
         (Error::ProgramValueTooLarge, "program_value_too_large"),
         (Error::InvalidProgramValue, internal),
@@ -389,6 +389,10 @@ fn run_error_codes() -> Vec<(coral_run::Error, &'static str)> {
             internal,
         ),
         (Error::Policy(coral_policy::Error::ToolNotFound), internal),
+        (
+            Error::Workspace(coral_workspace::Error::InvalidInput("bad".into())),
+            "invalid_input",
+        ),
         (
             Error::Workspace(coral_workspace::Error::WorkspaceArchived),
             "workspace_archived",
@@ -455,6 +459,10 @@ fn tools_error_codes() -> Vec<(coral_tools::Error, &'static str)> {
         (Error::CompilerUnavailable("bad".into()), internal),
         (Error::CompilerWorkerStopped, internal),
         (Error::Json(json_fault()), internal),
+        (
+            Error::Workspace(coral_workspace::Error::InvalidInput("bad".into())),
+            "invalid_input",
+        ),
         (
             Error::Workspace(coral_workspace::Error::WorkspaceArchived),
             "workspace_archived",
@@ -524,6 +532,11 @@ fn search_error_codes() -> Vec<(coral_search::Error, &'static str, &'static str)
             "tools",
         ),
         (
+            Error::Workspace(coral_workspace::Error::InvalidInput("bad".into())),
+            "invalid_input",
+            "workspace",
+        ),
+        (
             Error::Workspace(coral_workspace::Error::WorkspaceArchived),
             "workspace_archived",
             "workspace",
@@ -545,14 +558,20 @@ fn search_error_codes() -> Vec<(coral_search::Error, &'static str, &'static str)
 // message, when its match arm moves.
 #[test]
 fn each_domain_error_projects_one_code_and_a_message() {
-    let mut cases = Vec::new();
+    let mut cases = vec![(
+        "task Workspace(InvalidInput)".to_owned(),
+        super::task_failure(coral_task::Error::Workspace(
+            coral_workspace::Error::InvalidInput("bad".into()),
+        )),
+        "invalid_input",
+    )];
     for (error, code) in run_error_codes() {
         cases.push((format!("run {error:?}"), super::run_failure(error), code));
     }
     for (error, code) in tools_error_codes() {
         cases.push((
             format!("tools {error:?}"),
-            super::tools_failure(error),
+            super::tools_failure(&error),
             code,
         ));
     }
@@ -757,9 +776,7 @@ fn a_failure_after_exec_accepted_its_run_names_the_run_and_the_started_task() {
 )]
 async fn paused_cloud_executions_block_mcp_exec_upfront_while_leaving_tools_list_wait_and_end_task_live()
  {
-    use coral_cloud::{
-        CloudModule, CloudPlan, CloudStateSnapshot, CloudToken, ExecutionsPausedReason,
-    };
+    use coral_cloud::{CloudModule, CloudStateSnapshot, CloudToken, ExecutionsPausedReason};
     use coral_edition::EditionCheck;
     use coral_outbound::{Configured, EndpointUrl};
     use rmcp::model::CallToolRequestParams;
@@ -841,7 +858,7 @@ async fn paused_cloud_executions_block_mcp_exec_upfront_while_leaving_tools_list
     cloud
         .apply_pushed_state(
             CloudStateSnapshot {
-                plan: CloudPlan::Team,
+                edition: coral_edition::Edition::Community,
                 features: Vec::new(),
                 executions_paused_reason: Some(ExecutionsPausedReason::SpendLimitReached),
             },
@@ -961,4 +978,32 @@ async fn paused_cloud_executions_block_mcp_exec_upfront_while_leaving_tools_list
         ended_task.is_ok(),
         "end_task stays live while paused: {ended_task:?}"
     );
+}
+
+// Catches: a transition input stored past the previous release's limit, one
+// changed when it already fits, or one refused text the cut would hide.
+#[test]
+fn an_exec_intent_past_the_write_limit_is_shortened_up_to_200_characters() {
+    let padded_80 = format!(" {} ", "a".repeat(78));
+    let cut = format!("{}…", "🪸".repeat(79));
+    for (value, stored) in [
+        (padded_80.clone(), Some(padded_80)),
+        (format!("   {}   ", "a".repeat(78)), Some("a".repeat(78))),
+        ("🪸".repeat(81), Some(cut.clone())),
+        ("🪸".repeat(200), Some(cut)),
+        // The cut falls after a space.
+        (
+            format!("{} {}", "a".repeat(78), "b".repeat(20)),
+            Some(format!("{}…", "a".repeat(78))),
+        ),
+        ("🪸".repeat(201), None),
+        (format!("{}\0tail", "a".repeat(85)), None),
+        (" ".repeat(100), None),
+    ] {
+        match (parse_exec_intent(&value), stored) {
+            (Ok(intent), Some(stored)) => assert_eq!(intent.as_str(), stored, "{value:?}"),
+            (Err(coral_task::Error::InvalidInput(_)), None) => {}
+            (parsed, _) => panic!("{value:?}: {parsed:?}"),
+        }
+    }
 }

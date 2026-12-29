@@ -46,8 +46,12 @@ test('The shell remembers navigation preferences and recovers from a missing pag
     await step('Open a missing page and see the error', async () => {
       const response = await page.goto('/reel-missing-page')
       expect(response?.status()).toBe(404)
-      await page.getByRole('heading', { name: '404', exact: true }).waitFor()
-      await page.getByText('This page does not exist. Check the URL.', { exact: true }).waitFor()
+      await page.getByRole('heading', { name: 'Page not found', exact: true }).waitFor()
+      await page
+        .getByText("We couldn't find this page. Check the web address and try again.", {
+          exact: true,
+        })
+        .waitFor()
     })
     await step('Return to Coral', async () => {
       await page.goto('/')

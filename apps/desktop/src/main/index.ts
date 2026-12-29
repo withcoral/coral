@@ -12,6 +12,8 @@ import {
   type LoginItem,
   type MenuCheckbox,
 } from './background'
+import { createBadge } from './badge'
+import { desktopNotifications } from './desktop-notifications'
 import { createDockPresence } from './dock'
 import { failureMessage, failurePage, failureTitle, startingPage } from './local-pages'
 import { logSink } from './logs'
@@ -67,9 +69,12 @@ function main() {
     readinessTimeoutMs: packaged ? PACKAGED_READINESS_TIMEOUT_MS : DEV_READINESS_TIMEOUT_MS,
     checkUpdates: updatable,
   })
+  let notifications: Awaited<ReturnType<typeof desktopNotifications>> | undefined
   const quit = createQuitLifecycle({
     platform: process.platform,
-    stopCoral: () => supervisor.stop(),
+    stopCoral: async () => {
+      await Promise.all([notifications?.stop(quit.quitting()), supervisor.stop()])
+    },
     startCoral: async (options) => void (await supervisor.start(options)),
     // quitFromMenu needs the windows, so it is declared below.
     closeWindows: () => quitFromMenu(),
@@ -80,14 +85,15 @@ function main() {
 
   let state: SupervisorState = { status: 'stopped' }
   let window: BrowserWindow | null = null
+  const reefOrigin = () => (state.status === 'running' ? state.endpoints.reef : null)
 
   // Each page appears once it has drawn, so the window never shows blank.
-  const show = () => {
+  const show = (destination?: string) => {
     const current = window
     if (!current) return
     const page =
       state.status === 'running'
-        ? state.endpoints.reef
+        ? (destination ?? state.endpoints.reef)
         : state.status === 'failed'
           ? failurePage(state.failure, state.restarting, logsDir)
           : state.status === 'starting'
@@ -109,7 +115,13 @@ function main() {
     wanted: () => window !== null || !menuBarItem,
     log,
   })
-  const openWindow = () => {
+  // A badge on the Dock, or a count on Linux launchers that show one. Windows
+  // has no badge; its taskbar overlay needs an icon of its own.
+  const badge = createBadge(({ text, count }) => {
+    if (process.platform === 'darwin') app.dock?.setBadge(text)
+    else if (process.platform === 'linux') app.setBadgeCount(count)
+  })
+  const openWindow = (destination?: string) => {
     const opened = createMainWindow(
       join(iconsDir(), process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
     )
@@ -124,7 +136,7 @@ function main() {
     // macOS, on Quit from the failure dialog). Electron emits `destroyed`
     // before it runs that settlement, so show() finds the window forgotten.
     opened.webContents.once('destroyed', forget)
-    show()
+    show(destination)
   }
 
   supervisor.on('state', (next) => {
@@ -135,6 +147,7 @@ function main() {
         : next.status,
     )
     show()
+    notifications?.setReef(quit.quitting() ? null : reefOrigin())
     if (next.status !== 'failed' || next.restarting) return
     if (next.failure.kind === 'port-in-use') void offerNewPort(next.failure)
     else void offerRestart(next.failure)
@@ -178,9 +191,9 @@ function main() {
       message: `Port ${failure.port} is already in use`,
       detail:
         failure.listener === 'mcp'
-          ? "Another app is using it. Coral can start on a different port, but you'll need to reconnect your apps to the new MCP endpoint."
-          : "Another app is using it. Coral can start on a different port, but links to earlier runs won't open anymore.",
-      buttons: ['Use Different Port', 'Quit'],
+          ? "Coral can switch to a different port, but you'll need to reconnect your apps to Coral's new address."
+          : "Coral can switch to a different port, but older links to Coral won't open.",
+      buttons: ['Use different port', 'Quit'],
       defaultId: 0,
       cancelId: 1,
     })
@@ -190,10 +203,11 @@ function main() {
 
   // Launching Coral again is the way back to the window, and the only one on
   // a desktop that shows no tray.
-  const openOrFocusWindow = () => {
-    if (!window) return openWindow()
+  const openOrFocusWindow = (destination?: string) => {
+    if (!window) return openWindow(destination)
     if (window.isMinimized()) window.restore()
     window.focus()
+    if (destination) show(destination)
   }
   app.on('second-instance', (_event, argv) => {
     // A login item that fires while Coral runs asks for no window.
@@ -234,7 +248,7 @@ function main() {
     // Sessions exist only once the app is ready, and before any web contents.
     let updates: Updates | undefined
     installContentGuards(
-      () => (state.status === 'running' ? state.endpoints.reef : null),
+      reefOrigin,
       log,
       updatable
         ? {
@@ -249,6 +263,14 @@ function main() {
     const hidden =
       startedInBackground ||
       (process.platform === 'darwin' && app.getLoginItemSettings().wasOpenedAtLogin)
+    notifications = await desktopNotifications({
+      desktopFile,
+      open: openOrFocusWindow,
+      onChange: () => menu(),
+      onWaiting: badge.setWaiting,
+      log,
+    })
+    const { setting, help } = notifications
     background = createBackground({
       told: await readToldStillRunning(desktopFile),
       saveTold: () => writeToldStillRunning(desktopFile),
@@ -260,12 +282,12 @@ function main() {
     const { settings: backgroundSettings } = background
     const drawTray = installTray(
       iconsDir(),
-      { open: openOrFocusWindow, quit: quit.quitCompletely },
+      { open: () => openOrFocusWindow(), quit: quit.quitCompletely },
       log,
     )
     menuBarItem = drawTray !== undefined
     const menu = () => {
-      const settings = backgroundSettings()
+      const settings = [...backgroundSettings(), setting()]
       const version = updates?.ready()
       installMenu({
         restart: quit.restart,
@@ -277,6 +299,7 @@ function main() {
       })
       drawTray?.({
         settings,
+        notificationHelp: help(),
         update: updates && version ? { version, item: updates.menuItem() } : undefined,
       })
     }
@@ -287,6 +310,7 @@ function main() {
         stopCoral: quit.stopForUpdate,
         resumeCoral: quit.resumeAfterUpdate,
         onMenuChange: menu,
+        showReady: badge.setUpdateReady,
       })
     menu()
     // A second launch or the Dock may have opened the window already.
@@ -353,8 +377,8 @@ async function tellStillRunning(): Promise<void> {
     type: 'info',
     message: 'Coral is still running',
     detail: isMac
-      ? 'It stays in the menu bar so your apps can connect. To quit, use the Coral icon in the menu bar.'
-      : 'It keeps running so your apps can connect. To quit, open Coral and choose Quit from the File menu.',
+      ? 'Coral stays in the menu bar so your apps stay connected. To quit, use the Coral icon in the menu bar.'
+      : 'Coral keeps running so your apps stay connected. To quit, open Coral and choose Quit from the File menu.',
     buttons: ['OK'],
   })
 }
@@ -395,7 +419,7 @@ function installMenu(actions: {
   }
   // On macOS, Quit Coral only closes the windows. This one stops Coral.
   const quitCompletely: Electron.MenuItemConstructorOptions = {
-    label: 'Quit Completely',
+    label: 'Quit completely',
     click: actions.quitCompletely,
   }
   const { update: item } = actions

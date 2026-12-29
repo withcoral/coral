@@ -21,6 +21,39 @@ pub fn col(table: &str, field: &str) -> sea_query::SimpleExpr {
     sea_query::Expr::col(column(table, field))
 }
 
+/// Acquires a pooled connection and builds a `sea-query` statement for the
+/// active database backend.
+macro_rules! with_connection {
+    (
+        $self:ident,
+        $sqlite_pool:ident,
+        $statement:ident,
+        $operation:expr,
+        $sqlite_error:expr,
+        |$connection:ident, $db:ident, $sql:ident, $values:ident| $body:expr
+    ) => {{
+        $self.observe_pools();
+        $self.statements.sent();
+        match &$self.backend {
+            DatabaseBackend::Sqlite { $sqlite_pool, .. } => {
+                type $db = Sqlite;
+                let ($sql, $values) = $statement.build_sqlx(sea_query::SqliteQueryBuilder);
+                let mut $connection = acquire($sqlite_pool, metric::DbSystem::Sqlite, $operation)
+                    .await
+                    .map_err($sqlite_error)?;
+                ($body).map_err($sqlite_error)
+            }
+            DatabaseBackend::Postgres(pool) => {
+                type $db = Postgres;
+                let ($sql, $values) = $statement.build_sqlx(sea_query::PostgresQueryBuilder);
+                let mut $connection =
+                    acquire(pool, metric::DbSystem::Postgresql, $operation).await?;
+                ($body).map_err(Error::from)
+            }
+        }
+    }};
+}
+
 impl Database {
     /// Executes one domain-owned statement outside a larger transaction.
     ///
@@ -34,38 +67,19 @@ impl Database {
     where
         S: SqlxBinder,
     {
-        self.observe_pools();
-        self.statements.sent();
-        match &self.backend {
-            DatabaseBackend::Sqlite { writes, .. } => {
-                let (sql, values) = statement.build_sqlx(sea_query::SqliteQueryBuilder);
-                let mut connection = acquire(
-                    writes,
-                    metric::DbSystem::Sqlite,
-                    metric::AcquisitionOperation::Execute,
-                )
-                .await
-                .map_err(crate::error::writer_busy)?;
-                let result = sqlx::query_with::<Sqlite, _>(sqlx::AssertSqlSafe(sql), values)
+        with_connection!(
+            self,
+            writes,
+            statement,
+            metric::AcquisitionOperation::Execute,
+            crate::error::writer_busy,
+            |connection, Db, sql, values| {
+                sqlx::query_with::<Db, _>(sqlx::AssertSqlSafe(sql), values)
                     .execute(&mut *connection)
                     .await
-                    .map_err(crate::error::writer_busy)?;
-                Ok(result.rows_affected())
+                    .map(|result| result.rows_affected())
             }
-            DatabaseBackend::Postgres(pool) => {
-                let (sql, values) = statement.build_sqlx(sea_query::PostgresQueryBuilder);
-                let mut connection = acquire(
-                    pool,
-                    metric::DbSystem::Postgresql,
-                    metric::AcquisitionOperation::Execute,
-                )
-                .await?;
-                let result = sqlx::query_with::<Postgres, _>(sqlx::AssertSqlSafe(sql), values)
-                    .execute(&mut *connection)
-                    .await?;
-                Ok(result.rows_affected())
-            }
-        }
+        )
     }
 }
 
@@ -84,36 +98,18 @@ impl<Access> Database<Access> {
         for<'row> T: FromRow<'row, SqliteRow>,
         for<'row> T: FromRow<'row, PgRow>,
     {
-        self.observe_pools();
-        self.statements.sent();
-        match &self.backend {
-            DatabaseBackend::Sqlite { reads, .. } => {
-                let (sql, values) = statement.build_sqlx(sea_query::SqliteQueryBuilder);
-                let mut connection = acquire(
-                    reads,
-                    metric::DbSystem::Sqlite,
-                    metric::AcquisitionOperation::FetchOptional,
-                )
-                .await?;
-                sqlx::query_as_with::<Sqlite, T, _>(sqlx::AssertSqlSafe(sql), values)
+        with_connection!(
+            self,
+            reads,
+            statement,
+            metric::AcquisitionOperation::FetchOptional,
+            Error::from,
+            |connection, Db, sql, values| {
+                sqlx::query_as_with::<Db, T, _>(sqlx::AssertSqlSafe(sql), values)
                     .fetch_optional(&mut *connection)
                     .await
-                    .map_err(Into::into)
             }
-            DatabaseBackend::Postgres(pool) => {
-                let (sql, values) = statement.build_sqlx(sea_query::PostgresQueryBuilder);
-                let mut connection = acquire(
-                    pool,
-                    metric::DbSystem::Postgresql,
-                    metric::AcquisitionOperation::FetchOptional,
-                )
-                .await?;
-                sqlx::query_as_with::<Postgres, T, _>(sqlx::AssertSqlSafe(sql), values)
-                    .fetch_optional(&mut *connection)
-                    .await
-                    .map_err(Into::into)
-            }
-        }
+        )
     }
 
     /// Fetches and fully materializes all rows matching a domain-owned select.
@@ -127,36 +123,18 @@ impl<Access> Database<Access> {
         for<'row> T: FromRow<'row, SqliteRow>,
         for<'row> T: FromRow<'row, PgRow>,
     {
-        self.observe_pools();
-        self.statements.sent();
-        match &self.backend {
-            DatabaseBackend::Sqlite { reads, .. } => {
-                let (sql, values) = statement.build_sqlx(sea_query::SqliteQueryBuilder);
-                let mut connection = acquire(
-                    reads,
-                    metric::DbSystem::Sqlite,
-                    metric::AcquisitionOperation::FetchAll,
-                )
-                .await?;
-                sqlx::query_as_with::<Sqlite, T, _>(sqlx::AssertSqlSafe(sql), values)
+        with_connection!(
+            self,
+            reads,
+            statement,
+            metric::AcquisitionOperation::FetchAll,
+            Error::from,
+            |connection, Db, sql, values| {
+                sqlx::query_as_with::<Db, T, _>(sqlx::AssertSqlSafe(sql), values)
                     .fetch_all(&mut *connection)
                     .await
-                    .map_err(Into::into)
             }
-            DatabaseBackend::Postgres(pool) => {
-                let (sql, values) = statement.build_sqlx(sea_query::PostgresQueryBuilder);
-                let mut connection = acquire(
-                    pool,
-                    metric::DbSystem::Postgresql,
-                    metric::AcquisitionOperation::FetchAll,
-                )
-                .await?;
-                sqlx::query_as_with::<Postgres, T, _>(sqlx::AssertSqlSafe(sql), values)
-                    .fetch_all(&mut *connection)
-                    .await
-                    .map_err(Into::into)
-            }
-        }
+        )
     }
 }
 

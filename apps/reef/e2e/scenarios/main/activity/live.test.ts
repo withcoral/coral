@@ -109,7 +109,9 @@ test('Activity automatically streams new rows and reads a long Task in full with
           .getByRole('link', { name: 'Live goal 31', exact: true })
           .waitFor({ timeout: 10_000 })
         expect(await table.evaluate((element) => element.scrollTop)).toBe(0)
-        expect(await page.getByRole('button', { name: 'Load new', exact: true }).count()).toBe(0)
+        expect(
+          await page.getByRole('button', { name: 'Load newer records', exact: true }).count(),
+        ).toBe(0)
       },
     )
     await step(
@@ -210,7 +212,7 @@ test('Activity automatically streams new rows and reads a long Task in full with
         (slider) =>
           document.getElementById(slider.getAttribute('aria-describedby') ?? '')?.textContent ?? '',
       )
-      const parts = /^([\d,]+) runs? and ([\d,]+) other top-level records?\./.exec(description)
+      const parts = /^([\d,]+) runs? and ([\d,]+) other records?\./.exec(description)
       return parts
         ? Number(parts[1]!.replaceAll(',', '')) + Number(parts[2]!.replaceAll(',', ''))
         : 0
@@ -368,9 +370,10 @@ test('Activity automatically streams new rows and reads a long Task in full with
         const selected = `${run}/events/301`
         // A narrow screen shows the waterfall alone. Its mark opens the full-screen detail.
         const link = trace.getByRole('link', { name: 'emission #301', exact: true })
-        // The mark comes into view at the table's edge, under its scroll bar. The pointer
-        // rests on the table first, as a hand does, so the bar is there to take the press.
-        await link.scrollIntoViewIfNeeded()
+        // Scrolling directly to the mark can move its overflow-hidden track
+        // independently of the timeline axis.
+        const runRow = trace.locator(`[data-record-key="${run}"]`)
+        await runRow.getByRole('cell').first().scrollIntoViewIfNeeded()
         await trace.hover({ position: { x: 40, y: 40 } })
         // Geometric visibility alone can leave a mark under the name cell, sticky
         // heading or scrollbar. Use the timeline's normal wheel pan to expose it.
@@ -396,21 +399,12 @@ test('Activity automatically streams new rows and reads a long Task in full with
         await page.mouse.wheel(0, (await markCenter()).y - place.y)
         await expect.poll(async () => Math.abs((await markCenter()).y - place.y)).toBeLessThan(2)
         const pan = (await markCenter()).x - place.x
-        // scrollIntoView can scroll the overflow-hidden track too. A forward pan
-        // first consumes that native offset as the track's scroll range contracts.
-        const innerOffset = await link.evaluate(
-          (mark) => (mark.closest('[data-timeline-track]') as HTMLElement).scrollLeft,
-        )
-        const delta = pan + (pan > 0 ? innerOffset : 0)
-        if (delta !== 0) {
+        if (pan !== 0) {
           const waterfall = page.locator('[data-activity-waterfall]')
           const beforePan = await waterfall.getAttribute('style')
-          await page.mouse.wheel(delta, 0)
+          await page.mouse.wheel(pan, 0)
           await expect.poll(() => waterfall.getAttribute('style')).not.toBe(beforePan)
         }
-        // The inner track can retain a native offset when another mark or bar still
-        // overflows it. The wheel need not centre this mark to the pixel: it must
-        // finish with the whole mark clear of sticky cells, headings and scrollbars.
         await expect
           .poll(() =>
             link.evaluate((mark) => {
@@ -490,7 +484,7 @@ test('Activity automatically streams new rows and reads a long Task in full with
         const before = await relativePosition()
         await page.context().setOffline(true)
         await page
-          .getByText('Activity is unavailable. Reconnecting…', { exact: true })
+          .getByText('Connection lost. Reconnecting to live activity…', { exact: true })
           .waitFor({ timeout: 10_000 })
         // Nothing a lost observation showed stays on screen: neither the list nor the waterfall.
         expect(await records().count()).toBe(0)
@@ -637,9 +631,7 @@ test('Current Run and tool actions settle live while exact review stays selected
         const approval = requests.find(({ request }) => request.case === 'approval')?.request
         if (approval?.case !== 'approval') throw new Error('Expected an approval')
         await api.activity.decideApproval({ name: approval.value, decision: 'approve' })
-        await page
-          .getByText('Coral failure: tool_disabled', { exact: true })
-          .waitFor({ timeout: 10_000 })
+        await page.getByText('Code: tool_disabled', { exact: true }).waitFor({ timeout: 10_000 })
         expect(new URL(page.url()).searchParams.get('record')).toBe(selected)
         expect(await page.getByRole('dialog').count()).toBe(1)
         expect(await shownArguments(page.getByRole('dialog'))).toEqual(logical)
@@ -709,7 +701,7 @@ test('Current Run and tool actions settle live while exact review stays selected
           // An Owner finds the Agent's request on the Approvals page, then opens it in activity.
           await page.goto(`/workspaces/${id}/approvals`)
           await page
-            .getByRole('table', { name: 'Pending approvals', exact: true })
+            .getByRole('list', { name: 'Pending approvals', exact: true })
             .getByRole('link', { name: /^Review: / })
             .first()
             .click()
@@ -752,7 +744,7 @@ test('Current Run and tool actions settle live while exact review stays selected
           .waitFor()
         expect(await level('Call one Tool')).toBe(1)
         expect(
-          await page.getByText('Outside this workspace or page:', { exact: true }).count(),
+          await page.getByText('From another workspace or page:', { exact: true }).count(),
         ).toBe(0)
         await page.waitForURL((url) =>
           Boolean(url.searchParams.get('record')?.includes('/invocations/')),
@@ -1012,7 +1004,7 @@ test('Live authority loss conceals Agent history and exact snapshots without gra
         ).rejects.toBeDefined()
         await page.context().setOffline(true)
         await page
-          .getByText('Activity is unavailable. Reconnecting…', { exact: true })
+          .getByText('Connection lost. Reconnecting to live activity…', { exact: true })
           .waitFor({ timeout: 10_000 })
         expect(await page.locator('pre').filter({ hasText: 'live-private-source' }).count()).toBe(0)
         await page.context().setOffline(false)
@@ -1037,7 +1029,7 @@ test('Live authority loss conceals Agent history and exact snapshots without gra
             },
             updateMask: { paths: ['role'] },
           })
-          await page.getByText('You cannot inspect this agent', { exact: true }).waitFor()
+          await page.getByText("You don't have access to this agent", { exact: true }).waitFor()
           await expect
             .poll(() => page.locator('pre').filter({ hasText: 'live-private-source' }).count())
             .toBe(0)
@@ -1051,7 +1043,7 @@ test('Live authority loss conceals Agent history and exact snapshots without gra
               .locator('[data-record-key]')
               .count(),
           ).toBe(0)
-          await page.getByText('This history is unavailable.', { exact: true }).waitFor()
+          await page.getByText("Couldn't load activity details.", { exact: true }).waitFor()
         },
       )
     },

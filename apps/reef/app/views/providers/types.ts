@@ -1,6 +1,10 @@
 import type { ToolCalls } from '@/lib/activity-summary'
-import type { OfferedSecretStore } from '@/views/accounts/types'
-import type { SelectionKey } from './selection'
+import type {
+  AuthorizationState,
+  OfferedSecretStore,
+  PersonalAccountState,
+} from '@/views/accounts/types'
+import type { SelectionKey, SelectedTool } from './selection'
 import type { PolicyState } from '@/components/policy-toggle'
 import type { ActionResult, FormContext, WorkspaceView } from '@/views/management/types'
 import type {
@@ -8,17 +12,19 @@ import type {
   CreationAttempt,
   UpdateAttempt,
 } from '@/lib/provider-publication-attempt/model'
-import type { SourceChoice } from '@/lib/provider-recipes/choice'
-import type { PersonalAccountState } from '@/views/accounts/types'
+import type { ProviderSourceKind, SourceChoice } from '@/lib/provider-recipes/choice'
+import type { SavedReferenceView } from '@/lib/reference-form'
+import type { LogoIcons } from '@/wax/components/logo'
 import type { AccountLabel } from './account-labels'
-import type { SelectedTool } from './selection'
 
 /**
  * The URLs of the logo that stands for a provider: a recipe's, an uploaded icon or Coral's
  * mark. `light` serves both themes when `dark` is absent.
  */
-export type ProviderLogo = { light: string; dark?: string }
+export type ProviderLogo = LogoIcons
 export type { AccountChoice } from '@/lib/provider-publication-attempt/model'
+export type { ProviderSourceKind } from '@/lib/provider-recipes/choice'
+export type { SavedReferenceView } from '@/lib/reference-form'
 
 export type { ActionResult, FormContext, WorkspaceView }
 
@@ -110,12 +116,22 @@ export type { AccountLabel } from './account-labels'
 /** Search has not indexed the provider's tools yet, or could not, and why. */
 export type SearchIndexView = { state: 'pending' } | { state: 'failed'; reason: string }
 
-export interface ProviderView {
+/** Fields shared by provider list and settings views. */
+export interface ProviderBaseView {
   id: string
   displayName: string
   namespace: string
   /** The provider's complete Call Root, such as `coral.providers.github`. */
   callRoot: string
+  etag: string
+  path: string
+  /** Disabled providers keep their settings but Coral refuses their calls. */
+  enabled: boolean
+  /** The logo that stands for the provider; a lettermark shows without one. */
+  icons?: ProviderLogo
+}
+
+export interface ProviderView extends ProviderBaseView {
   /**
    * Which group of the Tools page this is: Coral's own tools, the workspace's
    * shared tools, a provider an owner added, or each person's private tools.
@@ -130,27 +146,20 @@ export interface ProviderView {
   searchIndex: SearchIndexView | null
   readyCount: number
   totalCount: number
-  etag: string
-  path: string
-  enabled: boolean
   tools: ToolView[]
-  /** The logo that stands for the provider; a lettermark shows without one. */
-  icons?: ProviderLogo
+  /**
+   * Absent once the provider's tools arrived. While they load, or after their
+   * read failed, `tools` is empty and the counts are zero: neither is the catalog.
+   */
+  toolsRead?: 'loading' | 'failed'
+  /** `tools` come from an earlier read, which stays on screen while a newer read loads. */
+  rereading?: true
 }
 
 /** What the settings page can read about one provider without owner-only or write calls. */
-export interface ProviderSettingsView {
-  id: string
-  displayName: string
-  namespace: string
-  /** The provider's complete Call Root, such as `coral.providers.github`. */
-  callRoot: string
+export interface ProviderSettingsView extends ProviderBaseView {
   /** Coral defines and manages this provider; owners cannot change it. */
   builtin: boolean
-  etag: string
-  path: string
-  /** Disabled providers keep their settings but Coral refuses their calls. */
-  enabled: boolean
   /** False when Coral can call none of the provider's tools. */
   toolsReady: boolean
   account: AccountChoice
@@ -162,8 +171,6 @@ export interface ProviderSettingsView {
   canReconnect: boolean
   /** Coral reports that the saved account setting no longer suits the provider. */
   accountSettingIncompatible: boolean
-  /** The logo that stands for the provider; a lettermark shows without one. */
-  icons?: ProviderLogo
   /** An owner uploaded the logo, so an owner can remove it. */
   uploadedIcon: boolean
 }
@@ -172,7 +179,7 @@ export interface ProviderSettingsView {
 export type ProviderSourceView =
   | {
       state: 'loaded'
-      kind: 'openapi' | 'mcp'
+      kind: ProviderSourceKind
       location:
         | { type: 'url'; url: string; host: string }
         | { type: 'upload' }
@@ -227,16 +234,17 @@ export interface CredentialFieldPresentation {
   sensitive: boolean
 }
 
-/** The address of a Credential Field's value in a secret store. Never the value. */
-export interface SavedReferenceView {
-  store: string
-  path: string
-  key: string
-}
-
 /** One Credential Field a person enters when connecting an account. */
 export interface CredentialFieldView extends CredentialFieldPresentation {
   name: string
+}
+
+/** One server entry chosen in configuration, parameterized by its variable value shape. */
+export interface ServerSelectionView<V = string> {
+  declaration: string
+  url: string
+  custom: boolean
+  variables: Record<string, V>
 }
 
 export interface ConfigurationValues {
@@ -258,12 +266,7 @@ export interface ConfigurationValues {
   /** Non-secret service headers, independent of credential headers. */
   requestHeaders?: { name: string; value: string }[]
   scopeFormat?: 'space' | 'comma'
-  servers: {
-    declaration: string
-    url: string
-    custom: boolean
-    variables: Record<string, string>
-  }[]
+  servers: ServerSelectionView[]
 }
 
 export interface ConfigurationReviewView {
@@ -328,12 +331,7 @@ export interface RecipeInputView {
 /** A server variable: text that can refer to inputs, or a value chosen by an input. */
 export type RecipeVariableView = string | { input: string; values: Record<string, string> }
 
-export interface RecipeServerView {
-  declaration: string
-  url: string
-  custom: boolean
-  variables: Record<string, RecipeVariableView>
-}
+export type RecipeServerView = ServerSelectionView<RecipeVariableView>
 
 /**
  * What a recipe fills in on a first configuration, already checked against what
@@ -364,10 +362,21 @@ export interface RecipeConfigurationView {
   clientConfigHintMarkdown?: string
 }
 
+/**
+ * What a recipe says about its OAuth application across setup steps: the fixed
+ * client ID it pre-fills and the Markdown hint for that application.
+ */
+export interface RecipeOAuthClientView {
+  /** Fixed client ID the recipe pre-fills; absent when the recipe has no fixed ID. */
+  defaultClientId?: string
+  /** Help for the OAuth application, as Markdown, such as where to install or create it. */
+  hintMarkdown?: string
+}
+
 export interface SetupView {
   configuration?: ConfigurationReviewView
   id: string
-  kind: 'openapi' | 'mcp'
+  kind: ProviderSourceKind
   state:
     | 'awaiting_configuration'
     | 'awaiting_authorization'
@@ -392,7 +401,7 @@ export interface SetupView {
   grantedScope: string
   authorization: {
     userCode?: string
-    state: 'pending' | 'exchanging' | 'succeeded' | 'failed' | 'canceled' | 'expired'
+    state: AuthorizationState
     requestedScopes: string[]
     bootstrap: 'unknown' | 'document' | 'registration' | 'manual'
     /** Stable failure code, empty unless failed. */
@@ -460,7 +469,21 @@ export interface StepperResult extends ActionResult {
   connecting?: AccountChoice
 }
 
-export interface StepperPageProps {
+/** Props shared by the add-provider stepper and the provider update page. */
+export interface PublicationPageProps<Attempt> {
+  /** The stepper's own URL, without query. */
+  basePath: string
+  cancelPath: string
+  setup: SetupView | null
+  attempt: Attempt
+  /** The stores the shared account's connect dialog can name. Empty hides the choice. */
+  secretStores?: OfferedSecretStore[]
+  form: FormContext
+  result?: StepperResult
+  pending?: boolean
+}
+
+export interface StepperPageProps extends PublicationPageProps<CreationAttempt> {
   workspace: WorkspaceView
   /** Namespaces other providers in this workspace have; Configuration refuses them. */
   takenNamespaces?: readonly string[]
@@ -472,25 +495,15 @@ export interface StepperPageProps {
   recipes?: readonly SourceChoice[]
   /** What the chosen recipe fills in on a first configuration. */
   recipeConfiguration?: RecipeConfigurationView | null
+  /** What the chosen recipe says about its OAuth application across configuration and sign-in. */
+  recipeOAuthClient?: RecipeOAuthClientView | null
   /** Where the chosen recipe says to find the credentials to enter. */
   recipeDocumentationUrl?: string | null
-  /** The stepper's own URL, without query. */
-  basePath: string
-  cancelPath: string
-  setup: SetupView | null
-  attempt: CreationAttempt
-  /** The stores the shared account's connect dialog can name. Empty hides the choice. */
-  secretStores?: OfferedSecretStore[]
   /** Reef's exact OAuth callback, to register with an OAuth application; empty when not needed. */
   callbackUrl: string
-  form: FormContext
-  result?: StepperResult
-  pending?: boolean
 }
 
-export interface UpdatePageProps {
-  /** The stores a replacement shared account can name. Empty hides the choice. */
-  secretStores?: OfferedSecretStore[]
+export interface UpdatePageProps extends PublicationPageProps<UpdateAttempt> {
   /** The references the shared account holds now, by field name. */
   savedReferences?: Record<string, SavedReferenceView>
   replacingSource?: boolean
@@ -502,16 +515,9 @@ export interface UpdatePageProps {
   displayName: string
   /** The provider's version now. Start again opens a new Setup against it. */
   etag?: string
-  basePath: string
-  cancelPath: string
   /** The provider's settings, where Edit configuration opens from. */
   settingsPath?: string
   /** The live provider's tools; a refresh groups the new and removed ones. */
   currentTools?: readonly LiveToolView[]
   toolsPath: string
-  setup: SetupView | null
-  attempt: UpdateAttempt
-  form: FormContext
-  result?: StepperResult
-  pending?: boolean
 }

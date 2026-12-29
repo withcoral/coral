@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: LicenseRef-Coral-Enterprise
+
+[package]
+name = "coral-ee-scim"
+description = "SCIM Provisioning: the provisioning mode `scim`, which needs the Enterprise Edition."
+version.workspace = true
+edition.workspace = true
+license = "LicenseRef-Coral-Enterprise"
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+axum.workspace = true
+chrono.workspace = true
+coral-administration.workspace = true
+coral-db.workspace = true
+coral-edition.workspace = true
+coral-provisioning.workspace = true
+coral-telemetry.workspace = true
+coral-workspace.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+coral-app.workspace = true
+coral-auth.workspace = true
+coral-edition = { workspace = true, features = ["test-fixtures"] }
+coral-sign-in = { workspace = true, features = ["test-support"] }
+coral-telemetry = { workspace = true, features = ["test-support"] }
+coral-test-support.workspace = true
+coral-workspace = { workspace = true, features = ["test-fixtures"] }
+http-body.workspace = true
+reqwest.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
+toml.workspace = true
+tower = { workspace = true, features = ["util"] }
+tracing-subscriber.workspace = true
+zeroize.workspace = true

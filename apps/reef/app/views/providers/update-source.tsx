@@ -77,7 +77,7 @@ export function UpdateSource({
   ) : source?.url ? (
     <EmptyPage
       iconName="RefreshCw"
-      title="Read the latest tools"
+      title="Refresh tools"
       description="See what changed before you save."
       action={
         <Form id={formId} method="post" className={styles.emptyActions}>
@@ -91,7 +91,7 @@ export function UpdateSource({
             </Typography.Body>
           )}
           <Button.TextButton type="submit" size="36">
-            Read tools
+            Refresh tools
           </Button.TextButton>
         </Form>
       }
@@ -100,7 +100,7 @@ export function UpdateSource({
     <EmptyPage
       iconName="FileText"
       title="Replace the document"
-      description="Upload a new document to read the latest tools."
+      description="To refresh tools, upload an updated document."
       action={
         <Button.InternalLink to={`${basePath}?replaceSource=1`} variant="primary">
           Replace document
@@ -110,7 +110,7 @@ export function UpdateSource({
   )
   return (
     <StepFrame
-      title="Check for updates"
+      title="Refresh tools"
       actions={
         <>
           {cancel}
@@ -156,7 +156,7 @@ export function RefreshLayout({
               ) : shown ? (
                 <SourceUrl url={shown.url} host={shown.host} />
               ) : (
-                'Coral cannot show this URL.'
+                'URL unavailable.'
               )}
             </SettingsFact>
           </SettingsFacts>

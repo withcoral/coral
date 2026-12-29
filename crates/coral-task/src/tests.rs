@@ -4,7 +4,7 @@ use coral_test_support::change;
 use coral_test_support::{TestDatabase, provision_user as organization_user};
 use coral_workspace::AuthenticatedPrincipal;
 use coral_workspace::{
-    IfMatch, OrganizationRole, RequestId, WorkspaceDisplayName, WorkspaceModule, WorkspaceRole,
+    OrganizationRole, RequestId, WorkspaceDisplayName, WorkspaceModule, WorkspaceRole,
 };
 
 #[tokio::test]
@@ -529,7 +529,6 @@ async fn check_open_holds_nothing_and_refuses_a_caller_who_lost_access() {
     let (_database, workspaces, tasks) = test_modules().await;
     let database = tasks.database.clone();
     let user = organization_user(database.clone(), "user:a", OrganizationRole::Owner).await;
-    let other = organization_user(database.clone(), "user:b", OrganizationRole::Owner).await;
     let name = WorkspaceDisplayName::parse("Checked").expect("display name");
     let workspace = workspaces
         .create(&change(user.clone(), 10, '1'), name)
@@ -543,15 +542,7 @@ async fn check_open_holds_nothing_and_refuses_a_caller_who_lost_access() {
     held.await.expect("hold the Task");
     let while_held = tasks.check_open(&actor, &workspace_id, task.id()).await;
     holder.commit().await.expect("commit");
-    coral_workspace::OrganizationModule::new(database)
-        .set_enabled(
-            &change(other, 30, '2'),
-            user.user_id(),
-            &IfMatch::any(),
-            false,
-        )
-        .await
-        .expect("disable the User");
+    coral_test_support::set_upstream_disabled(&database, user.user_id(), true).await;
     let without_access = tasks.check_open(&actor, &workspace_id, task.id()).await;
 
     assert!(while_held.is_ok(), "{while_held:?}");

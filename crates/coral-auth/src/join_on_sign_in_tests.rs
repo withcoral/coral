@@ -18,10 +18,10 @@ use crate::{
     VerifiedLogin,
 };
 
-const ISSUER: &str = "https://idp.example.test";
-const PASSWORD: &str = "correct horse battery";
+pub(super) const ISSUER: &str = "https://idp.example.test";
+pub(super) const PASSWORD: &str = "correct horse battery";
 
-fn oidc_login<'a>(
+pub(super) fn oidc_login<'a>(
     subject: &'a str,
     name: Option<&'a str>,
     email: Option<&'a str>,
@@ -32,7 +32,7 @@ fn oidc_login<'a>(
         .with_profile(VerifiedUserProfile::new(name, email, email_verified, None))
 }
 
-fn name_id_login<'a>(
+pub(super) fn name_id_login<'a>(
     name_id: &'a str,
     name: Option<&'a str>,
     email: Option<&'a str>,
@@ -48,15 +48,15 @@ enum Protocol {
     NameId,
 }
 
-struct Harness {
-    fixture: TestDatabase,
-    owner: AuthenticatedUser,
-    workspace_id: coral_workspace::WorkspaceId,
-    hash: PasswordHash,
+pub(super) struct Harness {
+    pub(super) fixture: TestDatabase,
+    pub(super) owner: AuthenticatedUser,
+    pub(super) workspace_id: coral_workspace::WorkspaceId,
+    pub(super) hash: PasswordHash,
 }
 
 impl Harness {
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
         let db = fixture.database();
         let owner_sub = UserIdentifier::new(UserIdentifierKind::Subject, "owner-sub");
@@ -126,15 +126,7 @@ impl Harness {
             tx.commit().await.unwrap();
         }
         if disabled {
-            OrganizationModule::new(db)
-                .set_enabled(
-                    &change(self.owner.clone(), at + 3, 'c'),
-                    &user_id,
-                    &IfMatch::version(created.version()),
-                    false,
-                )
-                .await
-                .unwrap();
+            coral_test_support::set_upstream_disabled(&db, &user_id, true).await;
         }
         user_id
     }
@@ -652,15 +644,16 @@ type ProfileRowSnapshot = (
 );
 
 #[derive(Debug, PartialEq, Eq)]
-struct DbSnapshot {
+pub(super) struct DbSnapshot {
     users: Vec<UserRowSnapshot>,
     identifiers: Vec<(String, String, String, i64)>,
     profiles: Vec<ProfileRowSnapshot>,
     memberships: Vec<(String, i64, String, i64, i64)>,
     credentials: Vec<(String, String, i64, i64, Option<i64>)>,
+    credential_links: Vec<(String, i64)>,
 }
 
-async fn db_snapshot(fixture: &TestDatabase) -> DbSnapshot {
+pub(super) async fn db_snapshot(fixture: &TestDatabase) -> DbSnapshot {
     let db = fixture.database();
     let mut snap = db.begin_read_snapshot().await.unwrap();
     let empty = || sea_query::Values(Vec::new());
@@ -690,7 +683,7 @@ async fn db_snapshot(fixture: &TestDatabase) -> DbSnapshot {
         .unwrap();
     let memberships = snap
         .fetch_all_sql(
-            "SELECT user_id, revision, role, enabled, removed \
+            "SELECT user_id, revision, role, upstream_disabled, removed \
              FROM organization_authority_records ORDER BY user_id",
             empty(),
         )
@@ -704,6 +697,13 @@ async fn db_snapshot(fixture: &TestDatabase) -> DbSnapshot {
         )
         .await
         .unwrap();
+    let credential_links = snap
+        .fetch_all_sql(
+            "SELECT user_id, expires_at_unix_nanos FROM credential_links ORDER BY user_id",
+            empty(),
+        )
+        .await
+        .unwrap();
     snap.rollback().await.unwrap();
     DbSnapshot {
         users,
@@ -711,6 +711,7 @@ async fn db_snapshot(fixture: &TestDatabase) -> DbSnapshot {
         profiles,
         memberships,
         credentials,
+        credential_links,
     }
 }
 
@@ -924,4 +925,213 @@ async fn a_deployment_with_no_unjoined_member_behaves_as_before() {
     );
     assert_eq!(db_snapshot(&fixture).await, before_mismatch);
     assert_eq!(auth_logs(&export).len() - logs_before, 0);
+}
+
+async fn attach_directory_id(
+    db: &std::sync::Arc<coral_db::Database>,
+    user: &UserId,
+    kind: crate::DirectoryIdentifierKind,
+    value: &str,
+    at: i64,
+) {
+    let mut tx = db.begin().await.unwrap();
+    UserDirectory::set_directory_identifier_in_transaction(
+        &mut tx,
+        user,
+        kind,
+        value,
+        UnixNanos::new(at),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
+async fn assert_directory_user_excluded_from_verified_email_join(
+    h: &Harness,
+    open: &UserDirectory,
+    invited: &UserDirectory,
+) {
+    use crate::{DirectoryIdentifierKind as DirKind, EmailMemberLookup, UnboundEmailMember};
+
+    let db = h.fixture.database();
+    for (case, email, kind, value, at) in [
+        (
+            "directory_user_name",
+            "dir.user@example.test",
+            DirKind::UserName,
+            "dir.user@example.test",
+            20,
+        ),
+        (
+            "directory_external_id",
+            "dir.ext@example.test",
+            DirKind::ExternalId,
+            "ext-only-1",
+            40,
+        ),
+    ] {
+        let user = h.create_member(email, false, false, at).await;
+        attach_directory_id(&db, &user, kind, value, at + 3).await;
+
+        let mut tx = db.begin().await.unwrap();
+        OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
+            .await
+            .unwrap();
+        assert_eq!(
+            UserDirectory::find_member_without_upstream_identity_by_email_in_transaction(
+                &mut tx, email
+            )
+            .await
+            .unwrap(),
+            UnboundEmailMember::NotFound,
+            "{case}: Directory identifier rules out UnjoinedInvitation"
+        );
+        assert_eq!(
+            UserDirectory::find_unjoined_member_by_email_in_transaction(&mut tx, email)
+                .await
+                .unwrap(),
+            EmailMemberLookup::NotFound,
+            "{case}: Directory identifier rules out find_unjoined_member"
+        );
+        tx.rollback().await.unwrap();
+
+        let before = db_snapshot(&h.fixture).await;
+        for login in [
+            oidc_login(
+                &format!("sub-{case}"),
+                Some("X"),
+                Some(email),
+                Some(true),
+                at + 5,
+            ),
+            name_id_login(&format!("nid-{case}"), Some("X"), Some(email), at + 6),
+        ] {
+            assert_eq!(
+                invited.resolve_login(login).await.unwrap(),
+                LoginResolution::Completed(LoginProvisioning::NotInvited),
+                "{case}: Invited must refuse verified-email join"
+            );
+        }
+        assert_eq!(db_snapshot(&h.fixture).await, before, "{case}");
+
+        let created = provisioned(
+            open.provision_login(oidc_login(
+                &format!("sub-open-{case}"),
+                Some("New"),
+                Some(email),
+                Some(true),
+                at + 7,
+            ))
+            .await
+            .unwrap(),
+        );
+        assert_ne!(created, user, "{case}: Open must create a distinct User");
+        assert!(!h.has_identifier(&user).await, "{case}");
+    }
+}
+
+// Catches: verified-email join claiming a Directory-provisioned User, or
+// post-move password-join / Built-in `check_sign_in` excluding a User who
+// holds only Directory identifiers alongside a Sign-in Credential.
+#[tokio::test]
+async fn directory_identifiers_exclude_verified_email_join_but_allow_password_join() {
+    use crate::sign_in_credentials::SignInCheck;
+    use crate::{DirectoryIdentifierKind as DirKind, StoredDirectoryIdentifiers};
+
+    let h = Harness::new().await;
+    let db = h.fixture.database();
+    let open = UserDirectory::new(db.clone()).with_trusted_provider_emails(true);
+    let invited = UserDirectory::new(db.clone())
+        .with_login_admission(LoginAdmission::Invited)
+        .with_trusted_provider_emails(true);
+
+    assert_directory_user_excluded_from_verified_email_join(&h, &open, &invited).await;
+
+    let dir_pw_user = h
+        .create_member("dir.pw@example.test", true, false, 100)
+        .await;
+    attach_directory_id(
+        &db,
+        &dir_pw_user,
+        DirKind::UserName,
+        "Dir.Pw@Example.test",
+        103,
+    )
+    .await;
+    attach_directory_id(&db, &dir_pw_user, DirKind::ExternalId, "ext-dir-pw", 103).await;
+
+    let before_pause = db_snapshot(&h.fixture).await;
+    assert_eq!(
+        open.resolve_login(oidc_login(
+            "sub-dir-pw",
+            Some("Dir Pw"),
+            Some("dir.pw@example.test"),
+            Some(true),
+            110,
+        ))
+        .await
+        .unwrap(),
+        LoginResolution::UnjoinedSignInCredentialRemains
+    );
+    assert_eq!(db_snapshot(&h.fixture).await, before_pause);
+
+    assert_eq!(
+        sign_in_credentials::check_sign_in(
+            &db,
+            "DIR.PW@example.test",
+            PASSWORD,
+            UnixNanos::new(111)
+        )
+        .await
+        .unwrap(),
+        SignInCheck::Matched(dir_pw_user.clone())
+    );
+    assert_eq!(
+        open.join_with_sign_in_credential(
+            oidc_login(
+                "sub-dir-pw",
+                Some("Dir Pw"),
+                Some("dir.pw@example.test"),
+                Some(true),
+                112,
+            ),
+            &dir_pw_user,
+            "dir.pw@example.test",
+        )
+        .await
+        .unwrap(),
+        SignInCredentialJoin::Joined(dir_pw_user.clone())
+    );
+    assert_eq!(
+        sign_in_credentials::check(&db, &dir_pw_user, PASSWORD)
+            .await
+            .unwrap(),
+        PasswordCheck::NoCredential
+    );
+    assert!(h.has_identifier(&dir_pw_user).await);
+    let mut snap = db.begin_read_snapshot().await.unwrap();
+    assert_eq!(
+        UserDirectory::directory_identifiers_in_transaction(&mut snap, &dir_pw_user)
+            .await
+            .unwrap(),
+        StoredDirectoryIdentifiers {
+            user_name: Some("Dir.Pw@Example.test".into()),
+            external_id: Some("ext-dir-pw".into()),
+        }
+    );
+    snap.commit().await.unwrap();
+
+    assert!(matches!(
+        open.resolve_login(oidc_login(
+            "sub-after-dir-join",
+            Some("After"),
+            Some("after@example.test"),
+            Some(true),
+            120,
+        ))
+        .await
+        .unwrap(),
+        LoginResolution::Completed(LoginProvisioning::Provisioned(id)) if id != dir_pw_user
+    ));
 }

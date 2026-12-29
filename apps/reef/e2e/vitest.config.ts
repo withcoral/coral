@@ -26,6 +26,7 @@ export default defineConfig({
     ],
     fileParallelism: false,
     maxWorkers: 1,
+    isolate: false,
     // A desktop scenario launches the app up to twice and reads the OS process
     // and socket tables up to three times. On the Windows runner that takes
     // about 40 s, and a slow runner there doubles it.

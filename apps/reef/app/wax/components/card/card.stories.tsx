@@ -32,6 +32,26 @@ export const Default: Story = {
   },
 }
 
+// A card whose detail is open elsewhere shows a dark border and grey tint.
+export const Selected: Story = {
+  args: {
+    description: 'The request whose review is open in the drawer.',
+    icon: <Icon name="Plug" size="20" />,
+    selected: true,
+    title: 'Selected source',
+  },
+}
+
+// A title that may wrap over a few lines, so a long question stays readable.
+export const WrappedTitle: Story = {
+  args: {
+    description: 'Three lines of title show before the cut.',
+    title:
+      'Submit 99 additional calendar test events for approval, one for each day of the quarter',
+    titleLines: 3,
+  },
+}
+
 export const WithIcon: Story = {
   args: {
     description: 'Sync issues, pull requests, and code from your repositories.',

@@ -34,7 +34,6 @@ it('refuses an owner-only page to a member with 403', async () => {
   const refused = await load({ ownerOnly: true }).catch((error: unknown) => error)
   expect(refused).toBeInstanceOf(Response)
   expect((refused as Response).status).toBe(403)
-  expect((refused as Response).headers.get('Cache-Control')).toBe('private, no-store')
 })
 
 it.each([

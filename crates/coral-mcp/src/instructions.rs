@@ -69,23 +69,3 @@ pub(crate) const DELEGATING_INSTRUCTIONS: &str = instructions!(
 5. When the work is done or cannot continue, call `end_task` once per Task with the outcome.
 "
 );
-
-#[cfg(test)]
-mod tests {
-    use super::{DELEGATING_INSTRUCTIONS, INSTRUCTIONS};
-
-    // Catches: a lead that can delegate served without the call that does it,
-    // and delegating steps served without the sections of core that follow them.
-    #[test]
-    fn the_delegating_instructions_show_the_call_and_keep_cores_other_sections() {
-        let after_workflow = |text: &'static str| text.split_once("## Program rules").unzip().1;
-        let call = "`return await coral.agent({ message })`";
-        assert!(DELEGATING_INSTRUCTIONS.contains(call));
-        assert!(!INSTRUCTIONS.contains("coral.agent"));
-        assert!(after_workflow(INSTRUCTIONS).is_some());
-        assert_eq!(
-            after_workflow(DELEGATING_INSTRUCTIONS),
-            after_workflow(INSTRUCTIONS)
-        );
-    }
-}

@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef } from 'react'
 
 const ROW_LINK = '[data-row-link]'
+/** What an arrow steps from: a table row, or a list item marked `data-row-item`, such as a card. */
+const ROW = '[role="row"], [data-row-item]'
 
 // Controls that read the arrows themselves keep them. A text field keeps them
 // too, except the table's own filter.
@@ -8,7 +10,9 @@ const ARROW_CONTROLS =
   'input, textarea, select, [contenteditable="true"], [role="menu"], [role="menubar"], [role="listbox"], [role="combobox"], [role="radiogroup"], [role="slider"], [role="tablist"], [role="tree"], [role="grid"], [role="dialog"], [role="alertdialog"]'
 
 /**
- * Lets ↑ and ↓ move keyboard focus between the `Table.RowLink`s of a table.
+ * Lets ↑ and ↓ move keyboard focus between the `Table.RowLink`s of a table, and between the
+ * `data-row-link` controls inside an element marked `data-row-item`, such as a card in a
+ * list above a table.
  * From a row, or a control in it, they step to the next row; from the filter
  * field, ↓ reaches the first row; from anywhere else on the page, ↓ reaches
  * the first row and ↑ the last. Enter is the link's own, and the row with the
@@ -48,7 +52,7 @@ export function useRowCursor({
       if (table.current.closest('[hidden]')) return
       const links = [...table.current.querySelectorAll<HTMLElement>(ROW_LINK)]
       const filter = filterId ? document.getElementById(filterId) : null
-      const row = table.current.contains(target) ? target.closest('[role="row"]') : null
+      const row = table.current.contains(target) ? target.closest(ROW) : null
       const at = row ? links.findIndex((link) => row.contains(link)) : -1
       let next: HTMLElement | null | undefined
       if (at >= 0) next = at + step < 0 ? filter : links[at + step]

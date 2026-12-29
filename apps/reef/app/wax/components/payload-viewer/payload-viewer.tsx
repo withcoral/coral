@@ -55,18 +55,16 @@ type Mode = 'structured' | 'raw'
 type Segment = { line: number; start: number; end: number }
 /** One line of a structure: a value, with its key before it and `trailing` (a comma) after
  * it, or the line that closes an open container. */
-type Row =
+type Row = { node: JsonNode; depth: number; trailing: string } & (
   | {
       kind: 'value'
-      node: JsonNode
-      depth: number
       /** What the value's toggle names it: its key, its index, or "Value" at the top. */
       name: string
       keyText: string | null
       keyStart?: number
-      trailing: string
     }
-  | { kind: 'close'; node: JsonNode; depth: number; trailing: string }
+  | { kind: 'close' }
+)
 
 export interface PayloadViewerProps {
   /** The payload exactly as retained. */

@@ -8,7 +8,7 @@ import { Activity } from './activity'
 import { activityPage } from './fixtures'
 import type { ActivityPage, ActivityRow, RecordSourceLocation, RunDetail, RunEvent } from './types'
 import { settledDrawer } from './drawer.story-support'
-import { resizeViewport } from '@/wax/storybook/browser'
+import { press, resizeViewport } from '@/wax/storybook/browser'
 
 const workspace = 'workspaces/finance'
 const runName = `${workspace}/runs/reminder-batch`
@@ -296,7 +296,7 @@ function selection(
       })
       const drawer = within(dialog)
       await expectOwnHeader(dialog, title)
-      const pane = within(drawer.getByRole('region', { name: 'Accepted source' }))
+      const pane = within(drawer.getByRole('region', { name: 'Program source' }))
       if (documentLabel) await expect(pane.getByText(documentLabel)).toBeVisible()
       await waitFor(() => expect(highlighted(dialog)).toEqual(expected))
       if (expected.length) {
@@ -322,14 +322,15 @@ export const RecordWithoutLocation = selection(legacySend.name, 'mail.send', pro
 export const PrivateToolCall = selection(
   archived.name,
   'mail.archive',
-  'Private tool snapshot: billing.notify',
+  'Private tool: billing.notify',
   [2],
 )
 export const ConsoleLog = selection(`${runName}/events/7`, 'console.info #7', program, [129])
 export const Emission = selection(`${runName}/events/8`, 'coral.emit #8', program, [130])
 
-/** Moving to another record of the same Run swaps the selected record's own header and
- * keeps the split and the source pane, which reveals the new record's line. A Run event
+/** Moving to another record of the same Run, by a click or by ↑, swaps the selected
+ * record's own header and keeps the split, the divider and the source pane, which reveals
+ * the new record's line. A Run event
  * with no call of its own says nothing of a location. On a wide screen the details lie
  * left of the program, below the waterfall, and a divider parts them from the panel's top
  * edge to its bottom one (#3717). */
@@ -342,7 +343,7 @@ export const SameRunNavigation: Story = {
       name: 'Activity details',
     })
     const drawer = within(dialog)
-    const sourcePane = drawer.getByRole('region', { name: 'Accepted source' })
+    const sourcePane = drawer.getByRole('region', { name: 'Program source' })
     const detail = drawer.getByRole('region', { name: 'Selected record' })
     const width = (element: Element) => element.getBoundingClientRect().width
     const separator = drawer.getByRole('separator', { name: 'Resize detail and source panes' })
@@ -395,6 +396,25 @@ export const SameRunNavigation: Story = {
       expect(line.top).toBeGreaterThanOrEqual(bounds.top)
       expect(line.bottom).toBeLessThanOrEqual(bounds.bottom)
     })
+
+    // ↑ steps to the Run's earlier tool, whose line 2 lies above the source's view: the
+    // source keeps its viewport and scrolls back to it, and the divider stays in place.
+    const divider = separator.getBoundingClientRect().left
+    dialog.focus()
+    // Only the test browser presses real keys.
+    if (!(await press('{ArrowUp}'))) return
+    await drawer.findByRole('heading', { name: 'billing.listInvoices' })
+    await waitFor(() => expect(highlighted(dialog)).toEqual([2]))
+    await expect(viewportOf(dialog)).toBe(viewport)
+    await expect(dialog.querySelector('[data-line]')!.closest('pre')).toBe(code)
+    await expect(separator.getBoundingClientRect().left).toBe(divider)
+    await expect(separator).toHaveAttribute('aria-valuenow', split)
+    await waitFor(() => {
+      const line = dialog.querySelector('[data-line="2"]')!.getBoundingClientRect()
+      const bounds = viewport.getBoundingClientRect()
+      expect(line.top).toBeGreaterThanOrEqual(bounds.top)
+      expect(line.bottom).toBeLessThanOrEqual(bounds.bottom)
+    })
   },
 }
 
@@ -402,7 +422,7 @@ export const SameRunNavigation: Story = {
 async function openDrawerSource(canvasElement: HTMLElement) {
   const page = within(canvasElement.ownerDocument.body)
   const dialog = await page.findByRole('region', { name: 'Activity details' })
-  const pane = within(dialog).getByRole('region', { name: 'Accepted source' })
+  const pane = within(dialog).getByRole('region', { name: 'Program source' })
   return { page, dialog, pane }
 }
 
@@ -435,11 +455,11 @@ export const ExpandsTheSource: Story = {
     detail.scrollTop = 40
     await waitFor(() => expect(detail.scrollTop).toBe(40))
 
-    const expand = within(pane).getByRole('button', { name: 'Expand Accepted source' })
+    const expand = within(pane).getByRole('button', { name: 'Expand Program source' })
     await userEvent.click(expand)
-    const expanded = await page.findByRole('dialog', { name: 'Accepted source' })
+    const expanded = await page.findByRole('dialog', { name: 'Program source' })
     // Wax's header: the title at the left, its close control at the top right.
-    const title = within(expanded).getByRole('heading', { name: 'Accepted source' })
+    const title = within(expanded).getByRole('heading', { name: 'Program source' })
     const close = within(expanded).getByRole('button', { name: 'Close' })
     await expect(title.closest('header')).toContainElement(close)
     await expect(title.getBoundingClientRect().left).toBeLessThan(
@@ -462,7 +482,7 @@ export const ExpandsTheSource: Story = {
     })
 
     await userEvent.keyboard('{Escape}')
-    await waitFor(() => expect(page.queryByRole('dialog', { name: 'Accepted source' })).toBeNull())
+    await waitFor(() => expect(page.queryByRole('dialog', { name: 'Program source' })).toBeNull())
     await waitFor(() => expect(expand).toHaveFocus())
     await expect(pane.querySelector('pre')).toBe(code)
     await expect(viewport.scrollTop).toBe(200)
@@ -514,13 +534,13 @@ function copiesAndDownloads(record: string, title: string, code: string, fileNam
 }
 export const CopiesAndDownloadsTheProgram = copiesAndDownloads(
   laterSend.name,
-  'Accepted source',
+  'Program source',
   source,
   'program-reminder-batch.ts',
 )
 export const CopiesAndDownloadsASnapshot = copiesAndDownloads(
   archived.name,
-  'Private tool snapshot: billing.notify',
+  'Private tool: billing.notify',
   snapshot,
   'billing.notify.ts',
 )
@@ -555,10 +575,10 @@ export const FindsALateMatchInTheSource: Story = {
     // Inline, the pane keeps only its compact actions.
     await expect(within(pane).queryByRole('searchbox')).toBeNull()
 
-    const expand = within(pane).getByRole('button', { name: 'Expand Accepted source' })
+    const expand = within(pane).getByRole('button', { name: 'Expand Program source' })
     await userEvent.click(expand)
-    const expanded = await page.findByRole('dialog', { name: 'Accepted source' })
-    const find = within(expanded).getByRole('searchbox', { name: 'Find in Accepted source' })
+    const expanded = await page.findByRole('dialog', { name: 'Program source' })
+    const find = within(expanded).getByRole('searchbox', { name: 'Find in Program source' })
     await userEvent.type(find, 'batch note 59')
     const status = within(expanded).getByText(/of 2$/)
     await expect(status).toHaveTextContent('1 of 2')
@@ -593,7 +613,7 @@ export const FindsALateMatchInTheSource: Story = {
     await expect(status).toHaveTextContent('2 of 2')
 
     await userEvent.keyboard('{Escape}')
-    await waitFor(() => expect(page.queryByRole('dialog', { name: 'Accepted source' })).toBeNull())
+    await waitFor(() => expect(page.queryByRole('dialog', { name: 'Program source' })).toBeNull())
     await waitFor(() => expect(expand).toHaveFocus())
     await expect(viewport.scrollTop).toBe(120)
     await expect(separator).toHaveAttribute('aria-valuenow', split!)

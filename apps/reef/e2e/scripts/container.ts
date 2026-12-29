@@ -197,6 +197,7 @@ async function startKind() {
             // Built from this checkout: make docker-build reef-docker-build.
             coral: process.env.REEL_INSTALL_CORAL_IMAGE || 'coral:local',
             web: process.env.REEL_INSTALL_WEB_IMAGE || 'coral-web:local',
+            executor: process.env.REEL_INSTALL_EXECUTOR_IMAGE || 'coral-run-executor:local',
           },
         },
     // An upgrade rehearsal starts from a published chart, or a folder.
@@ -228,7 +229,11 @@ async function startEks() {
     account: K8S_INSTALL_TEST,
     chart: absolute(eksSetting('REEL_INSTALL_CHART')),
     // The release's images, by the digests images.txt pins.
-    images: imagesTxt ? pinnedImages(await readFile(imagesTxt, 'utf8')) : undefined,
+    images: imagesTxt
+      ? pinnedImages(await readFile(imagesTxt, 'utf8'), {
+          allowLegacy: process.env.REEL_INSTALL_LEGACY_IMAGES === '1',
+        })
+      : undefined,
     // The release workflow pulls and verifies the chart to upgrade from, and
     // its images by digest, so EKS never installs a published tag.
     ...(upgradeFrom
@@ -237,6 +242,7 @@ async function startEks() {
             chart: eksLocalChart(upgradeFrom),
             images: pinnedImages(
               await readFile(eksSetting('REEL_INSTALL_UPGRADE_FROM_IMAGES_TXT'), 'utf8'),
+              { allowLegacy: true },
             ),
           },
         }

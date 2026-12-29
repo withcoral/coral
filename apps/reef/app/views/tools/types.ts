@@ -40,30 +40,26 @@ export interface PrivateToolDetailView extends ToolSourceView {
   savedAt: string
 }
 
-/** One revision of a shared tool, as the list of its revisions shows it. */
-export interface SharedToolRevisionView {
+interface RevisionMetadata {
   revision: number
   description: string
   /** Who published it; null when they are no longer an owner of the workspace. */
   publisher: PersonView | null
   /** ISO time of the publish. */
   publishedAt: string
+}
+
+/** One revision of a shared tool, as the list of its revisions shows it. */
+export interface SharedToolRevisionView extends RevisionMetadata {
   /** The earlier revision it restored; null when it copied a private tool. */
   restoredFrom: number | null
 }
 
 /** One shared tool with its current revision and its revisions, for the drawer. */
-export interface SharedToolDetailView extends ToolSourceView {
+export interface SharedToolDetailView extends ToolSourceView, RevisionMetadata {
   kind: 'shared'
   /** Its path under `coral.shared`. */
   relativePath: string
-  description: string
-  /** The current revision, which every new run links. */
-  revision: number
-  /** Who published the current revision; null when they are no longer an owner. */
-  publisher: PersonView | null
-  /** ISO time of that publish. */
-  publishedAt: string
   /**
    * Every revision, newest first. Each publish makes one, so they are the
    * shared tool's history too.
@@ -77,16 +73,8 @@ export type PublishOrigin =
   | { kind: 'restore'; revision: number }
 
 /** One side of a publish's diffs: the revision current at the path. */
-export interface PublishedRevisionView {
-  revision: number
-  description: string
-  source: string
-  declaration: string
-  /** Who published it; null when they are no longer an owner of the workspace. */
-  publisher: PersonView | null
-  /** ISO time of the publish. */
-  publishedAt: string
-}
+export type PublishedRevisionView = RevisionMetadata &
+  Pick<ToolSourceView, 'source' | 'declaration'>
 
 /**
  * What an owner reviews before a publish. Coral computes it from the exact
@@ -136,6 +124,8 @@ export interface ToolsPageProps {
   recipes?: readonly SourceChoice[]
   /** Every group of tools: Coral, the shared tools, each provider, and the private tools. */
   providers: ProviderView[]
+  /** Where the read that `providers` come from started among the catalog reads. */
+  readOrder?: number
   selectedProvider: string | null
   /** The relative path of the open tool. */
   selectedTool: string | null
@@ -143,8 +133,10 @@ export interface ToolsPageProps {
   selectedToolAgent?: string | null
   /** What the drawer shows of `selectedTool`, which `providers` leaves out. */
   selectedToolDetail?: ToolDetailView | null
-  /** Absent when Coral cannot count calls now; the page then shows no counts. */
+  /** Null while the counts load, and when Coral cannot count calls now: never zeros. */
   toolCalls?: ToolCallCounts | null
+  /** The counts have not arrived yet; otherwise a null `toolCalls` is unavailable. */
+  toolCallsPending?: boolean
   form: FormContext
   result?: ActionResult
   pending?: boolean

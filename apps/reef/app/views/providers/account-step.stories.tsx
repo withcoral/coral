@@ -160,7 +160,7 @@ const meta = {
         {
           path: '*',
           Component: Story,
-          action: () => ({ error: null, credential: null }),
+          action: () => ({ error: null }),
         },
       ])
       return <Stub initialEntries={['/workspaces/demo/providers/new?setup=setup-1']} />
@@ -258,7 +258,7 @@ export const SharedDialogOffersSecretStore: Story = {
   },
   play: async ({ canvas }) => {
     const page = within(document.body)
-    await userEvent.click(canvas.getByRole('button', { name: 'Connect the shared account' }))
+    await userEvent.click(canvas.getByRole('button', { name: 'Connect shared account' }))
     const type = await page.findByRole('button', { name: 'Type for Token' })
     await expect(type).toHaveTextContent('Value')
     await userEvent.click(type)
@@ -317,7 +317,6 @@ export const Failed: Story = {
     result: {
       failed: 'A provider already uses this namespace.',
       error: '',
-      credential: null,
     },
   },
 }

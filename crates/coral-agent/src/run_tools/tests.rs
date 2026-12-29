@@ -2,7 +2,6 @@ use coral_db::UnixNanos;
 use coral_outbound::{DestinationPolicy, NetworkAccess};
 use coral_provider::ProviderModule;
 use coral_run::{CoralInstanceId, RuntimeLimits};
-use coral_search::UniversalSearchModule;
 use coral_task::TaskModule;
 use coral_test_support::{TEST_COMPILATION_TIMEOUT, TestDatabase, change, provision_user};
 use coral_workspace::{OrganizationRole, WorkspaceDisplayName, WorkspaceModule};
@@ -47,9 +46,8 @@ impl Harness {
         )
         .unwrap();
         let (runs, serving) = coral_run::testing::serve_on_run_executor(runs).await;
-        let tasks = TaskModule::new(database.clone(), workspaces.clone());
-        let search = UniversalSearchModule::new(database.clone(), workspaces);
-        let commands = TaskCommands::new(tasks.clone(), search, runs.clone());
+        let tasks = TaskModule::new(database.clone(), workspaces);
+        let commands = TaskCommands::new(tasks.clone(), runs.clone());
         let principal = AuthenticatedPrincipal::user(user);
         let mut harness = Self {
             _fixture: fixture,
@@ -212,6 +210,22 @@ async fn failures_show_only_what_is_safe() {
             "Program that does not compile",
             harness.call("exec", &harness.exec("return 1 +;")).await,
             json!({"error": {"code": "program_admission_failed", "message": "Program admission failed: TypeScript 1109 at 1:11: Expression expected."}}),
+        ),
+        (
+            "wrapped Workspace invalid input",
+            task_failure(coral_task::Error::Workspace(
+                coral_workspace::Error::InvalidInput("bad workspace input".into()),
+            ))
+            .text(),
+            json!({"error": {"code": "invalid_input", "message": "bad workspace input"}}),
+        ),
+        (
+            "non-refusal Workspace error",
+            task_failure(coral_task::Error::Workspace(
+                coral_workspace::Error::EtagMismatch,
+            ))
+            .text(),
+            json!({"error": {"code": "internal_error", "message": "Coral could not complete the tool call."}}),
         ),
         (
             "internal error",

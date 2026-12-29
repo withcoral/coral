@@ -262,6 +262,7 @@ async fn a_notified_save_indexes_the_private_tool_and_a_save_over_keeps_one_row(
     let found = fixture
         .commands
         .search(
+            &fixture.search,
             &fixture.call(&goal, "Find the function"),
             coral_search::SearchInput {
                 query: Some("open issues".into()),

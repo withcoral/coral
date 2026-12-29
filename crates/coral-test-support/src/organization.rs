@@ -31,3 +31,33 @@ pub async fn provision_user(
         AuthenticatedUser::without_organization_membership(user_id)
     }
 }
+
+/// Sets `user_id`'s upstream directory suspension through the same Organization
+/// authority seam as inbound directory sync.
+///
+/// # Panics
+/// Panics when `user_id` has no Organization Membership row or persistence fails.
+pub async fn set_upstream_disabled(
+    database: &Database,
+    user_id: &UserId,
+    upstream_disabled: bool,
+) -> coral_workspace::UpstreamSyncState {
+    let mut tx = database
+        .begin()
+        .await
+        .expect("begin upstream suspension tx");
+    OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
+        .await
+        .expect("hold Organization administration guard");
+    let state = OrganizationModule::set_upstream_disabled_in_transaction(
+        &mut tx,
+        user_id,
+        upstream_disabled,
+        coral_db::UnixNanos::new(1),
+        &TraceId::current_or_new(),
+    )
+    .await
+    .expect("set upstream Organization suspension");
+    tx.commit().await.expect("commit upstream suspension tx");
+    state
+}

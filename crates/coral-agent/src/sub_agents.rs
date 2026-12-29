@@ -94,6 +94,34 @@ pub(crate) struct SubAgents {
     stopping: tokio::sync::watch::Receiver<bool>,
 }
 
+struct SubAgentRetentionFacet;
+
+impl coral_task::SubAgentRetention for SubAgentRetentionFacet {
+    fn hold_turn_evidence<'a, 'tx>(
+        &'a self,
+        transaction: &'a mut coral_db::Transaction<'tx>,
+        workspace: &'a WorkspaceId,
+        task: &'a TaskId,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<coral_task::SubAgentTurnEvidence, coral_task::Error>,
+                > + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(repository::hold_task_turn_evidence(
+            transaction,
+            workspace,
+            task,
+        ))
+    }
+}
+
+pub(crate) fn retention_facet() -> Arc<dyn coral_task::SubAgentRetention> {
+    Arc::new(SubAgentRetentionFacet)
+}
+
 impl SubAgents {
     #[expect(
         clippy::too_many_arguments,
@@ -109,6 +137,7 @@ impl SubAgents {
         clock: Arc<dyn Clock>,
         stopping: tokio::sync::watch::Receiver<bool>,
     ) -> Self {
+        tasks.set_sub_agent_retention(retention_facet());
         Self {
             run_tools: Arc::new(RunTools::new(database.clone(), commands, runs.clone())),
             database,
@@ -133,14 +162,16 @@ impl SubAgents {
         let model = self.models.current(workspace_id).await;
         let model = model.inspect_err(log_unreadable)?;
         let mut transaction = self.database.begin().await?;
-        let (task, authority) = self
+        let (task, now) = self
             .tasks
-            .hold_open_in_transaction(&mut transaction, actor, workspace_id, task_id)
+            .record_open_activity_in_transaction(
+                &mut transaction,
+                actor,
+                workspace_id,
+                task_id,
+                &*self.clock,
+            )
             .await?;
-        let now = self.clock.now();
-        authority
-            .require_current_at(now)
-            .map_err(coral_task::Error::from)?;
         let sub_agent_id = insert_sub_agent(&mut transaction, actor, workspace_id, task_id).await?;
         let turn_number = NonZeroU32::MIN;
         let turn = RunningTurn::new(

@@ -1,8 +1,9 @@
 import { style } from '@/wax/css'
 
+import { breakpoints } from '@/wax/styles/breakpoints'
 import { animation, theme } from '@/wax/theme/theme.css'
 
-export const group = style({
+export const row = style({
   alignItems: 'center',
   display: 'flex',
   gap: 20,
@@ -26,6 +27,15 @@ export const grid = style({
   minWidth: 0,
   padding: 4,
   '@media': { '(max-width: 640px)': { gridTemplateColumns: 'minmax(0, 1fr)' } },
+})
+
+export const columns = style({
+  display: 'grid',
+  gridAutoFlow: 'column',
+  gridAutoColumns: 'minmax(0, 1fr)',
+  minWidth: 0,
+  gap: 16,
+  '@media': { [`(max-width: ${breakpoints.mobile})`]: { gap: 8 } },
 })
 
 export const item = style({

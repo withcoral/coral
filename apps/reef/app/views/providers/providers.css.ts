@@ -16,12 +16,6 @@ export const sourceGrid = style({
   gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))',
   gap: 12,
 })
-export const facts = style({
-  display: 'grid',
-  gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-  gap: 16,
-  '@media': { '(max-width: 500px)': { gridTemplateColumns: '1fr' } },
-})
 export const callPath = style({
   alignItems: 'center',
   display: 'flex',
@@ -136,7 +130,6 @@ export const filterLabel = style({
   gap: 6,
   ...theme.typography.bodySmallStrong,
 })
-export const helpIcon = style({ alignItems: 'center', display: 'inline-flex' })
 export const toolDescriptionCell = style({
   display: 'flex',
   minWidth: 0,

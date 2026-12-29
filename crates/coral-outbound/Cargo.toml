@@ -10,10 +10,11 @@ publish = false
 workspace = true
 
 [features]
-transport = ["dep:reqwest", "dep:tokio", "dep:zeroize"]
+transport = ["dep:httpdate", "dep:reqwest", "dep:tokio", "dep:zeroize"]
 
 [dependencies]
 url.workspace = true
+httpdate = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 zeroize = { workspace = true, optional = true }

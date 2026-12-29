@@ -8,14 +8,12 @@ import {
 import type { Interval } from '@/wax/components/timeline'
 import { expandable, recordParents, type ActivityStop } from './navigation'
 import { rowStatus } from './record'
-import type { ActivityPage, ActivityRow } from './types'
+import type { ActivityPage, ActivityRow, CallRow, RunRow } from './types'
 
 /** A record with a place of its own in a waterfall: everything but a Run's Events. */
 export type SpanRow = Exclude<ActivityRow, { kind: 'output' }>
 /** A Run's Event. A waterfall shows it as a mark on its Run. */
 export type EventRow = Extract<ActivityRow, { kind: 'output' }>
-type CallRow = Extract<ActivityRow, { kind: 'invocation' }>
-type RunRow = Extract<ActivityRow, { kind: 'run' }>
 
 /**
  * How a record's interval ends. `ongoing` only when Coral's record says the work goes on:
@@ -457,21 +455,28 @@ export function rootOf(row: ActivityRow): string {
   return row.kind === 'invocation' || row.kind === 'output' ? row.run : row.name
 }
 
+/** Whether `name` is a Workspace Task resource name (`workspaces/{w}/tasks/{t}`). */
+export const isTaskName = (name: string) => /^workspaces\/[^/]+\/tasks\/[^/]+$/.test(name)
+
 /**
  * The top-level record whose waterfall shows: the one the selected record sits under,
- * else the top-level record that was expanded last. Null when the address names neither.
+ * else the top-level record that was expanded last. Null when the address names neither,
+ * or when a non-Task selection is unavailable (so no unrelated expanded root takes its place).
  */
 export function openRoot(page: ActivityPage): string | null {
   if (page.selectedRow) return rootOf(page.selectedRow)
+  if (page.unavailable && page.selected) {
+    return isTaskName(page.selected) && page.expanded.includes(page.selected) ? page.selected : null
+  }
   const listed = new Set(page.rows.map((row) => row.name))
   const children = new Set(
     Object.values(page.branches).flatMap((branch) => branch.rows.map((row) => row.name)),
   )
-  const tasks = page.expanded.some((name) => /\/tasks\/[^/]+$/.test(name))
+  const tasks = page.expanded.some(isTaskName)
   return (
     page.expanded.findLast(
       (name) =>
-        /\/tasks\/[^/]+$/.test(name) ||
+        isTaskName(name) ||
         listed.has(name) ||
         // A Run the list does not hold is top-level only when no Task is open with it.
         (!children.has(name) && !tasks),

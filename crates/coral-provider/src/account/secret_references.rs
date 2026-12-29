@@ -253,7 +253,7 @@ impl AccountModule {
         self.check_authorization_actor(&mut tx, context.actor(), owner, &row)
             .await?;
         expire(&mut tx, context, owner, authority, &mut row).await?;
-        if !row.state.is_open() {
+        if !row.is_open() {
             tx.commit().await?;
             return Ok(None);
         }

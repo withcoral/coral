@@ -35,7 +35,7 @@ const noCall = { lines: [], unavailable: false }
 
 /** The drawer's highlighted source lines, and whether it says it has no location. */
 export async function highlighted(page: Page) {
-  const pane = page.getByRole('dialog').getByRole('region', { name: 'Accepted source' })
+  const pane = page.getByRole('dialog').getByRole('region', { name: 'Program source' })
   await pane.locator('[data-line]').first().waitFor()
   return pane.evaluate((region) => ({
     lines: [...region.querySelectorAll<HTMLElement>('[data-line][data-highlighted]')].map((line) =>

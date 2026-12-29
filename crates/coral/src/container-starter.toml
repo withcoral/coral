@@ -1,0 +1,20 @@
+# Generated once by the Coral image on a first start without CORAL_CONFIG.
+# The image does not modify this file again: edit it and restart the
+# container, or set CORAL_CONFIG to replace it on every start.
+#
+# Without [auth], keep the gRPC, MCP and auth-support listeners on loopback.
+# When local_run_executors = false, set token_env in [listeners.run_executor],
+# even on loopback. The listener uses plaintext HTTP/2. Every request carries
+# the token. Keep it on a private network and use TLS before traffic leaves it.
+
+[listeners.grpc]
+bind = "127.0.0.1:14555"
+
+[listeners.mcp]
+bind = "127.0.0.1:14556"
+
+[listeners.auth]
+bind = "127.0.0.1:8779"
+
+[listeners.web]
+public_url = "http://127.0.0.1:3000"

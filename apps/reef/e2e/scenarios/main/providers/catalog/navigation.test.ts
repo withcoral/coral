@@ -103,7 +103,7 @@ test('Workspace tools preserve deep links, settings, and independent filters', a
       await page.setViewportSize({ width: 1440, height: 1000 })
       await filter.fill('')
       await page.getByRole('checkbox', { name: 'Select works', exact: true }).check()
-      const rail = page.getByRole('navigation', { name: 'installed providers', exact: true })
+      const rail = page.getByRole('navigation', { name: 'Installed providers', exact: true })
       // The entry, not the gear beside it, whose name ends in " settings".
       const railEntry = (name: string) =>
         rail.getByRole('link', { name: new RegExp(`\\b${name}\\b(?!.* settings$)`) })
@@ -157,7 +157,7 @@ test('Workspace tools preserve deep links, settings, and independent filters', a
       })
       await expect.poll(() => table.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
       await page
-        .getByRole('navigation', { name: 'installed providers', exact: true })
+        .getByRole('navigation', { name: 'Installed providers', exact: true })
         .getByRole('link', { name: /\bSecond catalog\b(?!.* settings$)/ })
         .click()
       await page.waitForURL((url) => url.pathname !== toolsPage)

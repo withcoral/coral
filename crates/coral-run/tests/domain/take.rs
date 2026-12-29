@@ -162,12 +162,8 @@ async fn a_run_accepted_for_run_streams_waits_running_with_no_loop() {
     let run = fixture.run_record(&workspace_id, update.run_id()).await;
     assert_eq!(run.state, RunState::Running);
     assert_eq!(
-        (
-            run.worker_claim_id,
-            run.holder_instance_id,
-            run.execution_claim_id,
-        ),
-        (None, None, None)
+        (run.holder_instance_id, run.execution_claim_id),
+        (None, None)
     );
     assert!(runs.loops.get(update.run_id()).is_none());
 }
@@ -229,18 +225,6 @@ async fn a_take_claim_with_no_start_mark_decodes_only_while_the_run_is_running()
 async fn a_take_claims_the_oldest_runs_for_the_stream_with_the_most_room() {
     let fixture = TestModules::new(Arc::new(ImmediateEngine)).await;
     let runs = fixture.runs.clone();
-    // Older than every waiting Run, and an older release's Run Owner's:
-    // never taken.
-    let (workspace_id, principal) = fixture.user_scope("owned", "Owned").await;
-    let owned = fixture
-        .staged_run(&principal, &workspace_id, "return 1;")
-        .await;
-    fixture
-        .inject_fault(&format!(
-            "UPDATE program_run_records SET worker_claim_id = 'owner-claim', \
-             worker_claim_expires_at_unix_nanos = accepted_at_unix_nanos WHERE id = '{owned}'"
-        ))
-        .await;
     let accepted = waiting_runs(&fixture, &runs, 3).await;
     let streams = PullStreams::default();
     let (_small, mut small_sent) = streams.scripted("small", 2);

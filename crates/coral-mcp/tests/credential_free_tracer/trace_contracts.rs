@@ -143,21 +143,17 @@ async fn spans_once_the_request_ended(
     context: &str,
     trace: &str,
 ) -> Vec<SpanData> {
-    let ended = async {
-        loop {
-            let spans = capture.spans.finished();
-            let request_ended = spans.iter().any(|span| {
+    coral_test_support::eventually_within(Duration::from_secs(30), async || {
+        let spans = capture.spans.finished();
+        spans
+            .iter()
+            .any(|span| {
                 span.name == REQUEST_SPAN && span.span_context.trace_id().to_string() == trace
-            });
-            if request_ended {
-                return spans;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(30), ended)
-        .await
-        .unwrap_or_else(|_elapsed| panic!("{context}: the request span shares the failure's trace"))
+            })
+            .then_some(spans)
+    })
+    .await
+    .unwrap_or_else(|| panic!("{context}: the request span shares the failure's trace"))
 }
 
 /// The request span and the tool span both carry `trace`. The tool span is

@@ -33,14 +33,12 @@ test('runtime stage is COPY-only, non-root, and health checked; build stages sta
 })
 
 test('image copies the bundled server and client build instead of published binaries', async () => {
-  const [source, entrypoint] = await Promise.all([
-    read('./Dockerfile.reef'),
-    read('./entrypoint-reef.sh'),
-  ])
+  const source = await read('./Dockerfile.reef')
 
   assert.match(source, /COPY --from=build \/src\/apps\/reef\/server\.mjs \.\/server\.mjs/)
   assert.match(source, /COPY --from=build \/src\/apps\/reef\/build\/client \.\/build\/client/)
   assert.doesNotMatch(source, /node_modules|npm ci --omit=dev/)
   assert.doesNotMatch(source, /curl|wget|ghcr\.io\/withcoral\/coral/)
-  assert.match(entrypoint, /^exec node server\.mjs$/m)
+  assert.match(source, /^ENTRYPOINT \["\/usr\/local\/bin\/node", "server\.mjs"\]$/m)
+  assert.match(source, /^HEALTHCHECK .* CMD \["\/usr\/local\/bin\/node"/m)
 })

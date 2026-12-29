@@ -45,7 +45,6 @@
 use super::{AuthenticatedPrincipal, Fixture, change};
 use coral_db::DatabaseOptions;
 use coral_run::{RunId, RunObservation, RunState, RunSubmission, RunTimeout};
-use coral_test_support::provider_setup_fixtures;
 use coral_workspace::{Workspace, WorkspaceDisplayName, WorkspaceRole};
 use serde_json::{Value, json};
 use sqlx::Connection as _;
@@ -53,8 +52,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
-
-provider_setup_fixtures!(coral_provider);
 
 #[path = "load/concurrent.rs"]
 mod concurrent;
@@ -642,8 +639,8 @@ impl Probe {
         }
     }
 
-    async fn run_row(&mut self, run: &RunId) -> (i64, Option<i64>, String, Option<String>, i64) {
-        let sql = "select accepted_at_unix_nanos, terminal_at_unix_nanos, state, termination_kind, chunk_sequence \
+    async fn run_row(&mut self, run: &RunId) -> (i64, Option<i64>, String, i64) {
+        let sql = "select accepted_at_unix_nanos, terminal_at_unix_nanos, state, chunk_sequence \
                    from program_run_records where id = $1";
         match self {
             Self::Postgres(c) => sqlx::query_as(sql)

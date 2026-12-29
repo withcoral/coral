@@ -116,12 +116,16 @@ impl AgentTools {
         });
     }
 
-    /// Refuses a Run that a Sub-agent's `exec` started, from the record of it.
+    /// Refuses a Run that a Sub-agent's `exec` started.
     async fn refuse_a_sub_agent(
         &self,
         workspace_id: &WorkspaceId,
         run_id: &RunId,
     ) -> Result<(), SubAgentError> {
+        let attributed = self.tasks.run_started_by_sub_agent(workspace_id, run_id);
+        if attributed.await.map_err(Error::from)? {
+            return Err(SubAgentError::Unavailable(STARTED_BY_AGENT));
+        }
         let started = repository::started_by_sub_agent(&*self.database, workspace_id, run_id);
         match started.await {
             Ok(false) => Ok(()),

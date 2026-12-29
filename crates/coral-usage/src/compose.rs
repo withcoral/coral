@@ -30,25 +30,20 @@ pub(crate) async fn compose(
     day: NaiveDate,
     window: Window,
 ) -> Result<Composed, Error> {
-    let runs =
-        coral_run::usage_repository::run_endings(tx, window.start.get(), window.end.get()).await?;
-    let compile: u64 =
-        coral_task::usage_repository::rejected_submissions(tx, window.start, window.end)
-            .await?
-            .into_iter()
-            .filter(|(code, _)| coral_run::Error::is_compile_rejection(code))
-            .map(|(_, submissions)| submissions)
-            .sum();
+    let runs = coral_run::usage::run_endings(tx, window.start.get(), window.end.get()).await?;
+    let compile: u64 = coral_task::usage::rejected_submissions(tx, window.start, window.end)
+        .await?
+        .into_iter()
+        .filter(|(code, _)| coral_run::Error::is_compile_rejection(code))
+        .map(|(_, submissions)| submissions)
+        .sum();
     let tools =
-        coral_run::usage_repository::invocation_endings(tx, window.start.get(), window.end.get())
-            .await?;
+        coral_run::usage::invocation_endings(tx, window.start.get(), window.end.get()).await?;
     let approval_required =
-        coral_run::usage_repository::approval_requests(tx, window.start.get(), window.end.get())
-            .await?;
+        coral_run::usage::approval_requests(tx, window.start.get(), window.end.get()).await?;
     let approvals =
-        coral_run::usage_repository::approval_outcomes(tx, window.start.get(), window.end.get())
-            .await?;
-    let tasks = coral_task::usage_repository::tasks_started(tx, window.start, window.end).await?;
+        coral_run::usage::approval_outcomes(tx, window.start.get(), window.end.get()).await?;
+    let tasks = coral_task::usage::tasks_started(tx, window.start, window.end).await?;
     let private_tool_counts = private_tool_counts(tx, window).await?;
     let shared_tool_counts = shared_tool_counts(tx, window).await?;
     let totals = coral_workspace::usage_repository::workspace_totals(tx).await?;
@@ -134,8 +129,7 @@ async fn private_tool_counts(
     let saved =
         coral_tools::usage_repository::private_tools_created(tx, window.start, window.end).await?;
     let called =
-        coral_run::usage_repository::private_tool_calls(tx, window.start.get(), window.end.get())
-            .await?;
+        coral_run::usage::private_tool_calls(tx, window.start.get(), window.end.get()).await?;
     let reuse = activity::reuse(tx, window).await?;
     Ok(PrivateToolCounts {
         saved: count(saved),
@@ -154,8 +148,7 @@ async fn shared_tool_counts(
     let removed =
         coral_tools::usage_repository::shared_tools_removed(tx, window.start, window.end).await?;
     let called =
-        coral_run::usage_repository::shared_tool_calls(tx, window.start.get(), window.end.get())
-            .await?;
+        coral_run::usage::shared_tool_calls(tx, window.start.get(), window.end.get()).await?;
     Ok(SharedToolCounts {
         published: count(published),
         removed: count(removed),
@@ -183,7 +176,7 @@ async fn milestones(
         first_successful_run: earliest(
             day,
             kept.first_successful_run,
-            coral_run::usage_repository::first_success_before(tx, end.get())
+            coral_run::usage::first_success_before(tx, end.get())
                 .await?
                 .map(UnixNanos::new),
         ),

@@ -133,6 +133,9 @@ test.for(['user', 'shared', 'agent'] as const)(
               ? `/workspaces/${workspace}/accounts/${provider.split('/').at(-1)}`
               : `/${provider}/accounts?scope=${scope}`
           if (scope === 'agent') {
+            const { displayName: providerName } = await api.providers.getProvider({
+              name: provider,
+            })
             const created = await api.agents.createAgent({
               parent: `workspaces/${workspace}`,
               displayName: 'Renewal worker',
@@ -150,7 +153,7 @@ test.for(['user', 'shared', 'agent'] as const)(
               .click()
             await page.getByRole('link', { name: 'Approve fixture access', exact: true }).click()
             await page
-              .getByRole('link', { name: 'Manage account for renewal', exact: true })
+              .getByRole('link', { name: `Manage account for ${providerName}`, exact: true })
               .waitFor()
             accountPath += `&agent=${encodeURIComponent(agent.split('/').at(-1)!)}`
           }
@@ -170,7 +173,11 @@ test.for(['user', 'shared', 'agent'] as const)(
           upstream.knobs.tokenError = 'invalid_grant'
           await page.getByRole('button', { name: 'Continue to sign in', exact: true }).click()
           await page.getByRole('link', { name: 'Approve fixture access', exact: true }).click()
-          await page.getByText('The service rejected the sign-in code.', { exact: false }).waitFor()
+          await page
+            .getByText('The sign-in code was not accepted. To get a new code, sign in again.', {
+              exact: false,
+            })
+            .waitFor()
           expect(await snapshot()).toBe(original)
           upstream.knobs.tokenError = undefined
           await executeOnce()
@@ -219,7 +226,7 @@ test.for(['user', 'shared', 'agent'] as const)(
           else await page.getByText('Disconnected', { exact: true }).waitFor()
           const disconnected = await snapshot()
           await page.goto(callback!)
-          await page.getByText('Sign-in did not complete.', { exact: false }).waitFor()
+          await page.getByText("Sign-in didn't complete. Try again.", { exact: false }).waitFor()
           expect(await snapshot()).toBe(disconnected)
           expect((await inspect()).account!.state).toBe(ProviderAccountState.DISCONNECTED)
           // A User connects during invocation, so only an Agent loses discovery.

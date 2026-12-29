@@ -27,3 +27,19 @@ it.each([
   expect(item.getAttribute('target')).toBe(target)
   expect(item.getAttribute('rel')).toBe(rel)
 })
+
+// Catches: emitting a dangling aria-describedby on an icon-only Menu.Item when
+// description is passed without children.
+it('ignores description without emitting a dangling aria-describedby on icon-only items', async () => {
+  render(
+    <Menu.Container>
+      <Menu.Trigger render={<button type="button" />}>Actions</Menu.Trigger>
+      <Menu.Content>
+        <Menu.Item ariaLabel="Delete" icon="Trash" description="Locked" />
+      </Menu.Content>
+    </Menu.Container>,
+  )
+  await userEvent.click(screen.getByRole('button', { name: 'Actions' }))
+  const item = await screen.findByRole('menuitem', { name: 'Delete' })
+  expect(item).not.toHaveAttribute('aria-describedby')
+})

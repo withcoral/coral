@@ -1,10 +1,9 @@
 import { activityStream, type StreamDeadlines } from './activity-stream.server'
 import { loadActivity, type ActivityApi } from './activity.server'
 import { ACTIVITY_CHILD_WINDOW, type ActivityObservation } from './activity-live-types'
-import { agentName, workspaceName, privateHeaders } from './management.server'
+import { agentName, workspaceName } from './management.server'
 
-const invalid = () =>
-  new Response('Invalid activity window', { status: 400, headers: privateHeaders })
+const invalid = () => new Response('Invalid activity window', { status: 400 })
 const name = (value: unknown): value is string =>
   typeof value === 'string' &&
   value.length <= 512 &&

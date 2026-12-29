@@ -11,10 +11,10 @@ export function secretStoreBlockers(state: SecretStoreState): string[] {
     case SecretStoreState.NEEDS_ENTERPRISE:
       return ['Needs Enterprise']
     case SecretStoreState.KIND_MISSING:
-      return ['Not in this build']
+      return ['Not supported']
     case SecretStoreState.REMOVED:
-      return ['Removed from config']
+      return ['No longer configured']
     default:
-      return ['Unknown state']
+      return ['Unavailable']
   }
 }

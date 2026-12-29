@@ -44,7 +44,7 @@ pub(crate) async fn retire_old_setting(
             access.workspace_id(),
             authority,
             crate::LifecycleAction::AccountDisconnected,
-            row.user_id.as_ref(),
+            row.user_id(),
             &row.id.to_string(),
             crate::LifecycleOutcome::Accepted,
         )

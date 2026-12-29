@@ -2,14 +2,14 @@
 
 use std::sync::Arc;
 
-use coral_agent_model::{AgentModels, ModelProtocol, ModelSettings, ModelTester, TestFailure};
+use coral_agent_model::{AgentModels, ModelSettings, ModelTester, TestFailure};
 use coral_credentials::Secret;
 use coral_db::{Database, RowLock};
 use coral_workspace::WorkspaceId;
 use url::Url;
 use uuid::Uuid;
 
-use crate::model::{ModelClient, ModelError, Protocol};
+use crate::model::{ModelClient, ModelError};
 use crate::sub_agents::{ModelRefusal, ModelSource, TurnModel};
 
 /// Looks the model up where an Organization Owner set it. A Workspace uses it
@@ -90,11 +90,7 @@ fn client(
     let base_url = Url::parse(settings.base_url())?;
     Ok(ModelClient::new(
         http.clone(),
-        match settings.protocol() {
-            ModelProtocol::ChatCompletions => Protocol::ChatCompletions,
-            ModelProtocol::OpenAiResponses => Protocol::OpenAiResponses,
-            ModelProtocol::Anthropic => Protocol::Anthropic,
-        },
+        settings.protocol(),
         &base_url,
         settings.model().to_owned(),
         api_key,
@@ -121,6 +117,31 @@ impl From<coral_policy::Error> for ModelRefusal {
 
 impl From<coral_agent_model::Error> for ModelRefusal {
     fn from(error: coral_agent_model::Error) -> Self {
-        Self::Unreadable(error.code())
+        Self::Unreadable(
+            error
+                .database_error()
+                .map_or_else(|| error.code(), coral_db::Error::code),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ModelRefusal;
+
+    // Catches: `From<coral_agent_model::Error>` collapsing the underlying
+    // database error code to `"database"` instead of preserving it as
+    // `From<coral_policy::Error>` does.
+    #[test]
+    fn model_refusal_preserves_the_database_error_code_behind_agent_model_errors() {
+        let database = ModelRefusal::from(coral_agent_model::Error::Database(
+            coral_db::Error::WriterBusy,
+        ));
+        assert!(
+            matches!(database, ModelRefusal::Unreadable(code) if code == coral_db::Error::WriterBusy.code())
+        );
+
+        let sealing = ModelRefusal::from(coral_agent_model::Error::Sealing);
+        assert!(matches!(sealing, ModelRefusal::Unreadable("sealing")));
     }
 }

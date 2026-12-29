@@ -371,6 +371,19 @@ fn reserved_openapi_header_parameters_do_not_become_caller_arguments() {
     assert!(!prepared.authoring_declaration(list).contains("Accept"));
 }
 
+fn authoring_declaration_for(
+    prepared: &coral_catalog::PreparedProviderCatalog,
+    key: &str,
+) -> String {
+    prepared.authoring_declaration(
+        prepared
+            .tools()
+            .iter()
+            .find(|operation| operation.key().as_str() == key)
+            .unwrap_or_else(|| panic!("missing operation {key}")),
+    )
+}
+
 #[test]
 fn http_declarations_list_only_declared_successes() {
     let prepared = ready(HTTP_CORPUS_SLICE);
@@ -387,13 +400,34 @@ fn http_declarations_list_only_declared_successes() {
     assert_strict_compiling_declaration(&declaration);
 }
 
-/// Strict TypeScript error codes for `body`, an async Program body that calls
-/// the Tool as `Materialized.callable`.
-fn strict_program_errors(declaration: &str, body: &str) -> Vec<u32> {
-    let declaration = named_callable(declaration, "callable");
-    let source = format!(
-        "declare namespace Materialized {{\n{declaration}\n}}\nexport default async function check(): Promise<void> {{\n{body}\n}}"
-    );
+/// Compiles all `(declaration, body)` strict TypeScript program cases in one
+/// compiler invocation by isolating each Tool's declaration in its own
+/// namespace and partitioning error diagnostics by line range.
+fn strict_program_cases_errors(cases: &[(&str, &str)]) -> Vec<Vec<u32>> {
+    let mut source = String::new();
+    let mut line: u64 = 1;
+    let mut ranges = Vec::with_capacity(cases.len());
+
+    for (index, (declaration, _)) in cases.iter().enumerate() {
+        let declaration = named_callable(declaration, "callable");
+        let block = format!("declare namespace Case{index} {{\n{declaration}\n}}\n");
+        line += u64::try_from(block.lines().count()).expect("line count");
+        source.push_str(&block);
+    }
+
+    for (index, (_, body)) in cases.iter().enumerate() {
+        let start = line;
+        let rewritten = body.replace("Materialized.", &format!("Case{index}."));
+        let block = format!("async function case{index}(): Promise<void> {{\n{rewritten}\n}}\n");
+        let count = u64::try_from(block.lines().count()).expect("line count");
+        let end = start + count - 1;
+        line += count;
+        ranges.push((start, end));
+        source.push_str(&block);
+    }
+
+    source.push_str("export default async function check(): Promise<void> {}\n");
+
     let compilation = ProgramCompiler::new(coral_v8::IsolateLimits::default(), CompilerRole::Run)
         .expect("pinned TypeScript compiler")
         .prepare_authored_tool(
@@ -401,175 +435,293 @@ fn strict_program_errors(declaration: &str, body: &str) -> Vec<u32> {
             &source,
         )
         .expect("valid TypeScript");
-    compilation
+
+    let mut per_case = vec![Vec::new(); cases.len()];
+    for diagnostic in compilation
         .diagnostics()
         .iter()
         .filter(|diagnostic| diagnostic.category() == DiagnosticCategory::Error)
-        .map(|diagnostic| u32::try_from(diagnostic.code()).expect("TypeScript code"))
-        .collect()
+    {
+        let code = u32::try_from(diagnostic.code()).expect("TypeScript code");
+        let diag_line = diagnostic.line().unwrap_or_else(|| {
+            panic!("diagnostic TS{code} missing line: {}", diagnostic.message())
+        });
+        let case_index = ranges
+            .iter()
+            .position(|(start, end)| (*start..=*end).contains(&diag_line))
+            .unwrap_or_else(|| {
+                panic!(
+                    "diagnostic TS{code} at line {diag_line} fell outside test bodies: {}",
+                    diagnostic.message()
+                )
+            });
+        per_case[case_index].push(code);
+    }
+    per_case
 }
 
 #[test]
 #[expect(
     clippy::too_many_lines,
-    reason = "one document and table cover every declared success shape"
+    reason = "single table-driven strict TypeScript contract covering 9 operations and 12 type-check cases"
 )]
 fn programs_read_declared_successes_without_casts_and_misspelled_fields_fail() {
-    let prepared = ready(
-        r"
+    let document = r#"
 openapi: 3.1.0
-info: { title: Typed results, version: '1' }
-servers: [{ url: https://api.example.test }]
+info:
+  title: Declared responses
+  version: "1"
+servers:
+  - url: https://api.example.test
 paths:
   /repo:
     get:
       operationId: getRepo
       responses:
-        '200':
-          description: ok
+        "200":
+          description: Repo
           content:
             application/json:
               schema:
                 type: object
                 required: [full_name, stargazers_count]
                 properties:
-                  full_name: { type: string }
-                  stargazers_count: { type: integer }
-                  topics: { type: array, items: { type: string } }
-        '404':
-          description: missing
+                  full_name:
+                    type: string
+                  stargazers_count:
+                    type: integer
+                  topics:
+                    type: array
+                    items:
+                      type: string
+        "404":
+          description: Missing
           content:
             application/json:
-              schema: { type: object, properties: { message: { type: string } } }
-  /file:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+  /files:
     put:
       operationId: writeFile
       responses:
-        '200':
-          description: updated
+        "200":
+          description: Updated
           content:
             application/json:
-              schema: { type: object, required: [sha], properties: { sha: { type: string } } }
-        '201':
-          description: created
+              schema:
+                type: object
+                required: [sha]
+                properties:
+                  sha:
+                    type: string
+        "201":
+          description: Created
           content:
             application/json:
-              schema: { type: object, required: [id], properties: { id: { type: string } } }
+              schema:
+                type: object
+                required: [id]
+                properties:
+                  id:
+                    type: string
   /archive:
     get:
       operationId: downloadArchive
       responses:
-        '302': { description: to the file }
+        "302":
+          description: Redirect
   /untyped:
     get:
       operationId: getUntyped
       responses:
-        '200': { description: ok }
+        "200":
+          description: Untyped success
   /thing:
     delete:
       operationId: deleteThing
       responses:
-        '204': { description: deleted }
-  /reset:
+        "204":
+          description: No content
+  /view:
     post:
       operationId: resetView
       responses:
-        '205': { description: reset }
+        "205":
+          description: Reset content
   /with-default:
     get:
       operationId: withDefault
       responses:
-        '200':
-          description: ok
+        "200":
+          description: OK
           content:
             application/json:
-              schema: { type: object, required: [id], properties: { id: { type: string } } }
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok:
+                    type: boolean
         default:
-          description: error
+          description: Fallback error
           content:
             application/json:
-              schema: { type: object, properties: { message: { type: string } } }
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
   /default-only:
     get:
       operationId: defaultOnly
       responses:
         default:
-          description: any
+          description: Any response
           content:
             application/json:
-              schema: { type: object, required: [id], properties: { id: { type: string } } }
+              schema:
+                type: object
+                required: [id]
+                properties:
+                  id:
+                    type: string
   /free-form:
     get:
       operationId: freeForm
       responses:
-        '200':
-          description: ok
+        "200":
+          description: Free form object
           content:
             application/json:
-              schema: { type: object }
-",
+              schema:
+                type: object
+"#;
+    let prepared = ready(document);
+    assert!(
+        prepared
+            .tools()
+            .iter()
+            .all(|operation| operation.availability() == ToolAvailability::Available),
+        "all 9 declared operations must be Available"
     );
-    let call = "const r = await Materialized.callable();";
-    for (operation_id, body, errors) in [
+
+    let get_repo = authoring_declaration_for(&prepared, "getRepo");
+    let write_file = authoring_declaration_for(&prepared, "writeFile");
+    let download_archive = authoring_declaration_for(&prepared, "downloadArchive");
+    let get_untyped = authoring_declaration_for(&prepared, "getUntyped");
+    let delete_thing = authoring_declaration_for(&prepared, "deleteThing");
+    let reset_view = authoring_declaration_for(&prepared, "resetView");
+    let with_default = authoring_declaration_for(&prepared, "withDefault");
+    let default_only = authoring_declaration_for(&prepared, "defaultOnly");
+    let free_form = authoring_declaration_for(&prepared, "freeForm");
+
+    let expectations: [(&str, &str, &str, &[u32]); 12] = [
         (
-            "getRepo",
-            "const { status, data } = await Materialized.callable(); \
-             const name: string = data.full_name; const stars: number = data.stargazers_count; \
-             const topics: string[] | undefined = data.topics; const ok: 200 = status;",
-            vec![],
-        ),
-        // Did you mean `stargazers_count`?
-        ("getRepo", "r.data.stargazer_count;", vec![2551]),
-        // A declared 404 is thrown, so it is not a result.
-        ("getRepo", "if (r.status === 404) {}", vec![2367]),
-        ("getRepo", "r.metadata.status;", vec![2339]),
-        (
-            "writeFile",
-            "if (r.status === 201) { const id: string = r.data.id; } \
-             else { const sha: string = r.data.sha; }",
-            vec![],
+            "getRepo valid destructuring",
+            &get_repo,
+            "const { status, data } = await Materialized.callable();\n\
+             const name: string = data.full_name;\n\
+             const stars: number = data.stargazers_count;\n\
+             const topics: string[] | undefined = data.topics;\n\
+             const code: 200 = status;\n\
+             void [name, stars, topics, code];",
+            &[],
         ),
         (
-            "downloadArchive",
-            "const data: unknown = r.data; const status: number = r.status;",
-            vec![],
+            "getRepo misspelled field",
+            &get_repo,
+            "const r = await Materialized.callable();\nvoid r.data.stargazer_count;",
+            &[2551],
         ),
-        // A success that declares no content has untyped data.
-        ("getUntyped", "r.data.anything;", vec![18046]),
-        ("deleteThing", "const nothing: null = r.data;", vec![]),
-        // A 205 can still carry a body the runtime passes through.
-        ("resetView", "r.data.anything;", vec![18046]),
-        // `default` beside a declared 2xx is thrown.
-        ("withDefault", "if (r.status === 500) {}", vec![2367]),
         (
-            "defaultOnly",
-            "const status: number = r.status; const id: string = r.data.id;",
-            vec![],
+            "getRepo declared 404 is thrown",
+            &get_repo,
+            "const r = await Materialized.callable();\nif (r.status === 404) {}",
+            &[2367],
         ),
-        // A free-form object stays an open map.
         (
-            "freeForm",
-            "const value: unknown = r.data.anything;",
-            vec![],
+            "getRepo metadata.status does not exist",
+            &get_repo,
+            "const r = await Materialized.callable();\nvoid r.metadata.status;",
+            &[2339],
         ),
-    ] {
-        let declaration = prepared.authoring_declaration(
-            prepared
-                .tools()
-                .iter()
-                .find(|operation| operation.key().as_str() == operation_id)
-                .expect("declared Tool"),
-        );
-        let body = if body.starts_with("const {") {
-            body.to_string()
-        } else {
-            format!("{call} {body}")
-        };
-        assert_eq!(
-            strict_program_errors(&declaration, &body),
-            errors,
-            "{operation_id}: {body}\n{declaration}"
-        );
+        (
+            "writeFile narrows 201 vs 200",
+            &write_file,
+            "const r = await Materialized.callable();\n\
+             if (r.status === 201) {\n\
+               const id: string = r.data.id;\n\
+               void id;\n\
+             } else {\n\
+               const sha: string = r.data.sha;\n\
+               void sha;\n\
+             }",
+            &[],
+        ),
+        (
+            "downloadArchive 302 untyped",
+            &download_archive,
+            "const r = await Materialized.callable();\n\
+             const data: unknown = r.data;\n\
+             const status: number = r.status;\n\
+             void [data, status];",
+            &[],
+        ),
+        (
+            "getUntyped 200 no content is unknown",
+            &get_untyped,
+            "const r = await Materialized.callable();\nvoid r.data.anything;",
+            &[18046],
+        ),
+        (
+            "deleteThing 204 is null",
+            &delete_thing,
+            "const r = await Materialized.callable();\n\
+             const nothing: null = r.data;\n\
+             void nothing;",
+            &[],
+        ),
+        (
+            "resetView 205 is unknown",
+            &reset_view,
+            "const r = await Materialized.callable();\nvoid r.data.anything;",
+            &[18046],
+        ),
+        (
+            "withDefault excludes 500",
+            &with_default,
+            "const r = await Materialized.callable();\nif (r.status === 500) {}",
+            &[2367],
+        ),
+        (
+            "defaultOnly types status and data.id",
+            &default_only,
+            "const r = await Materialized.callable();\n\
+             const status: number = r.status;\n\
+             const id: string = r.data.id;\n\
+             void [status, id];",
+            &[],
+        ),
+        (
+            "freeForm 200 object allows indexing as unknown",
+            &free_form,
+            "const r = await Materialized.callable();\n\
+             const value: unknown = r.data.anything;\n\
+             void value;",
+            &[],
+        ),
+    ];
+
+    let inputs: Vec<(&str, &str)> = expectations
+        .iter()
+        .map(|&(_, decl, body, _)| (decl, body))
+        .collect();
+    let actual = strict_program_cases_errors(&inputs);
+    for ((label, _, _, expected), got) in expectations.iter().zip(actual) {
+        assert_eq!(got.as_slice(), *expected, "{label}");
     }
 }
 
@@ -599,16 +751,14 @@ paths:
         '200': { description: ok }
 ";
     let prepared = ready(document);
-    let declaration = |key: &str| {
-        prepared.authoring_declaration(
-            prepared
-                .tools()
-                .iter()
-                .find(|operation| operation.key().as_str() == key)
-                .expect("declared Tool"),
-        )
-    };
-    let probe = declaration("probe");
+    assert!(
+        prepared
+            .tools()
+            .iter()
+            .all(|operation| operation.availability() == ToolAvailability::Available),
+        "all declared operations must be Available"
+    );
+    let probe = authoring_declaration_for(&prepared, "probe");
 
     let alias = r#"type HttpStatus2xx = number & { readonly [HttpStatusRangeBrand]: "2xx" };"#;
     assert_eq!(
@@ -629,7 +779,7 @@ paths:
         "the brand is declared once in:\n{probe}"
     );
     assert!(
-        !declaration("exact").contains("HttpStatus"),
+        !authoring_declaration_for(&prepared, "exact").contains("HttpStatus"),
         "a Tool without ranges declares none"
     );
     assert_strict_compiling_declaration(&format!(

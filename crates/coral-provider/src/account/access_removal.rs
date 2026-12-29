@@ -1,5 +1,7 @@
 //! Credential retirement joins the transaction owning access loss.
-use super::{AuthorizationState, connection, event_visible_to, finish_authorization, repository};
+use super::{
+    TerminatedAuthorization, connection, event_visible_to, finish_authorization, repository,
+};
 use crate::{Error, LifecycleAction, LifecycleOutcome};
 use coral_db::Transaction;
 use coral_workspace::{ChangeContext, PreparedAccessRemoval, PrincipalKind, UserId};
@@ -29,7 +31,7 @@ pub async fn retire_for_access_removal_in_transaction(
                 &owner,
                 authority,
                 &mut row,
-                AuthorizationState::Canceled,
+                TerminatedAuthorization::Canceled,
                 None,
             )
             .await?;

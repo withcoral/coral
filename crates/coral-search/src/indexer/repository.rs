@@ -310,11 +310,7 @@ impl AttemptState {
 
 /// One Generation's row in `search_index_states`.
 pub(super) struct GenerationState<'a> {
-    pub(super) workspace_id: &'a WorkspaceId,
-    pub(super) provider_id: &'a ProviderId,
-    pub(super) generation_id: &'a ProviderGenerationId,
-    /// The Provider display name the attempt indexed.
-    pub(super) display_name: &'a str,
+    pub(super) generation: super::tools::AttemptedGeneration<'a>,
     pub(super) attempted_at: UnixNanos,
     pub(super) state: AttemptState,
 }
@@ -522,12 +518,12 @@ pub(super) async fn write_generation_state(
                 ]))
                 .values_panic(
                     [
-                        state.workspace_id.to_string().into(),
-                        state.generation_id.to_string().into(),
+                        state.generation.workspace_id().to_string().into(),
+                        state.generation.generation_id().to_string().into(),
                         TOOL.into(),
-                        state.provider_id.to_string().into(),
-                        state.generation_id.to_string().into(),
-                        state.display_name.into(),
+                        state.generation.provider_id().to_string().into(),
+                        state.generation.generation_id().to_string().into(),
+                        state.generation.display_name().into(),
                         name.into(),
                         state.attempted_at.into(),
                         error.into(),
@@ -1222,36 +1218,39 @@ pub(crate) async fn generation_outcomes_in_workspace(
         .collect()
 }
 
-/// The `error_kind` value of each kind. Exhaustive, so a new kind does not
-/// compile without one.
-const fn failure_kind(failure: SearchIndexFailure) -> &'static str {
-    match failure {
-        SearchIndexFailure::InvalidEntry => "invalid_entry",
-        SearchIndexFailure::TimedOut => "timed_out",
-        SearchIndexFailure::Clock => "clock",
-        SearchIndexFailure::Corrupt => "corrupt",
-        SearchIndexFailure::Provider => "provider",
-        SearchIndexFailure::Database => "database",
-    }
+macro_rules! failure_kinds {
+    ($($variant:ident => $stored:literal),+ $(,)?) => {
+        /// The `error_kind` value of each kind. Exhaustive, so a new kind does
+        /// not compile without one.
+        const fn failure_kind(failure: SearchIndexFailure) -> &'static str {
+            match failure {
+                $(SearchIndexFailure::$variant => $stored,)+
+            }
+        }
+
+        /// `None` for a kind this Coral does not know, such as one a later Coral
+        /// wrote: the kind is information only, so it never fails the read.
+        fn parse_failure_kind(value: &str) -> Option<SearchIndexFailure> {
+            match value {
+                $($stored => Some(SearchIndexFailure::$variant),)+
+                _ => None,
+            }
+        }
+
+        #[cfg(test)]
+        const ALL_FAILURE_KINDS: &[SearchIndexFailure] = &[
+            $(SearchIndexFailure::$variant,)+
+        ];
+    };
 }
 
-/// Every kind the read can name. A kind missing here reads as no reason;
-/// its test lists every kind with an exhaustive match.
-const FAILURES: [SearchIndexFailure; 6] = [
-    SearchIndexFailure::InvalidEntry,
-    SearchIndexFailure::TimedOut,
-    SearchIndexFailure::Clock,
-    SearchIndexFailure::Corrupt,
-    SearchIndexFailure::Provider,
-    SearchIndexFailure::Database,
-];
-
-/// `None` for a kind this Coral does not know, such as one a later Coral
-/// wrote: the kind is information only, so it never fails the read.
-fn parse_failure_kind(value: &str) -> Option<SearchIndexFailure> {
-    FAILURES
-        .into_iter()
-        .find(|failure| failure_kind(*failure) == value)
+failure_kinds! {
+    InvalidEntry => "invalid_entry",
+    TimedOut => "timed_out",
+    Clock => "clock",
+    Corrupt => "corrupt",
+    Provider => "provider",
+    Database => "database",
 }
 
 /// Reads a Workspace's Tool rows as `(provider id, Generation id, Call
@@ -1389,10 +1388,10 @@ pub(super) async fn delete_generation_in_workspace(
 }
 
 /// One Authored Tool in its Workspace.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(super) struct WorkspaceAuthoredTool {
-    pub(super) workspace_id: WorkspaceId,
-    pub(super) id: AuthoredToolId,
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct WorkspaceAuthoredTool {
+    pub(crate) workspace_id: WorkspaceId,
+    pub(crate) id: AuthoredToolId,
 }
 
 /// One Authored Tool's row, as a reconcile pass compares it.
@@ -1759,23 +1758,16 @@ pub(super) async fn recount_workspace_statistics(
 
 #[cfg(test)]
 mod failure_kind_tests {
-    use super::{FAILURES, failure_kind, parse_failure_kind};
+    use super::{ALL_FAILURE_KINDS, failure_kind, parse_failure_kind};
     use crate::SearchIndexFailure;
 
-    // Catches: a kind the write records but the read cannot name, which
-    // would show "No reason recorded." instead of the real reason.
+    // Catches: a kind the write records or an older release persisted (such as
+    // `"clock"`) that the read cannot name, which would show "No reason
+    // recorded." instead of the real reason.
     #[test]
     fn every_failure_kind_reads_back_as_itself() {
-        let every_kind = [
-            SearchIndexFailure::InvalidEntry,
-            SearchIndexFailure::TimedOut,
-            SearchIndexFailure::Clock,
-            SearchIndexFailure::Corrupt,
-            SearchIndexFailure::Provider,
-            SearchIndexFailure::Database,
-        ];
-        for kind in every_kind {
-            // Exhaustive: a new kind stops this compiling until it is listed.
+        for &kind in ALL_FAILURE_KINDS {
+            // Exhaustive: a new kind stops this compiling until it is covered.
             match kind {
                 SearchIndexFailure::InvalidEntry
                 | SearchIndexFailure::TimedOut
@@ -1784,13 +1776,19 @@ mod failure_kind_tests {
                 | SearchIndexFailure::Provider
                 | SearchIndexFailure::Database => {}
             }
-            assert!(FAILURES.contains(&kind), "{kind:?} is readable");
             assert_eq!(parse_failure_kind(failure_kind(kind)), Some(kind));
         }
-        let values = FAILURES
+        assert_eq!(parse_failure_kind("clock"), Some(SearchIndexFailure::Clock));
+        assert_eq!(parse_failure_kind("unknown_future_kind"), None);
+        let values = ALL_FAILURE_KINDS
+            .iter()
+            .copied()
             .map(failure_kind)
-            .into_iter()
             .collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(values.len(), FAILURES.len(), "stored values are distinct");
+        assert_eq!(
+            values.len(),
+            ALL_FAILURE_KINDS.len(),
+            "stored values are distinct"
+        );
     }
 }

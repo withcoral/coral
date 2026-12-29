@@ -1,6 +1,6 @@
 import type { Route } from './+types/organization-sub-agent-test'
 import { SubAgentModelTestOutcome } from '@/generated/coral/management/v1/sub_agent_model_pb'
-import { failureReason, management, mutationForm, privateHeaders } from '@/lib/management.server'
+import { failureReason, management, mutationForm } from '@/lib/management.server'
 import { enteredModel, settingRefusal } from '@/lib/sub-agent-model.server'
 import type { ModelTestResult } from '@/views/sub-agent/types'
 
@@ -49,7 +49,6 @@ function answer(result: ModelTestResult, status = 200) {
   return new Response(JSON.stringify(result), {
     status,
     headers: {
-      ...privateHeaders,
       'Content-Type': 'text/plain; charset=utf-8',
       'X-Content-Type-Options': 'nosniff',
     },

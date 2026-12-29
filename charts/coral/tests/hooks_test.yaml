@@ -89,6 +89,164 @@ tests:
           path: spec.template.metadata.annotations["checksum/serviceaccount"]
           pattern: ^[0-9a-f]{64}$
 
+  # An install can bring its own account, such as one that
+  # `eksctl create iamserviceaccount` or a Pod Identity association made.
+  - it: runs coral as an account the install brings, and makes none for it
+    template: templates/serviceaccount.yaml
+    set:
+      coral.serviceAccount.create: false
+      coral.serviceAccount.name: coral-marketplace
+    asserts:
+      - notEqual:
+          path: metadata.name
+          value: prod
+      - notEqual:
+          path: metadata.name
+          value: coral-marketplace
+
+  - it: names the account the install brings on coral's pods
+    template: templates/coral.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      coral.serviceAccount.create: false
+      coral.serviceAccount.name: coral-marketplace
+    asserts:
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: coral-marketplace
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+
+  - it: makes coral's account with the name given
+    template: templates/serviceaccount.yaml
+    documentSelector:
+      path: metadata.name
+      value: coral-marketplace
+    set:
+      coral.serviceAccount.name: coral-marketplace
+    asserts:
+      - isKind:
+          of: ServiceAccount
+      - equal:
+          path: metadata.labels["app.kubernetes.io/component"]
+          value: coral
+      - equal:
+          path: automountServiceAccountToken
+          value: false
+
+  - it: names the account it makes with the name given on coral's pods
+    template: templates/coral.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      coral.serviceAccount.name: coral-marketplace
+    asserts:
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: coral-marketplace
+
+  # Web and Run Executors keep accounts of their own, so cloud access reaches
+  # only the component it is for.
+  - it: refuses an account name that another component's account has
+    template: templates/coral.yaml
+    set:
+      coral.serviceAccount.create: false
+      coral.serviceAccount.name: prod-run-executor
+    asserts:
+      - failedTemplate:
+          errorMessage: coral.serviceAccount.name (prod-run-executor) names another component's ServiceAccount
+
+  - it: lets coral's account take the Run Executors' name when there are none
+    template: templates/coral.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      runExecutors.enabled: false
+      coral.serviceAccount.name: prod-run-executor
+    asserts:
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: prod-run-executor
+
+  # A name of digits alone is a valid Kubernetes name, but YAML reads it as a
+  # number unless the chart quotes it.
+  - it: keeps a name of digits a string
+    template: templates/serviceaccount.yaml
+    documentSelector:
+      path: metadata.name
+      value: "123"
+    set:
+      coral.serviceAccount.name: "123"
+    asserts:
+      - isKind:
+          of: ServiceAccount
+  - it: keeps a name of digits a string on coral's pods
+    template: templates/coral.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      coral.serviceAccount.name: "123"
+    asserts:
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: "123"
+
+  - it: refuses to make an account with web's name
+    template: templates/serviceaccount.yaml
+    set:
+      coral.serviceAccount.name: prod-web
+    asserts:
+      - failedTemplate:
+          errorMessage: coral.serviceAccount.name (prod-web) names another component's ServiceAccount
+
+  - it: keeps web and Run Executors on their own accounts when coral brings its own
+    template: templates/serviceaccount.yaml
+    set:
+      coral.serviceAccount.create: false
+      coral.serviceAccount.name: coral-marketplace
+    asserts:
+      - hasDocuments:
+          count: 2
+      - isKind:
+          of: ServiceAccount
+        documentSelector:
+          path: metadata.name
+          value: prod-web
+      - isKind:
+          of: ServiceAccount
+        documentSelector:
+          path: metadata.name
+          value: prod-run-executor
+
+  - it: keeps web's pods on web's account when coral brings its own
+    template: templates/web.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      coral.serviceAccount.create: false
+      coral.serviceAccount.name: coral-marketplace
+    asserts:
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: prod-web
+
+  - it: keeps the Run Executors' pods on their account when coral brings its own
+    template: templates/run-executor.yaml
+    set:
+      coral.serviceAccount.create: false
+      coral.serviceAccount.name: coral-marketplace
+    asserts:
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: prod-run-executor
+
   - it: passes web's hooks through as written
     template: templates/web.yaml
     documentSelector:

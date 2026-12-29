@@ -1,12 +1,5 @@
 import type { IconName } from '@/wax/components/icon'
 
-/**
- * The organization's settings: what an organization owner administers for
- * everyone, away from the work in a workspace. This module lists the sections
- * of the settings nav and who sees each. `routes.ts` puts each section's page
- * under the settings layout.
- */
-
 export interface SettingsNavItem {
   id: string
   label: string
@@ -14,8 +7,10 @@ export interface SettingsNavItem {
   icon: IconName
 }
 
-/** Where each section of the organization's settings lives. */
+/** Where each section of the settings lives. */
 export const settingsPath = {
+  preferences: '/settings/preferences',
+  workspaces: '/settings/workspaces',
   organizationGeneral: '/organization/general',
   organizationMembers: '/organization/members',
   organizationWorkspaces: '/organization/workspaces',
@@ -23,6 +18,11 @@ export const settingsPath = {
   organizationBilling: '/organization/billing',
   usageData: '/usage-data',
 }
+
+export const personalSettings: SettingsNavItem[] = [
+  { id: 'preferences', label: 'Preferences', to: settingsPath.preferences, icon: 'Settings2' },
+  { id: 'your-workspaces', label: 'Your workspaces', to: settingsPath.workspaces, icon: 'Folders' },
+]
 
 export interface SettingsReader {
   organizationOwner: boolean
@@ -36,8 +36,7 @@ export interface SettingsReader {
 
 /**
  * The organization's sections for this reader, in the order they show. Only an
- * organization owner has any: Coral refuses these pages to everyone else. The
- * account menu's Settings opens the first.
+ * organization owner has any: Coral refuses these pages to everyone else.
  */
 export function settingsNav({
   organizationOwner,
@@ -73,7 +72,7 @@ export function settingsNav({
     },
     cloudManaged && {
       id: 'billing',
-      label: 'Billing & Usage',
+      label: 'Billing & usage',
       to: settingsPath.organizationBilling,
       icon: 'CreditCard',
     },

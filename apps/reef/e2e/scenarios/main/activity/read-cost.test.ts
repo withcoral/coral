@@ -131,7 +131,9 @@ test('The waterfall of a Task of many Runs reads every Run in bounded reads', as
       `READCOST runs=${runs.length} create_ms=${created} read_ms=${reading} window_requests=${windows.length} windows=${windows.reduce((sum, query) => sum + query.getAll('expand').length, 0)} run_windows_asked=${asked.size} detail_requests=${details.length}`,
     )
     // Every read was answered, and none with an error. Checked here: a failed assertion in
-    // a listener does not fail the journey.
+    // a listener does not fail the journey. The page can show its last record before the
+    // last answer reaches this listener, so wait for it.
+    await expect.poll(() => answers.length).toBe(reads.length)
     expect(answers).toEqual(reads.map(() => 200))
     // Every Run's window was asked for, each in a request that names its Task too.
     expect(asked).toEqual(new Set(runs))

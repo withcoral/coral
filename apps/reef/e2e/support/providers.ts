@@ -250,7 +250,7 @@ export function addedProviders<P extends { builtin: boolean }>(providers: readon
 
 /** The rail of provider tabs beside the tools table. */
 const providersRail = (page: Page) =>
-  page.getByRole('navigation', { name: 'installed providers', exact: true })
+  page.getByRole('navigation', { name: 'Installed providers', exact: true })
 
 /**
  * Opens the settings page of the provider the URL names, from its entry in
@@ -505,7 +505,7 @@ export async function readTools(page: Page, secret: string) {
   const dialog = await openDialog(
     page,
     page.getByRole('button', {
-      name: 'Enter a token to read the tools',
+      name: 'Enter token to list tools',
       exact: true,
     }),
   )
@@ -560,12 +560,12 @@ export async function openDialog(page: Page, trigger: Locator) {
 export async function connectSharedAccount(
   page: Page,
   secret: string,
-  save: 'Save and add provider' | 'Save and share the account' = 'Save and add provider',
+  save: 'Save and add provider' | 'Save and share' = 'Save and add provider',
 ) {
   const dialog = await openDialog(
     page,
     page.getByRole('button', {
-      name: 'Connect the shared account',
+      name: 'Connect shared account',
       exact: true,
     }),
   )
@@ -588,13 +588,19 @@ export type SignInMethod =
   | 'Bearer token'
   | 'API keys in headers'
   | 'Username and password'
-  | 'API keys in the query'
+  | 'API keys in URL query'
   | 'OAuth authorization code'
   | 'OAuth device code'
 
-/** The button that opens the Sign-in menu. It reads the chosen method, or "Choose a method". */
+/**
+ * The button that opens the Sign-in menu. It reads the chosen method, or "Choose a method".
+ * It is the group's one button besides the help tip. Reef 1.17.0 gives it no name, and an
+ * upgrade scenario drives that Reef with this helper, so do not match the button by name.
+ */
 export function signInPicker(page: Page) {
-  return page.getByRole('group', { name: 'Sign-in', exact: true }).getByRole('button')
+  return page
+    .getByRole('group', { name: 'Sign-in', exact: true })
+    .getByRole('button', { name: /^(?!Sign-in help$)/ })
 }
 
 /** Chooses a sign-in method from the Sign-in menu. */
@@ -628,7 +634,7 @@ export async function signInMethods(page: Page) {
 
 /** The Requested scopes input. Typed text becomes one chip per scope. */
 export function scopesField(page: Page) {
-  return page.getByRole('combobox', { name: 'Requested scopes', exact: true })
+  return page.getByRole('combobox', { name: 'Requested permissions', exact: true })
 }
 
 /** Each scope chip's remove button, named "Remove <scope>", beside the input. */
@@ -1188,7 +1194,6 @@ export async function publishWorkspaceProvider(
   const setup = await api.setups.createProviderSetup({
     parent: workspace,
     input: { case: 'openapiDocument', value: document },
-    discoveryCredential: '',
   })
   await confirmFixtureConfiguration(api, setup)
   const publication = await api.providers.publishProvider({

@@ -149,12 +149,12 @@ async fn reconnect_blocks_prepared_credentials_without_changing_account_or_route
         };
         let before = fixture
             .providers
-            .inspect_providers(&tool.user, &tool.workspace_id)
+            .inspect_provider(&tool.user, &tool.workspace_id, &tool.provider_id)
             .await
             .unwrap();
         let (gate, release) = EnforcementGate::blocking();
         let mut runs = fixture.live_runs(Some(accounts.clone()));
-        runs.invocation_observer = gate.clone();
+        runs.set_invocation_observer(gate.clone());
         let runs = fixture.served(runs).await;
         let pending = runs.start(&tool.principal, &tool.workspace_id, submission("try { await coral.providers.weather.getForecast({}); } catch (error) { return error.code; }")).await.unwrap();
         wait_until(|| gate.entered()).await;
@@ -205,7 +205,7 @@ async fn reconnect_blocks_prepared_credentials_without_changing_account_or_route
         );
         let after = fixture
             .providers
-            .inspect_providers(&tool.user, &tool.workspace_id)
+            .inspect_provider(&tool.user, &tool.workspace_id, &tool.provider_id)
             .await
             .unwrap();
         assert_eq!(before, after);
@@ -237,7 +237,7 @@ async fn reconnect_blocks_prepared_credentials_without_changing_account_or_route
             .mount(&server)
             .await;
         let mut runs = runs;
-        runs.invocation_observer = Arc::new(NoopInvocationObserver);
+        runs.set_invocation_observer(Arc::new(NoopInvocationObserver));
         let runs = fixture.served(runs).await;
         let later = runs
             .start(
@@ -389,23 +389,8 @@ impl PublicClientAccount {
             )
             .await
             .unwrap();
-        let state = url::Url::parse(authorization.authorization_url.as_deref().unwrap())
-            .unwrap()
-            .query_pairs()
-            .find(|(key, _)| key == "state")
-            .unwrap()
-            .1
-            .into_owned();
-        accounts
-            .complete_oauth(
-                context,
-                &tool.workspace_id,
-                authorization.id,
-                &state,
-                Secret::new("code-canary".into()).unwrap(),
-            )
+        complete_oauth(accounts, context, &tool.workspace_id, &authorization)
             .await
-            .unwrap()
             .account_id
             .unwrap()
     }
@@ -579,31 +564,22 @@ impl PublicClientAccount {
             "private-upstream-canary",
             "account-metadata-canary",
         ]);
-        assert!(
-            !self
-                .accounts
-                .credential_status(
-                    &self.context,
-                    owner,
-                    &self.tool.provider_id,
-                    self.account_id
-                )
-                .await
-                .unwrap()
-                .requires_authorization
-        );
+        let inspected = self
+            .accounts
+            .get_account(
+                &self.context,
+                owner,
+                &self.tool.provider_id,
+                &coral_provider::account::AccountScope::User,
+            )
+            .await
+            .unwrap()
+            .account
+            .unwrap();
+        assert_eq!(inspected.id, self.account_id);
         assert_eq!(
-            self.accounts
-                .get_account(
-                    &self.context,
-                    owner,
-                    &self.tool.provider_id,
-                    &coral_provider::account::AccountScope::User
-                )
-                .await
-                .map(|view| view.account.map(|account| account.id))
-                .unwrap(),
-            Some(self.account_id)
+            inspected.state,
+            coral_provider::account::AccountState::Ready
         );
     }
 }
@@ -660,7 +636,7 @@ async fn a_token_renewed_during_the_enforcement_check_is_the_one_dispatched() {
     account.broken.store(false, Ordering::SeqCst);
     account.forecast_with("latest-access-canary", 19).await;
     let (gate, release) = EnforcementGate::blocking();
-    account.runs.invocation_observer = gate.clone();
+    account.runs.set_invocation_observer(gate.clone());
     account.runs = account.fixture.served(account.runs.clone()).await;
     let (run, approved) = account.start_approved().await;
     wait_until(|| gate.entered()).await;

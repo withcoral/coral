@@ -22,7 +22,7 @@ export function ContextImpact({
     <Typography.CodeSmallInline
       variant={impact?.variant ?? 'tertiary'}
       aria-label={impact?.meaning ?? 'Context impact unavailable'}
-      title={showTitle ? (impact?.title ?? 'A complete measurement is unavailable.') : undefined}
+      title={showTitle ? (impact?.title ?? 'Complete measurement unavailable.') : undefined}
     >
       <NumberPopIn value={impact?.label ?? '—'} />
     </Typography.CodeSmallInline>
@@ -69,7 +69,7 @@ export function describeContextImpact(value: bigint, partial: boolean) {
     label: `${value < 0n ? '−' : value > 0n ? '+' : ''}${formatted}`,
     change: value < 0n ? 'Saved' : value > 0n ? 'Added' : 'No change',
     meaning: `${value === 0n ? 'No net context change' : `${formatted} ${direction}`}${partial ? ' so far' : ''}`,
-    title: `${partial ? 'Some work is still running. This total changes when it ends. ' : ''}${exact}. Display values are rounded. Compare retained output with tool results. Parent totals use exact byte counts. Totals include all pages. This measures payload bytes, not tokens.`,
+    title: `${exact} (bytes, not tokens).${partial ? ' Updates as running work finishes.' : ''} Compares output sent to the model against tool results kept out.`,
     variant:
       value < 0n ? ('success' as const) : value > 0n ? ('error' as const) : ('tertiary' as const),
   }

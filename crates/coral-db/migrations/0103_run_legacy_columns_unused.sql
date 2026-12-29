@@ -1,0 +1,18 @@
+-- No change and no read of a Run uses `program_run_records.worker_claim_id`,
+-- `worker_claim_expires_at_unix_nanos`, `termination_kind`,
+-- `termination_started_at_unix_nanos` or `termination_deadline_at_unix_nanos`
+-- any more; only step 0072 on SQLite still copies those columns, once, when
+-- it rebuilds the table.
+--
+-- This step changes no schema and no row, so those five columns keep what
+-- they hold. It marks the change that stopped using them: a later step can
+-- drop those five columns (and `idx_program_run_records_recovery`) naming
+-- this one.
+--
+-- `shutdown_grace_nanos` and `next_event_sequence` are also no longer read,
+-- and chunk commits no longer update `next_event_sequence`, but acceptance
+-- (`crates/coral-run/src/run_repository/acceptance.rs`) still binds literal
+-- values for both on `INSERT` because they are `NOT NULL` without a default.
+-- Dropping those two columns therefore cannot name this step directly: an
+-- intermediate step must first drop `NOT NULL` or add a default and stop
+-- binding them on `INSERT`.

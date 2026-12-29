@@ -30,15 +30,8 @@ async fn activity_watch_is_reef_only_and_stops_when_current_user_authority_is_lo
         .unwrap()
         .into_inner();
     assert!(stream.message().await.unwrap().unwrap().changed);
-    coral_workspace::OrganizationModule::new(f.database.database())
-        .set_enabled(
-            &super::change(&f.owner),
-            f.member.user_id(),
-            &IfMatch::any(),
-            false,
-        )
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&f.database.database(), f.member.user_id(), true)
+        .await;
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             match stream.message().await {
@@ -126,7 +119,7 @@ async fn a_removed_agent_keeps_owner_only_attribution_without_a_registration() {
         )
         .await
         .unwrap();
-    let agent = issued.agent.principal().id();
+    let agent = issued.inspection.agent.principal().id();
     coral_administration::AccessLifecycleModule::new(f.database.database(), f.workspaces.clone())
         .delete_agent(
             &super::change(&f.owner),
@@ -763,4 +756,92 @@ async fn activity_transport_keeps_personal_history_private_and_mcp_unreachable()
             .code(),
         tonic::Code::PermissionDenied
     );
+}
+
+#[tokio::test]
+async fn web_push_is_reef_only_and_keeps_subscription_details_out_of_errors() {
+    let start = super::CLOCK_STARTS[0];
+    let clock = coral_test_support::ManualClock::starting_at(start);
+    let f = Fixture::at(clock.clone()).await;
+    let mut client = f.activity();
+    let token = f.token(&f.member, "reef");
+    let key = wire::GetWebPushKeyRequest {};
+    assert_eq!(
+        client
+            .get_web_push_key(request(key, &f.token(&f.member, "mcp"), "mcp"))
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::PermissionDenied
+    );
+    let public_key = client
+        .get_web_push_key(request(key, &token, "reef"))
+        .await
+        .unwrap()
+        .into_inner()
+        .public_key;
+    assert_eq!(public_key.len(), 87);
+    let endpoint = "https://fcm.googleapis.com/send/secret".to_owned();
+    let db = f.database.database();
+    let session = coral_auth::user_tokens::test_web_session_digest(&db, f.member.user_id(), start)
+        .await
+        .unwrap();
+    let register = |subscription| wire::RegisterWebPushRequest {
+        subscription: Some(subscription),
+        web_session_digest: session.clone(),
+    };
+    let mut browser = wire::WebPushSubscription {
+        endpoint: endpoint.clone(),
+        p256dh: "BLn9b-VR0ca83knDNZ32dCHGyjJp-1riX9ZTN40MqV8K_LpQmLqxC_DoHvqvFXO_nGdAB4W9dogZb_sM-uV4JbY".into(),
+        auth: "bad-secret".into(),
+    };
+    let refused = client
+        .register_web_push(request(register(browser.clone()), &token, "reef"))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::InvalidArgument);
+    assert_eq!(refused.message(), "INVALID_WEB_PUSH_KEYS");
+    browser.auth = "_ordMnz7uTCmrpBTeUV4Bw".into();
+    clock.advance(std::time::Duration::from_millis(1));
+    client
+        .register_web_push(request(register(browser.clone()), &token, "reef"))
+        .await
+        .unwrap();
+    let owner = f.token(&f.owner, "reef");
+    let mismatch = client
+        .register_web_push(request(register(browser.clone()), &owner, "reef"))
+        .await
+        .unwrap_err();
+    assert_eq!(mismatch.code(), tonic::Code::PermissionDenied);
+    let missing_session = client
+        .renew_web_push(request(
+            wire::RenewWebPushRequest {
+                subscription: Some(browser.clone()),
+                web_session_digest: String::new(),
+            },
+            &token,
+            "reef",
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(missing_session.code(), tonic::Code::PermissionDenied);
+    client
+        .renew_web_push(request(
+            wire::RenewWebPushRequest {
+                subscription: Some(browser),
+                web_session_digest: session,
+            },
+            &token,
+            "reef",
+        ))
+        .await
+        .unwrap();
+    client
+        .remove_web_push(request(
+            wire::RemoveWebPushRequest { endpoint },
+            &token,
+            "reef",
+        ))
+        .await
+        .unwrap();
 }

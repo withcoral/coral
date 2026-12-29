@@ -159,11 +159,11 @@ describe('reading the tools after sign-in', () => {
     serverName: 'api.githubcopilot.com',
   }
   it.each([
-    ['still reading', '', 'Reading the tools…', 'Coral cannot read the tools'],
+    ['still reading', '', 'Reading the tools…', "Couldn't load tools"],
     [
       'failed',
       'authenticated discovery did not complete',
-      'Coral cannot read the tools',
+      "Couldn't load tools",
       'Reading the tools…',
     ],
   ])('says the listing is %s', (_, discoveryFailure, shown, hidden) => {

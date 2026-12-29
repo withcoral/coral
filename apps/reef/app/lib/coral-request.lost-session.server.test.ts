@@ -1,9 +1,11 @@
 import http2 from 'node:http2'
 import type { AddressInfo } from 'node:net'
 
+import type { DescService } from '@bufbuild/protobuf'
 import { Code, ConnectError, createClient } from '@connectrpc/connect'
 import { afterEach, describe, expect, it } from 'vitest'
 
+import { ActivityService } from '@/generated/coral/management/v1/activity_pb'
 import { WorkspaceService } from '@/generated/coral/management/v1/workspace_pb'
 
 import { managementTransportForRequest } from './coral-request.server'
@@ -58,18 +60,18 @@ describe('a Coral session that ends mid-call', () => {
     close = undefined
   })
 
-  async function workspaces() {
+  async function clientFor<S extends DescService>(service: S) {
     const server = await serverThatDropsItsFirstSession()
     close = server.close
     const transport = managementTransportForRequest(
       { mode: 'disabled', accessToken: null },
       { baseUrl: server.baseUrl, authenticatedCleartextOrigin: null },
     )
-    return { client: createClient(WorkspaceService, transport), received: server.received }
+    return { client: createClient(service, transport), received: server.received }
   }
 
   it('sends a call free of side effects again on a new session', async () => {
-    const { client, received } = await workspaces()
+    const { client, received } = await clientFor(WorkspaceService)
 
     await expect(client.listWorkspaces({})).resolves.toBeDefined()
     expect(received).toEqual([
@@ -79,11 +81,20 @@ describe('a Coral session that ends mid-call', () => {
   })
 
   it('never sends a change twice, since Coral may have applied it', async () => {
-    const { client, received } = await workspaces()
+    const { client, received } = await clientFor(WorkspaceService)
 
     const failure = await client.createWorkspace({}).catch((error: unknown) => error)
     expect(failure).toBeInstanceOf(ConnectError)
     expect((failure as ConnectError).code).toBe(Code.Internal)
     expect(received).toEqual(['/coral.management.v1.WorkspaceService/CreateWorkspace'])
+  })
+
+  it('never retries removal because the browser may have registered the same endpoint again', async () => {
+    const { client, received } = await clientFor(ActivityService)
+
+    await expect(
+      client.removeWebPush({ endpoint: 'https://push.example.com/subscription' }),
+    ).rejects.toMatchObject({ code: Code.Internal })
+    expect(received).toEqual(['/coral.management.v1.ActivityService/RemoveWebPush'])
   })
 })

@@ -6,7 +6,7 @@ import {
 import { Button } from '@/wax/components'
 import { ToolsSection, ToolsSummary } from './tools-section'
 import { DiscoveryPrompt } from './setup-steps'
-import type { FormContext, SetupView, StepperResult } from './types'
+import type { FormContext, RecipeOAuthClientView, SetupView, StepperResult } from './types'
 import { StepFrame } from './step-frame'
 
 /**
@@ -24,6 +24,7 @@ export function ToolsStep({
   pending,
   result,
   callbackUrl,
+  recipeOAuthClient = null,
 }: {
   attempt: CreationAttempt
   setup: SetupView
@@ -36,6 +37,7 @@ export function ToolsStep({
   pending: boolean
   result?: StepperResult
   callbackUrl: string
+  recipeOAuthClient?: RecipeOAuthClientView | null
 }) {
   return (
     <StepFrame
@@ -69,6 +71,7 @@ export function ToolsStep({
               pending={pending}
               result={result}
               callbackUrl={callbackUrl}
+              recipeOAuthClient={recipeOAuthClient}
             />
           ) : undefined
         }

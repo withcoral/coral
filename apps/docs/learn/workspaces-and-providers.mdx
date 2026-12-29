@@ -1,0 +1,87 @@
+---
+title: "Workspaces, providers, and tools"
+description: "How Coral organizes services into workspaces, providers, and searchable tools."
+---
+
+Before an agent can call any external system through Coral, that system must belong to a workspace as a provider with discoverable tools.
+
+## Workspaces {#workspaces}
+
+One global pool of services and credentials breaks down once teams or agents need separate access.
+
+A **workspace** is Coral's ownership, confidentiality, and execution boundary. Every provider, access rule, and activity record belongs to one workspace.
+
+Workspaces have two states: `active` and `archived`. Archiving a workspace stops new work and blocks configuration changes until restored. A workspace's display name can change. Its workspace ID never changes.
+
+Workspaces keep teams, environments, and workflows isolated. Everything in the rest of Learn lives inside a workspace.
+
+## Providers {#providers}
+
+Connecting an agent directly to GitHub, Slack, and internal REST APIs means managing separate MCP servers, auth flows, and naming collisions.
+
+A **provider** is a workspace-owned set of tools for one upstream service, such as GitHub or Linear. You add a provider from Coral's catalog, from an OpenAPI 3.0/3.1 document, or from a Streamable HTTP MCP server. See [Add a provider](/guides/add-a-provider).
+
+Each provider you add has an immutable **namespace**, unique inside the workspace (such as `github`). You can add the same upstream service more than once under different namespaces—for example, `githubReadOnly` and `githubWrite`—to separate credentials and rules.
+
+When you publish or refresh a provider, Coral builds a catalog of its tools and TypeScript declarations. Tools that Coral cannot invoke faithfully stay unavailable and hidden from discovery.
+
+### Built-in provider {#built-in-provider}
+
+Programs also need to search tools, read workspace configuration, and save reusable code without a separate admin API outside Coral's audit trail.
+
+Every workspace includes one built-in provider named **Coral**. Coral defines its tools and performs them itself, with no upstream service and no accounts.
+
+Its tools sit directly on `coral` with no provider namespace, such as [`coral.search`](/reference/program-runtime#coral.search) and [`coral.listProviders`](/reference/program-runtime#coral.listProviders). It can be disabled, but nobody can rename or remove it.
+
+## Tools {#tools}
+
+External APIs expose operations with inconsistent paths, HTTP methods, and schemas.
+
+A **tool** is one callable action exposed by a provider. Every tool takes one object of inputs and returns one result asynchronously.
+
+Each tool has a collision-free **call path** in idiomatic JavaScript. For a provider you added, the call path starts with [`coral.providers`](/reference/program-runtime#coral.providers) followed by the provider's namespace and the tool's path segments:
+
+```ts
+await coral.providers.github.actions.addRepoAccess({
+  owner: "withcoral",
+  repo: "coral",
+  username: "octocat",
+});
+```
+
+Built-in tools sit directly on `coral` (for example, [`coral.search`](/reference/program-runtime#coral.search)).
+
+A tool call resolves to a **tool result**: `{ status, data, metadata }` for HTTP providers, `{ data, metadata }` for MCP providers and built-in tools. If the upstream service returns an error or Coral stops the call, the call rejects with [`coral.ToolError`](/reference/program-runtime#coral.ToolError).
+
+Tools also carry **tool hints** declared by their source (such as `read_only`, `destructive`, `idempotent`, and `open_world`). Coral never guesses missing hints.
+
+## Search {#search}
+
+A workspace with GitHub, Slack, and Linear holds thousands of tools. Passing every tool schema into an agent's prompt wastes context and lowers accuracy.
+
+Coral indexes every tool you can discover in **Universal Search**. Instead of preloading schemas, an agent calls [`coral.search`](/reference/program-runtime#coral.search) to find relevant tools by query, then reads full TypeScript declarations only for the exact call paths it plans to use:
+
+```ts
+const hits = await coral.search({
+  query: "list open pull requests",
+  provider: "github",
+  limit: 5,
+});
+
+const paths = hits.data.hits.map((hit) => hit.call_path);
+const described = await coral.search({ paths });
+return described.data.descriptions;
+```
+
+Search results include only tools the caller is allowed to discover. Search matches by words and, when enabled, by meaning through semantic search.
+
+<Accordion title="Semantic search: model, Postgres pgvector, CPU, and resource cost" id="semantic-search">
+  Semantic search is enabled by default via [`[search]`](/reference/configuration#search) (`semantic_search_enabled = true`). Coral embeds each tool's text locally inside the Coral process. No tool text or query leaves your deployment.
+
+  - **Postgres requires `pgvector` 0.7 or later** with its `halfvec` type on Coral's search path (plus `pg_trgm` for text search). At startup, Coral creates missing `pg_trgm` and `vector` extensions when its database role has permission: a superuser, the master user on Amazon RDS, or a member of `azure_pg_admin` on Azure Database for PostgreSQL Flexible Server. On Azure Database for PostgreSQL Flexible Server, allowlist `PG_TRGM` (and `VECTOR`, unless `semantic_search_enabled` is `false`) in the `azure.extensions` server parameter before a member of `azure_pg_admin` runs `CREATE EXTENSION` or Coral starts with a role in `azure_pg_admin`. If `vector` is unavailable, Coral refuses to start until you enable `vector` (`CREATE EXTENSION vector;`) or set `semantic_search_enabled = false`. SQLite bundles `sqlite-vec` automatically.
+  - **Model files (`bge-small-en-v1.5`, ~133 MB).** The official `ghcr.io/withcoral/coral` image bundles `model.onnx` and `tokenizer.json`. Without the image, Coral checks `/opt/coral/models/bge-small-en-v1.5/` (Linux) and then `models/bge-small-en-v1.5/` inside its configuration folder. If absent, Coral downloads them from GitHub subject to [`[outbound]`](/reference/configuration#outbound). On an offline host without the container image, place both files from the [model release](https://github.com/withcoral/coral-releases/releases/tag/model-bge-small-en-v1.5-5c38ec7) into one of those folders, or set `semantic_search_enabled = false`.
+  - **x86-64 CPU requirement.** Semantic search requires `x86-64-v3` instructions (such as AVX2). On older x86-64 CPUs or Rosetta `linux/amd64` emulation on Apple silicon, Coral skips the model and searches by words only. Check Linux support with `/lib64/ld-linux-x86-64.so.2 --help` and look for `x86-64-v3 (supported, searched)`.
+  - **Resource cost.** Embedding uses up to ~360 MiB of additional memory on one thread (~200 MiB per extra thread configured via `embedder_cores`). Until embedding completes, tools remain searchable by words. When a provider updates, Coral reuses vectors for unchanged tools.
+</Accordion>
+
+Now that a workspace holds searchable tools, [Programs, runs, and tasks](/learn/programs-and-runs) explains how agents write and execute TypeScript against them.

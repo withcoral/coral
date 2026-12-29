@@ -923,7 +923,7 @@ mod tests {
         }
     }
     use super::*;
-    use crate::CompileFailure;
+    use crate::{CompileFailure, CompilerUnavailable};
     use std::time::Duration;
 
     use coral_test_support::TEST_COMPILATION_TIMEOUT;
@@ -1035,7 +1035,7 @@ mod tests {
     }
 
     /// What the next job dequeued by the worker finds.
-    #[derive(Debug, PartialEq, Eq)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum NextIsolate {
         Missing,
         /// The isolate that served the earlier request, with its marker.
@@ -1083,6 +1083,36 @@ mod tests {
         receiver.recv().expect("job ran")
     }
 
+    fn run_fault_replacement_case(
+        name: &str,
+        outcome: fn(&ProgramCompiler),
+        expected: NextIsolate,
+        role: &str,
+    ) {
+        let metrics = coral_telemetry::testing::MetricCapture::default();
+        let _measured = tracing::subscriber::set_default(metrics.subscriber());
+        let compiler =
+            ProgramCompiler::new(IsolateLimits::default(), CompilerRole::Run).expect("compiler");
+        plant_marker(&compiler);
+        outcome(&compiler);
+        let rebuilt = expected == NextIsolate::Fresh;
+        assert_eq!(next_isolate(&compiler), expected, "{name}");
+        let builds = metrics
+            .named("coral.compiler.isolate.build.duration")
+            .iter()
+            .filter(|point| {
+                point.attributes.get("compiler.role").map(String::as_str) == Some(role)
+                    && point.attributes.get("build.reason").map(String::as_str) == Some("fault")
+                    && point.attributes.get("outcome").map(String::as_str) == Some("ok")
+            })
+            .map(|point| point.count)
+            .sum::<u64>();
+        assert_eq!(builds, u64::from(rebuilt), "{name}: builds");
+        compiler
+            .compile(deadline(), "return 42;")
+            .unwrap_or_else(|error| panic!("{name}: next compile: {error:?}"));
+    }
+
     #[test]
     fn only_a_faulted_isolate_is_replaced_and_before_the_next_job() {
         type Outcome = fn(&ProgramCompiler);
@@ -1090,7 +1120,7 @@ mod tests {
             assert!(matches!(
                 compiler.request(
                     CompilerOperation::Program,
-                    Instant::now() + Duration::from_millis(200),
+                    Instant::now() + Duration::from_millis(250),
                     |compiler| script(compiler, "while (true) {}"),
                 ),
                 Err(Error::CompilationTimedOut)
@@ -1149,41 +1179,34 @@ mod tests {
                 "authoring",
             ),
         ];
-        for (name, outcome, expected, role) in cases {
-            let metrics = coral_telemetry::testing::MetricCapture::default();
-            let _measured = tracing::subscriber::set_default(metrics.subscriber());
-            let compiler = ProgramCompiler::new(IsolateLimits::default(), CompilerRole::Run)
-                .expect("compiler");
-            plant_marker(&compiler);
-            outcome(&compiler);
-            let rebuilt = expected == NextIsolate::Fresh;
-            assert_eq!(next_isolate(&compiler), expected, "{name}");
-            let builds = metrics
-                .named("coral.compiler.isolate.build.duration")
-                .iter()
-                .filter(|point| {
-                    point.attributes.get("compiler.role").map(String::as_str) == Some(role)
-                        && point.attributes.get("build.reason").map(String::as_str) == Some("fault")
-                        && point.attributes.get("outcome").map(String::as_str) == Some("ok")
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = cases
+                .into_iter()
+                .map(|(name, outcome, expected, role)| {
+                    scope.spawn(move || run_fault_replacement_case(name, outcome, expected, role))
                 })
-                .map(|point| point.count)
-                .sum::<u64>();
-            assert_eq!(builds, u64::from(rebuilt), "{name}: builds");
-            compiler
-                .compile(deadline(), "return 42;")
-                .unwrap_or_else(|error| panic!("{name}: next compile: {error:?}"));
-        }
+                .collect();
+            for handle in handles {
+                handle.join().expect("fault-replacement case panicked");
+            }
+        });
     }
 
     #[test]
     fn only_authored_faults_become_rejections() {
         for (error, failure) in [
-            (Error::CompilerBusy, CompileFailure::Busy),
+            (
+                Error::CompilerBusy,
+                CompileFailure::Unavailable(CompilerUnavailable::Busy),
+            ),
             (Error::CompilationTimedOut, CompileFailure::TimedOut),
-            (Error::CompilerUnavailable, CompileFailure::Stopped),
+            (
+                Error::CompilerUnavailable,
+                CompileFailure::Unavailable(CompilerUnavailable::Stopped),
+            ),
             (
                 Error::CompilerThread(std::io::Error::other("no thread")),
-                CompileFailure::Stopped,
+                CompileFailure::Unavailable(CompilerUnavailable::Stopped),
             ),
             (
                 Error::InvalidProgramBody,
@@ -1201,22 +1224,22 @@ mod tests {
             ),
             (
                 Error::CompilerProtocol("private".into()),
-                CompileFailure::Failed("compiler_protocol"),
+                CompileFailure::Unavailable(CompilerUnavailable::Failed("compiler_protocol")),
             ),
             (
                 Error::Engine("private".into()),
-                CompileFailure::Failed("engine"),
+                CompileFailure::Unavailable(CompilerUnavailable::Failed("engine")),
             ),
             (
                 Error::Initialization("private".into()),
-                CompileFailure::Failed("initialization"),
+                CompileFailure::Unavailable(CompilerUnavailable::Failed("initialization")),
             ),
             (
                 Error::InvalidSourceMap("private".into()),
-                CompileFailure::Failed("invalid_source_map"),
+                CompileFailure::Unavailable(CompilerUnavailable::Failed("invalid_source_map")),
             ),
         ] {
-            if let CompileFailure::Failed(kind) = failure {
+            if let CompileFailure::Unavailable(CompilerUnavailable::Failed(kind)) = failure {
                 assert!(Error::COMPILER_FAILURE_CODES.contains(&kind), "{kind}");
             }
             assert_eq!(CompileFailure::from(error), failure);

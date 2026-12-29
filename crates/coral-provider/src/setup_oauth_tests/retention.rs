@@ -29,12 +29,7 @@ async fn caller_publication_discards_discovery_grant_and_preserves_application()
     let navigation = started.authorization.unwrap().authorization_url.unwrap();
     let completed = harness
         .accounts
-        .complete_setup_authorization(
-            &context,
-            Some((owner, setup.id())),
-            &state_of(&navigation),
-            Secret::new(CODE.into()).unwrap(),
-        )
+        .complete_setup_code(&context, &state_of(&navigation), CODE)
         .await
         .unwrap();
     assert!(completed.authentication.authorized);
@@ -125,9 +120,8 @@ async fn discarding_discovery_grant_keeps_confidential_application_after_restart
         .unwrap();
     let completed = harness
         .accounts
-        .complete_setup_authorization(
+        .complete_setup_code(
             &context,
-            None,
             &state_of(
                 started
                     .authorization
@@ -136,7 +130,7 @@ async fn discarding_discovery_grant_keeps_confidential_application_after_restart
                     .as_deref()
                     .unwrap(),
             ),
-            Secret::new(CODE.into()).unwrap(),
+            CODE,
         )
         .await
         .unwrap();
@@ -191,12 +185,10 @@ async fn discarding_discovery_grant_keeps_confidential_application_after_restart
         .await
         .unwrap();
     let completed = restarted
-        .complete_oauth(
+        .complete_account_code(
             &context,
-            owner,
-            started.id,
             &state_of(started.authorization_url.as_deref().unwrap()),
-            Secret::new(CODE.into()).unwrap(),
+            CODE,
         )
         .await
         .unwrap();
@@ -286,7 +278,7 @@ async fn publication_preserves_exact_reviewed_grant_on_failure_and_replay() {
     assert_eq!(
         harness
             .providers
-            .inspect_providers(&actor, owner)
+            .listed_providers(&actor, owner)
             .await
             .unwrap(),
         [] as [crate::Provider; 0]
@@ -349,7 +341,7 @@ async fn publication_cannot_retain_another_setups_grant_and_scrubs_only_its_own(
     assert_eq!(
         harness
             .providers
-            .inspect_providers(&actor, owner)
+            .listed_providers(&actor, owner)
             .await
             .unwrap(),
         [] as [crate::Provider; 0]
@@ -476,7 +468,7 @@ async fn shared_publication_requires_both_compatible_credentials_and_explicit_re
     assert_eq!(
         harness
             .providers
-            .inspect_providers(&actor, owner)
+            .listed_providers(&actor, owner)
             .await
             .unwrap(),
         [] as [crate::Provider; 0]
@@ -519,12 +511,7 @@ async fn discovery_replacement_requires_exact_grant_and_obsolete_callbacks_canno
     );
     let completed = harness
         .accounts
-        .complete_setup_authorization(
-            &context,
-            None,
-            &original_state,
-            Secret::new(CODE.into()).unwrap(),
-        )
+        .complete_setup_code(&context, &original_state, CODE)
         .await
         .unwrap();
     let grant = completed.authentication.provisional_grant_id.unwrap();
@@ -532,7 +519,7 @@ async fn discovery_replacement_requires_exact_grant_and_obsolete_callbacks_canno
     assert_eq!(
         harness
             .providers
-            .inspect_providers(&actor, owner)
+            .listed_providers(&actor, owner)
             .await
             .unwrap(),
         [] as [crate::Provider; 0]
@@ -572,12 +559,7 @@ async fn discovery_replacement_requires_exact_grant_and_obsolete_callbacks_canno
     assert!(!replacement.authorized);
     harness
         .accounts
-        .complete_setup_authorization(
-            &context,
-            None,
-            &original_state,
-            Secret::new(CODE.into()).unwrap(),
-        )
+        .complete_setup_code(&context, &original_state, CODE)
         .await
         .expect_err("a superseded discovery grant cannot complete");
     assert!(matches!(
@@ -595,9 +577,8 @@ async fn discovery_replacement_requires_exact_grant_and_obsolete_callbacks_canno
     ));
     let completed = harness
         .accounts
-        .complete_setup_authorization(
+        .complete_setup_code(
             &context,
-            None,
             &state_of(
                 replacement
                     .authorization
@@ -606,7 +587,7 @@ async fn discovery_replacement_requires_exact_grant_and_obsolete_callbacks_canno
                     .as_deref()
                     .unwrap(),
             ),
-            Secret::new(CODE.into()).unwrap(),
+            CODE,
         )
         .await
         .unwrap();
@@ -686,12 +667,61 @@ async fn late_client_bootstrap_cannot_overwrite_a_newer_authorized_grant() {
     Box::pin(bootstrap_cannot_overwrite(true)).await;
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one deterministic external-bootstrap race proves pending and successful grant supersession"
-)]
+/// Mounts a held `/register` endpoint on its own `MockServer` and points
+/// `upstream`'s authorization-server discovery metadata at it, so blocking
+/// `/register` on a channel never starves `/token` or `/mcp` on `upstream`.
+async fn mount_late_register(
+    upstream: &OAuthMcp,
+) -> (
+    wiremock::MockServer,
+    Arc<tokio::sync::Notify>,
+    std::sync::mpsc::Sender<()>,
+) {
+    let register_server = wiremock::MockServer::start().await;
+    let issuer = upstream.server.uri();
+    let registration_endpoint = format!("{}/register", register_server.uri());
+    Mock::given(method("GET"))
+        .and(path("/.well-known/oauth-authorization-server"))
+        .respond_with(move |_request: &Request| {
+            ResponseTemplate::new(200).set_body_json(json!({
+                "issuer": issuer,
+                "authorization_endpoint": format!("{issuer}/authorize"),
+                "token_endpoint": format!("{issuer}/token"),
+                "registration_endpoint": registration_endpoint,
+                "code_challenge_methods_supported": ["S256"],
+                "client_id_metadata_document_supported": false,
+                "scopes_supported": ["read", "write", "admin", "openid"]
+            }))
+        })
+        .with_priority(1)
+        .mount(&upstream.server)
+        .await;
+
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let registration_entered = entered.clone();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = std::sync::Mutex::new(release_rx);
+    Mock::given(method("POST"))
+        .and(path("/register"))
+        .respond_with(move |request: &Request| {
+            registration_entered.notify_one();
+            let _released = release_rx.lock().unwrap().recv();
+            let body: Value = request.body_json().unwrap();
+            ResponseTemplate::new(201).set_body_json(json!({
+                "client_id": "late-client",
+                "token_endpoint_auth_method": "none",
+                "redirect_uris": body["redirect_uris"],
+            }))
+        })
+        .with_priority(1)
+        .mount(&register_server)
+        .await;
+    (register_server, entered, release_tx)
+}
+
 async fn bootstrap_cannot_overwrite(complete_newer: bool) {
     let upstream = OAuthMcp::start().await;
+    let (_register_server, entered, release_tx) = mount_late_register(&upstream).await;
     let harness = harness(None).await;
     let (actor, workspace) = workspace_owner(&harness, "user:bootstrap-race").await;
     let context = change_context(actor.clone(), 10, '1');
@@ -706,15 +736,6 @@ async fn bootstrap_cannot_overwrite(complete_newer: bool) {
         )
         .await
         .unwrap();
-    let entered = Arc::new(tokio::sync::Notify::new());
-    let registration_entered = entered.clone();
-    Mock::given(method("POST")).and(path("/register")).respond_with(move |request: &Request| {
-        registration_entered.notify_one();
-        let body: Value = request.body_json().unwrap();
-        ResponseTemplate::new(201).set_delay(std::time::Duration::from_secs(2)).set_body_json(json!({
-            "client_id": "late-client", "token_endpoint_auth_method": "none", "redirect_uris": body["redirect_uris"],
-        }))
-    }).with_priority(1).mount(&upstream.server).await;
     let old_module = harness.accounts.clone();
     let old_context = context.clone();
     let old_owner = owner.clone();
@@ -754,18 +775,18 @@ async fn bootstrap_cannot_overwrite(complete_newer: bool) {
     let newer = if complete_newer {
         harness
             .accounts
-            .complete_setup_authorization(
-                &context,
-                None,
-                &newer_state,
-                Secret::new(CODE.into()).unwrap(),
-            )
+            .complete_setup_code(&context, &newer_state, CODE)
             .await
             .unwrap()
             .authentication
     } else {
         newer
     };
+    assert!(
+        !older.is_finished(),
+        "older registration must still be in flight until released"
+    );
+    let _released = release_tx.send(());
     assert!(matches!(
         older.await.unwrap(),
         Err(Error::ProviderSetupNotApplicable)
@@ -779,12 +800,7 @@ async fn bootstrap_cannot_overwrite(complete_newer: bool) {
     assert_eq!(current.authorization, newer.authorization);
     let completed = harness
         .accounts
-        .complete_setup_authorization(
-            &context,
-            None,
-            &newer_state,
-            Secret::new(CODE.into()).unwrap(),
-        )
+        .complete_setup_code(&context, &newer_state, CODE)
         .await
         .unwrap();
     assert!(completed.authentication.authorized);
@@ -819,9 +835,8 @@ async fn replacement_rechecks_the_grant_deadline_after_client_bootstrap() {
         .unwrap();
     let completed = harness
         .accounts
-        .complete_setup_authorization(
+        .complete_setup_code(
             &context,
-            None,
             &state_of(
                 started
                     .authorization
@@ -830,7 +845,7 @@ async fn replacement_rechecks_the_grant_deadline_after_client_bootstrap() {
                     .as_deref()
                     .unwrap(),
             ),
-            Secret::new(CODE.into()).unwrap(),
+            CODE,
         )
         .await
         .unwrap();
@@ -868,7 +883,7 @@ async fn replacement_rechecks_the_grant_deadline_after_client_bootstrap() {
     assert_eq!(
         harness
             .providers
-            .inspect_providers(&actor, owner)
+            .listed_providers(&actor, owner)
             .await
             .unwrap(),
         [] as [crate::Provider; 0]
@@ -968,9 +983,8 @@ async fn ready_oauth_authorization_with_publication_publishes_on_callback_and_di
     );
     let discovery_completed = harness
         .accounts
-        .complete_setup_authorization(
+        .complete_setup_code(
             &context,
-            Some((owner, setup.id())),
             &state_of(
                 discovery_started
                     .authorization
@@ -979,7 +993,7 @@ async fn ready_oauth_authorization_with_publication_publishes_on_callback_and_di
                     .as_deref()
                     .unwrap(),
             ),
-            Secret::new(CODE.into()).unwrap(),
+            CODE,
         )
         .await
         .unwrap();
@@ -997,7 +1011,7 @@ async fn ready_oauth_authorization_with_publication_publishes_on_callback_and_di
     assert_eq!(
         harness
             .providers
-            .inspect_providers(&actor, owner)
+            .listed_providers(&actor, owner)
             .await
             .unwrap()
             .len(),
@@ -1034,12 +1048,7 @@ async fn ready_oauth_authorization_with_publication_publishes_on_callback_and_di
         }));
     assert!(matches!(
         accounts
-            .complete_setup_authorization(
-                &context,
-                Some((owner, setup.id())),
-                &runtime_state,
-                Secret::new(CODE.into()).unwrap(),
-            )
+            .complete_setup_code(&context, &runtime_state, CODE)
             .await,
         Err(Error::Internal(crate::InternalFault::Encoding))
     ));
@@ -1053,12 +1062,7 @@ async fn ready_oauth_authorization_with_publication_publishes_on_callback_and_di
     assert_eq!(mid_settlement.publication, None);
 
     accounts
-        .complete_setup_authorization(
-            &context,
-            Some((owner, setup.id())),
-            &runtime_state,
-            Secret::new(CODE.into()).unwrap(),
-        )
+        .complete_setup_code(&context, &runtime_state, CODE)
         .await
         .unwrap();
     let settled = harness
@@ -1090,12 +1094,7 @@ async fn ready_oauth_authorization_with_publication_publishes_on_callback_and_di
     // Replaying the exact callback after consumption changes nothing and keeps the same publication.
     let settled_publication_id = publication.id().clone();
     accounts
-        .complete_setup_authorization(
-            &context,
-            Some((owner, setup.id())),
-            &runtime_state,
-            Secret::new(CODE.into()).unwrap(),
-        )
+        .complete_setup_code(&context, &runtime_state, CODE)
         .await
         .unwrap();
     assert_eq!(upstream.knobs.tokens.load(Ordering::SeqCst), 2);
@@ -1115,7 +1114,7 @@ async fn ready_oauth_authorization_with_publication_publishes_on_callback_and_di
     assert_eq!(
         harness
             .providers
-            .inspect_providers(&actor, owner)
+            .listed_providers(&actor, owner)
             .await
             .unwrap()
             .len(),

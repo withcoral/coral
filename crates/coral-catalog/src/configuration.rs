@@ -208,6 +208,8 @@ pub fn normalize_request_headers(
                 | "user-agent"
                 | "mcp-session-id"
                 | "mcp-protocol-version"
+                | "mcp-method"
+                | "mcp-name"
                 | "last-event-id"
         ) || (mcp && header == "accept");
         let credential = matches!(authentication, Some(AuthenticationConfiguration::HeaderCredentials { headers }) if headers.keys().any(|key| key.eq_ignore_ascii_case(&header)));

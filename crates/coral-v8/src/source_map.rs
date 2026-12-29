@@ -250,6 +250,9 @@ fn validate_authored_source_name(source: &str) -> Result<(), Error> {
 }
 
 fn generated_location(line: &str) -> Option<(u32, u32)> {
+    if !line.trim_start().starts_with("at ") {
+        return None;
+    }
     let marker = format!("{EMITTED_FILE_NAME}:");
     let tail = line.rsplit_once(&marker)?.1;
     let mut fields = tail.split(':');

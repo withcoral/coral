@@ -76,12 +76,12 @@ it('decides from a row, which sends no comment field', async () => {
 it('reports an already completed Run instead of claiming cancellation won', async () => {
   cancelActivityRun.mockResolvedValueOnce({ state: 2 })
   const response = await action(authRouteTestArgs(request('cancel'), {}))
-  expect(response.data).toEqual({ message: 'The run already succeeded.' })
+  expect(response.data).toEqual({ message: 'This run already succeeded.' })
 })
 // Coral answers this while its Run Owner has not recorded the request yet.
 const notYetRecorded = () => new ConnectError('RUN_REQUEST_NOT_YET_RECORDED', Code.Unavailable)
 describe.each([
-  ['cancellation', 'cancel', cancelActivityRun, { message: 'The run already failed.' }],
+  ['cancellation', 'cancel', cancelActivityRun, { message: 'This run already failed.' }],
   ['decision', 'approve', decideApproval, { state: 'declined' }],
 ] as const)('a %s that Coral has not recorded yet', (_, intent, send, result) => {
   it('is sent once more and answers what Coral recorded', async () => {
@@ -146,4 +146,37 @@ it('declines a waiting account connection and reports the winning state', async 
     expect.anything(),
   )
   expect(decideApproval).not.toHaveBeenCalled()
+})
+
+// Catches: a tap on Approve before the page hydrates, which posts the form as a
+// page navigation and left the browser on the raw JSON answer.
+const page = 'http://reef.test/workspaces/w/approvals/a?from=push'
+async function answerToNavigation(referer?: string) {
+  const posted = request('approve')
+  posted.headers.set('sec-fetch-mode', 'navigate')
+  if (referer) posted.headers.set('referer', referer)
+  const thrown: unknown = await action(authRouteTestArgs(posted, {})).catch((answer) => answer)
+  return thrown as Response
+}
+
+it.each([
+  ['the page that posted it', page, '/workspaces/w/approvals/a?from=push'],
+  ['home when the browser names no page', undefined, '/'],
+  ['home when another site posted it', 'https://other.test/workspaces/w', '/'],
+  ['home when the path would leave Reef', 'http://reef.test//other.test/x', '/'],
+])(
+  'decides a form posted as a page navigation, then returns to %s',
+  async (_name, referer, location) => {
+    const response = await answerToNavigation(referer)
+    expect(response.status).toBe(303)
+    expect(response.headers.get('location')).toBe(location)
+    expect(decideApproval).toHaveBeenCalledOnce()
+  },
+)
+
+it('returns a page navigation to its page when Coral refuses the decision', async () => {
+  decideApproval.mockRejectedValueOnce(new ConnectError('gone', Code.NotFound))
+  const response = await answerToNavigation(page)
+  expect(response.status).toBe(303)
+  expect(response.headers.get('location')).toBe('/workspaces/w/approvals/a?from=push')
 })

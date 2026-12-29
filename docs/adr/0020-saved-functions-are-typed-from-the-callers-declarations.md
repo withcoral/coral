@@ -2,41 +2,31 @@
 status: accepted
 ---
 
-# Private Tools are typed from the caller's declarations, and type errors stay advisory
+# Authored Tools are typed from the caller's declarations, and type errors stay advisory
 
-Saving a Private Tool types each Call Path its source names under `coral.providers`, `coral.private`, `coral.shared`
-and the Built-in Tools on `coral`, from the declarations that the caller can discover. A Shared Tool Publish types its
-source the same way, from the declarations that the publishing Owner can discover, except that `coral.private` stays
-`any`: inside a Shared Tool it is each caller's own. Before this those roots were `any`, so a
-wrong input or a misspelled field produced no diagnostic, and a function that returned an Operation's result was
-declared `Promise<any>` (#2426). The diagnostics are advisory: a save with type errors still succeeds.
+Saving a Private Tool types every literal Call Path its source references under `coral.providers`, `coral.private`,
+`coral.shared`, and Built-in Tools on `coral` from the declarations the caller can discover (#2426). Publishing a Shared
+Tool types from the publishing Owner's discoverable declarations, keeping `coral.private` as `any` because each caller
+resolves their own Private Tools at runtime. Diagnostics are strictly advisory: a save or publish with type errors
+still succeeds.
 
 ## Considered options
 
-- **Type `exec` Programs too.** We built it and ran two agent benchmarks; it changed no outcome. Its only true catches
-  were Call Paths that name no Operation, which the Run reports at the same moment. Most other errors came from
-  inaccurate Provider schemas, where an agent that "fixes" the call breaks working code. A Private Tool differs,
-  because callers read its declaration long after the save.
-- **Reject a save with type errors.** A gate teaches agents to cast to `any` first, and lets an inaccurate Provider
-  schema block a function that runs correctly.
-- **Type the whole catalog.** The surface is specific to each Workspace and caller and too large for the compilation
-  deadline, so Coral resolves only the literal Call Paths the source names.
+- **Type-checking `exec` Programs too.** Rejected after benchmark testing: caught no bugs beyond nonexistent Call Paths
+  (already rejected at admission), while inaccurate upstream OpenAPI schemas caused agents to "fix" working calls into
+  broken ones. Authored Tools differ because future callers read their generated declarations.
+- **Rejecting saves with type errors.** Rejected: encourages `as any` casts and lets inaccurate Provider schemas block
+  working tools.
+- **Typing against the entire Workspace catalog.** Rejected: too large for compilation deadlines, so Coral resolves
+  only literal Call Paths referenced in source.
 
 ## Consequences
 
-- **Typing reveals nothing that discovery conceals from the author.** Declarations are read with `describe`'s
-  visibility rules, and a path the author cannot call reads the same whether it is hidden, disabled or absent.
-- **A Shared Tool's declaration can show what its publishing Owner can discover.** Every Principal in the Workspace
-  reads the declaration, so a result type inlined from a Provider Tool is visible to a Principal who cannot discover
-  that Tool. We accepted this so that a tool has the same declaration and diagnostics before and after it is shared.
-  The Owner reviews the declaration before each publish, and the source, which every Principal also reads, already
-  names the Tool and the fields it uses.
-- **`coral` always has exactly its own members.** Every Built-in Tool of the Coral version that compiles the source is
-  a member, for every caller, and any other member is a type error even when the source is otherwise untyped. The
-  names are Coral's and the same in every Workspace, so they reveal nothing. A Built-in Tool without a declaration the
-  caller can read is `any`.
-- **Typing never fails a save or a publish.** When a type cannot be inlined into the self-contained declaration, or
-  typing exceeds its bounds or its share of the deadline, the tool is saved or published with its Call Paths untyped,
-  as before.
-- **Diagnostics reflect the Provider Generation at save or publish time.** Nothing re-checks a stored Private Tool or
-  a Shared Tool Revision when its Provider changes.
+- Typing uses `describe` visibility rules and never reveals hidden or disabled Tools to the author.
+- A Shared Tool's published declaration may inline result types from a Provider Tool the publishing Owner can discover
+  even for Principals who cannot discover that Tool; this keeps declarations consistent before and after sharing, and
+  Owners review both source and declaration before publishing.
+- `coral` exposes exactly the Built-in Tools of the compiling Coral version (missing declarations type as `any`), so
+  unknown members on `coral` produce diagnostics without leaking Workspace state.
+- Typing never fails a save or publish (falling back to untyped paths if bounds or deadlines are hit), and stored
+  diagnostics are not recomputed when a Provider changes later.

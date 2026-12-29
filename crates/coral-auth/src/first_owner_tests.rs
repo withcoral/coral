@@ -72,7 +72,7 @@ async fn written_state(fixture: &TestDatabase) -> WrittenState {
         memberships: db
             .fetch_all(sel(
                 "organization_authority_records",
-                &["user_id", "role", "enabled", "removed"],
+                &["user_id", "role", "upstream_disabled", "removed"],
                 "user_id",
             ))
             .await
@@ -118,7 +118,7 @@ fn expected_owner_state(user_id: &str, name: &str, email: &str) -> WrittenState 
             None,
             0,
         )],
-        memberships: vec![(user_id.into(), "owner".into(), 1, 0)],
+        memberships: vec![(user_id.into(), "owner".into(), 0, 0)],
         credentials: vec![(user_id.into(), NOW.get())],
         events: vec![(
             user_id.into(),
@@ -338,4 +338,198 @@ async fn two_first_owner_calls_at_the_same_moment_make_one_owner_and_refuse_the_
             .unwrap(),
         SignInCheck::Invalid
     );
+}
+
+async fn seed_directory_user(
+    database: &std::sync::Arc<coral_db::Database>,
+    display_name: &str,
+    email: &str,
+    disabled: bool,
+) -> coral_workspace::UserId {
+    let profile = coral_workspace::DirectoryUserProfile::parse(
+        Some(display_name),
+        Some("Ada"),
+        Some("Lovelace"),
+        Some(email),
+    )
+    .unwrap();
+    let mut tx = database.begin().await.unwrap();
+    OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
+        .await
+        .unwrap();
+    let user_id =
+        UserDirectory::create_preprovisioned_user_in_transaction(&mut tx, Some(display_name), NOW)
+            .await
+            .unwrap();
+    OrganizationModule::create_or_readd_directory_member_in_transaction(
+        &mut tx,
+        &user_id,
+        !disabled,
+        NOW,
+        &trace('d'),
+    )
+    .await
+    .unwrap();
+    OrganizationModule::write_directory_profile_in_transaction(&mut tx, &user_id, &profile)
+        .await
+        .unwrap();
+    UserDirectory::set_directory_identifier_in_transaction(
+        &mut tx,
+        &user_id,
+        crate::DirectoryIdentifierKind::UserName,
+        email,
+        NOW,
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    user_id
+}
+
+// Catches: `UserDirectory::create_first_owner` failing to promote an enabled
+// Directory-managed Member with no password, overwriting their Directory
+// profile or `users` row, failing to refuse a Member who already has a
+// Sign-in Credential or is disabled, or leaving partial state on rollback.
+#[tokio::test]
+async fn create_first_owner_promotes_directory_member_and_refuses_credentialed_or_disabled() {
+    let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let database = fixture.database();
+    let directory = UserDirectory::new(database.clone())
+        .with_directory_provisioning(coral_workspace::DirectoryProvisioning::Configured);
+
+    let ada = seed_directory_user(&database, "Ada Lovelace", "Ada@Corp.test", false).await;
+    let _disabled = seed_directory_user(&database, "Disabled User", "off@corp.test", true).await;
+    let with_pw = seed_directory_user(&database, "Has Password", "pw@corp.test", false).await;
+    let existing_hash = sign_in_credentials::NewPassword::parse(PASSWORD_B)
+        .unwrap()
+        .hash()
+        .await
+        .unwrap();
+    let mut tx = database.begin().await.unwrap();
+    sign_in_credentials::set_in_transaction(&mut tx, &with_pw, &existing_hash, NOW)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let before_refusals = written_state(&fixture).await;
+    let ada_user_row_before = before_refusals
+        .users
+        .iter()
+        .find(|row| row.0 == ada.as_str())
+        .cloned()
+        .expect("Ada users row");
+
+    let disabled_err = directory
+        .create_first_owner("off@corp.test", "", PASSWORD_A, NOW, trace('1'))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        disabled_err,
+        FirstOwnerError::Organization(Workspace::MemberTargetNotEnabled)
+    ));
+    let pw_err = directory
+        .create_first_owner("pw@corp.test", "", PASSWORD_A, NOW, trace('2'))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        pw_err,
+        FirstOwnerError::Organization(Workspace::EmailHeld(ref h)) if h == &with_pw
+    ));
+    assert_eq!(written_state(&fixture).await, before_refusals);
+
+    // Promote `ada` with blank name: keeps UserId, Directory display_name/profile, sets password.
+    let claim_time = UnixNanos::new(NOW.get() + 5_000_000_000);
+    let promoted = directory
+        .create_first_owner("  ADA@corp.test ", "", PASSWORD_A, claim_time, trace('3'))
+        .await
+        .unwrap();
+    assert_eq!(promoted.user_id(), &ada);
+    assert_eq!(
+        (
+            promoted.role(),
+            promoted.enabled(),
+            promoted.version().get()
+        ),
+        (OrganizationRole::Owner, true, 2)
+    );
+    assert_eq!(
+        sign_in_credentials::check_sign_in(&database, "ada@corp.test", PASSWORD_A, claim_time)
+            .await
+            .unwrap(),
+        SignInCheck::Matched(ada.clone())
+    );
+    let organization = OrganizationModule::new(database.clone())
+        .with_directory_provisioning(coral_workspace::DirectoryProvisioning::Configured);
+    let actor = organization.resolve_user_authority(&ada).await.unwrap();
+    let (_, profile) = organization
+        .inspect_current_membership(&actor)
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            profile.name.as_deref(),
+            profile.given_name.as_deref(),
+            profile.family_name.as_deref(),
+            profile.email.as_deref(),
+        ),
+        (
+            Some("Ada Lovelace"),
+            Some("Ada"),
+            Some("Lovelace"),
+            Some("Ada@Corp.test"),
+        )
+    );
+    let after = written_state(&fixture).await;
+    assert_eq!(
+        after.users.iter().find(|row| row.0 == ada.as_str()),
+        Some(&ada_user_row_before),
+        "promotion preserves Ada's preprovisioned users row"
+    );
+}
+
+// Catches: `create_first_owner` returning `MemberTargetNotEnabled` instead of
+// `EmailHeld` for a disabled Directory Member who already holds a Sign-in
+// Credential, or promoting a Directory Member while the Enterprise Feature
+// gate for Directory provisioning is disabled.
+#[tokio::test]
+async fn create_first_owner_checks_credentials_before_disabled_and_respects_feature_gate() {
+    let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let database = fixture.database();
+    let ada = seed_directory_user(&database, "Ada Lovelace", "ada@corp.test", false).await;
+    let disabled_with_pw =
+        seed_directory_user(&database, "Disabled With Pw", "both@corp.test", true).await;
+    let hash = sign_in_credentials::NewPassword::parse(PASSWORD_B)
+        .unwrap()
+        .hash()
+        .await
+        .unwrap();
+    let mut tx = database.begin().await.unwrap();
+    sign_in_credentials::set_in_transaction(&mut tx, &disabled_with_pw, &hash, NOW)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let baseline = written_state(&fixture).await;
+
+    let active_directory = UserDirectory::new(database.clone())
+        .with_directory_provisioning(coral_workspace::DirectoryProvisioning::Configured);
+    let both_err = active_directory
+        .create_first_owner("both@corp.test", "", PASSWORD_A, NOW, trace('4'))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        both_err,
+        FirstOwnerError::Organization(Workspace::EmailHeld(ref h)) if h == &disabled_with_pw
+    ));
+
+    let paused_directory = UserDirectory::new(database.clone())
+        .with_directory_provisioning_enabled(std::sync::Arc::new(|| false));
+    let paused_err = paused_directory
+        .create_first_owner("ada@corp.test", "Ada Lovelace", PASSWORD_A, NOW, trace('5'))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        paused_err,
+        FirstOwnerError::Organization(Workspace::EmailHeld(ref h)) if h == &ada
+    ));
+    assert_eq!(written_state(&fixture).await, baseline);
 }

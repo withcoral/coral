@@ -1,4 +1,4 @@
-import type { FilterQuery } from '@/wax/utils/filter-query'
+import type { FilterQuery, Range } from '@/wax/utils/filter-query'
 import { LINE_TERMINATOR } from '@/wax/components/code-block/lines'
 
 import type { JsonNode } from './json-structure'
@@ -6,7 +6,7 @@ import type { JsonNode } from './json-structure'
 /** A string longer than this can fold to its start; in a large payload it starts folded. */
 export const LONG_STRING_LENGTH = 200
 
-export type Range = [start: number, end: number]
+export type { Range }
 /** A piece of the payload Find searches: a key, a scalar or a line. A quoted key or string is
  * searched inside its quotes, so `^` and `$` mean its own start and end, as in a line. */
 export type Unit = { start: number; text: string; folds: number[]; quoted?: boolean }
@@ -14,6 +14,12 @@ export type Unit = { start: number; text: string; folds: number[]; quoted?: bool
 export type Match = { ranges: Range[]; units: number[] }
 /** A structure's units, and its entries: each key with its scalar value, or a value alone. */
 export type Structure = { units: Unit[]; entries: Range[] }
+
+// Matches never overlap one another, so their spans are in order, ends too.
+function overlaps(spans: Range[], [start, end]: Range) {
+  const after = lowerBound(spans.length, (index) => spans[index]![0] >= end)
+  return after > 0 && spans[after - 1]![1] > start
+}
 
 /**
  * Every place `search` matches in `units`, in order. With `structure`, it also searches each
@@ -33,11 +39,6 @@ export function findMatches(
     return hitsAt(search, text, unit.start + (unit.quoted ? 1 : 0))
   })
   if (!structure) return { matches: withUnits(units, found), rawOnly: 0 }
-  // Matches never overlap one another, so their spans are in order, ends too.
-  const overlaps = (spans: Range[], [start, end]: Range) => {
-    const after = lowerBound(spans.length, (index) => spans[index]![0] >= end)
-    return after > 0 && spans[after - 1]![1] > start
-  }
   const inUnits = found.map(span)
   const inEntries = structure.entries
     .flatMap(([start, end]) => hitsAt(search, structure.source.slice(start, end), start))

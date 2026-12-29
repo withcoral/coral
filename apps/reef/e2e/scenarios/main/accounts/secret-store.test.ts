@@ -89,7 +89,7 @@ async function weatherProvider(context: TestContext) {
 async function grantStore(page: Page, store: string, workspaceDisplay: string) {
   await page.goto('/')
   await openSettings(page, 'Secret stores')
-  await page.getByRole('button', { name: `Edit the workspaces of ${store}` }).click()
+  await page.getByRole('button', { name: `Edit workspace access for ${store}` }).click()
   const dialog = page.getByRole('dialog', { name: 'Edit workspaces' })
   await dialog.getByRole('combobox', { name: 'Workspaces' }).fill(workspaceDisplay)
   await page.getByRole('option', { name: workspaceDisplay }).click()
@@ -168,7 +168,7 @@ test('Organization owner grants a KV v2 store, and a tool sends the value a refe
         await chooseAccount(page, 'shared')
         const dialog = await openDialog(
           page,
-          page.getByRole('button', { name: 'Connect the shared account', exact: true }),
+          page.getByRole('button', { name: 'Connect shared account', exact: true }),
         )
         await chooseSecretStore(page, 'Token', SECRET_STORE.name, dialog)
         await dialog.getByRole('textbox', { name: 'Path for Token' }).fill(SECRET_STORE.path)

@@ -223,7 +223,7 @@ test("A workspace owner's Program moves a provider to a shared account, and you 
           page.getByRole('radio', { name: 'Connect an account', exact: true }).isChecked(),
         )
         .toBe(true)
-      await connectSharedAccount(page, 'weather-token', 'Save and share the account')
+      await connectSharedAccount(page, 'weather-token', 'Save and share')
       // A new account setting breaks access, so Save asks first.
       await saveConfirmedSettingsChange(page)
       const { account } = await api.accounts.getProviderAccount({
@@ -294,11 +294,9 @@ test("A workspace owner's Program adds a scope to an OAuth provider, and you sig
       await page.goto(link)
       const dialog = await openDialog(
         page,
-        page.getByRole('button', { name: 'Connect the shared account', exact: true }),
+        page.getByRole('button', { name: 'Connect shared account', exact: true }),
       )
-      await dialog
-        .getByRole('button', { name: 'Sign in and share the account', exact: true })
-        .click()
+      await dialog.getByRole('button', { name: 'Sign in and share', exact: true }).click()
       const approve = page.getByRole('link', { name: 'Approve fixture access', exact: true })
       await approve.waitFor()
       expect(upstream.lastConsent?.searchParams.get('scope')).toBe('read write')
@@ -545,10 +543,10 @@ test("A workspace owner's Program asks for a shared API key in a header, and you
       await page.goto(link)
       const dialog = await openDialog(
         page,
-        page.getByRole('button', { name: 'Connect the shared account', exact: true }),
+        page.getByRole('button', { name: 'Connect shared account', exact: true }),
       )
       await dialog.getByLabel('Weather key', { exact: true }).fill('weather-key')
-      await dialog.getByRole('button', { name: 'Save and share the account', exact: true }).click()
+      await dialog.getByRole('button', { name: 'Save and share', exact: true }).click()
       // A new account setting breaks access, so Save asks first.
       await saveConfirmedSettingsChange(page)
       const { account } = await api.accounts.getProviderAccount({
@@ -603,7 +601,7 @@ test("A workspace owner declines their Program's rename, then approves it, and t
     await step('Show the new name on the tools page', async () => {
       await page.goto(`/workspaces/${workspace.name.split('/')[1]}/tools`)
       await page
-        .getByRole('navigation', { name: 'installed providers', exact: true })
+        .getByRole('navigation', { name: 'Installed providers', exact: true })
         .getByRole('link', { name: 'Forecasts settings', exact: true })
         .waitFor()
     })
@@ -664,7 +662,9 @@ test("Another owner finds nothing at an owner's update link, and the owner who g
     async ({ page, step }) => {
       await step("Bob opens Alice's link and finds no page there", async () => {
         await page.goto(link)
-        await page.getByText('This page does not exist.', { exact: true }).waitFor()
+        await page
+          .getByText("We couldn't find this page. Check the link or go back.", { exact: true })
+          .waitFor()
         expect(await page.getByRole('button', { name: 'Save', exact: true }).count()).toBe(0)
         expect(await tools()).toEqual(['getForecast', 'oldReport'])
       })

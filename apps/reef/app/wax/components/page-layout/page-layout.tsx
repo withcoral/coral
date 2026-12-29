@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 
 import { Breadcrumbs, type Segment } from '@/wax/components/breadcrumbs/breadcrumbs'
 import { NavigationTrigger } from '@/wax/components/navigation-frame/navigation-frame'
+import { PageTitle } from '@/wax/components/page-title'
 
 import * as ScrollArea from '@/wax/components/scroll-area'
 import { lightTheme } from '@/wax/theme/theme-light.css'
@@ -15,6 +16,12 @@ interface PageLayoutBaseProps {
   /** Navigation in a separate top bar above the scrolling content. The current segment titles the page. */
   breadcrumbs?: Segment[]
   /**
+   * Names the page in the browser tab when its own heading names it and it has
+   * no trail to show, such as a settings page. The top bar stays, empty but for
+   * the phone's navigation button, so the page starts at the same height.
+   */
+  tabTitle?: string
+  /**
    * The content carries the page's h1, such as a toolbar's title or a name
    * to rename, so the current breadcrumb is not a heading.
    */
@@ -26,8 +33,12 @@ interface PageLayoutBaseProps {
   compact?: boolean
   /** Page-level actions at the end of the top bar. */
   actions?: ReactNode
-  /** Standard pages are centered; wide pages fill the width. Split pages bound their own scrolling. */
-  variant?: 'standard' | 'wide' | 'split'
+  /**
+   * Standard pages are centered; narrow pages are centered in a column for
+   * reading, such as settings; wide pages fill the width. Split pages bound
+   * their own scrolling.
+   */
+  variant?: 'standard' | 'narrow' | 'wide' | 'split'
   /**
    * Keeps a standard or wide page no taller than the viewport. The page does not
    * scroll, so put a `layout="scroll"` table in it to scroll its rows instead.
@@ -45,7 +56,7 @@ export type PageLayoutProps = PageLayoutBaseProps &
   (
     | { panel?: never }
     | {
-        variant?: 'standard'
+        variant?: 'standard' | 'narrow'
         bounded?: false
         /**
          * A light panel beside the page, to the window's right and bottom
@@ -68,6 +79,7 @@ export function PageLayout({
   children,
   header,
   breadcrumbs,
+  tabTitle,
   titled = false,
   compact = false,
   actions,
@@ -85,7 +97,16 @@ export function PageLayout({
   )
   return (
     <div className={styles.container}>
-      {breadcrumbs && <TopBar breadcrumbs={breadcrumbs} heading={!titled} actions={actions} />}
+      {breadcrumbs ? (
+        <TopBar breadcrumbs={breadcrumbs} heading={!titled} actions={actions} />
+      ) : (
+        tabTitle !== undefined && (
+          <>
+            <PageTitle>{tabTitle}</PageTitle>
+            <TopBar start={null} actions={actions} />
+          </>
+        )
+      )}
       {variant === 'split' || bounded ? (
         <div className={styles.scrollContainer}>{frame}</div>
       ) : (

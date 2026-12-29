@@ -10,6 +10,7 @@ import { CLIENT_CONFIG_HINT_GENERATORS } from './client-config-hints'
 import {
   recipeConfiguration as configurationFor,
   recipeDocumentationUrl,
+  recipeOAuthClient as oauthClientFor,
 } from './configuration.server'
 import { defaultAnswers, filledRecipe, refilled, withRecipe } from './fill-inputs'
 import { OPENAPI_DOCUMENT_MAX_BYTES } from '../provider-input-limits'
@@ -24,17 +25,6 @@ import { parseRecipe } from './parse-recipe'
 import { recipeJsonSchema, type Recipe } from './recipe-format'
 
 const reefRoot = path.resolve(import.meta.dirname, '../../..')
-const recipeLibraries = ['recipes']
-
-function recipeFiles() {
-  return recipeLibraries.flatMap((library) => {
-    const libraryPath = path.join(reefRoot, library)
-    return fs
-      .readdirSync(libraryPath, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => path.join(libraryPath, entry.name, 'recipe.yaml'))
-  })
-}
 
 /** A YAML flow map with count entries, for testing entry limits. */
 function flowMap(count: number, entry: (index: number) => string) {
@@ -46,35 +36,34 @@ function problemsFor(text: string) {
   return result.ok ? [] : result.problems
 }
 
+const library = path.join(reefRoot, 'recipes')
+const directories = fs
+  .readdirSync(library, { withFileTypes: true })
+  .filter((entry) => entry.isDirectory())
+  .map((entry) => entry.name)
+  .toSorted()
+
 describe('checked-in recipes', () => {
-  const files = recipeFiles()
+  it.each(directories)('%s is a valid recipe', (id) => {
+    const directory = path.join(library, id)
+    const file = path.join(directory, 'recipe.yaml')
+    const result = parseRecipe(fs.readFileSync(file, 'utf8'))
+    expect(result.ok ? [] : result.problems).toEqual([])
+    if (!result.ok) return
 
-  it('finds the recipe library', () => {
-    expect(files.length).toBeGreaterThan(0)
+    const { recipe } = result
+    expect(recipe.id).toBe(id)
+
+    for (const icon of [recipe.icons?.light, recipe.icons?.dark]) {
+      if (icon !== undefined) expect(fs.existsSync(path.join(directory, icon)), icon).toBe(true)
+    }
+
+    // Coral refuses a larger document, so the recipe could never be read.
+    if ('openapi' in recipe.source && 'file' in recipe.source.openapi) {
+      const document = path.join(directory, recipe.source.openapi.file)
+      expect(fs.statSync(document).size).toBeLessThanOrEqual(OPENAPI_DOCUMENT_MAX_BYTES)
+    }
   })
-
-  it.each(files.map((file) => [path.relative(reefRoot, file), file]))(
-    '%s is a valid recipe',
-    (_name, file) => {
-      const result = parseRecipe(fs.readFileSync(file, 'utf8'))
-      expect(result.ok ? [] : result.problems).toEqual([])
-      if (!result.ok) return
-
-      const { recipe } = result
-      const directory = path.dirname(file)
-      expect(recipe.id).toBe(path.basename(directory))
-
-      for (const icon of [recipe.icons?.light, recipe.icons?.dark]) {
-        if (icon !== undefined) expect(fs.existsSync(path.join(directory, icon)), icon).toBe(true)
-      }
-
-      // Coral refuses a larger document, so the recipe could never be read.
-      if ('openapi' in recipe.source && 'file' in recipe.source.openapi) {
-        const document = path.join(directory, recipe.source.openapi.file)
-        expect(fs.statSync(document).size).toBeLessThanOrEqual(OPENAPI_DOCUMENT_MAX_BYTES)
-      }
-    },
-  )
 })
 
 describe('bundled recipe library', () => {
@@ -114,11 +103,6 @@ inputs:
   })
 
   it('loads every recipe in recipes/', () => {
-    const directories = fs
-      .readdirSync(path.join(reefRoot, 'recipes'), { withFileTypes: true })
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => entry.name)
-      .toSorted()
     expect(PROVIDER_RECIPES.map((recipe) => recipe.id).toSorted()).toEqual(directories)
   })
 
@@ -574,6 +558,10 @@ function recipeConfiguration(recipe: Recipe, setup: SetupView) {
   return configurationFor(recipe, setup, hintContext)
 }
 
+function recipeOAuthClient(recipe: Recipe, setup: SetupView) {
+  return oauthClientFor(recipe, setup, hintContext)
+}
+
 function mcpSetup(automaticClientAvailable: boolean) {
   return setupWith({ authenticationMethods: ['oauth'], automaticClientAvailable }, 'mcp')
 }
@@ -940,12 +928,13 @@ describe('recipeConfiguration', () => {
 
   it('fills the device authorization URL and public application from a device recipe', () => {
     const configuration = recipeConfiguration(
-      recipeFrom(...deviceSignIn),
+      recipeFrom(...deviceSignIn, '      client_config_hint_generator: github_app_install_link'),
       setupWith({ authenticationMethods: ['device'] }),
     )
     expect(configuration).toMatchObject({
       values: { authentication: 'device', authorizationUrl: 'https://login.example.com/device' },
       application: { clientId: 'public-app', authentication: 'none' },
+      clientConfigHintMarkdown: CLIENT_CONFIG_HINT_GENERATORS.github_app_install_link(hintContext),
     })
   })
 
@@ -1286,6 +1275,58 @@ describe('recipeConfiguration', () => {
       expect(recipeDocumentationUrl(tokenRecipe(), 'none')).toBeNull()
       expect(recipeDocumentationUrl(tokenRecipe(), 'oauth')).toBeNull()
       expect(recipeDocumentationUrl(tokenRecipe(), null)).toBeNull()
+    })
+  })
+
+  describe('recipeOAuthClient', () => {
+    const githubHint = CLIENT_CONFIG_HINT_GENERATORS.github_app_install_link(hintContext)
+
+    // Catches: either GitHub recipe missing Coral's GitHub App install hint, or
+    // losing the default client ID and hint once configuration is confirmed.
+    it.each([
+      ['github', 'openapi' as const],
+      ['github_mcp', 'mcp' as const],
+    ])(
+      'carries Coral GitHub App default client ID and install hint for %s across steps',
+      (id, kind) => {
+        const recipe = recipeById(id)!
+        const unconfirmed = setupWith({ authenticationMethods: ['device', 'bearer'] }, kind)
+        expect(recipeConfiguration(recipe, unconfirmed)).toMatchObject({
+          application: { mode: 'manual', clientId: 'Iv23liJHis6Bs8NO1DAI' },
+          clientConfigHintMarkdown: githubHint,
+        })
+        expect(recipeOAuthClient(recipe, unconfirmed)).toEqual({
+          defaultClientId: 'Iv23liJHis6Bs8NO1DAI',
+          hintMarkdown: githubHint,
+        })
+
+        const confirmed: SetupView = {
+          ...setupWith({ confirmed: true, authenticationMethods: ['device', 'bearer'] }, kind),
+          credentialMethod: 'device',
+        }
+        expect(recipeConfiguration(recipe, confirmed)).toBeNull()
+        expect(recipeOAuthClient(recipe, confirmed)).toEqual({
+          defaultClientId: 'Iv23liJHis6Bs8NO1DAI',
+          hintMarkdown: githubHint,
+        })
+
+        const patConfirmed: SetupView = { ...confirmed, credentialMethod: 'bearer' }
+        expect(
+          recipeOAuthClient(
+            { ...recipe, authentication: { ...recipe.authentication!, default: 'pat' } },
+            patConfirmed,
+          ),
+        ).toBeNull()
+      },
+    )
+
+    // Catches: treating a user-entered {{input.client_id}} template (as in Looker)
+    // as a recipe-owned default application, or dropping a hint-only recipe like Slack.
+    it('distinguishes fixed recipe client IDs from input templates and hint-only recipes', () => {
+      expect(recipeOAuthClient(recipeById('looker')!, mcpSetup(false))).toBeNull()
+      expect(recipeOAuthClient(recipeById('slack')!, mcpSetup(false))).toEqual({
+        hintMarkdown: CLIENT_CONFIG_HINT_GENERATORS.slack_app_create_link(hintContext),
+      })
     })
   })
 })

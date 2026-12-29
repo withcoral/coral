@@ -71,7 +71,7 @@ export function AgentSettingsPage({
             </div>
             {!active && (
               <ArchivedBanner workspace={w}>
-                You can read these settings. Restore the workspace to change them.
+                Settings are read-only while archived. To make changes, restore this workspace.
               </ArchivedBanner>
             )}
             <ActionNotice result={notice} />
@@ -81,7 +81,7 @@ export function AgentSettingsPage({
           active && (
             <SettingsRemoval
               title="Delete agent"
-              description="Delete this agent, its API key, connected accounts and private tools. Coral keeps its run history."
+              description="Delete this agent, its API key, connected accounts, and private tools. Run history stays available."
               action={
                 <ActionDialog
                   title="Delete agent"
@@ -90,7 +90,7 @@ export function AgentSettingsPage({
                   intent="delete"
                   etag={a.etag}
                   destructive
-                  description="Deleting this agent removes its API key, connected accounts and private tools. Coral keeps its run history. You cannot undo this."
+                  description="Deleting this agent removes its API key, connected accounts, and private tools, while keeping run history. You can't undo this."
                 />
               }
             />
@@ -99,7 +99,7 @@ export function AgentSettingsPage({
       >
         <Card
           title="Agent"
-          description="Disabling the agent blocks new runs and calls that Coral has not sent."
+          description="Disabling the agent stops new runs and pending tool calls."
           headerPill={
             enabled ? { label: 'Enabled', color: 'green' } : { label: 'Disabled', color: 'amber' }
           }
@@ -121,11 +121,9 @@ export function AgentSettingsPage({
         />
         <Card
           title="API access"
-          description="Suspending API access blocks the key. Coral keeps the agent, its accounts and history."
+          description="Suspending API access blocks the key while keeping the agent, its accounts, and its history."
           headerPill={
-            r.enabled
-              ? { label: 'Not suspended', color: 'green' }
-              : { label: 'Suspended', color: 'amber' }
+            r.enabled ? { label: 'Active', color: 'green' } : { label: 'Suspended', color: 'amber' }
           }
           action={
             active && (
@@ -164,7 +162,7 @@ export function AgentSettingsPage({
                 intent="expiration"
                 etag={r.etag}
                 onSuccess={setNotice}
-                description="Leave the field empty to allow access without an expiration date. A past date blocks access immediately."
+                description="For access that never expires, leave this blank. A past date blocks access immediately."
               >
                 <div className={styles.field}>
                   <Typography.BodySmallStrong as="label" htmlFor="access-expiration">
@@ -195,7 +193,7 @@ export function AgentSettingsPage({
                 etag={r.etag}
                 onSuccess={setNotice}
                 destructive
-                description="Replacing the API key invalidates the old key immediately. Save the new key when Coral shows it. Coral cannot show it again. The expiration date stays the same."
+                description="The old key stops working immediately, while the expiration date stays the same. Save the new key right away—you can only view it once."
               />
             )
           }

@@ -11,7 +11,8 @@ use sea_query::{Expr, ExprTrait as _, Iden, Order, Query, SelectStatement};
 use sqlx::FromRow;
 
 use crate::Error;
-use crate::repository::{access_state_from_storage, decode_diagnostics, stored_revision};
+use crate::discovery_repository::CompiledDefinitionRow;
+use crate::repository::{access_state_from_storage, stored_revision};
 use crate::shared_tool::{
     SharedTool, SharedToolDefault, SharedToolDependency, SharedToolId, SharedToolLifecycleAction,
     SharedToolLifecycleEvent, SharedToolLifecycleEventId, SharedToolLifecycleEventKey,
@@ -151,40 +152,21 @@ struct RevisionRow {
     shared_tool_id: String,
     #[sqlx(flatten)]
     summary: RevisionSummaryRow,
-    source: String,
-    declaration: String,
-    declaration_fields_format: String,
-    declaration_fields_status: String,
-    declaration_fields_json: Option<String>,
-    declaration_fields_failure: Option<String>,
-    diagnostics_json: String,
-    diagnostics_truncated: bool,
+    #[sqlx(flatten)]
+    definition: CompiledDefinitionRow,
 }
 
 impl RevisionRow {
     fn decode(self) -> Result<SharedToolRevision, Error> {
         let summary = self.summary.decode()?;
+        let (source, compiled) = self
+            .definition
+            .decode("Shared Tool revision has an invalid source")?;
         Ok(SharedToolRevision {
             shared_tool_id: decode_id(&self.shared_tool_id)?,
-            revision: summary.revision,
-            description: summary.description,
-            source: AuthoredToolSource::parse(&self.source).map_err(|_error| {
-                Error::CorruptData("Shared Tool revision has an invalid source".to_string())
-            })?,
-            declaration: AuthoredToolDeclaration::from_persisted(&self.declaration)?,
-            declaration_field_projection: AuthoredToolDeclarationFieldProjection::from_storage(
-                &self.declaration_fields_format,
-                &self.declaration_fields_status,
-                self.declaration_fields_json.as_deref(),
-                self.declaration_fields_failure.as_deref(),
-            )?,
-            diagnostics: decode_diagnostics(&self.diagnostics_json, self.diagnostics_truncated)?,
-            diagnostics_truncated: self.diagnostics_truncated,
-            content_hash: summary.content_hash,
-            default_access_state: summary.default_access_state,
-            published_by: summary.published_by,
-            origin: summary.origin,
-            published_at: summary.published_at,
+            summary,
+            source,
+            compiled,
         })
     }
 }
@@ -378,6 +360,39 @@ pub(crate) async fn live_paths(
         .to_owned();
     let rows: Vec<(String,)> = transaction.fetch_all(statement).await?;
     rows.iter().map(|(path,)| decode_path(path)).collect()
+}
+
+/// How many Tool Keys one path read binds, well under SQLite's parameter
+/// limit alongside the Workspace predicate.
+const TOOLS_PER_STATEMENT: usize = 500;
+
+/// The path relative to `coral.shared` of each of `tools` that names a live
+/// Shared Tool of the Workspace that has its current revision, by Tool Key.
+/// It reads no column of the revision.
+pub(crate) async fn linkable_paths_by_tool_key(
+    transaction: &mut Transaction<'_>,
+    workspace_id: &WorkspaceId,
+    tools: &[coral_catalog::ToolKey],
+) -> Result<BTreeMap<coral_catalog::ToolKey, SharedToolPath>, Error> {
+    if tools.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let mut paths = BTreeMap::new();
+    for chunk in tools.chunks(TOOLS_PER_STATEMENT) {
+        let mut statement = linkable_statement(workspace_id);
+        statement
+            .column((SharedToolRecords::Table, SharedToolRecords::Id))
+            .column((SharedToolRecords::Table, SharedToolRecords::Path))
+            .and_where(
+                Expr::col((SharedToolRecords::Table, SharedToolRecords::Id))
+                    .is_in(chunk.iter().map(coral_catalog::ToolKey::as_str)),
+            );
+        let rows: Vec<(String, String)> = transaction.fetch_all(statement).await?;
+        for (id, path) in rows {
+            paths.insert(decode_id(&id)?.tool_key(), decode_path(&path)?);
+        }
+    }
+    Ok(paths)
 }
 
 /// One revision of the Shared Tool `id` in the Workspace.

@@ -1,8 +1,5 @@
 //! The Run sweeper's statements: its election lease, the Runs
 //! each pass reads, and the put-back of a taken Run that never started.
-//!
-//! Every read of Runs starts from [`running_without_worker_claim`]: an older
-//! release's Run Owner's Run is never one.
 
 use coral_db::{Database, QueryExecutor, Transaction, UnixNanos};
 use coral_run_executor::Kind;
@@ -10,7 +7,7 @@ use coral_workspace::WorkspaceId;
 use sea_query::{Condition, Expr, ExprTrait as _, Iden, OnConflict, Order, Query};
 
 use super::run_row::{UndecodableRun, taken_kind};
-use super::{ProgramRunRecords, running_without_worker_claim, taken};
+use super::{ProgramRunRecords, running, taken};
 use crate::types::HeldRunId;
 use crate::{CoralInstanceId, Error, RunId};
 
@@ -193,8 +190,7 @@ pub(crate) async fn names_run_executor(
                 .column(ProgramRunRecords::Id)
                 .from(ProgramRunRecords::Table)
                 .cond_where(
-                    running_without_worker_claim()
-                        .add(Expr::col(ProgramRunRecords::RunExecutorId).eq(run_executor_id)),
+                    running().add(Expr::col(ProgramRunRecords::RunExecutorId).eq(run_executor_id)),
                 )
                 .limit(1)
                 .to_owned(),
@@ -236,7 +232,7 @@ pub(crate) async fn put_back(
                     ),
                 ])
                 .cond_where(
-                    running_without_worker_claim()
+                    running()
                         .add(
                             Expr::col(ProgramRunRecords::WorkspaceId)
                                 .eq(held.workspace_id.to_string()),

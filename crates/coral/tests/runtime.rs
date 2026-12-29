@@ -332,6 +332,11 @@ async fn attribution_mcp_server() -> wiremock::MockServer {
                 .and_then(serde_json::Value::as_str)
                 .expect("JSON-RPC method")
             {
+                "server/discover" => ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": {"code": -32601, "message": "Method not found"}
+                })),
                 "initialize" => ResponseTemplate::new(200).set_body_json(serde_json::json!({
                     "jsonrpc": "2.0",
                     "id": id,

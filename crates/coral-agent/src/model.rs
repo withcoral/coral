@@ -23,27 +23,13 @@ use url::Url;
 use crate::prompt::{TOOLS, ToolText};
 use crate::telemetry::ModelCallTrace;
 
-/// The wire protocol a configured model endpoint speaks.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Protocol {
-    /// OpenAI-compatible Chat Completions (`/chat/completions`).
-    #[default]
-    ChatCompletions,
-    /// `OpenAI` Responses API (`/responses`), stateless with encrypted reasoning.
-    #[serde(rename = "openai_responses")]
-    OpenAiResponses,
-    /// Anthropic Messages API (`/messages`), with prompt caching and thinking blocks.
-    Anthropic,
-}
+pub(crate) use coral_agent_model::ModelProtocol as Protocol;
 
-impl Protocol {
-    const fn path_suffix(self) -> &'static str {
-        match self {
-            Self::ChatCompletions => "chat/completions",
-            Self::OpenAiResponses => "responses",
-            Self::Anthropic => "messages",
-        }
+const fn path_suffix(protocol: Protocol) -> &'static str {
+    match protocol {
+        Protocol::ChatCompletions => "chat/completions",
+        Protocol::OpenAiResponses => "responses",
+        Protocol::Anthropic => "messages",
     }
 }
 
@@ -76,7 +62,7 @@ impl ModelClient {
         Self {
             http,
             protocol,
-            endpoint_url: format!("{base}/{}", protocol.path_suffix()),
+            endpoint_url: format!("{base}/{}", path_suffix(protocol)),
             model,
             api_key,
             context_window,
@@ -255,6 +241,26 @@ fn tool_parameters(tool: &ToolText) -> Value {
         .expect("a tool's parameters are JSON, as the prompt's tests check")
 }
 
+/// A function tool declaration shared by OpenAI-family endpoints.
+#[derive(Serialize)]
+struct FunctionTool<'a> {
+    name: &'a str,
+    description: &'a str,
+    parameters: Value,
+    strict: bool,
+}
+
+impl<'a> From<&'a ToolText> for FunctionTool<'a> {
+    fn from(tool: &'a ToolText) -> Self {
+        Self {
+            name: tool.name,
+            description: tool.description,
+            parameters: tool_parameters(tool),
+            strict: false,
+        }
+    }
+}
+
 /// Whether a stored reasoning block written by `writer` under `stored_protocol`
 /// may be replayed to `expected_model` over `expected_protocol`. Legacy rows
 /// with no recorded protocol belong to Chat Completions.
@@ -336,7 +342,11 @@ pub(crate) enum Block {
         text: String,
         model: String,
         /// The protocol that wrote this block; absent in older Chat Completions rows.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            with = "optional_protocol"
+        )]
         protocol: Option<Protocol>,
         /// Opaque protocol payload needed to replay this reasoning verbatim
         /// (e.g. `OpenAI` Responses `encrypted_content`, Anthropic thinking
@@ -465,6 +475,53 @@ const BODY_LIMIT: usize = 4 << 20;
 
 /// The most of a refusal that Coral reads to learn whether the request was too long.
 const REFUSAL_BODY_LIMIT: usize = 64 << 10;
+
+/// Serde codec for `Option<Protocol>`, matching the stored JSON strings
+/// (`"chat_completions"`, `"openai_responses"`, `"anthropic"`).
+mod optional_protocol {
+    use serde::{Deserialize, Deserializer, Serializer, de};
+
+    use super::Protocol;
+
+    const VARIANTS: &[&str] = &["chat_completions", "openai_responses", "anthropic"];
+
+    #[expect(
+        clippy::ref_option,
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde's `with` signature passes `&Option<T>`"
+    )]
+    pub(super) fn serialize<S>(
+        protocol: &Option<Protocol>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match protocol {
+            Some(protocol) => serializer.serialize_str(match protocol {
+                Protocol::ChatCompletions => "chat_completions",
+                Protocol::OpenAiResponses => "openai_responses",
+                Protocol::Anthropic => "anthropic",
+            }),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub(super) fn deserialize<'de, D>(deserializer: D) -> Result<Option<Protocol>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let Some(name) = Option::<String>::deserialize(deserializer)? else {
+            return Ok(None);
+        };
+        match name.as_str() {
+            "chat_completions" => Ok(Some(Protocol::ChatCompletions)),
+            "openai_responses" => Ok(Some(Protocol::OpenAiResponses)),
+            "anthropic" => Ok(Some(Protocol::Anthropic)),
+            other => Err(de::Error::unknown_variant(other, VARIANTS)),
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests;

@@ -51,3 +51,41 @@ export const hostedRuntimeConfig: CoralWebRuntimeConfig = {
 export function stubHostedEnv(overrides: NodeJS.ProcessEnv = {}): void {
   for (const [name, value] of Object.entries(hostedEnv(overrides))) vi.stubEnv(name, value)
 }
+
+/**
+ * Builds a POST `Request` whose body stream counts `pull` calls (`highWaterMark: 0`),
+ * so tests can assert whether validation rejected before consuming any body bytes
+ * or consumed the stream once.
+ */
+export async function pullingPostRequest(
+  url: string,
+  body: BodyInit,
+  headers: Record<string, string> = {},
+): Promise<{ pulls: () => number; request: Request }> {
+  const encoded = new Response(body)
+  const contentType = encoded.headers.get('content-type')
+  const bytes = new Uint8Array(await encoded.arrayBuffer())
+  let pulled = 0
+  const stream = new ReadableStream<Uint8Array>(
+    {
+      pull(controller) {
+        pulled += 1
+        controller.enqueue(bytes)
+        controller.close()
+      },
+    },
+    { highWaterMark: 0 },
+  )
+  return {
+    pulls: () => pulled,
+    request: new Request(url, {
+      body: stream,
+      duplex: 'half',
+      headers: {
+        ...(contentType ? { 'content-type': contentType } : {}),
+        ...headers,
+      },
+      method: 'POST',
+    } as RequestInit),
+  }
+}

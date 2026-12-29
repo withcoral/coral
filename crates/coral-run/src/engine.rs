@@ -1,18 +1,9 @@
-//! Internal compiler adapters for Program Admission, and the host a Run's
-//! Program calls through its Run stream.
+//! Internal compiler adapters for Program Admission and Program completion
+//! projection.
 //!
 //! [`ProgramEngine`] analyzes and compiles a submission through the Coral
-//! Instance's compiler client; a Run Executor executes the package (ADR
-//! 0027). The private host bridge in `engine/host.rs` owns Tool task
-//! spawning, JSON and console projection, safe host-error translation, and
-//! synchronous output calls. The invoker and the output writer ask the Run
-//! stream's loop, which answers at Applied, or at Recorded while the
-//! unrecorded output exceeds the Applied cap; a known Invocation failure is
-//! recorded before its Promise settles. Host defects expose no private
-//! diagnostics; output errors retain their invalid-value, resource-limit, or
-//! uncatchable fatal classification.
-
-pub(crate) mod host;
+//! Instance's compiler client; a Run Executor executes the package over a Run
+//! stream (ADR 0027).
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -20,7 +11,7 @@ use std::time::Instant;
 use coral_catalog::AuthoredToolKind;
 use coral_run_executor::{AnalysisError, CompileError, CompilerClient, Diagnostics, time_left};
 use coral_tools::{AuthoredToolPath, LinkedToolReference, LinkedToolSelection};
-use coral_v8::{BuiltinTools, CompileFailure};
+use coral_v8::{BuiltinTools, CompileFailure, CompilerUnavailable};
 
 use crate::{
     EMITTED_JAVASCRIPT_MAX_BYTES, Error, FinalValue, ProgramValue, RunFailure, RunFailureCode,
@@ -153,18 +144,6 @@ pub(crate) fn output_over_budget() -> ExecutionCompletion {
     ))
 }
 
-pub(crate) trait Clock: Send + Sync {
-    fn now_unix_nanos(&self) -> Result<i64, String>;
-}
-
-pub(crate) struct SystemClock;
-
-impl Clock for SystemClock {
-    fn now_unix_nanos(&self) -> Result<i64, String> {
-        Ok(coral_db::Clock::now(&coral_db::SystemClock).get())
-    }
-}
-
 /// The engine that compiles through a V8 compiler client.
 pub(crate) struct V8ProgramEngine {
     compiler: Arc<dyn CompilerClient>,
@@ -176,9 +155,15 @@ impl V8ProgramEngine {
         Self { compiler }
     }
 
-    /// An engine with a warm compiler of its own in the test process.
+    /// An engine backed by the lazy, disk-cached test compiler for default
+    /// isolate limits, or a dedicated in-process compiler for custom limits.
     #[cfg(test)]
     pub(crate) fn new(isolate_limits: coral_v8::IsolateLimits) -> Result<Self, Error> {
+        if isolate_limits == coral_v8::IsolateLimits::defaults() {
+            return Ok(Self::with_compiler(
+                coral_run_executor::testing::LazyTestCompiler::client(),
+            ));
+        }
         let compiler = coral_run_executor::InProcessCompiler::new(isolate_limits)
             .map_err(|error| Error::ProgramRuntimeUnavailable(error.to_string()))?;
         Ok(Self::with_compiler(Arc::new(compiler)))
@@ -212,10 +197,14 @@ impl ProgramEngine for V8ProgramEngine {
             .await
             .map_err(|AnalysisError { index, error }| match sources.get(index) {
                 Some(source) => compile_failure_for_source(error, &source.name()),
-                None => CompileFailure::Failed("compiler_protocol"),
+                None => {
+                    CompileFailure::Unavailable(CompilerUnavailable::Failed("compiler_protocol"))
+                }
             })?;
         if references.len() != sources.len() {
-            return Err(CompileFailure::Failed("compiler_protocol"));
+            return Err(CompileFailure::Unavailable(CompilerUnavailable::Failed(
+                "compiler_protocol",
+            )));
         }
         sources
             .iter()
@@ -297,8 +286,9 @@ fn compile_failure_for_source(error: CompileError, source_name: &str) -> Compile
 fn package_from_compiled(
     compiled: &coral_v8::CompiledProgram,
 ) -> Result<ProgramPackage, CompileFailure> {
-    let diagnostics_json = serde_json::to_string(compiled.diagnostics())
-        .map_err(|_error| CompileFailure::Failed("compiler_diagnostics_encoding"))?;
+    let diagnostics_json = serde_json::to_string(compiled.diagnostics()).map_err(|_error| {
+        CompileFailure::Unavailable(CompilerUnavailable::Failed("compiler_diagnostics_encoding"))
+    })?;
     let profile = compiled.profile();
     Ok(ProgramPackage::new(
         compiled.javascript().to_string(),

@@ -122,6 +122,34 @@ message CreateAgentRequest {
   string request_id = 4;
 }
 
+// Sort order for Workspace Agents.
+enum AgentOrder {
+  // Unspecified; keeps legacy Agent ID byte order for rolling-upgrade callers.
+  AGENT_ORDER_UNSPECIFIED = 0;
+  // Display name A–Z, then Agent ID.
+  AGENT_ORDER_NAME_ASC = 1;
+  // Display name Z–A, then Agent ID.
+  AGENT_ORDER_NAME_DESC = 2;
+  // Blocked first, then Ready; ties break by display name ascending.
+  AGENT_ORDER_STATUS_ASC = 3;
+  // Ready first, then Blocked; ties break by display name ascending.
+  AGENT_ORDER_STATUS_DESC = 4;
+  // Creator name A–Z (named first, then unnamed by email); ties break by Agent name ascending.
+  AGENT_ORDER_CREATOR_ASC = 5;
+  // Creator name Z–A (named first, then unnamed by email); ties break by Agent name ascending.
+  AGENT_ORDER_CREATOR_DESC = 6;
+}
+
+// Filter on an Agent's live readiness at the request's instant.
+enum AgentStatusFilter {
+  // No status filter; include both Ready and Blocked Agents.
+  AGENT_STATUS_FILTER_UNSPECIFIED = 0;
+  // Only Agents with no current access blockers.
+  AGENT_STATUS_FILTER_READY = 1;
+  // Only Agents with at least one current access blocker.
+  AGENT_STATUS_FILTER_BLOCKED = 2;
+}
+
 // Safe bounded listing.
 message ListAgentsRequest {
   // Exact owning Workspace.
@@ -130,6 +158,12 @@ message ListAgentsRequest {
   int32 page_size = 2;
   // Non-authorizing opaque continuation.
   string page_token = 3;
+  // Sort order; unspecified keeps legacy Agent ID order.
+  AgentOrder order_by = 4;
+  // Optional readiness filter; unspecified includes all Agents.
+  AgentStatusFilter status = 5;
+  // Optional case-insensitive substring filter on Agent display name.
+  string query = 6;
 }
 
 // Current Agents, including disabled but excluding deleted Agents.
@@ -138,6 +172,8 @@ message ListAgentsResponse {
   repeated Agent agents = 1;
   // Empty at end.
   string next_page_token = 2;
+  // The order this server applied, or unspecified when legacy ID order ran.
+  AgentOrder applied_order = 3;
 }
 
 // Exact Agent lookup.

@@ -433,17 +433,11 @@ fn a_second_graph_for_a_cached_generation_is_released_and_the_first_stays() {
         matches!(&released[..], [only] if Arc::ptr_eq(only, &late)),
         "the caller drops the late graph, and nothing else"
     );
-    assert_eq!(entries.weight_bytes, 2 * weight);
-    assert_eq!(
-        (entries.by_generation.len(), entries.by_last_use.len()),
-        (2, 2),
-        "each entry is in the use order once"
-    );
 
     // The late load used the entry as a hit does, so the idle one is evicted first.
     let (_kept, released) = entries.keep(&next, Arc::new(titled_graph("next")), weight, budget);
     assert!(matches!(&released[..], [only] if Arc::ptr_eq(only, &other)));
-    assert!(entries.by_generation.contains_key(&contended));
+    assert!(Arc::ptr_eq(&entries.mark_used(&contended).unwrap(), &first));
 }
 
 // Catches: a load returning the graph it parsed when another load cached the

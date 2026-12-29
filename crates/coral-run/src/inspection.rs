@@ -141,11 +141,11 @@ impl RunModule {
     #[must_use]
     pub fn approvals(&self) -> crate::approval::ApprovalModule {
         crate::approval::ApprovalModule::new(
-            self.database.clone(),
-            self.workspaces.clone(),
+            self.shared.database.clone(),
+            self.shared.workspaces.clone(),
             self.wakes.clone(),
         )
-        .with_clock(self.clock.clone())
+        .with_clock(self.shared.clock.clone())
     }
 
     /// Resolves one exact human approval through its owning module.
@@ -198,7 +198,7 @@ impl RunModule {
         id: &RunId,
         inspection: &RunInspection,
     ) -> Result<RunDetail, Error> {
-        let mut tx = self.database.begin_read_snapshot().await?;
+        let mut tx = self.shared.database.begin_read_snapshot().await?;
         let detail = self
             .inspect_run_in_transaction(&mut tx, actor, workspace, id, inspection)
             .await?;
@@ -220,7 +220,7 @@ impl RunModule {
             return Err(Error::InvalidInput("invalid Event page size".into()));
         }
         let run = self.human_run(tx, actor, workspace, id).await?;
-        let now = self.now()?;
+        let now = self.now();
         let mut summary = human_summary(tx, actor, &run, now).await?;
         crate::required_actions::populate_summaries(
             tx,
@@ -292,7 +292,7 @@ impl RunModule {
         id: &RunId,
         sequence: u64,
     ) -> Result<RunEventDetail, Error> {
-        let mut tx = self.database.begin_read_snapshot().await?;
+        let mut tx = self.shared.database.begin_read_snapshot().await?;
         let detail = self
             .inspect_event_in_transaction(&mut tx, actor, workspace, id, sequence)
             .await?;
@@ -333,7 +333,7 @@ impl RunModule {
                 tx, workspace, id, sequence,
             )
             .await?,
-            run: human_summary(tx, actor, &run, self.now()?).await?,
+            run: human_summary(tx, actor, &run, self.now()).await?,
             event,
         })
     }
@@ -346,7 +346,7 @@ impl RunModule {
         workspace: &WorkspaceId,
         id: &InvocationId,
     ) -> Result<InvocationDetail, Error> {
-        let mut tx = self.database.begin_read_snapshot().await?;
+        let mut tx = self.shared.database.begin_read_snapshot().await?;
         let detail = self
             .inspect_invocation_in_transaction(&mut tx, actor, workspace, id)
             .await?;
@@ -367,7 +367,7 @@ impl RunModule {
             .await?
             .ok_or(Error::RunNotFound)?;
         let run = self.human_run(tx, actor, workspace, &run_id).await?;
-        crate::inspection_repository::invocation(tx, &run, id, self.now()?).await
+        crate::inspection_repository::invocation(tx, &run, id, self.now()).await
     }
 }
 async fn human_summary(

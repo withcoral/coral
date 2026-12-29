@@ -4,6 +4,7 @@ import { activityPageFetchKey } from './activity-page-fetch'
 import { SECRET_STORE_PROBLEMS } from './credential-fields.server'
 import { recipeChoiceById } from './provider-recipes/library.server'
 import type { ProviderLogo } from '@/views/providers/types'
+import { toolCounts } from '@/views/tools/catalog'
 import { Code, ConnectError } from '@connectrpc/connect'
 import { data } from 'react-router'
 import {
@@ -34,13 +35,13 @@ import { selectionKey, type SelectionKey } from '@/views/providers/selection'
 import type { ToolCalls } from './activity-summary'
 import { accountLabels } from '@/views/providers/account-labels'
 import { authorizationDiscoveryMessage } from './authorization-discovery'
-import { privateHeaders, type ManagementApi } from './management.server'
+import { collectPages, coralErrorStatus, type ManagementApi } from './management.server'
 import { OPENAPI_DOCUMENT_SIZE_LABEL } from './provider-input-limits'
 
 // A malformed identifier names nothing, so it reads as not found.
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export function uuidOr404(id: string) {
-  if (!UUID.test(id)) throw new Response('Not found', { status: 404, headers: privateHeaders })
+  if (!UUID.test(id)) throw new Response('Not found', { status: 404 })
   return id.toLowerCase()
 }
 export function providerName(workspace: string, id: string) {
@@ -74,15 +75,11 @@ export async function listAllProviders(
   api: Pick<ManagementApi, 'providers'>,
   parent: string,
   signal?: AbortSignal,
-) {
-  const providers: Provider[] = []
-  let pageToken = ''
-  do {
-    const page = await api.providers.listProviders({ parent, pageSize: 100, pageToken }, { signal })
-    providers.push(...page.providers)
-    pageToken = page.nextPageToken
-  } while (pageToken)
-  return providers
+): Promise<Provider[]> {
+  return collectPages(
+    (pageToken) => api.providers.listProviders({ parent, pageSize: 100, pageToken }, { signal }),
+    (page) => page.providers,
+  )
 }
 /**
  * The logo that stands for a provider: Coral's mark for the Built-in Provider, the icon an
@@ -152,19 +149,14 @@ export async function providerLogos(
   return new Map(logos.flatMap(({ provider, icons }) => (icons ? [[provider.name, icons]] : [])))
 }
 
-export async function listAllTools(api: Pick<ManagementApi, 'providers'>, parent: string) {
-  const tools: ProviderTool[] = []
-  let pageToken = ''
-  do {
-    const page = await api.providers.listTools({
-      parent,
-      pageSize: 100,
-      pageToken,
-    })
-    tools.push(...page.tools)
-    pageToken = page.nextPageToken
-  } while (pageToken)
-  return tools
+export async function listAllTools(
+  api: Pick<ManagementApi, 'providers'>,
+  parent: string,
+): Promise<ProviderTool[]> {
+  return collectPages(
+    (pageToken) => api.providers.listTools({ parent, pageSize: 100, pageToken }),
+    (page) => page.tools,
+  )
 }
 export function accountLabel(route: CredentialRoute | undefined): AccountLabel {
   switch (route?.kind) {
@@ -200,10 +192,7 @@ export function routeFromLabel(value: string): CredentialRoute {
     case 'fixed':
       return { kind: CredentialRoute_Kind.FIXED } as CredentialRoute
     default:
-      throw new Response('Invalid sign-in choice', {
-        status: 400,
-        headers: privateHeaders,
-      })
+      throw new Response('Invalid sign-in choice', { status: 400 })
   }
 }
 
@@ -306,20 +295,21 @@ export async function toolDetail(
 // Coral bounds a page of tools with their decisions to this many.
 const TOOL_ACCESS_PAGE_SIZE = 1000
 
-/** Every tool of a provider with its decision. The page groups and filters them all. */
-export async function listAllToolAccess(api: Pick<ManagementApi, 'policies'>, parent: string) {
-  const tools: ToolAccess[] = []
-  let pageToken = ''
-  do {
-    const page = await api.policies.listToolAccess({
-      parent,
-      pageSize: TOOL_ACCESS_PAGE_SIZE,
-      pageToken,
-    })
-    tools.push(...page.tools)
-    pageToken = page.nextPageToken
-  } while (pageToken)
-  return tools
+/** Every tool of a provider with its decision. The page groups and filters them all.
+ * `signal` ends the whole read, every page of it. */
+export async function listAllToolAccess(
+  api: Pick<ManagementApi, 'policies'>,
+  parent: string,
+  signal?: AbortSignal,
+): Promise<ToolAccess[]> {
+  return collectPages(
+    (pageToken) =>
+      api.policies.listToolAccess(
+        { parent, pageSize: TOOL_ACCESS_PAGE_SIZE, pageToken },
+        { signal },
+      ),
+    (page) => page.tools,
+  )
 }
 
 function enabled(state: ProviderState) {
@@ -335,12 +325,12 @@ function enabled(state: ProviderState) {
 
 // Each kind of indexing error, never its message, which can hold internal detail.
 const searchIndexFailureReasons: Partial<Record<SearchIndexFailureReason, string>> = {
-  [SearchIndexFailureReason.INVALID_ENTRY]: 'One of the tools cannot become a search entry.',
+  [SearchIndexFailureReason.INVALID_ENTRY]: "One of the tools couldn't be indexed for search.",
   [SearchIndexFailureReason.TIMED_OUT]: 'Indexing took too long.',
-  [SearchIndexFailureReason.CLOCK]: 'The server clock is wrong.',
-  [SearchIndexFailureReason.CORRUPT]: 'The search index is damaged.',
-  [SearchIndexFailureReason.PROVIDER]: "Search cannot read the provider's tools.",
-  [SearchIndexFailureReason.DATABASE]: 'Search cannot use its database.',
+  [SearchIndexFailureReason.CLOCK]: 'The server clock is out of sync. Contact your administrator.',
+  [SearchIndexFailureReason.CORRUPT]: 'The search index needs repair. Contact your administrator.',
+  [SearchIndexFailureReason.PROVIDER]: "Couldn't read this provider's tools for search.",
+  [SearchIndexFailureReason.DATABASE]: 'Search is temporarily unavailable.',
 }
 
 /** Whether search can find the provider's tools; null when it can, or Coral sent no state. */
@@ -352,26 +342,39 @@ export function searchIndexView(provider: Provider): SearchIndexView | null {
       return {
         state: 'failed',
         reason:
-          searchIndexFailureReasons[provider.searchIndexFailureReason] ?? 'No reason recorded.',
+          searchIndexFailureReasons[provider.searchIndexFailureReason] ??
+          "Couldn't index this provider for search.",
       }
     default:
       return null
   }
 }
 
-export async function providerView(
-  api: ManagementApi,
+/**
+ * A provider's group of the Tools page without its tools: the page shows it
+ * at once, and reads its tools apart with `providerTools`.
+ */
+export function providerHeader(
   provider: Provider,
   workspacePath: string,
   /** Your own account's state for each separate-account provider, by provider name. */
   personalAccounts: ReadonlyMap<string, PersonalAccountState>,
-): Promise<ProviderView> {
+): ProviderView {
   return {
-    ...groupView(provider, (await listAllToolAccess(api, provider.name)).map(toolView)),
+    ...groupView(provider, []),
     kind: provider.builtin ? 'coral' : 'added',
     path: providerPath(workspacePath, provider.name),
     personalAccountAction: personalAccountAction(provider, personalAccounts),
   }
+}
+
+/** Every tool of the provider with this resource name, as the Tools page lists them. */
+export async function providerTools(
+  api: Pick<ManagementApi, 'policies'>,
+  provider: string,
+  signal?: AbortSignal,
+) {
+  return (await listAllToolAccess(api, provider, signal)).map(toolView)
 }
 
 /**
@@ -391,8 +394,7 @@ export function groupView(
     account: accountLabel(provider.credentialRoute),
     blockers: provider.blockers.map(blockerLabel),
     searchIndex: searchIndexView(provider),
-    readyCount: tools.filter((tool) => tool.available).length,
-    totalCount: tools.length,
+    ...toolCounts(tools),
     etag: provider.etag,
     enabled: enabled(provider.state),
     tools,
@@ -445,47 +447,39 @@ export function providerSettingsView(
 }
 
 const reasons: Record<string, string> = {
-  ETAG_MISMATCH: 'This provider changed. Reload the page. Review the changes before you try again.',
+  ETAG_MISMATCH:
+    'Someone else updated this provider. Reload the page to see the latest changes before trying again.',
   PROVIDER_CHANGED:
-    'This provider changed. Reload the page. Review the changes before you try again.',
-  NAMESPACE_IN_USE: 'This program name is in use in this workspace. Select a different name.',
+    'Someone else updated this provider. Reload the page to see the latest changes before trying again.',
+  NAMESPACE_IN_USE: 'This program name is in use in this workspace. Choose a different name.',
   ACCOUNT_REQUIRED: 'This choice needs an account. Sign in first.',
-  WORKSPACE_ARCHIVED: 'This workspace is archived. Restore it before you make changes.',
-  INVALID_LIFECYCLE_STATE: 'The provider is already in that state. Reload the page.',
-  BUILTIN_PROVIDER_MANAGED:
-    'You cannot make this change to a provider Coral manages. Reload the page.',
-  SUB_AGENT_CONSENT_REQUIRED: 'The sub-agent is blocked. Turn it on separately.',
-  REQUEST_ID_CONFLICT:
-    'Coral used this request for a different change. Reload the page. Start the change again.',
-  SETUP_CONSUMED: 'This setup is complete. Start again to continue.',
+  WORKSPACE_ARCHIVED: 'This workspace is archived. To make changes, restore it first.',
+  INVALID_LIFECYCLE_STATE: 'This provider is already in that state. Reload the page.',
+  BUILTIN_PROVIDER_MANAGED: "Built-in providers can't be changed this way. Reload the page.",
+  SUB_AGENT_CONSENT_REQUIRED: 'The sub-agent is blocked. Turn it on individually.',
+  REQUEST_ID_CONFLICT: 'This request expired or was already used. Reload the page and try again.',
+  SETUP_CONSUMED: 'Already completed. Start again to continue.',
   CONSENT_DESTINATION_REJECTED:
-    'Coral cannot open this sign-in address. Use HTTPS or a local or private HTTP address.',
+    "Couldn't open this sign-in address. Use an HTTPS address or a local or private HTTP address.",
   // One message for both a configured denial and the fixed blocklist: the
   // rejection names neither, and the copy must not reveal the address class.
   OUTBOUND_DESTINATION_REJECTED:
-    "Coral's outbound settings do not allow this address. Check the deployment's outbound settings before you try again.",
-  SETUP_NOT_READY: 'Complete the previous steps before you add or update the provider.',
-  SETUP_NOT_APPLICABLE: 'That step does not apply now. Reload the page.',
-  INPUT_UNAVAILABLE: 'Coral could not reach this address. Check it and try again.',
-  OPENAPI_DOCUMENT_TOO_LARGE: `This OpenAPI document is larger than ${OPENAPI_DOCUMENT_SIZE_LABEL}. Select a smaller document.`,
-  OPENAPI_DOCUMENT_NOT_TEXT: 'This document is not text. Select a JSON or YAML OpenAPI document.',
+    'This address is blocked by your network settings. Check your outbound access rules and try again.',
+  SETUP_NOT_READY: 'To finish setting up this provider, complete the previous steps first.',
+  SETUP_NOT_APPLICABLE: "That step doesn't apply right now. Reload the page.",
+  INPUT_UNAVAILABLE: "Couldn't reach this address. Check the URL and try again.",
+  OPENAPI_DOCUMENT_TOO_LARGE: `This OpenAPI document is larger than ${OPENAPI_DOCUMENT_SIZE_LABEL}. Choose a smaller document.`,
+  OPENAPI_DOCUMENT_NOT_TEXT:
+    "This file isn't readable text. Choose a JSON or YAML OpenAPI document.",
   CLIENT_BOOTSTRAP_UNAVAILABLE:
-    'This server needs an OAuth client ID. Register Coral with the server to get one.',
+    'This server requires a client ID. To get one, register Coral with the server.',
   CLIENT_METADATA_NOT_PUBLIC:
-    "Coral cannot confirm that this server can read Coral's client metadata document. The document address resolves to a non-public address on Coral's host. Enter a client ID. If you run Coral, you can also publish the document on a public address. Or set the MCP client bootstrap policy to prefer the document.",
+    "Couldn't set up this server automatically because Coral isn't publicly reachable. Enter a client ID, or ask your administrator to expose Coral publicly.",
   CLIENT_METADATA_UNRESOLVED:
-    "Coral cannot confirm that this server can read Coral's client metadata document. Coral's host could not resolve the document address. Enter a client ID. If you run Coral, check the document address. Or set the MCP client bootstrap policy to prefer the document.",
-  INVALID_PROVIDER_INPUT: 'Coral cannot use this document. Check the fields.',
+    "Couldn't set up this server automatically because Coral's address couldn't be reached. Enter a client ID, or ask your administrator to check the server address.",
+  INVALID_PROVIDER_INPUT:
+    "Couldn't read this document. Check that the file is valid and try again.",
   ...SECRET_STORE_PROBLEMS,
-}
-const statuses: Partial<Record<Code, number>> = {
-  [Code.Unauthenticated]: 401,
-  [Code.PermissionDenied]: 403,
-  [Code.NotFound]: 404,
-  [Code.InvalidArgument]: 400,
-  [Code.FailedPrecondition]: 409,
-  [Code.AlreadyExists]: 409,
-  [Code.Aborted]: 409,
 }
 const DISCOVERY_PREFIX = 'AUTHORIZATION_DISCOVERY_'
 function failureReason(code: string): string | undefined {
@@ -494,31 +488,21 @@ function failureReason(code: string): string | undefined {
   return (
     authorizationDiscoveryMessage(discovery.toLowerCase()) ??
     reasons[discovery] ??
-    "Coral does not support this server's sign-in requirements."
+    "This server's sign-in method isn't supported."
   )
 }
+const providerStatusMessages: Record<number, string> = {
+  401: 'Sign in again to continue.',
+  403: "You don't have permission for this action.",
+  404: "Couldn't find this provider. Reload the page.",
+  429: 'Too many requests. Wait a moment and try again.',
+  503: "Couldn't confirm whether your change went through. Reload the page to check before trying again.",
+}
 /** Maps a failed Provider mutation to one safe sentence and a status the form can show. */
-export function providerFailure(error: unknown, tool = 'Coral could not apply this change. ') {
-  if (error instanceof Response) throw error
-  if (!(error instanceof ConnectError)) console.error('Unexpected failure in a Reef action:', error)
-  const status = error instanceof ConnectError ? (statuses[error.code] ?? 503) : 503
+export function providerFailure(error: unknown, tool = "Couldn't save your changes. ") {
+  const status = coralErrorStatus(error, { logDefect: 'Unexpected failure in a Reef action:' })
   const reason = error instanceof ConnectError ? failureReason(error.rawMessage) : undefined
   const message =
-    reason ??
-    (status === 503
-      ? 'Reload the page to check whether Coral applied the change before you submit it again.'
-      : status === 401
-        ? 'Sign in again to continue.'
-        : status === 403
-          ? 'You do not have permission for this action.'
-          : status === 404
-            ? 'Coral cannot find this item. Reload the page.'
-            : 'Check the form fields. Correct any errors before you try again.')
-  return data(
-    {
-      error: reason ? message : `${tool}${message}`,
-      credential: null,
-    },
-    { status, headers: privateHeaders },
-  )
+    reason ?? providerStatusMessages[status] ?? 'Fix the highlighted fields and try again.'
+  return data({ error: reason ? message : `${tool}${message}` }, { status })
 }

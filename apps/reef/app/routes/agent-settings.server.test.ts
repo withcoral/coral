@@ -138,7 +138,7 @@ const saves: {
       agent: expect.objectContaining({ name: agentResource, state: AgentState.ENABLED }),
       updateMask: expect.objectContaining({ paths: ['state'] }),
     },
-    message: 'Agent enabled. Other access restrictions still apply.',
+    message: 'Agent enabled.',
   },
   {
     fields: { intent: 'registrationState', enabled: 'false' },
@@ -147,7 +147,7 @@ const saves: {
       registration: expect.objectContaining({ name: registration, etag: 'etag', enabled: false }),
       updateMask: expect.objectContaining({ paths: ['enabled'] }),
     },
-    message: 'API access saved. Other access restrictions still apply.',
+    message: 'API access saved.',
   },
   {
     fields: { intent: 'expiration', expiration: '2030-01-01T00:00:00' },
@@ -159,7 +159,7 @@ const saves: {
       }),
       updateMask: expect.objectContaining({ paths: ['expire_time'] }),
     },
-    message: 'Expiration date saved. Other access restrictions still apply.',
+    message: 'Expiration date saved.',
   },
   {
     fields: { intent: 'expiration', expiration: '' },
@@ -168,7 +168,7 @@ const saves: {
       registration: expect.not.objectContaining({ expireTime: expect.anything() }),
       updateMask: expect.objectContaining({ paths: ['expire_time'] }),
     },
-    message: 'Expiration date saved. Other access restrictions still apply.',
+    message: 'Expiration date saved.',
   },
 ]
 it.each(saves)(
@@ -219,6 +219,6 @@ it('keeps a refused change on the page with its reason', async () => {
   })
   const result = await post({ intent: 'agentState', state: 'disabled' })
   expect(result).toMatchObject({
-    data: { error: expect.stringMatching(/^Coral could not enable or disable the agent\. /) },
+    data: { error: expect.stringMatching(/^Couldn't update the agent status\. /) },
   })
 })

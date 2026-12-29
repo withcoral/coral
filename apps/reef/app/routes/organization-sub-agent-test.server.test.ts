@@ -105,7 +105,6 @@ it.each([
   reply = from
   const response = await post()
   expect(response.headers.get('Content-Type')).toBe('text/plain; charset=utf-8')
-  expect(response.headers.get('Cache-Control')).toBe('private, no-store')
   expect(JSON.parse(await response.text())).toEqual(expected)
 })
 
@@ -130,13 +129,13 @@ it.each([
     new ConnectError('permission denied', Code.PermissionDenied),
     {},
     403,
-    { outcome: 'failed', message: 'You do not have permission for this action.' },
+    { outcome: 'failed', message: "You don't have permission for this action." },
   ],
   [
     new ConnectError('late', Code.DeadlineExceeded),
     {},
     503,
-    { outcome: 'failed', message: 'Coral is not available.' },
+    { outcome: 'failed', message: 'Coral is temporarily unavailable. Try again in a moment.' },
   ],
 ])('says what was refused', async (refusal, fields, status, expected) => {
   refuse = refusal

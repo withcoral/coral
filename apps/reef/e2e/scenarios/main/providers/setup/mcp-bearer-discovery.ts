@@ -107,9 +107,9 @@ export async function bearerDiscovery(context: TestContext) {
         await page.goto(`/${provider}/accounts`)
         await page.getByRole('heading', { name: 'Shared account', exact: true }).waitFor()
         await page
-          .getByText('Upstream account name and identity are unavailable.', { exact: true })
+          .getByText("The provider doesn't share the account name or email.", { exact: true })
           .waitFor()
-        await page.getByText('Configured by Coral user:', { exact: false }).waitFor()
+        await page.getByText('Connected by:', { exact: false }).waitFor()
         expect(await page.getByRole('group', { name: /^Account / }).count()).toBe(1)
         expect(
           await page

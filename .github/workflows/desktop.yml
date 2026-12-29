@@ -81,7 +81,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Packages only: nothing installs or drives the macOS app.
+  # Check the development signature and package without launching the macOS app.
   package-macos:
     name: macOS package
     needs: check
@@ -102,6 +102,8 @@ jobs:
       - uses: ./.github/actions/npm-install
         with:
           packages: apps/desktop apps/reef
+      - name: Verify the development app signature
+        run: npm test --prefix apps/desktop -- scripts/dev-electron.test.mjs
       - name: Validate macOS entitlements
         run: plutil -lint apps/desktop/resources/entitlements.*.plist
       - name: Stage an arm64 release runtime and Desktop's Reef bundle

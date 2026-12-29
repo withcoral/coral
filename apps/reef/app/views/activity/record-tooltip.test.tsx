@@ -50,7 +50,7 @@ describe('Activity record tooltip', () => {
 
   it('qualifies the recorded start, not the missing end, with its time zone', () => {
     render(<RecordTooltip row={traceTask({ endedAt: null })} />)
-    expect(value('When')).toHaveTextContent('2026-09-18 · 14:00:00 UTC · No recorded end')
+    expect(value('When')).toHaveTextContent('2026-09-18 · 14:00:00 UTC · End time unknown')
     expect(value('When').querySelectorAll('time')).toHaveLength(1)
   })
 
@@ -71,7 +71,8 @@ describe('Activity record tooltip', () => {
         parents={[run, task]}
       />,
     )
-    expect(screen.getByText('Point event')).toBeInTheDocument()
+    expect(screen.getByText('Event')).toBeInTheDocument()
+    expect(screen.getByText('Recorded')).toBeInTheDocument()
     expect(value('Occurred')).toHaveTextContent('14:00:02.500 UTC')
     expect(screen.queryByText('Duration')).not.toBeInTheDocument()
     expect(screen.queryByText('Ended')).not.toBeInTheDocument()

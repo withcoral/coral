@@ -33,12 +33,32 @@ message OrganizationWorkspace {
   repeated WorkspaceOwner owners = 5;
 }
 
+// Sort order for Organization Workspaces.
+enum OrganizationWorkspaceOrder {
+  // Unspecified; keeps legacy Workspace ID byte order for rolling-upgrade callers.
+  ORGANIZATION_WORKSPACE_ORDER_UNSPECIFIED = 0;
+  // Display name A–Z, then Workspace ID.
+  ORGANIZATION_WORKSPACE_ORDER_NAME_ASC = 1;
+  // Display name Z–A, then Workspace ID.
+  ORGANIZATION_WORKSPACE_ORDER_NAME_DESC = 2;
+  // Active first, then Archived; ties break by display name ascending.
+  ORGANIZATION_WORKSPACE_ORDER_STATE_ASC = 3;
+  // Archived first, then Active; ties break by display name ascending.
+  ORGANIZATION_WORKSPACE_ORDER_STATE_DESC = 4;
+}
+
 // Owner-only page request.
 message ListOrganizationWorkspacesRequest {
   // Zero defaults to 30; maximum 100.
   int32 page_size = 1;
   // Non-authorizing opaque continuation.
   string page_token = 2;
+  // Sort order; unspecified keeps legacy Workspace ID order.
+  OrganizationWorkspaceOrder order_by = 3;
+  // Optional Workspace state filter; unspecified includes active and archived.
+  WorkspaceState state = 4;
+  // Optional case-insensitive substring filter on Workspace display name or Owner name/email.
+  string query = 5;
 }
 
 // One page of Workspaces.
@@ -47,6 +67,8 @@ message ListOrganizationWorkspacesResponse {
   repeated OrganizationWorkspace workspaces = 1;
   // Empty at end.
   string next_page_token = 2;
+  // The order this server applied, or unspecified when legacy ID order ran.
+  OrganizationWorkspaceOrder applied_order = 3;
 }
 
 // Owner assignment. A current Member is promoted; a current Owner is unchanged.

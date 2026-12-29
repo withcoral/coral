@@ -17,7 +17,7 @@ function render() {
     />,
     {
       entry: '/workspaces/old/activity',
-      routes: [{ path: workspace.path, action: () => ({ error: refused, credential: null }) }],
+      routes: [{ path: workspace.path, action: () => ({ error: refused }) }],
     },
   )
 }

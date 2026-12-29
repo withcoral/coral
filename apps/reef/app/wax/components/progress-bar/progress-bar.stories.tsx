@@ -7,7 +7,7 @@ const meta = {
   tags: ['autodocs'],
   title: 'Wax/ProgressBar',
   args: {
-    label: 'Included executions used',
+    label: 'Included runs used',
     max: 25000,
     value: 12500,
   },

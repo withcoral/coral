@@ -432,7 +432,7 @@ impl RunModule {
             return Err(Error::InvalidInput("invalid summary window".into()));
         }
         Ok(SummaryWindow {
-            since: self.now()?.saturating_sub(i64::from(days) * NANOS_PER_DAY),
+            since: self.now().saturating_sub(i64::from(days) * NANOS_PER_DAY),
             days,
         })
     }

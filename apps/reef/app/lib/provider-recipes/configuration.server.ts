@@ -10,6 +10,7 @@ import type {
   CredentialBindingValue,
   RecipeConfigurationView,
   RecipeInputView,
+  RecipeOAuthClientView,
   RecipeServerView,
   SetupView,
 } from '@/views/providers/types'
@@ -63,19 +64,17 @@ export function recipeConfiguration(
     console.warn(
       `Provider recipe ${recipe.id} does not fully fit this setup:\n  ${skipped.join('\n  ')}`,
     )
-  const generator =
-    option?.method === 'oauth_discovery' ? option.client_config_hint_generator : undefined
+  const clientConfigHintMarkdown = clientHintMarkdown(
+    option,
+    mapped.values.authorizationUrl || review.values?.authorizationUrl,
+    hintContext,
+  )
   return {
     id: recipe.id,
     inputs: inputsUsedBy(recipe, mapped),
     suggestedMethods: suggestedMethods(recipe, review),
     ...mapped,
-    ...(generator && {
-      clientConfigHintMarkdown: CLIENT_CONFIG_HINT_GENERATORS[generator]({
-        ...hintContext,
-        signInUrl: review.values?.authorizationUrl,
-      }),
-    }),
+    ...(clientConfigHintMarkdown && { clientConfigHintMarkdown }),
   }
 }
 
@@ -108,16 +107,81 @@ function recipeMethod(option: RecipeAuthenticationOption): CredentialMethod {
   }
 }
 
+const hasInputReference = new RegExp(inputReference.source)
+
+function isOAuthOption(
+  option: RecipeAuthenticationOption | undefined,
+): option is Extract<
+  RecipeAuthenticationOption,
+  { method: 'oauth_authorization_code' | 'oauth_device_code' | 'oauth_discovery' }
+> {
+  return (
+    option?.method === 'oauth_authorization_code' ||
+    option?.method === 'oauth_device_code' ||
+    option?.method === 'oauth_discovery'
+  )
+}
+
+function clientHintMarkdown(
+  option: RecipeAuthenticationOption | undefined,
+  signInUrl: string | undefined,
+  hintContext: ClientConfigHintContext,
+) {
+  if (!isOAuthOption(option) || !option.client_config_hint_generator) return undefined
+  return CLIENT_CONFIG_HINT_GENERATORS[option.client_config_hint_generator]({
+    ...hintContext,
+    signInUrl,
+  })
+}
+
+function optionForMethod(recipe: Recipe, method: CredentialMethod | null) {
+  if (!method) return undefined
+  const { options = {}, default: preferred } = recipe.authentication ?? {}
+  const matching = Object.entries(options).filter(([, option]) => recipeMethod(option) === method)
+  const [, option] = matching.find(([name]) => name === preferred) ?? matching[0] ?? []
+  return option
+}
+
 /**
  * Where the recipe says to find the credentials for `method`; null when it names
  * nowhere. Of several options for the method, the recipe's default answers.
  */
 export function recipeDocumentationUrl(recipe: Recipe, method: CredentialMethod | null) {
-  if (!method) return null
-  const { options = {}, default: preferred } = recipe.authentication ?? {}
-  const matching = Object.entries(options).filter(([, option]) => recipeMethod(option) === method)
-  const [, option] = matching.find(([name]) => name === preferred) ?? matching[0] ?? []
-  return option?.documentation_url ?? null
+  return optionForMethod(recipe, method)?.documentation_url ?? null
+}
+
+/**
+ * What the recipe says about its OAuth application for `setup`: the fixed client ID
+ * it pre-fills (never a user-entered template) and its client hint. Kept after the
+ * first configuration is confirmed so sign-in and a revisited configuration still see it.
+ */
+export function recipeOAuthClient(
+  recipe: Recipe,
+  setup: SetupView,
+  hintContext: ClientConfigHintContext,
+): RecipeOAuthClientView | null {
+  const confirmedMethod = setup.configuration?.confirmed ? setup.credentialMethod : null
+  const option =
+    confirmedMethod === 'oauth' || confirmedMethod === 'device'
+      ? optionForMethod(recipe, confirmedMethod)
+      : chosenOption(recipe, [])
+  if (!isOAuthOption(option)) return null
+  const rawClientId = option.client.id
+  const defaultClientId =
+    rawClientId && !hasInputReference.test(rawClientId) ? rawClientId : undefined
+  const signInUrl =
+    setup.configuration?.values?.authorizationUrl ||
+    (option.method === 'oauth_authorization_code'
+      ? option.authorization_url
+      : option.method === 'oauth_device_code'
+        ? option.device_authorization_url
+        : undefined)
+  const hintMarkdown = clientHintMarkdown(option, signInUrl, hintContext)
+  if (!defaultClientId && !hintMarkdown) return null
+  return {
+    ...(defaultClientId && { defaultClientId }),
+    ...(hintMarkdown && { hintMarkdown }),
+  }
 }
 
 /** One option pre-fills itself; of several, only the recipe's default does. */

@@ -152,6 +152,108 @@ test('publishes the reviewed content with the chosen policy, then closes', async
   })
 })
 
+/** The formatted-view button once Prettier has answered and enabled it. */
+const formattedButton = async () => {
+  const button = await screen.findByRole('button', { name: 'Show formatted view' })
+  await waitFor(() => expect(button).toBeEnabled())
+  return button
+}
+const sourcePanel = () => screen.getByRole('tabpanel', { name: 'Source' })
+const changes = () => within(sourcePanel()).getByRole('group', { name: 'Source changes' })
+const ONE_LINE = 'const t=1;export default async function f(){return t}'
+
+// Catches: a review that opens on code the owner does not publish, a formatted
+// view that goes unlabelled, a claim that only formatting changed, or a publish
+// of the formatted text instead of the exact reviewed source.
+test('opens on the original source, shows a labelled formatted view, and publishes the original', async () => {
+  const { posted } = open({ reviews: [review({ source: ONE_LINE })] })
+  await publishable()
+  expect(sourcePanel()).toHaveTextContent(ONE_LINE)
+  expect(screen.queryByText(/^Showing formatted code/)).toBeNull()
+  await user.click(await formattedButton())
+  expect(
+    within(sourcePanel()).getByText(
+      'Showing formatted code. Publishing saves the original source.',
+    ),
+  ).toBeVisible()
+  expect(sourcePanel()).toHaveTextContent('const t = 1;')
+  await user.click(await publishable())
+  await waitFor(() => expect(posted).toHaveLength(1))
+  expect(JSON.parse(posted[0]!.get('reviewed') as string).source).toBe(ONE_LINE)
+})
+
+// Catches: a restore that cannot show formatted changes when only the revision it replaces
+// needs formatting, or that says only formatting changed.
+test('a restore formats the changes when only the replaced revision needs it, and posts the exact source', async () => {
+  const previous = { ...published(2), source: 'const t=1;export default t' }
+  const source = 'const t = 1;\nexport default t;\n'
+  const { posted } = open({
+    reviews: [
+      review({ origin: { kind: 'restore', revision: 1 }, path: 'mail.remind', source, previous }),
+    ],
+    props: { origin: { kind: 'restore', revision: 1 }, path: 'mail.remind' },
+  })
+  await publishable()
+  await user.click(await formattedButton())
+  expect(
+    within(sourcePanel()).getByText(
+      'Formatted versions match. To see exact differences, turn off formatted view.',
+    ),
+  ).toBeVisible()
+  expect(screen.queryByText(/only the formatting/i)).toBeNull()
+  await user.click(await publishable())
+  await waitFor(() => expect(posted).toHaveLength(1))
+  expect(JSON.parse(posted[0]!.get('reviewed') as string).source).toBe(source)
+})
+
+// Catches: a formatted-view button for source Prettier cannot parse or leaves as written.
+test.each([
+  ['cannot parse', 'const x = {{{'],
+  ['already formats', 'export default 1;\n'],
+])('offers no formatted view for a source Prettier %s', async (_, source) => {
+  open({ reviews: [review({ source })] })
+  await publishable()
+  // The button waits disabled while Prettier works, then goes.
+  await waitFor(() =>
+    expect(screen.queryByRole('button', { name: 'Show formatted view' })).toBeNull(),
+  )
+  expect(sourcePanel()).toHaveTextContent(source.trim())
+})
+
+// Catches: a formatted choice or a Full view that outlives the revision it was made on, so a
+// retry after another owner's publish opens formatted, or not on Changes, though only the revision moved.
+test('a review of another revision with the same text opens on the exact Changes again', async () => {
+  const refusal = 'Another owner published this shared tool first. Review the changes again.'
+  const first = { ...published(1), source: 'const u=2' }
+  const { reviewed } = open({
+    reviews: [
+      review({ source: ONE_LINE, previous: first }),
+      review({ source: ONE_LINE, previous: { ...first, revision: 2 } }),
+    ],
+    publish: async () => data({ error: refusal }, { status: 409 }),
+  })
+  await user.click(await formattedButton())
+  await user.click(screen.getByRole('radio', { name: 'Full' }))
+  await user.click(await publishable())
+  await waitFor(() => expect(reviewed).toHaveLength(2))
+  expect(await screen.findByText(refusal)).toBeVisible()
+  expect(await screen.findByRole('radio', { name: 'Changes from revision 2' })).toBeChecked()
+  expect(screen.queryByText(/^Showing formatted code/)).toBeNull()
+  expect(await formattedButton()).toHaveAttribute('aria-pressed', 'false')
+})
+
+// Catches: Changes that compare the originals while the formatted view shows, so a formatted
+// line never appears in the diff.
+test('the formatted Changes show the formatted lines', async () => {
+  const previous = { ...published(1), source: 'const t=1' }
+  open({ reviews: [review({ source: ONE_LINE, previous })] })
+  await publishable()
+  expect(changes()).toHaveTextContent(ONE_LINE)
+  await user.click(await formattedButton())
+  expect(changes()).toHaveTextContent('const t = 1;')
+  expect(changes()).not.toHaveTextContent(ONE_LINE)
+})
+
 // Catches: a refused publish that closes the dialog or hides the reason, or
 // a dialog that still offers the stale review, so the next publish would be
 // refused again or would replace a revision the owner never saw.
@@ -173,7 +275,7 @@ test('warns that each caller needs the private tools the source calls', async ()
   await publishable()
   expect(
     screen.getByText(
-      'Each caller runs their own coral.private.contacts.find, coral.private.contacts.list. A program that calls this shared tool fails for a caller who has none.',
+      "Uses each person's own coral.private.contacts.find, coral.private.contacts.list. Programs will fail for anyone without it.",
     ),
   ).toBeVisible()
 })
@@ -181,20 +283,20 @@ test('warns that each caller needs the private tools the source calls', async ()
 test('says nothing of private tools when the source calls none', async () => {
   open({ reviews: [review()] })
   await publishable()
-  expect(screen.queryByText(/Each caller runs their own/)).toBeNull()
+  expect(screen.queryByText(/Uses each person's own/)).toBeNull()
 })
 
 test('after a refused publish, says why and reviews again', async () => {
   const refusal = 'Another owner published this shared tool first. Review the changes again.'
   const { reviewed, posted, onOpenChange } = open({
     reviews: [review(), review({ previous: published(1) })],
-    publish: async () => data({ error: refusal, credential: null }, { status: 409 }),
+    publish: async () => data({ error: refusal }, { status: 409 }),
   })
   await user.click(await publishable())
 
   expect(await screen.findByText(refusal)).toBeVisible()
   // The second review shows the other owner's revision as the one to replace.
-  expect(await screen.findByText(/replaces revision 1, published by Ada on/)).toBeVisible()
+  expect(await screen.findByText(/Replaces revision 1 \(by Ada on/)).toBeVisible()
   expect(reviewed).toHaveLength(2)
   expect(posted[0]!.get('expectedRevision')).toBe('0')
   expect(onOpenChange).not.toHaveBeenCalled()
@@ -221,7 +323,7 @@ test('reviews the path the owner enters before it publishes there', async () => 
   expect(path).toHaveValue('people.remind')
   await publishable()
   // A new shared tool needs no word on what is at its path.
-  expect(screen.queryByText(/This publish/)).toBeNull()
+  expect(screen.queryByText(/Replaces revision/)).toBeNull()
 
   // Enter reviews the path at once. The field drops the root a pasted call path starts with.
   await user.clear(path)
@@ -236,7 +338,7 @@ test('reviews the path the owner enters before it publishes there', async () => 
 
   // A pause in typing reviews the path, once for all the keys typed before it.
   await user.type(path, '.remind')
-  expect(await screen.findByText(/replaces revision 2, published by Ada on/)).toBeVisible()
+  expect(await screen.findByText(/Replaces revision 2 \(by Ada on/)).toBeVisible()
   await user.click(await publishable())
   await waitFor(() => expect(posted).toHaveLength(1))
   expect(reviewed.map((query) => query.get('path'))).toEqual([

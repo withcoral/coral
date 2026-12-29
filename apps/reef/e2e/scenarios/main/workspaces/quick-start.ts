@@ -33,13 +33,13 @@ export async function workspaceQuickStart(context: TestContext) {
         .getByRole('main')
         .getByRole('button', { name: 'Add provider', exact: true })
         .click()
-      await page.getByRole('dialog', { name: 'Add a provider', exact: true }).waitFor()
+      await page.getByRole('dialog', { name: 'Add provider', exact: true }).waitFor()
       await page.keyboard.press('Escape')
       await page.getByRole('dialog').waitFor({ state: 'detached' })
     })
     await step('Copy prompt copies the live workspace into the prompt', async () => {
       const card = page.getByRole('region', { name: 'Connect your MCP client', exact: true })
-      await card.getByRole('tab', { name: 'Ask your agent', exact: true }).click()
+      await card.getByRole('tab', { name: 'Ask your AI assistant', exact: true }).click()
       const copied = await copiedBy(
         page,
         card.getByRole('button', { name: 'Copy prompt', exact: true }),

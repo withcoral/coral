@@ -6,10 +6,10 @@ import { workspaceSwitcher } from './sidebar.ts'
 export const sidebarNav = (page: Page): Locator =>
   page.getByRole('navigation', { name: 'Coral', exact: true })
 
-/** Opens the organization's settings from the account menu and shows one of their sections. */
+/** Opens the settings from the account menu and shows one of their sections. */
 export async function openSettings(
   page: Page,
-  section: 'Members' | 'Workspaces' | 'Secret stores' | 'Usage data',
+  section: 'Preferences' | 'Members' | 'Workspaces' | 'Secret stores' | 'Usage data',
 ) {
   await page.getByRole('button', { name: /^Open account menu for / }).click()
   await page.getByRole('menuitem', { name: 'Settings', exact: true }).click()
