@@ -162,8 +162,8 @@ pub(super) fn validate_id_token(
     now: UnixNanos,
 ) -> Result<ValidatedOidcIdentity, TokenRejection> {
     let claims = verified_jwt_claims(
-        &provider.issuer,
-        &provider.client_id,
+        &provider.core.issuer,
+        &provider.core.client_id,
         token,
         advertised_algorithms,
         jwks,
@@ -181,13 +181,13 @@ pub(super) fn validate_access_token_admission(
     jwks: &JwkSet,
     now: UnixNanos,
 ) -> Result<(), TokenRejection> {
-    let Some(policy) = &provider.access_token else {
+    let Some(policy) = &provider.core.access_token else {
         return Ok(());
     };
     // This is an explicit RS256 JWT profile, not an assumption that arbitrary
     // OAuth access tokens are JWTs or share ID-token signing algorithms.
     let claims = verified_jwt_claims(
-        &provider.issuer,
+        &provider.core.issuer,
         &policy.audience,
         token.ok_or(TokenRejection::Missing)?,
         &["RS256".to_string()],
@@ -353,7 +353,7 @@ fn validate_claims(
 ) -> Result<ValidatedOidcIdentity, TokenRejection> {
     let claims = claims.as_object().ok_or(TokenRejection::Malformed)?;
     validate_token_times(claims, now)?;
-    if claims.get("iss").and_then(Value::as_str) != Some(provider.issuer.as_str()) {
+    if claims.get("iss").and_then(Value::as_str) != Some(provider.core.issuer.as_str()) {
         return Err(TokenRejection::Issuer);
     }
     if claims.get("nonce").and_then(Value::as_str) != Some(expected_nonce) {
@@ -371,8 +371,8 @@ fn validate_claims(
     {
         return Err(TokenRejection::Subject);
     }
-    validate_audience(claims, &provider.client_id)?;
-    for (claim, expected) in &provider.required_claims {
+    validate_audience(claims, &provider.core.client_id)?;
+    for (claim, expected) in &provider.core.required_claims {
         if !claims
             .get(claim)
             .is_some_and(|actual| required_claim_matches(actual, expected))
@@ -380,7 +380,7 @@ fn validate_claims(
             return Err(TokenRejection::RequiredClaim);
         }
     }
-    let display_name = match claims.get(&provider.display_name_claim) {
+    let display_name = match claims.get(&provider.core.display_name_claim) {
         None | Some(Value::Null) => None,
         Some(Value::String(value)) if value.trim().is_empty() => None,
         Some(Value::String(value)) => {
@@ -393,12 +393,12 @@ fn validate_claims(
         Some(_) => return Err(TokenRejection::DisplayName),
     };
     Ok(ValidatedOidcIdentity {
-        issuer: provider.issuer.clone(),
+        issuer: provider.core.issuer.clone(),
         subject: subject.to_string(),
         display_name,
-        profile_name: profile_text(claims, &provider.name_claim, MAX_DISPLAY_NAME_BYTES),
-        email: profile_text(claims, &provider.email_claim, 320),
-        email_verified: match claims.get(&provider.email_verified_claim) {
+        profile_name: profile_text(claims, &provider.core.name_claim, MAX_DISPLAY_NAME_BYTES),
+        email: profile_text(claims, &provider.core.email_claim, 320),
+        email_verified: match claims.get(&provider.core.email_verified_claim) {
             None | Some(Value::Null) => None,
             Some(Value::Bool(verified)) => Some(*verified),
             Some(_) => Some(false),

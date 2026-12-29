@@ -479,14 +479,9 @@ impl ToolSummaryRow {
         }
         let listing = self.listing.decode()?;
         Ok(crate::ToolSummary {
-            key: listing.key,
-            relative_path: listing.relative_path,
+            listing,
             summary: self.summary,
             description: self.description,
-            tags: listing.tags,
-            hints: listing.policy.hints(),
-            availability: listing.availability,
-            diagnostics: listing.diagnostics,
         })
     }
 }

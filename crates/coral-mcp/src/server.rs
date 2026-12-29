@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use coral_db::UnixNanos;
 use coral_run::{RUN_EVENT_PAGE_MAX, RunCursor, RunId, RunObservation};
-use coral_task::{TASK_INTENT_MAX_CHARS, TaskId, TaskIntent, TaskOutcome};
+use coral_task::{TASK_INTENT_MAX_CHARS, TaskId, TaskIntent};
 use coral_telemetry::safe;
 use coral_workspace::{AuthenticatedPrincipal, WorkspaceId};
 use rmcp::model::{
@@ -19,7 +19,7 @@ use rmcp::{ErrorData, ServerHandler};
 use crate::McpModules;
 use crate::arguments::{
     self, CancelArguments, EndTaskArguments, ExecArguments, ShowRequiredActionsArguments,
-    TaskOutcomeArgument, ToolArguments, WaitArguments,
+    ToolArguments, WaitArguments,
 };
 use crate::projection::{self, Reporter, ToolFailure};
 
@@ -604,10 +604,6 @@ impl McpServer {
 
     async fn end_task(&self, arguments: EndTaskArguments) -> Result<CallToolResult, ToolCallError> {
         let task_id = TaskId::parse(&arguments.task_id).map_err(invalid_input)?;
-        let outcome = match arguments.outcome {
-            TaskOutcomeArgument::Success => TaskOutcome::Success,
-            TaskOutcomeArgument::Failure => TaskOutcome::Failure,
-        };
         let task = self
             .modules
             .tasks
@@ -615,7 +611,7 @@ impl McpServer {
                 self.caller.principal(),
                 self.caller.workspace_id(),
                 &task_id,
-                outcome,
+                arguments.outcome.into(),
                 arguments.feedback.as_deref(),
                 self.caller.now(),
             )

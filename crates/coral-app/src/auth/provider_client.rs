@@ -223,14 +223,14 @@ impl OidcProviderClient {
             let mut query = url.query_pairs_mut();
             query
                 .append_pair("response_type", "code")
-                .append_pair("client_id", &provider.client_id)
+                .append_pair("client_id", &provider.core.client_id)
                 .append_pair("redirect_uri", &provider.redirect_uri)
-                .append_pair("scope", &provider.scopes.join(" "))
+                .append_pair("scope", &provider.core.scopes.join(" "))
                 .append_pair("state", state)
                 .append_pair("nonce", &nonce)
                 .append_pair("code_challenge", &code_challenge)
                 .append_pair("code_challenge_method", "S256");
-            for (key, value) in &provider.auth_params {
+            for (key, value) in &provider.core.auth_params {
                 query.append_pair(key, value);
             }
         }
@@ -258,7 +258,7 @@ impl OidcProviderClient {
                 ("grant_type", "authorization_code"),
                 ("code", code),
                 ("redirect_uri", provider.redirect_uri.as_str()),
-                ("client_id", provider.client_id.as_str()),
+                ("client_id", provider.core.client_id.as_str()),
                 ("client_secret", provider.client_secret()),
                 ("code_verifier", code_verifier),
             ])
@@ -282,7 +282,7 @@ impl OidcProviderClient {
             id_token: document.id_token,
             access_token: document
                 .access_token
-                .filter(|_| provider.access_token.is_some()),
+                .filter(|_| provider.core.access_token.is_some()),
             jwks_uri: discovery.jwks_uri,
             signing_algorithms: discovery.signing_algorithms,
         })
@@ -359,14 +359,16 @@ impl OidcProviderClient {
         provider: &ResolvedOidcProvider,
     ) -> Result<ValidatedDiscovery, OidcProviderClientError> {
         loop {
-            if let Some(cached) = self.discovery.get(&provider.issuer).await {
+            if let Some(cached) = self.discovery.get(&provider.core.issuer).await {
                 return Ok(cached);
             }
-            match self.discovery.join(&provider.issuer) {
+            match self.discovery.join(&provider.core.issuer) {
                 Flight::Lead(mut flight) => {
                     let outcome = self.fetch_discovery(provider).await;
                     if let Ok(discovery) = &outcome {
-                        self.discovery.insert(&provider.issuer, discovery).await;
+                        self.discovery
+                            .insert(&provider.core.issuer, discovery)
+                            .await;
                     }
                     flight.publish(&outcome);
                     return outcome;
@@ -388,9 +390,9 @@ impl OidcProviderClient {
         &self,
         provider: &ResolvedOidcProvider,
     ) -> Result<ValidatedDiscovery, OidcProviderClientError> {
-        let issuer = EndpointUrl::<Configured>::parse(&provider.issuer)
+        let issuer = EndpointUrl::<Configured>::parse(&provider.core.issuer)
             .map_err(|_error| OidcProviderClientError::Discovery)?;
-        let url = discovery_url(&provider.issuer)?;
+        let url = discovery_url(&provider.core.issuer)?;
         let response = url
             .get(&self.http)
             .header(ACCEPT, "application/json")
@@ -405,7 +407,7 @@ impl OidcProviderClient {
             .map_err(|_error| OidcProviderClientError::Discovery)?;
         let document: DiscoveryDocument =
             serde_json::from_slice(&body).map_err(|_error| OidcProviderClientError::Discovery)?;
-        if document.issuer != provider.issuer {
+        if document.issuer != provider.core.issuer {
             return Err(OidcProviderClientError::IssuerMismatch);
         }
         if !document

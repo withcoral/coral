@@ -42,18 +42,30 @@ pub enum ActivityIdentity {
 }
 /// Bounded root window, ordered by start time, newest first.
 #[derive(Clone, Debug, Default)]
-pub enum ActivityWindow {
+pub enum ActivityWindow<Id = ActivityIdentity> {
     /// First page.
     #[default]
     Edge,
     /// Strict predecessors.
-    Before(ActivityIdentity),
+    Before(Id),
     /// Strict successors.
-    After(ActivityIdentity),
+    After(Id),
     /// Include this exact root and its successors without filtering other roots.
-    At(ActivityIdentity),
+    At(Id),
     /// Refresh only these bounded identities under current authority. Never fill gaps.
-    Records(Vec<ActivityIdentity>),
+    Records(Vec<Id>),
+}
+impl<Id> ActivityWindow<Id> {
+    /// Projects each anchor or retained identity in this window.
+    pub(crate) fn map<T>(&self, mut project: impl FnMut(&Id) -> T) -> ActivityWindow<T> {
+        match self {
+            Self::Edge => ActivityWindow::Edge,
+            Self::Before(id) => ActivityWindow::Before(project(id)),
+            Self::After(id) => ActivityWindow::After(project(id)),
+            Self::At(id) => ActivityWindow::At(project(id)),
+            Self::Records(ids) => ActivityWindow::Records(ids.iter().map(project).collect()),
+        }
+    }
 }
 /// One summary-only root. Attributed Runs occur under their Task, never twice.
 pub enum ActivityRoot {
@@ -74,10 +86,10 @@ impl ActivityRoot {
         }
     }
 }
-/// One authorized root window.
-pub struct ActivityRoots {
-    /// Bounded ordered summaries.
-    pub rows: Vec<ActivityRoot>,
+/// One authorized window page of bounded ordered rows.
+pub struct ActivityWindowPage<T> {
+    /// Bounded ordered rows.
+    pub rows: Vec<T>,
     /// Earlier pages exist.
     pub has_before: bool,
     /// Later pages exist.
@@ -85,6 +97,8 @@ pub struct ActivityRoots {
     /// Requested anchor or all nonempty retained identities are no longer available.
     pub anchor_unavailable: bool,
 }
+/// One authorized root window.
+pub type ActivityRoots = ActivityWindowPage<ActivityRoot>;
 /// Bounded chronological tool window, including direct-link seeking.
 #[derive(Clone, Debug, Default)]
 pub enum InteractionWindow {
@@ -185,10 +199,10 @@ impl TaskModule {
         let page =
             crate::repository::activity::roots(&mut tx, &authority, window, limit, query).await?;
         let anchor_unavailable = page.anchor_unavailable
-            || (page.identities.is_empty()
+            || (page.rows.is_empty()
                 && matches!(window, ActivityWindow::Records(ids) if !ids.is_empty()));
         let task_ids: Vec<_> = page
-            .identities
+            .rows
             .iter()
             .filter_map(|identity| match identity {
                 ActivityIdentity::Task(workspace, task) => Some(TaskIdentity {
@@ -198,13 +212,10 @@ impl TaskModule {
                 ActivityIdentity::Run(..) => None,
             })
             .collect();
-        let run_ids = page
-            .identities
-            .iter()
-            .filter_map(|identity| match identity {
-                ActivityIdentity::Run(workspace, id) => Some((workspace, id)),
-                ActivityIdentity::Task(..) => None,
-            });
+        let run_ids = page.rows.iter().filter_map(|identity| match identity {
+            ActivityIdentity::Run(workspace, id) => Some((workspace, id)),
+            ActivityIdentity::Task(..) => None,
+        });
         let mut tasks =
             crate::repository::activity::tasks_in_scope(&mut tx, &authority, &task_ids).await?;
         let totals =
@@ -219,8 +230,8 @@ impl TaskModule {
         let run_summaries = runs
             .summaries_in_transaction(&mut tx, &authority, run_ids)
             .await?;
-        let mut rows = Vec::with_capacity(page.identities.len());
-        for identity in page.identities {
+        let mut rows = Vec::with_capacity(page.rows.len());
+        for identity in page.rows {
             rows.push(match identity {
                 ActivityIdentity::Task(workspace, task) => {
                     let key = TaskIdentity { workspace, task };

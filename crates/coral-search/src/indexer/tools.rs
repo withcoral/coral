@@ -105,13 +105,13 @@ impl EntityIndexer for ToolIndexer {
         .await?;
         repository::write_generation_state(
             transaction,
-            generation_state(
-                entries.into(),
+            GenerationState {
+                generation: entries.into(),
                 attempted_at,
-                AttemptState::Complete {
+                state: AttemptState::Complete {
                     tool_count: rows.len(),
                 },
-            ),
+            },
         )
         .await?;
         let target = || super::IndexedCatalog {
@@ -387,6 +387,10 @@ impl AttemptedGeneration<'_> {
     pub(crate) const fn generation_id(&self) -> &ProviderGenerationId {
         self.generation_id
     }
+
+    pub(crate) const fn display_name(&self) -> &str {
+        self.display_name
+    }
 }
 
 /// Records a failed attempt for the Generation: a `failed` state row with
@@ -422,25 +426,14 @@ pub(crate) async fn record_failed_attempt(
     };
     repository::write_generation_state(
         transaction,
-        generation_state(generation, attempted_at, state),
+        GenerationState {
+            generation,
+            attempted_at,
+            state,
+        },
     )
     .await?;
     Ok(removed > 0)
-}
-
-fn generation_state(
-    generation: AttemptedGeneration<'_>,
-    attempted_at: UnixNanos,
-    state: AttemptState,
-) -> GenerationState<'_> {
-    GenerationState {
-        workspace_id: generation.workspace_id,
-        provider_id: generation.provider_id,
-        generation_id: generation.generation_id,
-        display_name: generation.display_name,
-        attempted_at,
-        state,
-    }
 }
 
 fn tool_row<'a>(

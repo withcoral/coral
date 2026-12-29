@@ -20,9 +20,11 @@ use super::engine::{
 use super::env::AppEnvironment;
 use super::error::AppError;
 use super::health::EngineReadiness;
+use super::runtime::Launch;
 use super::search_model::{Delivery, SearchModel};
 use super::server_config::{
-    DeploymentConfig, Launcher, LoadedServerConfig, ServeSettings, SessionAuthSettings,
+    DeploymentConfig, LOCAL_OUTBOUND_DEFAULTS, LoadedServerConfig, ServeSettings,
+    SessionAuthSettings,
 };
 use crate::auth::CoralAuthorizationServer;
 use crate::state::DatabaseConfig;
@@ -120,7 +122,7 @@ impl ServerMode {
 pub struct ServerBuilder {
     config: ServerConfig,
     outbound_defaults: coral_outbound::DestinationPolicy,
-    launcher: Launcher,
+    launch: Launch,
 }
 
 /// A server builder whose complete persistent state has passed the startup
@@ -144,7 +146,7 @@ impl ServerBuilder {
         Self {
             config: ServerConfig::new(),
             outbound_defaults: coral_outbound::DestinationPolicy::default(),
-            launcher: Launcher::default(),
+            launch: Launch::default(),
         }
     }
 
@@ -176,11 +178,25 @@ impl ServerBuilder {
         self
     }
 
+    /// Applies a [`Launch`] directly to this builder, including its config
+    /// directory and Desktop outbound defaults when `launch.desktop` is set.
+    pub(crate) fn with_launch(mut self, launch: Launch) -> Self {
+        if let Some(config_dir) = launch.config_dir.clone() {
+            self.config = self.config.with_config_dir(config_dir);
+        }
+        if launch.desktop {
+            // Desktop owns this launch default even if its operator configures sign-in.
+            self.outbound_defaults = LOCAL_OUTBOUND_DEFAULTS;
+        }
+        self.launch = launch;
+        self
+    }
+
     /// Names the launching binary's version in exported telemetry, as
     /// `service.version`. Without one, Coral's package version names it.
     #[must_use]
     pub fn with_service_version(mut self, version: &'static str) -> Self {
-        self.launcher.service_version = Some(version);
+        self.launch.service_version = Some(version);
         self
     }
 
@@ -189,7 +205,7 @@ impl ServerBuilder {
     /// sends nothing.
     #[must_use]
     pub fn with_usage_environment(mut self, environment: coral_usage::SendEnvironment) -> Self {
-        self.launcher.usage_environment = Some(environment);
+        self.launch.usage_environment = Some(environment);
         self
     }
 
@@ -197,14 +213,14 @@ impl ServerBuilder {
     /// runs as the Community Edition.
     #[must_use]
     pub fn with_extensions(mut self, extensions: super::runtime::Extensions) -> Self {
-        self.launcher.extensions = extensions;
+        self.launch.extensions = extensions;
         self
     }
 
     /// Registers the factory of the Sub-agent's Tools.
     #[must_use]
     pub fn with_sub_agent_factory(mut self, factory: Arc<dyn super::SubAgentToolsFactory>) -> Self {
-        self.launcher.sub_agent_factory = Some(factory);
+        self.launch.sub_agent_factory = Some(factory);
         self
     }
 
@@ -212,7 +228,7 @@ impl ServerBuilder {
     /// test that starts Coral in its own process: its binary is no `coral`.
     #[must_use]
     pub fn with_run_executor_program(mut self, program: std::path::PathBuf) -> Self {
-        self.launcher.run_executor_program = Some(program);
+        self.launch.run_executor_program = Some(program);
         self
     }
 
@@ -221,7 +237,7 @@ impl ServerBuilder {
     /// instance reads the host's clock.
     #[must_use]
     pub fn with_clock(mut self, clock: Arc<dyn coral_db::Clock>) -> Self {
-        self.launcher.clock = Some(clock);
+        self.launch.clock = Some(clock);
         self
     }
 
@@ -231,7 +247,7 @@ impl ServerBuilder {
     /// reports none.
     #[must_use]
     pub fn with_migration_report(mut self, report: super::runtime::MigrationReport) -> Self {
-        self.launcher.migration_report = Some(report);
+        self.launch.migration_report = Some(report);
         self
     }
 
@@ -239,7 +255,7 @@ impl ServerBuilder {
     /// fixed Provider OAuth callback port. An explicit `listeners.auth.bind` wins.
     #[must_use]
     pub fn with_desktop_launch(mut self) -> Self {
-        self.launcher.desktop = true;
+        self.launch.desktop = true;
         self
     }
 
@@ -249,7 +265,7 @@ impl ServerBuilder {
     /// fails if both are present or if `[auth]` is configured.
     #[must_use]
     pub fn with_local_web_url(mut self, url: coral_mcp::HumanInterfaceUrl) -> Self {
-        self.launcher.local_web_url = Some(url);
+        self.launch.local_web_url = Some(url);
         self
     }
 
@@ -281,13 +297,13 @@ impl ServerBuilder {
         let environment = AppEnvironment::discover();
         let layout = environment.app_state_layout(self.config.config_dir.clone())?;
         let captured = LoadedServerConfig::load(&layout)?;
-        let report_migration = self.launcher.migration_report.clone();
+        let report_migration = self.launch.migration_report.clone();
         let (state, deployment_config) = initialize_state(
             layout,
             captured.raw(),
             resolve_database_config,
             || {
-                let config = captured.validate(&self.launcher, self.config.grpc_bind())?;
+                let config = captured.validate(&self.launch, self.config.grpc_bind())?;
                 let vector_storage = config.vector_storage();
                 Ok((config, vector_storage))
             },
@@ -405,8 +421,8 @@ impl PreparedServerBuilder {
             state,
             deployment_config,
         } = self;
-        let launcher = builder.launcher;
-        let clock = launcher.clock();
+        let launch = builder.launch;
+        let clock = launch.clock();
         let cloud_settings = deployment_config.cloud(&AppEnvironment::required_env_var)?;
         let policy = deployment_config.outbound_policy(builder.outbound_defaults);
         let vault = open_credential_vault(
@@ -416,7 +432,7 @@ impl PreparedServerBuilder {
         let search = search_parts(&deployment_config, state.state_dir(), policy)?;
         let (database, state_lock) = state.into_parts();
         let license_notices = if cloud_settings.is_none() {
-            configure_license(&deployment_config, &launcher, &database, policy, &clock).await?
+            configure_license(&deployment_config, &launch, &database, policy, &clock).await?
         } else {
             Vec::new()
         };
@@ -425,13 +441,13 @@ impl PreparedServerBuilder {
             &database,
             &clock,
             policy,
-            &launcher,
+            &launch,
             deployment_config.human_interface(),
         )
         .await?;
         let run_executor_listener =
             deployment_config.run_executor_listener(&AppEnvironment::required_env_var)?;
-        let local_children = local_children(&deployment_config, &launcher)?;
+        let local_children = local_children(&deployment_config, &launch)?;
         let workspace_authentication = session_auth
             .as_ref()
             .map(|auth| auth.workspace_authentication(database.clone(), clock.clone()));
@@ -466,7 +482,7 @@ impl PreparedServerBuilder {
             .transpose()?;
         let releases = release_check(&deployment_config, policy)?;
         let usage =
-            UsageReporting::new(&database, &launcher, authorization_server.is_some(), policy)?;
+            UsageReporting::new(&database, &launch, authorization_server.is_some(), policy)?;
         let secret_stores = deployment_config.secret_stores(policy, clock.clone())?;
         // This start's Coral Instance, recorded on the Runs it claims. The
         // first start in a process also names it in exported telemetry.
@@ -474,11 +490,11 @@ impl PreparedServerBuilder {
         init_server_telemetry(
             deployment_config.telemetry(),
             &instance.to_string(),
-            launcher.service_version,
+            launch.service_version,
         )?;
         trace_license_notices(&license_notices);
         tracing::info!(
-            coral.edition = safe::kind(launcher.extensions.edition.current().as_str()),
+            coral.edition = safe::kind(launch.extensions.edition.current().as_str()),
             "Coral Instance starting"
         );
         let (engine, run_executors) = Engine::boot(EngineParts {
@@ -505,7 +521,7 @@ impl PreparedServerBuilder {
                 local_children,
             },
             releases,
-            edition: launcher.extensions.inspection(),
+            edition: launch.extensions.inspection(),
             usage,
             directory_hook,
             directory_provisioning,
@@ -525,7 +541,7 @@ impl PreparedServerBuilder {
                 run_executors,
                 held_authorization_server: None,
                 license_notices,
-                edition: launcher.extensions.edition.clone(),
+                edition: launch.extensions.edition.clone(),
             },
             authorization_server,
             workspace_authentication,
@@ -658,12 +674,12 @@ fn search_parts(
 /// The local Run Executor child settings, when local children are enabled.
 fn local_children(
     config: &DeploymentConfig,
-    launcher: &Launcher,
+    launch: &Launch,
 ) -> Result<Option<LocalChildren>, AppError> {
     match config.local_run_executors() {
         Some(settings) => Ok(Some(LocalChildren {
             settings,
-            program: (launcher.run_executor_program.clone())
+            program: (launch.run_executor_program.clone())
                 .map_or_else(std::env::current_exe, Ok)?,
             environment: super::env::run_executor_environment(config.telemetry()),
         })),
@@ -755,7 +771,7 @@ async fn boot_cloud_module(
     database: &Arc<Database>,
     clock: &Arc<dyn coral_db::Clock>,
     policy: coral_outbound::DestinationPolicy,
-    launcher: &Launcher,
+    launch: &Launch,
     human_interface: &coral_mcp::HumanInterfaceUrl,
 ) -> Result<Option<coral_cloud::CloudModule>, AppError> {
     let Some(resolved) = cloud_settings else {
@@ -769,7 +785,7 @@ async fn boot_cloud_module(
         policy,
         url: resolved.url,
         token: resolved.token,
-        edition: launcher.extensions.edition.clone(),
+        edition: launch.extensions.edition.clone(),
         human_interface: human_url,
     })
     .await
@@ -795,7 +811,7 @@ async fn boot_cloud_module(
 /// warnings that an end is near, are decided with it (ADR 0038).
 async fn configure_license(
     deployment_config: &DeploymentConfig,
-    launcher: &Launcher,
+    launch: &Launch,
     database: &Arc<Database>,
     policy: coral_outbound::DestinationPolicy,
     clock: &Arc<dyn coral_db::Clock>,
@@ -817,7 +833,7 @@ async fn configure_license(
         license: license.as_ref(),
         marketplace,
     };
-    launcher
+    launch
         .extensions
         .edition
         .apply_license_sources(sources, utc_date(clock.as_ref()))

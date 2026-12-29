@@ -34,16 +34,10 @@ enum CloudExecutionBuckets {
     SyncedCount,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub(crate) struct ExecutionBucket {
     pub bucket_start: UnixNanos,
     pub count: i64,
-}
-
-#[derive(sqlx::FromRow)]
-struct ExecutionBucketRow {
-    bucket_start: UnixNanos,
-    count: i64,
 }
 
 pub(crate) const fn align_bucket_start(at: UnixNanos) -> UnixNanos {
@@ -86,7 +80,7 @@ pub(crate) async fn unsynced_buckets(
 ) -> Result<Vec<ExecutionBucket>, CloudError> {
     let limit_u64 = u64::try_from(limit)
         .map_err(|_error| CloudError::CorruptData("invalid unsynced bucket limit"))?;
-    let rows: Vec<ExecutionBucketRow> = tx
+    let buckets: Vec<ExecutionBucket> = tx
         .fetch_all(
             Query::select()
                 .columns([
@@ -104,17 +98,12 @@ pub(crate) async fn unsynced_buckets(
                 .to_owned(),
         )
         .await?;
-    let mut buckets = Vec::with_capacity(rows.len());
-    for row in rows {
-        if row.count < 0 || row.bucket_start.get().rem_euclid(BUCKET_SPAN_NANOS) != 0 {
+    for bucket in &buckets {
+        if bucket.count < 0 || bucket.bucket_start.get().rem_euclid(BUCKET_SPAN_NANOS) != 0 {
             return Err(CloudError::CorruptData(
                 "invalid cloud_execution_buckets row",
             ));
         }
-        buckets.push(ExecutionBucket {
-            bucket_start: row.bucket_start,
-            count: row.count,
-        });
     }
     Ok(buckets)
 }

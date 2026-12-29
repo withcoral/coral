@@ -19,9 +19,7 @@ use axum::http::header::{self, HeaderName};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::any;
-use coral_administration::{
-    DirectoryLinkMapping, DirectoryProvisioningWorkflow, DirectorySignInTarget,
-};
+use coral_administration::{DirectoryLinkMapping, DirectoryProvisioningWorkflow};
 use coral_db::{Clock, UnixNanos};
 use coral_edition::{EditionCheck, EnterpriseFeature, EnterpriseFeatureId};
 use coral_provisioning::{
@@ -98,17 +96,11 @@ fn build_link_mapping(
     link_by: Option<DirectoryLinkAttribute>,
     sign_in_target: Option<ProvisioningSignInTarget>,
 ) -> Option<DirectoryLinkMapping> {
-    let (Some(link_by), Some(target)) = (link_by, sign_in_target) else {
+    let (Some(directory_kind), Some(target)) = (link_by, sign_in_target) else {
         return None;
     };
-    let target = match target {
-        ProvisioningSignInTarget::OidcSubject { issuer } => {
-            DirectorySignInTarget::OidcSubject { issuer }
-        }
-        ProvisioningSignInTarget::NameId => DirectorySignInTarget::NameId,
-    };
     Some(DirectoryLinkMapping {
-        directory_kind: link_by.into_directory_identifier_kind(),
+        directory_kind,
         target,
     })
 }

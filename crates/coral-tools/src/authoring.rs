@@ -17,7 +17,8 @@ use coral_db::Database;
 use coral_run_executor::{CompilerClient, time_left};
 use coral_telemetry::safe;
 use coral_v8::{
-    AnalyzedSource, AuthoredToolCompilation, CallableDeclaration, CompileFailure, CoralDeclarations,
+    AnalyzedSource, AuthoredToolCompilation, CallableDeclaration, CompileFailure,
+    CompilerUnavailable, CoralDeclarations,
 };
 use coral_workspace::{Principal, WorkspaceId};
 use tokio::time::timeout_at;
@@ -29,16 +30,13 @@ use crate::types::AuthoredToolPath;
 use crate::types::{
     AUTHORED_TOOL_DECLARATION_MAX_BYTES, AUTHORED_TOOL_DIAGNOSTIC_MAX_COUNT,
     AuthoredToolDeclaration, AuthoredToolDeclarationFieldProjection, AuthoredToolDiagnostic,
-    PrivateToolPath,
+    CompiledAuthoredTool, PrivateToolPath,
 };
 use crate::{Error, repository, shared_tool_repository};
 
 /// What the compiler made of one authored source.
 pub(crate) struct PreparedAuthoredTool {
-    pub(crate) declaration: AuthoredToolDeclaration,
-    pub(crate) declaration_field_projection: AuthoredToolDeclarationFieldProjection,
-    pub(crate) diagnostics: Vec<AuthoredToolDiagnostic>,
-    pub(crate) diagnostics_truncated: bool,
+    pub(crate) compiled: CompiledAuthoredTool,
     /// The Private and Shared Tools the source names directly. A Private
     /// Tool is the caller's own, whoever wrote the source.
     pub(crate) linked: Vec<LinkedToolReference>,
@@ -64,10 +62,12 @@ impl PreparedAuthoredTool {
             .map(AuthoredToolDiagnostic::from_compiler)
             .collect();
         Ok(Self {
-            declaration,
-            declaration_field_projection,
-            diagnostics,
-            diagnostics_truncated,
+            compiled: CompiledAuthoredTool {
+                declaration,
+                declaration_field_projection,
+                diagnostics,
+                diagnostics_truncated,
+            },
             linked: LinkedToolReference::from_compiler(
                 compiled.references(),
                 compiled.shared_references(),
@@ -424,11 +424,13 @@ impl Authoring {
                 CompileFailure::Rejected(message) => {
                     Error::Admission(kind, format!("{call_path}: {message}"))
                 }
-                CompileFailure::Busy => Error::CompilerBusy,
                 CompileFailure::TimedOut => Error::CompilationTimedOut(kind),
-                CompileFailure::Stopped => Error::CompilerWorkerStopped,
-                CompileFailure::NoCompiler => Error::NoCompiler,
-                CompileFailure::Failed(failure_kind) => {
+                CompileFailure::Unavailable(CompilerUnavailable::Busy) => Error::CompilerBusy,
+                CompileFailure::Unavailable(CompilerUnavailable::Stopped) => {
+                    Error::CompilerWorkerStopped
+                }
+                CompileFailure::Unavailable(CompilerUnavailable::NoCompiler) => Error::NoCompiler,
+                CompileFailure::Unavailable(CompilerUnavailable::Failed(failure_kind)) => {
                     tracing::warn!(
                         error.type = safe::kind(failure_kind),
                         "The authoring compiler failed; the caller sees an internal failure"

@@ -2,7 +2,6 @@
 mod diagnostics;
 mod run;
 
-use coral_task::TaskOutcome;
 use coral_workspace::TraceId;
 use rmcp::model::CallToolResult;
 use schemars::{
@@ -10,7 +9,7 @@ use schemars::{
     generate::SchemaSettings,
     transform::{RestrictFormats, Transform as _},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 pub(crate) use run::{
@@ -125,17 +124,26 @@ fn bounded_message(message: &str) -> String {
 pub(crate) struct EndedTask {
     #[schemars(schema_with = "crate::arguments::identifier_schema")]
     pub(crate) task_id: String,
-    pub(crate) outcome: Outcome,
+    pub(crate) outcome: TaskOutcome,
 }
 
-#[derive(Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Outcome {
+pub(crate) enum TaskOutcome {
     Success,
     Failure,
 }
 
-impl From<TaskOutcome> for Outcome {
+impl From<coral_task::TaskOutcome> for TaskOutcome {
+    fn from(outcome: coral_task::TaskOutcome) -> Self {
+        match outcome {
+            coral_task::TaskOutcome::Success => Self::Success,
+            coral_task::TaskOutcome::Failure => Self::Failure,
+        }
+    }
+}
+
+impl From<TaskOutcome> for coral_task::TaskOutcome {
     fn from(outcome: TaskOutcome) -> Self {
         match outcome {
             TaskOutcome::Success => Self::Success,

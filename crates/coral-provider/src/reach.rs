@@ -6,7 +6,7 @@ use coral_catalog::{BuiltinTool, ProviderGenerationId, ToolKey};
 use coral_db::Transaction;
 use coral_workspace::{WorkspaceAction, WorkspaceRole};
 
-use crate::{ActiveProvider, Error, ProviderCallRoot};
+use crate::{ActiveProvider, CoralDefinedProvider, Error, ProviderCallRoot};
 
 /// Whether a Principal whose Workspace role is `role` (`None` for an Agent)
 /// reaches the Tool `tool` under `call_root`.
@@ -22,10 +22,14 @@ use crate::{ActiveProvider, Error, ProviderCallRoot};
 pub fn reaches(call_root: &ProviderCallRoot, tool: &ToolKey, role: Option<WorkspaceRole>) -> bool {
     match call_root {
         ProviderCallRoot::Owner(_) => true,
-        ProviderCallRoot::Builtin => BuiltinTool::from_key(tool.as_str())
-            .map_or(WorkspaceAction::Configure, BuiltinTool::needs)
-            .permitted_to(role),
-        ProviderCallRoot::Private | ProviderCallRoot::Shared => false,
+        ProviderCallRoot::CoralDefined(CoralDefinedProvider::Builtin) => {
+            BuiltinTool::from_key(tool.as_str())
+                .map_or(WorkspaceAction::Configure, BuiltinTool::needs)
+                .permitted_to(role)
+        }
+        ProviderCallRoot::CoralDefined(
+            CoralDefinedProvider::Private | CoralDefinedProvider::Shared,
+        ) => false,
     }
 }
 

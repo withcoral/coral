@@ -67,15 +67,7 @@ fn authorization_view(
         user_code: value.user_code.clone(),
         name: authorization_name(owner, value.id),
         target: Some(target),
-        state: match value.state {
-            domain::AuthorizationState::Pending => wire::SetupAuthorizationState::Pending,
-            domain::AuthorizationState::Exchanging => wire::SetupAuthorizationState::Exchanging,
-            domain::AuthorizationState::Succeeded => wire::SetupAuthorizationState::Succeeded,
-            domain::AuthorizationState::Failed => wire::SetupAuthorizationState::Failed,
-            domain::AuthorizationState::Canceled => wire::SetupAuthorizationState::Canceled,
-            domain::AuthorizationState::Expired => wire::SetupAuthorizationState::Expired,
-        }
-        .into(),
+        state: super::providers::authorization_state(value.state).into(),
         consent_navigation: value
             .authorization_url
             .clone()

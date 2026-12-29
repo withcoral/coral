@@ -29,7 +29,7 @@ use super::super::error::AuthServerError;
 use super::super::query;
 use super::super::sealed_handshake::PendingFirstOwnerClaim;
 use super::AuthorizationServerHttpState;
-use super::approval_page::{self, BrowserBinding, escape_html, render_template};
+use super::approval_page::{self, BrowserBinding, SealedTicket, escape_html, render_template};
 use super::callback;
 
 /// Route where Built-in Sign-in serves the first Organization Owner claim.
@@ -206,8 +206,8 @@ pub(super) async fn claim_post(
     let now = state.clock.now();
     let Some(pending) = PendingFirstOwnerClaim::open(
         state.settings.handshake_keys(),
-        submission.browser_binding.as_bytes(),
-        submission.ticket.as_bytes(),
+        submission.sealed.browser_binding.as_bytes(),
+        submission.sealed.ticket.as_bytes(),
         now.whole_seconds(),
     ) else {
         return invalid_submission_page();
@@ -274,7 +274,7 @@ fn handle_claim_error(
         return render_sealed_claim_form(
             state,
             pending,
-            &submission.browser_binding,
+            &submission.sealed.browser_binding,
             now_unix_secs,
             ClaimFormView {
                 status: StatusCode::BAD_REQUEST,
@@ -326,8 +326,7 @@ fn parse_claim_value(raw: &str) -> Result<Option<Zeroizing<String>>, ()> {
 }
 
 struct ClaimSubmission {
-    ticket: Zeroizing<String>,
-    browser_binding: BrowserBinding,
+    sealed: SealedTicket,
     email: String,
     name: String,
     password: Zeroizing<String>,
@@ -357,8 +356,7 @@ async fn parse_claim_submission(
         }
     }
     Ok(ClaimSubmission {
-        ticket: approval_page::parse_base64url_ticket(ticket)?,
-        browser_binding: form.browser_binding,
+        sealed: SealedTicket::parse(ticket, form.browser_binding)?,
         email: email.ok_or(())?,
         name: name.ok_or(())?,
         password: password.ok_or(())?,

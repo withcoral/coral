@@ -8,7 +8,8 @@ use super::testing::TestProvisioningModeFactory;
 use super::{
     DirectoryLinkAttribute, InvalidName, ProvisioningCredentials, ProvisioningModeFactory,
     ProvisioningModeName, ProvisioningModes, ProvisioningSettings, ProvisioningSignInTarget,
-    ProvisioningTokenError,
+    ProvisioningTokenError, deserialize_link_attribute, link_attribute_as_str,
+    parse_link_attribute,
 };
 
 #[test]
@@ -42,6 +43,7 @@ fn directory_link_attribute_maps_and_decodes_without_leaking_values() {
 
     #[derive(serde::Deserialize)]
     struct Holder {
+        #[serde(deserialize_with = "deserialize_link_attribute")]
         link_by: DirectoryLinkAttribute,
     }
 
@@ -59,9 +61,11 @@ fn directory_link_attribute_maps_and_decodes_without_leaking_values() {
     ] {
         let holder: Holder = toml::from_str(&format!("link_by = '{value}'")).unwrap();
         assert_eq!(holder.link_by, attribute);
-        assert_eq!(attribute.as_str(), value);
-        assert_eq!(DirectoryIdentifierKind::from(attribute), kind);
+        assert_eq!(parse_link_attribute(value), Some(kind));
+        assert_eq!(link_attribute_as_str(attribute), value);
+        assert_eq!(attribute, kind);
     }
+    assert_eq!(parse_link_attribute("other"), None);
     for (raw, forbidden) in [
         (format!("link_by = '{SECRET}'"), SECRET),
         ("link_by = 987654321".to_owned(), "987654321"),
@@ -112,10 +116,7 @@ fn credentials_validate_hash_rotate_admit_and_redact_debug() {
     .unwrap();
     assert_eq!(rotated.len(), 2);
     // Diagnostics can reveal the count, never the tokens or their verifiers.
-    assert_eq!(
-        format!("{rotated:?}"),
-        "ProvisioningCredentials { tokens: 2 }"
-    );
+    assert_eq!(format!("{rotated:?}"), "BearerTokenVerifier { tokens: 2 }");
     assert!(rotated.admits(Some(&format!("Bearer {token_a}"))));
     assert!(rotated.admits(Some(&format!("Bearer {token_b}"))));
     assert!(!rotated.admits(Some(&format!("Bearer {wrong}"))));

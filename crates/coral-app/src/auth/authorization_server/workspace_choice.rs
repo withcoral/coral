@@ -84,8 +84,8 @@ pub(super) async fn oauth_workspace_post(
     let now = state.clock.now();
     let Some(pending) = PendingWorkspaceChoice::open(
         state.settings.handshake_keys(),
-        submission.browser_binding.as_bytes(),
-        submission.ticket.as_bytes(),
+        submission.sealed.browser_binding.as_bytes(),
+        submission.sealed.ticket.as_bytes(),
         now.whole_seconds(),
     ) else {
         return choice_error();

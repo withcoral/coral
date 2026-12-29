@@ -1216,7 +1216,7 @@ impl Error {
     ];
     /// The [`Self::code`] of each error a compile fails with for a reason
     /// the source did not cause. The other errors that
-    /// [`CompileFailure::Failed`] carries come from running a Program.
+    /// [`CompilerUnavailable::Failed`] carries come from running a Program.
     pub const COMPILER_FAILURE_CODES: [&'static str; 4] = [
         "initialization",
         "compiler_protocol",
@@ -1257,6 +1257,21 @@ impl Error {
     }
 }
 
+/// Why no compiler answered a compile request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompilerUnavailable {
+    /// The compiler had no room for the request: its bounded queue is
+    /// full, or a Run Executor's pull stream has spent its room.
+    Busy,
+    /// The compiler worker stopped before it answered.
+    Stopped,
+    /// The compiler failed for a reason the source did not cause, with the
+    /// failure's bounded kind and none of its private text.
+    Failed(&'static str),
+    /// No compiler could take the request within the wait for one.
+    NoCompiler,
+}
+
 /// Why a compile request returned no result.
 ///
 /// Only [`Self::Rejected`] judges the source. The others say the compiler could
@@ -1265,18 +1280,10 @@ impl Error {
 pub enum CompileFailure {
     /// The source was rejected, with a safe bounded diagnostic for its author.
     Rejected(String),
-    /// The compiler had no room for the request: its bounded queue is
-    /// full, or a Run Executor's pull stream has spent its room.
-    Busy,
     /// The compile deadline expired.
     TimedOut,
-    /// The compiler worker stopped before it answered.
-    Stopped,
-    /// The compiler failed for a reason the source did not cause, with the
-    /// failure's bounded kind and none of its private text.
-    Failed(&'static str),
-    /// No compiler could take the request within the wait for one.
-    NoCompiler,
+    /// No compiler answered the request.
+    Unavailable(CompilerUnavailable),
 }
 
 impl CompileFailure {
@@ -1287,13 +1294,15 @@ impl CompileFailure {
 impl From<Error> for CompileFailure {
     fn from(error: Error) -> Self {
         match error {
-            Error::CompilerBusy => Self::Busy,
+            Error::CompilerBusy => Self::Unavailable(CompilerUnavailable::Busy),
             Error::CompilationTimedOut => Self::TimedOut,
-            Error::CompilerUnavailable | Error::CompilerThread(_) => Self::Stopped,
+            Error::CompilerUnavailable | Error::CompilerThread(_) => {
+                Self::Unavailable(CompilerUnavailable::Stopped)
+            }
             authored if Error::REJECTION_CODES.contains(&authored.code()) => {
                 Self::Rejected(format_compiler_error(authored))
             }
-            other => Self::Failed(other.code()),
+            other => Self::Unavailable(CompilerUnavailable::Failed(other.code())),
         }
     }
 }

@@ -545,7 +545,8 @@ export function extractSourceSurface(repoRoot) {
     'auth.session': extractRustStructFields(authCfg, 'SessionTokenSettings'),
     'auth.provider.oidc': [
       'mode',
-      ...extractRustStructFields(oidcCfg, 'OidcProviderSettings').filter((k) => k !== 'access_token'),
+      ...extractRustStructFields(oidcCfg, 'OidcProviderCore').filter((k) => k !== 'access_token'),
+      ...extractRustStructFields(oidcCfg, 'OidcProviderSettings').filter((k) => k !== 'core'),
     ],
     'auth.provider.access_token': extractRustStructFields(oidcCfg, 'AccessTokenAdmission'),
     'auth.provider.saml': ['mode', ...extractRustStructFields(samlCfg, 'RawSettings')],

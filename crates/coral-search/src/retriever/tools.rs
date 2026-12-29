@@ -470,10 +470,14 @@ async fn describe_tool(
         return Ok(None);
     };
     match call_root {
-        ProviderCallRoot::Owner(_) | ProviderCallRoot::Builtin => {}
+        ProviderCallRoot::Owner(_)
+        | ProviderCallRoot::CoralDefined(coral_provider::CoralDefinedProvider::Builtin) => {}
         // No Generation holds a Private or Shared Tool: coral-tools
         // keeps them, and their own retriever describes them.
-        ProviderCallRoot::Private | ProviderCallRoot::Shared => return Ok(None),
+        ProviderCallRoot::CoralDefined(
+            coral_provider::CoralDefinedProvider::Private
+            | coral_provider::CoralDefinedProvider::Shared,
+        ) => return Ok(None),
     }
     let Some(provider) = visibility
         .visible_provider(transaction, context, &call_root)

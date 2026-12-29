@@ -21,14 +21,15 @@ use coral_auth::UpstreamIdentity;
 use coral_db::Clock;
 use coral_workspace::{OwnerDesignationChange, TraceId, WorkspaceModule};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
-use subtle::ConstantTimeEq as _;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
-use zeroize::Zeroizing;
 
 use crate::ListenerReadiness;
+
+pub(crate) use coral_credentials::BearerTokenVerifier as LifecycleCredentials;
+#[cfg(test)]
+pub(crate) use coral_credentials::BearerTokenVerifierError as LifecycleTokenError;
 
 const BODY_LIMIT_BYTES: usize = 16 * 1024;
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -57,89 +58,6 @@ pub enum LifecycleServerError {
     /// Graceful shutdown exceeded the timeout.
     #[error("lifecycle HTTP server shutdown timed out")]
     ShutdownTimedOut,
-}
-
-/// Invalid operator token supplied via `listeners.lifecycle.token_env`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum LifecycleTokenError {
-    /// No bearer tokens were supplied.
-    #[error("requires at least one bearer token")]
-    Missing,
-    /// Invalid bearer token format or length.
-    #[error("{0}")]
-    Invalid(coral_credentials::BearerTokenError),
-}
-
-/// SHA-256 verifiers for the bearer tokens configured on `[listeners.lifecycle]`.
-///
-/// Raw token values are zeroized immediately after hashing and never retained.
-#[derive(Clone)]
-pub(crate) struct LifecycleCredentials {
-    verifiers: Arc<Vec<[u8; 32]>>,
-}
-
-impl fmt::Debug for LifecycleCredentials {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("LifecycleCredentials")
-            .field("tokens", &self.verifiers.len())
-            .finish()
-    }
-}
-
-impl LifecycleCredentials {
-    /// Validates each token and stores only its SHA-256 verifier.
-    ///
-    /// # Errors
-    ///
-    /// Rejects short, non-graphic-ASCII, or oversized tokens without repeating
-    /// any token characters.
-    pub(crate) fn from_tokens(
-        tokens: impl IntoIterator<Item = Zeroizing<String>>,
-    ) -> Result<Self, (usize, LifecycleTokenError)> {
-        let mut verifiers = Vec::new();
-        for (index, raw) in tokens.into_iter().enumerate() {
-            let token = coral_credentials::BearerToken::new(raw)
-                .map_err(|error| (index, LifecycleTokenError::Invalid(error)))?;
-            let digest: [u8; 32] = Sha256::digest(token.expose().as_bytes()).into();
-            verifiers.push(digest);
-        }
-        if verifiers.is_empty() {
-            return Err((0, LifecycleTokenError::Missing));
-        }
-        Ok(Self {
-            verifiers: Arc::new(verifiers),
-        })
-    }
-
-    /// Number of configured bearer tokens (`1`, or `2` during secret rotation).
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn len(&self) -> usize {
-        self.verifiers.len()
-    }
-
-    /// Constant-time verification of an incoming `Authorization` header value.
-    #[must_use]
-    pub(crate) fn admits(&self, authorization: Option<&str>) -> bool {
-        if self.verifiers.is_empty() {
-            return false;
-        }
-        let Some((scheme, token)) = authorization.and_then(|value| value.split_once(' ')) else {
-            return false;
-        };
-        if !scheme.eq_ignore_ascii_case("Bearer")
-            || token.is_empty()
-            || token.len() > coral_credentials::BearerToken::MAX_LEN
-        {
-            return false;
-        }
-        let presented: [u8; 32] = Sha256::digest(token.as_bytes()).into();
-        let mut matched = subtle::Choice::from(0);
-        for verifier in self.verifiers.iter() {
-            matched |= presented.ct_eq(verifier);
-        }
-        bool::from(matched)
-    }
 }
 
 /// Resolved `[listeners.lifecycle]` configuration ready to bind.

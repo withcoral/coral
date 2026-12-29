@@ -12,12 +12,14 @@ use crate::openapi::schema::{
 };
 use crate::paths::assign_tool_paths;
 use crate::schema::canonicalize;
+use crate::types::ToolBuild;
 use crate::{
-    CatalogDiagnostic, HttpContentBinding, HttpEncodingBinding, HttpExecutionBinding,
-    HttpHeaderBinding, HttpMethod, HttpParameterBinding, HttpParameterLocation, HttpParameterStyle,
-    HttpRedirectPolicy, HttpRequestBodyBinding, HttpResponseBinding, HttpResponseStatus,
-    MaterializationOutcome, MaterializedTool, OpenApiDocument, PreparedProviderCatalog, SchemaId,
-    SchemaSemantics, ToolKey, ToolPathAssignment, ToolPresentation,
+    CatalogDiagnostic, ExecutionBinding, HttpContentBinding, HttpEncodingBinding,
+    HttpExecutionBinding, HttpHeaderBinding, HttpMethod, HttpParameterBinding,
+    HttpParameterLocation, HttpParameterStyle, HttpRedirectPolicy, HttpRequestBodyBinding,
+    HttpResponseBinding, HttpResponseStatus, MaterializationOutcome, MaterializedTool,
+    OpenApiDocument, PreparedProviderCatalog, SchemaId, SchemaSemantics, ToolHints, ToolKey,
+    ToolPathAssignment, ToolPresentation,
 };
 
 /// Stable version of the bounded OpenAPI profile materializer.
@@ -141,66 +143,35 @@ fn build_openapi(
 }
 
 fn finish_tools(
-    builds: Vec<OperationBuild>,
+    builds: Vec<ToolBuild<HttpExecutionBinding>>,
     display_name: &str,
     schema_graph: &crate::SchemaGraph,
 ) -> Result<(Vec<MaterializedTool>, crate::schema::SharedTypes), CatalogDiagnostic> {
     let mut materialized = Vec::with_capacity(builds.len());
     let type_names = typescript_names(schema_graph);
     let mut shared_types = crate::schema::SharedTypes::default();
-    for mut build in builds {
-        let (declaration, type_references) = match project_typescript(
+    for build in builds {
+        let projection = project_typescript(
             &build.input_schema,
             &build.binding,
             schema_graph,
             &type_names,
             &mut shared_types,
-        ) {
-            Ok(projection) => {
-                build.diagnostics.extend(projection.diagnostics);
-                (projection.declaration, projection.type_references)
-            }
-            Err(diagnostic) => {
-                build.diagnostics.push(diagnostic);
-                (fallback_typescript(), Vec::new())
-            }
-        };
-        if let Some(diagnostic) = crate::types::tool_description_too_large(
-            &build.relative_path,
+        );
+        materialized.push(build.finish(
             display_name,
-            &declaration,
-            &build.presentation,
-        ) {
-            build.diagnostics.push(diagnostic);
-        }
-        let binding_json = build.binding.to_storage_json().map_err(|_error| {
-            diagnostic(
-                "invalid_execution_binding",
-                "an HTTP Execution Binding cannot be encoded",
-            )
-        })?;
-        let diagnostics_json = serde_json::to_string(&build.diagnostics).map_err(|_error| {
-            diagnostic(
-                "invalid_tool_diagnostic",
-                "a Tool diagnostic cannot be encoded safely",
-            )
-        })?;
-        materialized.push(MaterializedTool::new(
-            build.key,
-            build.relative_path,
-            build.summary,
-            build.presentation,
-            crate::ToolHints::default(),
-            crate::ExecutionBinding::Http(build.binding),
-            binding_json,
-            build.input_schema,
-            build.input_schema_json,
-            build.output_schema_json,
-            declaration,
-            type_references,
-            build.diagnostics,
-            diagnostics_json,
-        ));
+            projection,
+            fallback_typescript,
+            |binding| {
+                binding.to_storage_json().map_err(|_error| {
+                    diagnostic(
+                        "invalid_execution_binding",
+                        "an HTTP Execution Binding cannot be encoded",
+                    )
+                })
+            },
+            ExecutionBinding::Http,
+        )?);
     }
     Ok((materialized, shared_types))
 }
@@ -324,24 +295,12 @@ fn collect_operations(
         .collect()
 }
 
-struct OperationBuild {
-    key: ToolKey,
-    relative_path: String,
-    summary: String,
-    presentation: ToolPresentation,
-    binding: HttpExecutionBinding,
-    input_schema: SchemaId,
-    input_schema_json: String,
-    output_schema_json: String,
-    diagnostics: Vec<CatalogDiagnostic>,
-}
-
 fn materialize_operation(
     draft: OperationDraft,
     relative_path: String,
     schemas: &mut OpenApiSchemaGraphBuilder<'_>,
     credential_parameters: &BTreeSet<(HttpParameterLocation, String)>,
-) -> Result<OperationBuild, CatalogDiagnostic> {
+) -> Result<ToolBuild<HttpExecutionBinding>, CatalogDiagnostic> {
     let summary = safe_summary(&draft.operation, draft.method, &draft.path);
     let presentation = operation_presentation(&draft.operation, &summary);
     let source = operation_schema_source(&draft.key);
@@ -392,11 +351,12 @@ fn materialize_operation(
             .get("responses")
             .unwrap_or(&Value::Object(Map::new())),
     )?;
-    Ok(OperationBuild {
+    Ok(ToolBuild {
         key: draft.key,
         relative_path,
         summary,
         presentation,
+        hints: ToolHints::default(),
         binding,
         input_schema,
         input_schema_json,

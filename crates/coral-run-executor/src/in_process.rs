@@ -10,9 +10,7 @@ use coral_v8::{
 };
 
 use crate::compiler::STOPPED;
-use crate::{
-    AnalysisError, CompileError, CompilerClient, Diagnostics, Unavailable, tool_check_deadline,
-};
+use crate::{AnalysisError, CompileError, CompilerClient, Diagnostics, tool_check_deadline};
 
 /// The compiler client's in-process adapter: one warm Program Compiler on its
 /// own thread, which measures each request by the caller it serves. Analysis
@@ -248,12 +246,7 @@ pub(crate) fn compile_error(error: coral_v8::Error) -> CompileError {
                     CompileError::Diagnostics(Diagnostics::Message { kind, message })
                 }
                 CompileFailure::TimedOut => CompileError::TimedOut,
-                CompileFailure::Busy => CompileError::Unavailable(Unavailable::Busy),
-                CompileFailure::Stopped => CompileError::Unavailable(Unavailable::Stopped),
-                CompileFailure::NoCompiler => CompileError::Unavailable(Unavailable::NoCompiler),
-                CompileFailure::Failed(failed) => {
-                    CompileError::Unavailable(Unavailable::Failed(failed))
-                }
+                CompileFailure::Unavailable(unavailable) => CompileError::Unavailable(unavailable),
             }
         }
     }

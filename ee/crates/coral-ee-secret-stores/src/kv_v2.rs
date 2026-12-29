@@ -30,23 +30,23 @@ const TOKEN_HEADER: &str = "x-vault-token";
 type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
 
 /// Where and how to reach one KV version 2 mount.
-pub struct KvV2Settings {
+pub struct KvV2Settings<S = Secret> {
     /// The store's origin.
     pub address: StoreAddress,
     /// Where the KV engine is mounted.
     pub mount: MountPath,
     /// How Coral signs in.
-    pub auth: AppRole,
+    pub auth: AppRole<S>,
 }
 
 /// `AppRole` sign-in settings.
-pub struct AppRole {
+pub struct AppRole<S = Secret> {
     /// Where the auth method is mounted.
     pub mount: MountPath,
     /// The role's ID.
     pub role_id: String,
     /// The role's secret ID.
-    pub secret_id: Secret,
+    pub secret_id: S,
 }
 
 /// A mount path of one or more `/`-separated segments.
@@ -62,6 +62,10 @@ impl MountPath {
                 "must be `/`-separated names, with no empty, `.` or `..` part",
             ))
     }
+
+    fn segments(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(String::as_str)
+    }
 }
 
 /// The parts of a path, unless one would change which endpoint the URL names.
@@ -76,9 +80,7 @@ fn safe_segments(path: &str) -> Option<Vec<&str>> {
 /// One KV version 2 mount, signed in as one role.
 pub struct KvV2Store {
     client: coral_outbound::Client,
-    origin: Url,
-    mount: Vec<String>,
-    auth: AppRole,
+    settings: KvV2Settings,
     clock: Clock,
     /// Locked across a sign-in or renewal, so concurrent reads share one.
     state: Mutex<TokenState>,
@@ -165,9 +167,7 @@ impl KvV2Store {
     fn with_clock(client: coral_outbound::Client, settings: KvV2Settings, clock: Clock) -> Self {
         Self {
             client,
-            origin: settings.address.0,
-            mount: settings.mount.0,
-            auth: settings.auth,
+            settings,
             clock,
             state: Mutex::default(),
         }
@@ -175,7 +175,7 @@ impl KvV2Store {
 
     /// An API URL. Each segment is percent-encoded, so none can add a level.
     fn url<'a>(&self, segments: impl IntoIterator<Item = &'a str>) -> Result<Url, Error> {
-        let mut url = self.origin.clone();
+        let mut url = self.settings.address.0.clone();
         url.path_segments_mut()
             .map_err(|()| Error::Unreachable)?
             .clear()
@@ -311,10 +311,11 @@ impl KvV2Store {
             role_id: &'a str,
             secret_id: &'a str,
         }
+        let auth = &self.settings.auth;
         let url = self.url(
             ["auth"]
                 .into_iter()
-                .chain(self.auth.mount.0.iter().map(String::as_str))
+                .chain(auth.mount.segments())
                 .chain(["login"]),
         )?;
         let response = self
@@ -322,8 +323,8 @@ impl KvV2Store {
             .post(url.as_str())
             .map_err(|_error| Error::Unreachable)?
             .json(&Login {
-                role_id: &self.auth.role_id,
-                secret_id: self.auth.secret_id.expose(),
+                role_id: &auth.role_id,
+                secret_id: auth.secret_id.expose(),
             })
             .send()
             .await
@@ -397,9 +398,9 @@ impl SecretStore for KvV2Store {
         let key = reference.key().ok_or(Error::KeyNotFound)?;
         let segments = safe_segments(reference.path()).ok_or(Error::EntryNotFound)?;
         let url = self.url(
-            self.mount
-                .iter()
-                .map(String::as_str)
+            self.settings
+                .mount
+                .segments()
                 .chain(["data"])
                 .chain(segments),
         )?;

@@ -383,7 +383,7 @@ impl ResolvedAuthSettings {
     /// Who the configured sign-in mode admits on first sign-in.
     pub(crate) fn admission(&self) -> Admission {
         match &self.sign_in {
-            SignIn::Oidc(provider) => provider.admission,
+            SignIn::Oidc(provider) => provider.core.admission,
             SignIn::BuiltIn(_) => Admission::Open,
             SignIn::Mode(_, mode) => mode.admission(),
         }
@@ -423,7 +423,7 @@ impl ResolvedAuthSettings {
             Admission::Invited => coral_auth::LoginAdmission::Invited,
         };
         let trust_emails = match &self.sign_in {
-            SignIn::Oidc(provider) if mode_name == oidc_mode::NAME => provider.trust_emails,
+            SignIn::Oidc(provider) if mode_name == oidc_mode::NAME => provider.core.trust_emails,
             SignIn::Oidc(_) | SignIn::BuiltIn(_) | SignIn::Mode(_, _) => false,
         };
         let mut directory = coral_auth::UserDirectory::new(database)
@@ -435,10 +435,8 @@ impl ResolvedAuthSettings {
             && let Some(provisioning_mode) = provisioning_mode
         {
             let provisioning_mode = Arc::clone(provisioning_mode);
-            directory = directory.with_directory_join(
-                link_by.into(),
-                Arc::new(move || provisioning_mode.is_enabled()),
-            );
+            directory = directory
+                .with_directory_join(link_by, Arc::new(move || provisioning_mode.is_enabled()));
         }
         let Some(person) = mode.first_owner() else {
             return directory;
@@ -500,7 +498,7 @@ impl ResolvedAuthSettings {
     fn provisioning_sign_in_target(&self) -> Option<ProvisioningSignInTarget> {
         match &self.sign_in {
             SignIn::Oidc(provider) => Some(ProvisioningSignInTarget::OidcSubject {
-                issuer: provider.issuer.clone(),
+                issuer: provider.core.issuer.clone(),
             }),
             SignIn::Mode(_, _) => Some(ProvisioningSignInTarget::NameId),
             SignIn::BuiltIn(_) => None,
@@ -808,7 +806,7 @@ impl AuthorizationServerSettings {
     }
 
     /// The HTTPS origin of the web interface, when one is configured.
-    pub(super) fn web_public_url(&self) -> Option<&str> {
+    pub(crate) fn web_public_url(&self) -> Option<&str> {
         self.web_client.as_ref().map(|web| web.public_url.as_str())
     }
 
@@ -899,16 +897,15 @@ fn provider_choice(
     let name = match mode.as_deref() {
         Some(name) if name != oidc => name,
         _ => {
-            let mut provider: OidcProviderSettings =
-                ModeSettings::new(table).decode().map_err(|error| {
-                    not_a_setting(oidc, &error).unwrap_or_else(|| {
-                        // The text that a decode error of the whole file has.
-                        AuthServerError::Config(format!(
-                            "server configuration is invalid: {}",
-                            at_provider(&error)
-                        ))
-                    })
-                })?;
+            let mut provider = OidcProviderSettings::decode(table).map_err(|error| {
+                not_a_setting(oidc, &error).unwrap_or_else(|| {
+                    // The text that a decode error of the whole file has.
+                    AuthServerError::Config(format!(
+                        "server configuration is invalid: {}",
+                        at_provider(&error)
+                    ))
+                })
+            })?;
             provider.validate()?;
             return Ok(SignIn::Oidc(Box::new(provider)));
         }
@@ -1015,24 +1012,33 @@ pub(super) fn invalid_provider(message: impl fmt::Display) -> AuthServerError {
     ))
 }
 
-/// Validated `[auth.provisioning]` configuration before `token_env` values are
-/// read from the environment.
+/// `[auth.provisioning]` configuration parameterized by its bearer-token
+/// representation: environment variable names before resolution, or
+/// constant-time verifiers once resolved.
 #[derive(Clone)]
-struct ValidatedProvisioningSettings {
+pub(crate) struct ProvisioningConfig<A> {
     factory: Arc<dyn ProvisioningModeFactory>,
-    token_env: Vec<String>,
+    auth: A,
     link_by: Option<DirectoryLinkAttribute>,
     allow_owner_invitations: bool,
     settings: ProvisioningSettings,
 }
+
+/// Validated `[auth.provisioning]` configuration before `token_env` values are
+/// read from the environment.
+type ValidatedProvisioningSettings = ProvisioningConfig<Vec<String>>;
+
+/// Resolved `[auth.provisioning]` settings holding constant-time bearer token
+/// verifiers and the registered mode factory.
+pub(crate) type ResolvedProvisioningSettings = ProvisioningConfig<ProvisioningCredentials>;
 
 impl ValidatedProvisioningSettings {
     fn resolve(
         self,
         get_var: &impl Fn(&str) -> Result<Option<String>, String>,
     ) -> Result<ResolvedProvisioningSettings, AuthServerError> {
-        let mut raw_tokens = Vec::with_capacity(self.token_env.len());
-        for env_name in &self.token_env {
+        let mut raw_tokens = Vec::with_capacity(self.auth.len());
+        for env_name in &self.auth {
             let raw = Zeroizing::new(
                 get_var(env_name)
                     .map_err(|_error| {
@@ -1048,14 +1054,14 @@ impl ValidatedProvisioningSettings {
         }
         let credentials =
             ProvisioningCredentials::from_tokens(raw_tokens).map_err(|(index, invalid)| {
-                let env_name = self.token_env.get(index).map_or("", String::as_str);
+                let env_name = self.auth.get(index).map_or("", String::as_str);
                 config_error(format!(
                     "auth.provisioning.token_env names `{env_name}`, whose value {invalid}"
                 ))
             })?;
         Ok(ResolvedProvisioningSettings {
             factory: self.factory,
-            credentials,
+            auth: credentials,
             link_by: self.link_by,
             allow_owner_invitations: self.allow_owner_invitations,
             settings: self.settings,
@@ -1063,21 +1069,11 @@ impl ValidatedProvisioningSettings {
     }
 }
 
-/// Resolved `[auth.provisioning]` settings holding constant-time bearer token
-/// verifiers and the registered mode factory.
-pub(crate) struct ResolvedProvisioningSettings {
-    factory: Arc<dyn ProvisioningModeFactory>,
-    credentials: ProvisioningCredentials,
-    link_by: Option<DirectoryLinkAttribute>,
-    allow_owner_invitations: bool,
-    settings: ProvisioningSettings,
-}
-
 impl fmt::Debug for ResolvedProvisioningSettings {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ResolvedProvisioningSettings")
             .field("mode", &self.factory.name())
-            .field("credentials", &self.credentials)
+            .field("credentials", &self.auth)
             .field("link_by", &self.link_by)
             .field("allow_owner_invitations", &self.allow_owner_invitations)
             .finish_non_exhaustive()
@@ -1101,7 +1097,7 @@ impl ResolvedProvisioningSettings {
 
     #[cfg(test)]
     pub(crate) const fn credentials(&self) -> &ProvisioningCredentials {
-        &self.credentials
+        &self.auth
     }
 
     fn build(
@@ -1113,7 +1109,7 @@ impl ResolvedProvisioningSettings {
     ) -> Result<Arc<dyn ProvisioningMode>, AuthServerError> {
         let environment = ProvisioningEnvironment {
             coral_url,
-            credentials: self.credentials.clone(),
+            credentials: self.auth.clone(),
             link_by: self.link_by,
             sign_in_target,
             allow_owner_invitations: self.allow_owner_invitations,
@@ -1158,14 +1154,16 @@ fn provisioning_choice(
                 "link_by is required with an Identity Provider sign-in mode (set `external_id` or `user_name`)",
             ));
         }
-        (_, Some(toml::Value::String(value))) => match DirectoryLinkAttribute::parse(&value) {
-            Some(attr) => Some(attr),
-            None => {
-                return Err(invalid_provisioning(
-                    "link_by: must be `external_id` or `user_name`",
-                ));
+        (_, Some(toml::Value::String(value))) => {
+            match coral_provisioning::parse_link_attribute(&value) {
+                Some(attr) => Some(attr),
+                None => {
+                    return Err(invalid_provisioning(
+                        "link_by: must be `external_id` or `user_name`",
+                    ));
+                }
             }
-        },
+        }
         (_, Some(_)) => return Err(invalid_provisioning("link_by: unsupported value")),
     };
     let allow_owner_invitations = match table.remove("allow_owner_invitations") {
@@ -1183,7 +1181,7 @@ fn provisioning_choice(
         .map_err(|error| provisioning_setting_error(factory.name().as_str(), &error))?;
     Ok(ValidatedProvisioningSettings {
         factory: Arc::clone(factory),
-        token_env,
+        auth: token_env,
         link_by,
         allow_owner_invitations,
         settings,
@@ -1471,23 +1469,26 @@ mod tests {
             );
         let settings = resolved(&raw);
         let provider = settings.provider();
-        assert_eq!(provider.issuer, "https://accounts.example.test/tenant/");
-        assert_eq!(provider.client_id, "client-id");
+        assert_eq!(
+            provider.core.issuer,
+            "https://accounts.example.test/tenant/"
+        );
+        assert_eq!(provider.core.client_id, "client-id");
         assert_eq!(provider.client_secret(), "inline-secret");
         assert_eq!(
             provider.redirect_uri,
             "http://localhost:9080/auth/oidc/callback"
         );
-        assert_eq!(provider.scopes, ["openid", "email", "profile"]);
-        assert_eq!(provider.display_name_claim, "email");
-        assert_eq!(provider.admission, coral_sign_in::Admission::Open);
-        assert!(!provider.trust_emails);
+        assert_eq!(provider.core.scopes, ["openid", "email", "profile"]);
+        assert_eq!(provider.core.display_name_claim, "email");
+        assert_eq!(provider.core.admission, coral_sign_in::Admission::Open);
+        assert!(!provider.core.trust_emails);
         assert_eq!(settings.invite_mode(), coral_workspace::InviteMode::None);
         let trusted_emails = resolved(&raw.replace(
             "display_name_claim = ' email '",
             "display_name_claim = ' email '\ntrust_emails = true",
         ));
-        assert!(trusted_emails.provider().trust_emails);
+        assert!(trusted_emails.provider().core.trust_emails);
         let invalid_trust_emails = reject(&raw.replace(
             "display_name_claim = ' email '",
             "display_name_claim = ' email '\ntrust_emails = 'secret-trust-value'",
@@ -1516,7 +1517,7 @@ mod tests {
             "display_name_claim = ' email '\nadmission = 'invited'",
         ));
         assert_eq!(
-            invited.provider().admission,
+            invited.provider().core.admission,
             coral_sign_in::Admission::Invited
         );
         assert_eq!(
@@ -1769,14 +1770,14 @@ mod tests {
         });
         let provider = settings.provider();
         assert_eq!(provider.client_secret(), "env-secret");
-        assert_eq!(provider.scopes, ["openid", "groups"]);
-        assert_eq!(provider.display_name_claim, "name");
+        assert_eq!(provider.core.scopes, ["openid", "groups"]);
+        assert_eq!(provider.core.display_name_claim, "name");
         assert_eq!(
-            provider.auth_params.get("prompt").map(String::as_str),
+            provider.core.auth_params.get("prompt").map(String::as_str),
             Some("select_account")
         );
         assert_eq!(
-            provider.required_claims.get("hd"),
+            provider.core.required_claims.get("hd"),
             Some(&json!("example.test"))
         );
         let debug = format!("{provider:?}");
@@ -1825,7 +1826,10 @@ mod tests {
             "https://accounts.example.test/tenant/",
             "http://127.0.0.1:9080/tenant/",
         ] {
-            assert_eq!(resolved(&provider_issuer(issuer)).provider().issuer, issuer);
+            assert_eq!(
+                resolved(&provider_issuer(issuer)).provider().core.issuer,
+                issuer
+            );
         }
     }
 
@@ -1937,13 +1941,14 @@ mod tests {
     /// fails to match on every login.
     #[test]
     fn access_token_admission_is_opt_in_and_requires_an_explicit_audience() {
-        assert!(resolved(&valid("")).provider().access_token.is_none());
+        assert!(resolved(&valid("")).provider().core.access_token.is_none());
         let raw = valid("")
             + "\n[auth.provider.access_token]\naudience = ' environment-client '\n\
             [auth.provider.access_token.required_claims]\norg_id = 'org_allowed'\n";
         let settings = resolved(&raw);
         let policy = settings
             .provider()
+            .core
             .access_token
             .as_ref()
             .expect("access token policy");
@@ -1994,7 +1999,7 @@ mod tests {
             + "\n[auth.provider.required_claims]\nhd = 'example.test'\nverified = true\n\
                level = 3\nratio = 1.5\ngroups = ['staff', 'admin']\n";
         let settings = resolved(&raw);
-        let claims = &settings.provider().required_claims;
+        let claims = &settings.provider().core.required_claims;
         assert_eq!(claims.get("hd"), Some(&json!("example.test")));
         assert_eq!(claims.get("verified"), Some(&json!(true)));
         assert_eq!(claims.get("level"), Some(&json!(3)));

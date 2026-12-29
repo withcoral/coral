@@ -335,7 +335,7 @@ async fn authorization_request_collision_preserves_workspace_scoping_and_exact_r
             .start_agent_authorization(
                 &context,
                 &left_scope,
-                agent.agent.principal().id(),
+                agent.inspection.agent.principal().id(),
                 provider.id(),
                 request.clone(),
                 None,
@@ -822,7 +822,7 @@ async fn owner_provisions_an_agent_not_the_authorizing_human() {
         )
         .await
         .unwrap();
-    let agent_id = agent.agent.principal().id();
+    let agent_id = agent.inspection.agent.principal().id();
     let provider = publish_provider(
         &providers,
         &admin,
@@ -866,7 +866,7 @@ async fn owner_provisions_an_agent_not_the_authorizing_human() {
             .start_agent_authorization(
                 &context,
                 workspace.id(),
-                other.agent.principal().id(),
+                other.inspection.agent.principal().id(),
                 provider_access.id(),
                 request,
                 None
@@ -1040,7 +1040,9 @@ async fn owner_provisions_an_agent_not_the_authorizing_human() {
                 &admin,
                 workspace.id(),
                 provider_access.id(),
-                &crate::account::AccountScope::Agent(other.agent.principal().id().clone())
+                &crate::account::AccountScope::Agent(
+                    other.inspection.agent.principal().id().clone()
+                )
             )
             .await
             .unwrap()
@@ -1283,7 +1285,7 @@ async fn owner_provisions_an_agent_not_the_authorizing_human() {
         .start_agent_authorization(
             &admin,
             workspace.id(),
-            other.agent.principal().id(),
+            other.inspection.agent.principal().id(),
             provider_access.id(),
             authorization_request(),
             None,
@@ -1305,7 +1307,7 @@ async fn owner_provisions_an_agent_not_the_authorizing_human() {
         .list_lifecycle_events(&owner, workspace.id())
         .await
         .unwrap();
-    for principal in [agent_id, other.agent.principal().id()] {
+    for principal in [agent_id, other.inspection.agent.principal().id()] {
         let account = accounts
             .get_account(
                 &admin,
@@ -1436,7 +1438,7 @@ async fn oauth_callback_journey(provision_agent: bool) {
             .await
             .unwrap();
         let provider_access = provider.access();
-        Some((agent.agent, provider_access))
+        Some((agent.inspection.agent, provider_access))
     } else {
         None
     };

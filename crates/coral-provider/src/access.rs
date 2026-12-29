@@ -5,14 +5,14 @@ use coral_workspace::WorkspaceId;
 
 use coral_db::Transaction;
 
-use crate::{Error, ProviderId};
+use crate::{CoralDefinedProvider, Error, ProviderId};
 mod inspection;
 mod repository;
 pub use inspection::{
     AgentAccountUse, AgentProviderInspection, ProviderBlocker, ProviderReadiness,
     inspect_agent_providers_in_transaction, inspect_provider_readiness_in_transaction,
 };
-pub(crate) use repository::{exact_in_transaction, provider_id_in_transaction};
+pub(crate) use repository::{ProviderAccessRow, exact_in_transaction, provider_id_in_transaction};
 #[cfg(test)]
 mod tests;
 
@@ -28,15 +28,9 @@ mod tests;
 pub enum ProviderCallRoot {
     /// `coral.providers.<namespace>`: a Provider an Owner adds.
     Owner(ProviderNamespace),
-    /// `coral`: the Workspace's Built-in Provider, which Coral defines. Its
-    /// Tools sit directly on `coral`, beside `emit` and `ToolError`.
-    Builtin,
-    /// `coral.private`: the Workspace's Private Provider, whose Tools are
-    /// each Principal's own Private Tools.
-    Private,
-    /// `coral.shared`: the Workspace's Shared Provider, whose Tools are
-    /// the Shared Tools its Owners published.
-    Shared,
+    /// A Provider Coral defines in every Workspace: `coral`, `coral.private`,
+    /// or `coral.shared`.
+    CoralDefined(CoralDefinedProvider),
 }
 
 /// The short name an Owner gives a Provider: a non-reserved safe ASCII
@@ -84,6 +78,16 @@ impl ProviderNamespace {
 }
 
 impl ProviderCallRoot {
+    /// `coral`: the Workspace's Built-in Provider, which Coral defines. Its
+    /// Tools sit directly on `coral`, beside `emit` and `ToolError`.
+    pub const BUILTIN: Self = Self::CoralDefined(CoralDefinedProvider::Builtin);
+    /// `coral.private`: the Workspace's Private Provider, whose Tools are
+    /// each Principal's own Private Tools.
+    pub const PRIVATE: Self = Self::CoralDefined(CoralDefinedProvider::Private);
+    /// `coral.shared`: the Workspace's Shared Provider, whose Tools are
+    /// the Shared Tools its Owners published.
+    pub const SHARED: Self = Self::CoralDefined(CoralDefinedProvider::Shared);
+
     /// Validates one Call Root: `coral.providers.<namespace>`, `coral`,
     /// `coral.private` or `coral.shared`.
     ///
@@ -92,9 +96,9 @@ impl ProviderCallRoot {
     /// Returns [`Error::InvalidInput`] for any other value.
     pub fn parse(value: &str) -> Result<Self, Error> {
         match value {
-            BUILTIN_ROOT => return Ok(Self::Builtin),
-            PRIVATE_ROOT => return Ok(Self::Private),
-            SHARED_ROOT => return Ok(Self::Shared),
+            BUILTIN_ROOT => return Ok(Self::BUILTIN),
+            PRIVATE_ROOT => return Ok(Self::PRIVATE),
+            SHARED_ROOT => return Ok(Self::SHARED),
             _ => {}
         }
         value
@@ -131,7 +135,7 @@ impl ProviderCallRoot {
         let builtin = relative_path_is_valid(members)
             && !members.contains('.')
             && !coral_catalog::NON_TOOL_ROOT_MEMBERS.contains(&members);
-        builtin.then_some((Self::Builtin, members))
+        builtin.then_some((Self::BUILTIN, members))
     }
 
     /// Returns the complete Call Root.
@@ -139,9 +143,9 @@ impl ProviderCallRoot {
     pub fn as_str(&self) -> &str {
         match self {
             Self::Owner(namespace) => &namespace.call_root,
-            Self::Builtin => BUILTIN_ROOT,
-            Self::Private => PRIVATE_ROOT,
-            Self::Shared => SHARED_ROOT,
+            Self::CoralDefined(CoralDefinedProvider::Builtin) => BUILTIN_ROOT,
+            Self::CoralDefined(CoralDefinedProvider::Private) => PRIVATE_ROOT,
+            Self::CoralDefined(CoralDefinedProvider::Shared) => SHARED_ROOT,
         }
     }
 
@@ -151,7 +155,7 @@ impl ProviderCallRoot {
     pub const fn namespace(&self) -> Option<&ProviderNamespace> {
         match self {
             Self::Owner(namespace) => Some(namespace),
-            Self::Builtin | Self::Private | Self::Shared => None,
+            Self::CoralDefined(_) => None,
         }
     }
 
@@ -159,8 +163,8 @@ impl ProviderCallRoot {
     #[must_use]
     pub const fn of_authored_tools(kind: coral_catalog::AuthoredToolKind) -> Self {
         match kind {
-            coral_catalog::AuthoredToolKind::Private => Self::Private,
-            coral_catalog::AuthoredToolKind::Shared => Self::Shared,
+            coral_catalog::AuthoredToolKind::Private => Self::PRIVATE,
+            coral_catalog::AuthoredToolKind::Shared => Self::SHARED,
         }
     }
 
@@ -171,9 +175,13 @@ impl ProviderCallRoot {
     #[must_use]
     pub const fn authored_tool_kind(&self) -> Option<coral_catalog::AuthoredToolKind> {
         match self {
-            Self::Private => Some(coral_catalog::AuthoredToolKind::Private),
-            Self::Shared => Some(coral_catalog::AuthoredToolKind::Shared),
-            Self::Owner(_) | Self::Builtin => None,
+            Self::CoralDefined(CoralDefinedProvider::Private) => {
+                Some(coral_catalog::AuthoredToolKind::Private)
+            }
+            Self::CoralDefined(CoralDefinedProvider::Shared) => {
+                Some(coral_catalog::AuthoredToolKind::Shared)
+            }
+            Self::Owner(_) | Self::CoralDefined(CoralDefinedProvider::Builtin) => None,
         }
     }
 

@@ -32,6 +32,7 @@ use coral_upstream::{
     AuthorizeError, DispatchAttribution, McpRejection, McpResources, PlanError, ReadyDispatch,
     SendError, UpstreamOutcome,
 };
+use coral_v8::ToolBodyOutcome;
 use coral_workspace::{AuthenticatedPrincipal, Principal, WorkspaceId};
 use tokio::sync::{oneshot, watch};
 use tracing::Instrument as _;
@@ -41,7 +42,8 @@ use crate::enforcement::{
     Refusal, RunFacts, SharedFacts,
 };
 use crate::execution::ExecutionStop;
-use crate::invocation_lifecycle::{FinishOutcome, InvocationState, UnfinishedInvocation};
+use crate::history::InvocationStatus;
+use crate::invocation_lifecycle::{FinishOutcome, UnfinishedInvocation};
 use crate::lifecycle::RunRecord;
 use crate::run_repository::{PendingEvent, PendingEventKind};
 use crate::run_stream::run_loop::{Check, ChunkWork, LoopHandle, ParkedWait, RequestTicket};
@@ -807,7 +809,7 @@ impl ToolInvoker {
             Ok(coral_search::Discovery::Exact(lookup)) => lookup
                 .missing()
                 .first()
-                .map_or_default(|missing| missing.suggestions().to_vec()),
+                .map_or_default(|missing| missing.suggestions.clone()),
             Ok(coral_search::Discovery::Page(_)) => Vec::new(),
             Err(_error) => {
                 tracing::warn!(
@@ -1800,19 +1802,6 @@ impl ToolCall {
             )
             .await
     }
-}
-
-/// How a Private or Shared Tool's body ended on the Run Executor.
-pub(crate) enum ToolBodyOutcome {
-    Returned(String),
-    NotData {
-        field: String,
-        reason: String,
-    },
-    Threw {
-        message: String,
-        tool_error: Option<String>,
-    },
 }
 
 /// A permitted call to a Private Tool whose body runs in the Program. Its
@@ -2915,7 +2904,7 @@ async fn end_before_send_in(
     let ended_at = ctx.now_unix_nanos.max(ctx.run.accepted_at_unix_nanos);
     let unfinished = UnfinishedInvocation {
         id: admitted.id.clone(),
-        state: InvocationState::Dispatching,
+        state: InvocationStatus::Dispatching,
         generation: admitted.target.provider_generation_id().clone(),
         tool: admitted.target.tool().key().clone(),
     };

@@ -60,9 +60,10 @@ pub use private_tools::{
 pub use provider_input::{ConfigurationChoices, ProviderSourceArgument};
 pub use search::{
     DeclaredHints, Description, DescriptionAuthoring, MissingPath, PathsResult, ProviderArgument,
-    SEARCH_PATH_MAX_BYTES, SEARCH_PATHS_MAX, SEARCH_PROVIDERS_MAX, SavedDetail, SavedDiagnostic,
-    SavedDiagnosticCategory, SearchArguments, SearchHit, SearchOutput, SearchResult,
-    SearchRetriever, SearchRetrieverCoverage, SearchRetrieverState, SearchRetrieverStatus,
+    SEARCH_PATH_MAX_BYTES, SEARCH_PATHS_MAX, SEARCH_PROVIDERS_MAX, SavedDescription, SavedDetail,
+    SavedDiagnostic, SavedDiagnosticCategory, SearchArguments, SearchHit, SearchOutput,
+    SearchResult, SearchRetriever, SearchRetrieverCoverage, SearchRetrieverState,
+    SearchRetrieverStatus,
 };
 pub use update_policy::{UpdatePolicyArguments, UpdatePolicyResult};
 pub use update_provider::{

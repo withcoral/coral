@@ -115,7 +115,9 @@ impl ProviderModule {
                     &mut tx,
                     owner,
                     target,
-                    crate::change::ProviderChange::Reconfigure,
+                    crate::change::ProviderChange::Unguarded(
+                        crate::change::UnguardedChange::Reconfigure,
+                    ),
                 )
                 .await?,
             )

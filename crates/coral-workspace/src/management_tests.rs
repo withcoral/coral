@@ -487,6 +487,7 @@ impl Requests {
             )
             .await
             .unwrap()
+            .inspection
             .registration
             .id()
             .clone();
@@ -977,7 +978,11 @@ async fn profiles_are_workspace_scoped_and_creator_attribution_survives_removal(
     super::set_upstream_disabled(&db, alice.user_id(), true).await;
     assert_eq!(
         &module
-            .inspect_agent(&owner, workspace.id(), issued.agent.principal().id())
+            .inspect_agent(
+                &owner,
+                workspace.id(),
+                issued.inspection.agent.principal().id()
+            )
             .await
             .unwrap()
             .creator_profile

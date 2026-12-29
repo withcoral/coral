@@ -77,8 +77,9 @@ async fn launch_selects_local_outbound_defaults_for_local_experiences() {
             desktop,
             ..Launch::default()
         };
-        let prepared = launch
-            .configure(ServerBuilder::new().with_config_dir(temp.path()))
+        let prepared = ServerBuilder::new()
+            .with_launch(launch)
+            .with_config_dir(temp.path())
             .prepare()
             .await
             .unwrap();
@@ -479,9 +480,13 @@ async fn the_launchs_clock_dates_an_agents_requests_past_the_listener() {
         clock: Some(std::sync::Arc::new(clock.clone())),
         ..Launch::default()
     };
-    let server = start(launch.configure(ServerBuilder::new().with_config_dir(temp.path())))
-        .await
-        .expect("start composed server");
+    let server = start(
+        ServerBuilder::new()
+            .with_launch(launch)
+            .with_config_dir(temp.path()),
+    )
+    .await
+    .expect("start composed server");
     let owner = local_organization_owner();
     let context = ChangeContext::new(
         owner.clone(),

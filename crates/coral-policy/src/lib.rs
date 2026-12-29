@@ -56,7 +56,7 @@ use std::sync::Arc;
 
 use coral_catalog::{HttpMethod, ToolKey, ToolPolicyFacts};
 use coral_db::{Database, UnixNanos};
-use coral_provider::ProviderCallRoot;
+use coral_provider::{CoralDefinedProvider, ProviderCallRoot};
 use coral_workspace::{
     AuthenticatedPrincipal, AuthenticatedUser, ChangeContext, WorkspaceAction, WorkspaceEvidence,
     WorkspaceId, WorkspaceModule, WorkspaceRole,
@@ -300,7 +300,8 @@ impl ToolPolicyModule {
                 continue;
             }
             let paths = match &root {
-                ProviderCallRoot::Owner(_) | ProviderCallRoot::Builtin => {
+                ProviderCallRoot::Owner(_)
+                | ProviderCallRoot::CoralDefined(CoralDefinedProvider::Builtin) => {
                     coral_provider::provider_tool_paths_in_transaction(
                         &mut transaction,
                         workspace_id,
@@ -314,7 +315,7 @@ impl ToolPolicyModule {
                             .collect()
                     })
                 }
-                ProviderCallRoot::Shared => {
+                ProviderCallRoot::CoralDefined(CoralDefinedProvider::Shared) => {
                     let keys: Vec<_> = by_key.keys().cloned().collect();
                     coral_tools::shared_tool_paths_in_transaction(
                         &mut transaction,
@@ -327,7 +328,7 @@ impl ToolPolicyModule {
                     .map(|(key, path)| (key, path.as_str().to_owned()))
                     .collect()
                 }
-                ProviderCallRoot::Private
+                ProviderCallRoot::CoralDefined(CoralDefinedProvider::Private)
                     if owner.takes_rule_on(coral_catalog::AuthoredToolKind::Private) =>
                 {
                     let keys: Vec<_> = by_key.keys().cloned().collect();
@@ -343,7 +344,7 @@ impl ToolPolicyModule {
                     .map(|(key, path)| (key, path.as_str().to_owned()))
                     .collect()
                 }
-                ProviderCallRoot::Private => BTreeMap::new(),
+                ProviderCallRoot::CoralDefined(CoralDefinedProvider::Private) => BTreeMap::new(),
             };
             for (key, state) in by_key {
                 let Some(relative) = paths.get(key) else {
@@ -543,7 +544,8 @@ impl ToolPolicyModule {
                 continue;
             };
             let target = match &root {
-                ProviderCallRoot::Owner(_) | ProviderCallRoot::Builtin => {
+                ProviderCallRoot::Owner(_)
+                | ProviderCallRoot::CoralDefined(CoralDefinedProvider::Builtin) => {
                     if !catalogs.contains_key(root.as_str()) {
                         let catalog = coral_provider::provider_tool_paths_in_transaction(
                             &mut transaction,
@@ -573,8 +575,10 @@ impl ToolPolicyModule {
                             })
                         })
                 }
-                ProviderCallRoot::Private | ProviderCallRoot::Shared => {
-                    let kind = if matches!(root, ProviderCallRoot::Private) {
+                ProviderCallRoot::CoralDefined(
+                    CoralDefinedProvider::Private | CoralDefinedProvider::Shared,
+                ) => {
+                    let kind = if root == ProviderCallRoot::PRIVATE {
                         coral_catalog::AuthoredToolKind::Private
                     } else {
                         coral_catalog::AuthoredToolKind::Shared
@@ -591,7 +595,7 @@ impl ToolPolicyModule {
             };
             match target {
                 // A Built-in Tool exists, so its path is refused as one.
-                Some(_) if matches!(root, ProviderCallRoot::Builtin) => {
+                Some(_) if root == ProviderCallRoot::BUILTIN => {
                     builtin.push(call_path.clone());
                 }
                 Some(target) => targets.push((call_path, target, *access_state)),
@@ -985,12 +989,18 @@ impl RuledSource {
             coral_provider::provider_call_root_in_transaction(transaction, workspace_id, provider)
                 .await?;
         Ok(match call_root {
-            Some(ProviderCallRoot::Private) => Self::PrivateTools,
-            Some(ProviderCallRoot::Shared) => Self::SharedTools,
+            Some(ProviderCallRoot::CoralDefined(CoralDefinedProvider::Private)) => {
+                Self::PrivateTools
+            }
+            Some(ProviderCallRoot::CoralDefined(CoralDefinedProvider::Shared)) => Self::SharedTools,
             // An Owner-added Provider and the Built-in Provider keep their
             // Tools in their Generation. An absent Provider answers as a
             // Generation read does.
-            Some(ProviderCallRoot::Owner(_) | ProviderCallRoot::Builtin) | None => Self::Generation,
+            Some(
+                ProviderCallRoot::Owner(_)
+                | ProviderCallRoot::CoralDefined(CoralDefinedProvider::Builtin),
+            )
+            | None => Self::Generation,
         })
     }
 }

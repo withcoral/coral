@@ -163,8 +163,11 @@ pub(super) async fn oauth_authorize_post(
     // Only the picker after an Organization MCP Endpoint sign-in sends a
     // Workspace.
     let Ok(approval_page::Submission {
-        ticket,
-        browser_binding,
+        sealed:
+            approval_page::SealedTicket {
+                ticket,
+                browser_binding,
+            },
         decision,
         workspace: None,
     }) = approval_page::parse_submission(request, state.issuer(), state.secure_cookies()).await
@@ -887,8 +890,11 @@ mod tests {
         ] {
             let request = submission(format!("ticket={ticket}&decision=cancel"), cookie, FORM);
             let approval_page::Submission {
-                ticket,
-                browser_binding,
+                sealed:
+                    approval_page::SealedTicket {
+                        ticket,
+                        browser_binding,
+                    },
                 decision,
                 workspace: None,
             } = approval_page::parse_submission(request, AUTH_ISSUER, true)

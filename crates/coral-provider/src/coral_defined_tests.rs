@@ -59,7 +59,7 @@ async fn each_builtin_tool_reaches_the_principals_its_workspace_action_permits()
             .unwrap()
             .try_into()
             .expect("the Workspace has only its Built-in Provider");
-        assert_eq!(builtin.provider().call_root(), &ProviderCallRoot::Builtin);
+        assert_eq!(builtin.provider().call_root(), &ProviderCallRoot::BUILTIN);
         assert!(
             crate::account::discoverable_in_transaction(
                 &mut transaction,
@@ -110,7 +110,7 @@ async fn each_builtin_tool_reaches_the_principals_its_workspace_action_permits()
     for key in ["agent", "cancelAgent"] {
         let key = coral_catalog::ToolKey::parse(key).unwrap();
         for role in [None, Some(coral_workspace::WorkspaceRole::Member)] {
-            assert!(crate::reaches(&ProviderCallRoot::Builtin, &key, role));
+            assert!(crate::reaches(&ProviderCallRoot::BUILTIN, &key, role));
         }
     }
 }
@@ -426,7 +426,7 @@ async fn an_owner_can_only_disable_and_restore_the_providers_coral_defines() {
         );
         assert_eq!(events().await.len(), before, "{change:?} records no event");
         let mut transaction = database.begin_read_snapshot().await.unwrap();
-        let current = if provider.call_root() == &ProviderCallRoot::Private {
+        let current = if provider.call_root() == &ProviderCallRoot::PRIVATE {
             crate::authored_tool_provider_in_transaction(
                 &mut transaction,
                 workspace.id(),
@@ -674,7 +674,7 @@ impl BuiltinWorkspace {
             .unwrap()
             .items
             .into_iter()
-            .map(|tool| tool.key.as_str().to_string())
+            .map(|tool| tool.listing.key.as_str().to_string())
             .collect()
     }
 
@@ -1088,7 +1088,7 @@ async fn management_reads_show_each_principal_the_builtin_tools_it_reaches() {
             let keys = page
                 .items
                 .iter()
-                .map(|tool| tool.key.as_str())
+                .map(|tool| tool.listing.key.as_str())
                 .collect::<Vec<_>>();
             let limit = usize::try_from(page_size).unwrap();
             let expected_items = reached.iter().copied().take(limit).collect::<Vec<_>>();
@@ -1131,7 +1131,7 @@ async fn management_reads_show_each_principal_the_builtin_tools_it_reaches() {
                 .inspect_tool_summary(actor, workspace, builtin, key)
                 .await;
             if reached.contains(&key) {
-                assert_eq!(summary.unwrap().key.as_str(), key, "{actor:?}");
+                assert_eq!(summary.unwrap().listing.key.as_str(), key, "{actor:?}");
             } else {
                 assert!(matches!(summary, Err(Error::ToolNotFound)), "{actor:?}");
             }

@@ -9,10 +9,7 @@ use std::collections::HashSet;
 use coral_db::{DatabaseSystem, QueryExecutor, Transaction, UnixNanos};
 use sea_query::{Expr, ExprTrait as _, Iden, OnConflict, Query};
 
-use super::{
-    DirectoryExternalIdMatch, DirectoryUserNameMatch, SignInIdentifierMatch, UserIdentifier,
-    UserIdentifierKind,
-};
+use super::{UserIdentifier, UserIdentifierKind, UserIdentifierMatch};
 use crate::{Error, UserId};
 
 pub(crate) const SIGN_IN_KIND_NAMES: [&str; 2] = [
@@ -145,7 +142,7 @@ pub(super) async fn find(
 pub(super) async fn find_directory_user_name(
     executor: impl QueryExecutor,
     value: &str,
-) -> Result<Option<DirectoryUserNameMatch>, Error> {
+) -> Result<Option<UserIdentifierMatch>, Error> {
     let lowercase = lowercase_directory_user_name(value);
     let rows: Vec<HolderValueRow> = executor
         .fetch_all(
@@ -163,7 +160,7 @@ pub(super) async fn find_directory_user_name(
         .await?;
     match rows.as_slice() {
         [] => Ok(None),
-        [row] => Ok(Some(DirectoryUserNameMatch {
+        [row] => Ok(Some(UserIdentifierMatch {
             user_id: parse_user_id(&row.user_id)?,
             value: row.value.clone(),
         })),
@@ -206,7 +203,7 @@ async fn find_candidates_by_kind(
     tx: &mut Transaction<'_>,
     kind: UserIdentifierKind,
     value: &str,
-) -> Result<Vec<(UserId, String)>, Error> {
+) -> Result<Vec<UserIdentifierMatch>, Error> {
     let target_lower = value.to_lowercase();
     let system = tx.system();
     let rows: Vec<HolderValueRow> = tx
@@ -230,7 +227,10 @@ async fn find_candidates_by_kind(
     let mut matches = Vec::new();
     for row in rows {
         if row.value.to_lowercase() == target_lower {
-            matches.push((parse_user_id(&row.user_id)?, row.value));
+            matches.push(UserIdentifierMatch {
+                user_id: parse_user_id(&row.user_id)?,
+                value: row.value,
+            });
         }
     }
     Ok(matches)
@@ -241,14 +241,8 @@ async fn find_candidates_by_kind(
 pub(super) async fn find_directory_external_id_candidates(
     tx: &mut Transaction<'_>,
     value: &str,
-) -> Result<Vec<DirectoryExternalIdMatch>, Error> {
-    Ok(
-        find_candidates_by_kind(tx, UserIdentifierKind::DirectoryExternalId, value)
-            .await?
-            .into_iter()
-            .map(|(user_id, value)| DirectoryExternalIdMatch { user_id, value })
-            .collect(),
-    )
+) -> Result<Vec<UserIdentifierMatch>, Error> {
+    find_candidates_by_kind(tx, UserIdentifierKind::DirectoryExternalId, value).await
 }
 
 /// Case-insensitively finds every stored `user_identifiers` row of sign-in
@@ -258,15 +252,11 @@ pub(super) async fn find_sign_in_candidates(
     tx: &mut Transaction<'_>,
     kind: UserIdentifierKind,
     value: &str,
-) -> Result<Vec<SignInIdentifierMatch>, Error> {
+) -> Result<Vec<UserIdentifierMatch>, Error> {
     if !kind.is_sign_in_identifier() {
         return Ok(Vec::new());
     }
-    Ok(find_candidates_by_kind(tx, kind, value)
-        .await?
-        .into_iter()
-        .map(|(user_id, value)| SignInIdentifierMatch { user_id, value })
-        .collect())
+    find_candidates_by_kind(tx, kind, value).await
 }
 
 /// Whether any User holds an identifier whose `kind` is in `kinds`.

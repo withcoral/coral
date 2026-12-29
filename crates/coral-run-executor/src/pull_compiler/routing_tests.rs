@@ -237,7 +237,7 @@ async fn a_call_waits_for_a_pull_stream_and_fails_past_the_bound() {
     assert_eq!(error.code(), "compiler_unavailable");
     assert_eq!(
         coral_v8::CompileFailure::from(error),
-        coral_v8::CompileFailure::NoCompiler
+        coral_v8::CompileFailure::Unavailable(Unavailable::NoCompiler)
     );
 }
 

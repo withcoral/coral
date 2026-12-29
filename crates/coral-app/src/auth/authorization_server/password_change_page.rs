@@ -27,12 +27,13 @@ use coral_telemetry::safe;
 use url::form_urlencoded;
 use zeroize::Zeroizing;
 
+use super::super::credential_notice::{render_error_notice, wait_message};
 use super::super::query;
 use super::super::sealed_handshake::{
     OpenedPendingPasswordChange, PasswordChangeTicket, PendingPasswordChange,
 };
 use super::AuthorizationServerHttpState;
-use super::approval_page::{self, BrowserBinding, escape_html, render_template};
+use super::approval_page::{self, BrowserBinding, SealedTicket, escape_html, render_template};
 use super::response::{direct_error, direct_server_error, direct_unavailable, security_headers};
 
 /// Canonical path on the authorization server for changing a password.
@@ -71,10 +72,7 @@ pub(super) async fn get(
     else {
         return direct_server_error("password change page could not be loaded");
     };
-    let pending = PendingPasswordChange {
-        binding: opened.binding,
-        expires_at: opened.expires_at,
-    };
+    let pending = PendingPasswordChange(opened);
     render_form_response(
         &state,
         &pending,
@@ -99,8 +97,8 @@ pub(super) async fn post(
     let now = state.clock.now();
     let pending = match PendingPasswordChange::open(
         state.settings.handshake_keys(),
-        submission.browser_binding.as_bytes(),
-        submission.ticket.as_bytes(),
+        submission.sealed.browser_binding.as_bytes(),
+        submission.sealed.ticket.as_bytes(),
         now,
     ) {
         Some(OpenedPendingPasswordChange::Live(pending)) => pending,
@@ -109,7 +107,7 @@ pub(super) async fn post(
     };
     let notice = match coral_administration::change_web_session_password(
         &state.tokens,
-        &pending.binding,
+        pending.binding(),
         &submission.current_password,
         &submission.new_password,
         now,
@@ -128,7 +126,7 @@ pub(super) async fn post(
     render_form_response(
         &state,
         &pending,
-        &submission.browser_binding,
+        &submission.sealed.browser_binding,
         StatusCode::BAD_REQUEST,
         notice,
     )
@@ -136,8 +134,7 @@ pub(super) async fn post(
 }
 
 struct Submission {
-    ticket: Zeroizing<String>,
-    browser_binding: BrowserBinding,
+    sealed: SealedTicket,
     current_password: Zeroizing<String>,
     new_password: Zeroizing<String>,
 }
@@ -163,25 +160,7 @@ impl FormNotice {
                 Cow::Borrowed("New password must be 256 characters or fewer.")
             }
         };
-        format!("\n      <p class=\"notice error\" role=\"alert\">{text}</p>")
-    }
-}
-
-fn wait_seconds(remaining: Duration) -> u64 {
-    let seconds = remaining.as_secs();
-    if remaining.subsec_nanos() > 0 {
-        seconds.saturating_add(1)
-    } else {
-        seconds.max(1)
-    }
-}
-
-fn wait_message(remaining: Duration) -> String {
-    let seconds = wait_seconds(remaining);
-    if seconds == 1 {
-        "Too many attempts. Wait 1 second, then try again.".to_owned()
-    } else {
-        format!("Too many attempts. Wait {seconds} seconds, then try again.")
+        render_error_notice(text)
     }
 }
 
@@ -228,10 +207,9 @@ async fn parse_submission(
             _ => return Err(()),
         }
     }
-    let ticket = approval_page::parse_base64url_ticket(ticket)?;
+    let sealed = SealedTicket::parse(ticket, browser_binding)?;
     Ok(Submission {
-        ticket,
-        browser_binding,
+        sealed,
         current_password: current_password.ok_or(())?,
         new_password: new_password.ok_or(())?,
     })

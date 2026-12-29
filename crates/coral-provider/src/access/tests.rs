@@ -237,15 +237,15 @@ fn call_root_parsing_accepts_owner_namespaces_and_only_the_roots_coral_defines()
                 assert_eq!(namespace.as_str(), expected, "{value}");
             }
             Parsed::Builtin => assert!(
-                matches!(parsed, Ok(ProviderCallRoot::Builtin)),
+                matches!(&parsed, Ok(root) if *root == ProviderCallRoot::BUILTIN),
                 "{value}: {parsed:?}"
             ),
             Parsed::Private => assert!(
-                matches!(parsed, Ok(ProviderCallRoot::Private)),
+                matches!(&parsed, Ok(root) if *root == ProviderCallRoot::PRIVATE),
                 "{value}: {parsed:?}"
             ),
             Parsed::Shared => assert!(
-                matches!(parsed, Ok(ProviderCallRoot::Shared)),
+                matches!(&parsed, Ok(root) if *root == ProviderCallRoot::SHARED),
                 "{value}: {parsed:?}"
             ),
             Parsed::Rejected => assert!(
@@ -768,6 +768,7 @@ async fn agent_inspection_shows_each_settings_account_for_that_agent_only() {
             )
             .await
             .unwrap()
+            .inspection
             .agent
     };
     let agent = create_agent(workspace.id(), "Worker").await;

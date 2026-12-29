@@ -9,7 +9,7 @@ use coral_catalog::SEARCH_PATHS_MAX;
 use coral_db::Transaction;
 use coral_telemetry::safe;
 use coral_tools::{AuthoredToolPath, LinkedToolSelection};
-use coral_v8::{BuiltinTools, CompileFailure};
+use coral_v8::{BuiltinTools, CompileFailure, CompilerUnavailable};
 use coral_workspace::{AuthenticatedPrincipal, Principal, WorkspaceId};
 use tokio::time::timeout_at;
 
@@ -842,12 +842,7 @@ async fn unknown_path_suggestions<'a>(
         Ok(coral_search::Discovery::Exact(lookup)) => lookup
             .missing()
             .iter()
-            .map(|missing| {
-                (
-                    missing.call_path().to_owned(),
-                    missing.suggestions().to_vec(),
-                )
-            })
+            .map(|missing| (missing.call_path.clone(), missing.suggestions.clone()))
             .collect(),
         Ok(coral_search::Discovery::Page(_)) | Err(_) => HashMap::new(),
     }
@@ -857,11 +852,11 @@ async fn unknown_path_suggestions<'a>(
 fn domain_error(failure: CompileFailure) -> Error {
     match failure {
         CompileFailure::Rejected(message) => Error::ProgramAdmission(message),
-        CompileFailure::Busy => Error::CompilerBusy,
         CompileFailure::TimedOut => Error::CompilationTimedOut,
-        CompileFailure::Stopped => Error::ProgramWorkerStopped,
-        CompileFailure::NoCompiler => Error::CompilerUnavailable,
-        CompileFailure::Failed(kind) => {
+        CompileFailure::Unavailable(CompilerUnavailable::Busy) => Error::CompilerBusy,
+        CompileFailure::Unavailable(CompilerUnavailable::Stopped) => Error::ProgramWorkerStopped,
+        CompileFailure::Unavailable(CompilerUnavailable::NoCompiler) => Error::CompilerUnavailable,
+        CompileFailure::Unavailable(CompilerUnavailable::Failed(kind)) => {
             tracing::warn!(
                 error.type = safe::kind(kind),
                 "Program compiler failed; the caller sees an internal failure"

@@ -60,8 +60,9 @@ pub use authentication::{AuthenticationError, PrincipalAuthentication, Workspace
 pub use repository::DirectoryUserMetadata;
 pub use session::{IssuedAccessToken, SessionTokenError, SessionTokenIssuer};
 pub use user_identifiers::{
-    DirectoryIdentifierError, DirectoryIdentifierKind, DirectoryUserNameMatch,
-    SignInIdentifierMatch, StoredDirectoryIdentifiers, UserIdentifier, UserIdentifierKind,
+    DirectoryIdentifierError, DirectoryIdentifierKind, DirectorySignInTarget,
+    DirectoryUserNameMatch, SignInIdentifierMatch, StoredDirectoryIdentifiers, UserIdentifier,
+    UserIdentifierKind, UserIdentifierMatch,
 };
 
 use std::collections::HashMap;
@@ -392,9 +393,9 @@ pub enum LoginProvisioning {
 /// Result of resolving one verified login before offering the password-join
 /// page for deployments migrating from Built-in Sign-in.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LoginResolution {
+pub enum LoginResolution<T = LoginProvisioning> {
     /// The login finished without needing the password-join page.
-    Completed(LoginProvisioning),
+    Completed(T),
     /// The login's identifier found no User and joined nobody by email, while
     /// some current member still holds a Sign-in Credential and no User
     /// Identifier; nothing was written.
@@ -504,15 +505,7 @@ impl TransactionLogin {
 }
 
 /// Outcome of [`UserDirectory::resolve_login_in_transaction`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TransactionLoginResolution {
-    /// The login finished without needing the password-join page.
-    Completed(TransactionLogin),
-    /// The login's identifier found no User and joined nobody by email, while
-    /// some current member still holds a Sign-in Credential and no User
-    /// Identifier; caller must roll back `transaction`.
-    UnjoinedSignInCredentialRemains,
-}
+pub type TransactionLoginResolution = LoginResolution<TransactionLogin>;
 
 impl TransactionLoginResolution {
     /// Commits a completed login (or rolls back a refused one) via
@@ -2097,8 +2090,12 @@ impl UserDirectory {
     ) -> Result<coral_db::Page<ListedOrganizationMember, coral_workspace::MemberCursor>, Error>
     {
         let mut tx = self.database.begin_read_snapshot().await?;
-        OrganizationModule::require_owner_directory_page_in_transaction(&mut tx, actor, query.size)
-            .await?;
+        OrganizationModule::require_owner_directory_page_in_transaction(
+            &mut tx,
+            actor,
+            query.page.size,
+        )
+        .await?;
         let mut memberships = repository::list_organization_memberships_query(
             &mut tx,
             invite_mode,
@@ -2106,7 +2103,7 @@ impl UserDirectory {
             query,
         )
         .await?;
-        let size = usize::try_from(query.size.get()).unwrap_or(usize::MAX);
+        let size = usize::try_from(query.page.size.get()).unwrap_or(usize::MAX);
         let has_more = memberships.len() > size;
         memberships.truncate(size);
         let rows =
@@ -2134,7 +2131,7 @@ impl UserDirectory {
                 unjoined,
             );
             coral_workspace::MemberCursor::for_organization_member(
-                query.order,
+                query.page.order,
                 &item.profile,
                 item.membership.role(),
                 state,
@@ -2633,7 +2630,7 @@ async fn bind_unjoined_user(
             "upstream identifier already belongs to another User".to_string(),
         ));
     }
-    let oidc_subject = oidc_issuer.map(|issuer| repository::OidcSubjectColumns {
+    let oidc_subject = oidc_issuer.map(|issuer| repository::UpstreamSubject {
         issuer,
         subject: identifier.value(),
     });

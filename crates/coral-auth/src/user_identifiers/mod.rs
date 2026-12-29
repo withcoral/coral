@@ -86,38 +86,57 @@ impl From<DirectoryIdentifierKind> for UserIdentifierKind {
     }
 }
 
-/// A case-insensitive sign-in identifier lookup hit, carrying the exact
-/// stored bytes so callers can distinguish exact byte-for-byte matches from
-/// case mismatches or ambiguous candidates.
+/// Target Identity Provider sign-in channel matched when adopting an existing
+/// User during Directory creation (ADR 0049).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum DirectorySignInTarget {
+    /// OIDC `sub` bound to a specific configured OIDC `issuer`. Adoption
+    /// refuses any matched User whose stored `users.issuer` differs.
+    OidcSubject {
+        /// Configured OIDC issuer URL that owns the sign-in channel.
+        issuer: String,
+    },
+    /// Non-Subject `NameID` sign-in identifier.
+    NameId,
+}
+
+impl DirectorySignInTarget {
+    /// Sign-in identifier kind queried in `user_identifiers`.
+    #[must_use]
+    pub const fn sign_in_kind(&self) -> UserIdentifierKind {
+        match self {
+            Self::OidcSubject { .. } => UserIdentifierKind::Subject,
+            Self::NameId => UserIdentifierKind::NameId,
+        }
+    }
+
+    /// Configured OIDC issuer URL, when targeting OIDC `Subject`.
+    #[must_use]
+    pub fn oidc_issuer(&self) -> Option<&str> {
+        match self {
+            Self::OidcSubject { issuer } => Some(issuer.as_str()),
+            Self::NameId => None,
+        }
+    }
+}
+
+/// A case-insensitive identifier lookup hit, carrying the exact stored bytes
+/// so callers can distinguish exact byte-for-byte matches from case mismatches
+/// or ambiguous candidates.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SignInIdentifierMatch {
-    /// Stable Coral User ID holding the sign-in identifier.
+pub struct UserIdentifierMatch {
+    /// Stable Coral User ID holding the identifier.
     pub user_id: UserId,
-    /// Exact sign-in identifier bytes stored in `user_identifiers` (or legacy
+    /// Exact identifier bytes stored in `user_identifiers` (or legacy
     /// `users.subject`).
     pub value: String,
 }
 
-/// A case-insensitive `directory_user_name` lookup hit, carrying the exact
-/// stored bytes so callers can distinguish exact matches from case mismatches.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DirectoryUserNameMatch {
-    /// Stable Coral User ID holding the identifier.
-    pub user_id: UserId,
-    /// Exact `directory_user_name` bytes stored in `user_identifiers`.
-    pub value: String,
-}
+/// A case-insensitive sign-in identifier lookup hit.
+pub type SignInIdentifierMatch = UserIdentifierMatch;
 
-/// A case-insensitive `directory_external_id` lookup hit, carrying the exact
-/// stored bytes so callers can distinguish exact byte-for-byte matches from
-/// case mismatches or ambiguous candidates.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DirectoryExternalIdMatch {
-    /// Stable Coral User ID holding the identifier.
-    pub(crate) user_id: UserId,
-    /// Exact `directory_external_id` bytes stored in `user_identifiers`.
-    pub(crate) value: String,
-}
+/// A case-insensitive `directory_user_name` lookup hit.
+pub type DirectoryUserNameMatch = UserIdentifierMatch;
 
 /// Directory-owned identifiers stored for one Coral User.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -233,7 +252,7 @@ pub(crate) async fn find(
 pub(crate) async fn find_directory_user_name(
     executor: impl QueryExecutor,
     value: &str,
-) -> Result<Option<DirectoryUserNameMatch>, Error> {
+) -> Result<Option<UserIdentifierMatch>, Error> {
     repository::find_directory_user_name(executor, value).await
 }
 
@@ -245,7 +264,7 @@ pub(crate) async fn find_directory_user_name(
 pub(crate) async fn find_directory_external_id_candidates(
     tx: &mut Transaction<'_>,
     value: &str,
-) -> Result<Vec<DirectoryExternalIdMatch>, Error> {
+) -> Result<Vec<UserIdentifierMatch>, Error> {
     repository::find_directory_external_id_candidates(tx, value).await
 }
 
@@ -257,7 +276,7 @@ pub(crate) async fn find_sign_in_candidates(
     tx: &mut Transaction<'_>,
     kind: UserIdentifierKind,
     value: &str,
-) -> Result<Vec<SignInIdentifierMatch>, Error> {
+) -> Result<Vec<UserIdentifierMatch>, Error> {
     repository::find_sign_in_candidates(tx, kind, value).await
 }
 

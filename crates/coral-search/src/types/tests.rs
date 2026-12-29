@@ -12,7 +12,8 @@ use crate::Error;
 fn the_provider_filter_takes_namespaces_or_coral() {
     let github = ProviderCallRoot::parse("coral.providers.github").unwrap();
     let workspace = ProviderCallRoot::parse("coral.providers.workspace").unwrap();
-    let roots = [&ProviderCallRoot::Builtin, &github, &workspace];
+    let builtin = ProviderCallRoot::CoralDefined(coral_provider::CoralDefinedProvider::Builtin);
+    let roots = [&builtin, &github, &workspace];
     for (values, admitted, unmatched) in [
         (
             &[][..],

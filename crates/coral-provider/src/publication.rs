@@ -73,7 +73,7 @@ pub(crate) use repository::{
 };
 pub use types::{
     ActivatedGeneration, ProviderPublication, ProviderPublicationId, ProviderPublicationOutcome,
-    ProviderRegenerationPublication, ProviderRegenerationRequest,
+    ProviderRegenerationPublication, ProviderRegenerationRequest, Publication,
     WorkspaceProviderPublicationRequest,
 };
 pub(crate) use types::{PublicationEvidence, Published};

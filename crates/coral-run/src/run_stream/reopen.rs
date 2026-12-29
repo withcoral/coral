@@ -20,7 +20,8 @@ use coral_workspace::AuthenticatedPrincipal;
 use super::program::stream_violated;
 use super::{LinkedTools, Requests, StreamLink, taken_end, wire_end};
 use crate::execution::until_answered;
-use crate::invocation_lifecycle::{self, InvocationState};
+use crate::history::InvocationStatus;
+use crate::invocation_lifecycle;
 use crate::invocation_repository::{self, RecordedOutcome, StreamInvocation};
 use crate::lifecycle::RunRecord;
 use crate::run_stream::run_loop::StartedExecution;
@@ -272,7 +273,7 @@ impl RunModule {
         let mut resumed = Vec::with_capacity(invocations.len());
         for mut invocation in invocations {
             let target = match (invocation.state, retained.get(&invocation.id)) {
-                (InvocationState::Ended, _) => None,
+                (InvocationStatus::Ended, _) => None,
                 (_, Some(target)) => target.clone(),
                 // Admitted after the snapshot.
                 (_, None) => {
@@ -323,17 +324,17 @@ impl RunModule {
         now: i64,
     ) -> Result<(), Error> {
         match invocation.state {
-            InvocationState::Ended => {}
-            InvocationState::Pending => {
+            InvocationStatus::Ended => {}
+            InvocationStatus::Pending => {
                 events.push(
                     invocation_lifecycle::end_unreachable(transaction, run, &invocation.id, now)
                         .await?,
                 );
-                invocation.state = InvocationState::Ended;
+                invocation.state = InvocationStatus::Ended;
                 invocation.outcome =
                     Some(RecordedOutcome::failed(crate::CoralFailure::AuthorityLost));
             }
-            InvocationState::Dispatching => events.push(
+            InvocationStatus::Dispatching => events.push(
                 invocation_lifecycle::settle_lost(transaction, run, invocation, None, now).await?,
             ),
         }

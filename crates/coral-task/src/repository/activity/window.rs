@@ -1,6 +1,6 @@
 //! Snapshot-local keyset positions for the mixed root query, always newest first.
 //! Payloads are loaded only for these bounded Workspace/entity identities.
-use crate::Error;
+use crate::{ActivityWindow, ActivityWindowPage, Error};
 use coral_db::Transaction;
 use sea_query::{Alias, ColumnRef, Condition, Expr, ExprTrait as _, Order, Query, SelectStatement};
 
@@ -8,47 +8,32 @@ pub(super) struct PositionIdentity {
     pub workspace: String,
     pub id: String,
 }
-pub(super) enum PositionWindow {
-    Edge,
-    Before(PositionIdentity),
-    After(PositionIdentity),
-    At(PositionIdentity),
-    Records(Vec<PositionIdentity>),
-}
 #[derive(sqlx::FromRow)]
-struct Position {
+pub(super) struct Position {
     workspace_id: String,
     id: String,
     sort_key: i64,
 }
-pub(super) struct PositionPage {
-    positions: Vec<Position>,
-    pub has_before: bool,
-    pub has_after: bool,
-    pub anchor_unavailable: bool,
-}
-impl PositionPage {
+impl ActivityWindowPage<Position> {
     pub(super) fn restrict(
         &self,
         query: &mut SelectStatement,
         workspace: &ColumnRef,
         id: &ColumnRef,
     ) {
-        if self.positions.is_empty() {
+        if self.rows.is_empty() {
             query.and_where(Expr::val(false)).limit(0);
             return;
         }
         let mut identities = Condition::any();
-        for position in &self.positions {
+        for position in &self.rows {
             identities = identities.add(
                 Condition::all()
                     .add(Expr::col(workspace.clone()).eq(position.workspace_id.clone()))
                     .add(Expr::col(id.clone()).eq(position.id.clone())),
             );
         }
-        query
-            .cond_where(identities)
-            .limit(self.positions.len() as u64);
+        query.cond_where(identities).limit(self.rows.len() as u64);
     }
 }
 fn relative(
@@ -81,9 +66,9 @@ async fn exists(tx: &mut Transaction<'_>, mut select: SelectStatement) -> Result
 pub(super) async fn select_window(
     tx: &mut Transaction<'_>,
     positions: SelectStatement,
-    request: &PositionWindow,
+    request: &ActivityWindow<PositionIdentity>,
     limit: u16,
-) -> Result<PositionPage, Error> {
+) -> Result<ActivityWindowPage<Position>, Error> {
     if !(1..=100).contains(&limit) {
         return Err(Error::InvalidInput("invalid activity page size".into()));
     }
@@ -92,8 +77,8 @@ pub(super) async fn select_window(
         .from_subquery(positions, Alias::new("history_positions"))
         .to_owned();
     let mut select = match request {
-        PositionWindow::Edge => base.clone(),
-        PositionWindow::Records(ids) => {
+        ActivityWindow::Edge => base.clone(),
+        ActivityWindow::Records(ids) => {
             if ids.len() > usize::from(limit) {
                 return Err(Error::InvalidInput(
                     "too many retained activity records".into(),
@@ -109,15 +94,15 @@ pub(super) async fn select_window(
             }
             base.clone().cond_where(condition).to_owned()
         }
-        PositionWindow::Before(id) | PositionWindow::After(id) | PositionWindow::At(id) => {
+        ActivityWindow::Before(id) | ActivityWindow::After(id) | ActivityWindow::At(id) => {
             let exact = base
                 .clone()
                 .and_where(Expr::col(Alias::new("workspace_id")).eq(id.workspace.clone()))
                 .and_where(Expr::col(Alias::new("id")).eq(id.id.clone()))
                 .to_owned();
             let Some(anchor) = tx.fetch_optional::<Position>(exact).await? else {
-                return Ok(PositionPage {
-                    positions: vec![],
+                return Ok(ActivityWindowPage {
+                    rows: vec![],
                     has_before: false,
                     has_after: false,
                     anchor_unavailable: true,
@@ -126,12 +111,12 @@ pub(super) async fn select_window(
             relative(
                 &base,
                 &anchor,
-                matches!(request, PositionWindow::After(_)),
-                matches!(request, PositionWindow::At(_)),
+                matches!(request, ActivityWindow::After(_)),
+                matches!(request, ActivityWindow::At(_)),
             )
         }
     };
-    let reverse = matches!(request, PositionWindow::Before(_));
+    let reverse = matches!(request, ActivityWindow::Before(_));
     let order = if reverse { Order::Asc } else { Order::Desc };
     select
         .order_by(Alias::new("sort_key"), order.clone())
@@ -152,8 +137,8 @@ pub(super) async fn select_window(
     } else {
         false
     };
-    Ok(PositionPage {
-        positions,
+    Ok(ActivityWindowPage {
+        rows: positions,
         has_before,
         has_after,
         anchor_unavailable: false,

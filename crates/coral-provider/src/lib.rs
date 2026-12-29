@@ -98,7 +98,7 @@ pub mod usage_repository;
 
 pub use publication::{
     ActivatedGeneration, ProviderPublication, ProviderPublicationId, ProviderPublicationOutcome,
-    ProviderRegenerationPublication, ProviderRegenerationRequest, ProviderRenamer,
+    ProviderRegenerationPublication, ProviderRegenerationRequest, ProviderRenamer, Publication,
     WorkspaceProviderPublicationRequest, WorkspaceProviderPublisher,
 };
 #[cfg(any(test, feature = "test-fixtures"))]
@@ -810,7 +810,7 @@ pub async fn builtin_tool_paths_in_transaction(
     let Some(active) = repository::current_provider(
         transaction,
         workspace_id,
-        repository::ProviderKey::CallRoot(&ProviderCallRoot::Builtin),
+        repository::ProviderKey::CallRoot(&ProviderCallRoot::BUILTIN),
         coral_db::RowLock::None,
     )
     .await?
@@ -1070,14 +1070,18 @@ async fn reached_tool(
         // Every Principal reaches an Owner-added Provider's Tools, so
         // resolution reads no Workspace authority for it.
         ProviderCallRoot::Owner(_) => None,
-        ProviderCallRoot::Builtin => match caller.authority(transaction, workspace_id).await? {
-            Some(authority) => authority.effective_user_role(),
-            None => return Ok(None),
-        },
+        ProviderCallRoot::CoralDefined(CoralDefinedProvider::Builtin) => {
+            match caller.authority(transaction, workspace_id).await? {
+                Some(authority) => authority.effective_user_role(),
+                None => return Ok(None),
+            }
+        }
         // No Generation holds a Private or Shared Tool: coral-tools keeps
         // them, and a Run reaches one with the definition it linked, through
         // `ProviderModule::resolve_authored_tool_in_transaction`.
-        ProviderCallRoot::Private | ProviderCallRoot::Shared => return Ok(None),
+        ProviderCallRoot::CoralDefined(
+            CoralDefinedProvider::Private | CoralDefinedProvider::Shared,
+        ) => return Ok(None),
     };
     Ok(
         reached_tool_by_root(transaction, workspace_id, &call_root, relative_path)
@@ -1115,9 +1119,13 @@ pub async fn resolve_owner_tool_in_transaction(
     };
     match call_root {
         ProviderCallRoot::Owner(_) => {}
-        ProviderCallRoot::Builtin => panic!("{call_path} needs a caller"),
+        ProviderCallRoot::CoralDefined(CoralDefinedProvider::Builtin) => {
+            panic!("{call_path} needs a caller")
+        }
         // No Generation holds a Private or Shared Tool.
-        ProviderCallRoot::Private | ProviderCallRoot::Shared => return Ok(None),
+        ProviderCallRoot::CoralDefined(
+            CoralDefinedProvider::Private | CoralDefinedProvider::Shared,
+        ) => return Ok(None),
     }
     let reached =
         reached_tool_by_root(transaction, workspace_id, &call_root, relative_path).await?;

@@ -9,8 +9,8 @@ use serde_json::{Map, Value, json};
 use crate::prompt::ToolText;
 
 use super::{
-    Block, Message, ModelCall, ModelError, Protocol, Reply, Role, ToolCall, Usage,
-    reasoning_matches, tool_parameters,
+    Block, FunctionTool, Message, ModelCall, ModelError, Protocol, Reply, Role, ToolCall, Usage,
+    reasoning_matches,
 };
 
 /// Serializes an `OpenAI` Responses API request body.
@@ -290,19 +290,14 @@ struct ResponsesRequest<'a> {
 #[derive(Serialize)]
 #[serde(tag = "type", rename = "function")]
 struct ResponsesTool<'a> {
-    name: &'a str,
-    description: &'a str,
-    parameters: Value,
-    strict: bool,
+    #[serde(flatten)]
+    function: FunctionTool<'a>,
 }
 
 impl<'a> From<&'a ToolText> for ResponsesTool<'a> {
     fn from(tool: &'a ToolText) -> Self {
         Self {
-            name: tool.name,
-            description: tool.description,
-            parameters: tool_parameters(tool),
-            strict: false,
+            function: FunctionTool::from(tool),
         }
     }
 }

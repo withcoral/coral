@@ -256,7 +256,7 @@ impl WorkspaceModule {
         now: UnixNanos,
         query: &crate::AgentQuery,
     ) -> Result<Page<AgentInspection, crate::AgentCursor>, Error> {
-        require_page_size(query.size)?;
+        require_page_size(query.page.size)?;
         let mut tx = self.database.begin_read_snapshot().await?;
         let evidence = self
             .check_owner_inspection_in_transaction(&mut tx, actor, workspace)
@@ -270,7 +270,7 @@ impl WorkspaceModule {
             query,
         )
         .await?;
-        let size = usize::try_from(query.size.get()).unwrap_or(usize::MAX);
+        let size = usize::try_from(query.page.size.get()).unwrap_or(usize::MAX);
         let has_more = rows.len() > size;
         rows.truncate(size);
         let agent_ids: Vec<&PrincipalId> = rows
@@ -309,7 +309,7 @@ impl WorkspaceModule {
             .collect::<Result<Vec<_>, Error>>()?;
         let next_after = items.last().filter(|_| has_more).map(|view| {
             crate::AgentCursor::for_row(
-                query.order,
+                query.page.order,
                 view.agent.principal().id(),
                 view.agent.display_name(),
                 !view.access_blockers(now).is_empty(),
@@ -427,12 +427,12 @@ impl WorkspaceModule {
         >,
         Error,
     > {
-        require_page_size(query.size)?;
+        require_page_size(query.page.size)?;
         let mut tx = self.database.begin_read_snapshot().await?;
         self.check_owner_inspection_in_transaction(&mut tx, actor, workspace)
             .await?;
         let mut rows = crate::repository::list_memberships_query(&mut tx, workspace, query).await?;
-        let size = usize::try_from(query.size.get()).unwrap_or(usize::MAX);
+        let size = usize::try_from(query.page.size.get()).unwrap_or(usize::MAX);
         let has_more = rows.len() > size;
         rows.truncate(size);
         let users: Vec<&UserId> = rows
@@ -456,7 +456,7 @@ impl WorkspaceModule {
                 .filter(|_| has_more)
                 .map(|(member, _, profile, is_enabled)| {
                     crate::MemberCursor::for_workspace_member(
-                        query.order,
+                        query.page.order,
                         profile,
                         member.role(),
                         *is_enabled,
