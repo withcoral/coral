@@ -18,5 +18,6 @@ namespace under `coral.providers`.
 Workspace Owners may only enable/disable the Built-in Provider and configure its Tools' policy; renaming,
 reconfiguration, accounts and removal are refused. At boot, before serving requests, Coral ensures every Workspace has
 the Built-in Provider and serves the current binary's catalog directly (unversioned/unordered, so rollbacks and rolling deploys move Workspaces
-cleanly to whichever binary boots rather than leaving stale catalogs or serving unimplemented Tools). A Workspace whose
-boot update fails keeps its previous catalog until the next boot.
+cleanly to whichever binary boots rather than leaving stale catalogs; during rolling overlap, an older Coral Instance
+rejects calls to newer Tools it cannot perform with `tool_unavailable`). A Workspace whose boot update fails keeps its
+previous catalog until the next boot.

@@ -16,10 +16,11 @@ head. [Map #2629](https://github.com/withcoral/coral/issues/2629) holds the meas
 ## Decisions
 
 - **Run Executors always dial Coral.** Every Run Executor opens one authenticated HTTP/2 gRPC connection to Coral's
-  Run Executor listener (one address, behind whatever load balancer or loopback stands in front), carrying a pull stream
-  for room/compiles and one Run stream per Run. By default, each Coral Instance spawns bounded local child processes on
-  demand so upgrades keep working with zero new config; operators turn local children off to run standalone container
-  Run Executors for access isolation and independent scaling.
+  Run Executor listener (plaintext only inside a private network or loopback, with TLS terminated at the boundary),
+  carrying a pull stream for room/compiles and one Run stream per Run, with its bearer token on every call. By default,
+  each Coral Instance spawns bounded local child processes on demand so upgrades keep working with zero new config;
+  operators turn local children off to run standalone container Run Executors for access isolation and independent
+  scaling.
 - **Database queue with pull-stream takes.** Acceptance writes the waiting Run to the database and rings a named queue
   signal (`coral-db`), avoiding polling and avoiding waking every Coral Instance on unrelated commits. Each Coral
   Instance runs a take loop across its pull streams, claiming oldest waiting Runs up to each Run Executor's reported
@@ -34,9 +35,10 @@ head. [Map #2629](https://github.com/withcoral/coral/issues/2629) holds the meas
   redials any Coral Instance, receives the committed request watermark, and resends unconfirmed requests in order. Only
   dispatches in flight on the dead Coral Instance are lost, settling as `indeterminate` (`upstream_incomplete`); the
   Program continues. Coral never snapshots or resumes a dead isolate. During a **Shutdown Drain**, a Coral Instance
-  stops starting new dispatches on remote Run streams and moves each cleanly once its in-flight dispatches finish.
-  Local children cannot move, so they keep dispatching through the drain and at the drain limit end `Interrupted` (or
-  `TimedOut` if past their deadline).
+  stops starting new dispatches on remote Run streams and moves each cleanly once its pull stream is gone and its
+  in-flight dispatches finish; remote streams still open at the drain limit close forcibly and their in-flight calls end
+  `indeterminate`. Local children cannot move, so they keep dispatching through the drain and at the drain limit end
+  `Interrupted` (or `TimedOut` if past their deadline).
 - **Clock decisions stay inside fenced writes.** Only the Run stream loop and the lease-elected sweeper compare a clock
   against deadlines; readers display recorded state beside deadlines and never derive expiry from `now`. Terminations
   commit first (ending the Run and open Invocations in one chunk with no grace period), then notify the Run Executor.
@@ -45,9 +47,11 @@ head. [Map #2629](https://github.com/withcoral/coral/issues/2629) holds the meas
   compile room separate from Run room, so full Run capacity never blocks compilation (including saves made inside a
   running Program). A Coral Instance holding open pull streams uses its own; one with no pull streams relays compiles
   through a database row to any instance with compile room.
-- **Zero-trust Run Executor authority.** Coral admits a Run Executor only by operator-configured bearer token (or stdin
-  token for a local child), outside `[outbound]`. A Run Executor receives no Workspace, Principal, Task, Account or
-  credential; Coral enforces every authorization, policy, approval and output check on each request.
+- **Zero-trust Run Executor authority.** Coral admits a Run Executor only by operator-configured bearer token (required
+  when binding off loopback or when local children are disabled) or stdin token for a local child, outside `[outbound]`.
+  A Run Executor receives no Workspace, Principal, Task, Account, or Provider credentials; Coral enforces authorization,
+  policy, and approval on each request (while the Run Executor checks output values/limits and the Run Output Budget
+  before sending, and Coral confirms at commit).
 - **Independent telemetry, Coral-owned spans.** A Run Executor opens no spans—Coral owns every Run and compile span,
   passing trace context for correlated logs—and exports its own OTLP metrics/logs directly rather than carrying metrics
   over the link ([#2705](https://github.com/withcoral/coral/issues/2705)).

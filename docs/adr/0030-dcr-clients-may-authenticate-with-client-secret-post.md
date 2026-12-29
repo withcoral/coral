@@ -21,8 +21,8 @@ only a verifier.
   or starts a Web Session. A leaked confidential refresh token therefore cannot be spent, revoked, or exchanged for a
   Reef session without the secret.
 - **No secret lifecycle and no elevated trust.** Secrets do not expire or rotate (no RFC 7592 endpoint); a client that
-  loses its secret re-registers against shared DCR capacity. A client secret proves only possession by the registrant,
-  not identity or elevated trust.
+  loses its secret re-registers against shared DCR capacity. A client secret proves only possession by the caller, not
+  identity or elevated trust.
 
 ## Considered options
 

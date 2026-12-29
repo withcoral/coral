@@ -1387,10 +1387,11 @@ JavaScript value as already durable, assuming every runtime value has a portable
 **Final Value**: The optional Program Value produced when a Coral Program Run succeeds. It is distinct from the Run's
 Emissions and Program Logs. _Avoid_: Transcript, accumulated output
 
-**Run Deadline**: The instant a Program Run was accepted plus its timeout. It is the one clock that every wait for a
-person obeys. Nothing pauses or extends it. A Run that waits past it ends `TimedOut`, and a decision that arrives later
-does nothing for that Run. An Approval Request has no deadline of its own. An Account Connection Request keeps its own
-expiry across Runs, and the deadline the Run Update shows for it is the earlier of that expiry and the Run Deadline.
+**Run Deadline**: The instant a Program Run starts executing plus its timeout (queue wait never consumes the timeout).
+It is the one clock that every wait for a person obeys. Nothing pauses or extends it. A Run that waits past it ends
+`TimedOut`, and a decision that arrives later does nothing for that Run. An Approval Request has no deadline of its
+own. An Account Connection Request keeps its own expiry across Runs, and the deadline the Run Update shows for it is
+the earlier of that expiry and the Run Deadline.
 _Avoid_: approval deadline, human-wait limit, paused Run
 
 **Run Update**: An observation of a Coral Program Run. It contains the Run's current state, a current Principal-filtered

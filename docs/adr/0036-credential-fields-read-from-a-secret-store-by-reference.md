@@ -21,11 +21,12 @@ stores a copy. Denied Invocations never touch the store.
   a new Account authorization version and stops pending approvals, whereas in-store secret rotation behaves like a
   routine token refresh under the same authorization.
 - **Operator-defined stores granted per Workspace; store policy is the boundary.** Operators declare Secret Stores at
-  bootstrap (using workload identity or env; Coral stores no store credentials). An Organization Owner grants or revokes
-  stores per Workspace ([ADR 0015](0015-workspace-authority-from-membership.md)); revoking a grant or removing a store
-  makes its Accounts unusable without deleting references. Each store is one least-privilege trust boundary owned by the
-  customer's secrets policy—Coral enforces no path-prefix checks, which vary by backend and create a false sense of
-  isolation.
+  bootstrap with backend-specific settings (using workload identity for external stores; Coral stores no store
+  credentials). An Organization Owner grants or revokes stores per Workspace
+  ([ADR 0015](0015-workspace-authority-from-membership.md)); revoking a grant or removing a store makes its Accounts
+  unusable without deleting references. Each store is one least-privilege trust boundary owned by the customer's secrets
+  policy—Coral enforces no generic backend-independent path-prefix check (which varies by backend and creates a false
+  sense of isolation), while the `env` kind enforces its own operator-configured variable prefix.
 - **Core extension point plus `env`; enterprise kinds in `ee/`.** Core owns Secret Stores, grants, references, and the
   `env` kind (the one exception reading process environment after bootstrap, strictly under an operator-chosen prefix
   that cannot overlap `CORAL_` or `*_env` settings). Enterprise store kinds (such as Vault KV v2) live in `ee/` and

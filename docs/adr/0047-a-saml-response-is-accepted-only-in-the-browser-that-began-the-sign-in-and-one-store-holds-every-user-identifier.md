@@ -36,8 +36,9 @@ Instances, bound to the originating browser, decoupled from core, and extensible
   [ADR 0036](0036-credential-fields-read-from-a-secret-store-by-reference.md), because nobody could sign in); an
   unlicensed Enterprise binary starts, refuses SAML sign-ins at runtime, and hides SAML metadata without deleting data.
 - **Narrow pure-Rust XML signature verification.** Coral verifies SAML XML signatures itself in pure Rust over a single
-  parsed XML tree backed by AWS-LC, accepting only a fixed signature shape against operator-configured certificates and
-  reading claims solely from the verified node.
+  parsed XML tree backed by AWS-LC, accepting only a fixed signature shape against operator-configured certificates
+  within their validity dates, ignoring any key or certificate carried inside the response, and reading claims solely
+  from the verified node.
 
 ## Considered options
 

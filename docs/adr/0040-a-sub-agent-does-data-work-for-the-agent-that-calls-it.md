@@ -15,9 +15,10 @@ the details.
 
 - **One isolated crate behind two Built-in Tools.** `coral-agent` sits behind a core trait that `coral-run` calls to
   perform `coral.agent` and `coral.cancelAgent`. Every binary registers the Sub-agent factory directly (not via `ee/`),
-  keeping the trait boundary so moving it to `ee/` stays cheap. Both Tools live in the Built-in Provider catalog, with
-  `coral.agent` off in every Workspace until its Workspace Owner turns it on for the current model. A Run started by a
-  Sub-agent cannot invoke either Tool.
+  keeping the trait boundary so moving it to `ee/` stays cheap. Both Tools appear in the Built-in Provider catalog only
+  while an Organization model is configured (removing the model removes both Tools), and `coral.agent` starts off in
+  every Workspace until its Workspace Owner turns it on for the current model. A Run started by a Sub-agent cannot
+  invoke either Tool.
 - **Organization model settings with Workspace Owner consent.** An Organization Owner configures at most one Sub-agent
   model in Reef (`coral-agent-model`), with its API key sealed to the model's ID and base URL (no `[sub_agent]` section
   in `config.toml`; configuring one fails startup). A model's ID represents its destination: changing the base URL (or

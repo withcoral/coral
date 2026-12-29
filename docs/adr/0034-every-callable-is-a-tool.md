@@ -39,7 +39,7 @@ boundary needed for future isolated Function Grants.
   author is attribution only; removal is refused while another current Shared Tool calls it.
 - **Built-in authoring verbs.** Private Tool authoring uses `coral.addCustomTool`, `coral.updateCustomTool` and
   `coral.removeCustomTool` ([ADR 0031](0031-agents-save-functions-inside-programs.md)), with an optional default Tool
-  Access State (`enabled` by default, overridable by Owner rules).
+  Access State (`enabled` when omitted on create; preserved when omitted on update; overridable by Owner rules).
 
 ## Considered options
 

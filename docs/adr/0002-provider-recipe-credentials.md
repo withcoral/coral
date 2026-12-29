@@ -11,7 +11,8 @@ Contract; options are never a runtime fallback, per-account choice, or Program m
 
 Coral's host owns every position a credential occupies: Recipes never contain credentials, no method places a
 credential in a URL path, and credentials never appear in stored config, URL previews, diagnostics or telemetry. Any
-half-credential value (such as Jira's account email) is an Account Credential Field rather than a Provider-wide input.
+half-credential value (such as Jira's account email) is a Credential Field of the Account rather than a Provider-wide
+input.
 The Provider Credential Contract binds the authority-bearing facts—credential method, field names and placement, OAuth
 flow/endpoints/audience/client ownership/PKCE, requested scopes, and credential-receiving destinations—while UI
 metadata (labels, descriptions, masking) lives beside it so cosmetic updates do not invalidate existing Accounts. In OAuth device-code flows, the server polls

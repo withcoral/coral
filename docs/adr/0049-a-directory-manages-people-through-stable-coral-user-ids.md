@@ -26,7 +26,7 @@ Enterprise Feature) therefore manages people through Coral's stable User IDs.
   email addresses can be reassigned. Under
   [Built-in Sign-in](0045-coral-can-sign-people-in-without-an-identity-provider.md), the Directory creates Members and
   never adopts an existing User (while no Organization Owner exists yet, the first-owner claim can promote an existing
-  enabled Directory-managed Member without a credential to Owner).
+  enabled Directory-managed Member who holds neither a Sign-in Credential nor an upstream sign-in identifier to Owner).
 - **SCIM delete suspends rather than removes.** Deliberately departing from RFC 7644 §3.6, a SCIM delete suspends the
   User and leaves them readable and reactivatable rather than deleting their Organization Membership. Removal deletes
   credentials and Private Tools and may require transferring sole Workspace ownership, so only an Organization Owner
@@ -36,8 +36,8 @@ Enterprise Feature) therefore manages people through Coral's stable User IDs.
 
 ## Consequences
 
-- Turning off or unlicensing SCIM Provisioning preserves all stored identifiers and suspensions; existing sign-in links
-  continue working for enabled Users, while profile and removal restrictions remain until provisioning is explicitly
-  switched off.
+- Both explicit switch-off and unlicensing SCIM Provisioning preserve stored identifiers and suspensions, and existing
+  sign-in links continue working for enabled Users. Explicit switch-off restores ordinary profile and removal rules,
+  whereas unlicensing pauses new Directory joins while leaving those restrictions in place.
 - Changing Identity Provider sign-in protocols requires verifying identifier mappings under both protocols to avoid
   creating duplicate Users.

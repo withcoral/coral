@@ -18,7 +18,7 @@ rules.
   - While no Organization Owner exists, Coral prints a single-use, in-memory claim link on startup (so operators run one
     Coral Instance to claim; once an Owner exists, claiming never reopens). With
     [SCIM Provisioning](0049-a-directory-manages-people-through-stable-coral-user-ids.md), claiming can promote an
-    enabled Directory-managed Member without a credential.
+    enabled Directory-managed Member who holds neither a Sign-in Credential nor an upstream sign-in identifier.
   - Admission (invite or Directory provisioning) and setting a password are separate: an Organization Owner creates a
     one-time **Credential Link** for a Member to set or reset their password.
   - Lost-owner recovery runs a host CLI command that prints a Credential Link, since host and database access already

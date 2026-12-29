@@ -23,9 +23,8 @@ seat counts or feature tiers).
 - **Release Date comes from the merge-base with `main`.** Release builds embed the committer date of the merge-base
   between the release tag and `main`, so security backports cherry-picked onto an older release line keep that line's
   Release Date and remain covered by Licenses that covered the line.
-- **Separate production and test public keys.** Published builds (those with a Release Date) trust only production
-  public keys; source/development builds trust only a test public key whose private key stays in staging AWS KMS (never
-  in the repo or CI). Unit tests needing custom Licenses sign with ephemeral keys passed directly to verification.
+- **Separate production and test public keys.** Release-workflow builds trust only production public keys; source and
+  development builds trust only a test public key whose private key stays in staging AWS KMS (never in the repo or CI). Unit tests needing custom Licenses sign with ephemeral keys passed directly to verification.
   Multiple trusted keys and a compiled-in revoked-key list allow rotating out a leaked signing key in subsequent builds
   (including backports).
 

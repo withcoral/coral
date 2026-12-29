@@ -27,8 +27,9 @@ Members and Agents.
 Deprovisioning from an upstream directory or lifecycle listener suspends a joined User and ends their Refresh Grants
 and Web Sessions, never removing their Organization Membership ([#3619](https://github.com/withcoral/coral/issues/3619),
 [ADR 0049](0049-a-directory-manages-people-through-stable-coral-user-ids.md)). Because removal destroys credentials and
-Private Tools and may require ownership transfer, a human Organization Owner decides it. Only the lifecycle listener
-may remove an unjoined email invitation (holding no User Identifier, Sign-in Credential, or sole Workspace ownership).
+Private Tools and may require ownership transfer, a human Organization Owner decides it. For upstream removals, only
+the lifecycle listener may remove an unjoined email invitation (holding no User Identifier, Sign-in Credential, or sole
+Workspace ownership).
 Suspension comes solely from upstream—Reef has no separate disable switch
 ([#3718](https://github.com/withcoral/coral/issues/3718))—and can suspend even the last enabled Organization Owner
 (recoverable via the lifecycle listener).

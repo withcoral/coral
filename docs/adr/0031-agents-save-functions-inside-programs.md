@@ -18,10 +18,11 @@ included). Benchmarks showed MCP tools and Built-in Tools tied on reuse and turn
 - **Admission extracts the module.** At Program admission, Coral locates literal `coral.addCustomTool` and
   `coral.updateCustomTool` calls (in the Program and in linked Private Tools), extracts the referenced top-level
   function and all transitively reachable top-level declarations in source order as a self-contained module with a
-  default export, and hands only that extracted module to the Tool host. Non-literal or invalid calls fail with authored
-  locations; type errors in the saved module remain advisory
-  ([ADR 0020](0020-saved-functions-are-typed-from-the-callers-declarations.md)).
-- **Built-in Tools can declare a default Access State.** Because authoring Tools are non-read-only, hints alone would
+  default export, and hands only that extracted module to the Tool host. Invalid literal calls fail at admission with
+  authored locations, whereas computed paths that admission cannot read fail when invoked; type errors in the saved
+  module remain advisory ([ADR 0020](0020-saved-functions-are-typed-from-the-callers-declarations.md)).
+- **Built-in Tools can declare a default Tool Access State.** Because authoring Tools are non-read-only, hints alone
+  would
   require approval, even though they affect only the caller's own Private Tools. Coral's Built-in catalog declares them
   `enabled` by default (overridable by Workspace Owners via exact rules). Alongside Private Tool authors and Shared
   Tool publishers ([ADR 0034](0034-every-callable-is-a-tool.md)), Coral's Built-in catalog may declare defaults;

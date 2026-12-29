@@ -24,8 +24,8 @@ malformed). A `RequestId` is a normalized UUID; duplicate submissions from the s
 
 ## Consequences
 
-- Every resource's version and creation/update timestamps live on its own table (the former concurrency metadata table
-  has been removed).
+- Each resource's version (and its creation/update timestamps, where tracked) lives on its own table (the former
+  concurrency metadata table has been removed).
 - Re-adding a removed Workspace Membership starts again at version 1 (with the new grant's creation time); the sole
   designated Owner invariant still prevents destructive drift.
 - `IfMatch::any()` exists only under `cfg(test)` and `test-fixtures` so tests unrelated to conflict checking can pass

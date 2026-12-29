@@ -11,6 +11,7 @@ headers, and authorization options—and nothing about Coral's own config (redir
 which parts of the service are worth using.
 
 In particular, a Recipe never selects a subset of Provider Tools (no `include` list), assigns custom Tool names, sets
-parameter defaults, or hardcodes pagination/response shaping. Shipping a curated subset would hide the rest of an API
+Provider Tool parameter defaults, or hardcodes pagination/response shaping. Shipping a curated subset would hide the
+rest of an API
 as though Coral did not support it; deselection belongs visibly to the Owner adding the Provider, and descriptor-driven
 behavior is inferred so Recipes do not silently rot. The format carries no fields Coral does not act on.
