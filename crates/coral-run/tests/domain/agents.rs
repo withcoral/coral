@@ -434,22 +434,6 @@ async fn rotation_during_a_pending_invocation_changes_neither_authority_nor_hist
     assert_eq!(upstream.sends.load(Ordering::SeqCst), 1);
 }
 
-async fn count_runs(database: &coral_db::Database) -> i64 {
-    let (count,): (i64,) = database
-        .fetch_all(
-            Query::select()
-                .expr(Expr::col(sea_query::Asterisk).count())
-                .from(Alias::new("program_run_records"))
-                .to_owned(),
-        )
-        .await
-        .expect("count Runs")
-        .into_iter()
-        .next()
-        .expect("one count row");
-    count
-}
-
 #[derive(Clone, Default)]
 struct ArmableCompileGateEngine {
     compiling: Arc<AtomicBool>,
@@ -482,7 +466,9 @@ impl ProgramEngine for ArmableCompileGateEngine {
         let receiver = self.release.lock().expect("compile gate lock").take();
         if let Some(receiver) = receiver {
             self.compiling.store(true, Ordering::SeqCst);
-            receiver.await.map_err(|_closed| CompileFailure::Stopped)?;
+            receiver.await.map_err(|_closed| {
+                CompileFailure::Unavailable(coral_v8::CompilerUnavailable::Stopped)
+            })?;
         }
         Ok(ProgramPackage::scripted(source))
     }
@@ -712,7 +698,7 @@ async fn agent_lifecycle_loss_during_compilation_rejects_admission_without_a_run
 
     for loss in AgentLoss::ALL {
         let (agent, registration) = agent_scope(&fixture, &owner, &workspace_id).await;
-        let runs_before = count_runs(&fixture.database).await;
+        let runs_before = fixture.runs.count_runs().await.unwrap();
         let release = engine.arm();
 
         let runs = fixture.runs.clone();
@@ -738,7 +724,7 @@ async fn agent_lifecycle_loss_during_compilation_rejects_admission_without_a_run
             "{loss:?} returned unexpected admission result: {result:?}"
         );
         assert_eq!(
-            count_runs(&fixture.database).await,
+            fixture.runs.count_runs().await.unwrap(),
             runs_before,
             "{loss:?} must not create a Run"
         );
@@ -810,7 +796,7 @@ async fn agent_lifecycle_loss_before_dispatch_blocks_send_but_allows_secret_free
             "{loss:?}: expected ProgramEmitted"
         );
 
-        let runs_before = count_runs(&fixture.database).await;
+        let runs_before = fixture.runs.count_runs().await.unwrap();
         let denied = fixture
             .runs
             .start(&agent, &tool.workspace_id, submission("return 1;"))
@@ -820,7 +806,7 @@ async fn agent_lifecycle_loss_before_dispatch_blocks_send_but_allows_secret_free
             "{loss:?}: subsequent start returned {denied:?}"
         );
         assert_eq!(
-            count_runs(&fixture.database).await,
+            fixture.runs.count_runs().await.unwrap(),
             runs_before,
             "{loss:?}: denied restart must create no Run"
         );

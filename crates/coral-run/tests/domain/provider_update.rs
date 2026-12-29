@@ -44,85 +44,63 @@ fn update_provider_call(arguments: &Value, caught: &str) -> RunSubmission {
     )
 }
 
-/// Arranges a Workspace in `scope`'s database with Built-in Provider installed,
-/// optional `coral.updateProvider` enabled, and optionally `weather` published.
-async fn arrange_workspace(
-    scope: &AdminScope,
-    name: &str,
-    enable_update: bool,
+/// Installs the Built-in Provider in `workspace`, enables `addProvider` and
+/// `updateProvider`, and optionally publishes a `weather` Provider.
+async fn install_builtin_and_publish(
+    fixture: &TestModules,
+    owner_user: &AuthenticatedUser,
+    workspace: &coral_workspace::WorkspaceId,
     publish: Option<(&str, CredentialRoute)>,
-) -> (
-    coral_workspace::WorkspaceId,
-    Option<coral_provider::Provider>,
-) {
-    let owner_user = scope.owner_user();
-    let workspace = scope
-        .fixture
-        .workspaces
-        .create(
-            &change(owner_user.clone(), 10, '1'),
-            WorkspaceDisplayName::parse(name).unwrap(),
-        )
-        .await
-        .unwrap()
-        .id()
-        .clone();
-    let mut tx = scope.fixture.database.begin().await.unwrap();
-    scope
-        .fixture
+) -> Option<coral_provider::Provider> {
+    let mut tx = fixture.database.begin().await.unwrap();
+    fixture
         .providers
         .install_coral_defined_in_transaction(
             &mut tx,
             &change(owner_user.clone(), 11, '2'),
-            &workspace,
+            workspace,
             coral_provider::CoralDefinedProvider::Builtin,
         )
         .await
         .unwrap()
         .skip_search();
     tx.commit().await.unwrap();
-    let builtin = scope
-        .fixture
+    let builtin = fixture
         .providers
-        .builtin_provider(&workspace)
+        .builtin_provider(workspace)
         .await
         .unwrap()
         .unwrap();
-    if enable_update {
-        for tool in ["addProvider", "updateProvider"] {
-            scope
-                .fixture
-                .policies
-                .set_access_state(
-                    &change(owner_user.clone(), 12, '3'),
-                    ToolPolicyTarget::new(
-                        workspace.clone(),
-                        builtin.clone(),
-                        ToolKey::parse(tool).unwrap(),
-                    ),
-                    ToolAccessState::Enabled,
-                )
-                .await
-                .unwrap();
-        }
+    for tool in ["addProvider", "updateProvider"] {
+        fixture
+            .policies
+            .set_access_state(
+                &change(owner_user.clone(), 12, '3'),
+                ToolPolicyTarget::new(
+                    workspace.clone(),
+                    builtin.clone(),
+                    ToolKey::parse(tool).unwrap(),
+                ),
+                ToolAccessState::Enabled,
+            )
+            .await
+            .unwrap();
     }
-    let provider = if let Some((document, route)) = publish {
-        let setup = scope
-            .fixture
+    if let Some((document, route)) = publish {
+        let setup = fixture
             .providers
             .prepare_openapi_fixture(
                 &change(owner_user.clone(), 20, '5'),
-                &workspace,
+                workspace,
                 OpenApiDocument::parse(document).unwrap(),
             )
             .await
             .unwrap();
         Some(
-            scope
-                .fixture
+            fixture
                 .providers
                 .publish_workspace_provider(
-                    &change(owner_user, 21, '5'),
+                    &change(owner_user.clone(), 21, '5'),
                     WorkspaceProviderPublicationRequest::new(
                         ManagementRequestId::parse(&uuid::Uuid::new_v4().to_string()).unwrap(),
                         workspace.clone(),
@@ -140,7 +118,33 @@ async fn arrange_workspace(
         )
     } else {
         None
-    };
+    }
+}
+
+/// Arranges a Workspace in `scope`'s database with Built-in Provider installed,
+/// `addProvider`/`updateProvider` enabled, and optionally `weather` published.
+async fn arrange_workspace(
+    scope: &AdminScope,
+    name: &str,
+    publish: Option<(&str, CredentialRoute)>,
+) -> (
+    coral_workspace::WorkspaceId,
+    Option<coral_provider::Provider>,
+) {
+    let owner_user = scope.owner_user();
+    let workspace = scope
+        .fixture
+        .workspaces
+        .create(
+            &change(owner_user.clone(), 10, '1'),
+            WorkspaceDisplayName::parse(name).unwrap(),
+        )
+        .await
+        .unwrap()
+        .id()
+        .clone();
+    let provider =
+        install_builtin_and_publish(&scope.fixture, &owner_user, &workspace, publish).await;
     (workspace, provider)
 }
 
@@ -285,7 +289,6 @@ async fn update_provider_published_changes_rename_only_and_url_refresh() {
     let (rename_ws, _) = arrange_workspace(
         &scope,
         "Rename only",
-        true,
         Some((DOCUMENT, CredentialRoute::None)),
     )
     .await;
@@ -344,7 +347,7 @@ async fn update_provider_published_changes_rename_only_and_url_refresh() {
     }
 
     // --- 2.3: Refresh reads the currently saved source URL ---
-    let (refresh_ws, _) = arrange_workspace(&scope, "Refresh URL", true, None).await;
+    let (refresh_ws, _) = arrange_workspace(&scope, "Refresh URL", None).await;
     let first = document_server(DOCUMENT).await;
     let second = document_server(DOCUMENT).await;
     let added = run_in(
@@ -440,7 +443,6 @@ async fn update_provider_review_pages_and_actionable_rejections() {
     let (alerts_ws, alerts_provider) = arrange_workspace(
         &scope,
         "With alerts",
-        true,
         Some((WITH_ALERTS, CredentialRoute::None)),
     )
     .await;
@@ -448,7 +450,6 @@ async fn update_provider_review_pages_and_actionable_rejections() {
     let (caller_ws, caller_provider) = arrange_workspace(
         &scope,
         "Per caller",
-        true,
         Some((PRIVATE_DOCUMENT, CredentialRoute::Caller)),
     )
     .await;
@@ -779,65 +780,13 @@ async fn update_provider_concurrent_rename_race_and_mid_flight_cancellation() {
         .with_provider_renamer(renamer.clone())
         .with_accounts(accounts);
     fixture.serve().await;
-
-    let mut tx = fixture.database.begin().await.unwrap();
-    fixture
-        .providers
-        .install_coral_defined_in_transaction(
-            &mut tx,
-            &change(owner_user.clone(), 11, '2'),
-            &workspace_id,
-            coral_provider::CoralDefinedProvider::Builtin,
-        )
-        .await
-        .unwrap()
-        .skip_search();
-    tx.commit().await.unwrap();
-    let builtin = fixture
-        .providers
-        .builtin_provider(&workspace_id)
-        .await
-        .unwrap()
-        .unwrap();
-    for tool in ["addProvider", "updateProvider"] {
-        fixture
-            .policies
-            .set_access_state(
-                &change(owner_user.clone(), 12, '3'),
-                ToolPolicyTarget::new(
-                    workspace_id.clone(),
-                    builtin.clone(),
-                    ToolKey::parse(tool).unwrap(),
-                ),
-                ToolAccessState::Enabled,
-            )
-            .await
-            .unwrap();
-    }
-    let setup = fixture
-        .providers
-        .prepare_openapi_fixture(
-            &change(owner_user.clone(), 20, '5'),
-            &workspace_id,
-            OpenApiDocument::parse(DOCUMENT).unwrap(),
-        )
-        .await
-        .unwrap();
-    fixture
-        .providers
-        .publish_workspace_provider(
-            &change(owner_user.clone(), 21, '5'),
-            WorkspaceProviderPublicationRequest::new(
-                ManagementRequestId::parse(&uuid::Uuid::new_v4().to_string()).unwrap(),
-                workspace_id.clone(),
-                setup.id().clone(),
-                ProviderNamespace::parse("weather").unwrap(),
-                CredentialRoute::None,
-            ),
-        )
-        .await
-        .unwrap()
-        .skip_search();
+    install_builtin_and_publish(
+        &fixture,
+        &owner_user,
+        &workspace_id,
+        Some((DOCUMENT, CredentialRoute::None)),
+    )
+    .await;
 
     // --- 2.6: Concurrent rename race fails as catchable ToolError ---
     let race_run = fixture

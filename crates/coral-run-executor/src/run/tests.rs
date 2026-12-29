@@ -62,7 +62,7 @@ async fn linked_with(limits: RunLimits, room: u32) -> Linked {
         coral.address(),
         room,
         limits,
-        LazyTestCompiler::client(),
+        LazyTestCompiler::client_with_limits(limits.isolate),
         None,
     );
     let call = coral.next_call().await;

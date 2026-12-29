@@ -427,10 +427,11 @@ async fn wait_for_refresh_waiter(
             .any(|event| matches!(event.kind(), RunEventKind::InvocationStarted { .. }))
     })
     .await;
-    // Wait for at least two subsequent `read_retained` polls on the isolated
-    // database (the first Invocation is blocked on HTTP and issues no queries).
+    // Wait for multiple subsequent `read_retained` polls on the isolated
+    // database (the first Invocation is blocked on HTTP doing zero DB work,
+    // and only the second Invocation's 50 ms `Refreshing` poll loop repeats).
     let after_start = fixture.test_database.statements_sent();
-    wait_until(|| fixture.test_database.statements_sent() >= after_start + 3).await;
+    wait_until(|| fixture.test_database.statements_sent() >= after_start + 4).await;
     let update = runs
         .observe(
             &tool.principal,

@@ -295,11 +295,16 @@ pub struct RunModule {
 }
 
 impl RunModule {
-    /// Builds the runtime as [`Self::with_compiler_client`] does, starting an
-    /// in-process compiler of its own for tests.
+    /// Builds the runtime as [`Self::with_compiler_client`] does for tests.
+    ///
+    /// With default [`coral_v8::IsolateLimits`], compilation uses a lazy
+    /// in-process compiler that boots on first compile (deferring compiler
+    /// startup and initialization errors until then). Custom isolate limits
+    /// start a dedicated in-process compiler immediately.
     ///
     /// # Errors
-    /// Returns an initialization error when the runtime or HTTP client cannot start.
+    /// Returns an initialization error when the HTTP client cannot start, or
+    /// when a custom-limits in-process compiler fails to initialize.
     #[cfg(any(test, feature = "test-support"))]
     pub fn new(
         policy: coral_outbound::DestinationPolicy,

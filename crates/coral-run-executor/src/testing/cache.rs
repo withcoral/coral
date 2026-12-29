@@ -10,7 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::Duration;
 
 use coral_v8::{
     AnalyzedSource, AuthoredToolCompilation, BuiltinTools, CompiledProgram, CoralDeclarations,
@@ -27,7 +27,7 @@ use crate::{AnalysisError, CompileError};
 /// so tests with tight compilation deadlines always run real V8 timing.
 pub(super) const MIN_CACHED_TIME_LEFT: Duration = Duration::from_secs(1);
 
-const FORMAT_TAG: &[u8] = b"coral-test-compile-cache-v1\0";
+const FORMAT_TAG: &[u8] = b"coral-test-compile-cache-v2\0";
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Returns a cached `analyze` answer for `sources`, if present and valid.
@@ -228,7 +228,8 @@ const fn hex_nibble(nibble: u8) -> char {
 }
 
 /// Fingerprints `coral-v8`'s compiler sources and vendored TypeScript bundle
-/// once per test process so any edit to compiler logic invalidates cached
+/// along with `coral-run-executor`'s adapter sources (by file content) once per
+/// test process so any edit to compiler or adapter logic invalidates cached
 /// entries automatically.
 fn compiler_fingerprint() -> Option<[u8; 32]> {
     static FINGERPRINT: OnceLock<Option<[u8; 32]>> = OnceLock::new();
@@ -236,12 +237,13 @@ fn compiler_fingerprint() -> Option<[u8; 32]> {
 }
 
 fn compute_compiler_fingerprint() -> Option<[u8; 32]> {
-    let v8_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()?
-        .join("coral-v8");
+    let executor_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workspace_crates = executor_root.parent()?;
+    let v8_root = workspace_crates.join("coral-v8");
     let mut files = Vec::new();
     collect_files(&v8_root.join("src"), &mut files)?;
     collect_files(&v8_root.join("vendor"), &mut files)?;
+    collect_files(&executor_root.join("src"), &mut files)?;
     if files.is_empty() {
         return None;
     }
@@ -250,19 +252,13 @@ fn compute_compiler_fingerprint() -> Option<[u8; 32]> {
     hasher.update(FORMAT_TAG);
     hasher.update(env!("CARGO_PKG_VERSION").as_bytes());
     for file in files {
-        let rel = file.strip_prefix(&v8_root).ok()?;
-        let meta = std::fs::metadata(&file).ok()?;
-        let modified = meta
-            .modified()
-            .ok()?
-            .duration_since(UNIX_EPOCH)
-            .ok()?
-            .as_nanos();
+        let rel = file.strip_prefix(workspace_crates).ok()?;
+        let bytes = std::fs::read(&file).ok()?;
         let rel_bytes = rel.as_os_str().as_encoded_bytes();
         hasher.update((rel_bytes.len() as u64).to_le_bytes());
         hasher.update(rel_bytes);
-        hasher.update(meta.len().to_le_bytes());
-        hasher.update(modified.to_le_bytes());
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(&bytes);
     }
     Some(hasher.finalize().into())
 }

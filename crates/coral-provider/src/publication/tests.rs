@@ -3121,6 +3121,19 @@ async fn interrupted_publications_leave_no_outcome_or_replay_the_committed_one()
                     ProviderSetupState::Consumed(replayed_id.clone()),
                     "{label}: setup consumed by committed publication"
                 );
+                let after_replay = read_state(
+                    &default_providers,
+                    &owner,
+                    &workspace_id,
+                    flow,
+                    &request_id,
+                    setup.id(),
+                )
+                .await;
+                assert_eq!(
+                    after_replay, after,
+                    "{label}: replay leaves durable state unchanged"
+                );
 
                 if flow == Flow::Regeneration {
                     let later_setup = default_providers

@@ -1257,7 +1257,7 @@ async fn assert_stream_drain_case(database: Arc<TestDatabase>, at_age: bool, ans
     }
     let drained = async {
         while !link.streams.held().is_empty() {
-            sleep(Duration::from_millis(1)).await;
+            tokio::task::yield_now().await;
         }
     };
     timeout(Duration::from_secs(5), drained)

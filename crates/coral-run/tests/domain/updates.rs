@@ -156,7 +156,7 @@ async fn updates_preserve_compatible_approved_work_but_replacement_and_settings_
                 )
                 .await
                 .unwrap();
-            let _updated = fixture
+            let updated = fixture
                 .providers
                 .regenerate_provider(
                     &ctx,
@@ -174,6 +174,11 @@ async fn updates_preserve_compatible_approved_work_but_replacement_and_settings_
                 .await
                 .unwrap()
                 .skip_search();
+            assert_eq!(
+                updated.outcome(),
+                coral_provider::ProviderPublicationOutcome::Succeeded,
+                "{case}: setup regeneration"
+            );
             connect_caller(&accounts, &tool, "caller-secret").await;
         } else {
             publish_shared_weather(&fixture, &accounts, &mut tool).await;
@@ -205,7 +210,7 @@ async fn updates_preserve_compatible_approved_work_but_replacement_and_settings_
         wait_until(|| gate.entered()).await;
 
         let update_ctx = change(tool.user.clone(), 60, '6');
-        match case {
+        let published = match case {
             "catalog" => {
                 let renamed = bearer_weather_document("Renamed Weather");
                 let setup = fixture
@@ -238,7 +243,7 @@ async fn updates_preserve_compatible_approved_work_but_replacement_and_settings_
                     )
                     .await
                     .unwrap()
-                    .skip_search();
+                    .skip_search()
             }
             "caller-contract" => {
                 let doc = serde_json::json!({
@@ -315,7 +320,7 @@ async fn updates_preserve_compatible_approved_work_but_replacement_and_settings_
                     )
                     .await
                     .unwrap()
-                    .skip_search();
+                    .skip_search()
             }
             "replacement" => {
                 let doc = bearer_weather_document("Private weather");
@@ -360,7 +365,7 @@ async fn updates_preserve_compatible_approved_work_but_replacement_and_settings_
                     )
                     .await
                     .unwrap()
-                    .skip_search();
+                    .skip_search()
             }
             "setting" => {
                 let doc = bearer_weather_document("Private weather");
@@ -396,10 +401,15 @@ async fn updates_preserve_compatible_approved_work_but_replacement_and_settings_
                     )
                     .await
                     .unwrap()
-                    .skip_search();
+                    .skip_search()
             }
             _ => unreachable!(),
-        }
+        };
+        assert_eq!(
+            published.outcome(),
+            coral_provider::ProviderPublicationOutcome::Succeeded,
+            "{case}: regeneration must succeed"
+        );
 
         release.send(()).unwrap();
         let terminal = wait_for_terminal(&runs, &tool.principal, &tool.workspace_id, &run_id).await;

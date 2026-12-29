@@ -371,6 +371,19 @@ fn reserved_openapi_header_parameters_do_not_become_caller_arguments() {
     assert!(!prepared.authoring_declaration(list).contains("Accept"));
 }
 
+fn authoring_declaration_for(
+    prepared: &coral_catalog::PreparedProviderCatalog,
+    key: &str,
+) -> String {
+    prepared.authoring_declaration(
+        prepared
+            .tools()
+            .iter()
+            .find(|operation| operation.key().as_str() == key)
+            .unwrap_or_else(|| panic!("missing operation {key}")),
+    )
+}
+
 #[test]
 fn http_declarations_list_only_declared_successes() {
     let prepared = ready(HTTP_CORPUS_SLICE);
@@ -594,25 +607,16 @@ paths:
             .all(|operation| operation.availability() == ToolAvailability::Available),
         "all 9 declared operations must be Available"
     );
-    let declaration = |key: &str| {
-        prepared.authoring_declaration(
-            prepared
-                .tools()
-                .iter()
-                .find(|operation| operation.key().as_str() == key)
-                .unwrap_or_else(|| panic!("missing operation {key}")),
-        )
-    };
 
-    let get_repo = declaration("getRepo");
-    let write_file = declaration("writeFile");
-    let download_archive = declaration("downloadArchive");
-    let get_untyped = declaration("getUntyped");
-    let delete_thing = declaration("deleteThing");
-    let reset_view = declaration("resetView");
-    let with_default = declaration("withDefault");
-    let default_only = declaration("defaultOnly");
-    let free_form = declaration("freeForm");
+    let get_repo = authoring_declaration_for(&prepared, "getRepo");
+    let write_file = authoring_declaration_for(&prepared, "writeFile");
+    let download_archive = authoring_declaration_for(&prepared, "downloadArchive");
+    let get_untyped = authoring_declaration_for(&prepared, "getUntyped");
+    let delete_thing = authoring_declaration_for(&prepared, "deleteThing");
+    let reset_view = authoring_declaration_for(&prepared, "resetView");
+    let with_default = authoring_declaration_for(&prepared, "withDefault");
+    let default_only = authoring_declaration_for(&prepared, "defaultOnly");
+    let free_form = authoring_declaration_for(&prepared, "freeForm");
 
     let expectations: [(&str, &str, &str, &[u32]); 12] = [
         (
@@ -752,18 +756,9 @@ paths:
             .tools()
             .iter()
             .all(|operation| operation.availability() == ToolAvailability::Available),
-        "all 9 declared operations must be Available"
+        "all declared operations must be Available"
     );
-    let declaration = |key: &str| {
-        prepared.authoring_declaration(
-            prepared
-                .tools()
-                .iter()
-                .find(|operation| operation.key().as_str() == key)
-                .expect("declared Tool"),
-        )
-    };
-    let probe = declaration("probe");
+    let probe = authoring_declaration_for(&prepared, "probe");
 
     let alias = r#"type HttpStatus2xx = number & { readonly [HttpStatusRangeBrand]: "2xx" };"#;
     assert_eq!(
@@ -784,7 +779,7 @@ paths:
         "the brand is declared once in:\n{probe}"
     );
     assert!(
-        !declaration("exact").contains("HttpStatus"),
+        !authoring_declaration_for(&prepared, "exact").contains("HttpStatus"),
         "a Tool without ranges declares none"
     );
     assert_strict_compiling_declaration(&format!(

@@ -556,7 +556,7 @@ fn wire_invite_mode(mode: coral_workspace::InviteMode) -> i32 {
 
 #[tokio::test]
 async fn people_management_capabilities_and_member_flags_project_across_invite_modes() {
-    use coral_workspace::{DirectoryProvisioning as Prov, InviteMode as Mode};
+    use coral_workspace::InviteMode as Mode;
 
     let (f, hash) = tokio::join!(
         Fixture::from_options(FixtureOptions {
@@ -571,10 +571,7 @@ async fn people_management_capabilities_and_member_flags_project_across_invite_m
     let owner = f.token(&f.owner, "reef");
     let member = f.token(&f.member, "reef");
 
-    let (cred_server, idp_server) = tokio::join!(
-        f.server_for_mode(Mode::CredentialLink, true, Prov::Unconfigured),
-        f.server_for_mode(Mode::IdentityProvider, false, Prov::Unconfigured),
-    );
+    let (cred_server, idp_server) = f.standard_mode_servers().await;
 
     for (mode, expected_can_change_email, channel) in [
         (Mode::None, false, f.channel.clone()),
@@ -652,7 +649,7 @@ async fn people_management_capabilities_and_member_flags_project_across_invite_m
 
 #[tokio::test]
 async fn inviting_an_organization_member_enforces_owner_authority_and_invite_mode() {
-    use coral_workspace::{DirectoryProvisioning as Prov, InviteMode as Mode};
+    use coral_workspace::InviteMode as Mode;
 
     let f = Fixture::from_options(FixtureOptions {
         invite_mode: Mode::None,
@@ -662,10 +659,7 @@ async fn inviting_an_organization_member_enforces_owner_authority_and_invite_mod
     .await;
     let owner = f.token(&f.owner, "reef");
     let member = f.token(&f.member, "reef");
-    let (cred_server, idp_server) = tokio::join!(
-        f.server_for_mode(Mode::CredentialLink, true, Prov::Unconfigured),
-        f.server_for_mode(Mode::IdentityProvider, false, Prov::Unconfigured),
-    );
+    let (cred_server, idp_server) = f.standard_mode_servers().await;
 
     for (mode, channel) in [
         (Mode::None, f.channel.clone()),
@@ -1356,7 +1350,7 @@ async fn local_membership_server(f: &Fixture) -> (TestServer, MembershipClient) 
     reason = "single mode-matrix contract test for MakeCredentialLink refusals, replay, secret non-leakage, and local mode"
 )]
 async fn make_credential_link_enforces_modes_and_maps_refusals() {
-    use coral_workspace::{DirectoryProvisioning as Prov, InviteMode as Mode};
+    use coral_workspace::InviteMode as Mode;
 
     let spans = coral_telemetry::testing::process_spans();
     let (f, hash) = tokio::join!(
@@ -1375,10 +1369,7 @@ async fn make_credential_link_enforces_modes_and_maps_refusals() {
     let member = f.token(&f.member, "reef");
     let fresh = || uuid::Uuid::new_v4().to_string();
 
-    let (idp_server, cred_server) = tokio::join!(
-        f.server_for_mode(Mode::IdentityProvider, false, Prov::Unconfigured),
-        f.server_for_mode(Mode::CredentialLink, true, Prov::Unconfigured),
-    );
+    let (cred_server, idp_server) = f.standard_mode_servers().await;
 
     // `None` and `IdentityProvider` modes: Member denied; Owner refused on uncredentialed
     // and oidc_only; Owner succeeds on credentialed.
@@ -1469,21 +1460,19 @@ async fn make_credential_link_enforces_modes_and_maps_refusals() {
         .expect("Credential Link from invite");
     let invite_secret = assert_credential_link_url(&invite_link);
 
-    // Wait briefly until both RPC spans have finished, then assert no secret leaked.
-    let mut finished = spans.finished();
-    for _ in 0..200 {
-        let saw_make = finished.iter().any(|s| {
-            s.name == "coral.management.v1.OrganizationMembershipService/MakeCredentialLink"
-        });
-        let saw_invite = finished.iter().any(|s| {
-            s.name == "coral.management.v1.OrganizationMembershipService/InviteOrganizationMember"
-        });
-        if saw_make && saw_invite {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        finished = spans.finished();
-    }
+    // Wait deterministically until both RPC spans have finished, then assert no secret leaked.
+    let make_spans = spans
+        .finished_with("coral.management.v1.OrganizationMembershipService/MakeCredentialLink")
+        .await;
+    let invite_spans = spans
+        .finished_with("coral.management.v1.OrganizationMembershipService/InviteOrganizationMember")
+        .await;
+    assert!(!make_spans.is_empty(), "expected MakeCredentialLink span");
+    assert!(
+        !invite_spans.is_empty(),
+        "expected InviteOrganizationMember span"
+    );
+    let finished = spans.finished();
     let rendered = format!("{finished:?}");
     for secret in [
         uncred_link.as_str(),
@@ -1516,7 +1505,7 @@ async fn make_credential_link_enforces_modes_and_maps_refusals() {
     reason = "mode-matrix contract check for ChangeEmail refusals, success, and local mode"
 )]
 async fn change_email_enforces_modes_and_maps_refusals() {
-    use coral_workspace::{DirectoryProvisioning as Prov, InviteMode as Mode};
+    use coral_workspace::InviteMode as Mode;
 
     let f = Fixture::from_options(FixtureOptions {
         invite_mode: Mode::None,
@@ -1531,10 +1520,7 @@ async fn change_email_enforces_modes_and_maps_refusals() {
     .await;
     let owner = f.token(&f.owner, "reef");
     let member = f.token(&f.member, "reef");
-    let (idp_server, cred_server) = tokio::join!(
-        f.server_for_mode(Mode::IdentityProvider, false, Prov::Unconfigured),
-        f.server_for_mode(Mode::CredentialLink, true, Prov::Unconfigured),
-    );
+    let (cred_server, idp_server) = f.standard_mode_servers().await;
 
     // `None` and `IdentityProvider` modes: Member denied, Owner refused with NOT_ALLOWED_BY_SIGN_IN.
     for (mode, channel) in [
@@ -1671,7 +1657,7 @@ async fn change_email_enforces_modes_and_maps_refusals() {
     reason = "mode-matrix contract check for SetCurrentUserProfileName projection, refusals, and local mode"
 )]
 async fn set_current_user_profile_name_enforces_modes_and_projects_updated_name() {
-    use coral_workspace::{DirectoryProvisioning as Prov, InviteMode as Mode};
+    use coral_workspace::InviteMode as Mode;
 
     let f = Fixture::from_options(FixtureOptions {
         invite_mode: Mode::None,
@@ -1683,10 +1669,7 @@ async fn set_current_user_profile_name_enforces_modes_and_projects_updated_name(
         .await;
     let owner = f.token(&f.owner, "reef");
     let member = f.token(&f.member, "reef");
-    let (idp_server, cred_server) = tokio::join!(
-        f.server_for_mode(Mode::IdentityProvider, false, Prov::Unconfigured),
-        f.server_for_mode(Mode::CredentialLink, true, Prov::Unconfigured),
-    );
+    let (cred_server, idp_server) = f.standard_mode_servers().await;
 
     // `None` and `IdentityProvider` modes refuse and leave memberships unchanged.
     for (mode, channel) in [

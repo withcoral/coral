@@ -577,40 +577,65 @@ async fn durable_cancellation_wins_completion_and_preserves_principal_confidenti
     }
 }
 
-/// Reusable pre-enforcement gate that holds one call when armed and passes
-/// through immediately when disarmed.
+/// Shared arm/disarm/hold primitive for test doubles that block one call when
+/// armed and pass through immediately when disarmed.
 #[derive(Default)]
-struct ArmableEnforcementGate {
+struct HoldOnce {
     entered: AtomicBool,
     release: Mutex<Option<oneshot::Receiver<()>>>,
 }
 
-impl ArmableEnforcementGate {
+impl HoldOnce {
     fn arm(&self) -> oneshot::Sender<()> {
         let (sender, receiver) = oneshot::channel();
         self.entered.store(false, Ordering::SeqCst);
-        *self.release.lock().expect("gate lock") = Some(receiver);
+        *self.release.lock().expect("hold lock") = Some(receiver);
         sender
     }
 
     fn disarm(&self) {
         self.entered.store(false, Ordering::SeqCst);
-        *self.release.lock().expect("gate lock") = None;
+        *self.release.lock().expect("hold lock") = None;
     }
 
     fn entered(&self) -> bool {
         self.entered.load(Ordering::SeqCst)
+    }
+
+    async fn hold(&self) {
+        let receiver = self.release.lock().expect("hold lock").take();
+        if let Some(receiver) = receiver {
+            self.entered.store(true, Ordering::SeqCst);
+            let _released = receiver.await;
+        }
+    }
+}
+
+/// Reusable pre-enforcement gate that holds one call when armed and passes
+/// through immediately when disarmed.
+#[derive(Default)]
+struct ArmableEnforcementGate {
+    gate: HoldOnce,
+}
+
+impl ArmableEnforcementGate {
+    fn arm(&self) -> oneshot::Sender<()> {
+        self.gate.arm()
+    }
+
+    fn disarm(&self) {
+        self.gate.disarm();
+    }
+
+    fn entered(&self) -> bool {
+        self.gate.entered()
     }
 }
 
 #[async_trait]
 impl InvocationObserver for ArmableEnforcementGate {
     async fn before_enforcement(&self) -> Result<(), Error> {
-        let receiver = self.release.lock().expect("gate lock").take();
-        if let Some(receiver) = receiver {
-            self.entered.store(true, Ordering::SeqCst);
-            let _released = receiver.await;
-        }
+        self.gate.hold().await;
         Ok(())
     }
 }
@@ -619,8 +644,7 @@ impl InvocationObserver for ArmableEnforcementGate {
 /// can release a late upstream response after Run termination).
 struct ArmableUpstream {
     sends: AtomicUsize,
-    entered: AtomicBool,
-    release: Mutex<Option<oneshot::Receiver<()>>>,
+    gate: HoldOnce,
     outcome: HttpOutcome,
 }
 
@@ -628,21 +652,17 @@ impl ArmableUpstream {
     fn new(outcome: HttpOutcome) -> Self {
         Self {
             sends: AtomicUsize::new(0),
-            entered: AtomicBool::new(false),
-            release: Mutex::new(None),
+            gate: HoldOnce::default(),
             outcome,
         }
     }
 
     fn arm(&self) -> oneshot::Sender<()> {
-        let (sender, receiver) = oneshot::channel();
-        self.entered.store(false, Ordering::SeqCst);
-        *self.release.lock().expect("upstream lock") = Some(receiver);
-        sender
+        self.gate.arm()
     }
 
     fn entered(&self) -> bool {
-        self.entered.load(Ordering::SeqCst)
+        self.gate.entered()
     }
 }
 
@@ -654,11 +674,7 @@ impl UpstreamSender for ArmableUpstream {
         _stop: Arc<ExecutionStop>,
     ) -> Result<UpstreamOutcome, crate::invocation::UpstreamSendError> {
         self.sends.fetch_add(1, Ordering::SeqCst);
-        let receiver = self.release.lock().expect("upstream lock").take();
-        if let Some(receiver) = receiver {
-            self.entered.store(true, Ordering::SeqCst);
-            let _released = receiver.await;
-        }
+        self.gate.hold().await;
         Ok(UpstreamOutcome::Http(self.outcome.clone()))
     }
 }

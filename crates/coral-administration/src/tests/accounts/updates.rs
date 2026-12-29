@@ -17,49 +17,51 @@ enum Removal {
 // Catalog-only, caller-to-shared, shared replacement, shared-to-caller.
 const SETTINGS: [(bool, bool); 4] = [(false, false), (false, true), (true, true), (true, false)];
 
-async fn candidate(
-    f: &AccountFixture,
+async fn prepare_candidate_regeneration(
     providers: &ProviderModule,
+    accounts: &AccountModule,
+    member: &AuthenticatedUser,
+    workspace_id: &WorkspaceId,
+    provider_id: &ProviderId,
     shared: bool,
     secret: &str,
 ) -> ProviderRegenerationRequest {
-    let context = change(&f.member);
+    let context = change(member);
     let setup = providers
         .prepare_setup(
             &context,
-            f.workspace.id(),
+            workspace_id,
             ProviderSetupSource::Current,
-            Some(&f.provider),
+            Some(provider_id),
         )
         .await
         .unwrap();
     let review = providers
-        .review_setup_configuration(&f.member, f.workspace.id(), setup.id())
+        .review_setup_configuration(member, workspace_id, setup.id())
         .await
         .unwrap();
     let review = providers
         .confirm_setup_configuration(
             &context,
-            f.workspace.id(),
+            workspace_id,
             setup.id(),
             review.revision,
             review.confirmed.unwrap(),
         )
         .await
         .unwrap();
-    let request = ProviderRegenerationRequest::new(
+    let req = ProviderRegenerationRequest::new(
         request(),
-        f.workspace.id().clone(),
-        f.provider.clone(),
+        workspace_id.clone(),
+        provider_id.clone(),
         setup.id().clone(),
         review.revision,
     );
     if shared {
-        let grant = f
-            .accounts
+        let grant = accounts
             .authorize_setup(
                 &context,
-                f.workspace.id(),
+                workspace_id,
                 setup.id(),
                 review.revision,
                 coral_credentials::CredentialValues::token(Secret::new(secret.into()).unwrap()),
@@ -68,15 +70,31 @@ async fn candidate(
             .unwrap()
             .provisional_grant_id
             .unwrap();
-        request
-            .with_account_setting(CredentialRoute::Fixed)
+        req.with_account_setting(CredentialRoute::Fixed)
             .with_account_grant(grant)
             .with_incompatible_configuration_confirmation()
     } else {
-        request
-            .with_account_setting(CredentialRoute::Caller)
+        req.with_account_setting(CredentialRoute::Caller)
             .with_incompatible_configuration_confirmation()
     }
+}
+
+async fn candidate(
+    f: &AccountFixture,
+    providers: &ProviderModule,
+    shared: bool,
+    secret: &str,
+) -> ProviderRegenerationRequest {
+    prepare_candidate_regeneration(
+        providers,
+        &f.accounts,
+        &f.member,
+        f.workspace.id(),
+        &f.provider,
+        shared,
+        secret,
+    )
+    .await
 }
 
 /// Shared database and modules across independent `(member, workspace)` cases,
@@ -261,61 +279,16 @@ impl SharedAccountEnv {
         shared: bool,
         secret: &str,
     ) -> ProviderRegenerationRequest {
-        let context = change(&scope.member);
-        let setup = self
-            .providers
-            .prepare_setup(
-                &context,
-                scope.workspace.id(),
-                ProviderSetupSource::Current,
-                Some(&scope.provider),
-            )
-            .await
-            .unwrap();
-        let review = self
-            .providers
-            .review_setup_configuration(&scope.member, scope.workspace.id(), setup.id())
-            .await
-            .unwrap();
-        let review = self
-            .providers
-            .confirm_setup_configuration(
-                &context,
-                scope.workspace.id(),
-                setup.id(),
-                review.revision,
-                review.confirmed.unwrap(),
-            )
-            .await
-            .unwrap();
-        let req = ProviderRegenerationRequest::new(
-            request(),
-            scope.workspace.id().clone(),
-            scope.provider.clone(),
-            setup.id().clone(),
-            review.revision,
-        );
-        if shared {
-            let grant = self
-                .accounts
-                .authorize_setup(
-                    &context,
-                    scope.workspace.id(),
-                    setup.id(),
-                    review.revision,
-                    coral_credentials::CredentialValues::token(Secret::new(secret.into()).unwrap()),
-                )
-                .await
-                .unwrap()
-                .provisional_grant_id
-                .unwrap();
-            req.with_account_setting(CredentialRoute::Fixed)
-                .with_account_grant(grant)
-                .with_incompatible_configuration_confirmation()
-        } else {
-            req.with_account_setting(CredentialRoute::Caller)
-                .with_incompatible_configuration_confirmation()
-        }
+        prepare_candidate_regeneration(
+            &self.providers,
+            &self.accounts,
+            &scope.member,
+            scope.workspace.id(),
+            &scope.provider,
+            shared,
+            secret,
+        )
+        .await
     }
 
     async fn connected_account(
