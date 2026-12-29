@@ -27,6 +27,9 @@ pub const ERROR_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:Error";
 /// RFC 7644 Section 3.4.2 list-response schema URI.
 pub const LIST_RESPONSE_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:ListResponse";
 
+/// RFC 7644 Section 3.5.2 `PatchOp` message schema URI.
+pub const PATCH_OP_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:PatchOp";
+
 const INTERNAL_ERROR_BODY: &str = r#"{"schemas":["urn:ietf:params:scim:api:messages:2.0:Error"],"status":"500","detail":"Internal server error."}"#;
 
 fn internal_error_response() -> Response {
@@ -136,6 +139,30 @@ impl ScimError {
         Self {
             status: StatusCode::BAD_REQUEST,
             scim_type: Some("mutability"),
+            detail: detail.into(),
+            www_authenticate: None,
+        }
+    }
+
+    /// Returns a `400 Bad Request` SCIM error response with
+    /// `scimType: "noTarget"`.
+    #[must_use]
+    pub fn no_target(detail: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            scim_type: Some("noTarget"),
+            detail: detail.into(),
+            www_authenticate: None,
+        }
+    }
+
+    /// Returns a `400 Bad Request` SCIM error response with
+    /// `scimType: "invalidPath"`.
+    #[must_use]
+    pub fn invalid_path(detail: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            scim_type: Some("invalidPath"),
             detail: detail.into(),
             www_authenticate: None,
         }

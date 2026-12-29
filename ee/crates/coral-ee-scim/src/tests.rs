@@ -192,6 +192,18 @@ impl ScimHarness {
         .await
     }
 
+    async fn patch_user(
+        &self,
+        id: &str,
+        body: &Value,
+    ) -> (StatusCode, axum::http::HeaderMap, Value) {
+        scim_json_body(
+            self.send_json(Method::PATCH, &format!("/scim/v2/Users/{id}"), body)
+                .await,
+        )
+        .await
+    }
+
     async fn delete_user(&self, id: &str) -> axum::response::Response {
         self.send(
             Request::builder()
@@ -2522,7 +2534,10 @@ fn scim_authorization_server_end_to_end_sign_in_joins_when_enabled_and_pauses_wh
 
             let registered: Value = http
                 .post(format!("{endpoint}/oauth/register"))
-                .json(&json!({ "redirect_uris": [CALLBACK] }))
+                .json(&json!({
+                    "redirect_uris": [CALLBACK],
+                    "grant_types": ["authorization_code", "refresh_token"]
+                }))
                 .send()
                 .await
                 .unwrap()
@@ -2656,14 +2671,45 @@ fn scim_authorization_server_end_to_end_sign_in_joins_when_enabled_and_pauses_wh
                     let claims: Value =
                         serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload_b64).unwrap())
                             .unwrap();
-                    claims.get("sub").and_then(Value::as_str).unwrap().to_owned()
+                    (
+                        claims.get("sub").and_then(Value::as_str).unwrap().to_owned(),
+                        token_json
+                            .get("refresh_token")
+                            .and_then(Value::as_str)
+                            .unwrap()
+                            .to_owned(),
+                    )
                 }
             };
 
-            // 1. Enterprise enabled: POST /Users provisions Ada and Bea; Ada joins cleanly on sign-in.
+            // 1. Enterprise enabled: POST /Users provisions Ada and Bea; Ada joins cleanly on sign-in,
+            //    and PATCH deactivation immediately retires Ada's live Refresh Grant.
             let ada_id = create_scim_user("ada@example.test", "scim-e2e-ada", "ada@example.test").await;
             let bea_id = create_scim_user("bea@example.test", "scim-e2e-bea", "bea@example.test").await;
-            assert_eq!(sign_in_as("scim-e2e-ada").await, ada_id);
+            let (ada_sub, ada_rt) = sign_in_as("scim-e2e-ada").await;
+            assert_eq!(ada_sub, ada_id);
+            let patch_resp = http
+                .patch(format!("{endpoint}/scim/v2/Users/{ada_id}"))
+                .bearer_auth(TOKEN_A)
+                .header(reqwest::header::CONTENT_TYPE, SCIM_MEDIA_TYPE)
+                .body(patch_op(json!([{ "op": "replace", "value": { "active": false } }])).to_string())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(patch_resp.status(), reqwest::StatusCode::OK);
+            let retired = http
+                .post(format!("{endpoint}/oauth/token"))
+                .form(&[
+                    ("grant_type", "refresh_token"),
+                    ("refresh_token", ada_rt.as_str()),
+                    ("client_id", client_id.as_str()),
+                ])
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(retired.status(), reqwest::StatusCode::BAD_REQUEST);
+            let retired_json: Value = retired.json().await.unwrap();
+            assert_eq!(field(&retired_json, "error"), "invalid_grant");
 
             // 2. Disable SCIM_PROVISIONING live via SwitchedEdition: SCIM endpoint refuses 403
             //    and new Directory join for Bea pauses.
@@ -2676,18 +2722,497 @@ fn scim_authorization_server_end_to_end_sign_in_joins_when_enabled_and_pauses_wh
                 .await
                 .unwrap();
             assert_eq!(refused.status(), reqwest::StatusCode::FORBIDDEN);
-            assert_ne!(sign_in_as("scim-e2e-bea").await, bea_id);
+            assert_ne!(sign_in_as("scim-e2e-bea").await.0, bea_id);
 
             // 3. Re-enable live: Cam provisions and joins immediately; sign-in-first Dan adopts cleanly.
             switch.set(Edition::Enterprise);
             assert!(auth_server.is_provisioning_enabled());
             let cam_id = create_scim_user("cam@example.test", "scim-e2e-cam", "cam@example.test").await;
-            assert_eq!(sign_in_as("scim-e2e-cam").await, cam_id);
-            let dan_sign_in_id = sign_in_as("scim-e2e-dan").await;
+            assert_eq!(sign_in_as("scim-e2e-cam").await.0, cam_id);
+            let dan_sign_in_id = sign_in_as("scim-e2e-dan").await.0;
             let dan_scim_id = create_scim_user("dan@example.test", "scim-e2e-dan", "dan@example.test").await;
             assert_eq!(dan_scim_id, dan_sign_in_id);
 
             auth_server.shutdown().await.unwrap();
             grpc.shutdown().await.unwrap();
         });
+}
+
+fn patch_op(operations: Value) -> Value {
+    let mut map = serde_json::Map::new();
+    map.insert(
+        "schemas".to_owned(),
+        json!(["urn:ietf:params:scim:api:messages:2.0:PatchOp"]),
+    );
+    map.insert("Operations".to_owned(), operations);
+    Value::Object(map)
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "covers Okta/Entra PATCH deactivation/reactivation, dotted pathless keys, email filters, optional clearing/recomputation, unadvertised tolerance, and PATCH lifecycle events"
+)]
+async fn users_patch_applies_okta_entra_shapes_clears_fields_and_ignores_unadvertised() {
+    use std::time::Duration;
+
+    use coral_workspace::{OrganizationModule, OrganizationRole};
+
+    let harness = ScimHarness::new("https://auth.example.test", &[TOKEN_A]).await;
+    harness.switch.set(Edition::Enterprise);
+    let db = harness.db.database();
+    let owner =
+        coral_test_support::provision_user(db.clone(), "user:owner", OrganizationRole::Owner).await;
+
+    let (status, _, created) = harness
+        .post_user(&json!({
+            "userName": "ada@example.test",
+            "externalId": "ext-ada-1",
+            "displayName": "Ada L.",
+            "name": { "givenName": "Ada", "familyName": "Lovelace" },
+            "emails": [{ "value": "ada@example.test", "type": "work", "primary": true }],
+            "active": true
+        }))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let ada_id = field(&created, "id").as_str().unwrap().to_owned();
+
+    // 1. Okta pathless deactivation records PATCH lifecycle event with `active` changed field.
+    harness.clock.advance(Duration::from_secs(10));
+    let (status, _, deactivated) = harness
+        .patch_user(
+            &ada_id,
+            &patch_op(json!([{ "op": "replace", "value": { "active": false } }])),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{deactivated}");
+    assert_eq!(field(&deactivated, "active"), false);
+    let events = OrganizationModule::new(db.clone())
+        .list_lifecycle_events(&owner)
+        .await
+        .unwrap();
+    let deactivate_event = events
+        .iter()
+        .find(|e| e.target_user_id.as_str() == ada_id && e.action.request_method() == Some("PATCH"))
+        .expect("PATCH lifecycle event");
+    assert_eq!(deactivate_event.action.channel(), Some("scim"));
+    assert_eq!(
+        deactivate_event.action.changed_field_paths(),
+        vec!["active"]
+    );
+
+    // 2. Entra ID pathless "Add" with dotted & value-filtered keys, string boolean, core schema
+    //    prefix, matching id, sequential value-filter seeing op 1's email, and name merge.
+    harness.clock.advance(Duration::from_secs(10));
+    let (status, _, patched) = harness
+        .patch_user(
+            &ada_id,
+            &patch_op(json!([
+                {
+                    "op": "Add",
+                    "value": {
+                        "id": ada_id,
+                        "active": "True",
+                        "name.givenName": "Augusta",
+                        "emails[type eq \"work\"].value": "augusta@example.test",
+                        "emails[type eq \"home\"].value": "ignored-home@example.test",
+                        "urn:ietf:params:scim:schemas:core:2.0:User:externalId": "ext-ada-2",
+                        "title": "Mathematician",
+                        "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User": { "department": "Eng" }
+                    }
+                },
+                {
+                    "op": "Replace",
+                    "path": "emails[value eq \"AUGUSTA@EXAMPLE.TEST\"].value",
+                    "value": "ada.byron@example.test"
+                },
+                { "op": "Add", "path": "name", "value": { "familyName": "Byron", "middleName": "King" } }
+            ])),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{patched}");
+    assert_eq!(field(&patched, "active"), true);
+    assert_eq!(field(&patched, "externalId"), "ext-ada-2");
+    assert_eq!(field(&patched, "displayName"), "Ada L.");
+    assert_eq!(
+        field(&patched, "name"),
+        &json!({ "formatted": "Ada L.", "givenName": "Augusta", "familyName": "Byron" })
+    );
+    assert_eq!(
+        field(&patched, "emails"),
+        &json!([{ "value": "ada.byron@example.test", "type": "work", "primary": true }])
+    );
+
+    // 3. Optional-field clearing & derived display-name recomputation sequence.
+    let set = |p: &str, v: Value| json!({ "op": "replace", "path": p, "value": v });
+    let s = |p: &str, v: &str| set(p, json!(v));
+    let rm = |p: &str| json!({ "op": "remove", "path": p });
+    let add = |p: &str, v: Value| json!({ "op": "add", "path": p, "value": v });
+    let ada_n = json!({ "givenName": "Ada", "familyName": "Lovelace" });
+    let lady =
+        json!({ "givenName": "Ada", "familyName": "Lovelace", "formatted": "Lady Lovelace" });
+    let s1 = json!([{ "op": "Remove", "path": "displayName" }, rm("externalId")]);
+    let s6 = json!([set("name", ada_n), rm("name.formatted")]);
+    let name_steps: [(Value, [Option<&str>; 3]); 7] = [
+        (s1, [Some("Augusta Byron"), Some("Augusta"), Some("Byron")]),
+        (
+            json!([rm("name.givenName")]),
+            [Some("Byron"), None, Some("Byron")],
+        ),
+        (json!([s("name.familyName", "")]), [None, None, None]),
+        (
+            json!([set("name", lady)]),
+            [Some("Lady Lovelace"), Some("Ada"), Some("Lovelace")],
+        ),
+        (json!([rm("name")]), [Some("Lady Lovelace"), None, None]),
+        (s6, [Some("Ada Lovelace"), Some("Ada"), Some("Lovelace")]),
+        (json!([set("name", Value::Null)]), [None, None, None]),
+    ];
+    for (ops, exp) in name_steps {
+        let (status, _, body) = harness.patch_user(&ada_id, &patch_op(ops)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let name = body.get("name");
+        let nf = |k| name.and_then(|n| n.get(k)).and_then(Value::as_str);
+        assert_eq!(
+            [
+                body.get("displayName").and_then(Value::as_str),
+                nf("givenName"),
+                nf("familyName")
+            ],
+            exp
+        );
+        assert!(body.get("externalId").is_none());
+    }
+
+    // 4. userName, externalId, active, and email update shapes.
+    let (status, _, body) = harness
+        .patch_user(
+            &ada_id,
+            &patch_op(json!([
+                s("userName", "ada.renamed@example.test"),
+                s("externalId", "ext-ada-3"),
+                { "op": "Replace", "path": "active", "value": "False" }
+            ])),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(field(&body, "userName"), "ada.renamed@example.test");
+    assert_eq!(field(&body, "externalId"), "ext-ada-3");
+    assert_eq!(field(&body, "active"), false);
+
+    let (status, _, body) = harness
+        .patch_user(
+            &ada_id,
+            &patch_op(json!([s("externalId", ""), { "op": "Replace", "path": "active", "value": "True" }])),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.get("externalId").is_none());
+    assert_eq!(field(&body, "active"), true);
+
+    let home = json!({ "value": "home@example.test", "type": "home", "primary": false });
+    let sec = json!({ "value": "sec@example.test", "primary": false });
+    let sec_null = json!({ "value": Value::Null, "type": "home", "primary": false });
+    let wk = r#"emails[type eq "work"]"#;
+    let p2_path = r#"emails[(type eq "WORK") and (primary eq "True")].value"#;
+    let p3 = json!({ "value": "p3@example.test", "type": "work", "primary": true });
+    let p4 = json!([
+        add(
+            "emails",
+            json!({ "value": "p4@example.test", "type": "work" })
+        ),
+        add("emails", json!([home.clone(), sec.clone()])),
+        add("emails", sec),
+        add("emails", sec_null)
+    ]);
+    let p5 = json!([home, { "value": "p5@example.test", "type": "work", "primary": true }]);
+    let idem = json!([
+        s(r#"emails[type eq "work"].type"#, "work"),
+        set(r#"emails[type eq "work"].primary"#, json!(true)),
+        s(r#"emails[type eq "work"].primary"#, "True"),
+        add(wk, json!({ "type": "work", "primary": true }))
+    ]);
+    let email_steps = [
+        (
+            json!([s("emails[primary eq true].value", "p1@example.test")]),
+            "p1@example.test",
+        ),
+        (json!([s(p2_path, "p2@example.test")]), "p2@example.test"),
+        (json!([set(wk, p3)]), "p3@example.test"),
+        (p4, "p4@example.test"),
+        (json!([set("emails", p5)]), "p5@example.test"),
+        (
+            json!([s("emails.value", "p6@example.test")]),
+            "p6@example.test",
+        ),
+        (idem, "p6@example.test"),
+    ];
+    for (ops, exp) in email_steps {
+        let (status, _, body) = harness.patch_user(&ada_id, &patch_op(ops)).await;
+        assert_eq!(status, StatusCode::OK, "{exp}: {body}");
+        assert_eq!(
+            field(&body, "emails"),
+            &json!([{ "value": exp, "type": "work", "primary": true }])
+        );
+    }
+
+    // 5. Unadvertised attributes & secondary email filters alone succeed with zero lifecycle events.
+    let org = OrganizationModule::new(db);
+    let events_before = org.list_lifecycle_events(&owner).await.unwrap().len();
+    let mut unadvertised: Vec<Value> = [
+        "title",
+        "locale",
+        "timezone",
+        "nickName",
+        "userType",
+        "preferredLanguage",
+        r#"phoneNumbers[type eq "work"].value"#,
+        "name.middleName",
+        r#"emails[type eq "home"].value"#,
+        "emails[primary eq false].value",
+        r#"emails[value eq "other@example.test"].value"#,
+        "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department",
+    ]
+    .into_iter()
+    .map(|path| s(path, "ignored"))
+    .collect();
+    unadvertised.extend([
+        rm("addresses"),
+        set("roles", json!([])),
+        set("groups", json!([])),
+        rm(r#"emails[type eq "home"]"#),
+        rm("urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"),
+    ]);
+    let (status, _, unchanged) = harness
+        .patch_user(&ada_id, &patch_op(Value::Array(unadvertised)))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{unchanged}");
+    assert_eq!(
+        field(&unchanged, "emails"),
+        &json!([{ "value": "p6@example.test", "type": "work", "primary": true }])
+    );
+    assert_eq!(
+        org.list_lifecycle_events(&owner).await.unwrap().len(),
+        events_before
+    );
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "table test covering PATCH 400 validation/mutability/noTarget/invalidPath/invalidSyntax, 404 invisible targets, and 409 atomic rollback"
+)]
+async fn users_patch_rejects_invalid_requests_missing_targets_and_rolls_back_atomically() {
+    use std::time::Duration;
+
+    use coral_administration::AccessLifecycleModule;
+    use coral_auth::{LoginProvisioning, UserDirectory, VerifiedLogin};
+    use coral_workspace::{
+        DirectoryProvisioning, IfMatch, OrganizationModule, OrganizationRole, UserId,
+        VerifiedUserProfile, WorkspaceModule,
+    };
+
+    let harness = ScimHarness::with_link(
+        "https://auth.example.test",
+        &[TOKEN_A],
+        Some(DirectoryLinkAttribute::ExternalId),
+        Some(ProvisioningSignInTarget::NameId),
+    )
+    .await;
+    harness.switch.set(Edition::Enterprise);
+    let db = harness.db.database();
+    let owner =
+        coral_test_support::provision_user(db.clone(), "user:owner", OrganizationRole::Owner).await;
+
+    let ada_req = scim_user_body("ada@example.test", Some("ext-ada"), "ada@example.test");
+    let (st, _, ada_created) = harness.post_user(&ada_req).await;
+    assert_eq!(st, StatusCode::CREATED, "{ada_created}");
+    let ada_id = field(&ada_created, "id").as_str().unwrap().to_owned();
+
+    let bea_req = scim_user_body("bea@example.test", Some("ext-bea"), "bea@example.test");
+    let (st, _, bea_created) = harness.post_user(&bea_req).await;
+    assert_eq!(st, StatusCode::CREATED, "{bea_created}");
+    let bea_id = field(&bea_created, "id").as_str().unwrap().to_owned();
+    let bea_user_id = UserId::parse(&bea_id).unwrap();
+
+    // Every bad op follows valid mutations so any partial write fails the final equality check.
+    let set = |path: &str, val: Value| json!({ "op": "replace", "path": path, "value": val });
+    let s = |p: &str, v: &str| set(p, json!(v));
+    let rm = |path: &str| json!({ "op": "remove", "path": path });
+    let pre = |bad_op: Value| {
+        patch_op(json!([
+            s("displayName", "Must Roll Back"),
+            set("active", json!(false)),
+            bad_op
+        ]))
+    };
+    let assert_400 = |case: &str, st: StatusCode, err: &Value, scim_type: &str| {
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{case}: {err}");
+        assert_scim_error(err, "400", Some(scim_type));
+    };
+
+    let wk = r#"emails[type eq "work"]"#;
+    let wk_pri = r#"emails[type eq "work"].primary"#;
+    let deep = format!(
+        "emails[{}type eq \"work\"{}].value",
+        "(".repeat(40),
+        ")".repeat(40)
+    );
+    let mut cases: Vec<(&str, Value)> = [
+        r#"emails[type eq "work""#,
+        r#"emails[type co "work"].value"#,
+        r#"emails[type eq "x].value"#,
+        r#"emails[primary eq "maybe"].value"#,
+        r#"userName[value eq "ada"]"#,
+        "userName.sub",
+        "urn:ietf:params:scim:schemas:core:2.0:User",
+        &deep,
+    ]
+    .into_iter()
+    .map(|p| ("invalidPath", pre(s(p, "x"))))
+    .collect();
+    cases.extend(
+        [
+            "id",
+            "userName",
+            "active",
+            "emails",
+            "emails.value",
+            wk,
+            r#"emails[type eq "work"].value"#,
+            r#"emails[type eq "work"].type"#,
+            wk_pri,
+            r#"emails[primary eq "True"]"#,
+            r#"emails[value eq "ada@example.test"].value"#,
+        ]
+        .into_iter()
+        .map(|p| ("mutability", pre(rm(p)))),
+    );
+    cases.extend([
+        ("invalidSyntax", json!([])),
+        ("invalidSyntax", patch_op(json!(["bad"]))),
+        ("invalidValue", json!({ "Operations": [set("active", json!(false))] })),
+        ("invalidValue", json!({ "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"], "Operations": [set("active", json!(false))] })),
+        ("invalidValue", json!({ "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"] })),
+        ("invalidValue", patch_op(json!([]))),
+        ("noTarget", pre(json!({ "op": "remove" }))),
+        ("noTarget", pre(rm(""))),
+        ("noTarget", pre(rm("   "))),
+        ("mutability", pre(s("id", "00000000-0000-4000-8000-000000000001"))),
+        ("mutability", pre(set(wk_pri, json!(false)))),
+        ("mutability", pre(s(wk_pri, "False"))),
+        ("mutability", pre(set(wk, json!({ "value": "x@example.test", "primary": false })))),
+        ("invalidValue", pre(json!({ "op": "merge", "path": "displayName", "value": "X" }))),
+        ("invalidValue", pre(json!({ "op": "add", "path": "displayName" }))),
+        ("invalidValue", pre(json!({ "op": "replace", "path": "displayName" }))),
+        ("invalidValue", pre(json!({ "op": "replace", "value": "bad" }))),
+        ("invalidValue", pre(set("userName", Value::Null))),
+        ("invalidValue", pre(s("userName", "   "))),
+        ("invalidValue", pre(s("active", "maybe"))),
+        ("invalidValue", pre(s(r#"emails[type eq "work"].value"#, "bad"))),
+        ("invalidValue", pre(s(r#"emails[type eq "work"].type"#, "home"))),
+        ("invalidValue", pre(set(wk, json!({ "value": "x@example.test", "type": "home" })))),
+        ("invalidValue", pre(json!({ "op": "add", "path": wk, "value": { "value": Value::Null } }))),
+        ("invalidValue", pre(s("displayName", "  \n  "))),
+    ]);
+    for (scim_type, payload) in cases {
+        let (st, _, err) = harness.patch_user(&ada_id, &payload).await;
+        assert_400(scim_type, st, &err, scim_type);
+    }
+
+    // Raw JSON duplicate / case-variant duplicate keys + canary non-echo check.
+    let ada_uri = format!("/scim/v2/Users/{ada_id}");
+    let raw_hdr = r#"{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"#;
+    for tail in [
+        r#""Operations":[{"op":"replace","path":"active","value":false,"value":true}]}"#,
+        r#""Operations":[{"op":"replace","path":"active","value":false}],"operations":[]}"#,
+        r#""Operations":[{"op":"replace","OP":"add","path":"active","value":false}]}"#,
+        r#""Operations":[{"op":"replace","value":{"active":false,"ACTIVE":true}}]}"#,
+    ] {
+        let raw = format!("{raw_hdr}{tail}");
+        let (st, _, err) =
+            scim_json_body(harness.send_raw_json(Method::PATCH, &ada_uri, &raw).await).await;
+        assert_400(tail, st, &err, "invalidSyntax");
+    }
+    let canary = format!(
+        r#"{raw_hdr}"Operations":[{{"op":"replace","path":"emails[type eq \"canary-secret\"","value":"x"}}]}}"#
+    );
+    let (st, _, err) = scim_json_body(
+        harness
+            .send_raw_json(Method::PATCH, &ada_uri, &canary)
+            .await,
+    )
+    .await;
+    assert_400("canary", st, &err, "invalidPath");
+    assert!(!err.to_string().contains("canary-secret"), "{err}");
+
+    // Multi-operation 409 uniqueness collisions roll back op 1 completely.
+    for op in [
+        s("userName", "BEA@EXAMPLE.TEST"),
+        s("externalId", "ext-bea"),
+        s(r#"emails[type eq "work"].value"#, "BEA@EXAMPLE.TEST"),
+    ] {
+        let (st, _, conflict) = harness.patch_user(&ada_id, &pre(op)).await;
+        assert_eq!(st, StatusCode::CONFLICT, "{conflict}");
+        assert_scim_error(&conflict, "409", Some("uniqueness"));
+    }
+
+    // Ada is completely untouched after every 400 and 409 failure.
+    let (status, _, ada_after) = scim_json_body(harness.get_authorized(&ada_uri).await).await;
+    assert_eq!(status, StatusCode::OK, "{ada_after}");
+    assert_eq!(ada_after, ada_created);
+
+    // 404 on unknown, malformed, non-Directory, unadopted NameID, and Owner-removed Users (zero writes).
+    let unadopted_profile = VerifiedUserProfile::new(
+        Some("Unadopted"),
+        Some("unadopted-patch@example.test"),
+        Some(true),
+        None,
+    );
+    let LoginProvisioning::Provisioned(unadopted_id) = UserDirectory::new(db.clone())
+        .provision_login(
+            VerifiedLogin::name_id("unadopted-patch-id", Some("Unadopted"), instant())
+                .with_profile(unadopted_profile),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected provisioned unadopted user");
+    };
+    harness.clock.advance(Duration::from_secs(10));
+    assert_eq!(
+        harness.delete_user(&bea_id).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    harness.clock.advance(Duration::from_secs(10));
+    AccessLifecycleModule::new(db.clone(), WorkspaceModule::new(db.clone()))
+        .with_directory_provisioning(DirectoryProvisioning::Configured)
+        .remove_organization_member(
+            &coral_test_support::change(owner.clone(), harness.clock.now().get(), '5'),
+            &bea_user_id,
+            &IfMatch::any(),
+            None,
+        )
+        .await
+        .unwrap();
+
+    let org = OrganizationModule::new(db);
+    let events_before_404 = org.list_lifecycle_events(&owner).await.unwrap().len();
+    for missing in [
+        "00000000-0000-4000-8000-000000000099",
+        "not-a-user",
+        owner.user_id().as_str(),
+        unadopted_id.as_str(),
+        bea_id.as_str(),
+    ] {
+        let (status, _, not_found) = harness
+            .patch_user(missing, &patch_op(json!([set("active", json!(true))])))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{missing}: {not_found}");
+        assert_scim_error(&not_found, "404", None);
+    }
+    assert_eq!(
+        org.list_lifecycle_events(&owner).await.unwrap().len(),
+        events_before_404
+    );
 }

@@ -41,6 +41,7 @@ const EXCLUDED_CONFIG_TABLES = new Set([
   'auth.directory',
   'auth.provisioning',
 ]);
+const EXCLUDED_EE_FEATURES = new Set(['SCIM_PROVISIONING']);
 const EXCLUDED_RUN_EXECUTOR_ENVS = new Set(['CORAL_RUN_EXECUTOR_TOKEN_STDIN']);
 const EXCLUDED_WEB_ENVS = new Set([
   'NODE_ENV',
@@ -566,9 +567,9 @@ export function extractSourceSurface(repoRoot) {
     .filter((t) => !EXCLUDED_CONFIG_TABLES.has(t));
 
   const eeMainSrc = read('ee/crates/coral-ee/src/main.rs');
-  const eeFeatures = [...eeMainSrc.matchAll(/\.with\((?:[a-z0-9_]+::)+([A-Z0-9_]+)\)/g)].map(
-    (m) => m[1],
-  );
+  const eeFeatures = [...eeMainSrc.matchAll(/\.with\((?:[a-z0-9_]+::)+([A-Z0-9_]+)\)/g)]
+    .map((m) => m[1])
+    .filter((feat) => !EXCLUDED_EE_FEATURES.has(feat));
 
   // 5. coral-web env vars from apps/reef
   const reefEnvFiles = [
