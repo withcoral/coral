@@ -14,8 +14,8 @@
 use coral_db::{Transaction, UnixNanos};
 
 use super::{
-    OrganizationLifecycleAction, OrganizationMembership, OrganizationModule, absent_target,
-    hold_target, next_version, read_membership, repository, require_owner,
+    DirectoryProvisioning, OrganizationLifecycleAction, OrganizationMembership, OrganizationModule,
+    absent_target, hold_target, next_version, read_membership, repository, require_owner,
 };
 use crate::profile::{ProfileName, parse_email};
 use crate::{
@@ -92,6 +92,36 @@ impl EmailChanges {
             Self::On
         } else {
             Self::Off
+        }
+    }
+}
+
+/// Whether claiming the first Organization Owner created a new User and
+/// Membership or promoted an existing enabled Directory-managed Member.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FirstOwnerOutcome {
+    /// Created a new Owner Membership and profile for the supplied User ID.
+    Created(OrganizationMembership),
+    /// Promoted an existing enabled Directory-managed Member to Owner while
+    /// preserving their Directory-managed profile.
+    Promoted(OrganizationMembership),
+}
+
+impl FirstOwnerOutcome {
+    /// The resulting Organization Owner Membership.
+    #[must_use]
+    pub const fn membership(&self) -> &OrganizationMembership {
+        match self {
+            Self::Created(membership) | Self::Promoted(membership) => membership,
+        }
+    }
+
+    /// Consumes this outcome and returns the resulting Organization Owner
+    /// Membership.
+    #[must_use]
+    pub fn into_membership(self) -> OrganizationMembership {
+        match self {
+            Self::Created(membership) | Self::Promoted(membership) => membership,
         }
     }
 }
@@ -260,19 +290,127 @@ impl OrganizationModule {
             return Err(Error::OrganizationOwnerAlreadyExists);
         }
         refuse_held(tx, &profile.email, None).await?;
-        if !repository::insert_membership_if_absent(tx, user, OrganizationRole::Owner).await? {
-            return Err(Error::CorruptData(
-                "a new User already has an Organization Membership".into(),
-            ));
+        insert_first_owner_membership_and_profile(tx, user, profile, occurred_at, trace_id).await
+    }
+
+    /// Claims the first Organization Owner inside `tx` while the Organization
+    /// has no current Owner.
+    ///
+    /// When [`DirectoryProvisioning::Configured`] is active on this Module and
+    /// `email` matches an existing enabled Directory-managed Member, promotes
+    /// that Member to Owner while preserving their Directory-managed profile
+    /// (ADR 0049) and leaving `name` optional. A suspended Directory-managed
+    /// Member is refused with [`Error::MemberTargetNotEnabled`]. When no
+    /// current Member holds `email`, validates `name` and creates a new Owner
+    /// Membership and profile under `new_user`.
+    ///
+    /// # Errors
+    ///
+    /// Refuses with [`Error::OrganizationOwnerAlreadyExists`] once any current
+    /// Owner exists (enabled or disabled), [`Error::InvalidInput`] for an
+    /// invalid email or invalid/missing name when creating a new Owner,
+    /// [`Error::MemberTargetNotEnabled`] if a matching Directory-managed Member
+    /// is disabled, [`Error::EmailHeld`] if a non-Directory Member (or multiple
+    /// Members) already holds `email`, or a persistence/corrupt-data failure;
+    /// never commits independently.
+    pub async fn claim_first_owner_in_transaction(
+        &self,
+        tx: &mut Transaction<'_>,
+        new_user: &UserId,
+        email: &str,
+        name: &str,
+        occurred_at: UnixNanos,
+        trace_id: TraceId,
+    ) -> Result<FirstOwnerOutcome, Error> {
+        if self.directory_provisioning() == DirectoryProvisioning::Unconfigured {
+            let profile = FirstOwnerProfile::parse(email, name)?;
+            return Self::create_first_owner_in_transaction(
+                tx,
+                new_user,
+                &profile,
+                occurred_at,
+                trace_id,
+            )
+            .await
+            .map(FirstOwnerOutcome::Created);
         }
-        let context = ChangeContext::new(
-            AuthenticatedUser::organization_member(user.clone(), OrganizationRole::Owner),
-            occurred_at,
-            trace_id,
-        );
-        repository::record_event(tx, &context, user, &OrganizationLifecycleAction::Created).await?;
-        crate::profile::insert_owner_profile(tx, user, profile).await?;
-        read_membership(tx, user).await
+        let parsed_email = OwnerEmail::parse(email)?;
+        let parsed_name = if name.trim().is_empty() {
+            None
+        } else {
+            Some(ProfileName::parse(name)?)
+        };
+        repository::hold_administration(tx).await?;
+        if repository::has_current_owner(tx).await? {
+            return Err(Error::OrganizationOwnerAlreadyExists);
+        }
+        let holders = crate::profile::current_holders(tx, &parsed_email.key).await?;
+        match holders.as_slice() {
+            [] => {
+                let parsed_name = match parsed_name {
+                    Some(parsed_name) => parsed_name,
+                    None => ProfileName::parse(name)?,
+                };
+                let profile = FirstOwnerProfile {
+                    email: parsed_email,
+                    name: parsed_name,
+                };
+                insert_first_owner_membership_and_profile(
+                    tx,
+                    new_user,
+                    &profile,
+                    occurred_at,
+                    trace_id,
+                )
+                .await
+                .map(FirstOwnerOutcome::Created)
+            }
+            [existing_user] => {
+                if !self
+                    .is_directory_managed_in_transaction(tx, existing_user)
+                    .await?
+                {
+                    return Err(Error::EmailHeld(existing_user.clone()));
+                }
+                let membership = repository::hold_membership(tx, existing_user)
+                    .await?
+                    .ok_or_else(|| {
+                        Error::CorruptData(
+                            "current email holder has no Organization Membership".into(),
+                        )
+                    })?;
+                if !membership.enabled() {
+                    return Err(Error::MemberTargetNotEnabled);
+                }
+                let version = next_version(membership.version)?;
+                repository::update_membership(
+                    tx,
+                    existing_user,
+                    OrganizationRole::Owner,
+                    version.get(),
+                )
+                .await?;
+                let context = ChangeContext::new(
+                    AuthenticatedUser::organization_member(
+                        existing_user.clone(),
+                        OrganizationRole::Owner,
+                    ),
+                    occurred_at,
+                    trace_id,
+                );
+                repository::record_event(
+                    tx,
+                    &context,
+                    existing_user,
+                    &OrganizationLifecycleAction::RoleUpdated,
+                )
+                .await?;
+                read_membership(tx, existing_user)
+                    .await
+                    .map(FirstOwnerOutcome::Promoted)
+            }
+            [first, ..] => Err(Error::EmailHeld(first.clone())),
+        }
     }
 
     /// Makes `user` an enabled Member whose profile holds `email`, for an
@@ -425,6 +563,28 @@ async fn validate_new_member_email<'a>(
         return Err(Error::EmailAdmissionOff);
     }
     OwnerEmail::parse(email)
+}
+
+async fn insert_first_owner_membership_and_profile(
+    tx: &mut Transaction<'_>,
+    user: &UserId,
+    profile: &FirstOwnerProfile<'_>,
+    occurred_at: UnixNanos,
+    trace_id: TraceId,
+) -> Result<OrganizationMembership, Error> {
+    if !repository::insert_membership_if_absent(tx, user, OrganizationRole::Owner).await? {
+        return Err(Error::CorruptData(
+            "a new User already has an Organization Membership".into(),
+        ));
+    }
+    let context = ChangeContext::new(
+        AuthenticatedUser::organization_member(user.clone(), OrganizationRole::Owner),
+        occurred_at,
+        trace_id,
+    );
+    repository::record_event(tx, &context, user, &OrganizationLifecycleAction::Created).await?;
+    crate::profile::insert_owner_profile(tx, user, profile).await?;
+    read_membership(tx, user).await
 }
 
 /// Refuses an email that a current member other than `except` holds, and

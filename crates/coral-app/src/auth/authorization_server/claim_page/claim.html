@@ -19,7 +19,7 @@
           </svg>
         </span>
         <h1 id="claim-title">Set up your Coral organization</h1>
-        <p>Create your owner account to get started with Coral.</p>
+        <p>@@intro@@</p>
       </header>@@error@@
       <form class="sign-in-form" method="post" action="/claim">
         <input type="hidden" name="ticket" value="@@ticket@@">
@@ -29,7 +29,7 @@
         </div>
         <div class="field">
           <label for="name">Name</label>
-          <input id="name" name="name" type="text" value="@@name@@" autocomplete="name" required>
+          <input id="name" name="name" type="text" value="@@name@@" autocomplete="name"@@name_required@@>
         </div>
         <div class="field">
           <label for="password">Password</label>

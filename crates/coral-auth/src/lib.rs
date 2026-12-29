@@ -2144,19 +2144,29 @@ impl UserDirectory {
     /// display name, and Sign-in Credential in one transaction, when the
     /// Organization has no current Owner.
     ///
+    /// When [`coral_workspace::DirectoryProvisioning::Configured`] is active on
+    /// this directory and `email` matches an existing enabled Directory-managed
+    /// Member with no Sign-in Credential and no upstream sign-in identifier,
+    /// promotes that Member to Owner while keeping their Directory-managed
+    /// profile untouched and sets their Sign-in Credential (ADR 0049).
+    ///
     /// Checks whether a current Owner exists, validates the inputs, and hashes
     /// `password` off the Tokio runtime before opening a write transaction.
     /// Inside the transaction, holds the Organization administration guard so
-    /// concurrent calls serialize on both SQLite and Postgres: one creates the
-    /// Owner and every other is refused without writing anything.
+    /// concurrent calls serialize on both SQLite and Postgres: one creates or
+    /// promotes the Owner and every other is refused without writing anything.
     ///
     /// # Errors
     ///
     /// Returns [`FirstOwnerError::Organization`] wrapping
     /// [`coral_workspace::Error::OrganizationOwnerAlreadyExists`] once a
     /// current Owner exists, [`coral_workspace::Error::InvalidInput`] for an
-    /// invalid email or display name, or [`coral_workspace::Error::EmailHeld`]
-    /// if a current Member already holds the email;
+    /// invalid email or display name,
+    /// [`coral_workspace::Error::MemberTargetNotEnabled`] if a matching
+    /// Directory-managed Member is disabled, or
+    /// [`coral_workspace::Error::EmailHeld`] if a non-Directory Member (or a
+    /// Member that already holds a Sign-in Credential or upstream sign-in
+    /// identifier) holds the email;
     /// [`FirstOwnerError::Password`] for a password that breaks the password
     /// rules; [`FirstOwnerError::Hashing`] if password hashing fails; or a
     /// persistence/corrupt-data failure. A refusal commits nothing.
@@ -2168,41 +2178,81 @@ impl UserDirectory {
         occurred_at: UnixNanos,
         trace_id: TraceId,
     ) -> Result<OrganizationMembership, FirstOwnerError> {
-        let organization = OrganizationModule::new(self.database.clone());
+        let organization = OrganizationModule::new(self.database.clone())
+            .with_directory_provisioning(self.directory_provisioning);
         if organization.has_owner().await? {
             return Err(FirstOwnerError::Organization(
                 coral_workspace::Error::OrganizationOwnerAlreadyExists,
             ));
         }
-        let profile = FirstOwnerProfile::parse(email, name)?;
+        let _ = FirstOwnerProfile::parse(email, "a")?;
+        if self.directory_provisioning == coral_workspace::DirectoryProvisioning::Unconfigured
+            || !name.trim().is_empty()
+        {
+            let _ = coral_workspace::ProfileName::parse(name)?;
+        }
         let password = NewPassword::parse(password)?;
         let hash = password.hash().await?;
         let user = UserId::parse(&uuid::Uuid::new_v4().to_string())?;
         let mut transaction = self.database.begin().await?;
-        let membership = OrganizationModule::create_first_owner_in_transaction(
-            &mut transaction,
-            &user,
-            &profile,
-            occurred_at,
-            trace_id,
-        )
-        .await?;
-        // `last_login_at_unix_nanos` cannot be empty, so the new User's row
-        // holds the creation instant; the claim sets a password and signs
-        // nobody in.
-        repository::insert_user_columns(
-            &mut transaction,
-            &user,
-            None,
-            None,
-            Some(profile.name()),
-            occurred_at,
-        )
-        .await?;
-        sign_in_credentials::set_in_transaction(&mut transaction, &user, &hash, occurred_at)
+        let outcome = organization
+            .claim_first_owner_in_transaction(
+                &mut transaction,
+                &user,
+                email,
+                name,
+                occurred_at,
+                trace_id,
+            )
             .await?;
+        match &outcome {
+            coral_workspace::FirstOwnerOutcome::Created(_) => {
+                // `last_login_at_unix_nanos` cannot be empty, so the new User's
+                // row holds the creation instant; the claim sets a password and
+                // signs nobody in.
+                repository::insert_user_columns(
+                    &mut transaction,
+                    &user,
+                    None,
+                    None,
+                    Some(name.trim()),
+                    occurred_at,
+                )
+                .await?;
+                sign_in_credentials::set_in_transaction(
+                    &mut transaction,
+                    &user,
+                    &hash,
+                    occurred_at,
+                )
+                .await?;
+            }
+            coral_workspace::FirstOwnerOutcome::Promoted(membership) => {
+                let target = membership.user_id();
+                if Self::has_upstream_identity_in_transaction(&mut transaction, target)
+                    .await
+                    .map_err(|error| match error {
+                        Error::Database(db) => FirstOwnerError::Database(db),
+                        Error::CorruptData(msg) => FirstOwnerError::CorruptData(msg),
+                        Error::Organization(org) => FirstOwnerError::Organization(org),
+                    })?
+                    || sign_in_credentials::exists(&mut transaction, target).await?
+                {
+                    return Err(FirstOwnerError::Organization(
+                        coral_workspace::Error::EmailHeld(target.clone()),
+                    ));
+                }
+                sign_in_credentials::set_in_transaction(
+                    &mut transaction,
+                    target,
+                    &hash,
+                    occurred_at,
+                )
+                .await?;
+            }
+        }
         transaction.commit().await?;
-        Ok(membership)
+        Ok(outcome.into_membership())
     }
 }
 
