@@ -395,6 +395,20 @@ paths:
       responses:
         "200":
           description: ok
+  /clientBatch:
+    post:
+      operationId: batch
+      x-helper: true
+      responses:
+        "200":
+          description: ok
+  /search:
+    post:
+      operationId: search
+      x-helper: false
+      responses:
+        "200":
+          description: ok
 "#,
     );
     let keys: Vec<_> = prepared
@@ -403,7 +417,7 @@ paths:
         .map(|tool| tool.key().as_str().to_owned())
         .collect();
 
-    assert_eq!(keys, ["batch"]);
+    assert_eq!(keys, ["batch", "search"]);
 }
 
 #[test]
