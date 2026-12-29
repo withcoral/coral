@@ -520,6 +520,14 @@ export function extractSourceSurface(repoRoot) {
   const envStoreCfg = read('crates/coral-secret-store/src/env.rs');
   const eeStoreCfg = read('ee/crates/coral-ee-secret-stores/src/lib.rs');
 
+  const provisioningFnMatch = /fn\s+provisioning_choice\s*\([\s\S]*?\n\}/m.exec(authCfg);
+  if (!provisioningFnMatch) throw new Error('Could not find fn provisioning_choice');
+  const provisioningKeys = [
+    ...new Set(
+      [...provisioningFnMatch[0].matchAll(/table\.remove\("([^"]+)"\)/g)].map((m) => m[1]),
+    ),
+  ];
+
   const configKeysByTable = {
     'listeners.grpc': extractRustStructFields(serverCfg, 'GrpcSettings'),
     'listeners.mcp': extractRustStructFields(serverCfg, 'RawMcpHttpSettings'),
@@ -548,12 +556,7 @@ export function extractSourceSurface(repoRoot) {
     ],
     'auth.provider.access_token': extractRustStructFields(oidcCfg, 'AccessTokenAdmission'),
     'auth.provider.saml': ['mode', ...extractRustStructFields(samlCfg, 'RawSettings')],
-    'auth.provisioning': [
-      'mode',
-      ...extractRustStructFields(authCfg, 'ValidatedProvisioningSettings').filter(
-        (k) => !['factory', 'settings'].includes(k),
-      ),
-    ],
+    'auth.provisioning': provisioningKeys,
     database: extractRustStructFields(dbCfg, 'RawPersistedDatabaseConfig'),
     'secret_stores.common': ['name', 'kind'],
     'secret_stores.env': extractRustStructFields(envStoreCfg, 'RawSettings'),
