@@ -966,196 +966,6 @@ async fn backlog_drains_oldest_first_across_workspaces_in_consecutive_bounded_pa
     fixture.cancel(&spinning).await;
 }
 
-async fn measure_single_pass_statements(
-    skipped_count: usize,
-) -> (u64, Fixture, TaskId, coral_run::RunId, UnixNanos) {
-    let clock = ManualClock::starting_at(START);
-    let fixture = Fixture::at(Arc::new(clock.clone())).await;
-    let sub_agents = Arc::new(StubSubAgentRetention::default());
-    fixture.tasks.set_sub_agent_retention(sub_agents.clone());
-    let host_task = start_task_at(
-        &fixture,
-        &clock,
-        &fixture.workspace,
-        "Active host for associated Runs",
-        START,
-    )
-    .await;
-
-    for index in 0..skipped_count {
-        let at = START
-            .checked_add(Duration::from_secs(u64::try_from(index + 1).unwrap()))
-            .unwrap();
-        let bad = start_task_at(&fixture, &clock, &fixture.workspace, "Corrupt row", at).await;
-        fixture
-            .test_database
-            .execute_fixture_sql(&format!(
-                "UPDATE task_records SET id = 'bad-task-{index:04}' WHERE id = '{}'",
-                bad.id()
-            ))
-            .await
-            .unwrap();
-        let assoc_run = fixture
-            .commands
-            .submit(&fixture.call(&host_task, "Old child"), "return 0;", 60_000)
-            .await
-            .unwrap()
-            .run_id()
-            .clone();
-        fixture.wait_for_terminal(&assoc_run).await;
-        fixture
-            .test_database
-            .execute_fixture_sql(&format!(
-                "UPDATE program_run_records SET terminal_at_unix_nanos = {} WHERE id = '{assoc_run}'",
-                at.get()
-            ))
-            .await
-            .unwrap();
-    }
-
-    let older_run_at = START.checked_add(Duration::from_hours(2)).unwrap();
-    clock.set(older_run_at);
-    let valid_run = submit_standalone(&fixture, &fixture.workspace, "return 42;").await;
-    fixture.wait_for_terminal(&valid_run).await;
-
-    let tail_at = START.checked_add(DAY).unwrap();
-    let valid_task = start_task_at(
-        &fixture,
-        &clock,
-        &fixture.workspace,
-        "Valid tail Task",
-        tail_at,
-    )
-    .await;
-    let pass_time = tail_at.checked_add(HISTORY_RETENTION).unwrap();
-
-    // Protect `host_task` at `START` via an active Sub-agent Turn lease rather
-    // than a live background spinning Run so no background worker lease renewal
-    // races the statement-count measurement.
-    fixture
-        .test_database
-        .execute_fixture_sql(&format!(
-            "UPDATE task_records SET last_activity_at_unix_nanos = {} WHERE id = '{}'",
-            START.get(),
-            host_task.id()
-        ))
-        .await
-        .unwrap();
-    sub_agents.set(
-        host_task.id(),
-        Ok(SubAgentTurnEvidence {
-            latest_running_lease_expires_at: Some(
-                pass_time.checked_add(Duration::from_secs(60)).unwrap(),
-            ),
-            latest_turn_timestamp: Some(START),
-        }),
-    );
-
-    let before = fixture.test_database.statements_sent();
-    let first = fixture.tasks.expire_history(pass_time, 1).await.unwrap();
-    let sent = fixture.test_database.statements_sent() - before;
-    assert_eq!(
-        first,
-        ExpiredHistory {
-            groups: 0,
-            standalone_runs: 0,
-            reached_bound: true,
-        }
-    );
-    assert!(task_exists(&fixture, &fixture.workspace, valid_task.id()).await);
-    assert!(run_exists(&fixture, &fixture.workspace, &valid_run).await);
-
-    (sent, fixture, valid_task.id().clone(), valid_run, pass_time)
-}
-
-// Catches: a bounded pass scanning every skipped Task or associated Run in one call,
-// starving valid units behind skipped rows, or ordering equal-timestamp IDs by locale
-// collation instead of bytewise text order.
-#[tokio::test]
-async fn bounded_pass_caps_statements_resumes_past_skipped_rows_and_orders_ids_bytewise() {
-    let (small_statements, small_fixture, _, _, _) = measure_single_pass_statements(3).await;
-    let (large_statements, large_fixture, valid_task, valid_run, pass_time) =
-        measure_single_pass_statements(30).await;
-    assert_eq!(
-        small_statements, large_statements,
-        "one bounded pass must send O(bound) statements regardless of skipped backlog depth"
-    );
-
-    // Consecutive one-unit bounded passes resume past all 30 corrupt Tasks and
-    // 30 associated Runs and expire the older standalone Run in an earlier pass
-    // than the newer Task.
-    let mut deleted_groups = 0;
-    let mut deleted_runs = 0;
-    let mut passes = 0_usize;
-    loop {
-        passes += 1;
-        assert!(passes <= 100, "resume cursor failed to drain backlog");
-        let outcome = large_fixture
-            .tasks
-            .expire_history(pass_time, 1)
-            .await
-            .unwrap();
-        if outcome.groups > 0 {
-            assert_eq!(
-                deleted_runs, 1,
-                "older standalone Run behind associated Runs must expire before newer Task"
-            );
-        }
-        deleted_groups += outcome.groups;
-        deleted_runs += outcome.standalone_runs;
-        if !outcome.reached_bound {
-            break;
-        }
-    }
-    assert_eq!((deleted_groups, deleted_runs), (1, 1));
-    assert!(!task_exists(&large_fixture, &large_fixture.workspace, &valid_task).await);
-    assert!(!run_exists(&large_fixture, &large_fixture.workspace, &valid_run).await);
-
-    // Equal-timestamp Tasks expire in deterministic bytewise ID order (`text_key_order`).
-    let tie_at = START.checked_add(DAY * 2).unwrap();
-    let tie_clock = ManualClock::starting_at(START);
-    let t_a = start_task_at(
-        &small_fixture,
-        &tie_clock,
-        &small_fixture.workspace,
-        "Tie A",
-        tie_at,
-    )
-    .await;
-    let t_b = start_task_at(
-        &small_fixture,
-        &tie_clock,
-        &small_fixture.workspace,
-        "Tie B",
-        tie_at,
-    )
-    .await;
-    let (first_tie, second_tie) = if t_a.id().as_str() < t_b.id().as_str() {
-        (t_a.id().clone(), t_b.id().clone())
-    } else {
-        (t_b.id().clone(), t_a.id().clone())
-    };
-    let tie_pass = tie_at.checked_add(HISTORY_RETENTION).unwrap();
-    while small_fixture
-        .tasks
-        .expire_history(pass_time, 50)
-        .await
-        .unwrap()
-        .reached_bound
-    {}
-    while task_exists(&small_fixture, &small_fixture.workspace, &first_tie).await {
-        small_fixture
-            .tasks
-            .expire_history(tie_pass, 1)
-            .await
-            .unwrap();
-    }
-    assert!(
-        task_exists(&small_fixture, &small_fixture.workspace, &second_tie).await,
-        "lexicographically smaller ID must expire before larger ID at equal timestamp"
-    );
-}
-
 async fn corrupt_head_rows(
     fixture: &Fixture,
     bad_id_task: &TaskId,
@@ -1826,4 +1636,392 @@ async fn assert_submission_races(fixture: &Fixture, clock: &ManualClock, pass_ti
         "late submission leaves no orphan Run"
     );
     assert!(!task_exists(fixture, &fixture.workspace, losing.id()).await);
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies O(bound) statement scaling, resume past skipped rows, oldest-first ordering, and bytewise ID tie-breaking on one shared fixture"
+)]
+async fn bounded_pass_caps_statements_resumes_past_skipped_rows_and_orders_ids_bytewise() {
+    use sea_query::{Alias, Expr, ExprTrait as _, Query};
+
+    type RunTemplate = (
+        i64,
+        Option<i64>,
+        Option<String>,
+        Option<i64>,
+        Option<String>,
+        i64,
+        i64,
+        i64,
+        String,
+    );
+
+    let clock = ManualClock::starting_at(START);
+    let fixture = Fixture::at(Arc::new(clock.clone())).await;
+    let sub_agents = Arc::new(StubSubAgentRetention::default());
+    fixture.tasks.set_sub_agent_retention(sub_agents.clone());
+
+    let host_task = start_task_at(
+        &fixture,
+        &clock,
+        &fixture.workspace,
+        "Protected host Task",
+        START,
+    )
+    .await;
+
+    let valid_run_at = START.checked_add(Duration::from_hours(2)).unwrap();
+    let valid_task_at = START.checked_add(DAY).unwrap();
+    let tie_at = START.checked_add(DAY * 2).unwrap();
+    let pass_time = valid_task_at.checked_add(HISTORY_RETENTION).unwrap();
+    let tie_pass_time = tie_at.checked_add(HISTORY_RETENTION).unwrap();
+
+    // Protect `host_task` past both `pass_time` and `tie_pass_time`.
+    sub_agents.set(
+        host_task.id(),
+        Ok(SubAgentTurnEvidence {
+            latest_running_lease_expires_at: Some(
+                tie_pass_time.checked_add(Duration::from_secs(60)).unwrap(),
+            ),
+            latest_turn_timestamp: Some(START),
+        }),
+    );
+
+    // One real terminal associated Run at START + 1s serves as the schema-exact template.
+    let first_at = START.checked_add(Duration::from_secs(1)).unwrap();
+    clock.set(first_at);
+    let template_run = fixture
+        .commands
+        .submit(
+            &fixture.call(&host_task, "Associated Run 1"),
+            "return 0;",
+            60_000,
+        )
+        .await
+        .unwrap()
+        .run_id()
+        .clone();
+    fixture.wait_for_terminal(&template_run).await;
+
+    // Read template columns for portable cloning of remaining associated Runs.
+    let (
+        tpl_accepted,
+        tpl_deadline,
+        tpl_claim,
+        tpl_exec_started,
+        tpl_final_value,
+        tpl_next_seq,
+        tpl_output_bytes,
+        tpl_grace,
+        tpl_limits,
+    ): RunTemplate = fixture
+        .tasks
+        .database
+        .fetch_all(
+            Query::select()
+                .columns([
+                    Alias::new("accepted_at_unix_nanos"),
+                    Alias::new("deadline_at_unix_nanos"),
+                    Alias::new("execution_claim_id"),
+                    Alias::new("execution_started_at_unix_nanos"),
+                    Alias::new("final_value_json"),
+                    Alias::new("next_event_sequence"),
+                    Alias::new("accumulated_output_bytes"),
+                    Alias::new("shutdown_grace_nanos"),
+                    Alias::new("value_limits_json"),
+                ])
+                .from(Alias::new("program_run_records"))
+                .and_where(Expr::col(Alias::new("id")).eq(template_run.to_string()))
+                .to_owned(),
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+
+    let (tpl_evidence_json,): (String,) = fixture
+        .tasks
+        .database
+        .fetch_all(
+            Query::select()
+                .column(Alias::new("evidence_json"))
+                .from(Alias::new("task_interactions"))
+                .and_where(Expr::col(Alias::new("run_id")).eq(template_run.to_string()))
+                .to_owned(),
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+
+    let (tpl_event_seq, tpl_event_type, tpl_event_state, tpl_event_bytes): (
+        i64,
+        String,
+        Option<String>,
+        i64,
+    ) = fixture
+        .tasks
+        .database
+        .fetch_all(
+            Query::select()
+                .columns([
+                    Alias::new("sequence"),
+                    Alias::new("event_type"),
+                    Alias::new("terminal_state"),
+                    Alias::new("output_bytes"),
+                ])
+                .from(Alias::new("program_run_events"))
+                .and_where(Expr::col(Alias::new("run_id")).eq(template_run.to_string()))
+                .order_by(Alias::new("sequence"), sea_query::Order::Desc)
+                .limit(1)
+                .to_owned(),
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+
+    let insert_skipped_range = async |range: std::ops::RangeInclusive<u64>,
+                                      skip_first_run: bool| {
+        let mut tx = fixture.tasks.database.begin().await.unwrap();
+        let mut bad_tasks = Query::insert();
+        bad_tasks.into_table(Alias::new("task_records")).columns([
+            Alias::new("id"),
+            Alias::new("workspace_id"),
+            Alias::new("principal_id"),
+            Alias::new("principal_kind"),
+            Alias::new("intent"),
+            Alias::new("started_at_unix_nanos"),
+            Alias::new("last_activity_at_unix_nanos"),
+        ]);
+        let mut run_insert = Query::insert();
+        run_insert
+            .into_table(Alias::new("program_run_records"))
+            .columns([
+                Alias::new("id"),
+                Alias::new("workspace_id"),
+                Alias::new("principal_id"),
+                Alias::new("principal_kind"),
+                Alias::new("state"),
+                Alias::new("accepted_at_unix_nanos"),
+                Alias::new("deadline_at_unix_nanos"),
+                Alias::new("execution_claim_id"),
+                Alias::new("execution_started_at_unix_nanos"),
+                Alias::new("terminal_at_unix_nanos"),
+                Alias::new("final_value_json"),
+                Alias::new("next_event_sequence"),
+                Alias::new("accumulated_output_bytes"),
+                Alias::new("shutdown_grace_nanos"),
+                Alias::new("value_limits_json"),
+            ]);
+        let mut event_insert = Query::insert();
+        event_insert
+            .into_table(Alias::new("program_run_events"))
+            .columns([
+                Alias::new("workspace_id"),
+                Alias::new("run_id"),
+                Alias::new("sequence"),
+                Alias::new("event_type"),
+                Alias::new("occurred_at_unix_nanos"),
+                Alias::new("terminal_state"),
+                Alias::new("output_bytes"),
+            ]);
+        let mut interaction_insert = Query::insert();
+        interaction_insert
+            .into_table(Alias::new("task_interactions"))
+            .columns([
+                Alias::new("id"),
+                Alias::new("workspace_id"),
+                Alias::new("task_id"),
+                Alias::new("principal_id"),
+                Alias::new("principal_kind"),
+                Alias::new("kind"),
+                Alias::new("intent"),
+                Alias::new("started_at_unix_nanos"),
+                Alias::new("completed_at_unix_nanos"),
+                Alias::new("outcome"),
+                Alias::new("evidence_json"),
+                Alias::new("response_bytes"),
+                Alias::new("run_id"),
+            ]);
+        let mut inserted_runs = false;
+        for index in range {
+            let at = START.checked_add(Duration::from_secs(index)).unwrap().get();
+            bad_tasks.values_panic([
+                Expr::val(format!("bad-task-{index:03}")),
+                Expr::val(fixture.workspace.to_string()),
+                Expr::val(fixture.actor.principal().id().as_str()),
+                Expr::val(fixture.actor.principal().kind().as_storage_str()),
+                Expr::val(format!("Corrupt skipped Task {index}")),
+                Expr::val(at),
+                Expr::val(at),
+            ]);
+            if skip_first_run && index == 1 {
+                continue;
+            }
+            inserted_runs = true;
+            let run_id = uuid::Uuid::new_v4().to_string();
+            let evidence = tpl_evidence_json.replace(&template_run.to_string(), &run_id);
+            run_insert.values_panic([
+                Expr::val(run_id.clone()),
+                Expr::val(fixture.workspace.to_string()),
+                Expr::val(fixture.actor.principal().id().as_str()),
+                Expr::val(fixture.actor.principal().kind().as_storage_str()),
+                Expr::val("succeeded"),
+                Expr::val(at),
+                Expr::val(tpl_deadline.map(|d| at + Ord::max(d - tpl_accepted, 1))),
+                Expr::val(tpl_claim.clone()),
+                Expr::val(tpl_exec_started.map(|_| at)),
+                Expr::val(Some(at)),
+                Expr::val(tpl_final_value.clone()),
+                Expr::val(tpl_next_seq),
+                Expr::val(tpl_output_bytes),
+                Expr::val(tpl_grace),
+                Expr::val(tpl_limits.clone()),
+            ]);
+            event_insert.values_panic([
+                Expr::val(fixture.workspace.to_string()),
+                Expr::val(run_id.clone()),
+                Expr::val(tpl_event_seq),
+                Expr::val(tpl_event_type.as_str()),
+                Expr::val(at),
+                Expr::val(tpl_event_state.clone()),
+                Expr::val(tpl_event_bytes),
+            ]);
+            interaction_insert.values_panic([
+                Expr::val(uuid::Uuid::new_v4().to_string()),
+                Expr::val(fixture.workspace.to_string()),
+                Expr::val(host_task.id().to_string()),
+                Expr::val(fixture.actor.principal().id().as_str()),
+                Expr::val(fixture.actor.principal().kind().as_storage_str()),
+                Expr::val("submit"),
+                Expr::val(format!("Associated Run {index}")),
+                Expr::val(at),
+                Expr::val(Some(at)),
+                Expr::val("succeeded"),
+                Expr::val(Some(evidence)),
+                Expr::val(Some(0_i64)),
+                Expr::val(Some(run_id)),
+            ]);
+        }
+        tx.execute(bad_tasks).await.unwrap();
+        if inserted_runs {
+            tx.execute(run_insert).await.unwrap();
+            tx.execute(event_insert).await.unwrap();
+            tx.execute(interaction_insert).await.unwrap();
+        }
+        tx.commit().await.unwrap();
+    };
+
+    // Valid older standalone Run at START + 2h and valid newer tail Task at START + 1d.
+    clock.set(valid_run_at);
+    let valid_run = submit_standalone(&fixture, &fixture.workspace, "return 'standalone';").await;
+    fixture.wait_for_terminal(&valid_run).await;
+    let valid_task = start_task_at(
+        &fixture,
+        &clock,
+        &fixture.workspace,
+        "Valid tail Task",
+        valid_task_at,
+    )
+    .await;
+
+    // Populate N = 3 skipped rows (corrupt Tasks + associated Runs) and measure on a peer
+    // connection so background RunExecutor traffic never skews `statements_sent()`.
+    insert_skipped_range(1..=3, true).await;
+    let peer = Arc::new(fixture.test_database.connect_peer().await.unwrap());
+    let measure_first_pass = async || {
+        let probe = TaskModule::new(peer.clone(), WorkspaceModule::new(peer.clone()))
+            .with_clock(Arc::new(clock.clone()));
+        probe.set_sub_agent_retention(sub_agents.clone());
+        let before = peer.statements_sent();
+        let outcome = probe.expire_history(pass_time, 1).await.unwrap();
+        let sent = peer.statements_sent() - before;
+        assert_eq!(
+            outcome,
+            ExpiredHistory {
+                groups: 0,
+                standalone_runs: 0,
+                reached_bound: true,
+            }
+        );
+        assert!(task_exists(&fixture, &fixture.workspace, valid_task.id()).await);
+        assert!(run_exists(&fixture, &fixture.workspace, &valid_run).await);
+        sent
+    };
+    let statements_n3 = measure_first_pass().await;
+
+    // Grow skipped backlog 10x to N = 30 and confirm statement count is identical.
+    insert_skipped_range(4..=30, false).await;
+    let statements_n30 = measure_first_pass().await;
+    assert_eq!(
+        statements_n3, statements_n30,
+        "bounded pass statement count must stay O(bound) regardless of skipped backlog depth"
+    );
+
+    // Consecutive bounded passes resume past all 30 corrupt Tasks and 30 associated Runs,
+    // expiring the older standalone `valid_run` before the newer `valid_task`.
+    let mut deleted_groups = 0;
+    let mut deleted_runs = 0;
+    let mut saw_run_before_task = false;
+    let mut exhausted = false;
+    for _ in 0..100 {
+        let step = fixture.tasks.expire_history(pass_time, 1).await.unwrap();
+        deleted_groups += step.groups;
+        deleted_runs += step.standalone_runs;
+        if deleted_runs == 1 && deleted_groups == 0 {
+            assert!(
+                !run_exists(&fixture, &fixture.workspace, &valid_run).await,
+                "valid_run expired"
+            );
+            assert!(
+                task_exists(&fixture, &fixture.workspace, valid_task.id()).await,
+                "older standalone valid_run must expire before newer valid_task"
+            );
+            saw_run_before_task = true;
+        }
+        if !step.reached_bound {
+            exhausted = true;
+            break;
+        }
+    }
+    assert!(
+        exhausted,
+        "draining N=30 backlog must finish within 100 passes"
+    );
+    assert!(saw_run_before_task);
+    assert_eq!((deleted_groups, deleted_runs), (1, 1));
+    assert!(!task_exists(&fixture, &fixture.workspace, valid_task.id()).await);
+    assert!(!run_exists(&fixture, &fixture.workspace, &valid_run).await);
+
+    // Bytewise ID tie-breaking: two expired Tasks at equal timestamp expire in
+    // deterministic bytewise ID order (min first while max remains).
+    let t_a = start_task_at(&fixture, &clock, &fixture.workspace, "Tie A", tie_at).await;
+    let t_b = start_task_at(&fixture, &clock, &fixture.workspace, "Tie B", tie_at).await;
+    let (first_id, second_id) = if t_a.id().as_str() < t_b.id().as_str() {
+        (t_a.id(), t_b.id())
+    } else {
+        (t_b.id(), t_a.id())
+    };
+    let mut expired_first = false;
+    for _ in 0..100 {
+        let step = fixture
+            .tasks
+            .expire_history(tie_pass_time, 1)
+            .await
+            .unwrap();
+        if step.groups == 1 {
+            expired_first = true;
+            break;
+        }
+        assert!(step.reached_bound, "must reach tie-breaking Tasks");
+    }
+    assert!(expired_first);
+    assert!(!task_exists(&fixture, &fixture.workspace, first_id).await);
+    assert!(task_exists(&fixture, &fixture.workspace, second_id).await);
 }

@@ -230,87 +230,6 @@ impl AgentLoss {
     }
 }
 
-/// The action queue selects actionable approvals in SQL, while approval decisions
-/// check authority and policy in domain code. Each change must move both together,
-/// or a User could be sent to an approval they cannot resolve.
-#[tokio::test]
-async fn action_queue_and_approval_decisions_agree_after_authority_or_policy_changes() {
-    #[derive(Debug, Clone, Copy)]
-    enum Change {
-        Agent(AgentLoss),
-        Policy(ToolAccessState),
-        WorkspaceArchived,
-    }
-    let changes = AgentLoss::ALL
-        .map(Change::Agent)
-        .into_iter()
-        .chain([ToolAccessState::Enabled, ToolAccessState::Disabled].map(Change::Policy))
-        .chain([Change::WorkspaceArchived]);
-    for change_case in changes {
-        let setup = ApprovalGatedTool::new("user:owner").await;
-        let (agent, registration) = agent_scope(
-            &setup.fixture,
-            &setup.tool.principal,
-            &setup.tool.workspace_id,
-        )
-        .await;
-        let held = setup.hold(agent.clone()).await;
-        let (fixture, tool, approvals) = (&held.fixture, &held.tool, &held.approvals);
-        let owner = &tool.principal;
-        let workspace = &tool.workspace_id;
-        let crate::RequiredActionRequest::InvocationApproval(request) =
-            held.action().request.clone()
-        else {
-            panic!("approval action")
-        };
-        let agreement = async || {
-            let queued = fixture
-                .runs
-                .required_action_counts(owner, None)
-                .await
-                .unwrap()
-                .total()
-                == 1;
-            let actionable = approvals
-                .get(owner, workspace, &request)
-                .await
-                .unwrap()
-                .actionable;
-            (queued, actionable)
-        };
-        assert_eq!(agreement().await, (true, true), "{change_case:?}");
-        match change_case {
-            Change::Agent(loss) => {
-                loss.apply(fixture, owner, workspace, &agent, &registration)
-                    .await;
-            }
-            Change::Policy(state) => {
-                fixture
-                    .policies
-                    .set_access_state(
-                        &change(tool.user.clone(), 41, '5'),
-                        tool.policy_target.clone(),
-                        state,
-                    )
-                    .await
-                    .unwrap();
-            }
-            Change::WorkspaceArchived => {
-                fixture
-                    .workspaces
-                    .archive(
-                        &change(tool.user.clone(), 40, '6'),
-                        workspace,
-                        &IfMatch::any(),
-                    )
-                    .await
-                    .unwrap();
-            }
-        }
-        assert_eq!(agreement().await, (false, false), "{change_case:?}");
-    }
-}
-
 pub(super) async fn agent_scope(
     fixture: &TestModules,
     owner: &AuthenticatedPrincipal,
@@ -337,102 +256,6 @@ pub(super) async fn agent_scope(
         .await
         .unwrap();
     (actor, issued.registration.id().clone())
-}
-
-#[tokio::test]
-async fn agent_lifecycle_loss_during_compilation_rejects_admission_without_a_run() {
-    for loss in AgentLoss::ALL {
-        let (engine, release) = CompileGateEngine::new();
-        let fixture = TestModules::new(Arc::new(engine.clone())).await;
-        let (workspace_id, owner) = fixture.user_scope("user:owner", "Admission race").await;
-        let (agent, registration) = agent_scope(&fixture, &owner, &workspace_id).await;
-        let module = fixture.runs.clone();
-        let caller = agent.clone();
-        let target = workspace_id.clone();
-        let start = tokio::spawn(async move {
-            module
-                .start(&caller, &target, submission("compile-gated"))
-                .await
-        });
-        wait_until(|| engine.compiling.load(Ordering::SeqCst)).await;
-        loss.apply(&fixture, &owner, &workspace_id, &agent, &registration)
-            .await;
-        release.send(()).unwrap();
-        assert!(
-            matches!(
-                start.await.unwrap(),
-                Err(Error::Workspace(
-                    coral_workspace::Error::AgentDisabled
-                        | coral_workspace::Error::AgentNotFound
-                        | coral_workspace::Error::AgentRegistrationExpired
-                ))
-            ),
-            "{loss:?}"
-        );
-        assert_eq!(fixture.runs.count_runs().await.unwrap(), 0, "{loss:?}");
-    }
-}
-
-#[tokio::test]
-async fn agent_lifecycle_loss_before_dispatch_blocks_send_but_allows_secret_free_computation() {
-    for loss in AgentLoss::ALL {
-        let (gate, release) = EnforcementGate::blocking();
-        let upstream = Arc::new(ScriptedUpstream::json(200, serde_json::json!({})));
-        let mut fixture = TestModules::with_invocation_adapters(
-            Arc::new(crate::engine::V8ProgramEngine::new(crate::IsolateLimits::default()).unwrap()),
-            upstream.clone(),
-            gate.clone(),
-        )
-        .await;
-        fixture.serve().await;
-        let tool = fixture.user_tool("user:owner", "Dispatch race").await;
-        let (agent, registration) =
-            agent_scope(&fixture, &tool.principal, &tool.workspace_id).await;
-        let accepted = fixture.runs.start(&agent, &tool.workspace_id, submission("try { await coral.providers.weather.getForecast(); } catch (error) { if (error.code !== 'dispatch_authority_lost') throw error; } coral.emit('still computing'); return 42;",
-        )).await.unwrap();
-        wait_until(|| gate.entered()).await;
-        loss.apply(
-            &fixture,
-            &tool.principal,
-            &tool.workspace_id,
-            &agent,
-            &registration,
-        )
-        .await;
-        release.send(()).unwrap();
-        let terminal = wait_for_terminal(
-            &fixture.runs,
-            &tool.principal,
-            &tool.workspace_id,
-            accepted.run_id(),
-        )
-        .await;
-        gate.enforcement_checks.assert_no_dispatch();
-        assert_eq!(upstream.sends.load(Ordering::SeqCst), 0, "{loss:?}");
-        assert_eq!(
-            *gate.failure_code.lock().unwrap(),
-            Some("dispatch_authority_lost")
-        );
-        assert!(
-            matches!(terminal.terminal_outcome(), Some(RunTerminalOutcome::Succeeded { final_value: FinalValue::Present(value) }) if value.as_json() == &serde_json::json!(42)),
-            "{loss:?}"
-        );
-        assert!(
-            terminal
-                .events()
-                .iter()
-                .any(|event| matches!(event.kind(), RunEventKind::ProgramEmitted { .. }))
-        );
-        let denied = fixture
-            .runs
-            .start(&agent, &tool.workspace_id, submission("return 0;"))
-            .await;
-        assert!(
-            matches!(&denied, Err(Error::Workspace(error)) if loss.denies(error)),
-            "{loss:?}: {denied:?}"
-        );
-        assert_eq!(fixture.runs.count_runs().await.unwrap(), 1);
-    }
 }
 
 struct ExpireApprovalAuthority(Arc<TestClock>);
@@ -540,68 +363,6 @@ async fn agent_expiry_during_final_checks_blocks_dispatch_but_not_computation() 
 }
 
 #[tokio::test]
-async fn post_enforcement_agent_loss_commits_during_upstream_send_and_blocks_only_later_dispatch() {
-    for loss in AgentLoss::ALL {
-        let upstream = Arc::new(BlockingUpstream::new(HttpOutcome::new(
-            200,
-            serde_json::json!({}),
-        )));
-        let mut fixture = TestModules::with_upstream(
-            Arc::new(crate::engine::V8ProgramEngine::new(crate::IsolateLimits::default()).unwrap()),
-            upstream.clone(),
-        )
-        .await;
-        fixture.serve().await;
-        let tool = fixture
-            .user_tool("user:owner", "Post-enforcement race")
-            .await;
-        let (agent, registration) =
-            agent_scope(&fixture, &tool.principal, &tool.workspace_id).await;
-        let accepted = fixture.runs.start(&agent, &tool.workspace_id, submission("await coral.providers.weather.getForecast(); try { await coral.providers.weather.getForecast(); } catch (error) { return error.code; } throw new Error('second dispatch should fail');",
-        )).await.unwrap();
-        wait_until(|| upstream.entered.load(Ordering::SeqCst)).await;
-        let changed = tokio::time::timeout(
-            Duration::from_secs(2),
-            loss.apply(
-                &fixture,
-                &tool.principal,
-                &tool.workspace_id,
-                &agent,
-                &registration,
-            ),
-        )
-        .await;
-        upstream.release();
-        changed.expect("Agent administration must not wait on upstream send");
-        let terminal = wait_for_terminal(
-            &fixture.runs,
-            &tool.principal,
-            &tool.workspace_id,
-            accepted.run_id(),
-        )
-        .await;
-        assert_eq!(upstream.sends.load(Ordering::SeqCst), 1, "{loss:?}");
-        assert!(
-            matches!(terminal.terminal_outcome(), Some(RunTerminalOutcome::Succeeded { final_value: FinalValue::Present(value) }) if value.as_json() == &serde_json::json!("dispatch_authority_lost")),
-            "{loss:?}"
-        );
-        assert_eq!(
-            retained_events(
-                &fixture.runs,
-                &tool.principal,
-                &tool.workspace_id,
-                terminal.run_id()
-            )
-            .await
-            .iter()
-            .filter(|event| matches!(event.kind(), RunEventKind::InvocationEnded { .. }))
-            .count(),
-            2
-        );
-    }
-}
-
-#[tokio::test]
 async fn rotation_during_a_pending_invocation_changes_neither_authority_nor_history() {
     let (gate, release) = EnforcementGate::blocking();
     let upstream = Arc::new(ScriptedUpstream::json(200, serde_json::json!({})));
@@ -671,4 +432,469 @@ async fn rotation_during_a_pending_invocation_changes_neither_authority_nor_hist
     .await;
     assert_eq!(terminal.state(), RunState::Succeeded);
     assert_eq!(upstream.sends.load(Ordering::SeqCst), 1);
+}
+
+async fn count_runs(database: &coral_db::Database) -> i64 {
+    let (count,): (i64,) = database
+        .fetch_all(
+            Query::select()
+                .expr(Expr::col(sea_query::Asterisk).count())
+                .from(Alias::new("program_run_records"))
+                .to_owned(),
+        )
+        .await
+        .expect("count Runs")
+        .into_iter()
+        .next()
+        .expect("one count row");
+    count
+}
+
+#[derive(Clone, Default)]
+struct ArmableCompileGateEngine {
+    compiling: Arc<AtomicBool>,
+    release: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
+}
+
+impl ArmableCompileGateEngine {
+    fn arm(&self) -> oneshot::Sender<()> {
+        let (sender, receiver) = oneshot::channel();
+        self.compiling.store(false, Ordering::SeqCst);
+        *self.release.lock().expect("compile gate lock") = Some(receiver);
+        sender
+    }
+
+    fn entered(&self) -> bool {
+        self.compiling.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl ProgramEngine for ArmableCompileGateEngine {
+    async fn compile(
+        &self,
+        _deadline: std::time::Instant,
+        source: &str,
+        _linked: &[coral_tools::LinkedToolSelection],
+        _builtin_tools: &coral_v8::BuiltinTools,
+        _callable: Option<&[String]>,
+    ) -> Result<ProgramPackage, PackageFailure> {
+        let receiver = self.release.lock().expect("compile gate lock").take();
+        if let Some(receiver) = receiver {
+            self.compiling.store(true, Ordering::SeqCst);
+            receiver.await.map_err(|_closed| CompileFailure::Stopped)?;
+        }
+        Ok(ProgramPackage::scripted(source))
+    }
+}
+
+#[derive(Default)]
+struct ReusableEnforcementGate {
+    entered: AtomicBool,
+    release: Mutex<Option<oneshot::Receiver<()>>>,
+    enforcement_checks: ObservedEnforcementChecks,
+    failure_code: Mutex<Option<&'static str>>,
+}
+
+impl ReusableEnforcementGate {
+    fn arm(&self) -> oneshot::Sender<()> {
+        let (sender, receiver) = oneshot::channel();
+        self.entered.store(false, Ordering::SeqCst);
+        self.enforcement_checks.0.lock().unwrap().clear();
+        *self.failure_code.lock().unwrap() = None;
+        *self.release.lock().expect("gate lock") = Some(receiver);
+        sender
+    }
+
+    fn entered(&self) -> bool {
+        self.entered.load(Ordering::SeqCst)
+    }
+
+    fn failure_code(&self) -> Option<&'static str> {
+        *self.failure_code.lock().unwrap()
+    }
+}
+
+#[async_trait]
+impl InvocationObserver for ReusableEnforcementGate {
+    async fn before_enforcement(&self) -> Result<(), Error> {
+        let receiver = self.release.lock().expect("gate lock").take();
+        if let Some(receiver) = receiver {
+            self.entered.store(true, Ordering::SeqCst);
+            receiver
+                .await
+                .map_err(|_closed| Error::ProgramHostTerminated)?;
+        }
+        Ok(())
+    }
+
+    fn enforcement_check_finished(&self, permit: bool, durable_start: bool) {
+        self.enforcement_checks.record(permit, durable_start);
+    }
+
+    fn invocation_failure_committed(&self, code: &'static str) {
+        *self.failure_code.lock().unwrap() = Some(code);
+    }
+}
+
+struct ReusableBlockingUpstream {
+    sends: AtomicUsize,
+    entered: AtomicBool,
+    release: Mutex<Option<oneshot::Receiver<()>>>,
+    outcome: HttpOutcome,
+}
+
+impl ReusableBlockingUpstream {
+    fn new(outcome: HttpOutcome) -> Self {
+        Self {
+            sends: AtomicUsize::new(0),
+            entered: AtomicBool::new(false),
+            release: Mutex::new(None),
+            outcome,
+        }
+    }
+
+    fn arm(&self) -> oneshot::Sender<()> {
+        let (sender, receiver) = oneshot::channel();
+        self.entered.store(false, Ordering::SeqCst);
+        *self.release.lock().expect("upstream lock") = Some(receiver);
+        sender
+    }
+
+    fn entered(&self) -> bool {
+        self.entered.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl UpstreamSender for ReusableBlockingUpstream {
+    async fn send(
+        &self,
+        _dispatch: ReadyDispatch,
+        _stop: Arc<ExecutionStop>,
+    ) -> Result<UpstreamOutcome, crate::invocation::UpstreamSendError> {
+        self.sends.fetch_add(1, Ordering::SeqCst);
+        let receiver = self.release.lock().expect("upstream lock").take();
+        if let Some(receiver) = receiver {
+            self.entered.store(true, Ordering::SeqCst);
+            let _released = receiver.await;
+        }
+        Ok(UpstreamOutcome::Http(self.outcome.clone()))
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum ApprovalChange {
+    Agent(AgentLoss),
+    Policy(ToolAccessState),
+    WorkspaceArchived,
+}
+
+// 4.1 Action Queue & Approval Decisions Agree After Authority or Policy Changes
+#[tokio::test]
+async fn action_queue_and_approval_decisions_agree_after_authority_or_policy_changes() {
+    use super::run_streams::invoke_forecast;
+
+    let fixture = TestModules::new(Arc::new(ImmediateEngine)).await;
+    let approvals = fixture.approvals();
+
+    // Run `DeadlineElapsed` last because it advances `fixture.clock` to 1_000_000.
+    let changes = [
+        ApprovalChange::Agent(AgentLoss::AgentDisabled),
+        ApprovalChange::Agent(AgentLoss::Deleted),
+        ApprovalChange::Agent(AgentLoss::RegistrationDisabled),
+        ApprovalChange::Agent(AgentLoss::ExpirationSet),
+        ApprovalChange::Policy(ToolAccessState::Enabled),
+        ApprovalChange::Policy(ToolAccessState::Disabled),
+        ApprovalChange::WorkspaceArchived,
+        ApprovalChange::Agent(AgentLoss::DeadlineElapsed),
+    ];
+
+    for (index, kind) in changes.into_iter().enumerate() {
+        let tool = fixture
+            .user_tool(&format!("user:agree-{index}"), "Approval agreement")
+            .await;
+        fixture.require_approval(&tool).await;
+        let (agent, registration) =
+            agent_scope(&fixture, &tool.principal, &tool.workspace_id).await;
+        let accepted = fixture
+            .runs
+            .start(&agent, &tool.workspace_id, submission(INVOKE_WEATHER))
+            .await
+            .unwrap();
+        let claim = take(&fixture.runs).await;
+        let mut stream = Scripted::open(&fixture.runs, &accepted.run_id().to_string(), &claim);
+        stream.start().await;
+        stream.request(1, invoke_forecast());
+
+        let request = wait_for_approval(
+            &approvals,
+            &tool.principal,
+            &tool.workspace_id,
+            accepted.run_id(),
+        )
+        .await;
+
+        let before_total = fixture
+            .runs
+            .required_action_counts(&tool.principal, None)
+            .await
+            .unwrap()
+            .total();
+        let before_actionable = approvals
+            .get(&tool.principal, &tool.workspace_id, &request.id)
+            .await
+            .unwrap()
+            .actionable;
+        assert_eq!(
+            (before_total, before_actionable),
+            (1, true),
+            "{kind:?}: must start actionable"
+        );
+
+        let ctx = change(tool.user.clone(), 45, '5');
+        match kind {
+            ApprovalChange::Agent(loss) => {
+                loss.apply(
+                    &fixture,
+                    &tool.principal,
+                    &tool.workspace_id,
+                    &agent,
+                    &registration,
+                )
+                .await;
+            }
+            ApprovalChange::Policy(state) => {
+                fixture
+                    .policies
+                    .set_access_state(&ctx, tool.policy_target.clone(), state)
+                    .await
+                    .unwrap();
+            }
+            ApprovalChange::WorkspaceArchived => {
+                fixture
+                    .workspaces
+                    .archive(&ctx, &tool.workspace_id, &IfMatch::any())
+                    .await
+                    .unwrap();
+            }
+        }
+
+        let after_total = fixture
+            .runs
+            .required_action_counts(&tool.principal, None)
+            .await
+            .unwrap()
+            .total();
+        let after_actionable = approvals
+            .get(&tool.principal, &tool.workspace_id, &request.id)
+            .await
+            .unwrap()
+            .actionable;
+        assert_eq!(
+            (after_total != 0, after_actionable),
+            (false, false),
+            "{kind:?}: queue and approval detail must agree after change"
+        );
+
+        drop(stream);
+    }
+}
+
+// 4.2 Agent Lifecycle Loss During Compilation Rejects Admission Without Creating a Run
+#[tokio::test]
+async fn agent_lifecycle_loss_during_compilation_rejects_admission_without_a_run() {
+    let engine = ArmableCompileGateEngine::default();
+    let fixture = TestModules::new(Arc::new(engine.clone())).await;
+    let (workspace_id, owner) = fixture
+        .user_scope("user:compile-loss", "Compile loss")
+        .await;
+
+    for loss in AgentLoss::ALL {
+        let (agent, registration) = agent_scope(&fixture, &owner, &workspace_id).await;
+        let runs_before = count_runs(&fixture.database).await;
+        let release = engine.arm();
+
+        let runs = fixture.runs.clone();
+        let agent_for_start = agent.clone();
+        let workspace_for_start = workspace_id.clone();
+        let start = tokio::spawn(async move {
+            runs.start(
+                &agent_for_start,
+                &workspace_for_start,
+                submission("return 1;"),
+            )
+            .await
+        });
+
+        wait_until(|| engine.entered()).await;
+        loss.apply(&fixture, &owner, &workspace_id, &agent, &registration)
+            .await;
+        release.send(()).unwrap();
+
+        let result = start.await.expect("join start");
+        assert!(
+            matches!(&result, Err(Error::Workspace(err)) if loss.denies(err)),
+            "{loss:?} returned unexpected admission result: {result:?}"
+        );
+        assert_eq!(
+            count_runs(&fixture.database).await,
+            runs_before,
+            "{loss:?} must not create a Run"
+        );
+    }
+}
+
+// 4.3 Agent Lifecycle Loss Before Dispatch Blocks Send, Allows Secret-Free Computation
+#[tokio::test]
+async fn agent_lifecycle_loss_before_dispatch_blocks_send_but_allows_secret_free_computation() {
+    let gate = Arc::new(ReusableEnforcementGate::default());
+    let upstream = Arc::new(ScriptedUpstream::json(200, serde_json::json!({})));
+    let mut fixture =
+        TestModules::with_invocation_adapters(v8_engine(), upstream.clone(), gate.clone()).await;
+    fixture.serve().await;
+    let tool = fixture
+        .user_tool("user:pre-dispatch-loss", "Pre-dispatch Agent loss")
+        .await;
+    let source = "try { await coral.providers.weather.getForecast(); } catch (error) { if (error.code !== 'dispatch_authority_lost') throw error; } coral.emit('still computing'); return 42;";
+
+    for loss in AgentLoss::ALL {
+        let (agent, registration) =
+            agent_scope(&fixture, &tool.principal, &tool.workspace_id).await;
+        let release = gate.arm();
+        let accepted = fixture
+            .runs
+            .start(&agent, &tool.workspace_id, submission(source))
+            .await
+            .unwrap();
+
+        wait_until(|| gate.entered()).await;
+        loss.apply(
+            &fixture,
+            &tool.principal,
+            &tool.workspace_id,
+            &agent,
+            &registration,
+        )
+        .await;
+        release.send(()).unwrap();
+
+        let terminal = wait_for_terminal(
+            &fixture.runs,
+            &tool.principal,
+            &tool.workspace_id,
+            accepted.run_id(),
+        )
+        .await;
+        gate.enforcement_checks.assert_no_dispatch();
+        assert_eq!(upstream.sends.load(Ordering::SeqCst), 0, "{loss:?}");
+        assert_eq!(
+            gate.failure_code(),
+            Some("dispatch_authority_lost"),
+            "{loss:?}"
+        );
+        assert!(
+            matches!(
+                terminal.terminal_outcome(),
+                Some(RunTerminalOutcome::Succeeded {
+                    final_value: FinalValue::Present(value)
+                }) if value.as_json() == &serde_json::json!(42)
+            ),
+            "{loss:?}: {terminal:?}"
+        );
+        assert!(
+            terminal
+                .events()
+                .iter()
+                .any(|event| matches!(event.kind(), RunEventKind::ProgramEmitted { .. })),
+            "{loss:?}: expected ProgramEmitted"
+        );
+
+        let runs_before = count_runs(&fixture.database).await;
+        let denied = fixture
+            .runs
+            .start(&agent, &tool.workspace_id, submission("return 1;"))
+            .await;
+        assert!(
+            matches!(&denied, Err(Error::Workspace(err)) if loss.denies(err)),
+            "{loss:?}: subsequent start returned {denied:?}"
+        );
+        assert_eq!(
+            count_runs(&fixture.database).await,
+            runs_before,
+            "{loss:?}: denied restart must create no Run"
+        );
+    }
+}
+
+// 4.4 Post-Enforcement Agent Loss Commits During Upstream Send & Blocks Only Later Dispatch
+#[tokio::test]
+async fn post_enforcement_agent_loss_commits_during_upstream_send_and_blocks_only_later_dispatch() {
+    let upstream = Arc::new(ReusableBlockingUpstream::new(HttpOutcome::new(
+        200,
+        serde_json::json!({ "temperature": 20 }),
+    )));
+    let mut fixture = TestModules::with_upstream(v8_engine(), upstream.clone()).await;
+    fixture.serve().await;
+    let tool = fixture
+        .user_tool("user:post-enforcement-loss", "Post-enforcement Agent loss")
+        .await;
+    let source = "await coral.providers.weather.getForecast(); try { await coral.providers.weather.getForecast(); return 'unexpected'; } catch (e) { return e.code; }";
+
+    for loss in AgentLoss::ALL {
+        let (agent, registration) =
+            agent_scope(&fixture, &tool.principal, &tool.workspace_id).await;
+        let sends_before = upstream.sends.load(Ordering::SeqCst);
+        let release = upstream.arm();
+
+        let accepted = fixture
+            .runs
+            .start(&agent, &tool.workspace_id, submission(source))
+            .await
+            .unwrap();
+        wait_until(|| upstream.entered()).await;
+
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            loss.apply(
+                &fixture,
+                &tool.principal,
+                &tool.workspace_id,
+                &agent,
+                &registration,
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("{loss:?} must commit without waiting on upstream send"));
+
+        release.send(()).unwrap();
+        let terminal = wait_for_terminal(
+            &fixture.runs,
+            &tool.principal,
+            &tool.workspace_id,
+            accepted.run_id(),
+        )
+        .await;
+
+        assert_eq!(
+            upstream.sends.load(Ordering::SeqCst) - sends_before,
+            1,
+            "{loss:?}: only the first dispatch may send"
+        );
+        assert_final_code(&terminal, "dispatch_authority_lost");
+        let ended_count = retained_events(
+            &fixture.runs,
+            &tool.principal,
+            &tool.workspace_id,
+            accepted.run_id(),
+        )
+        .await
+        .iter()
+        .filter(|event| matches!(event.kind(), RunEventKind::InvocationEnded { .. }))
+        .count();
+        assert_eq!(
+            ended_count, 2,
+            "{loss:?}: expected exactly 2 InvocationEnded events"
+        );
+    }
 }

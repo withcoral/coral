@@ -353,225 +353,6 @@ async fn assert_first_applied_kind(
     );
 }
 
-/// What ends the Run while its Invocation is in flight.
-#[derive(Debug, Clone, Copy)]
-enum Termination {
-    Cancel(CancellationCaller),
-    Deadline,
-}
-
-impl Termination {
-    /// Ends the Run and returns its terminal update.
-    async fn apply(
-        self,
-        fixture: &TestModules,
-        principal: &AuthenticatedPrincipal,
-        tool: &ToolFixture,
-        run: &crate::RunId,
-    ) -> crate::RunUpdate {
-        let workspace = &tool.workspace_id;
-        match self {
-            Self::Cancel(_) => fixture
-                .runs
-                .cancel(principal, workspace, run, &immediate(None, 100))
-                .await
-                .expect("cancel in-flight work"),
-            // The loop's own timer applies the deadline on the host clock.
-            Self::Deadline => {
-                wait_until_async(async || {
-                    fixture.run_record(workspace, run).await.state.is_terminal()
-                })
-                .await;
-                wait_for_terminal(&fixture.runs, principal, workspace, run).await
-            }
-        }
-    }
-
-    /// The Run timeout: the deadline's is short enough to wait out.
-    fn timeout(self) -> RunTimeout {
-        let millis = match self {
-            Self::Cancel(_) => 5_000,
-            Self::Deadline => 1_000,
-        };
-        RunTimeout::from_millis(millis).expect("Run timeout")
-    }
-}
-
-/// An Invocation held before its Policy Enforcement Point, on a scripted
-/// stream, or inside its upstream send, on the test's Run Executor.
-enum InFlight {
-    Waiting {
-        gate: Arc<EnforcementGate>,
-        release: oneshot::Sender<()>,
-        upstream: Arc<ScriptedUpstream>,
-        stream: Option<Scripted>,
-    },
-    Dispatching {
-        upstream: Arc<BlockingUpstream>,
-    },
-}
-
-impl InFlight {
-    async fn arrange(dispatching: bool) -> (Self, TestModules) {
-        let result = || serde_json::json!({"temperature": 21});
-        if dispatching {
-            let upstream = Arc::new(BlockingUpstream::new(HttpOutcome::new(200, result())));
-            let mut fixture = TestModules::with_upstream(v8_engine(), upstream.clone()).await;
-            fixture.serve().await;
-            (Self::Dispatching { upstream }, fixture)
-        } else {
-            let (gate, release) = EnforcementGate::blocking();
-            let upstream = Arc::new(ScriptedUpstream::json(200, result()));
-            let fixture = TestModules::with_invocation_adapters(
-                Arc::new(ImmediateEngine),
-                upstream.clone(),
-                gate.clone(),
-            )
-            .await;
-            (
-                Self::Waiting {
-                    gate,
-                    release,
-                    upstream,
-                    stream: None,
-                },
-                fixture,
-            )
-        }
-    }
-
-    /// Starts the Run's one call and waits until it is held.
-    async fn start(&mut self, runs: &RunModule, run_id: &crate::RunId) {
-        match self {
-            Self::Waiting { gate, stream, .. } => {
-                let claim = take(runs).await;
-                let mut opened = Scripted::open(runs, &run_id.to_string(), &claim);
-                opened.start().await;
-                opened.request(1, forecast(None));
-                *stream = Some(opened);
-                wait_until(|| gate.entered()).await;
-            }
-            Self::Dispatching { upstream } => {
-                wait_until(|| upstream.entered.load(Ordering::SeqCst)).await;
-            }
-        }
-    }
-
-    fn sends(&self) -> usize {
-        match self {
-            Self::Waiting { upstream, .. } => upstream.sends.load(Ordering::SeqCst),
-            Self::Dispatching { upstream } => upstream.sends.load(Ordering::SeqCst),
-        }
-    }
-
-    /// Lets the held work finish late, after `termination` ended the Run.
-    async fn finish_late(self, termination: Termination) {
-        match self {
-            Self::Waiting {
-                release, stream, ..
-            } => {
-                release.send(()).expect("release Policy Enforcement Point");
-                // The loop ends the stream itself once it wrote the deadline;
-                // a Run another writer ended waits for the Program's end.
-                if let Termination::Cancel(_) = termination {
-                    finish_terminated(&mut stream.expect("the stream"), 2).await;
-                }
-            }
-            Self::Dispatching { upstream } => {
-                upstream.release();
-                wait_until(|| upstream.exited.load(Ordering::SeqCst)).await;
-            }
-        }
-    }
-}
-
-/// Cancellation and the Run deadline end an Invocation still waiting at its
-/// enforcement point without a send, and one already sent `indeterminate`;
-/// its late result changes nothing.
-#[tokio::test]
-async fn termination_ends_waiting_invocations_and_marks_unfinished_dispatches_indeterminate() {
-    let terminations = CancellationCaller::ALL
-        .map(Termination::Cancel)
-        .into_iter()
-        .chain([Termination::Deadline]);
-    for termination in terminations {
-        for dispatching in [false, true] {
-            let case = format!("{termination:?}, dispatching: {dispatching}");
-            let (mut in_flight, fixture) = InFlight::arrange(dispatching).await;
-            let tool = fixture
-                .user_tool("user:terminate-in-flight", "Terminate in-flight work")
-                .await;
-            let principal = match termination {
-                Termination::Cancel(caller) => {
-                    fixture
-                        .cancellation_caller(caller, &tool.workspace_id, &tool.principal)
-                        .await
-                }
-                Termination::Deadline => tool.principal.clone(),
-            };
-            let accepted = fixture
-                .runs
-                .start(
-                    &principal,
-                    &tool.workspace_id,
-                    RunSubmission::new(
-                        ProgramSource::parse(INVOKE_WEATHER).unwrap(),
-                        termination.timeout(),
-                    ),
-                )
-                .await
-                .expect("accept Program");
-            in_flight.start(&fixture.runs, accepted.run_id()).await;
-
-            let terminal = termination
-                .apply(&fixture, &principal, &tool, accepted.run_id())
-                .await;
-            let (invocation_end, sends) = if dispatching {
-                (crate::InvocationResultKind::Indeterminate, 1)
-            } else {
-                (crate::InvocationResultKind::RunTerminated, 0)
-            };
-            let state = match termination {
-                Termination::Cancel(_) => RunState::Canceled,
-                Termination::Deadline => RunState::TimedOut,
-            };
-            assert_eq!(terminal.state(), state, "{case}");
-            assert!(
-                retained_events(
-                    &fixture.runs,
-                    &tool.principal,
-                    &tool.workspace_id,
-                    terminal.run_id()
-                )
-                .await
-                .iter()
-                .any(|event| matches!(
-                    event.kind(),
-                    RunEventKind::InvocationEnded { result_kind, .. } if *result_kind == invocation_end
-                )),
-                "{case}"
-            );
-            assert_eq!(in_flight.sends(), sends, "{case}");
-            in_flight.finish_late(termination).await;
-            wait_until(|| !fixture.runs.has_loop(accepted.run_id())).await;
-            let after_late_work = fixture
-                .runs
-                .observe(
-                    &principal,
-                    &tool.workspace_id,
-                    accepted.run_id(),
-                    &immediate(None, 100),
-                )
-                .await
-                .expect("observe after late work");
-            assert_eq!(
-                after_late_work, terminal,
-                "{case}: late work must not change terminal evidence"
-            );
-        }
-    }
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn deadline_terminates_noncooperative_javascript_without_replay() {
     coral_test_support::database_only!(Sqlite);
@@ -793,5 +574,249 @@ async fn durable_cancellation_wins_completion_and_preserves_principal_confidenti
             member_run.run_id(),
         )
         .await;
+    }
+}
+
+/// Reusable pre-enforcement gate that holds one call when armed and passes
+/// through immediately when disarmed.
+#[derive(Default)]
+struct ArmableEnforcementGate {
+    entered: AtomicBool,
+    release: Mutex<Option<oneshot::Receiver<()>>>,
+}
+
+impl ArmableEnforcementGate {
+    fn arm(&self) -> oneshot::Sender<()> {
+        let (sender, receiver) = oneshot::channel();
+        self.entered.store(false, Ordering::SeqCst);
+        *self.release.lock().expect("gate lock") = Some(receiver);
+        sender
+    }
+
+    fn disarm(&self) {
+        self.entered.store(false, Ordering::SeqCst);
+        *self.release.lock().expect("gate lock") = None;
+    }
+
+    fn entered(&self) -> bool {
+        self.entered.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl InvocationObserver for ArmableEnforcementGate {
+    async fn before_enforcement(&self) -> Result<(), Error> {
+        let receiver = self.release.lock().expect("gate lock").take();
+        if let Some(receiver) = receiver {
+            self.entered.store(true, Ordering::SeqCst);
+            let _released = receiver.await;
+        }
+        Ok(())
+    }
+}
+
+/// Reusable upstream that holds one send when armed (ignoring stop so tests
+/// can release a late upstream response after Run termination).
+struct ArmableUpstream {
+    sends: AtomicUsize,
+    entered: AtomicBool,
+    release: Mutex<Option<oneshot::Receiver<()>>>,
+    outcome: HttpOutcome,
+}
+
+impl ArmableUpstream {
+    fn new(outcome: HttpOutcome) -> Self {
+        Self {
+            sends: AtomicUsize::new(0),
+            entered: AtomicBool::new(false),
+            release: Mutex::new(None),
+            outcome,
+        }
+    }
+
+    fn arm(&self) -> oneshot::Sender<()> {
+        let (sender, receiver) = oneshot::channel();
+        self.entered.store(false, Ordering::SeqCst);
+        *self.release.lock().expect("upstream lock") = Some(receiver);
+        sender
+    }
+
+    fn entered(&self) -> bool {
+        self.entered.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl UpstreamSender for ArmableUpstream {
+    async fn send(
+        &self,
+        _dispatch: ReadyDispatch,
+        _stop: Arc<ExecutionStop>,
+    ) -> Result<UpstreamOutcome, crate::invocation::UpstreamSendError> {
+        self.sends.fetch_add(1, Ordering::SeqCst);
+        let receiver = self.release.lock().expect("upstream lock").take();
+        if let Some(receiver) = receiver {
+            self.entered.store(true, Ordering::SeqCst);
+            let _released = receiver.await;
+        }
+        Ok(UpstreamOutcome::Http(self.outcome.clone()))
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum TerminationTrigger {
+    User,
+    WorkspaceOwner,
+    Agent,
+    RunDeadline,
+}
+
+impl TerminationTrigger {
+    const ALL: [Self; 4] = [
+        Self::User,
+        Self::WorkspaceOwner,
+        Self::Agent,
+        Self::RunDeadline,
+    ];
+
+    const fn expected_state(self) -> RunState {
+        match self {
+            Self::User | Self::WorkspaceOwner | Self::Agent => RunState::Canceled,
+            Self::RunDeadline => RunState::TimedOut,
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies all four termination triggers across both waiting and dispatching states on one warm fixture"
+)]
+async fn termination_ends_waiting_invocations_and_marks_unfinished_dispatches_indeterminate() {
+    let gate = Arc::new(ArmableEnforcementGate::default());
+    let upstream = Arc::new(ArmableUpstream::new(HttpOutcome::new(
+        200,
+        serde_json::json!({ "temperature": 19 }),
+    )));
+    let mut fixture =
+        TestModules::with_invocation_adapters(v8_engine(), upstream.clone(), gate.clone()).await;
+    fixture.serve().await;
+
+    let tool = fixture
+        .user_tool("user:cancel-matrix", "Termination matrix")
+        .await;
+    let second_owner = AuthenticatedPrincipal::user(
+        fixture
+            .workspace_user(
+                &tool.workspace_id,
+                &tool.user,
+                "user:cancel-matrix-owner",
+                WorkspaceRole::Owner,
+            )
+            .await,
+    );
+    let agent = registered_agent(&fixture.workspaces, &tool.principal, &tool.workspace_id).await;
+
+    for waiting in [true, false] {
+        for trigger in TerminationTrigger::ALL {
+            let (starter, canceler, history_reader) = match trigger {
+                TerminationTrigger::User | TerminationTrigger::RunDeadline => {
+                    (&tool.principal, &tool.principal, &tool.principal)
+                }
+                TerminationTrigger::WorkspaceOwner => (&agent, &second_owner, &second_owner),
+                TerminationTrigger::Agent => (&agent, &agent, &tool.principal),
+            };
+            let sends_before = upstream.sends.load(Ordering::SeqCst);
+            let release = if waiting {
+                gate.arm()
+            } else {
+                gate.disarm();
+                upstream.arm()
+            };
+
+            let accepted = fixture
+                .runs
+                .start(starter, &tool.workspace_id, submission(INVOKE_WEATHER))
+                .await
+                .expect("accept Run");
+            let run_id = accepted.run_id().clone();
+
+            if waiting {
+                wait_until(|| gate.entered()).await;
+            } else {
+                wait_until(|| upstream.entered()).await;
+            }
+
+            match trigger {
+                TerminationTrigger::User
+                | TerminationTrigger::WorkspaceOwner
+                | TerminationTrigger::Agent => {
+                    let update = fixture
+                        .runs
+                        .cancel(canceler, &tool.workspace_id, &run_id, &immediate(None, 100))
+                        .await
+                        .expect("cancel Run");
+                    assert_eq!(
+                        update.state(),
+                        RunState::Canceled,
+                        "{trigger:?} waiting={waiting}"
+                    );
+                }
+                TerminationTrigger::RunDeadline => {
+                    fire(
+                        &fixture.runs,
+                        &run_id,
+                        crate::run_stream::run_loop::Timer::RunDeadline,
+                    );
+                }
+            }
+
+            let terminal =
+                wait_for_terminal(&fixture.runs, canceler, &tool.workspace_id, &run_id).await;
+            assert_eq!(
+                terminal.state(),
+                trigger.expected_state(),
+                "{trigger:?} waiting={waiting}"
+            );
+
+            let expected_result = if waiting {
+                crate::InvocationResultKind::RunTerminated
+            } else {
+                crate::InvocationResultKind::Indeterminate
+            };
+            let events =
+                retained_events(&fixture.runs, history_reader, &tool.workspace_id, &run_id).await;
+            assert!(
+                events.iter().any(|event| matches!(
+                    event.kind(),
+                    RunEventKind::InvocationEnded { result_kind, .. }
+                        if *result_kind == expected_result
+                )),
+                "{trigger:?} waiting={waiting} expected {expected_result:?} in {events:?}"
+            );
+            let expected_sends = usize::from(!waiting);
+            assert_eq!(
+                upstream.sends.load(Ordering::SeqCst) - sends_before,
+                expected_sends,
+                "{trigger:?} waiting={waiting}"
+            );
+
+            let before_release = fixture
+                .runs
+                .observe(canceler, &tool.workspace_id, &run_id, &immediate(None, 100))
+                .await
+                .expect("observe before releasing late work");
+            let _released = release.send(());
+            wait_until(|| !fixture.runs.has_loop(&run_id)).await;
+            let after_release = fixture
+                .runs
+                .observe(canceler, &tool.workspace_id, &run_id, &immediate(None, 100))
+                .await
+                .expect("observe after releasing late work");
+            assert_eq!(
+                after_release, before_release,
+                "{trigger:?} waiting={waiting}: late work must not alter terminal observation"
+            );
+        }
     }
 }

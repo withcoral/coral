@@ -255,79 +255,229 @@ enum Ending {
     CpuLimitExceeded,
 }
 
-// Catches: an open code-performed Invocation that the end of its Run leaves
-// waiting, or ends as anything but `run_terminated` (an `indeterminate`
-// dispatch, in particular), whether the Run is canceled, times out or spends
-// its CPU budget in the body. A cancellation or the deadline ends the body's
-// call in flight `indeterminate` (ADR 0027: a termination is written first);
-// the CPU budget runs out after that call answered, so it keeps its own
-// outcome.
+/// Upstream that holds one send when armed and answers immediately when
+/// disarmed, so one shared `BodyScope` can drive all three termination modes.
+struct ArmableBodyUpstream {
+    entered: AtomicBool,
+    release: Mutex<Option<oneshot::Receiver<()>>>,
+    outcome: HttpOutcome,
+}
+
+impl ArmableBodyUpstream {
+    fn new(outcome: HttpOutcome) -> Self {
+        Self {
+            entered: AtomicBool::new(false),
+            release: Mutex::new(None),
+            outcome,
+        }
+    }
+
+    fn arm(&self) -> oneshot::Sender<()> {
+        let (sender, receiver) = oneshot::channel();
+        self.entered.store(false, Ordering::SeqCst);
+        *self.release.lock().expect("upstream lock") = Some(receiver);
+        sender
+    }
+
+    fn disarm(&self) {
+        self.entered.store(false, Ordering::SeqCst);
+        *self.release.lock().expect("upstream lock") = None;
+    }
+
+    fn entered(&self) -> bool {
+        self.entered.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl UpstreamSender for ArmableBodyUpstream {
+    async fn send(
+        &self,
+        _dispatch: ReadyDispatch,
+        _stop: Arc<ExecutionStop>,
+    ) -> Result<UpstreamOutcome, crate::invocation::UpstreamSendError> {
+        let receiver = self.release.lock().expect("upstream lock").take();
+        if let Some(receiver) = receiver {
+            self.entered.store(true, Ordering::SeqCst);
+            let _released = receiver.await;
+        }
+        Ok(UpstreamOutcome::Http(self.outcome.clone()))
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies Canceled, TimedOut, and CpuLimitExceeded endings during a Private Tool body on one warm fixture"
+)]
 async fn a_run_that_ends_during_a_tool_body_ends_its_call_as_run_terminated() {
-    for ending in [Ending::Canceled, Ending::TimedOut, Ending::CpuLimitExceeded] {
-        let mut scope = BodyScope::new(&format!("user:tool-bodies-{ending:?}")).await;
-        // The body's call returns at once unless the Run ends while it waits.
-        if matches!(ending, Ending::CpuLimitExceeded) {
-            scope.upstream.release();
-            let runs = scope.fixture.runs.clone().with_cpu_budget(
-                crate::RunCpuBudget::new(Duration::from_millis(200)).expect("a budget"),
-            );
-            scope.fixture.replace_runs(runs).await;
-        }
-        scope
-            .save(
-                "weather.spin",
-                "async () => { await coral.providers.weather.getForecast(); while (true) {} }",
-            )
-            .await;
-        let timeout = if matches!(ending, Ending::TimedOut) {
-            1_000
-        } else {
-            60_000
-        };
-        let run = scope
-            .start(
-                &scope.fixture.runs,
-                RunSubmission::new(
-                    ProgramSource::parse("return await coral.private.weather.spin();")
-                        .expect("Program source"),
-                    RunTimeout::from_millis(timeout).expect("Run timeout"),
-                ),
-            )
-            .await;
-        wait_until(|| scope.upstream.entered.load(Ordering::SeqCst)).await;
-
-        let cancel = scope.end(ending, &run);
-        if !matches!(ending, Ending::CpuLimitExceeded) {
-            // The body's call answers only after the Run ended.
-            scope.run_has_ended(&run).await;
-            scope.upstream.release();
-        }
-
-        let terminal = scope.terminal(&run).await;
-        let (state, body_call) = match ending {
-            Ending::Canceled => (RunState::Canceled, InvocationResultKind::Indeterminate),
-            Ending::TimedOut => (RunState::TimedOut, InvocationResultKind::Indeterminate),
-            Ending::CpuLimitExceeded => (RunState::Failed, InvocationResultKind::UpstreamOutcome),
-        };
-        assert_eq!(terminal.state(), state, "{ending:?}: {terminal:?}");
-        assert_eq!(
-            outcomes(&scope.rows(&run).await),
-            [
-                (
-                    "coral.private.weather.spin",
-                    Some(InvocationResultKind::RunTerminated)
-                ),
-                (WEATHER, Some(body_call)),
-            ],
-            "{ending:?}"
+    let upstream = Arc::new(ArmableBodyUpstream::new(HttpOutcome::new(
+        200,
+        serde_json::json!({ "temperature": 21 }),
+    )));
+    let mut fixture = TestModules::with_upstream(v8_engine(), upstream.clone()).await;
+    let index =
+        coral_search::SearchIndex::new(fixture.database.clone(), Duration::from_secs(3_600));
+    let private_tools = BodyScope::private_tool_module(&fixture);
+    let mut runs = fixture
+        .runs
+        .clone()
+        .with_private_tools(crate::PrivateTools::new(private_tools.clone(), index));
+    if coral_v8::cpu_budget_supported() {
+        runs = runs.with_cpu_budget(
+            crate::RunCpuBudget::new(Duration::from_millis(50)).expect("CPU budget"),
         );
-        if let Some(cancel) = cancel {
-            let canceled = cancel.await.expect("join").expect("cancel the Run");
+    }
+    fixture.replace_runs(runs).await;
+    let tool = fixture
+        .user_tool("user:tool-bodies-ending", "Tool body endings")
+        .await;
+    assert_eq!(tool.call_path, WEATHER);
+
+    private_tools
+        .save(
+            &PrivateToolChangeContext::new(
+                tool.principal.clone(),
+                coral_db::UnixNanos::new(60),
+                coral_workspace::TraceId::current_or_new(),
+            ),
+            &tool.workspace_id,
+            PrivateToolSave::new(
+                PrivateToolPath::parse("weather.spin").expect("path"),
+                AuthoredToolDescription::parse("Spin after forecast").expect("description"),
+                AuthoredToolSource::parse(
+                    "export default async () => { await coral.providers.weather.getForecast(); while (true) {} };",
+                )
+                .expect("source"),
+            ),
+        )
+        .await
+        .expect("save weather.spin");
+
+    let endings = if coral_v8::cpu_budget_supported() {
+        vec![Ending::Canceled, Ending::TimedOut, Ending::CpuLimitExceeded]
+    } else {
+        vec![Ending::Canceled, Ending::TimedOut]
+    };
+
+    for ending in endings {
+        let release = match ending {
+            Ending::Canceled | Ending::TimedOut => Some(upstream.arm()),
+            Ending::CpuLimitExceeded => {
+                upstream.disarm();
+                None
+            }
+        };
+
+        let run = fixture
+            .runs
+            .start(
+                &tool.principal,
+                &tool.workspace_id,
+                submission("return await coral.private.weather.spin();"),
+            )
+            .await
+            .expect("accept Run")
+            .run_id()
+            .clone();
+
+        let cancel_handle = match ending {
+            Ending::Canceled => {
+                wait_until(|| upstream.entered()).await;
+                let (runs, principal, workspace_id, run_id) = (
+                    fixture.runs.clone(),
+                    tool.principal.clone(),
+                    tool.workspace_id.clone(),
+                    run.clone(),
+                );
+                Some(tokio::spawn(async move {
+                    runs.cancel(&principal, &workspace_id, &run_id, &immediate(None, 100))
+                        .await
+                }))
+            }
+            Ending::TimedOut => {
+                wait_until(|| upstream.entered()).await;
+                if let Some(run_loop) = fixture.runs.loops.get(&run) {
+                    run_loop.send(crate::run_stream::run_loop::Message::Timer(
+                        crate::run_stream::run_loop::Timer::RunDeadline,
+                    ));
+                }
+                None
+            }
+            Ending::CpuLimitExceeded => None,
+        };
+
+        wait_until_async(async || {
+            fixture
+                .run_record(&tool.workspace_id, &run)
+                .await
+                .state
+                .is_terminal()
+        })
+        .await;
+
+        if let Some(release) = release {
+            let _released = release.send(());
+        }
+        wait_until(|| !fixture.runs.has_loop(&run)).await;
+
+        if let Some(cancel) = cancel_handle {
+            let canceled = cancel.await.expect("join cancel").expect("cancel Run");
             assert_eq!(canceled.state(), RunState::Canceled);
         }
-        scope.upstream.release();
-        wait_until(|| !scope.fixture.runs.has_loop(&run)).await;
+
+        let terminal =
+            wait_for_terminal(&fixture.runs, &tool.principal, &tool.workspace_id, &run).await;
+        let rows = fixture.invocation_rows(&tool.workspace_id, &run).await;
+        match ending {
+            Ending::Canceled => {
+                assert_eq!(terminal.state(), RunState::Canceled, "{terminal:?}");
+                assert_eq!(
+                    outcomes(&rows),
+                    [
+                        (
+                            "coral.private.weather.spin",
+                            Some(InvocationResultKind::RunTerminated),
+                        ),
+                        (WEATHER, Some(InvocationResultKind::Indeterminate)),
+                    ]
+                );
+            }
+            Ending::TimedOut => {
+                assert_eq!(terminal.state(), RunState::TimedOut, "{terminal:?}");
+                assert_eq!(
+                    outcomes(&rows),
+                    [
+                        (
+                            "coral.private.weather.spin",
+                            Some(InvocationResultKind::RunTerminated),
+                        ),
+                        (WEATHER, Some(InvocationResultKind::Indeterminate)),
+                    ]
+                );
+            }
+            Ending::CpuLimitExceeded => {
+                assert_eq!(terminal.state(), RunState::Failed, "{terminal:?}");
+                assert!(
+                    matches!(
+                        terminal.terminal_outcome(),
+                        Some(RunTerminalOutcome::Failed(failure))
+                            if failure.code() == RunFailureCode::CpuLimitExceeded
+                    ),
+                    "{terminal:?}"
+                );
+                assert_eq!(
+                    outcomes(&rows),
+                    [
+                        (
+                            "coral.private.weather.spin",
+                            Some(InvocationResultKind::RunTerminated),
+                        ),
+                        (WEATHER, Some(InvocationResultKind::UpstreamOutcome)),
+                    ]
+                );
+            }
+        }
     }
 }
 

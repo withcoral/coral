@@ -843,62 +843,6 @@ async fn own_notifications_use_only_safe_labels_and_the_assistants_link() {
     }
 }
 
-#[tokio::test]
-async fn notification_labels_keep_visible_text_and_fit_the_payload() {
-    let notification = async |label: &str, name: &str| {
-        let mut fixture = TestModules::new(v8_engine()).await;
-        fixture.serve().await;
-        let tool = fixture.user_tool("user:long-label", label).await;
-        fixture.require_approval(&tool).await;
-        let runs = &fixture.runs;
-        let user = &tool.principal;
-        let agent =
-            registered_agent_named(&fixture.workspaces, user, &tool.workspace_id, name).await;
-        let run = runs
-            .start(&agent, &tool.workspace_id, submission(INVOKE_WEATHER))
-            .await
-            .unwrap();
-        wait_for_actions(runs, user, &tool.workspace_id, run.run_id(), 1, 1).await;
-        let page = runs.required_actions(user, None, None, 1).await.unwrap();
-        let queued = page.actions.into_iter().next().unwrap();
-        assert_eq!(queued.run.workspace_label, label);
-        assert_eq!(queued.run.agent_label.as_deref(), Some(name));
-        queued.notification
-    };
-
-    for (workspace, agent) in [("\u{202e}", "\u{2066}"), ("\u{200b}", "\u{200b}")] {
-        let summary = notification(workspace, &format!("{}Worker", agent.repeat(64))).await;
-        assert_eq!(summary.title, "Worker needs approval");
-        assert_eq!(summary.body, "Weather: weather.getForecast · Workspace");
-
-        let summary = notification(&format!("{}Sales", workspace.repeat(64)), agent).await;
-        assert_eq!(summary.title, "An agent needs approval");
-        assert_eq!(summary.body, "Weather: weather.getForecast · Sales");
-    }
-
-    let summary = notification("North\u{2028}Sales", "Report\u{2029}Worker").await;
-    assert_eq!(summary.title, "Report Worker needs approval");
-    assert_eq!(summary.body, "Weather: weather.getForecast · North Sales");
-
-    let label = format!("\u{202e}{}", "🪸".repeat(600));
-    let name = format!("Worker\u{2066}{}", "\"\\".repeat(1200));
-    let summary = notification(&label, &name).await;
-    assert!(
-        summary
-            .body
-            .starts_with("Weather: weather.getForecast · 🪸")
-    );
-    assert!(summary.body.ends_with('…'));
-    assert!(summary.title.starts_with("Worker\"\\"));
-    assert!(summary.title.ends_with("… needs approval"));
-    assert!(summary.title.chars().count() < 40);
-    let payload = serde_json::json!({
-        "title": summary.title, "body": summary.body, "tag": summary.id,
-        "navigate": summary.action_path,
-    });
-    assert!(payload.to_string().len() < 2048);
-}
-
 /// The queue lists each current request once, most urgent first: two waiters
 /// on one Account connection and a second Run joining it add no entries, on
 /// any page, and detaching that Run leaves the request actionable.
@@ -2736,5 +2680,144 @@ async fn required_action_revisions_follow_each_kinds_pending_set() {
     assert_ne!(
         after_decline.connection_revision,
         after_conn1.connection_revision
+    );
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies all six notification label sanitization and payload-budget cases on one shared fixture"
+)]
+async fn notification_labels_keep_visible_text_and_fit_the_payload() {
+    use super::run_streams::{Scripted, invoke_forecast, take};
+
+    let fixture = TestModules::new(Arc::new(ImmediateEngine)).await;
+
+    let open_waiting_agent_run = async |user_id: &str, workspace_label: &str, agent_name: &str| {
+        let tool = fixture.user_tool(user_id, workspace_label).await;
+        fixture.require_approval(&tool).await;
+        let agent = registered_agent_named(
+            &fixture.workspaces,
+            &tool.principal,
+            &tool.workspace_id,
+            agent_name,
+        )
+        .await;
+        let accepted = fixture
+            .runs
+            .start(&agent, &tool.workspace_id, submission(INVOKE_WEATHER))
+            .await
+            .unwrap();
+        let claim = take(&fixture.runs).await;
+        let mut stream = Scripted::open(&fixture.runs, &accepted.run_id().to_string(), &claim);
+        stream.start().await;
+        stream.request(1, invoke_forecast());
+        wait_for_actions(
+            &fixture.runs,
+            &tool.principal,
+            &tool.workspace_id,
+            accepted.run_id(),
+            1,
+            1,
+        )
+        .await;
+        let queue = fixture
+            .runs
+            .required_actions(&tool.principal, Some(&tool.workspace_id), None, 10)
+            .await
+            .unwrap();
+        let [queued] = queue.actions.as_slice() else {
+            panic!("expected one Agent approval for {user_id}: {queue:?}");
+        };
+        assert_eq!(queued.run.workspace_label, workspace_label);
+        assert_eq!(queued.run.agent_label.as_deref(), Some(agent_name));
+        let notification = queued.notification.clone();
+        fixture
+            .runs
+            .cancel(
+                &tool.principal,
+                &tool.workspace_id,
+                accepted.run_id(),
+                &immediate(None, 100),
+            )
+            .await
+            .unwrap();
+        drop(stream);
+        notification
+    };
+
+    // 1. Bidi and zero-width control characters fall back when invisible and preserve visible text.
+    for (index, (workspace_invisible, agent_invisible)) in
+        [("\u{202e}", "\u{2066}"), ("\u{200b}", "\u{200b}")]
+            .into_iter()
+            .enumerate()
+    {
+        let agent_visible = format!("{}Worker", agent_invisible.repeat(64));
+        let note = open_waiting_agent_run(
+            &format!("user:notif-invis-ws-{index}"),
+            workspace_invisible,
+            &agent_visible,
+        )
+        .await;
+        assert_eq!(note.title, "Worker needs approval");
+        assert_eq!(note.body, "Weather: weather.getForecast · Workspace");
+
+        let workspace_visible = format!("{}Sales", workspace_invisible.repeat(64));
+        let note = open_waiting_agent_run(
+            &format!("user:notif-invis-agent-{index}"),
+            &workspace_visible,
+            agent_invisible,
+        )
+        .await;
+        assert_eq!(note.title, "An agent needs approval");
+        assert_eq!(note.body, "Weather: weather.getForecast · Sales");
+    }
+
+    // 2. Unicode line and paragraph separators collapse into single spaces.
+    let note = open_waiting_agent_run(
+        "user:notif-separators",
+        "North\u{2028}Sales",
+        "Report\u{2029}Worker",
+    )
+    .await;
+    assert_eq!(note.title, "Report Worker needs approval");
+    assert_eq!(note.body, "Weather: weather.getForecast · North Sales");
+
+    // 3. Very long multibyte emoji and JSON-escaped names truncate cleanly and fit < 2048 bytes.
+    let long_workspace = format!("\u{202e}{}", "🪸".repeat(600));
+    let long_agent = format!("Worker\u{2066}{}", "\"\\".repeat(1200));
+    let note = open_waiting_agent_run("user:notif-long", &long_workspace, &long_agent).await;
+    assert!(
+        note.body.starts_with("Weather: weather.getForecast · 🪸"),
+        "unexpected body: {}",
+        note.body
+    );
+    assert!(note.body.ends_with('…'), "unexpected body: {}", note.body);
+    assert!(
+        note.title.starts_with("Worker\"\\"),
+        "unexpected title: {}",
+        note.title
+    );
+    assert!(
+        note.title.ends_with("… needs approval"),
+        "unexpected title: {}",
+        note.title
+    );
+    assert!(
+        note.title.chars().count() < 40,
+        "title too long ({} chars): {}",
+        note.title.chars().count(),
+        note.title
+    );
+    let payload = serde_json::json!({
+        "title": note.title,
+        "body": note.body,
+        "tag": note.id,
+        "navigate": note.action_path,
+    });
+    let payload_bytes = serde_json::to_vec(&payload).unwrap().len();
+    assert!(
+        payload_bytes < 2048,
+        "notification payload must fit under 2048 bytes, got {payload_bytes}"
     );
 }

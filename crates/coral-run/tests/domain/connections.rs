@@ -215,13 +215,6 @@ impl WaitingConnection {
     async fn terminal(&self) -> crate::RunUpdate {
         wait_for_terminal(&self.runs, &self.tool.principal, self.scope(), &self.run).await
     }
-
-    async fn revision(&self) -> crate::RequiredActionSetRevision {
-        let counts = self
-            .runs
-            .required_action_counts(&self.tool.principal, Some(self.scope()));
-        counts.await.unwrap().connection_revision
-    }
 }
 
 /// Catches: an Invocation that stops waiting for a connection with no ring
@@ -273,35 +266,52 @@ impl GateLoss {
     }
 
     async fn apply(self, waiting: &WaitingConnection) {
+        self.apply_on(
+            &waiting.fixture,
+            &waiting.accounts,
+            &waiting.server.uri(),
+            &waiting.tool,
+            &waiting.context,
+            &waiting.request,
+        )
+        .await;
+    }
+
+    async fn apply_on(
+        self,
+        fixture: &TestModules,
+        accounts: &coral_provider::account::AccountModule,
+        server_uri: &str,
+        tool: &ToolFixture,
+        context: &ChangeContext,
+        request: &coral_provider::account::ConnectionRequest,
+    ) {
         use coral_provider::account::ConnectionState;
-        let (fixture, accounts, context) = (&waiting.fixture, &waiting.accounts, &waiting.context);
-        let (scope, request) = (waiting.scope(), waiting.request.id);
+        let scope = &tool.workspace_id;
         match self {
             Self::Decline => {
                 let (first, replay) = tokio::join!(
-                    accounts.decline_connection(context, scope, request),
-                    accounts.decline_connection(context, scope, request),
+                    accounts.decline_connection(context, scope, request.id),
+                    accounts.decline_connection(context, scope, request.id),
                 );
                 let first = first.unwrap();
                 assert_eq!(first.state, ConnectionState::Declined);
                 assert_eq!(replay.unwrap(), first, "a concurrent decline replays");
             }
             Self::Expiry => {
-                let at_deadline = change(
-                    waiting.tool.user.clone(),
-                    waiting.request.expires_at.get(),
-                    '6',
-                );
+                let at_deadline = change(tool.user.clone(), request.expires_at.get(), '6');
                 assert_eq!(
                     accounts
-                        .get_connection_request(&at_deadline, scope, request)
+                        .get_connection_request(&at_deadline, scope, request.id)
                         .await
                         .unwrap()
                         .state,
                     ConnectionState::Expired
                 );
             }
-            Self::Route => move_to_shared_account(waiting).await,
+            Self::Route => {
+                move_to_shared_account_on(fixture, accounts, server_uri, tool, context).await;
+            }
             Self::Authority => {
                 fixture
                     .workspaces
@@ -314,7 +324,7 @@ impl GateLoss {
                     .get_account(
                         context,
                         scope,
-                        &waiting.tool.provider_id,
+                        &tool.provider_id,
                         &coral_provider::account::AccountScope::User,
                     )
                     .await
@@ -322,7 +332,7 @@ impl GateLoss {
                     .account
                     .unwrap();
                 accounts
-                    .disconnect(context, scope, &waiting.tool.provider_id, account.id)
+                    .disconnect(context, scope, &tool.provider_id, account.id)
                     .await
                     .unwrap();
             }
@@ -332,15 +342,18 @@ impl GateLoss {
 
 /// The owner moves the Provider to a shared Account through the public
 /// Provider API, which changes the credential route.
-async fn move_to_shared_account(waiting: &WaitingConnection) {
-    let (providers, context, scope) = (
-        &waiting.fixture.providers,
-        &waiting.context,
-        waiting.scope(),
-    );
+async fn move_to_shared_account_on(
+    fixture: &TestModules,
+    accounts: &coral_provider::account::AccountModule,
+    server_uri: &str,
+    tool: &ToolFixture,
+    context: &ChangeContext,
+) {
+    let providers = &fixture.providers;
+    let scope = &tool.workspace_id;
     let document = serde_json::json!({
         "openapi":"3.1.0", "info":{"title":"Private weather","version":"2"},
-        "servers":[{"url":waiting.server.uri()}], "security":[{"bearer":[]}],
+        "servers":[{"url":server_uri}], "security":[{"bearer":[]}],
         "components":{"securitySchemes":{"bearer":{"type":"http","scheme":"bearer"}}},
         "paths":{"/forecast":{"get":{"operationId":"getForecast","responses":{"200":{"description":"Forecast"}}}}}
     });
@@ -348,7 +361,7 @@ async fn move_to_shared_account(waiting: &WaitingConnection) {
         .prepare_update_fixture(
             context,
             scope,
-            &waiting.tool.provider_id,
+            &tool.provider_id,
             OpenApiDocument::parse(&document.to_string()).unwrap(),
         )
         .await
@@ -367,8 +380,7 @@ async fn move_to_shared_account(waiting: &WaitingConnection) {
         )
         .await
         .unwrap();
-    let grant = waiting
-        .accounts
+    let grant = accounts
         .authorize_setup(
             context,
             scope,
@@ -387,7 +399,7 @@ async fn move_to_shared_account(waiting: &WaitingConnection) {
             ProviderRegenerationRequest::new(
                 ManagementRequestId::parse(&uuid::Uuid::new_v4().to_string()).unwrap(),
                 scope.clone(),
-                waiting.tool.provider_id.clone(),
+                tool.provider_id.clone(),
                 setup.id().clone(),
                 confirmed.revision,
             )
@@ -400,115 +412,199 @@ async fn move_to_shared_account(waiting: &WaitingConnection) {
         .skip_search();
 }
 
-/// Each loss ends the waiting Invocation once, with a catchable code, and
-/// nothing reaches the upstream or falls back to another Account.
-#[tokio::test(flavor = "multi_thread")]
-async fn connection_gate_losses_settle_the_invocation_once_without_sending() {
-    for loss in GateLoss::ALL {
-        let waiting = Box::pin(WaitingConnection::new()).await;
-        loss.apply(&waiting).await;
-        let terminal = waiting.terminal().await;
-        assert_final_code(&terminal, loss.code());
-        let events = retained_events(
-            &waiting.runs,
-            &waiting.tool.principal,
-            waiting.scope(),
-            &waiting.run,
+async fn configure_caller_route(fixture: &TestModules, tool: &ToolFixture, server_uri: &str) {
+    let context = change(tool.user.clone(), 40, '4');
+    let document = serde_json::json!({
+        "openapi":"3.1.0", "info":{"title":"Private weather","version":"1"},
+        "servers":[{"url":server_uri}], "security":[{"bearer":[]}],
+        "components":{"securitySchemes":{"bearer":{"type":"http","scheme":"bearer"}}},
+        "paths":{"/forecast":{"get":{"operationId":"getForecast","responses":{"200":{"description":"Forecast"}}}}}
+    });
+    let setup = fixture
+        .providers
+        .prepare_update_fixture(
+            &context,
+            &tool.workspace_id,
+            &tool.provider_id,
+            OpenApiDocument::parse(&document.to_string()).unwrap(),
         )
-        .await;
-        let count = |started: bool| {
-            events
-                .iter()
-                .filter(|event| match event.kind() {
-                    RunEventKind::InvocationStarted { .. } => started,
-                    RunEventKind::InvocationEnded { .. } => !started,
-                    _ => false,
-                })
-                .count()
-        };
-        assert_eq!(
-            (count(true), count(false)),
-            (1, 1),
-            "{loss:?} settles one Invocation without replay"
-        );
-        assert!(
-            waiting.server.received_requests().await.unwrap().is_empty(),
-            "{loss:?} never sends"
-        );
-    }
+        .await
+        .unwrap();
+    fixture
+        .providers
+        .regenerate_provider(
+            &context,
+            &IfMatch::any(),
+            ProviderRegenerationRequest::new(
+                ManagementRequestId::parse(&uuid::Uuid::new_v4().to_string()).unwrap(),
+                tool.workspace_id.clone(),
+                tool.provider_id.clone(),
+                setup.id().clone(),
+                2,
+            )
+            .with_account_setting(CredentialRoute::Caller)
+            .with_incompatible_configuration_confirmation(),
+        )
+        .await
+        .unwrap()
+        .skip_search();
 }
 
-/// Once ended, a request replays a decline unchanged and records exactly one
-/// terminal event. The User's own actions are attributed to them.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_ended_request_records_one_terminal_event_and_replays_unchanged() {
-    // Archiving the Workspace ends the Run, not the request.
-    for loss in [
-        GateLoss::Decline,
-        GateLoss::Expiry,
-        GateLoss::Route,
-        GateLoss::Disconnect,
-    ] {
-        let waiting = Box::pin(WaitingConnection::new()).await;
-        let pending = waiting.revision().await;
-        loss.apply(&waiting).await;
-        waiting.terminal().await;
-        assert_ne!(waiting.revision().await, pending, "{loss:?}");
-        let (accounts, context, scope) = (&waiting.accounts, &waiting.context, waiting.scope());
-        // Reads settle expired or invalidated requests even after their last waiter ends.
-        let ended = accounts
-            .get_connection_request(context, scope, waiting.request.id)
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies all five gate losses, terminal events, revision changes, and replay idempotence on one shared fixture"
+)]
+async fn connection_gate_losses_settle_once_and_record_one_terminal_event() {
+    let server = MockServer::start().await;
+    let fixture = TestModules::new(Arc::new(ImmediateEngine)).await;
+    let (_directory, accounts) = fixture.accounts();
+    let mut live = fixture.live_runs(Some(accounts.clone()));
+    live.execution_policy = live
+        .execution_policy
+        .with_wakeups(Duration::from_millis(20), Duration::from_millis(10));
+    let runs = fixture.served(live).await;
+    let source = "try { await coral.providers.weather.getForecast({}); } catch (error) { return error.code; }";
+
+    // Start all five Runs concurrently on the shared warm executor so they
+    // park on their per-Workspace connection requests in parallel.
+    let mut pending = Vec::with_capacity(GateLoss::ALL.len());
+    for (index, loss) in GateLoss::ALL.into_iter().enumerate() {
+        let tool = fixture
+            .user_tool_at(
+                &format!("user:gate-loss-{index}"),
+                "Connection gate",
+                &server.uri(),
+            )
+            .await;
+        configure_caller_route(&fixture, &tool, &server.uri()).await;
+        let context = change(tool.user.clone(), 40, '4');
+        let accepted = runs
+            .start(&tool.principal, &tool.workspace_id, submission(source))
+            .await
+            .unwrap();
+        pending.push((loss, tool, context, accepted.run_id().clone()));
+    }
+
+    let mut waiting = Vec::with_capacity(pending.len());
+    for (loss, tool, context, run_id) in pending {
+        let request = wait_for_connection(&accounts, &tool).await;
+        let pending_revision = runs
+            .required_action_counts(&tool.principal, Some(&tool.workspace_id))
+            .await
+            .unwrap()
+            .connection_revision;
+        loss.apply_on(
+            &fixture,
+            &accounts,
+            &server.uri(),
+            &tool,
+            &context,
+            &request,
+        )
+        .await;
+        waiting.push((loss, tool, context, run_id, request, pending_revision));
+    }
+
+    for (loss, tool, context, run_id, request, pending_revision) in waiting {
+        let scope = &tool.workspace_id;
+        let terminal = wait_for_terminal(&runs, &tool.principal, scope, &run_id).await;
+        assert_final_code(&terminal, loss.code());
+
+        let events = retained_events(&runs, &tool.principal, scope, &run_id).await;
+        let started = events
+            .iter()
+            .filter(|event| matches!(event.kind(), RunEventKind::InvocationStarted { .. }))
+            .count();
+        let ended = events
+            .iter()
+            .filter(|event| matches!(event.kind(), RunEventKind::InvocationEnded { .. }))
+            .count();
+        assert_eq!(
+            (started, ended),
+            (1, 1),
+            "{loss:?} must settle the Invocation once without replay: {events:?}"
+        );
+
+        if matches!(loss, GateLoss::Authority) {
+            continue;
+        }
+
+        let after_revision = runs
+            .required_action_counts(&tool.principal, Some(scope))
+            .await
+            .unwrap()
+            .connection_revision;
+        assert_ne!(
+            after_revision, pending_revision,
+            "{loss:?} must advance connection_revision"
+        );
+
+        let settled = accounts
+            .get_connection_request(&context, scope, request.id)
+            .await
+            .unwrap();
+        let replayed = accounts
+            .decline_connection(&context, scope, request.id)
             .await
             .unwrap();
         assert_eq!(
-            accounts
-                .decline_connection(context, scope, waiting.request.id)
-                .await
-                .unwrap(),
-            ended,
-            "{loss:?}"
+            replayed, settled,
+            "{loss:?} replay via decline_connection must return the settled request unchanged"
         );
-        let events = accounts
-            .list_user_lifecycle_events(context, scope)
+
+        let lifecycle = accounts
+            .list_user_lifecycle_events(&context, scope)
             .await
             .unwrap();
-        let [event] = events
+        let matching: Vec<_> = lifecycle
             .iter()
-            .filter(|event| event.target_id() == waiting.request.id.to_string())
-            .collect::<Vec<_>>()[..]
-        else {
-            panic!("{loss:?}: one request terminal event, including replay")
-        };
+            .filter(|event| event.target_id() == request.id.to_string())
+            .collect();
+        assert_eq!(
+            matching.len(),
+            1,
+            "{loss:?} must record exactly one terminal lifecycle event even after replay: {matching:?}"
+        );
+        let event = matching.first().unwrap();
         assert_eq!(
             event.action(),
-            coral_provider::LifecycleAction::AccountConnectionCompleted
-        );
-        assert_eq!(event.changed_field_paths(), &["state"]);
-        let by_user = matches!(loss, GateLoss::Decline | GateLoss::Route);
-        assert_eq!(
-            event.actor(),
-            &if by_user {
-                coral_provider::LifecycleActor::User {
-                    user_id: context.actor().user_id().clone(),
-                    authority_source: coral_workspace::AuthoritySource::WorkspaceMembership,
-                }
-            } else {
-                coral_provider::LifecycleActor::Coral
-            },
+            coral_provider::LifecycleAction::AccountConnectionCompleted,
             "{loss:?}"
         );
-        assert_eq!(
-            event.outcome(),
-            if matches!(loss, GateLoss::Decline) {
-                assert_eq!(event.trace_id(), context.trace_id());
+        assert_eq!(event.changed_field_paths(), &["state"], "{loss:?}");
+
+        let expected_actor = match loss {
+            GateLoss::Decline | GateLoss::Route => coral_provider::LifecycleActor::User {
+                user_id: tool.user.user_id().clone(),
+                authority_source: coral_workspace::AuthoritySource::WorkspaceMembership,
+            },
+            GateLoss::Expiry | GateLoss::Disconnect => coral_provider::LifecycleActor::Coral,
+            GateLoss::Authority => unreachable!(),
+        };
+        assert_eq!(event.actor(), &expected_actor, "{loss:?}");
+
+        let expected_outcome = match loss {
+            GateLoss::Decline => {
+                assert_eq!(event.trace_id(), context.trace_id(), "{loss:?}");
                 coral_provider::LifecycleOutcome::Accepted
-            } else {
+            }
+            GateLoss::Expiry | GateLoss::Route | GateLoss::Disconnect => {
                 coral_provider::LifecycleOutcome::Failed
-            },
-            "{loss:?}"
+            }
+            GateLoss::Authority => unreachable!(),
+        };
+        assert_eq!(event.outcome(), expected_outcome, "{loss:?}");
+        assert!(
+            TraceId::parse(event.trace_id().as_str()).is_ok(),
+            "{loss:?} trace_id must be a valid W3C TraceId"
         );
-        TraceId::parse(event.trace_id().as_str()).expect("safe W3C trace correlation");
     }
+
+    assert!(
+        server.received_requests().await.unwrap().is_empty(),
+        "no gate loss may send an upstream request"
+    );
 }
 
 /// The loop arms a timer at each connection request's deadline when an
