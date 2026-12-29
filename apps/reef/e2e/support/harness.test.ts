@@ -935,6 +935,15 @@ test('Built-in Sign-in target configures mode = built-in without OIDC or SAML an
       { authenticated: true, saml: true, builtIn: true },
       /SAML and Built-in Sign-in cannot both be configured/,
     ],
+    [{ authenticated: false, scim: true }, /SCIM Provisioning requires an authenticated stack/],
+    [
+      { authenticated: true, builtIn: true, scim: { linkBy: 'external_id' as const } },
+      /SCIM linkBy cannot be set with Built-in Sign-in/,
+    ],
+    [
+      { authenticated: true, scim: true },
+      /SCIM Provisioning with an Identity Provider requires linkBy/,
+    ],
   ] as const) {
     await assert.rejects(
       startStack({ coralBinary: '/nonexistent', childEnv: {}, runDir: dir, ...options }),
@@ -1023,6 +1032,63 @@ process.exit(2)
       if (scenarioCase.expectInLogs) {
         assert.ok(coralLog.includes(scenarioCase.expectInLogs), 'coral.log missing redacted claim')
       }
+    })
+})
+
+test('SCIM Provisioning stack attaches test license, emits [auth.provisioning], and redacts E2E_SCIM_TOKEN', async (context) => {
+  const cases = [
+    {
+      name: 'built-in with allow_owner_invitations = false',
+      options: { builtIn: true, scim: { allowOwnerInvitations: false } },
+      expectedConfig:
+        /\[auth\.provisioning\]\nmode = 'scim'\ntoken_env = 'E2E_SCIM_TOKEN'\nallow_owner_invitations = false\n/,
+      forbidLinkBy: true,
+    },
+    {
+      name: 'OIDC with link_by and allow_owner_invitations = true',
+      options: { scim: { allowOwnerInvitations: true, linkBy: 'external_id' as const } },
+      expectedConfig:
+        /\[auth\.provisioning\]\nmode = 'scim'\ntoken_env = 'E2E_SCIM_TOKEN'\nallow_owner_invitations = true\nlink_by = 'external_id'\n/,
+      forbidLinkBy: false,
+    },
+  ]
+  for (const scenarioCase of cases)
+    await context.test(scenarioCase.name, async (scenario) => {
+      const dir = await mkdtemp(join(tmpdir(), 'reel-scim-stack-'))
+      scenario.after(() => rm(dir, { recursive: true, force: true }))
+      const coralBinary = join(dir, 'coral')
+      await writeFile(
+        coralBinary,
+        `#!${process.execPath}
+const { copyFileSync, writeFileSync } = require('node:fs')
+const { join } = require('node:path')
+copyFileSync(join(process.env.CORAL_CONFIG_DIR, 'config.toml'), ${JSON.stringify(join(dir, 'captured-config.toml'))})
+writeFileSync(${JSON.stringify(join(dir, 'captured-token'))}, process.env.E2E_SCIM_TOKEN ?? '')
+console.error('Error: leaked ' + process.env.E2E_SCIM_TOKEN)
+process.exit(2)
+`,
+        { mode: 0o755 },
+      )
+      const error = await startStack({
+        coralBinary,
+        childEnv: { PATH: process.env.PATH },
+        runDir: dir,
+        authenticated: true,
+        ...scenarioCase.options,
+      }).then(
+        () => assert.fail('stand-in stack should not reach readiness'),
+        (err: Error) => err,
+      )
+      const capturedConfig = await readFile(join(dir, 'captured-config.toml'), 'utf8')
+      assert.match(capturedConfig, /\[license\]\nkey = 'v4\.public\./)
+      assert.match(capturedConfig, scenarioCase.expectedConfig)
+      if (scenarioCase.forbidLinkBy) assert.doesNotMatch(capturedConfig, /link_by\s*=/)
+      const token = await readFile(join(dir, 'captured-token'), 'utf8')
+      assert.match(token, /^[A-Za-z0-9_-]{32,}$/)
+      const coralLog = await readFile(join(dir, 'coral.log'), 'utf8')
+      assert.ok(!coralLog.includes(token), 'coral.log leaked SCIM bearer token')
+      assert.ok(!error.message.includes(token), 'error message leaked SCIM bearer token')
+      assert.match(coralLog, /leaked \[redacted\]/)
     })
 })
 
