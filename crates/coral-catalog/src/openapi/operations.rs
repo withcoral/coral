@@ -56,7 +56,13 @@ pub(super) fn locate_operations(
             &child_pointer("#/paths", path),
             ReferenceObjectKind::PathItem,
         )?;
-        let path_server = if path_item.object.contains_key("servers") {
+        // A path whose every operation is a client helper yields no Tools, so its
+        // servers are not a declaration any Tool uses.
+        let has_tools = path_item
+            .object
+            .iter()
+            .any(|(name, value)| HttpMethod::parse(name).is_some() && !is_helper(value));
+        let path_server = if has_tools && path_item.object.contains_key("servers") {
             let pointer = child_pointer(&path_item.pointer, "servers");
             servers.insert(pointer.clone(), server_fields(&path_item.object));
             pointer
@@ -73,9 +79,7 @@ pub(super) fn locate_operations(
                     "an identifiable OpenAPI Operation is not an object",
                 )
             })?;
-            // `x-helper` marks a method of a vendor's API client, built from
-            // other operations; its path is not an endpoint the server serves.
-            if object.get("x-helper") == Some(&Value::Bool(true)) {
+            if is_helper(value) {
                 continue;
             }
             let key = tool_key(object, method, path)?;
@@ -119,6 +123,12 @@ pub(super) fn locate_operations(
         operations,
         servers,
     })
+}
+
+/// `x-helper` marks a method of a vendor's API client, built from other
+/// operations; its path is not an endpoint the server serves.
+fn is_helper(operation: &Value) -> bool {
+    operation.get("x-helper") == Some(&Value::Bool(true))
 }
 
 fn server_fields(object: &Map<String, Value>) -> Map<String, Value> {

@@ -49,6 +49,25 @@ fn configuration_metadata_does_not_build_the_tool_schema_graph() {
     );
 }
 
+#[test]
+fn servers_of_a_path_holding_only_client_helpers_are_not_offered() {
+    let document = OpenApiDocument::parse(
+        r#"{
+        "openapi":"3.0.3", "info":{"title":"Helpers","version":"1"},
+        "security":[], "servers":[{"url":"https://example.test"}],
+        "paths":{
+            "/data":{"get":{"operationId":"data","responses":{"200":{"description":"OK"}}}},
+            "/waitForTask":{"servers":[{"url":"https://helper.example.test"}],
+                "get":{"operationId":"waitForTask","x-helper":true,"responses":{"200":{"description":"OK"}}}}
+        }
+    }"#,
+    )
+    .unwrap();
+    let review = document.configuration_review().unwrap();
+    assert_eq!(review.servers.len(), 1);
+    assert_eq!(review.servers[0].tools, ["data"]);
+}
+
 /// One API key, in the field `key`, sent in `header`.
 fn one_header_key(header: &str) -> AuthenticationConfiguration {
     AuthenticationConfiguration::HeaderCredentials {
