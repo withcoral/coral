@@ -87,7 +87,9 @@ pub enum AuthorizationState {
     Pending,
     /// Host token exchange is underway.
     Exchanging,
-    /// The exact Account was connected.
+    /// Authorization completed: connected the exact Account (for a Provider
+    /// Account authorization) or sealed the provisional credential for
+    /// publication (for a Provider Setup authorization).
     Succeeded,
     /// Authorization failed safely.
     Failed,

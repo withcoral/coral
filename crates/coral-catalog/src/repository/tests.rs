@@ -897,14 +897,15 @@ async fn a_generation_without_its_tools(
 ) -> ProviderGenerationId {
     let generation = ProviderGenerationId::generate();
     let contract = prepared.credential_contract().to_storage().unwrap();
+    let parts = prepared.clone().into_parts();
     insert_generation(
         transaction,
         &generation,
         GenerationInput::Setup(input),
         &ProviderSetupInputDigest::of_setup_input(input),
         &contract,
-        prepared.schema_graph_json(),
-        prepared.typescript_view(),
+        &parts.schema_graph_json,
+        &parts.typescript_view,
         "tool-per-statement-fixture",
         UnixNanos::new(1),
     )

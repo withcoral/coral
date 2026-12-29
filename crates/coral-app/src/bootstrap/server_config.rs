@@ -381,7 +381,7 @@ impl DeploymentConfig {
     pub(crate) fn mcp_oauth_client_bootstrap(
         &self,
     ) -> coral_provider::account::ClientBootstrapPolicy {
-        self.outbound.mcp_oauth_client_bootstrap()
+        self.outbound.mcp_oauth_client_bootstrap
     }
 
     /// Whether Coral sends `Coral-Run-Id` and `Coral-Invocation-Id` on
@@ -710,10 +710,6 @@ struct OutboundSettings {
 }
 
 impl OutboundSettings {
-    const fn mcp_oauth_client_bootstrap(&self) -> coral_provider::account::ClientBootstrapPolicy {
-        self.mcp_oauth_client_bootstrap
-    }
-
     fn policy(
         &self,
         mut defaults: coral_outbound::DestinationPolicy,

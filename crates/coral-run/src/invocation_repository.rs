@@ -10,6 +10,23 @@ use crate::invocation_lifecycle::UnfinishedInvocation;
 use crate::required_actions_repository::NOTIFICATION_QUEUE;
 use crate::{CoralFailure, Error, InvocationId, InvocationResultKind, RunId};
 
+pub(crate) const fn status_as_storage_str(status: InvocationStatus) -> &'static str {
+    match status {
+        InvocationStatus::Pending => "pending",
+        InvocationStatus::Dispatching => "dispatching",
+        InvocationStatus::Ended => "ended",
+    }
+}
+
+pub(crate) fn status_from_storage_str(value: &str) -> Result<InvocationStatus, Error> {
+    match value {
+        "pending" => Ok(InvocationStatus::Pending),
+        "dispatching" => Ok(InvocationStatus::Dispatching),
+        "ended" => Ok(InvocationStatus::Ended),
+        _ => Err(Error::CorruptData("invalid Invocation state".into())),
+    }
+}
+
 #[derive(Iden)]
 enum ToolInvocations {
     Table,
@@ -95,7 +112,7 @@ pub(super) async fn insert_admission(
                 Expr::val(admitted.target.tool().key().as_str()),
                 Expr::val(&admitted.call_path),
                 Expr::val(&admitted.arguments_json),
-                Expr::val(InvocationStatus::Pending.as_storage_str()),
+                Expr::val(status_as_storage_str(InvocationStatus::Pending)),
                 Expr::val(admitted.admitted_at_unix_nanos),
                 Expr::val(
                     admitted
@@ -154,7 +171,7 @@ pub(super) async fn connection_requests_for_run(
                 .and_where(Expr::col(ToolInvocations::RunId).eq(run.id.to_string()))
                 .and_where(
                     Expr::col(ToolInvocations::State)
-                        .eq(InvocationStatus::Pending.as_storage_str()),
+                        .eq(status_as_storage_str(InvocationStatus::Pending)),
                 )
                 .and_where(Expr::col(ToolInvocations::AccountConnectionRequestId).is_not_null())
                 .order_by(ToolInvocations::AccountConnectionRequestId, Order::Asc)
@@ -213,7 +230,7 @@ pub(super) async fn attach_connection(
                 .and_where(Expr::col(ToolInvocations::Id).eq(invocation.to_string()))
                 .and_where(
                     Expr::col(ToolInvocations::State)
-                        .eq(InvocationStatus::Pending.as_storage_str()),
+                        .eq(status_as_storage_str(InvocationStatus::Pending)),
                 )
                 .and_where(Expr::col(ToolInvocations::AccountConnectionRequestId).is_null())
                 .to_owned(),
@@ -255,7 +272,7 @@ pub(super) async fn retain_credentials(
                 .and_where(Expr::col(ToolInvocations::Id).eq(invocation.to_string()))
                 .and_where(
                     Expr::col(ToolInvocations::State)
-                        .eq(InvocationStatus::Pending.as_storage_str()),
+                        .eq(status_as_storage_str(InvocationStatus::Pending)),
                 )
                 .and_where(Expr::col(ToolInvocations::AccountAuthorizationVersion).is_null())
                 .to_owned(),
@@ -317,7 +334,7 @@ pub(super) async fn mark_dispatch_started_batch(
         .values([
             (
                 ToolInvocations::State,
-                Expr::val(InvocationStatus::Dispatching.as_storage_str()),
+                Expr::val(status_as_storage_str(InvocationStatus::Dispatching)),
             ),
             (
                 ToolInvocations::DispatchStartedAtUnixNanos,
@@ -327,7 +344,9 @@ pub(super) async fn mark_dispatch_started_batch(
         .and_where(Expr::col(ToolInvocations::WorkspaceId).eq(workspace_id.to_string()))
         .and_where(Expr::col(ToolInvocations::RunId).eq(run_id.to_string()))
         .and_where(id_in())
-        .and_where(Expr::col(ToolInvocations::State).eq(InvocationStatus::Pending.as_storage_str()))
+        .and_where(
+            Expr::col(ToolInvocations::State).eq(status_as_storage_str(InvocationStatus::Pending)),
+        )
         .and_where(Expr::col(ToolInvocations::DispatchStartedAtUnixNanos).is_null())
         .to_owned();
     let changed = transaction.execute_change(statement).await?;
@@ -344,7 +363,7 @@ pub(super) async fn mark_dispatch_started_batch(
                 .and_where(id_in())
                 .and_where(
                     Expr::col(ToolInvocations::State)
-                        .eq(InvocationStatus::Dispatching.as_storage_str()),
+                        .eq(status_as_storage_str(InvocationStatus::Dispatching)),
                 )
                 .and_where(
                     Expr::col(ToolInvocations::DispatchStartedAtUnixNanos)
@@ -396,7 +415,7 @@ pub(super) async fn finish(
         .values([
             (
                 ToolInvocations::State,
-                Expr::val(InvocationStatus::Ended.as_storage_str()),
+                Expr::val(status_as_storage_str(InvocationStatus::Ended)),
             ),
             (
                 ToolInvocations::AccountConnectionRequestId,
@@ -418,7 +437,7 @@ pub(super) async fn finish(
         ])
         .and_where(Expr::col(ToolInvocations::WorkspaceId).eq(admitted.workspace_id.to_string()))
         .and_where(Expr::col(ToolInvocations::Id).eq(admitted.id.to_string()))
-        .and_where(Expr::col(ToolInvocations::State).eq(required_state.as_storage_str()))
+        .and_where(Expr::col(ToolInvocations::State).eq(status_as_storage_str(required_state)))
         .and_where(Expr::col(ToolInvocations::RunId).eq(admitted.run_id.to_string()))
         .to_owned();
     let ended = transaction.execute(statement).await? == 1;
@@ -448,7 +467,7 @@ pub(super) async fn end_pending_with_failure(
                 .values([
                     (
                         ToolInvocations::State,
-                        Expr::val(InvocationStatus::Ended.as_storage_str()),
+                        Expr::val(status_as_storage_str(InvocationStatus::Ended)),
                     ),
                     (ToolInvocations::EndedAtUnixNanos, Expr::val(now)),
                     (
@@ -466,7 +485,7 @@ pub(super) async fn end_pending_with_failure(
                 .and_where(Expr::col(ToolInvocations::Id).eq(invocation.to_string()))
                 .and_where(
                     Expr::col(ToolInvocations::State)
-                        .eq(InvocationStatus::Pending.as_storage_str()),
+                        .eq(status_as_storage_str(InvocationStatus::Pending)),
                 )
                 .to_owned(),
         )
@@ -611,7 +630,8 @@ pub(super) async fn completed_failure(
                 .and_where(Expr::col(ToolInvocations::WorkspaceId).eq(workspace.to_string()))
                 .and_where(Expr::col(ToolInvocations::Id).eq(invocation.to_string()))
                 .and_where(
-                    Expr::col(ToolInvocations::State).eq(InvocationStatus::Ended.as_storage_str()),
+                    Expr::col(ToolInvocations::State)
+                        .eq(status_as_storage_str(InvocationStatus::Ended)),
                 )
                 .and_where(
                     Expr::col(ToolInvocations::ResultKind)
@@ -753,7 +773,8 @@ pub(super) async fn nonterminal_for_run(
                 .and_where(Expr::col(ToolInvocations::WorkspaceId).eq(run.workspace_id.to_string()))
                 .and_where(Expr::col(ToolInvocations::RunId).eq(run.id.to_string()))
                 .and_where(
-                    Expr::col(ToolInvocations::State).ne(InvocationStatus::Ended.as_storage_str()),
+                    Expr::col(ToolInvocations::State)
+                        .ne(status_as_storage_str(InvocationStatus::Ended)),
                 )
                 .order_by(ToolInvocations::AdmittedAtUnixNanos, Order::Asc)
                 .order_by(ToolInvocations::Id, Order::Asc)
@@ -764,7 +785,7 @@ pub(super) async fn nonterminal_for_run(
         .map(|row| {
             Ok(UnfinishedInvocation {
                 id: invocation_id(&row.id)?,
-                state: InvocationStatus::from_storage_str(&row.state)?,
+                state: status_from_storage_str(&row.state)?,
                 generation: coral_catalog::ProviderGenerationId::parse(&row.provider_generation_id)
                     .map_err(coral_provider::Error::from)?,
                 tool: coral_catalog::ToolKey::parse(&row.tool_key)
@@ -789,7 +810,7 @@ pub(super) async fn end_for_termination(
         .values([
             (
                 ToolInvocations::State,
-                Expr::val(InvocationStatus::Ended.as_storage_str()),
+                Expr::val(status_as_storage_str(InvocationStatus::Ended)),
             ),
             (
                 ToolInvocations::AccountConnectionRequestId,
@@ -808,7 +829,7 @@ pub(super) async fn end_for_termination(
         ])
         .and_where(Expr::col(ToolInvocations::WorkspaceId).eq(run.workspace_id.to_string()))
         .and_where(Expr::col(ToolInvocations::Id).eq(invocation.id.to_string()))
-        .and_where(Expr::col(ToolInvocations::State).eq(invocation.state.as_storage_str()))
+        .and_where(Expr::col(ToolInvocations::State).eq(status_as_storage_str(invocation.state)))
         .to_owned();
     let ended = transaction.execute(statement).await? == 1;
     ring_if_left_pending(transaction, invocation.state, ended);
@@ -832,7 +853,7 @@ pub(super) async fn has_nonterminal_for_run(
         transaction,
         workspace_id,
         run_id,
-        Expr::col(ToolInvocations::State).ne(InvocationStatus::Ended.as_storage_str()),
+        Expr::col(ToolInvocations::State).ne(status_as_storage_str(InvocationStatus::Ended)),
     )
     .await
 }
@@ -872,7 +893,8 @@ pub(crate) async fn ended_by_result_kind(
                 .expr(Expr::col(ToolInvocations::Id).count())
                 .from(ToolInvocations::Table)
                 .and_where(
-                    Expr::col(ToolInvocations::State).eq(InvocationStatus::Ended.as_storage_str()),
+                    Expr::col(ToolInvocations::State)
+                        .eq(status_as_storage_str(InvocationStatus::Ended)),
                 )
                 .and_where(Expr::col(ToolInvocations::EndedAtUnixNanos).gte(start))
                 .and_where(Expr::col(ToolInvocations::EndedAtUnixNanos).lt(end))
@@ -1032,7 +1054,7 @@ pub(crate) async fn for_run_stream(
             stream_invocations(run)
                 .and_where(
                     state()
-                        .ne(InvocationStatus::Ended.as_storage_str())
+                        .ne(status_as_storage_str(InvocationStatus::Ended))
                         .or(opened_by(batches.next().unwrap_or_default())),
                 )
                 .to_owned(),
@@ -1042,7 +1064,7 @@ pub(crate) async fn for_run_stream(
         let ended: Vec<StreamInvocationRow> = transaction
             .fetch_all(
                 stream_invocations(run)
-                    .and_where(state().eq(InvocationStatus::Ended.as_storage_str()))
+                    .and_where(state().eq(status_as_storage_str(InvocationStatus::Ended)))
                     .and_where(opened_by(batch))
                     .to_owned(),
             )
@@ -1112,7 +1134,8 @@ pub(crate) async fn ended_performs<'a>(
                 .and_where(Expr::col(ToolInvocations::RunId).eq(run.id.to_string()))
                 .and_where(Expr::col(ToolInvocations::RequestNumber).is_not_null())
                 .and_where(
-                    Expr::col(ToolInvocations::State).eq(InvocationStatus::Ended.as_storage_str()),
+                    Expr::col(ToolInvocations::State)
+                        .eq(status_as_storage_str(InvocationStatus::Ended)),
                 )
                 .and_where(Expr::col(ToolInvocations::CallPath).is_in(performs))
                 .to_owned(),
@@ -1133,7 +1156,7 @@ fn request_number(stored: i64) -> Result<u64, Error> {
 impl StreamInvocationRow {
     fn decode(self) -> Result<StreamInvocation, Error> {
         let corrupt = |what: &str| Error::CorruptData(format!("Invocation has {what}"));
-        let state = InvocationStatus::from_storage_str(&self.state)?;
+        let state = status_from_storage_str(&self.state)?;
         let outcome = self
             .result_kind
             .as_deref()

@@ -291,9 +291,9 @@ async fn relevance_waits_for_the_index_while_listing_and_describe_do_not() {
     assert_eq!(tool.state(), RetrieverState::Partial);
     assert_eq!(
         (
-            tool.coverage().eligible_units(),
-            tool.coverage().searched_units(),
-            tool.coverage().failed_units(),
+            tool.coverage().eligible_units,
+            tool.coverage().searched_units,
+            tool.coverage().failed_units,
         ),
         (1, 0, 1)
     );
@@ -342,7 +342,7 @@ async fn relevance_waits_for_the_index_while_listing_and_describe_do_not() {
     assert_eq!(
         status(&list, EntityKind::ProviderTool)
             .coverage()
-            .returned_count(),
+            .returned_count,
         1,
         "the ranked window holds only the active Generation's Tool, not the stored superseded ones"
     );
@@ -889,7 +889,7 @@ async fn a_query_without_a_searchable_term_is_empty_even_while_entities_wait() {
             ] {
                 let status = status(&page, kind);
                 assert_eq!(status.state(), RetrieverState::Empty, "{query:?}: {kind:?}");
-                assert_eq!(status.coverage().failed_units(), 0, "{query:?}: {kind:?}");
+                assert_eq!(status.coverage().failed_units, 0, "{query:?}: {kind:?}");
             }
         }
     }
@@ -914,7 +914,7 @@ async fn a_query_of_the_largest_size_still_ranks_by_its_phrase_patterns() {
             EntityKind::SharedTool,
         ] {
             assert_eq!(
-                status(&page, kind).coverage().failed_units(),
+                status(&page, kind).coverage().failed_units,
                 0,
                 "{filler:?}: {kind:?}"
             );

@@ -673,20 +673,21 @@ pub(super) async fn publish_generation(
 ) -> Result<ProviderGenerationId, Error> {
     let generation_id = ProviderGenerationId::generate();
     let contract = prepared.credential_contract().to_storage()?;
+    let parts = prepared.into_parts();
     insert_generation(
         transaction,
         &generation_id,
         input,
         input_digest,
         &contract,
-        prepared.schema_graph_json(),
-        prepared.typescript_view(),
+        &parts.schema_graph_json,
+        &parts.typescript_view,
         materializer_version,
         created_at,
     )
     .await?;
-    insert_tools(transaction, &generation_id, prepared.tools()).await?;
-    insert_shared_types(transaction, &generation_id, prepared.shared_types()).await?;
+    insert_tools(transaction, &generation_id, &parts.tools).await?;
+    insert_shared_types(transaction, &generation_id, &parts.shared_types).await?;
     Ok(generation_id)
 }
 

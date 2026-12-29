@@ -57,7 +57,7 @@ fn missing_paths(lookup: &ExactLookup) -> Vec<&str> {
     lookup
         .missing()
         .iter()
-        .map(crate::MissingPath::call_path)
+        .map(|missing| missing.call_path.as_str())
         .collect()
 }
 
@@ -257,8 +257,8 @@ fn suggestions(lookup: &ExactLookup) -> Vec<(&str, Vec<&str>)> {
         .iter()
         .map(|missing| {
             (
-                missing.call_path(),
-                missing.suggestions().iter().map(String::as_str).collect(),
+                missing.call_path.as_str(),
+                missing.suggestions.iter().map(String::as_str).collect(),
             )
         })
         .collect()

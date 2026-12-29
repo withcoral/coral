@@ -253,6 +253,10 @@ impl StoredRequirement {
 }
 
 /// Safe state of one setup-scoped Authorization.
+///
+/// For a setup authorization, [`AuthorizationState::Succeeded`](super::AuthorizationState::Succeeded)
+/// means the provisional credential has been sealed; Provider publication
+/// happens in a subsequent step.
 pub use super::AuthorizationState as SetupAuthorizationState;
 
 /// What a ready Setup's authorization publishes once its credential settles.

@@ -314,6 +314,7 @@ pub(super) enum AuthenticationInput {
         token_url: String,
         scopes: Vec<String>,
         #[serde(default)]
+        #[schemars(description = "How scopes are joined in the request. Omit it for space.")]
         scope_format: ScopeFormat,
         #[serde(default, deserialize_with = "crate::builtin::present")]
         #[schemars(with = "DeviceClientInput")]
@@ -324,6 +325,7 @@ pub(super) enum AuthenticationInput {
         token_url: String,
         scopes: Vec<String>,
         #[serde(default)]
+        #[schemars(description = "How scopes are joined in the request. Omit it for space.")]
         scope_format: ScopeFormat,
         #[serde(default, deserialize_with = "crate::builtin::present")]
         #[schemars(with = "ClientInput")]
@@ -476,7 +478,7 @@ fn credential_source(
 #[serde(rename_all = "snake_case")]
 #[schemars(
     rename = "ScopeFormat",
-    description = "How scopes are joined in the request. Omit it for space."
+    description = "How scopes are joined in the request."
 )]
 pub(super) enum ScopeFormat {
     #[default]

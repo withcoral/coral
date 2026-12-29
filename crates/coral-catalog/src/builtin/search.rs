@@ -603,36 +603,6 @@ impl SearchRetrieverCoverage {
             has_more,
         }
     }
-
-    /// Returns the units the caller may search.
-    #[must_use]
-    pub const fn eligible_units(&self) -> u64 {
-        self.eligible_units
-    }
-
-    /// Returns the eligible units the retriever searched.
-    #[must_use]
-    pub const fn searched_units(&self) -> u64 {
-        self.searched_units
-    }
-
-    /// Returns the eligible units not yet indexed or failed.
-    #[must_use]
-    pub const fn failed_units(&self) -> u64 {
-        self.failed_units
-    }
-
-    /// Returns how many Search Entities the retriever returned.
-    #[must_use]
-    pub const fn returned_count(&self) -> u64 {
-        self.returned_count
-    }
-
-    /// Returns whether the retriever's window cut its ranking short.
-    #[must_use]
-    pub const fn has_more(&self) -> bool {
-        self.has_more
-    }
 }
 
 /// The exact descriptions of the Call Paths a lookup named, and the paths
@@ -666,30 +636,6 @@ pub struct MissingPath {
         description = "Up to 3 call paths you can call under the same root, nearest first."
     )]
     pub suggestions: Vec<String>,
-}
-
-impl MissingPath {
-    /// Builds one missing path with its nearest discoverable suggestions.
-    #[must_use]
-    pub const fn new(call_path: String, suggestions: Vec<String>) -> Self {
-        Self {
-            call_path,
-            suggestions,
-        }
-    }
-
-    /// The path as the caller wrote it.
-    #[must_use]
-    pub fn call_path(&self) -> &str {
-        &self.call_path
-    }
-
-    /// Up to three Call Paths of the same Call Root that the caller can
-    /// call, nearest first.
-    #[must_use]
-    pub fn suggestions(&self) -> &[String] {
-        &self.suggestions
-    }
 }
 
 /// One exact description: the callable's current contract, with the

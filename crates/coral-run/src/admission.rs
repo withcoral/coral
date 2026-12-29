@@ -842,12 +842,7 @@ async fn unknown_path_suggestions<'a>(
         Ok(coral_search::Discovery::Exact(lookup)) => lookup
             .missing()
             .iter()
-            .map(|missing| {
-                (
-                    missing.call_path().to_owned(),
-                    missing.suggestions().to_vec(),
-                )
-            })
+            .map(|missing| (missing.call_path.clone(), missing.suggestions.clone()))
             .collect(),
         Ok(coral_search::Discovery::Page(_)) | Err(_) => HashMap::new(),
     }

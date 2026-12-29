@@ -432,7 +432,8 @@ pub struct ListQuery<O, C> {
 /// Page, sort, and filter parameters for Organization Memberships.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OrganizationMembershipQuery {
-    /// Page, sort, and free-text query parameters.
+    /// Page, sort, and free-text query parameters (`query` matches member name
+    /// or email).
     pub page: ListQuery<MemberOrder, MemberCursor>,
     /// Normalized emails active in this Organization's upstream directory.
     /// Display evidence only. Never used to grant access or link identities.
@@ -462,13 +463,15 @@ impl OrganizationMembershipQuery {
 /// Page, sort, and filter parameters for Workspace Memberships.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceMembershipQuery {
-    /// Page, sort, and free-text query parameters.
+    /// Page, sort, and free-text query parameters (`query` matches member name
+    /// or email).
     pub page: ListQuery<MemberOrder, MemberCursor>,
     /// Optional Workspace role filter.
     pub role: Option<WorkspaceRole>,
 }
 
-/// Page, sort, and filter parameters for Workspace Owners.
+/// Page, sort, and filter parameters for Workspace Owners (`query` matches
+/// member name or email).
 pub type WorkspaceOwnerQuery = ListQuery<MemberOrder, MemberCursor>;
 
 /// How the Organization Workspaces list orders its rows.

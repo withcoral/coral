@@ -1758,15 +1758,23 @@ fn encode_sha256(digest: impl IntoIterator<Item = u8>) -> String {
     encoded
 }
 
+/// Owned publication fields extracted from [`PreparedProviderCatalog`] before
+/// a write transaction starts, so the in-memory [`SchemaGraph`] is dropped
+/// before the first SQL await.
+#[derive(Clone)]
+pub(crate) struct PreparedCatalogParts {
+    pub(crate) schema_graph_json: String,
+    pub(crate) typescript_view: String,
+    pub(crate) tools: Vec<MaterializedTool>,
+    pub(crate) shared_types: SharedTypes,
+}
+
 /// Fully prepared catalog package produced outside a write transaction.
 #[derive(Clone)]
 pub struct PreparedProviderCatalog {
     display_name: String,
     schema_graph: SchemaGraph,
-    schema_graph_json: String,
-    typescript_view: String,
-    tools: Vec<MaterializedTool>,
-    shared_types: SharedTypes,
+    parts: PreparedCatalogParts,
     configuration_json: Option<String>,
 }
 
@@ -1797,10 +1805,12 @@ impl PreparedProviderCatalog {
         Self {
             display_name,
             schema_graph,
-            schema_graph_json,
-            typescript_view,
-            tools,
-            shared_types,
+            parts: PreparedCatalogParts {
+                schema_graph_json,
+                typescript_view,
+                tools,
+                shared_types,
+            },
             configuration_json: None,
         }
     }
@@ -1816,10 +1826,12 @@ impl PreparedProviderCatalog {
         Self {
             display_name,
             schema_graph,
-            schema_graph_json,
-            typescript_view,
-            tools: Vec::new(),
-            shared_types: SharedTypes::default(),
+            parts: PreparedCatalogParts {
+                schema_graph_json,
+                typescript_view,
+                tools: Vec::new(),
+                shared_types: SharedTypes::default(),
+            },
             configuration_json: None,
         }
     }
@@ -1830,6 +1842,7 @@ impl PreparedProviderCatalog {
         // Most Tools share a server. Every Tool gets a copy of this
         // list, so collapse it once rather than once per Tool.
         let destinations = self
+            .parts
             .tools
             .iter()
             .filter(|tool| tool.availability() == ToolAvailability::Available)
@@ -1844,7 +1857,7 @@ impl PreparedProviderCatalog {
             .collect::<Vec<_>>();
         // Every Tool shares one contract, so bind it once and share the result.
         let mut bound = DerivedContracts::default();
-        for tool in &mut self.tools {
+        for tool in &mut self.parts.tools {
             if let ExecutionBinding::Http(binding) = &mut tool.execution_binding {
                 let slots = binding
                     .credential_slots()
@@ -1897,7 +1910,8 @@ impl PreparedProviderCatalog {
     /// Returns a catalog error if a retained recipe cannot be re-encoded.
     pub fn with_oauth_client(mut self, policy: &crate::OAuthClientPolicy) -> Result<Self, Error> {
         let mut stamped = DerivedContracts::default();
-        self.tools = self
+        self.parts.tools = self
+            .parts
             .tools
             .into_iter()
             .map(|tool| tool.with_oauth_client(policy, &mut stamped))
@@ -1908,7 +1922,8 @@ impl PreparedProviderCatalog {
     /// Returns the exact credential contract retained with the executable recipes.
     #[must_use]
     pub fn credential_contract(&self) -> crate::ProviderCredentialContract {
-        self.tools
+        self.parts
+            .tools
             .first()
             .and_then(|tool| match tool.execution_binding() {
                 ExecutionBinding::Http(binding) => binding
@@ -1924,45 +1939,40 @@ impl PreparedProviderCatalog {
     /// Returns every Tool in deterministic Tool-Key order.
     #[must_use]
     pub fn tools(&self) -> &[MaterializedTool] {
-        &self.tools
+        &self.parts.tools
     }
 
     /// Returns a Tool's complete self-contained declaration: its own
     /// declaration and every shared type it reaches.
     #[must_use]
     pub fn authoring_declaration(&self, tool: &MaterializedTool) -> String {
-        self.shared_types
+        self.parts
+            .shared_types
             .compose(&tool.typescript_declaration, &tool.type_references)
     }
 
     /// Returns current path assignments for regeneration carry-forward.
     #[must_use]
     pub fn tool_paths(&self) -> Vec<ToolPathAssignment> {
-        ToolPathAssignment::for_tools(&self.tools)
+        ToolPathAssignment::for_tools(&self.parts.tools)
     }
 
     /// Returns opaque equality evidence for canonical package reuse.
     #[must_use]
     pub fn fingerprint(&self) -> ProviderGenerationFingerprint {
         ProviderGenerationFingerprint::from_material(
-            &self.schema_graph_json,
-            &self.typescript_view,
-            &self.tools,
+            &self.parts.schema_graph_json,
+            &self.parts.typescript_view,
+            &self.parts.tools,
             self.configuration_json.as_deref(),
             &self.credential_contract(),
         )
     }
 
-    pub(crate) fn schema_graph_json(&self) -> &str {
-        &self.schema_graph_json
-    }
-
-    pub(crate) fn typescript_view(&self) -> &str {
-        &self.typescript_view
-    }
-
-    pub(crate) const fn shared_types(&self) -> &SharedTypes {
-        &self.shared_types
+    /// Moves out the persisted Generation fields and drops the in-memory
+    /// [`SchemaGraph`] before SQL writes await.
+    pub(crate) fn into_parts(self) -> PreparedCatalogParts {
+        self.parts
     }
 }
 

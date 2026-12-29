@@ -206,7 +206,9 @@ fn incomplete_context(workspace: SimpleExpr, run: SimpleExpr) -> SimpleExpr {
             .and_where(col("context_invocation", "run_id").eq(run))
             .and_where(
                 col("context_invocation", "state")
-                    .ne(InvocationStatus::Ended.as_storage_str())
+                    .ne(crate::invocation_repository::status_as_storage_str(
+                        InvocationStatus::Ended,
+                    ))
                     .or(col("context_invocation", "result_kind").eq("indeterminate")),
             )
             .to_owned(),
@@ -422,7 +424,7 @@ struct InvocationRow {
 }
 impl InvocationRow {
     fn decode(self) -> Result<InvocationSummary, Error> {
-        let state = InvocationStatus::from_storage_str(&self.state)?;
+        let state = crate::invocation_repository::status_from_storage_str(&self.state)?;
         Ok(InvocationSummary {
             context_impact_bytes: (state == InvocationStatus::Ended
                 && self.result_kind.as_deref() != Some("indeterminate"))

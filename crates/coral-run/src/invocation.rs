@@ -809,7 +809,7 @@ impl ToolInvoker {
             Ok(coral_search::Discovery::Exact(lookup)) => lookup
                 .missing()
                 .first()
-                .map_or_default(|missing| missing.suggestions().to_vec()),
+                .map_or_default(|missing| missing.suggestions.clone()),
             Ok(coral_search::Discovery::Page(_)) => Vec::new(),
             Err(_error) => {
                 tracing::warn!(
