@@ -219,7 +219,7 @@ async fn a_row_nobody_serves_fails_at_the_requesters_bound_and_is_gone() {
     let (_stream, mut sent) = open_busy(&server.streams);
 
     let request = tracing::info_span!("a request whose row nobody serves");
-    let call = compiling_under(request, &requester.compiler, Duration::from_secs(2));
+    let call = compiling_under(request, &requester.compiler, Duration::from_millis(250));
     rows_reach(&database.database(), 1).await;
     assert_eq!(
         call.await.unwrap(),
@@ -244,15 +244,15 @@ async fn a_row_nobody_serves_fails_at_the_requesters_bound_and_is_gone() {
 async fn a_row_served_whose_compile_runs_out_of_time_fails_as_timed_out_and_is_gone() {
     process_spans();
     let database = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
-    // The served compile ends a second early, so its timed-out answer is
+    // The served compile ends 250 ms early, so its timed-out answer is
     // read well before the requester gives up on the taker.
-    let (requester, [server]) = instances_answering(&database, Duration::from_secs(1)).await;
+    let (requester, [server]) = instances_answering(&database, Duration::from_millis(250)).await;
     // A Run Executor that a span could name, busy until the row waits.
     let (stream, mut sent) = server.streams.scripted(RUN_EXECUTOR, 0);
     fill_compile(&server.streams, stream);
 
     let request = tracing::info_span!("a request whose served row runs out of time");
-    let call = compiling_under(request, &requester.compiler, Duration::from_secs(3));
+    let call = compiling_under(request, &requester.compiler, Duration::from_millis(500));
     rows_reach(&database.database(), 1).await;
     server.streams.let_go(stream);
     let sent = tokio::time::timeout(Duration::from_secs(5), sent.recv()).await;

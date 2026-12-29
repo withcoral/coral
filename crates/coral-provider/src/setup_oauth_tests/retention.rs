@@ -667,6 +667,50 @@ async fn late_client_bootstrap_cannot_overwrite_a_newer_authorized_grant() {
     Box::pin(bootstrap_cannot_overwrite(true)).await;
 }
 
+async fn mount_late_register(
+    upstream: &OAuthMcp,
+    complete_newer: bool,
+) -> (
+    Arc<tokio::sync::Notify>,
+    Option<std::sync::mpsc::Sender<()>>,
+) {
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let registration_entered = entered.clone();
+    // `wiremock::MockServer` runs on a single-threaded runtime, so only the
+    // non-HTTP branch (`!complete_newer`) can block `respond_with` on a channel;
+    // when `complete_newer` also hits `upstream.server` (`/token`, `/mcp`), use
+    // a non-blocking async delay instead.
+    let (release_tx, release_rx) = if complete_newer {
+        (None, None)
+    } else {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        (Some(tx), Some(std::sync::Mutex::new(rx)))
+    };
+    Mock::given(method("POST"))
+        .and(path("/register"))
+        .respond_with(move |request: &Request| {
+            registration_entered.notify_one();
+            if let Some(rx) = &release_rx {
+                let _released = rx.lock().unwrap().recv();
+            }
+            let body: Value = request.body_json().unwrap();
+            let response = ResponseTemplate::new(201).set_body_json(json!({
+                "client_id": "late-client",
+                "token_endpoint_auth_method": "none",
+                "redirect_uris": body["redirect_uris"],
+            }));
+            if complete_newer {
+                response.set_delay(std::time::Duration::from_millis(250))
+            } else {
+                response
+            }
+        })
+        .with_priority(1)
+        .mount(&upstream.server)
+        .await;
+    (entered, release_tx)
+}
+
 async fn bootstrap_cannot_overwrite(complete_newer: bool) {
     let upstream = OAuthMcp::start().await;
     let harness = harness(None).await;
@@ -683,15 +727,7 @@ async fn bootstrap_cannot_overwrite(complete_newer: bool) {
         )
         .await
         .unwrap();
-    let entered = Arc::new(tokio::sync::Notify::new());
-    let registration_entered = entered.clone();
-    Mock::given(method("POST")).and(path("/register")).respond_with(move |request: &Request| {
-        registration_entered.notify_one();
-        let body: Value = request.body_json().unwrap();
-        ResponseTemplate::new(201).set_delay(std::time::Duration::from_secs(2)).set_body_json(json!({
-            "client_id": "late-client", "token_endpoint_auth_method": "none", "redirect_uris": body["redirect_uris"],
-        }))
-    }).with_priority(1).mount(&upstream.server).await;
+    let (entered, release_tx) = mount_late_register(&upstream, complete_newer).await;
     let old_module = harness.accounts.clone();
     let old_context = context.clone();
     let old_owner = owner.clone();
@@ -738,6 +774,9 @@ async fn bootstrap_cannot_overwrite(complete_newer: bool) {
     } else {
         newer
     };
+    if let Some(tx) = release_tx {
+        let _released = tx.send(());
+    }
     assert!(matches!(
         older.await.unwrap(),
         Err(Error::ProviderSetupNotApplicable)

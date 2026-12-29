@@ -1932,7 +1932,7 @@ async fn settled_approvals_follow_who_invoked_the_run() {
     decide(&owner_token, &agent_approved, "approve").await;
     f.settle(&agent, &run).await;
     // Nobody answers before the Run's timeout.
-    let run = start_as(&f, &member, call, 1_000).await;
+    let run = start_as(&f, &member, call, 250).await;
     let member_expired = pending_approval(&f, &member_token, &run).await;
     f.settle(&member, &run).await;
 
