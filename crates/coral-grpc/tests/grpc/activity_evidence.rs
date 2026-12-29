@@ -1187,157 +1187,6 @@ async fn required_actions_reject_an_unknown_kind() {
     assert_eq!(status.code(), tonic::Code::InvalidArgument);
 }
 
-/// A revision follows the set of one kind of pending request: every way a
-/// request joins or leaves that set moves it, including one request ending as
-/// another starts at the same count, and the other kind's stays put. A read with
-/// nothing pending changed moves neither. Expiry is proved where the owner's
-/// timer can be shortened, in `coral-run`'s approval tests.
-#[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one journey moves one set of pending requests through every way it changes"
-)]
-async fn required_action_revisions_follow_each_kinds_pending_set() {
-    use wire::activity_request_reference::Request::{AccountConnection, Approval};
-    let f = Fixture::new().await;
-    let server = MockServer::start().await;
-    let evidence = publish_http(&f, &server.uri()).await;
-    publish_individual(&f, &server.uri()).await;
-    let token = f.token(&f.member, "reef");
-    let mut client = f.activity();
-    let mut accounts = f.accounts();
-    let count = async || {
-        f.activity()
-            .count_required_actions(request(
-                wire::CountRequiredActionsRequest::default(),
-                &f.token(&f.member, "reef"),
-                "reef",
-            ))
-            .await
-            .unwrap()
-            .into_inner()
-    };
-    let requests = async |wanted: i64| {
-        wait_for_action_page(&f, 100, |page| page.action_count == wanted)
-            .await
-            .actions
-            .into_iter()
-            .map(|action| action.action.unwrap().request.unwrap().request.unwrap())
-            .collect::<Vec<_>>()
-    };
-    let approvals = async |wanted| -> Vec<String> {
-        requests(wanted)
-            .await
-            .into_iter()
-            .filter_map(|request| match request {
-                Approval(name) => Some(name),
-                AccountConnection(_) => None,
-            })
-            .collect()
-    };
-    let idle = count().await;
-    let (approval, connection) = (&idle.approval_revision, &idle.connection_revision);
-    assert_eq!(
-        (idle.action_count, count().await),
-        (0, idle.clone()),
-        "nothing pending changed"
-    );
-
-    // Created.
-    let first_run = start(&f, "await coral.providers.evidence.read({body: {}});").await;
-    let first = approvals(1).await;
-    let one = count().await;
-    assert_ne!(&one.approval_revision, approval);
-    assert_eq!(&one.connection_revision, connection);
-
-    // Activity that creates no request moves neither revision.
-    let unrelated = start(&f, "return 1;").await;
-    terminal(&f, &unrelated).await;
-    assert_eq!(count().await, one, "nothing pending changed");
-
-    // An ended Run closes its request, and another request of the same count starts.
-    let swap_run = start(&f, "await coral.providers.evidence.read({body: {}});").await;
-    approvals(2).await;
-    assert_ne!(count().await.approval_revision, one.approval_revision);
-    cancel(&f, &first_run).await;
-    assert_ne!(approvals(1).await, first);
-    let swapped = count().await;
-    assert_eq!(swapped.approval_count, one.approval_count);
-    assert_ne!(swapped.approval_revision, one.approval_revision);
-    assert_eq!(&swapped.connection_revision, connection);
-
-    // Decided, while a third request keeps the count level.
-    let [decided]: [String; 1] = approvals(1).await.try_into().unwrap();
-    let closing_run = start(&f, "await coral.providers.evidence.read({body: {}});").await;
-    approvals(2).await;
-    client
-        .decide_approval(request(
-            wire::DecideApprovalRequest {
-                name: decided,
-                decision: "approve".into(),
-                comment: None,
-            },
-            &token,
-            "reef",
-        ))
-        .await
-        .unwrap();
-    approvals(1).await;
-    let after_decision = count().await;
-    assert_eq!(after_decision.approval_count, swapped.approval_count);
-    assert_ne!(after_decision.approval_revision, swapped.approval_revision);
-    terminal(&f, &swap_run).await;
-
-    // Closed by a policy that no longer asks.
-    policy(&f, &evidence, coral_policy::ToolAccessState::Enabled).await;
-    requests(0).await;
-    let after_policy = count().await;
-    assert_ne!(
-        after_policy.approval_revision,
-        after_decision.approval_revision
-    );
-    terminal(&f, &closing_run).await;
-
-    // A connection request moves its own kind's revision alone.
-    let waiting = start(&f, "await coral.providers.personal.read({});").await;
-    let [AccountConnection(name)]: [_; 1] = requests(1).await.try_into().unwrap() else {
-        panic!("connection request")
-    };
-    let waiting_count = count().await;
-    assert_ne!(&waiting_count.connection_revision, connection);
-    assert_eq!(
-        waiting_count.approval_revision,
-        after_policy.approval_revision
-    );
-    let joining = start(&f, "await coral.providers.personal.read({});").await;
-    wait_invocation(&f, &joining, true).await;
-    assert_eq!(
-        count().await,
-        waiting_count,
-        "a second Run waits on the same request"
-    );
-    accounts
-        .resolve_account_connection_request(request(
-            wire::ResolveAccountConnectionRequestRequest {
-                name,
-                decision: Some(
-                    wire::resolve_account_connection_request_request::Decision::Decline(()),
-                ),
-            },
-            &token,
-            "reef",
-        ))
-        .await
-        .unwrap();
-    requests(0).await;
-    assert_ne!(
-        count().await.connection_revision,
-        waiting_count.connection_revision
-    );
-    terminal(&f, &waiting).await;
-    terminal(&f, &joining).await;
-}
-
 /// Browses the member's action queue until `ready` accepts a page. Actions appear asynchronously.
 async fn wait_for_action_page(
     f: &Fixture,
@@ -2876,5 +2725,171 @@ async fn activity_service_projects_sub_agent_turn_provenance_on_runs_and_interac
         root_run.sub_agent_turn,
         None,
         "standalone BrowseActivityRoots",
+    );
+}
+
+/// `coral-run` owns the full revision state machine (including policy-driven
+/// closure under fast test wakeups). This verifies the gRPC `CountRequiredActions`
+/// projection of `action_count`, `approval_count`, `approval_revision`, and
+/// `connection_revision`.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies CountRequiredActions projection over gRPC for idle, approvals, and account connections"
+)]
+async fn required_action_revisions_project_accurately_over_grpc() {
+    let f = Fixture::new().await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "ok": true })))
+        .mount(&server)
+        .await;
+    publish_http(&f, &server.uri()).await;
+    publish_individual(&f, &server.uri()).await;
+
+    let token = f.token(&f.member, "reef");
+    let mut client = f.activity();
+    let count = async |client: &mut wire::activity_service_client::ActivityServiceClient<_>| {
+        client
+            .count_required_actions(request(
+                wire::CountRequiredActionsRequest::default(),
+                &token,
+                "reef",
+            ))
+            .await
+            .unwrap()
+            .into_inner()
+    };
+
+    // Stable when idle and unchanged by an unrelated Run.
+    let idle1 = count(&mut client).await;
+    let idle2 = count(&mut client).await;
+    assert_eq!(idle1.action_count, 0);
+    assert_eq!(idle1.approval_revision, idle2.approval_revision);
+    assert_eq!(idle1.connection_revision, idle2.connection_revision);
+
+    let unrelated = start(&f, "return 1;").await;
+    terminal(&f, &unrelated).await;
+    let after_unrelated = count(&mut client).await;
+    assert_eq!(after_unrelated.approval_revision, idle1.approval_revision);
+    assert_eq!(
+        after_unrelated.connection_revision,
+        idle1.connection_revision
+    );
+
+    // Approval revisions: create, add second, swap via cancel, decide via approve.
+    let approval_src = "return await coral.providers.evidence.read({body: {}});";
+    let run1 = start(&f, approval_src).await;
+    wait_invocation(&f, &run1, true).await;
+    let after_a1 = count(&mut client).await;
+    assert_eq!(after_a1.action_count, 1);
+    assert_eq!(after_a1.approval_count, 1);
+    assert_ne!(after_a1.approval_revision, idle1.approval_revision);
+    assert_eq!(after_a1.connection_revision, idle1.connection_revision);
+
+    let run2 = start(&f, approval_src).await;
+    wait_invocation(&f, &run2, true).await;
+    let after_a2 = count(&mut client).await;
+    assert_eq!(after_a2.approval_count, 2);
+    assert_ne!(after_a2.approval_revision, after_a1.approval_revision);
+    assert_eq!(after_a2.connection_revision, idle1.connection_revision);
+
+    cancel(&f, &run1).await;
+    terminal(&f, &run1).await;
+    let after_swap = count(&mut client).await;
+    assert_eq!(after_swap.approval_count, 1);
+    assert_ne!(after_swap.approval_revision, after_a1.approval_revision);
+    assert_ne!(after_swap.approval_revision, after_a2.approval_revision);
+    assert_eq!(after_swap.connection_revision, idle1.connection_revision);
+
+    let approval_name = invocation(&f, &run2)
+        .await
+        .requests
+        .into_iter()
+        .find_map(|r| match r.request {
+            Some(wire::activity_request_reference::Request::Approval(name)) => Some(name),
+            _ => None,
+        })
+        .expect("run2 approval");
+    client
+        .decide_approval(request(
+            wire::DecideApprovalRequest {
+                name: approval_name,
+                decision: "approve".into(),
+                comment: None,
+            },
+            &token,
+            "reef",
+        ))
+        .await
+        .unwrap();
+    terminal(&f, &run2).await;
+    let after_decide = count(&mut client).await;
+    assert_eq!(after_decide.action_count, 0);
+    assert_eq!(after_decide.approval_count, 0);
+    assert_ne!(after_decide.approval_revision, after_swap.approval_revision);
+    assert_eq!(after_decide.connection_revision, idle1.connection_revision);
+
+    // Connection revisions: create, second Run sharing same request, decline.
+    let conn_src = "await coral.providers.personal.read({});";
+    let conn1 = start(&f, conn_src).await;
+    let page = wait_for_action_page(&f, 10, |p| p.action_count == 1).await;
+    let Some(wire::activity_request_reference::Request::AccountConnection(conn_name)) = page
+        .actions
+        .first()
+        .and_then(|a| a.action.as_ref())
+        .and_then(|a| a.request.as_ref())
+        .and_then(|r| r.request.clone())
+    else {
+        panic!("expected account connection request")
+    };
+    let after_conn_first = count(&mut client).await;
+    assert_eq!(after_conn_first.action_count, 1);
+    assert_eq!(
+        after_conn_first.approval_revision,
+        after_decide.approval_revision
+    );
+    assert_ne!(
+        after_conn_first.connection_revision,
+        idle1.connection_revision
+    );
+
+    let conn2 = start(&f, conn_src).await;
+    wait_invocation(&f, &conn2, true).await;
+    let after_conn_shared = count(&mut client).await;
+    assert_eq!(after_conn_shared.action_count, 1);
+    assert_eq!(
+        after_conn_shared.approval_revision,
+        after_conn_first.approval_revision
+    );
+    assert_eq!(
+        after_conn_shared.connection_revision,
+        after_conn_first.connection_revision
+    );
+
+    f.accounts()
+        .resolve_account_connection_request(request(
+            wire::ResolveAccountConnectionRequestRequest {
+                name: conn_name,
+                decision: Some(
+                    wire::resolve_account_connection_request_request::Decision::Decline(()),
+                ),
+            },
+            &token,
+            "reef",
+        ))
+        .await
+        .unwrap();
+    terminal(&f, &conn1).await;
+    terminal(&f, &conn2).await;
+    let after_decline = count(&mut client).await;
+    assert_eq!(after_decline.action_count, 0);
+    assert_eq!(
+        after_decline.approval_revision,
+        after_decide.approval_revision
+    );
+    assert_ne!(
+        after_decline.connection_revision,
+        after_conn_first.connection_revision
     );
 }

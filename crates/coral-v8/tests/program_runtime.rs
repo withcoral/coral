@@ -3097,14 +3097,25 @@ fn run_linked_with_recording_host(
     source: &str,
     linked_tools: &[LinkedToolSource],
 ) -> (Option<String>, Arc<RecordingHost>) {
-    let program = ProgramCompiler::new(IsolateLimits::default(), CompilerRole::Run)
-        .expect("start compiler")
+    let compiler =
+        ProgramCompiler::new(IsolateLimits::default(), CompilerRole::Run).expect("start compiler");
+    let executor = ProgramExecutor::new(IsolateLimits::default());
+    run_linked_on(&compiler, &executor, source, linked_tools)
+}
+
+fn run_linked_on(
+    compiler: &ProgramCompiler,
+    executor: &ProgramExecutor,
+    source: &str,
+    linked_tools: &[LinkedToolSource],
+) -> (Option<String>, Arc<RecordingHost>) {
+    let program = compiler
         .compile_linked(compilation_deadline(), source, linked_tools)
         .expect("compile output probe");
     let host = RecordingHost::new(
         coral_value::ValueLimits::new(1024, HOST_BYTES, 1024, 1024).expect("limits"),
     );
-    let output = ProgramExecutor::new(IsolateLimits::default())
+    let output = executor
         .execute_with_host(&program, host.clone())
         .expect("execute output probe");
     (output.final_value_json().map(str::to_string), host)
@@ -3153,23 +3164,23 @@ fn in_private_tool(path: &str, line: u32, column: u32) -> Option<AuthoredLocatio
 #[test]
 #[expect(
     clippy::too_many_lines,
-    reason = "one table of every call-site shape the location rule covers"
+    reason = "one shared compiler and executor verify all authored call-site shapes and terminators"
 )]
 fn host_calls_carry_the_authored_location_of_each_call() {
-    let helpers = linked_source(
-        &["debug", "fetch"],
-        "console.info(\"linked\");\n\nexport default async function fetch({ id }: { id: number }) {\n    return coral.providers.demo.getItem({ id });\n}",
-    );
-    // (Program, Private Tools, every host call in arrival order)
-    #[expect(clippy::type_complexity, reason = "one readable table of cases")]
-    let cases: Vec<(
-        &str,
+    type LocationCase<'a> = (
+        &'a str,
+        &'a str,
         Vec<LinkedToolSource>,
-        Vec<(&str, Option<AuthoredLocation>)>,
-    )> = vec![
-        // One call per line: the column is the called name, after type syntax
-        // that TypeScript removes.
+        Vec<(&'a str, Option<AuthoredLocation>)>,
+    );
+    let compiler =
+        ProgramCompiler::new(IsolateLimits::default(), CompilerRole::Run).expect("start compiler");
+    let executor = ProgramExecutor::new(IsolateLimits::default());
+
+    let cases: Vec<LocationCase<'_>> = vec![
+        // 1.1 Program-only call sites
         (
+            "stripped TS types and mixed calls",
             "const label: string = \"x\";\nawait coral.emit({ label });\nconsole.warn(label);\nawait coral.providers.demo.getItem({});",
             vec![],
             vec![
@@ -3178,15 +3189,14 @@ fn host_calls_carry_the_authored_location_of_each_call() {
                 ("invoke", at(4, 28)),
             ],
         ),
-        // The same call site in a loop records the same location each time.
         (
+            "repeated call in loop",
             "for (let index: number = 0; index < 3; index += 1) {\n    console.log(index);\n}",
             vec![],
             vec![("log", at(2, 13)), ("log", at(2, 13)), ("log", at(2, 13))],
         ),
-        // Parallel calls through a helper record the helper's call site, and
-        // each Promise.all member keeps its own invocation.
         (
+            "parallel helper calls and same-line sequential calls",
             "async function one(id: number): Promise<unknown> {\n    return coral.providers.demo.getItem({ id });\n}\nawait Promise.all([one(1), one(2)]);\nawait coral.providers.demo.getItem({}); await coral.providers.demo.getItem({});",
             vec![],
             vec![
@@ -3196,32 +3206,77 @@ fn host_calls_carry_the_authored_location_of_each_call() {
                 ("invoke", at(5, 68)),
             ],
         ),
-        // After an await, the continuation keeps its own call site.
         (
+            "continuation after await",
             "await Promise.resolve();\n  coral.emit(1);",
             vec![],
             vec![("emit", at(2, 9))],
         ),
-        // UTF-16 code units: the astral character before the call counts as two.
         (
+            "UTF-16 astral character column counting",
             "const s = \"\u{1F600}\"; console.log(s);",
             vec![],
             vec![("log", at(1, 25))],
         ),
-        // A call inside a Private Tool names that Private Tool's source,
-        // including its top-level initialization before the Program body.
         (
+            "binding passed to builtin forEach",
+            "\n[1].forEach(console.log);",
+            vec![],
+            vec![("log", at(2, 5))],
+        ),
+        (
+            "binding called with no authored frame on stack",
+            "await Promise.resolve(\"x\").then(console.log);\nawait Promise.resolve(2).then(coral.emit);",
+            vec![],
+            vec![("log", None), ("emit", None)],
+        ),
+        // 1.2 ECMAScript line terminators in Programs
+        (
+            "CRLF counts as one line break",
+            "console.log(1);\r\nconsole.log(2);",
+            vec![],
+            vec![("log", at(1, 9)), ("log", at(2, 9))],
+        ),
+        (
+            "lone CR ends a line",
+            "console.log(1);\rconsole.log(2);",
+            vec![],
+            vec![("log", at(1, 9)), ("log", at(2, 9))],
+        ),
+        (
+            "LS and PS end lines",
+            "console.log(1);\u{2028}console.log(2);\u{2029}console.log(3);",
+            vec![],
+            vec![("log", at(1, 9)), ("log", at(2, 9)), ("log", at(3, 9))],
+        ),
+        (
+            "LS inside string literal ends a line",
+            "const s = \"a\u{2028}b\"; console.log(s);\nconsole.log(s);",
+            vec![],
+            vec![("log", at(2, 13)), ("log", at(3, 9))],
+        ),
+        (
+            "trailing CR at end of Program",
+            "console.debug(1); console.error(2);\r",
+            vec![],
+            vec![("log", at(1, 9)), ("log", at(1, 27))],
+        ),
+        // 1.3 Private Tools and Shared Tools
+        (
+            "Private Tool top-level init and body invoke",
             "\nawait coral.private.debug.fetch({ id: 7 });",
-            vec![helpers],
+            vec![linked_source(
+                &["debug", "fetch"],
+                "console.info(\"linked\");\n\nexport default async function fetch({ id }: { id: number }) {\n    return coral.providers.demo.getItem({ id });\n}",
+            )],
             vec![
                 ("log", in_private_tool("debug.fetch", 1, 9)),
                 ("perform", at(2, 27)),
                 ("invoke", in_private_tool("debug.fetch", 4, 33)),
             ],
         ),
-        // A call inside a Shared Tool names that Shared Tool's source, never
-        // the caller's.
         (
+            "Shared Tool body invoke",
             "\nawait coral.shared.mail.remind({ id: 7 });",
             vec![shared_source(
                 &["mail", "remind"],
@@ -3232,36 +3287,13 @@ fn host_calls_carry_the_authored_location_of_each_call() {
                 ("invoke", in_shared_tool("mail.remind", 2, 33)),
             ],
         ),
-        // Lines follow ECMAScript line terminators: CRLF counts once, and a lone
-        // CR, U+2028 or U+2029 ends a line, even inside a string literal.
         (
-            "console.log(1);\r\nconsole.log(2);",
-            vec![],
-            vec![("log", at(1, 9)), ("log", at(2, 9))],
-        ),
-        (
-            "console.log(1);\rconsole.log(2);",
-            vec![],
-            vec![("log", at(1, 9)), ("log", at(2, 9))],
-        ),
-        (
-            "console.log(1);\u{2028}console.log(2);\u{2029}console.log(3);",
-            vec![],
-            vec![("log", at(1, 9)), ("log", at(2, 9)), ("log", at(3, 9))],
-        ),
-        (
-            "const s = \"a\u{2028}b\"; console.log(s);\nconsole.log(s);",
-            vec![],
-            vec![("log", at(2, 13)), ("log", at(3, 9))],
-        ),
-        (
+            "mixed CRLF, CR, and PS in Program and Private Tool",
             "coral.private.debug.mixed();\r\nconsole.log(0);",
             vec![linked_source(
                 &["debug", "mixed"],
                 "console.info(1);\rexport default function mixed() {\r\n    console.warn(\"a\u{2029}b\");\r}",
             )],
-            // The body runs once the call is permitted, after the Program's
-            // next line.
             vec![
                 ("log", in_private_tool("debug.mixed", 1, 9)),
                 ("perform", at(1, 21)),
@@ -3269,10 +3301,8 @@ fn host_calls_carry_the_authored_location_of_each_call() {
                 ("log", in_private_tool("debug.mixed", 3, 13)),
             ],
         ),
-        // Private Tool lines follow the same terminators. A private line the
-        // linker writes after a lone CR, U+2028 or U+2029 adds no line of its own
-        // to the authored count.
         (
+            "lone CR, LS, and PS in Private Tool",
             "coral.private.terminators.lone()",
             vec![linked_source(
                 &["terminators", "lone"],
@@ -3285,6 +3315,7 @@ fn host_calls_carry_the_authored_location_of_each_call() {
             ],
         ),
         (
+            "export clause with LS, PS, and CR",
             "coral.private.terminators.clause()",
             vec![linked_source(
                 &["terminators", "clause"],
@@ -3296,20 +3327,8 @@ fn host_calls_carry_the_authored_location_of_each_call() {
                 ("log", in_private_tool("terminators.clause", 4, 27)),
             ],
         ),
-        // A trailing CR ends the last authored line; nothing maps past it.
         (
-            "console.debug(1); console.error(2);\r",
-            vec![],
-            vec![("log", at(1, 9)), ("log", at(1, 27))],
-        ),
-        // A binding passed to a builtin records the authored call into the builtin.
-        (
-            "\n[1].forEach(console.log);",
-            vec![],
-            vec![("log", at(2, 5))],
-        ),
-        // Calls inside Private Tool source without semicolons keep their lines.
-        (
+            "semicolon-free async arrow Private Tool",
             "await coral.private.locations.notify()",
             vec![linked_source(
                 &["locations", "notify"],
@@ -3322,6 +3341,7 @@ fn host_calls_carry_the_authored_location_of_each_call() {
             ],
         ),
         (
+            "named function and double semicolon",
             "coral.private.locations.named()",
             vec![linked_source(
                 &["locations", "named"],
@@ -3334,6 +3354,7 @@ fn host_calls_carry_the_authored_location_of_each_call() {
             ],
         ),
         (
+            "multiple Private Tools: implicit arrow, comments, class",
             "coral.private.locations.implicit(); coral.private.locations.guarded({ flag: true }); coral.private.locations.boxed()",
             vec![
                 linked_source(
@@ -3358,9 +3379,8 @@ fn host_calls_carry_the_authored_location_of_each_call() {
                 ("log", in_private_tool("locations.boxed", 5, 32)),
             ],
         ),
-        // A template or regular expression earlier on the line cannot shift a
-        // later call's column.
         (
+            "template literal, regex, and leading semicolon",
             "coral.private.locations.lexical()",
             vec![linked_source(
                 &["locations", "lexical"],
@@ -3375,6 +3395,7 @@ fn host_calls_carry_the_authored_location_of_each_call() {
             ],
         ),
         (
+            "JSDoc comment, template, and regex",
             "coral.private.locations.documented({ value: `${1}` })",
             vec![linked_source(
                 &["locations", "documented"],
@@ -3385,9 +3406,8 @@ fn host_calls_carry_the_authored_location_of_each_call() {
                 ("log", in_private_tool("locations.documented", 3, 11)),
             ],
         ),
-        // A trailing comma later in a Private Tool statement leaves every
-        // earlier call in it mapped.
         (
+            "trailing comma in call",
             "coral.private.locations.reprinted()",
             vec![linked_source(
                 &["locations", "reprinted"],
@@ -3398,132 +3418,90 @@ fn host_calls_carry_the_authored_location_of_each_call() {
                 ("log", in_private_tool("locations.reprinted", 2, 11)),
             ],
         ),
-        // Export syntax spread over lines and comments leaves later lines in place.
         (
-            "coral.private.locations.multiline()",
-            vec![linked_source(
-                &["locations", "multiline"],
-                "export /* keyword */ default\n  // the function\n  async () => {\n    console.log('multiline')\n  }",
-            )],
+            "grouped export, generator, shebang, hygiene, CRLF template, and parallel Private Tools",
+            "await coral.private.locations.multiline();\n\
+             await coral.private.locations.generated();\n\
+             await coral.private.locations.initialized();\n\
+             await coral.private.locations.clause();\n\
+             await coral.private.locations.shebang();\n\
+             await coral.private.locations.hygiene();\n\
+             await coral.private.locations.agen();\n\
+             await coral.private.locations.removals();\n\
+             await coral.private.locations.template();\n\
+             await coral.private.locations.parallel();",
             vec![
-                ("perform", at(1, 25)),
-                ("log", in_private_tool("locations.multiline", 4, 13)),
+                linked_source(
+                    &["locations", "multiline"],
+                    "export /* keyword */ default\n  // the function\n  async () => {\n    console.log('multiline')\n  }",
+                ),
+                linked_source(
+                    &["locations", "generated"],
+                    "function* gen() { console.log('gen'); yield 1 }\nexport default () => gen().next().value",
+                ),
+                linked_source(
+                    &["locations", "initialized"],
+                    "export default (console.log('init'), () => {})",
+                ),
+                linked_source(
+                    &["locations", "clause"],
+                    "console.info('first')\nexport {}\n(() => console.log('second'))()\nconst clause = () => {}\nexport { clause as default }",
+                ),
+                linked_source(
+                    &["locations", "shebang"],
+                    "#!/usr/bin/env coral\n'use strict'\nexport default () => console.log('shebang')",
+                ),
+                linked_source(
+                    &["locations", "hygiene"],
+                    "const \\u005f_coralLinkedToolDefaultExport_1 = 1\nexport default () => console.log(__coralLinkedToolDefaultExport_1)",
+                ),
+                linked_source(
+                    &["locations", "agen"],
+                    "async function* gen() { console.log('agen'); yield 1 }\nexport default async () => (await gen().next()).value",
+                ),
+                linked_source(
+                    &["locations", "removals"],
+                    "const one = () => console.log('one'); export {}; export { one as default }; console.info('tail')",
+                ),
+                linked_source(
+                    &["locations", "template"],
+                    "export default () => {\r\n  const s = `\u{1F600}\r\n${1}`; console.log(s)\r\n}",
+                ),
+                linked_source(
+                    &["locations", "parallel"],
+                    "export default async () => {\n  for (const id of [1, 2]) console.log(id)\n  await Promise.all([coral.providers.demo.getItem({}), coral.providers.demo.getItem({})])\n}",
+                ),
             ],
-        ),
-        (
-            "coral.private.locations.generated()",
-            vec![linked_source(
-                &["locations", "generated"],
-                "function* gen() { console.log('gen'); yield 1 }\nexport default () => gen().next().value",
-            )],
-            vec![
-                ("perform", at(1, 25)),
-                ("log", in_private_tool("locations.generated", 1, 27)),
-            ],
-        ),
-        // A call inside the default expression itself keeps its column.
-        (
-            "coral.private.locations.initialized()",
-            vec![linked_source(
-                &["locations", "initialized"],
-                "export default (console.log('init'), () => {})",
-            )],
             vec![
                 ("log", in_private_tool("locations.initialized", 1, 25)),
-                ("perform", at(1, 25)),
-            ],
-        ),
-        // A removed export clause still ends the statement before it.
-        (
-            "coral.private.locations.clause()",
-            vec![linked_source(
-                &["locations", "clause"],
-                "console.info('first')\nexport {}\n(() => console.log('second'))()\nconst clause = () => {}\nexport { clause as default }",
-            )],
-            vec![
                 ("log", in_private_tool("locations.clause", 1, 9)),
                 ("log", in_private_tool("locations.clause", 3, 16)),
-                ("perform", at(1, 25)),
-            ],
-        ),
-        (
-            "coral.private.locations.shebang()",
-            vec![linked_source(
-                &["locations", "shebang"],
-                "#!/usr/bin/env coral\n'use strict'\nexport default () => console.log('shebang')",
-            )],
-            vec![
-                ("perform", at(1, 25)),
-                ("log", in_private_tool("locations.shebang", 3, 30)),
-            ],
-        ),
-        // The private default name cannot collide with an authored binding,
-        // even one spelled with an escape.
-        (
-            "coral.private.locations.hygiene()",
-            vec![linked_source(
-                &["locations", "hygiene"],
-                "const \\u005f_coralLinkedToolDefaultExport_1 = 1\nexport default () => console.log(__coralLinkedToolDefaultExport_1)",
-            )],
-            vec![
-                ("perform", at(1, 25)),
-                ("log", in_private_tool("locations.hygiene", 2, 30)),
-            ],
-        ),
-        (
-            "await coral.private.locations.agen()",
-            vec![linked_source(
-                &["locations", "agen"],
-                "async function* gen() { console.log('agen'); yield 1 }\nexport default async () => (await gen().next()).value",
-            )],
-            vec![
-                ("perform", at(1, 31)),
-                ("log", in_private_tool("locations.agen", 1, 33)),
-            ],
-        ),
-        // Several export removals on one line keep the rest of the line in place.
-        (
-            "coral.private.locations.removals()",
-            vec![linked_source(
-                &["locations", "removals"],
-                "const one = () => console.log('one'); export {}; export { one as default }; console.info('tail')",
-            )],
-            vec![
                 ("log", in_private_tool("locations.removals", 1, 85)),
-                ("perform", at(1, 25)),
-                ("log", in_private_tool("locations.removals", 1, 27)),
-            ],
-        ),
-        (
-            "coral.private.locations.template()",
-            vec![linked_source(
-                &["locations", "template"],
-                "export default () => {\r\n  const s = `\u{1F600}\r\n${1}`; console.log(s)\r\n}",
-            )],
-            vec![
-                ("perform", at(1, 25)),
-                ("log", in_private_tool("locations.template", 3, 16)),
-            ],
-        ),
-        // Repeated and parallel calls inside a Private Tool keep their own
-        // call sites.
-        (
-            "await coral.private.locations.parallel()",
-            vec![linked_source(
-                &["locations", "parallel"],
-                "export default async () => {\n  for (const id of [1, 2]) console.log(id)\n  await Promise.all([coral.providers.demo.getItem({}), coral.providers.demo.getItem({})])\n}",
-            )],
-            vec![
                 ("perform", at(1, 31)),
+                ("log", in_private_tool("locations.multiline", 4, 13)),
+                ("perform", at(2, 31)),
+                ("log", in_private_tool("locations.generated", 1, 27)),
+                ("perform", at(3, 31)),
+                ("perform", at(4, 31)),
+                ("perform", at(5, 31)),
+                ("log", in_private_tool("locations.shebang", 3, 30)),
+                ("perform", at(6, 31)),
+                ("log", in_private_tool("locations.hygiene", 2, 30)),
+                ("perform", at(7, 31)),
+                ("log", in_private_tool("locations.agen", 1, 33)),
+                ("perform", at(8, 31)),
+                ("log", in_private_tool("locations.removals", 1, 27)),
+                ("perform", at(9, 31)),
+                ("log", in_private_tool("locations.template", 3, 16)),
+                ("perform", at(10, 31)),
                 ("log", in_private_tool("locations.parallel", 2, 36)),
                 ("log", in_private_tool("locations.parallel", 2, 36)),
                 ("invoke", in_private_tool("locations.parallel", 3, 43)),
                 ("invoke", in_private_tool("locations.parallel", 3, 77)),
             ],
         ),
-        // A call before an inline export that needs private source on the same
-        // line keeps its UTF-16 column.
         (
+            "inline and anonymous default exports with astral characters",
             "coral.private.locations.inline(); coral.private.locations.anonymous()",
             vec![
                 linked_source(
@@ -3542,23 +3520,13 @@ fn host_calls_carry_the_authored_location_of_each_call() {
                 ("perform", at(1, 59)),
             ],
         ),
-        // A binding called with no authored frame on the stack has no location.
-        (
-            "await Promise.resolve(\"x\").then(console.log);\nawait Promise.resolve(2).then(coral.emit);",
-            vec![],
-            vec![("log", None), ("emit", None)],
-        ),
     ];
-    let mismatches = cases
-        .into_iter()
-        .filter_map(|(source, functions, expected)| {
-            let (_, host) = run_linked_with_recording_host(source, &functions);
-            let locations = host.locations.lock().expect("locations").clone();
-            (locations != expected)
-                .then(|| format!("{source:?}\n  got {locations:?}\n want {expected:?}"))
-        })
-        .collect::<Vec<_>>();
-    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+
+    for (name, source, linked_tools, expected) in cases {
+        let (_, host) = run_linked_on(&compiler, &executor, source, &linked_tools);
+        let actual = host.locations.lock().expect("recorded locations").clone();
+        assert_eq!(actual, expected, "call-site locations for {name}");
+    }
 }
 
 #[test]

@@ -25,6 +25,7 @@ type StartupResult = Result<Arc<InProcessCompiler>, CompileError>;
 /// discards an in-flight V8 startup or boots a second compiler isolate.
 pub struct LazyTestCompiler {
     limits: IsolateLimits,
+    disk_cache: bool,
     compiler: OnceLock<watch::Receiver<Option<StartupResult>>>,
     #[cfg(test)]
     before_start: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -49,6 +50,7 @@ impl LazyTestCompiler {
     pub const fn with_limits(limits: IsolateLimits) -> Self {
         Self {
             limits,
+            disk_cache: false,
             compiler: OnceLock::new(),
             #[cfg(test)]
             before_start: None,
@@ -56,17 +58,32 @@ impl LazyTestCompiler {
     }
 
     /// Returns a shared [`CompilerClient`] handle over a new
-    /// [`LazyTestCompiler`] with [`IsolateLimits::defaults`].
+    /// [`LazyTestCompiler`] with [`IsolateLimits::defaults`] and the
+    /// cross-process disk compilation cache enabled.
     #[must_use]
     pub fn client() -> Arc<dyn CompilerClient> {
-        Arc::new(Self::new())
+        Self::client_with_limits(IsolateLimits::defaults())
     }
 
     /// Returns a shared [`CompilerClient`] handle over a new
     /// [`LazyTestCompiler`] governed by `limits`.
+    ///
+    /// Default limits enable the cross-process disk compilation cache so
+    /// tests whose subject is not the compiler skip booting a fresh V8
+    /// compiler isolate on cache hits. Custom limits always run V8 directly.
     #[must_use]
     pub fn client_with_limits(limits: IsolateLimits) -> Arc<dyn CompilerClient> {
-        Arc::new(Self::with_limits(limits))
+        Arc::new(Self {
+            limits,
+            disk_cache: limits == IsolateLimits::defaults(),
+            compiler: OnceLock::new(),
+            #[cfg(test)]
+            before_start: None,
+        })
+    }
+
+    fn uses_disk_cache(&self, time_left: Duration) -> bool {
+        self.disk_cache && time_left >= super::cache::MIN_CACHED_TIME_LEFT
     }
 
     /// Returns whether a compilation request has started the underlying
@@ -138,11 +155,19 @@ impl CompilerClient for LazyTestCompiler {
         time_left: Duration,
         sources: &[AnalyzedSource],
     ) -> Result<Vec<SourceReferences>, AnalysisError> {
+        let cacheable = self.uses_disk_cache(time_left);
+        if cacheable && let Some(cached) = super::cache::get_analyze(sources) {
+            return cached;
+        }
         let (compiler, remaining) = self
             .compiler_within(time_left)
             .await
             .map_err(|error| AnalysisError { index: 0, error })?;
-        compiler.analyze(remaining, sources).await
+        let result = compiler.analyze(remaining, sources).await;
+        if cacheable {
+            super::cache::put_analyze(sources, &result);
+        }
+        result
     }
 
     async fn compile(
@@ -153,10 +178,21 @@ impl CompilerClient for LazyTestCompiler {
         builtin_tools: &BuiltinTools,
         callable: Option<&[String]>,
     ) -> Result<CompiledProgram, CompileError> {
+        let cacheable = self.uses_disk_cache(time_left) && callable.is_none();
+        if cacheable
+            && let Some(cached) =
+                super::cache::get_compile(source, linked_tools, builtin_tools, callable)
+        {
+            return cached;
+        }
         let (compiler, remaining) = self.compiler_within(time_left).await?;
-        compiler
+        let result = compiler
             .compile(remaining, source, linked_tools, builtin_tools, callable)
-            .await
+            .await;
+        if cacheable {
+            super::cache::put_compile(source, linked_tools, builtin_tools, callable, &result);
+        }
+        result
     }
 
     async fn prepare(
@@ -166,10 +202,20 @@ impl CompilerClient for LazyTestCompiler {
         builtin_tools: &BuiltinTools,
         declarations: Option<&CoralDeclarations>,
     ) -> Result<AuthoredToolCompilation, CompileError> {
+        let cacheable = self.uses_disk_cache(time_left);
+        if cacheable
+            && let Some(cached) = super::cache::get_prepare(source, builtin_tools, declarations)
+        {
+            return cached;
+        }
         let (compiler, remaining) = self.compiler_within(time_left).await?;
-        compiler
+        let result = compiler
             .prepare(remaining, source, builtin_tools, declarations)
-            .await
+            .await;
+        if cacheable {
+            super::cache::put_prepare(source, builtin_tools, declarations, &result);
+        }
+        result
     }
 }
 
@@ -185,6 +231,7 @@ mod tests {
         fn with_before_start(hook: impl Fn() + Send + Sync + 'static) -> Self {
             Self {
                 limits: IsolateLimits::defaults(),
+                disk_cache: false,
                 compiler: OnceLock::new(),
                 before_start: Some(Arc::new(hook)),
             }
@@ -359,5 +406,127 @@ mod tests {
         );
         drop(retire);
         crate::testing::retired(task).await;
+    }
+
+    #[tokio::test]
+    async fn disk_cache_reuses_deterministic_compilations_without_starting_v8() {
+        let first = LazyTestCompiler {
+            limits: IsolateLimits::defaults(),
+            disk_cache: true,
+            compiler: OnceLock::new(),
+            before_start: None,
+        };
+        let builtins = BuiltinTools::default();
+        let source = "return 'disk-cache-roundtrip';";
+        let tool = "export default function cachedTool(): string { return 'ok'; }";
+        let analyzed = first
+            .analyze(
+                TEST_COMPILATION_TIMEOUT,
+                &[AnalyzedSource::Program(source.to_owned())],
+            )
+            .await
+            .expect("analyze populates cache");
+        let compiled = first
+            .compile(TEST_COMPILATION_TIMEOUT, source, &[], &builtins, None)
+            .await
+            .expect("compile populates cache");
+        let prepared = first
+            .prepare(TEST_COMPILATION_TIMEOUT, tool, &builtins, None)
+            .await
+            .expect("prepare populates cache");
+        let rejected = first
+            .compile(TEST_COMPILATION_TIMEOUT, "return (;", &[], &builtins, None)
+            .await
+            .expect_err("syntax rejection populates cache");
+
+        let second = LazyTestCompiler {
+            limits: IsolateLimits::defaults(),
+            disk_cache: true,
+            compiler: OnceLock::new(),
+            before_start: None,
+        };
+        assert_eq!(
+            second
+                .analyze(
+                    TEST_COMPILATION_TIMEOUT,
+                    &[AnalyzedSource::Program(source.to_owned())],
+                )
+                .await
+                .expect("cached analyze"),
+            analyzed
+        );
+        let cached_compiled = second
+            .compile(TEST_COMPILATION_TIMEOUT, source, &[], &builtins, None)
+            .await
+            .expect("cached compile");
+        assert_eq!(cached_compiled.javascript(), compiled.javascript());
+        assert_eq!(cached_compiled.source_map(), compiled.source_map());
+        assert_eq!(
+            second
+                .prepare(TEST_COMPILATION_TIMEOUT, tool, &builtins, None)
+                .await
+                .expect("cached prepare"),
+            prepared
+        );
+        assert_eq!(
+            second
+                .compile(TEST_COMPILATION_TIMEOUT, "return (;", &[], &builtins, None)
+                .await
+                .expect_err("cached syntax rejection"),
+            rejected
+        );
+        assert!(
+            !second.is_started(),
+            "cache hits must not start a V8 compiler isolate"
+        );
+    }
+
+    #[tokio::test]
+    async fn checked_compile_is_not_poisoned_by_short_deadline_skipping_validation() {
+        let source = "return await coral.providers.github.unknown.call({});";
+        let callable = vec!["coral.providers.github.repos.get".to_owned()];
+        let builtins = BuiltinTools::default();
+
+        // Warm the compiler first so the 1 s deadline leaves <= 1 s for
+        // `unknown_tool_calls` (which skips validation under its 1 s reserve),
+        // while still allowing the compilation itself to succeed.
+        let first = LazyTestCompiler::client();
+        first
+            .compile(TEST_COMPILATION_TIMEOUT, "return 1;", &[], &builtins, None)
+            .await
+            .expect("warm first compiler");
+        let short = first
+            .compile(
+                Duration::from_secs(1),
+                source,
+                &[],
+                &builtins,
+                Some(&callable),
+            )
+            .await;
+        assert!(
+            short.is_ok(),
+            "1 s checked compile skips unknown-Tool validation under the 1 s reserve: {short:?}"
+        );
+
+        let second = LazyTestCompiler::client();
+        let checked = second
+            .compile(
+                TEST_COMPILATION_TIMEOUT,
+                source,
+                &[],
+                &builtins,
+                Some(&callable),
+            )
+            .await;
+        assert!(
+            matches!(
+                checked,
+                Err(CompileError::Diagnostics(
+                    crate::Diagnostics::UnknownTools { .. }
+                ))
+            ),
+            "30 s checked compile must still reject unknown Tool calls: {checked:?}"
+        );
     }
 }

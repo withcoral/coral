@@ -213,9 +213,8 @@ impl TestModules {
     /// precheck their parked waits on the test cadence, so a wait that became
     /// moot is found within a test's wait for the Run's end.
     pub(crate) fn live_runs(&self, accounts: Option<AccountModule>) -> RunModule {
-        let compiler = coral_run_executor::InProcessCompiler::new(crate::IsolateLimits::default())
-            .expect("start the real Program compiler");
-        let runs = self.live_runs_compiling_through(Arc::new(compiler));
+        let runs = self
+            .live_runs_compiling_through(coral_run_executor::testing::LazyTestCompiler::client());
         match accounts {
             Some(accounts) => runs.with_accounts(accounts),
             None => runs,

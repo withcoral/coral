@@ -22,6 +22,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use tonic::transport::server::TcpIncoming;
 use tonic::{Code, Request, Response, Status, Streaming};
 
+mod cache;
 mod counting;
 mod lazy;
 pub use counting::{CompilerCalls, CountingCompiler};

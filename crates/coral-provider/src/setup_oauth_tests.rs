@@ -1743,188 +1743,6 @@ async fn non_public_metadata_resolution_registers_a_client_instead_of_using_the_
 }
 
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one table proves every policy outcome and its refusal evidence at the Module seam"
-)]
-async fn the_client_bootstrap_policy_decides_the_automatic_method_before_any_handoff() {
-    use crate::account::ClientBootstrapPolicy::{
-        Automatic, DynamicClientRegistrationOnly, PreferClientIdMetadataDocument,
-    };
-    /// What one start is expected to do.
-    enum Expect {
-        Document,
-        Registration,
-        Refused(Error),
-    }
-    use Expect::{Document, Refused, Registration};
-    let document = "https://coral.tailnet.example/.well-known/oauth-client";
-    let cases = [
-        // (case, policy, resolver answer, server offers registration, registration works, expectation)
-        (
-            "unknown resolution with registration",
-            Automatic,
-            Some(Err(())),
-            true,
-            true,
-            Registration,
-        ),
-        (
-            "resolver silence with registration",
-            Automatic,
-            None,
-            true,
-            true,
-            Registration,
-        ),
-        (
-            "non-public, document only",
-            Automatic,
-            Some(Ok(CGNAT_ANSWER)),
-            false,
-            true,
-            Refused(Error::ClientMetadataNotPublic),
-        ),
-        (
-            "unknown, document only",
-            Automatic,
-            Some(Err(())),
-            false,
-            true,
-            Refused(Error::ClientMetadataUnresolved),
-        ),
-        (
-            "non-public but registration fails: no document fallback",
-            Automatic,
-            Some(Ok(CGNAT_ANSWER)),
-            true,
-            false,
-            Refused(Error::AuthorizationDiscovery(
-                coral_upstream::AuthorizationDiscoveryError::ClientBootstrapFailed.into(),
-            )),
-        ),
-        (
-            "split DNS with the document preferred",
-            PreferClientIdMetadataDocument,
-            Some(Ok(CGNAT_ANSWER)),
-            true,
-            true,
-            Document,
-        ),
-        (
-            "document preferred, resolver silent",
-            PreferClientIdMetadataDocument,
-            None,
-            false,
-            true,
-            Document,
-        ),
-        (
-            "registration only with public resolution",
-            DynamicClientRegistrationOnly,
-            Some(Ok(PUBLIC_ANSWER)),
-            true,
-            true,
-            Registration,
-        ),
-        (
-            "registration only without an endpoint",
-            DynamicClientRegistrationOnly,
-            Some(Ok(PUBLIC_ANSWER)),
-            false,
-            true,
-            Refused(Error::ClientBootstrapUnavailable),
-        ),
-        (
-            "registration only when registration fails",
-            DynamicClientRegistrationOnly,
-            Some(Ok(PUBLIC_ANSWER)),
-            true,
-            false,
-            Refused(Error::AuthorizationDiscovery(
-                coral_upstream::AuthorizationDiscoveryError::ClientBootstrapFailed.into(),
-            )),
-        ),
-    ];
-    let upstream = OAuthMcp::start().await;
-    upstream.knobs.cimd.store(true, Ordering::SeqCst);
-    let dns = ScriptedDns::answering(document, PUBLIC_ANSWER);
-    let mut harness = harness_resolving(document, dns.clone()).await;
-    let (owner, workspace) = workspace_owner(&harness, "user:bootstrap-policy").await;
-    let scope = workspace.id().clone();
-    for (index, (case, policy, answer, dcr, registration_works, expected)) in
-        cases.into_iter().enumerate()
-    {
-        dns.answer(answer);
-        upstream.knobs.dcr.store(dcr, Ordering::SeqCst);
-        upstream
-            .knobs
-            .registration_broken
-            .store(!registration_works, Ordering::SeqCst);
-        harness.accounts = harness
-            .restarted_accounts()
-            .with_client_id_metadata_document(document.to_owned())
-            .with_client_bootstrap_policy(policy);
-        let registrations = upstream.knobs.registrations.load(Ordering::SeqCst);
-        let at = 100 * (i64::try_from(index).unwrap() + 1);
-        let (setup, started) = start_automatic(&harness, &upstream, &owner, &scope, at).await;
-        match expected {
-            Document | Registration => {
-                let authorization = started
-                    .unwrap_or_else(|error| panic!("{case}: {error}"))
-                    .authorization
-                    .unwrap();
-                let (bootstrap, client_id, registered) = if matches!(expected, Document) {
-                    (OAuthClientBootstrap::ClientIdMetadataDocument, document, 0)
-                } else {
-                    (
-                        OAuthClientBootstrap::DynamicClientRegistration,
-                        "dcr-client",
-                        1,
-                    )
-                };
-                assert_eq!(authorization.client_bootstrap, Some(bootstrap), "{case}");
-                assert_eq!(
-                    authorization.client_id.as_deref(),
-                    Some(client_id),
-                    "{case}"
-                );
-                assert_eq!(
-                    query(&authorization.authorization_url.unwrap(), "client_id").as_deref(),
-                    Some(client_id),
-                    "{case}"
-                );
-                assert_eq!(
-                    upstream.knobs.registrations.load(Ordering::SeqCst),
-                    registrations + registered,
-                    "{case}"
-                );
-            }
-            Refused(expected) => {
-                let error = started.err().unwrap_or_else(|| panic!("{case}: started"));
-                assert_eq!(
-                    std::mem::discriminant(&error),
-                    std::mem::discriminant(&expected),
-                    "{case}: {error}"
-                );
-                if let Error::AuthorizationDiscovery(failure) = &error {
-                    assert_eq!(failure.code(), "client_bootstrap_failed", "{case}");
-                }
-                // The refusal happened before any handoff: no Authorization exists
-                // and the document was never used in its place.
-                let authentication = harness
-                    .providers
-                    .setup_authentication(&owner, &scope, &setup, UnixNanos::new(at + 2))
-                    .await
-                    .unwrap();
-                assert!(authentication.authorization.is_none(), "{case}");
-                assert!(!authentication.authorized, "{case}");
-            }
-        }
-    }
-}
-
-#[tokio::test]
 async fn automatic_client_availability_follows_the_policy_without_a_lookup() {
     use crate::account::ClientBootstrapPolicy::{
         Automatic, DynamicClientRegistrationOnly, PreferClientIdMetadataDocument,
@@ -2693,62 +2511,6 @@ async fn oauth_setup_negotiates_json_token_responses() {
         .await;
     let completed = complete_token_response(&api).await;
     assert!(completed.authorized, "{:?}", completed.authorization);
-}
-
-#[tokio::test]
-async fn oauth_setup_reports_safe_token_exchange_failures() {
-    let api = OAuthApi::start().await;
-    // Over the 64 KiB a token response may take.
-    let oversized = format!(r#"{{"access_token":"{}"}}"#, "a".repeat(64 * 1024));
-    for (status, body, expected) in [
-        (200, "not-json", "oauth_token_response_invalid"),
-        (200, oversized.as_str(), "oauth_token_response_invalid"),
-        (
-            200,
-            r#"{"error":"incorrect_client_credentials"}"#,
-            "oauth_client_configuration",
-        ),
-        (
-            401,
-            r#"{"error":"invalid_client"}"#,
-            "oauth_client_configuration",
-        ),
-        (
-            200,
-            r#"{"error":"redirect_uri_mismatch"}"#,
-            "oauth_redirect_mismatch",
-        ),
-        (
-            200,
-            r#"{"error":"bad_verification_code"}"#,
-            "oauth_code_rejected",
-        ),
-        (400, r#"{"error":"invalid_grant"}"#, "oauth_code_rejected"),
-        (400, r#"{"error":"invalid_scope"}"#, "oauth_scope_rejected"),
-        (
-            200,
-            r#"{"error":"secret-canary","error_description":"secret-canary","error_uri":"https://secret-canary"}"#,
-            "oauth_request_rejected",
-        ),
-        (
-            503,
-            r#"{"error":"invalid_client"}"#,
-            "oauth_token_unavailable",
-        ),
-    ] {
-        api.server.reset().await;
-        Mock::given(method("POST"))
-            .and(path("/token"))
-            .respond_with(ResponseTemplate::new(status).set_body_string(body))
-            .mount(&api.server)
-            .await;
-        let completed = complete_token_response(&api).await;
-        assert!(!completed.authorized);
-        let authorization = completed.authorization.unwrap();
-        assert_eq!(authorization.state, SetupAuthorizationState::Failed);
-        assert_eq!(authorization.failure_code.as_deref(), Some(expected));
-        assert!(!format!("{authorization:?}").contains("secret-canary"));
-    }
 }
 
 async fn complete_token_response(api: &OAuthApi) -> crate::account::SetupAuthentication {
@@ -4497,183 +4259,6 @@ async fn confidential_application_lifecycle(organization: bool) {
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
-    reason = "the same public domain journey verifies the complete authentication matrix"
-)]
-async fn http_and_mcp_use_the_selected_authentication_for_exchange_and_refresh() {
-    use crate::{OAuthClientAuthentication, OAuthClientConfiguration};
-    use coral_catalog::{OAuthClientAuthenticationMethod as Auth, OAuthPkcePolicy};
-    for mcp in [false, true] {
-        for authentication in [Auth::None, Auth::ClientSecretBasic, Auth::ClientSecretPost] {
-            for disable_pkce in [false, true] {
-                if disable_pkce && (mcp || authentication == Auth::None) {
-                    continue;
-                }
-                let api = OAuthApi::start().await;
-                let upstream = OAuthMcp::start().await;
-                let server = if mcp { &upstream.server } else { &api.server };
-                let harness = harness(None).await;
-                let (actor, workspace) = workspace_owner(&harness, "user:auth-matrix").await;
-                let owner = workspace.id().clone();
-                let context = change_context(actor.clone(), 10, '1');
-                let setup = if mcp {
-                    harness
-                        .accounts
-                        .prepare_remote_fixture(
-                            &context,
-                            &owner,
-                            crate::tests::mcp_url(upstream.mcp_url()),
-                            None,
-                        )
-                        .await
-                        .unwrap()
-                } else {
-                    harness
-                        .providers
-                        .prepare_openapi_fixture(&context, workspace.id(), api.document("Matrix"))
-                        .await
-                        .unwrap()
-                };
-                let registrations = upstream.knobs.registrations.load(Ordering::SeqCst);
-                let secret = || Some(Secret::new("secret:+ &".into()).unwrap());
-                let input = match authentication {
-                    Auth::None => OAuthClientAuthentication::None,
-                    Auth::ClientSecretBasic => {
-                        OAuthClientAuthentication::ClientSecretBasic { secret: secret() }
-                    }
-                    Auth::ClientSecretPost => {
-                        OAuthClientAuthentication::ClientSecretPost { secret: secret() }
-                    }
-                };
-                let mut configuration =
-                    OAuthClientConfiguration::new("explicit:app +".into(), input);
-                if disable_pkce {
-                    configuration.pkce = OAuthPkcePolicy::Disabled;
-                }
-                configuration
-                    .authorization_parameters
-                    .insert("access_type".into(), "offline".into());
-                let application = SetupOAuthClient::application(
-                    "https://reef.example/callback".into(),
-                    configuration,
-                )
-                .unwrap();
-                let review = harness
-                    .providers
-                    .review_setup_configuration(&actor, &owner, setup.id())
-                    .await
-                    .unwrap();
-                let confirmed = harness
-                    .accounts
-                    .confirm_setup_configuration(
-                        &context,
-                        &owner,
-                        setup.id(),
-                        review.revision,
-                        review
-                            .confirmed
-                            .unwrap_or_else(|| review.document.unwrap().suggested),
-                        Some(application),
-                    )
-                    .await
-                    .unwrap();
-                assert!(confirmed.errors.is_empty(), "{confirmed:?}");
-                let requests_seen = Arc::new(AtomicUsize::new(0));
-                let seen = requests_seen.clone();
-                Mock::given(method("POST")).and(path("/token")).respond_with(move |request: &Request| {
-                    let form: Vec<_> = url::form_urlencoded::parse(&request.body).collect();
-                    let field = |name: &str| form.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_ref());
-                    match authentication {
-                        Auth::None => { assert!(request.headers.get("authorization").is_none()); assert_eq!(field("client_id"), Some("explicit:app +")); assert!(field("client_secret").is_none()); }
-                        Auth::ClientSecretBasic => { assert_eq!(request.headers.get("authorization").unwrap(), "Basic ZXhwbGljaXQlM0FhcHArJTJCOnNlY3JldCUzQSUyQislMjY="); assert!(field("client_id").is_none()); assert!(field("client_secret").is_none()); }
-                        Auth::ClientSecretPost => { assert!(request.headers.get("authorization").is_none()); assert_eq!(field("client_id"), Some("explicit:app +")); assert_eq!(field("client_secret"), Some("secret:+ &")); }
-                    }
-                    if field("grant_type") == Some("authorization_code") { assert_eq!(field("code_verifier").is_none(), disable_pkce); }
-                    else { assert_eq!(field("refresh_token"), Some(REFRESH)); }
-                    seen.fetch_add(1, Ordering::SeqCst);
-                    ResponseTemplate::new(200).set_body_json(json!({"access_token": ACCESS, "token_type":"Bearer", "refresh_token":REFRESH, "expires_in":3600, "scope":"read write"}))
-                }).with_priority(1).mount(server).await;
-                let started = harness
-                    .accounts
-                    .start_setup_authorization(
-                        &context,
-                        &owner,
-                        setup.id(),
-                        confirmed.revision,
-                        client(),
-                    )
-                    .await
-                    .unwrap();
-                let navigation = started.authorization.unwrap().authorization_url.unwrap();
-                assert_eq!(
-                    query(&navigation, "client_id").as_deref(),
-                    Some("explicit:app +")
-                );
-                assert_eq!(
-                    query(&navigation, "code_challenge_method").is_none(),
-                    disable_pkce
-                );
-                assert_eq!(
-                    query(&navigation, "access_type").as_deref(),
-                    Some("offline")
-                );
-                assert!(!navigation.contains("secret"));
-                let completed = harness
-                    .accounts
-                    .complete_setup_code(&context, &state_of(&navigation), CODE)
-                    .await
-                    .unwrap();
-                assert!(completed.authentication.authorized);
-                assert_eq!(completed.authentication.automatic_refresh, Some(true));
-                assert_eq!(
-                    upstream.knobs.registrations.load(Ordering::SeqCst),
-                    registrations,
-                    "explicit selection bypasses registration"
-                );
-                let published = harness
-                    .providers
-                    .publish_workspace_provider(
-                        &context,
-                        publication_request(
-                            workspace.id(),
-                            setup.id(),
-                            "matrix",
-                            CredentialRoute::Fixed,
-                            "e0000000-0000-4000-8000-000000000091",
-                        )
-                        .with_account_grant(completed.authentication.provisional_grant_id.unwrap()),
-                    )
-                    .await
-                    .unwrap()
-                    .skip_search();
-                assert_eq!(published.outcome(), ProviderPublicationOutcome::Succeeded);
-                let provider = published.published_provider().unwrap();
-                let result = credential_for(
-                    &harness,
-                    workspace.id(),
-                    provider.id(),
-                    "matrix",
-                    if mcp { "lookup" } else { "getData" },
-                    &user_principal(&actor),
-                    HOUR + 50,
-                )
-                .await;
-                assert_eq!(
-                    result
-                        .unwrap()
-                        .get(coral_credentials::CredentialValues::TOKEN)
-                        .unwrap()
-                        .expose(),
-                    ACCESS
-                );
-                assert_eq!(requests_seen.load(Ordering::SeqCst), 2);
-            }
-        }
-    }
-}
-
-#[tokio::test]
-#[expect(
-    clippy::too_many_lines,
     reason = "one account journey exercises rotation and each incompatible policy edit against pending and dispatched flows"
 )]
 async fn rotation_preserves_consent_but_contract_edits_cancel_pending_and_dispatched_flows() {
@@ -6376,4 +5961,885 @@ async fn publication_closes_live_consent_and_records_expiry_before_inspection() 
     )
     .await
     .expect("remove the publisher after consent was scrubbed");
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "single table-driven matrix verifying all 10 client bootstrap policy cases"
+)]
+async fn the_client_bootstrap_policy_decides_the_automatic_method_before_any_handoff() {
+    use crate::account::ClientBootstrapPolicy::{
+        self, Automatic, DynamicClientRegistrationOnly, PreferClientIdMetadataDocument,
+    };
+
+    struct NotifyingDns {
+        inner: Arc<ScriptedDns>,
+        notify_silent: Arc<AtomicBool>,
+        entered: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::account::consent::Resolver for NotifyingDns {
+        async fn resolve(&self, host: &str) -> Result<Vec<std::net::IpAddr>, ()> {
+            if self.notify_silent.load(Ordering::SeqCst) {
+                self.entered.notify_one();
+            }
+            self.inner.resolve(host).await
+        }
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum Expected {
+        Bootstrap(OAuthClientBootstrap),
+        NotPublic,
+        Unresolved,
+        Unavailable,
+        BootstrapFailed,
+    }
+
+    type BootstrapCase<'a> = (
+        &'a str,
+        ClientBootstrapPolicy,
+        Option<Result<&'a [&'a str], ()>>,
+        bool,
+        bool,
+        Expected,
+    );
+
+    let document = "https://coral.tailnet.example/.well-known/oauth-client";
+    let upstream = OAuthMcp::start().await;
+    upstream.knobs.cimd.store(true, Ordering::SeqCst);
+
+    let dns = ScriptedDns::answering(document, PUBLIC_ANSWER);
+    let notify_silent = Arc::new(AtomicBool::new(false));
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let resolver = Arc::new(NotifyingDns {
+        inner: Arc::clone(&dns),
+        notify_silent: Arc::clone(&notify_silent),
+        entered: Arc::clone(&entered),
+    });
+    let mut harness = Harness::new().await;
+    harness.providers.consent = crate::account::consent::Issuer::with_resolver(resolver);
+    harness.accounts = harness
+        .restarted_accounts()
+        .with_client_id_metadata_document(document.to_owned());
+    let (owner, workspace) = workspace_owner(&harness, "user:bootstrap-policy").await;
+    let scope = workspace.id().clone();
+
+    let cases: [BootstrapCase<'_>; 10] = [
+        (
+            "automatic falls back to DCR when DNS errors",
+            Automatic,
+            Some(Err(())),
+            true,
+            true,
+            Expected::Bootstrap(OAuthClientBootstrap::DynamicClientRegistration),
+        ),
+        (
+            "automatic falls back to DCR when DNS is silent",
+            Automatic,
+            None,
+            true,
+            true,
+            Expected::Bootstrap(OAuthClientBootstrap::DynamicClientRegistration),
+        ),
+        (
+            "automatic refuses non-public document without DCR",
+            Automatic,
+            Some(Ok(CGNAT_ANSWER)),
+            false,
+            true,
+            Expected::NotPublic,
+        ),
+        (
+            "automatic refuses unresolved document without DCR",
+            Automatic,
+            Some(Err(())),
+            false,
+            true,
+            Expected::Unresolved,
+        ),
+        (
+            "automatic reports DCR failure without falling back to non-public document",
+            Automatic,
+            Some(Ok(CGNAT_ANSWER)),
+            true,
+            false,
+            Expected::BootstrapFailed,
+        ),
+        (
+            "prefer CIMD uses document even for CGNAT answers",
+            PreferClientIdMetadataDocument,
+            Some(Ok(CGNAT_ANSWER)),
+            true,
+            true,
+            Expected::Bootstrap(OAuthClientBootstrap::ClientIdMetadataDocument),
+        ),
+        (
+            "prefer CIMD uses document without consulting silent resolver",
+            PreferClientIdMetadataDocument,
+            None,
+            false,
+            true,
+            Expected::Bootstrap(OAuthClientBootstrap::ClientIdMetadataDocument),
+        ),
+        (
+            "DCR only registers even when document resolves publicly",
+            DynamicClientRegistrationOnly,
+            Some(Ok(PUBLIC_ANSWER)),
+            true,
+            true,
+            Expected::Bootstrap(OAuthClientBootstrap::DynamicClientRegistration),
+        ),
+        (
+            "DCR only refuses when server offers no registration endpoint",
+            DynamicClientRegistrationOnly,
+            Some(Ok(PUBLIC_ANSWER)),
+            false,
+            true,
+            Expected::Unavailable,
+        ),
+        (
+            "DCR only reports registration failure",
+            DynamicClientRegistrationOnly,
+            Some(Ok(PUBLIC_ANSWER)),
+            true,
+            false,
+            Expected::BootstrapFailed,
+        ),
+    ];
+
+    for (index, (label, policy, resolver_answer, dcr_offered, registration_works, expected)) in
+        cases.into_iter().enumerate()
+    {
+        upstream.knobs.dcr.store(dcr_offered, Ordering::SeqCst);
+        upstream
+            .knobs
+            .registration_broken
+            .store(!registration_works, Ordering::SeqCst);
+        dns.answer(resolver_answer);
+        harness.accounts = harness
+            .restarted_accounts()
+            .with_client_id_metadata_document(document.to_owned())
+            .with_client_bootstrap_policy(policy);
+
+        let now = 10 + i64::try_from(index).unwrap() * 10;
+        let setup = harness
+            .accounts
+            .prepare_remote_fixture(
+                &change_context(owner.clone(), now, '1'),
+                &scope,
+                crate::tests::mcp_url(upstream.mcp_url()),
+                None,
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{label}: prepare failed: {e:?}"));
+
+        let regs_before = upstream.knobs.registrations.load(Ordering::SeqCst);
+        let result = if policy == Automatic && resolver_answer.is_none() {
+            // Let database writes and setup loading finish under real time
+            // before pausing Tokio's clock; otherwise virtual time advances
+            // while waiting on SQLite's writer lock and trips WriterBusy.
+            notify_silent.store(true, Ordering::SeqCst);
+            let start_ctx = change_context(owner.clone(), now + 1, '2');
+            let fut = harness.accounts.start_setup_authorization(
+                &start_ctx,
+                &scope,
+                setup.id(),
+                1,
+                client(),
+            );
+            tokio::pin!(fut);
+            tokio::select! {
+                biased;
+                () = entered.notified() => {}
+                res = &mut fut => panic!("{label}: completed before hitting silent DNS: {res:?}"),
+            }
+            notify_silent.store(false, Ordering::SeqCst);
+            tokio::time::pause();
+            tokio::time::advance(std::time::Duration::from_secs(4)).await;
+            tokio::time::resume();
+            fut.await
+        } else {
+            harness
+                .accounts
+                .start_setup_authorization(
+                    &change_context(owner.clone(), now + 1, '2'),
+                    &scope,
+                    setup.id(),
+                    1,
+                    client(),
+                )
+                .await
+        };
+        let regs_delta = upstream.knobs.registrations.load(Ordering::SeqCst) - regs_before;
+
+        match expected {
+            Expected::Bootstrap(bootstrap) => {
+                let started = result.unwrap_or_else(|e| panic!("{label}: expected Ok, got {e:?}"));
+                let authorization = started
+                    .authorization
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{label}: missing authorization"));
+                assert_eq!(authorization.client_bootstrap, Some(bootstrap), "{label}");
+                let (expected_client_id, expected_regs) = match bootstrap {
+                    OAuthClientBootstrap::DynamicClientRegistration => ("dcr-client", 1),
+                    OAuthClientBootstrap::ClientIdMetadataDocument => (document, 0),
+                    OAuthClientBootstrap::Manual => unreachable!(),
+                };
+                assert_eq!(
+                    authorization.client_id.as_deref(),
+                    Some(expected_client_id),
+                    "{label}"
+                );
+                let url = authorization
+                    .authorization_url
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{label}: missing authorization_url"));
+                assert_eq!(
+                    query(url, "client_id").as_deref(),
+                    Some(expected_client_id),
+                    "{label}"
+                );
+                assert_eq!(regs_delta, expected_regs, "{label}: registration count");
+            }
+            Expected::NotPublic
+            | Expected::Unresolved
+            | Expected::Unavailable
+            | Expected::BootstrapFailed => {
+                let error = result.expect_err(label);
+                match expected {
+                    Expected::NotPublic => {
+                        assert!(
+                            matches!(error, Error::ClientMetadataNotPublic),
+                            "{label}: got {error:?}"
+                        );
+                        assert_eq!(regs_delta, 0, "{label}");
+                    }
+                    Expected::Unresolved => {
+                        assert!(
+                            matches!(error, Error::ClientMetadataUnresolved),
+                            "{label}: got {error:?}"
+                        );
+                        assert_eq!(regs_delta, 0, "{label}");
+                    }
+                    Expected::Unavailable => {
+                        assert!(
+                            matches!(error, Error::ClientBootstrapUnavailable),
+                            "{label}: got {error:?}"
+                        );
+                        assert_eq!(regs_delta, 0, "{label}");
+                    }
+                    Expected::BootstrapFailed => {
+                        assert!(
+                            matches!(
+                                error,
+                                Error::AuthorizationDiscovery(ref failure)
+                                    if failure.code() == "client_bootstrap_failed"
+                            ),
+                            "{label}: got {error:?}"
+                        );
+                        assert_eq!(
+                            regs_delta, 1,
+                            "{label}: attempted DCR and did not fall back to document"
+                        );
+                    }
+                    Expected::Bootstrap(_) => unreachable!(),
+                }
+                let inspected = harness
+                    .providers
+                    .setup_authentication(&owner, &scope, setup.id(), UnixNanos::new(now + 2))
+                    .await
+                    .unwrap();
+                assert!(
+                    inspected.authorization.is_none(),
+                    "{label}: refusal must precede any handoff"
+                );
+                assert!(!inspected.authorized, "{label}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "single table-driven matrix verifying all 10 OAuth token failure mappings"
+)]
+async fn oauth_setup_reports_safe_token_exchange_failures() {
+    let server = MockServer::start().await;
+    let next_response = Arc::new(std::sync::Mutex::new((200u16, String::new())));
+    let response_ref = Arc::clone(&next_response);
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(move |_request: &Request| {
+            let (status, body) = response_ref.lock().unwrap().clone();
+            ResponseTemplate::new(status).set_body_string(body)
+        })
+        .mount(&server)
+        .await;
+
+    let uri = server.uri();
+    let document = crate::OpenApiDocument::parse(
+        &json!({
+            "openapi": "3.1.0",
+            "info": {"title": "Token Failure API", "version": "1"},
+            "servers": [{"url": uri}],
+            "security": [{"account": ["read", "write"]}],
+            "components": {"securitySchemes": {"account": {"type": "oauth2", "flows": {
+                "authorizationCode": {
+                    "authorizationUrl": format!("{uri}/authorize"),
+                    "tokenUrl": format!("{uri}/token"),
+                    "scopes": {"read": "Read", "write": "Write"}
+                }
+            }}}},
+            "paths": {"/data": {"get": {
+                "operationId": "getData",
+                "responses": {"200": {"description": "Data"}}
+            }}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let harness = harness(None).await;
+    let (owner, workspace) = workspace_owner(&harness, "user:oauth-token-failures").await;
+    let scope = workspace.id().clone();
+    let setup = harness
+        .providers
+        .prepare_openapi_fixture(&change_context(owner.clone(), 10, '1'), &scope, document)
+        .await
+        .unwrap();
+    crate::tests::name_oauth_application(
+        &harness.providers,
+        &change_context(owner.clone(), 11, '1'),
+        &scope,
+        setup.id(),
+    )
+    .await;
+
+    let cases: [(u16, String, &str); 10] = [
+        (200, "not-json".to_owned(), "oauth_token_response_invalid"),
+        (
+            200,
+            json!({"access_token": "a".repeat(64 * 1024)}).to_string(),
+            "oauth_token_response_invalid",
+        ),
+        (
+            200,
+            json!({"error": "incorrect_client_credentials"}).to_string(),
+            "oauth_client_configuration",
+        ),
+        (
+            401,
+            json!({"error": "invalid_client"}).to_string(),
+            "oauth_client_configuration",
+        ),
+        (
+            200,
+            json!({"error": "redirect_uri_mismatch"}).to_string(),
+            "oauth_redirect_mismatch",
+        ),
+        (
+            200,
+            json!({"error": "bad_verification_code"}).to_string(),
+            "oauth_code_rejected",
+        ),
+        (
+            400,
+            json!({"error": "invalid_grant"}).to_string(),
+            "oauth_code_rejected",
+        ),
+        (
+            400,
+            json!({"error": "invalid_scope"}).to_string(),
+            "oauth_scope_rejected",
+        ),
+        (
+            200,
+            json!({
+                "error": "secret-canary",
+                "error_description": "secret-canary",
+                "error_uri": "https://secret-canary"
+            })
+            .to_string(),
+            "oauth_request_rejected",
+        ),
+        (
+            503,
+            json!({"error": "invalid_client"}).to_string(),
+            "oauth_token_unavailable",
+        ),
+    ];
+
+    for (index, (status, body, expected_code)) in cases.into_iter().enumerate() {
+        *next_response.lock().unwrap() = (status, body);
+        let t = 20 + i64::try_from(index).unwrap() * 10;
+        let started = harness
+            .accounts
+            .start_setup_authorization(
+                &change_context(owner.clone(), t, '2'),
+                &scope,
+                setup.id(),
+                2,
+                client(),
+            )
+            .await
+            .unwrap();
+        let url = started
+            .authorization
+            .unwrap()
+            .authorization_url
+            .expect("authorization url");
+        let completed = harness
+            .accounts
+            .complete_setup_code(
+                &change_context(owner.clone(), t + 1, '3'),
+                &state_of(&url),
+                CODE,
+            )
+            .await
+            .unwrap()
+            .authentication;
+        assert!(!completed.authorized, "case {index}: {expected_code}");
+        let authorization = completed
+            .authorization
+            .expect("failed authorization status");
+        assert_eq!(
+            authorization.state,
+            SetupAuthorizationState::Failed,
+            "case {index}: {expected_code}"
+        );
+        assert_eq!(
+            authorization.failure_code.as_deref(),
+            Some(expected_code),
+            "case {index}"
+        );
+        assert!(
+            !format!("{authorization:?}").contains("secret-canary"),
+            "case {index}: leaked canary in {authorization:?}"
+        );
+    }
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "single table-driven matrix verifying all 8 HTTP/MCP auth + PKCE exchange and refresh combinations"
+)]
+async fn http_and_mcp_use_the_selected_authentication_for_exchange_and_refresh() {
+    use crate::{OAuthClientAuthentication, OAuthClientConfiguration};
+    use coral_catalog::{OAuthClientAuthenticationMethod as Auth, OAuthPkcePolicy};
+
+    #[derive(Clone, Copy)]
+    struct TokenExpectation {
+        auth: Auth,
+        disable_pkce: bool,
+    }
+
+    let expected_client_id = "explicit:app +";
+    let expected_secret = "secret:+ &";
+    let expected_basic = "Basic ZXhwbGljaXQlM0FhcHArJTJCOnNlY3JldCUzQSUyQislMjY=";
+
+    let server = MockServer::start().await;
+    let uri = server.uri();
+    let resource = format!("{uri}/mcp");
+    let bearer = format!("Bearer {ACCESS}");
+    let registrations = Arc::new(AtomicUsize::new(0));
+    let requests_seen = Arc::new(AtomicUsize::new(0));
+    let expectation = Arc::new(std::sync::Mutex::new(TokenExpectation {
+        auth: Auth::None,
+        disable_pkce: false,
+    }));
+
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .and(header("authorization", bearer.as_str()))
+        .and(body_partial_json(json!({"method": "initialize"})))
+        .respond_with(|request: &Request| {
+            envelope(
+                request,
+                &json!({"protocolVersion": "2025-11-25", "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "oauth-mcp", "title": "OAuth MCP", "version": "1"}}),
+            )
+        })
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .and(header("authorization", bearer.as_str()))
+        .and(body_partial_json(
+            json!({"method": "notifications/initialized"}),
+        ))
+        .respond_with(ResponseTemplate::new(202))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .and(header("authorization", bearer.as_str()))
+        .and(body_partial_json(json!({"method": "tools/list"})))
+        .respond_with(|request: &Request| {
+            envelope(
+                request,
+                &json!({"tools": [{"name": "lookup", "inputSchema": {"type": "object"},
+                                   "annotations": {"readOnlyHint": true}}]}),
+            )
+        })
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .and(header("authorization", bearer.as_str()))
+        .and(body_partial_json(json!({"method": "server/discover"})))
+        .respond_with(crate::setup_tests::method_not_found)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .respond_with(ResponseTemplate::new(401).insert_header(
+            "www-authenticate",
+            format!(
+                r#"Bearer realm="OAuth", resource_metadata="{uri}/.well-known/oauth-protected-resource/mcp", scope="read write", error="invalid_token""#
+            )
+            .as_str(),
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/.well-known/oauth-protected-resource/mcp"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "resource": resource,
+            "authorization_servers": [uri],
+            "scopes_supported": ["read", "write"]
+        })))
+        .mount(&server)
+        .await;
+    let issuer = uri.clone();
+    Mock::given(method("GET"))
+        .and(path("/.well-known/oauth-authorization-server"))
+        .respond_with(move |_request: &Request| {
+            ResponseTemplate::new(200).set_body_json(json!({
+                "issuer": issuer,
+                "authorization_endpoint": format!("{issuer}/authorize"),
+                "token_endpoint": format!("{issuer}/token"),
+                "registration_endpoint": format!("{issuer}/register"),
+                "code_challenge_methods_supported": ["S256"],
+                "scopes_supported": ["read", "write"]
+            }))
+        })
+        .mount(&server)
+        .await;
+    let regs_clone = Arc::clone(&registrations);
+    Mock::given(method("POST"))
+        .and(path("/register"))
+        .respond_with(move |_request: &Request| {
+            regs_clone.fetch_add(1, Ordering::SeqCst);
+            ResponseTemplate::new(201).set_body_json(json!({
+                "client_id": "dcr-client",
+                "token_endpoint_auth_method": "none"
+            }))
+        })
+        .mount(&server)
+        .await;
+
+    let seen_clone = Arc::clone(&requests_seen);
+    let exp_clone = Arc::clone(&expectation);
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(move |request: &Request| {
+            let exp = *exp_clone.lock().unwrap();
+            let form: Vec<(String, String)> = url::form_urlencoded::parse(&request.body)
+                .into_owned()
+                .collect();
+            let field = |name: &str| {
+                form.iter()
+                    .find(|(key, _)| key == name)
+                    .map(|(_, value)| value.clone())
+            };
+            let auth_header = request
+                .headers
+                .get("authorization")
+                .map(|value| value.to_str().unwrap().to_owned());
+
+            match exp.auth {
+                Auth::None => {
+                    assert_eq!(
+                        auth_header, None,
+                        "Auth::None sends no authorization header"
+                    );
+                    assert_eq!(field("client_id").as_deref(), Some(expected_client_id));
+                    assert_eq!(field("client_secret"), None);
+                }
+                Auth::ClientSecretBasic => {
+                    assert_eq!(auth_header.as_deref(), Some(expected_basic));
+                    assert_eq!(field("client_id"), None);
+                    assert_eq!(field("client_secret"), None);
+                }
+                Auth::ClientSecretPost => {
+                    assert_eq!(
+                        auth_header, None,
+                        "Auth::ClientSecretPost sends no authorization header"
+                    );
+                    assert_eq!(field("client_id").as_deref(), Some(expected_client_id));
+                    assert_eq!(field("client_secret").as_deref(), Some(expected_secret));
+                }
+            }
+
+            let grant_type = field("grant_type");
+            seen_clone.fetch_add(1, Ordering::SeqCst);
+            if grant_type.as_deref() == Some("refresh_token") {
+                assert_eq!(field("refresh_token").as_deref(), Some(REFRESH));
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "access_token": ACCESS,
+                    "token_type": "Bearer",
+                    "expires_in": 3600,
+                    "refresh_token": REFRESH,
+                    "scope": "read write"
+                }))
+            } else {
+                assert_eq!(grant_type.as_deref(), Some("authorization_code"));
+                assert_eq!(field("code").as_deref(), Some(CODE));
+                assert_eq!(field("code_verifier").is_none(), exp.disable_pkce);
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "access_token": ACCESS,
+                    "token_type": "Bearer",
+                    "expires_in": 3600,
+                    "refresh_token": REFRESH,
+                    "scope": "read write"
+                }))
+            }
+        })
+        .mount(&server)
+        .await;
+
+    let openapi_document = crate::OpenApiDocument::parse(
+        &json!({
+            "openapi": "3.1.0",
+            "info": {"title": "Auth Matrix API", "version": "1"},
+            "servers": [{"url": uri}],
+            "security": [{"account": ["read", "write"]}],
+            "components": {"securitySchemes": {"account": {"type": "oauth2", "flows": {
+                "authorizationCode": {
+                    "authorizationUrl": format!("{uri}/authorize"),
+                    "tokenUrl": format!("{uri}/token"),
+                    "scopes": {"read": "Read", "write": "Write"}
+                }
+            }}}},
+            "paths": {"/data": {"get": {
+                "operationId": "getData",
+                "responses": {"200": {"description": "Data"}}
+            }}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let harness = harness(None).await;
+    let (owner, workspace) = workspace_owner(&harness, "user:oauth-auth-matrix").await;
+    let scope = workspace.id().clone();
+    let principal = user_principal(&owner);
+
+    let mut case_index = 0usize;
+    for mcp in [false, true] {
+        for auth in [Auth::None, Auth::ClientSecretBasic, Auth::ClientSecretPost] {
+            for disable_pkce in [false, true] {
+                if disable_pkce && (mcp || auth == Auth::None) {
+                    continue;
+                }
+                case_index += 1;
+                let label = format!("mcp={mcp}, auth={auth:?}, disable_pkce={disable_pkce}");
+                requests_seen.store(0, Ordering::SeqCst);
+                *expectation.lock().unwrap() = TokenExpectation { auth, disable_pkce };
+                let regs_before = registrations.load(Ordering::SeqCst);
+
+                let setup = if mcp {
+                    harness
+                        .accounts
+                        .prepare_remote_fixture(
+                            &change_context(owner.clone(), 10, '1'),
+                            &scope,
+                            crate::tests::mcp_url(format!("{uri}/mcp")),
+                            None,
+                        )
+                        .await
+                        .unwrap_or_else(|e| panic!("{label}: prepare MCP failed: {e:?}"))
+                } else {
+                    harness
+                        .providers
+                        .prepare_openapi_fixture(
+                            &change_context(owner.clone(), 10, '1'),
+                            &scope,
+                            openapi_document.clone(),
+                        )
+                        .await
+                        .unwrap_or_else(|e| panic!("{label}: prepare OpenAPI failed: {e:?}"))
+                };
+
+                let review = harness
+                    .providers
+                    .review_setup_configuration(&owner, &scope, setup.id())
+                    .await
+                    .unwrap();
+                let values = review
+                    .confirmed
+                    .or_else(|| review.document.map(|doc| doc.suggested))
+                    .expect("setup configuration values");
+                let auth_input = match auth {
+                    Auth::None => OAuthClientAuthentication::None,
+                    Auth::ClientSecretBasic => OAuthClientAuthentication::ClientSecretBasic {
+                        secret: Some(Secret::new(expected_secret.into()).unwrap()),
+                    },
+                    Auth::ClientSecretPost => OAuthClientAuthentication::ClientSecretPost {
+                        secret: Some(Secret::new(expected_secret.into()).unwrap()),
+                    },
+                };
+                let mut config =
+                    OAuthClientConfiguration::new(expected_client_id.into(), auth_input);
+                config.pkce = if disable_pkce {
+                    OAuthPkcePolicy::Disabled
+                } else {
+                    OAuthPkcePolicy::S256
+                };
+                config
+                    .authorization_parameters
+                    .insert("access_type".into(), "offline".into());
+                let application = SetupOAuthClient::application(
+                    "https://reef.example/provider-setup/oauth/callback".into(),
+                    config,
+                )
+                .unwrap();
+
+                let confirmed = harness
+                    .accounts
+                    .confirm_setup_configuration(
+                        &change_context(owner.clone(), 15, '2'),
+                        &scope,
+                        setup.id(),
+                        review.revision,
+                        values,
+                        Some(application),
+                    )
+                    .await
+                    .unwrap_or_else(|e| panic!("{label}: confirm failed: {e:?}"));
+                assert!(
+                    confirmed.errors.is_empty(),
+                    "{label}: unexpected errors {:?}",
+                    confirmed.errors
+                );
+
+                let started = harness
+                    .accounts
+                    .start_setup_authorization(
+                        &change_context(owner.clone(), 20, '3'),
+                        &scope,
+                        setup.id(),
+                        confirmed.revision,
+                        client(),
+                    )
+                    .await
+                    .unwrap_or_else(|e| panic!("{label}: start failed: {e:?}"));
+                let url = started
+                    .authorization
+                    .unwrap()
+                    .authorization_url
+                    .expect("authorization url");
+                assert_eq!(
+                    query(&url, "client_id").as_deref(),
+                    Some(expected_client_id),
+                    "{label}"
+                );
+                assert_eq!(
+                    query(&url, "access_type").as_deref(),
+                    Some("offline"),
+                    "{label}"
+                );
+                assert_eq!(
+                    query(&url, "code_challenge_method").is_none(),
+                    disable_pkce,
+                    "{label}"
+                );
+                assert!(
+                    !url.contains("secret"),
+                    "{label}: secret leaked in authorization URL"
+                );
+
+                let completed = harness
+                    .accounts
+                    .complete_setup_code(
+                        &change_context(owner.clone(), 30, '4'),
+                        &state_of(&url),
+                        CODE,
+                    )
+                    .await
+                    .unwrap_or_else(|e| panic!("{label}: complete failed: {e:?}"))
+                    .authentication;
+                assert!(completed.authorized, "{label}");
+                assert_eq!(completed.automatic_refresh, Some(true), "{label}");
+                assert_eq!(
+                    registrations.load(Ordering::SeqCst),
+                    regs_before,
+                    "{label}: explicit config bypasses DCR"
+                );
+                assert_eq!(
+                    requests_seen.load(Ordering::SeqCst),
+                    1,
+                    "{label}: one exchange token request"
+                );
+
+                let namespace = format!("auth_case_{case_index}");
+                let request_id = format!("d4000000-0000-4000-8000-{case_index:012}");
+                let grant_id = completed
+                    .provisional_grant_id
+                    .expect("provisional grant id");
+                let pub_req = publication_request(
+                    &scope,
+                    setup.id(),
+                    &namespace,
+                    CredentialRoute::Fixed,
+                    &request_id,
+                )
+                .with_account_grant(grant_id);
+                let published = harness
+                    .providers
+                    .publish_workspace_provider(&change_context(owner.clone(), 40, '5'), pub_req)
+                    .await
+                    .unwrap_or_else(|e| panic!("{label}: publish failed: {e:?}"))
+                    .skip_search();
+                assert_eq!(
+                    published.outcome(),
+                    ProviderPublicationOutcome::Succeeded,
+                    "{label}"
+                );
+                let provider_id = published.published_provider().unwrap().id();
+                let relative_path = if mcp { "lookup" } else { "getData" };
+
+                let refreshed = credential_for(
+                    &harness,
+                    &scope,
+                    provider_id,
+                    &namespace,
+                    relative_path,
+                    &principal,
+                    HOUR + 50,
+                )
+                .await
+                .unwrap_or_else(|e| panic!("{label}: refresh failed: {e:?}"));
+                assert_eq!(
+                    refreshed
+                        .get(coral_credentials::CredentialValues::TOKEN)
+                        .unwrap()
+                        .expose(),
+                    ACCESS,
+                    "{label}: refreshed access token"
+                );
+                assert_eq!(
+                    requests_seen.load(Ordering::SeqCst),
+                    2,
+                    "{label}: exchange + refresh = 2 token requests"
+                );
+            }
+        }
+    }
+    assert_eq!(case_index, 8, "covered all 8 valid combinations");
 }

@@ -340,17 +340,19 @@ async fn provider_deletion_discards_in_flight_update_discovery() {
     let state = state_of(&started.authorization.unwrap().authorization_url.unwrap());
     let entered = Arc::new(tokio::sync::Notify::new());
     let discovery_entered = entered.clone();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = std::sync::Mutex::new(release_rx);
     Mock::given(method("POST"))
         .and(path("/mcp"))
         .and(header("authorization", format!("Bearer {ACCESS}").as_str()))
         .and(body_partial_json(json!({"method": "tools/list"})))
         .respond_with(move |request: &Request| {
             discovery_entered.notify_one();
+            let _released = release_rx.lock().unwrap().recv();
             envelope(
                 request,
                 &json!({"tools": [{"name": "late", "inputSchema": {"type": "object"}}]}),
             )
-            .set_delay(std::time::Duration::from_secs(2))
         })
         .with_priority(1)
         .mount(&upstream.server)
@@ -372,6 +374,7 @@ async fn provider_deletion_discards_in_flight_update_discovery() {
         !completing.is_finished(),
         "deletion must commit while discovery is in flight"
     );
+    let _released = release_tx.send(());
     assert!(!completing.await.unwrap().unwrap().authentication.authorized);
     let after = h
         .providers

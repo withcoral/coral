@@ -1,30 +1,454 @@
+//! Durable Invocation approvals, decision authority, deadlines, and live rechecks.
 use super::*;
-use crate::approval::{ApprovalDecision, ApprovalState};
-use coral_outbound::DestinationPolicy;
 
-#[tokio::test]
-async fn approval_waits_for_the_invoking_user_and_commits_one_decision() {
-    let upstream = Arc::new(ScriptedUpstream::json(
-        200,
-        serde_json::json!({"temperature": 21}),
-    ));
-    let mut fixture = TestModules::with_upstream(v8_engine(), upstream.clone()).await;
-    fixture.serve().await;
-    let tool = fixture.user_tool("user:approver", "Approve weather").await;
-    let mut tx = fixture.database.begin().await.unwrap();
+use crate::approval::{ApprovalDecision, ApprovalId, ApprovalRequest, ApprovalState};
+use crate::execution::ExecutionPolicy;
+use crate::run_stream::run_loop::{Check, Message, Timer};
+use crate::{RequiredActionRequest, SettledOutcome};
+
+const CATCH_FORECAST: &str = "try { await coral.providers.weather.getForecast({}); return 'dispatched'; } catch (e) { return e.code; }";
+
+fn trace(digit: char) -> TraceId {
+    TraceId::parse(&digit.to_string().repeat(32)).expect("trace id")
+}
+
+async fn set_user_name(database: &coral_db::Database, user_id: &UserId, name: &str, at: i64) {
+    let mut tx = database.begin().await.unwrap();
     coral_workspace::OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
         .await
         .unwrap();
     coral_workspace::OrganizationModule::refresh_profile_in_transaction(
         &mut tx,
-        tool.user.user_id(),
-        coral_workspace::VerifiedUserProfile::new(Some("Reviewing user"), None, None, None),
-        coral_db::UnixNanos::new(40),
+        user_id,
+        coral_workspace::VerifiedUserProfile::new(Some(name), None, None, None),
+        coral_db::UnixNanos::new(at),
     )
     .await
     .unwrap();
     tx.commit().await.unwrap();
+}
+
+async fn probed_fixture(policy: ExecutionPolicy) -> (TestModules, Arc<WaitProbe>) {
+    let probe = WaitProbe::new();
+    let mut fixture = TestModules::with_execution_adapters(
+        v8_engine(),
+        Arc::new(ScriptedUpstream::json(
+            200,
+            serde_json::json!({"temperature": 18}),
+        )),
+        probe.clone(),
+        probe.clone(),
+    )
+    .await;
+    fixture.runs.execution_policy = policy;
+    fixture.serve().await;
+    (fixture, probe)
+}
+
+async fn commit_elsewhere(
+    fixture: &TestModules,
+    bystander: &ToolFixture,
+    at: i64,
+    state: ToolAccessState,
+) {
+    fixture
+        .policies
+        .set_access_state(
+            &change(bystander.user.clone(), at, '6'),
+            bystander.policy_target.clone(),
+            state,
+        )
+        .await
+        .unwrap();
+}
+
+struct ApprovalFailureGate(BlockingGate);
+
+impl ApprovalFailureGate {
+    fn blocking() -> (Arc<Self>, oneshot::Sender<()>) {
+        let (gate, release) = BlockingGate::new();
+        (Arc::new(Self(gate)), release)
+    }
+
+    fn entered(&self) -> bool {
+        self.0.entered.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl InvocationObserver for ApprovalFailureGate {
+    async fn before_failure_commit(&self) -> Result<(), Error> {
+        self.0
+            .hold()
+            .await
+            .map_err(|_closed| Error::ProgramHostTerminated)
+    }
+}
+
+/// Holds `approval_waiting` and `before_enforcement`, optionally advances the
+/// test clock when enforcement checks load their facts, and records every
+/// finished enforcement check.
+struct ApprovalEnforcementExpiry {
+    wait_gate: BlockingGate,
+    enforcement_gate: BlockingGate,
+    clock: Mutex<Option<Arc<TestClock>>>,
+    advance_on_load: AtomicI64,
+    enforcement_checks: ObservedEnforcementChecks,
+}
+
+impl ApprovalEnforcementExpiry {
+    fn blocking() -> (Arc<Self>, oneshot::Sender<()>, oneshot::Sender<()>) {
+        let (wait_gate, release_wait) = BlockingGate::new();
+        let (enforcement_gate, release_enforcement) = BlockingGate::new();
+        (
+            Arc::new(Self {
+                wait_gate,
+                enforcement_gate,
+                clock: Mutex::new(None),
+                advance_on_load: AtomicI64::new(0),
+                enforcement_checks: ObservedEnforcementChecks::default(),
+            }),
+            release_wait,
+            release_enforcement,
+        )
+    }
+
+    fn wait_entered(&self) -> bool {
+        self.wait_gate.entered.load(Ordering::SeqCst)
+    }
+
+    fn enforcement_entered(&self) -> bool {
+        self.enforcement_gate.entered.load(Ordering::SeqCst)
+    }
+
+    fn advance_clock_on_load(&self, clock: Arc<TestClock>, at: i64) {
+        *self.clock.lock().unwrap() = Some(clock);
+        self.advance_on_load.store(at, Ordering::SeqCst);
+    }
+}
+
+#[async_trait]
+impl InvocationObserver for ApprovalEnforcementExpiry {
+    async fn approval_waiting(&self) -> Result<(), Error> {
+        self.wait_gate
+            .hold()
+            .await
+            .map_err(|_closed| Error::ProgramHostTerminated)
+    }
+
+    async fn before_enforcement(&self) -> Result<(), Error> {
+        self.enforcement_gate
+            .hold()
+            .await
+            .map_err(|_closed| Error::ProgramHostTerminated)
+    }
+
+    async fn enforcement_checks_loaded(&self) {
+        let at = self.advance_on_load.load(Ordering::SeqCst);
+        if at > 0
+            && let Some(clock) = self.clock.lock().unwrap().as_ref()
+        {
+            clock.next.store(at, Ordering::SeqCst);
+        }
+    }
+
+    fn enforcement_check_finished(&self, permit: bool, durable_start: bool) {
+        self.enforcement_checks.record(permit, durable_start);
+    }
+}
+
+/// Holds every Invocation that reaches `approval_waiting` until released.
+struct MultiApprovalWaitGate {
+    arrived: AtomicUsize,
+    released: watch::Sender<bool>,
+}
+
+impl MultiApprovalWaitGate {
+    fn holding() -> Arc<Self> {
+        Arc::new(Self {
+            arrived: AtomicUsize::new(0),
+            released: watch::channel(false).0,
+        })
+    }
+
+    async fn until_arrived(&self, count: usize) {
+        wait_until(|| self.arrived.load(Ordering::SeqCst) >= count).await;
+    }
+
+    fn release(&self) {
+        self.released.send_replace(true);
+    }
+}
+
+#[async_trait]
+impl InvocationObserver for MultiApprovalWaitGate {
+    async fn approval_waiting(&self) -> Result<(), Error> {
+        self.arrived.fetch_add(1, Ordering::SeqCst);
+        until_released(&self.released).await;
+        Ok(())
+    }
+}
+
+/// Publishes a second credential-free Provider whose `POST /publish` operation
+/// (`publishPost`) defaults to `ApprovalRequired` with no explicit policy rule.
+async fn publish_default_approval_tool(
+    fixture: &TestModules,
+    tool: &ToolFixture,
+    namespace: &str,
+    operation_id: &str,
+) -> ProviderId {
+    let context = change(tool.user.clone(), 42, '5');
+    let document = serde_json::json!({
+        "openapi": "3.1.0",
+        "info": {"title": namespace, "version": "1"},
+        "servers": [{"url": "https://upstream.example"}],
+        "security": [],
+        "paths": {
+            "/publish": {
+                "post": {
+                    "operationId": operation_id,
+                    "responses": {"200": {"description": "Published"}}
+                }
+            }
+        }
+    });
+    let setup = fixture
+        .providers
+        .prepare_openapi_fixture(
+            &context,
+            &tool.workspace_id,
+            OpenApiDocument::parse(&document.to_string()).unwrap(),
+        )
+        .await
+        .unwrap();
+    let publication = fixture
+        .providers
+        .publish_workspace_provider(
+            &context,
+            WorkspaceProviderPublicationRequest::new(
+                ManagementRequestId::parse(&uuid::Uuid::new_v4().to_string()).unwrap(),
+                tool.workspace_id.clone(),
+                setup.id().clone(),
+                ProviderNamespace::parse(namespace).unwrap(),
+                CredentialRoute::None,
+            ),
+        )
+        .await
+        .unwrap()
+        .skip_search();
+    publication.published_provider().unwrap().id().clone()
+}
+
+#[tokio::test]
+async fn approval_waits_for_the_invoking_user_and_commits_one_decision() {
+    let upstream = Arc::new(ScriptedUpstream::json(
+        200,
+        serde_json::json!({"temperature": 18}),
+    ));
+    let mut fixture = TestModules::with_upstream(v8_engine(), upstream.clone()).await;
+    fixture.serve().await;
+    let tool = fixture
+        .user_tool("user:approving-user", "Require approval")
+        .await;
+    set_user_name(&fixture.database, tool.user.user_id(), "Reviewing user", 20).await;
     fixture.require_approval(&tool).await;
+    let approvals = fixture.approvals();
+
+    let accepted = fixture
+        .runs
+        .start(
+            &tool.principal,
+            &tool.workspace_id,
+            submission(INVOKE_WEATHER),
+        )
+        .await
+        .unwrap();
+    let pending = wait_for_approval(
+        &approvals,
+        &tool.principal,
+        &tool.workspace_id,
+        accepted.run_id(),
+    )
+    .await;
+    assert_eq!(pending.state, ApprovalState::Pending);
+    assert_eq!(pending.provider_id, tool.provider_id);
+    assert_eq!(pending.invoking_principal, *tool.principal.principal());
+    assert_eq!(upstream.sends.load(Ordering::SeqCst), 0);
+
+    let approved = approvals
+        .decide(
+            &tool.principal,
+            &tool.workspace_id,
+            &pending.id,
+            ApprovalDecision::Approve,
+            None,
+            &trace('a'),
+        )
+        .await
+        .unwrap();
+    assert_eq!(approved.state, ApprovalState::Approved);
+    assert_eq!(approved.approver_name.as_deref(), Some("Reviewing user"));
+
+    let repeated = approvals
+        .decide(
+            &tool.principal,
+            &tool.workspace_id,
+            &pending.id,
+            ApprovalDecision::Decline,
+            Some("too late"),
+            &trace('b'),
+        )
+        .await
+        .unwrap();
+    assert_eq!(repeated, approved);
+
+    let terminal = wait_for_terminal(
+        &fixture.runs,
+        &tool.principal,
+        &tool.workspace_id,
+        accepted.run_id(),
+    )
+    .await;
+    assert_eq!(terminal.state(), RunState::Succeeded);
+    assert_eq!(upstream.sends.load(Ordering::SeqCst), 1);
+
+    let events = approvals
+        .list_lifecycle_events(&tool.principal, &tool.workspace_id, &pending.id)
+        .await
+        .unwrap();
+    let [event] = events.as_slice() else {
+        panic!("one lifecycle event: {events:?}");
+    };
+    assert_eq!(event.actor.as_ref(), Some(tool.principal.principal()));
+    assert_eq!(event.state, ApprovalState::Approved);
+    assert_eq!(event.changed_field_paths, vec!["state".to_string()]);
+}
+
+#[tokio::test]
+async fn declining_commits_invocation_failure_with_the_winning_decision() {
+    let telemetry = super::trace::telemetry();
+    let mut fixture = TestModules::new(v8_engine()).await;
+    fixture.serve().await;
+    let tool = fixture
+        .user_tool("user:declining-user", "Decline approval")
+        .await;
+    fixture.require_approval(&tool).await;
+    let approvals = fixture.approvals();
+
+    let source = "try { await coral.providers.weather.getForecast({city:'argument-canary'}); return 'unexpected'; } catch (e) { return e.code; }";
+    let accepted = fixture
+        .runs
+        .start(&tool.principal, &tool.workspace_id, submission(source))
+        .await
+        .unwrap();
+    let pending = wait_for_approval(
+        &approvals,
+        &tool.principal,
+        &tool.workspace_id,
+        accepted.run_id(),
+    )
+    .await;
+    assert_eq!(
+        pending.arguments,
+        serde_json::json!({"city": "argument-canary"})
+    );
+
+    let declined = approvals
+        .decide(
+            &tool.principal,
+            &tool.workspace_id,
+            &pending.id,
+            ApprovalDecision::Decline,
+            Some("comment-canary"),
+            &trace('d'),
+        )
+        .await
+        .unwrap();
+    assert_eq!(declined.state, ApprovalState::Declined);
+
+    let events_after_decline = retained_events(
+        &fixture.runs,
+        &tool.principal,
+        &tool.workspace_id,
+        accepted.run_id(),
+    )
+    .await;
+    assert!(
+        events_after_decline
+            .iter()
+            .any(|event| matches!(event.kind(), RunEventKind::InvocationEnded { .. })),
+        "decline durably settles its child Invocation before returning: {events_after_decline:?}"
+    );
+
+    let terminal = wait_for_terminal(
+        &fixture.runs,
+        &tool.principal,
+        &tool.workspace_id,
+        accepted.run_id(),
+    )
+    .await;
+    assert_final_code(&terminal, "approval_declined");
+
+    let events = approvals
+        .list_lifecycle_events(&tool.principal, &tool.workspace_id, &pending.id)
+        .await
+        .unwrap();
+    assert_eq!(events.len(), 1);
+    assert!(!format!("{events:?}").contains("canary"));
+    telemetry.assert_holds_none_of(["argument-canary", "comment-canary"]);
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "checks concealment across every unauthorized principal and absent/cross-workspace ids"
+)]
+async fn a_users_approval_is_concealed_from_everyone_else() {
+    let mut fixture = TestModules::new(v8_engine()).await;
+    fixture.serve().await;
+    let tool = fixture
+        .user_tool("user:approval-creator", "Private approval")
+        .await;
+    fixture.require_approval(&tool).await;
+    let designated = AuthenticatedPrincipal::user(
+        fixture
+            .workspace_user(
+                &tool.workspace_id,
+                &tool.user,
+                "user:designated-owner",
+                WorkspaceRole::Owner,
+            )
+            .await,
+    );
+    let member = AuthenticatedPrincipal::user(
+        fixture
+            .workspace_user(
+                &tool.workspace_id,
+                &tool.user,
+                "user:workspace-member",
+                WorkspaceRole::Member,
+            )
+            .await,
+    );
+    let org_owner_user = organization_user(
+        fixture.database.clone(),
+        "user:org-owner-no-membership",
+        OrganizationRole::Owner,
+    )
+    .await;
+    let elsewhere = fixture
+        .workspaces
+        .create(
+            &change(org_owner_user.clone(), 15, '2'),
+            WorkspaceDisplayName::parse("Elsewhere").unwrap(),
+        )
+        .await
+        .unwrap()
+        .id()
+        .clone();
+    let org_owner = AuthenticatedPrincipal::user(org_owner_user);
+    let agent = registered_agent(&fixture.workspaces, &tool.principal, &tool.workspace_id).await;
+
     let approvals = fixture.approvals();
     let accepted = fixture
         .runs
@@ -42,37 +466,117 @@ async fn approval_waits_for_the_invoking_user_and_commits_one_decision() {
         accepted.run_id(),
     )
     .await;
-    assert_eq!(request.state, ApprovalState::Pending);
-    assert_eq!(request.provider_id, tool.provider_id);
-    assert_eq!(request.invoking_principal, *tool.principal.principal());
-    assert_eq!(upstream.sends.load(Ordering::SeqCst), 0);
-    let decided = approvals
+    let absent = ApprovalId::parse("00000000-0000-4000-8000-000000000099").unwrap();
+
+    for other in [&designated, &org_owner, &member, &agent] {
+        for id in [&request.id, &absent] {
+            assert!(matches!(
+                approvals.get(other, &tool.workspace_id, id).await,
+                Err(Error::ApprovalNotFound)
+            ));
+            assert!(matches!(
+                approvals
+                    .decide(
+                        other,
+                        &tool.workspace_id,
+                        id,
+                        ApprovalDecision::Approve,
+                        None,
+                        &trace('c'),
+                    )
+                    .await,
+                Err(Error::ApprovalNotFound)
+            ));
+            assert!(matches!(
+                approvals
+                    .list_lifecycle_events(other, &tool.workspace_id, id)
+                    .await,
+                Err(Error::ApprovalNotFound)
+            ));
+        }
+        assert!(matches!(
+            approvals
+                .list_for_run(other, &tool.workspace_id, accepted.run_id())
+                .await,
+            Err(Error::ApprovalNotFound)
+        ));
+    }
+    assert!(matches!(
+        approvals.get(&org_owner, &elsewhere, &request.id).await,
+        Err(Error::ApprovalNotFound)
+    ));
+    assert_eq!(
+        approvals
+            .get(&tool.principal, &tool.workspace_id, &request.id)
+            .await
+            .unwrap(),
+        request
+    );
+
+    fixture
+        .runs
+        .cancel(
+            &tool.principal,
+            &tool.workspace_id,
+            accepted.run_id(),
+            &immediate(None, 100),
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_user_decides_their_own_approval_as_an_ordinary_member() {
+    let mut fixture = TestModules::new(v8_engine()).await;
+    fixture.serve().await;
+    let tool = fixture
+        .user_tool("user:demoted-self", "Own approval as member")
+        .await;
+    fixture.require_approval(&tool).await;
+    let admin = fixture.workspace_admin(&tool).await;
+    let approvals = fixture.approvals();
+
+    let accepted = fixture
+        .runs
+        .start(
+            &tool.principal,
+            &tool.workspace_id,
+            submission(CATCH_FORECAST),
+        )
+        .await
+        .unwrap();
+    let request = wait_for_approval(
+        &approvals,
+        &tool.principal,
+        &tool.workspace_id,
+        accepted.run_id(),
+    )
+    .await;
+
+    fixture
+        .workspaces
+        .set_membership(
+            &admin,
+            &tool.workspace_id,
+            &tool.user,
+            WorkspaceRole::Member,
+        )
+        .await
+        .unwrap();
+
+    let declined = approvals
         .decide(
             &tool.principal,
             &tool.workspace_id,
             &request.id,
-            ApprovalDecision::Approve,
+            ApprovalDecision::Decline,
             None,
-            &TraceId::parse(&"a".repeat(32)).unwrap(),
+            &trace('1'),
         )
         .await
         .unwrap();
-    assert_eq!(decided.state, ApprovalState::Approved);
-    assert_eq!(decided.approver_name.as_deref(), Some("Reviewing user"));
-    assert_eq!(
-        approvals
-            .decide(
-                &tool.principal,
-                &tool.workspace_id,
-                &request.id,
-                ApprovalDecision::Decline,
-                None,
-                &TraceId::parse(&"b".repeat(32)).unwrap()
-            )
-            .await
-            .unwrap(),
-        decided
-    );
+    assert_eq!(declined.state, ApprovalState::Declined);
+
     let terminal = wait_for_terminal(
         &fixture.runs,
         &tool.principal,
@@ -80,438 +584,320 @@ async fn approval_waits_for_the_invoking_user_and_commits_one_decision() {
         accepted.run_id(),
     )
     .await;
-    assert_eq!(terminal.state(), RunState::Succeeded);
-    assert_eq!(upstream.sends.load(Ordering::SeqCst), 1);
-    let events = approvals
-        .list_lifecycle_events(&tool.principal, &tool.workspace_id, &request.id)
-        .await
-        .unwrap();
-    let [event] = events.as_slice() else {
-        panic!("one decision event: {events:?}")
-    };
-    assert_eq!(event.actor, Some(tool.principal.principal().clone()));
-    assert_eq!(event.state, ApprovalState::Approved);
-    assert_eq!(event.changed_field_paths, ["state"]);
+    assert_final_code(&terminal, "approval_declined");
 }
 
 #[tokio::test]
-async fn declining_commits_invocation_failure_with_the_winning_decision() {
-    let telemetry = super::trace::telemetry();
-    let mut fixture = TestModules::new(Arc::new(
-        crate::engine::V8ProgramEngine::new(crate::IsolateLimits::default()).unwrap(),
-    ))
-    .await;
+async fn a_new_approval_request_and_its_decision_each_ring_the_notification_queue() {
+    let mut fixture = TestModules::new(v8_engine()).await;
     fixture.serve().await;
     let tool = fixture
-        .user_tool("user:decliner", "Decline exact invocation")
+        .user_tool("user:approval-signal", "Notification queue rings")
         .await;
     fixture.require_approval(&tool).await;
     let approvals = fixture.approvals();
-    let run = fixture.runs.start(&tool.principal, &tool.workspace_id, submission("try { await coral.providers.weather.getForecast({city:'argument-canary'}); } catch (e) { return e.code; }"
-    )).await.unwrap();
+
+    let mut queue = fixture
+        .database
+        .subscribe_signal(crate::history_repository::NOTIFICATION_QUEUE)
+        .expect("subscribe to the notification queue signal");
+
+    let accepted = fixture
+        .runs
+        .start(
+            &tool.principal,
+            &tool.workspace_id,
+            submission(CATCH_FORECAST),
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(EVENTUALLY, queue.changed())
+        .await
+        .expect("a new Approval Request rings the notification queue")
+        .expect("signal available");
+
     let request = wait_for_approval(
         &approvals,
         &tool.principal,
         &tool.workspace_id,
-        run.run_id(),
+        accepted.run_id(),
     )
     .await;
-    assert_eq!(
-        request.arguments,
-        serde_json::json!({"city":"argument-canary"})
-    );
     approvals
         .decide(
             &tool.principal,
             &tool.workspace_id,
             &request.id,
             ApprovalDecision::Decline,
-            Some("comment-canary"),
-            &TraceId::parse(&"d".repeat(32)).unwrap(),
+            None,
+            &trace('2'),
         )
         .await
         .unwrap();
-    let update = fixture
-        .runs
-        .observe(
-            &tool.principal,
-            &tool.workspace_id,
-            run.run_id(),
-            &immediate(None, 100),
-        )
+    tokio::time::timeout(EVENTUALLY, queue.changed())
         .await
-        .unwrap();
-    assert!(
-        retained_events(
-            &fixture.runs,
-            &tool.principal,
-            &tool.workspace_id,
-            update.run_id()
-        )
-        .await
-        .iter()
-        .any(|event| matches!(event.kind(), RunEventKind::InvocationEnded { .. })),
-        "decline durably settles its child before returning"
-    );
-    let terminal = wait_for_terminal(
+        .expect("a decision on an Approval Request rings the notification queue")
+        .expect("signal available");
+
+    wait_for_terminal(
         &fixture.runs,
         &tool.principal,
         &tool.workspace_id,
-        run.run_id(),
-    )
-    .await;
-    assert_final_code(&terminal, "approval_declined");
-    let events = approvals
-        .list_lifecycle_events(&tool.principal, &tool.workspace_id, &request.id)
-        .await
-        .unwrap();
-    assert_eq!(events.len(), 1);
-    assert!(!format!("{events:?}").contains("canary"));
-    telemetry.assert_holds_none_of(["argument-canary", "comment-canary"]);
-}
-
-/// An approval-gated Workspace with every kind of Principal that might see an
-/// approval: an Organization Owner without a Membership, a designated Workspace
-/// Owner, a Member and an Agent, besides the Workspace's creator.
-struct ApprovalAudience {
-    fixture: TestModules,
-    tool: ToolFixture,
-    approvals: crate::approval::ApprovalModule,
-    org_owner: AuthenticatedPrincipal,
-    designated: AuthenticatedPrincipal,
-    member: AuthenticatedPrincipal,
-    agent: AuthenticatedPrincipal,
-    trace: TraceId,
-}
-
-impl ApprovalAudience {
-    async fn new() -> Self {
-        let mut fixture = TestModules::new(v8_engine()).await;
-        fixture.serve().await;
-        let tool = fixture.user_tool("user:private", "Private approvals").await;
-        fixture.require_approval(&tool).await;
-        let org_owner = AuthenticatedPrincipal::user(
-            organization_user(
-                fixture.database.clone(),
-                "user:org-owner",
-                OrganizationRole::Owner,
-            )
-            .await,
-        );
-        let mut members = Vec::new();
-        for (id, role) in [
-            ("user:designated", WorkspaceRole::Owner),
-            ("user:member", WorkspaceRole::Member),
-        ] {
-            let user =
-                organization_user(fixture.database.clone(), id, OrganizationRole::Member).await;
-            fixture
-                .workspaces
-                .set_membership(
-                    &change(tool.user.clone(), 50, '5'),
-                    &tool.workspace_id,
-                    &user,
-                    role,
-                )
-                .await
-                .unwrap();
-            members.push(AuthenticatedPrincipal::user(user));
-        }
-        let [designated, member] = <[_; 2]>::try_from(members).unwrap();
-        let agent =
-            registered_agent(&fixture.workspaces, &tool.principal, &tool.workspace_id).await;
-        Self {
-            approvals: fixture.approvals(),
-            fixture,
-            tool,
-            org_owner,
-            designated,
-            member,
-            agent,
-            trace: TraceId::parse(&"a".repeat(32)).unwrap(),
-        }
-    }
-
-    /// Starts a Run as `actor` and returns its pending approval, read by `reader`.
-    async fn pending(
-        &self,
-        actor: &AuthenticatedPrincipal,
-        reader: &AuthenticatedPrincipal,
-    ) -> (crate::RunId, crate::approval::ApprovalRequest) {
-        let run = self
-            .fixture
-            .runs
-            .start(actor, &self.tool.workspace_id, submission(INVOKE_WEATHER))
-            .await
-            .unwrap()
-            .run_id()
-            .clone();
-        let request =
-            wait_for_approval(&self.approvals, reader, &self.tool.workspace_id, &run).await;
-        (run, request)
-    }
-
-    async fn decide(
-        &self,
-        actor: &AuthenticatedPrincipal,
-        id: &crate::approval::ApprovalId,
-        decision: ApprovalDecision,
-    ) -> Result<crate::approval::ApprovalRequest, Error> {
-        self.approvals
-            .decide(
-                actor,
-                &self.tool.workspace_id,
-                id,
-                decision,
-                None,
-                &self.trace,
-            )
-            .await
-    }
-
-    async fn set_workspace_role(
-        &self,
-        actor: &AuthenticatedPrincipal,
-        user: &AuthenticatedUser,
-        role: WorkspaceRole,
-        at: i64,
-    ) {
-        self.fixture
-            .workspaces
-            .set_membership(
-                &change(actor.authenticated_user().unwrap().clone(), at, '6'),
-                &self.tool.workspace_id,
-                user,
-                role,
-            )
-            .await
-            .unwrap();
-    }
-}
-
-/// A User's approval, and whether it exists, is hidden from every other
-/// Principal: Owners, Members and Agents alike. A denial decides nothing.
-#[tokio::test]
-async fn a_users_approval_is_concealed_from_everyone_else() {
-    let audience = ApprovalAudience::new().await;
-    let workspace = &audience.tool.workspace_id;
-    let (run, request) = audience
-        .pending(&audience.tool.principal, &audience.tool.principal)
-        .await;
-    let absent =
-        crate::approval::ApprovalId::parse("00000000-0000-0000-0000-000000000001").unwrap();
-    for actor in [
-        &audience.designated,
-        &audience.org_owner,
-        &audience.member,
-        &audience.agent,
-    ] {
-        for id in [&request.id, &absent] {
-            assert!(matches!(
-                audience.approvals.get(actor, workspace, id).await,
-                Err(Error::ApprovalNotFound)
-            ));
-            assert!(matches!(
-                audience.decide(actor, id, ApprovalDecision::Approve).await,
-                Err(Error::ApprovalNotFound)
-            ));
-            assert!(matches!(
-                audience
-                    .approvals
-                    .list_lifecycle_events(actor, workspace, id)
-                    .await,
-                Err(Error::ApprovalNotFound)
-            ));
-        }
-        assert!(matches!(
-            audience
-                .approvals
-                .list_for_run(actor, workspace, &run)
-                .await,
-            Err(Error::ApprovalNotFound)
-        ));
-    }
-    let (elsewhere, _) = audience
-        .fixture
-        .user_scope("user:elsewhere", "Other Workspace")
-        .await;
-    assert!(matches!(
-        audience
-            .approvals
-            .get(&audience.org_owner, &elsewhere, &request.id)
-            .await,
-        Err(Error::ApprovalNotFound)
-    ));
-    assert_eq!(
-        audience
-            .approvals
-            .get(&audience.tool.principal, workspace, &request.id)
-            .await
-            .unwrap(),
-        request,
-        "denied decisions change nothing"
-    );
-}
-
-/// The invoking User decides their own approval even without an Owner role.
-#[tokio::test]
-async fn a_user_decides_their_own_approval_as_an_ordinary_member() {
-    let audience = ApprovalAudience::new().await;
-    let user = &audience.tool.principal;
-    let (run, request) = audience.pending(user, user).await;
-    audience
-        .set_workspace_role(user, &audience.tool.user, WorkspaceRole::Member, 60)
-        .await;
-    let declined = audience
-        .decide(user, &request.id, ApprovalDecision::Decline)
-        .await
-        .unwrap();
-    assert_eq!(declined.state, crate::approval::ApprovalState::Declined);
-    wait_for_terminal(
-        &audience.fixture.runs,
-        user,
-        &audience.tool.workspace_id,
-        &run,
+        accepted.run_id(),
     )
     .await;
 }
 
-/// Catches: an Approval Request that enters or leaves the notification queue
-/// with no ring, so that its push or its cleanup waits for a backstop.
 #[tokio::test]
-async fn a_new_approval_request_and_its_decision_each_ring_the_notification_queue() {
-    let audience = ApprovalAudience::new().await;
-    let user = &audience.tool.principal;
-    let mut queue = audience
-        .fixture
-        .database
-        .subscribe_signal(crate::history_repository::NOTIFICATION_QUEUE)
-        .expect("subscribe to the notification queue signal");
-    let mut rang = async |what: &str| {
-        tokio::time::timeout(EVENTUALLY, queue.changed())
-            .await
-            .unwrap_or_else(|_elapsed| panic!("{what} rings the notification queue signal"))
-            .expect("the signal is available");
-    };
-    let (_run, request) = audience.pending(user, user).await;
-    rang("a new Approval Request").await;
-    audience
-        .decide(user, &request.id, ApprovalDecision::Decline)
-        .await
-        .unwrap();
-    rang("a decision").await;
-}
-
-/// Only a current designated Workspace Owner sees and decides an Agent's
-/// approval. The Agent, a Member, an Organization Owner without a Membership
-/// and a demoted Owner get nothing.
-#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "checks Agent approval visibility across owners, non-owners, and owner demotion"
+)]
 async fn an_agents_approval_belongs_to_current_workspace_owners() {
-    let audience = ApprovalAudience::new().await;
-    let workspace = &audience.tool.workspace_id;
-    let creator = &audience.tool.principal;
-    let (_, request) = audience.pending(&audience.agent, creator).await;
+    let mut fixture = TestModules::new(v8_engine()).await;
+    fixture.serve().await;
+    let tool = fixture
+        .user_tool("user:agent-owner-creator", "Agent approval owners")
+        .await;
+    fixture.require_approval(&tool).await;
+    let designated_user = fixture
+        .workspace_user(
+            &tool.workspace_id,
+            &tool.user,
+            "user:agent-designated-owner",
+            WorkspaceRole::Owner,
+        )
+        .await;
+    let designated = AuthenticatedPrincipal::user(designated_user.clone());
+    let member = AuthenticatedPrincipal::user(
+        fixture
+            .workspace_user(
+                &tool.workspace_id,
+                &tool.user,
+                "user:agent-workspace-member",
+                WorkspaceRole::Member,
+            )
+            .await,
+    );
+    let org_owner = AuthenticatedPrincipal::user(
+        organization_user(
+            fixture.database.clone(),
+            "user:agent-org-owner",
+            OrganizationRole::Owner,
+        )
+        .await,
+    );
+    let agent = registered_agent(&fixture.workspaces, &tool.principal, &tool.workspace_id).await;
+    let approvals = fixture.approvals();
+
+    let accepted = fixture
+        .runs
+        .start(&agent, &tool.workspace_id, submission(INVOKE_WEATHER))
+        .await
+        .unwrap();
+    let request = wait_for_approval(
+        &approvals,
+        &tool.principal,
+        &tool.workspace_id,
+        accepted.run_id(),
+    )
+    .await;
     assert_eq!(
-        audience
-            .approvals
-            .get(&audience.designated, workspace, &request.id)
+        approvals
+            .get(&designated, &tool.workspace_id, &request.id)
             .await
             .unwrap(),
         request
     );
-    for actor in [&audience.agent, &audience.member, &audience.org_owner] {
+
+    for unauthorized in [&agent, &member, &org_owner] {
         assert!(matches!(
-            audience.approvals.get(actor, workspace, &request.id).await,
+            approvals
+                .get(unauthorized, &tool.workspace_id, &request.id)
+                .await,
             Err(Error::ApprovalNotFound)
         ));
         assert!(matches!(
-            audience
-                .decide(actor, &request.id, ApprovalDecision::Approve)
+            approvals
+                .decide(
+                    unauthorized,
+                    &tool.workspace_id,
+                    &request.id,
+                    ApprovalDecision::Approve,
+                    None,
+                    &trace('3'),
+                )
                 .await,
             Err(Error::ApprovalNotFound)
         ));
     }
-    audience
-        .set_workspace_role(
-            creator,
-            audience.designated.authenticated_user().unwrap(),
+
+    fixture
+        .workspaces
+        .set_membership(
+            &change(tool.user.clone(), 50, '5'),
+            &tool.workspace_id,
+            &designated_user,
             WorkspaceRole::Member,
-            80,
         )
-        .await;
+        .await
+        .unwrap();
     assert!(matches!(
-        audience
-            .decide(&audience.designated, &request.id, ApprovalDecision::Approve)
+        approvals
+            .decide(
+                &designated,
+                &tool.workspace_id,
+                &request.id,
+                ApprovalDecision::Approve,
+                None,
+                &trace('4'),
+            )
             .await,
         Err(Error::ApprovalNotFound)
     ));
     assert_eq!(
-        audience
-            .approvals
-            .get(creator, workspace, &request.id)
+        approvals
+            .get(&tool.principal, &tool.workspace_id, &request.id)
             .await
             .unwrap(),
-        request,
-        "denied decisions change nothing"
+        request
     );
+
+    fixture
+        .runs
+        .cancel(
+            &tool.principal,
+            &tool.workspace_id,
+            accepted.run_id(),
+            &immediate(None, 100),
+        )
+        .await
+        .unwrap();
 }
 
-/// A retained Owner context cannot approve Agent work once the Workspace
-/// demotes that User. Organization Owner authority does not restore it; only
-/// the designated Owner role does.
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "follows a Workspace Owner through demotion, Organization Owner promotion, and restoration"
+)]
 async fn organization_ownership_does_not_restore_agent_approval_to_a_demoted_owner() {
-    let audience = ApprovalAudience::new().await;
-    let workspace = &audience.tool.workspace_id;
-    let creator = &audience.tool.principal;
-    let demoted = &audience.designated;
-    let user = demoted.authenticated_user().unwrap();
-    let (run, request) = audience.pending(&audience.agent, demoted).await;
-    audience
-        .set_workspace_role(creator, user, WorkspaceRole::Member, 81)
+    let mut fixture = TestModules::new(v8_engine()).await;
+    fixture.serve().await;
+    let tool = fixture
+        .user_tool("user:org-role-creator", "Demoted owner promoted in org")
         .await;
-    let organization = coral_workspace::OrganizationModule::new(audience.fixture.database.clone());
-    let administrator = organization_admin(&audience.fixture).await;
+    fixture.require_approval(&tool).await;
+    let designated_user = fixture
+        .workspace_user(
+            &tool.workspace_id,
+            &tool.user,
+            "user:demoted-then-org-owner",
+            WorkspaceRole::Owner,
+        )
+        .await;
+    let agent = registered_agent(&fixture.workspaces, &tool.principal, &tool.workspace_id).await;
+    let approvals = fixture.approvals();
+
+    let accepted = fixture
+        .runs
+        .start(&agent, &tool.workspace_id, submission(CATCH_FORECAST))
+        .await
+        .unwrap();
+    let request = wait_for_approval(
+        &approvals,
+        &tool.principal,
+        &tool.workspace_id,
+        accepted.run_id(),
+    )
+    .await;
+
+    fixture
+        .workspaces
+        .set_membership(
+            &change(tool.user.clone(), 50, '5'),
+            &tool.workspace_id,
+            &designated_user,
+            WorkspaceRole::Member,
+        )
+        .await
+        .unwrap();
+    let organization = coral_workspace::OrganizationModule::new(fixture.database.clone());
+    let admin = organization_admin(&fixture).await;
     organization
         .set_role(
-            &administrator,
-            user.user_id(),
+            &admin,
+            designated_user.user_id(),
             &IfMatch::any(),
             OrganizationRole::Owner,
         )
         .await
         .unwrap();
+    let designated = AuthenticatedPrincipal::user(AuthenticatedUser::organization_member(
+        designated_user.user_id().clone(),
+        OrganizationRole::Owner,
+    ));
+
     assert!(matches!(
-        audience
-            .decide(demoted, &request.id, ApprovalDecision::Approve)
+        approvals
+            .decide(
+                &designated,
+                &tool.workspace_id,
+                &request.id,
+                ApprovalDecision::Approve,
+                None,
+                &trace('5'),
+            )
             .await,
         Err(Error::ApprovalNotFound)
     ));
     assert_eq!(
-        audience
-            .approvals
-            .get(creator, workspace, &request.id)
+        approvals
+            .get(&tool.principal, &tool.workspace_id, &request.id)
             .await
             .unwrap(),
-        request,
-        "the denied decision changes nothing"
+        request
     );
-    audience
-        .set_workspace_role(creator, user, WorkspaceRole::Owner, 82)
-        .await;
-    audience
-        .decide(demoted, &request.id, ApprovalDecision::Decline)
+
+    fixture
+        .workspaces
+        .set_membership(
+            &change(tool.user.clone(), 60, '6'),
+            &tool.workspace_id,
+            &designated_user,
+            WorkspaceRole::Owner,
+        )
         .await
         .unwrap();
-    let event = audience
-        .approvals
-        .list_lifecycle_events(demoted, workspace, &request.id)
+    let declined = approvals
+        .decide(
+            &designated,
+            &tool.workspace_id,
+            &request.id,
+            ApprovalDecision::Decline,
+            None,
+            &trace('6'),
+        )
         .await
-        .unwrap()
-        .pop()
         .unwrap();
-    assert_eq!(event.actor, Some(demoted.principal().clone()));
-    wait_for_terminal(&audience.fixture.runs, &audience.agent, workspace, &run).await;
+    assert_eq!(declined.state, ApprovalState::Declined);
+
+    let events = approvals
+        .list_lifecycle_events(&tool.principal, &tool.workspace_id, &request.id)
+        .await
+        .unwrap();
+    let [event] = events.as_slice() else {
+        panic!("one lifecycle event: {events:?}");
+    };
+    assert_eq!(event.actor.as_ref(), Some(designated.principal()));
+
+    let terminal = wait_for_terminal(
+        &fixture.runs,
+        &tool.principal,
+        &tool.workspace_id,
+        accepted.run_id(),
+    )
+    .await;
+    assert_final_code(&terminal, "approval_declined");
 }
 
 #[tokio::test]
@@ -519,35 +905,33 @@ async fn destructive_lifecycle_keeps_exact_agent_invocation_and_approval_history
     let mut fixture = TestModules::new(v8_engine()).await;
     fixture.serve().await;
     let tool = fixture
-        .user_tool("user:retained-approval", "Retain approvals")
+        .user_tool("user:destructive-history", "Retain after deletion")
         .await;
     fixture.require_approval(&tool).await;
     let agent = registered_agent(&fixture.workspaces, &tool.principal, &tool.workspace_id).await;
     let approvals = fixture.approvals();
-    let run = fixture
+
+    let source = "try { await coral.providers.weather.getForecast({city:'private-argument'}); } catch (e) { return e.code; }";
+    let accepted = fixture
         .runs
-        .start(
-            &agent,
-            &tool.workspace_id,
-            submission("await coral.providers.weather.getForecast({city:'private-argument'});"),
-        )
+        .start(&agent, &tool.workspace_id, submission(source))
         .await
         .unwrap();
-    let request = wait_for_approval(
+    let pending = wait_for_approval(
         &approvals,
         &tool.principal,
         &tool.workspace_id,
-        run.run_id(),
+        accepted.run_id(),
     )
     .await;
     let decision = approvals
         .decide(
             &tool.principal,
             &tool.workspace_id,
-            &request.id,
+            &pending.id,
             ApprovalDecision::Decline,
             Some("private-comment"),
-            &TraceId::parse(&"a".repeat(32)).unwrap(),
+            &trace('e'),
         )
         .await
         .unwrap();
@@ -555,43 +939,46 @@ async fn destructive_lifecycle_keeps_exact_agent_invocation_and_approval_history
         &fixture.runs,
         &tool.principal,
         &tool.workspace_id,
-        run.run_id(),
+        accepted.run_id(),
     )
     .await;
     let events = approvals
-        .list_lifecycle_events(&tool.principal, &tool.workspace_id, &request.id)
+        .list_lifecycle_events(&tool.principal, &tool.workspace_id, &pending.id)
         .await
         .unwrap();
+
     let context = change(tool.user.clone(), 50, '5');
-    coral_administration::AccessLifecycleModule::new(
+    let lifecycle = coral_administration::AccessLifecycleModule::new(
         fixture.database.clone(),
         fixture.workspaces.clone(),
-    )
-    .delete_agent(
-        &context,
-        &tool.workspace_id,
-        agent.principal().id(),
-        &IfMatch::any(),
-    )
-    .await
-    .unwrap();
+    );
+    lifecycle
+        .delete_agent(
+            &context,
+            &tool.workspace_id,
+            agent.principal().id(),
+            &IfMatch::any(),
+        )
+        .await
+        .unwrap();
     fixture
         .providers
         .delete_provider(
             &context,
-            &tool.workspace_id.clone(),
+            &tool.workspace_id,
             &tool.provider_id,
             &IfMatch::any(),
         )
         .await
         .unwrap()
         .skip_search();
+
     assert_eq!(
         approvals
-            .get(&tool.principal, &tool.workspace_id, &request.id)
+            .get(&tool.principal, &tool.workspace_id, &decision.id)
             .await
             .unwrap(),
-        crate::approval::ApprovalRequest {
+        ApprovalRequest {
             provider_label: None,
             ..decision.clone()
         }
@@ -599,7 +986,7 @@ async fn destructive_lifecycle_keeps_exact_agent_invocation_and_approval_history
     assert_eq!(decision.invoking_principal, *agent.principal());
     assert_eq!(
         approvals
-            .list_lifecycle_events(&tool.principal, &tool.workspace_id, &request.id)
+            .list_lifecycle_events(&tool.principal, &tool.workspace_id, &decision.id)
             .await
             .unwrap(),
         events
@@ -609,30 +996,33 @@ async fn destructive_lifecycle_keeps_exact_agent_invocation_and_approval_history
             &fixture.runs,
             &tool.principal,
             &tool.workspace_id,
-            run.run_id()
+            accepted.run_id(),
         )
         .await,
         terminal
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn racing_decisions_have_one_durable_winner_and_event() {
     let upstream = Arc::new(ScriptedUpstream::json(
         200,
-        serde_json::json!({"temperature": 21}),
+        serde_json::json!({"temperature": 18}),
     ));
     let mut fixture = TestModules::with_upstream(v8_engine(), upstream.clone()).await;
     fixture.serve().await;
-    let tool = fixture.user_tool("user:race", "Approval race").await;
+    let tool = fixture
+        .user_tool("user:racing-decisions", "One durable winner")
+        .await;
     fixture.require_approval(&tool).await;
     let approvals = fixture.approvals();
-    let run = fixture
+
+    let accepted = fixture
         .runs
         .start(
             &tool.principal,
             &tool.workspace_id,
-            submission(INVOKE_WEATHER),
+            submission(CATCH_FORECAST),
         )
         .await
         .unwrap();
@@ -640,83 +1030,81 @@ async fn racing_decisions_have_one_durable_winner_and_event() {
         &approvals,
         &tool.principal,
         &tool.workspace_id,
-        run.run_id(),
+        accepted.run_id(),
     )
     .await;
-    let second = approvals.clone();
-    let trace = TraceId::parse(&"a".repeat(32)).unwrap();
-    let (approved, declined) = tokio::join!(
+
+    let first_trace = trace('1');
+    let second_trace = trace('2');
+    let (first, second) = tokio::join!(
         approvals.decide(
             &tool.principal,
             &tool.workspace_id,
             &request.id,
             ApprovalDecision::Approve,
             Some("first-canary"),
-            &trace
+            &first_trace,
         ),
-        second.decide(
+        approvals.decide(
             &tool.principal,
             &tool.workspace_id,
             &request.id,
             ApprovalDecision::Decline,
             Some("second-canary"),
-            &trace
+            &second_trace,
         ),
     );
-    let winner = approved.unwrap();
-    assert_eq!(winner, declined.unwrap());
+    let winner = first.unwrap();
+    assert_eq!(second.unwrap(), winner);
     assert!(matches!(
         winner.state,
         ApprovalState::Approved | ApprovalState::Declined
     ));
-    let terminal = wait_for_terminal(
+
+    wait_for_terminal(
         &fixture.runs,
         &tool.principal,
         &tool.workspace_id,
-        run.run_id(),
+        accepted.run_id(),
     )
     .await;
     assert_eq!(
         upstream.sends.load(Ordering::SeqCst),
         usize::from(winner.state == ApprovalState::Approved)
     );
-    assert_eq!(
-        retained_events(
-            &fixture.runs,
-            &tool.principal,
-            &tool.workspace_id,
-            terminal.run_id()
-        )
+    let ended_events = retained_events(
+        &fixture.runs,
+        &tool.principal,
+        &tool.workspace_id,
+        accepted.run_id(),
+    )
+    .await
+    .into_iter()
+    .filter(|event| matches!(event.kind(), RunEventKind::InvocationEnded { .. }))
+    .count();
+    assert_eq!(ended_events, 1);
+    let lifecycle = approvals
+        .list_lifecycle_events(&tool.principal, &tool.workspace_id, &request.id)
         .await
-        .iter()
-        .filter(|event| matches!(event.kind(), RunEventKind::InvocationEnded { .. }))
-        .count(),
-        1
-    );
-    assert_eq!(
-        approvals
-            .list_lifecycle_events(&tool.principal, &tool.workspace_id, &request.id)
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
+        .unwrap();
+    assert_eq!(lifecycle.len(), 1);
 }
 
 #[tokio::test]
 async fn approval_deadline_follows_the_run_timeout_and_stays_decidable_until_it() {
     let upstream = Arc::new(ScriptedUpstream::json(
         200,
-        serde_json::json!({"temperature": 21}),
+        serde_json::json!({"temperature": 18}),
     ));
     let mut fixture = TestModules::with_upstream(v8_engine(), upstream.clone()).await;
     fixture.serve().await;
     let tool = fixture
-        .user_tool("user:human-review-budget", "Review within the Run timeout")
+        .user_tool("user:deadline-timeout", "Run timeout deadline")
         .await;
     fixture.require_approval(&tool).await;
     let approvals = fixture.approvals();
-    let run = fixture
+
+    let accepted = fixture
         .runs
         .start(
             &tool.principal,
@@ -732,296 +1120,308 @@ async fn approval_deadline_follows_the_run_timeout_and_stays_decidable_until_it(
         &approvals,
         &tool.principal,
         &tool.workspace_id,
-        run.run_id(),
+        accepted.run_id(),
     )
     .await;
     let started_at = fixture
-        .run_record(&tool.workspace_id, run.run_id())
+        .run_record(&tool.workspace_id, accepted.run_id())
         .await
         .execution_started_at_unix_nanos
-        .expect("the start mark");
+        .expect("started Run");
     assert_eq!(pending.deadline_at_unix_nanos, started_at + 900_000_000_000);
     assert_eq!(upstream.sends.load(Ordering::SeqCst), 0);
+
     fixture
         .clock
         .next
         .store(started_at + 70_000_000_000, Ordering::SeqCst);
-    let review = approvals
+    let later = approvals
         .get(&tool.principal, &tool.workspace_id, &pending.id)
         .await
         .unwrap();
-    assert_eq!(review.state, ApprovalState::Pending);
-    assert!(review.actionable);
-    assert_eq!(
-        review.deadline_at_unix_nanos, pending.deadline_at_unix_nanos,
-        "inspection does not renew the accepted budget"
-    );
-    let decided = approvals
+    assert_eq!(later.state, ApprovalState::Pending);
+    assert!(later.actionable);
+    assert_eq!(later.deadline_at_unix_nanos, pending.deadline_at_unix_nanos);
+
+    let approved = approvals
         .decide(
             &tool.principal,
             &tool.workspace_id,
             &pending.id,
             ApprovalDecision::Approve,
             None,
-            &TraceId::parse(&"a".repeat(32)).unwrap(),
+            &trace('a'),
         )
         .await
         .unwrap();
-    assert_eq!(decided.state, ApprovalState::Approved);
-    let decided_at = decided.decided_at_unix_nanos.unwrap();
-    assert!(decided_at > started_at + 60_000_000_000);
-    assert!(decided_at < pending.deadline_at_unix_nanos);
+    assert_eq!(approved.state, ApprovalState::Approved);
+    let decided_at = approved.decided_at_unix_nanos.expect("decided timestamp");
+    assert!(
+        decided_at > started_at + 60_000_000_000 && decided_at < pending.deadline_at_unix_nanos
+    );
+
     let terminal = wait_for_terminal(
         &fixture.runs,
         &tool.principal,
         &tool.workspace_id,
-        run.run_id(),
+        accepted.run_id(),
     )
     .await;
     assert_eq!(terminal.state(), RunState::Succeeded);
-    assert_eq!(
-        upstream.sends.load(Ordering::SeqCst),
-        1,
-        "the same accepted call dispatches once without replay"
-    );
+    assert_eq!(upstream.sends.load(Ordering::SeqCst), 1);
 }
 
-/// The loop's timer for an Approval Request expires it: the request is
-/// recorded Expired with no approver, dated at its deadline, its Invocation
-/// ends `approval_expired`, every reader shows the record (no action, not
-/// actionable), and a decision that arrives after the timer fired is
-/// answered with the recorded Expired; no Approved decision is written.
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
-    reason = "one journey follows the loop's expiry through every reader of the request"
+    reason = "verifies timer expiry across approval detail, action queues, inspection, late decision, and lifecycle evidence"
 )]
 async fn an_approval_deadline_timer_expires_the_request_and_a_later_decision_reads_expired() {
-    let mut fixture = TestModules::new(Arc::new(
-        crate::engine::V8ProgramEngine::new(crate::IsolateLimits::default()).unwrap(),
-    ))
+    let wait = Duration::from_secs(30);
+    let (fixture, probe) = probed_fixture(
+        ExecutionPolicy::testing_with_approval_wait(wait)
+            .with_wakeups(Duration::from_secs(3600), Duration::from_secs(1)),
+    )
     .await;
-    // The request's own deadline, well inside the Run's.
-    // Its real timer never fires here; the test sends its message.
-    let approval_wait = Duration::from_secs(30);
-    fixture.runs.execution_policy =
-        crate::execution::ExecutionPolicy::testing_with_approval_wait(approval_wait);
-    fixture.serve().await;
-    let tool = fixture.user_tool("user:expiry", "Approval expiry").await;
+    let tool = fixture
+        .user_tool("user:approval-timer", "Approval deadline timer")
+        .await;
     fixture.require_approval(&tool).await;
     let approvals = fixture.approvals();
-    let started = fixture.clock.next.load(Ordering::SeqCst);
-    let run = fixture.runs.start(&tool.principal, &tool.workspace_id, RunSubmission::new(
-        ProgramSource::parse("try { await coral.providers.weather.getForecast({}); } catch (e) { return e.code; }").unwrap(),
-        RunTimeout::from_millis(900_000).unwrap())).await.unwrap();
+
+    let accepted = fixture
+        .runs
+        .start(
+            &tool.principal,
+            &tool.workspace_id,
+            RunSubmission::new(
+                ProgramSource::parse(CATCH_FORECAST).unwrap(),
+                RunTimeout::from_millis(900_000).unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
     let request = wait_for_approval(
         &approvals,
         &tool.principal,
         &tool.workspace_id,
-        run.run_id(),
+        accepted.run_id(),
     )
     .await;
-    // The deadline is the approval wait from the gate's clock sample, which
-    // lies between the start and this read on a clock that only ticks.
-    let approval_wait_nanos = i64::try_from(approval_wait.as_nanos()).unwrap();
-    let created = request.deadline_at_unix_nanos - approval_wait_nanos;
+    probe.until_parked(1).await;
+
+    let started = fixture
+        .run_record(&tool.workspace_id, accepted.run_id())
+        .await
+        .execution_started_at_unix_nanos
+        .expect("started Run");
+    let wait_nanos = i64::try_from(wait.as_nanos()).unwrap();
+    let created = request.deadline_at_unix_nanos - wait_nanos;
+    let now = fixture.clock.next.load(Ordering::SeqCst);
     assert!(
-        (started..=fixture.clock.next.load(Ordering::SeqCst)).contains(&created),
-        "the request's deadline is the approval wait from its creation: {created} not in {started}..="
+        (started..=now).contains(&created),
+        "created {created} outside {started}..={now}"
     );
-    // The timer's message arrives once the pending set is read: a real
-    // timer would race that read. The test clock stays before the deadline,
-    // so nothing but the loop's record can show the expiry.
-    let read = || approvals.get(&tool.principal, &tool.workspace_id, &request.id);
-    let pending = approval_revision(&fixture.runs, &tool.principal, &tool.workspace_id).await;
+
+    let before_revision =
+        approval_revision(&fixture.runs, &tool.principal, &tool.workspace_id).await;
     fixture
         .runs
         .loops
-        .get(run.run_id())
+        .get(accepted.run_id())
         .expect("live loop")
-        .send(crate::run_stream::run_loop::Message::Timer(
-            crate::run_stream::run_loop::Timer::Approval(request.id.clone()),
-        ));
-    wait_until_async(async || read().await.unwrap().state != ApprovalState::Pending).await;
+        .send(Message::Timer(Timer::Approval(request.id.clone())));
+
+    wait_until_async(async || {
+        approvals
+            .get(&tool.principal, &tool.workspace_id, &request.id)
+            .await
+            .unwrap()
+            .state
+            != ApprovalState::Pending
+    })
+    .await;
     assert_ne!(
         approval_revision(&fixture.runs, &tool.principal, &tool.workspace_id).await,
-        pending,
-        "an expiry changes the pending set"
+        before_revision
     );
-    let expired = read().await.unwrap();
+
+    let expired = approvals
+        .get(&tool.principal, &tool.workspace_id, &request.id)
+        .await
+        .unwrap();
     assert_eq!(expired.state, ApprovalState::Expired);
     assert_eq!(expired.approver, None);
     assert!(!expired.actionable);
     assert_eq!(
         expired.decided_at_unix_nanos,
-        Some(request.deadline_at_unix_nanos),
-        "the expiry is dated at the deadline"
+        Some(request.deadline_at_unix_nanos)
     );
+
     let queue = fixture
         .runs
-        .required_actions(&tool.principal, None, None, 1)
+        .required_actions(&tool.principal, Some(&tool.workspace_id), None, 100)
         .await
         .unwrap();
     assert_eq!(queue.action_count, 0);
+    assert!(queue.actions.is_empty());
     assert_eq!(
         fixture
             .runs
-            .required_action_counts(&tool.principal, None)
+            .required_action_counts(&tool.principal, Some(&tool.workspace_id))
             .await
             .unwrap()
             .total(),
         0
     );
-    assert!(queue.actions.is_empty());
+
     let terminal = wait_for_terminal(
         &fixture.runs,
         &tool.principal,
         &tool.workspace_id,
-        run.run_id(),
+        accepted.run_id(),
     )
     .await;
     assert_final_code(&terminal, "approval_expired");
     assert_eq!(terminal.required_actions(), []);
-    let exact = fixture
+
+    let detail = fixture
         .runs
         .inspect_run(
             &tool.principal,
             &tool.workspace_id,
-            run.run_id(),
+            accepted.run_id(),
             &crate::RunInspection::default(),
         )
         .await
         .unwrap();
-    let page = exact.summary.action_page.unwrap();
-    assert_eq!(page.total, 0);
-    assert!(page.actions.is_empty());
-    // A decision after the timer: answered with the recorded Expired, and
-    // nothing more is written.
-    let decided = approvals
+    let action_page = detail.summary.action_page.expect("action page");
+    assert_eq!(action_page.total, 0);
+    assert!(action_page.actions.is_empty());
+
+    let late = approvals
         .decide(
             &tool.principal,
             &tool.workspace_id,
             &request.id,
             ApprovalDecision::Approve,
             None,
-            &TraceId::parse(&"e".repeat(32)).unwrap(),
+            &trace('7'),
         )
         .await
         .unwrap();
-    assert_eq!(decided, expired);
+    assert_eq!(late, expired);
+
     let events = approvals
         .list_lifecycle_events(&tool.principal, &tool.workspace_id, &request.id)
         .await
         .unwrap();
     let [event] = events.as_slice() else {
-        panic!("one expiry event, no approval: {events:?}")
+        panic!("one lifecycle event: {events:?}");
     };
-    assert_eq!(event.actor, None);
     assert_eq!(event.state, ApprovalState::Expired);
+    assert_eq!(event.actor, None);
     assert_eq!(event.occurred_at_unix_nanos, request.deadline_at_unix_nanos);
 }
 
-/// A request whose deadline passed on the clock but whose timer the loop
-/// has not applied reads as recorded: pending, with its deadline, in the
-/// request itself, the required actions and the Run's action page. No
-/// reader derives Expired from the clock.
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "checks every reader surface past the deadline without recording expiry"
+)]
 async fn a_request_past_its_deadline_reads_pending_until_the_loop_records_its_expiry() {
     let timers = Arc::new(TimerProbe::default());
     let mut fixture = TestModules::with_execution_adapters(
-        Arc::new(crate::engine::V8ProgramEngine::new(crate::IsolateLimits::default()).unwrap()),
+        v8_engine(),
         Arc::new(RejectingUpstream),
         Arc::new(NoopInvocationObserver),
         timers.clone(),
     )
     .await;
-    // Isolate the request's deadline from the Run's, and keep the loop from
-    // recording the expiry while the test reads. Two loop paths would: the
-    // request's timer (30 s on the host clock), and the periodic precheck of
-    // parked waits, which reads the test clock and wakes the Invocation, whose
-    // held recheck records the expiry. An hour keeps the precheck out of this
-    // test.
     fixture.runs.execution_policy =
-        crate::execution::ExecutionPolicy::testing_with_approval_wait(Duration::from_secs(30))
-            .with_wakeups(Duration::from_secs(3600), Duration::from_millis(50));
+        ExecutionPolicy::testing_with_approval_wait(Duration::from_secs(30))
+            .with_wakeups(Duration::from_secs(3600), Duration::from_secs(1));
     fixture.serve().await;
     let tool = fixture
-        .user_tool("user:late-reader", "Approval past its deadline")
+        .user_tool("user:read-past-deadline", "Read past deadline")
         .await;
     fixture.require_approval(&tool).await;
     let approvals = fixture.approvals();
-    let run = fixture.runs.start(&tool.principal, &tool.workspace_id, RunSubmission::new(
-        ProgramSource::parse("try { await coral.providers.weather.getForecast({}); } catch (e) { return e.code; }").unwrap(),
-        RunTimeout::from_millis(900_000).unwrap())).await.unwrap();
+
+    let accepted = fixture
+        .runs
+        .start(
+            &tool.principal,
+            &tool.workspace_id,
+            submission(INVOKE_WEATHER),
+        )
+        .await
+        .unwrap();
     let request = wait_for_approval(
         &approvals,
         &tool.principal,
         &tool.workspace_id,
-        run.run_id(),
+        accepted.run_id(),
     )
     .await;
-    // The loop arms the request's timer when it parks the Invocation, for
-    // the time its clock then leaves until the deadline: a clock moved before
-    // that would fire the timer at once.
-    let timer = crate::run_stream::run_loop::Timer::Approval(request.id.clone());
-    wait_until(|| timers.armed(&timer).is_some()).await;
-    // The clock passes the deadline; neither the request's timer nor the
-    // precheck runs within this test.
+    wait_until(|| timers.armed(&Timer::Approval(request.id.clone())).is_some()).await;
+
     fixture
         .clock
         .next
         .store(request.deadline_at_unix_nanos + 1, Ordering::SeqCst);
+
     let read = approvals
         .get(&tool.principal, &tool.workspace_id, &request.id)
         .await
         .unwrap();
     assert_eq!(read.state, ApprovalState::Pending);
-    assert!(read.actionable, "the record decides, not the clock");
+    assert!(read.actionable);
     assert_eq!(read.deadline_at_unix_nanos, request.deadline_at_unix_nanos);
     assert_eq!(read.decided_at_unix_nanos, None);
+
     let queue = fixture
         .runs
-        .required_actions(&tool.principal, None, None, 1)
+        .required_actions(&tool.principal, Some(&tool.workspace_id), None, 100)
         .await
         .unwrap();
     assert_eq!(queue.action_count, 1);
     let [queued] = queue.actions.as_slice() else {
-        panic!("the request is still a current action: {queue:?}")
+        panic!("one queued action: {:?}", queue.actions);
     };
     assert_eq!(
         queued.action.request,
-        crate::RequiredActionRequest::InvocationApproval(request.id.clone())
+        RequiredActionRequest::InvocationApproval(request.id.clone())
     );
     assert_eq!(
-        queued.action.deadline_at_unix_nanos, request.deadline_at_unix_nanos,
-        "the deadline is shown beside the recorded state"
+        queued.action.deadline_at_unix_nanos,
+        request.deadline_at_unix_nanos
     );
-    let page = fixture
+
+    let detail = fixture
         .runs
         .inspect_run(
             &tool.principal,
             &tool.workspace_id,
-            run.run_id(),
+            accepted.run_id(),
             &crate::RunInspection::default(),
         )
         .await
-        .unwrap()
-        .summary
-        .action_page
         .unwrap();
-    assert_eq!(page.total, 1);
+    assert_eq!(detail.summary.action_page.expect("action page").total, 1);
+
     let observed = fixture
         .runs
         .observe(
             &tool.principal,
             &tool.workspace_id,
-            run.run_id(),
-            &immediate(None, 1),
+            accepted.run_id(),
+            &immediate(None, 100),
         )
         .await
         .unwrap();
     let [action] = observed.required_actions() else {
-        panic!("one required action: {observed:?}")
+        panic!("one required action: {:?}", observed.required_actions());
     };
     assert_eq!(
         action.deadline_at_unix_nanos,
@@ -1032,255 +1432,112 @@ async fn a_request_past_its_deadline_reads_pending_until_the_loop_records_its_ex
             .list_lifecycle_events(&tool.principal, &tool.workspace_id, &request.id)
             .await
             .unwrap(),
-        Vec::new(),
-        "reading writes nothing"
+        []
     );
-}
 
-#[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one wait lifecycle matrix verifies closure, policy relaxation and cancellation without touching required-action projections"
-)]
-async fn pending_approval_rechecks_live_policy_authority_and_run_termination() {
-    for action in ["enable", "disable", "revoke", "archive", "cancel"] {
-        let upstream = Arc::new(ScriptedUpstream::json(
-            200,
-            serde_json::json!({"temperature":21}),
-        ));
-        let mut fixture = TestModules::with_upstream(
-            Arc::new(crate::engine::V8ProgramEngine::new(crate::IsolateLimits::default()).unwrap()),
-            upstream.clone(),
-        )
-        .await;
-        fixture.serve().await;
-        let tool = fixture
-            .user_tool("user:wait-races", "Pending approval lifecycle")
-            .await;
-        fixture.require_approval(&tool).await;
-        let approvals = fixture.approvals();
-        let run = fixture.runs.start(&tool.principal, &tool.workspace_id, submission("try { await coral.providers.weather.getForecast({}); return 'sent'; } catch(e) { return e.code; }")).await.unwrap();
-        let request = wait_for_approval(
-            &approvals,
+    fixture
+        .runs
+        .cancel(
             &tool.principal,
             &tool.workspace_id,
-            run.run_id(),
+            accepted.run_id(),
+            &immediate(None, 100),
         )
-        .await;
-        let context = change(tool.user.clone(), 50, '5');
-        match action {
-            "enable" | "disable" => {
-                fixture
-                    .policies
-                    .set_access_state(
-                        &context,
-                        tool.policy_target.clone(),
-                        if action == "enable" {
-                            ToolAccessState::Enabled
-                        } else {
-                            ToolAccessState::Disabled
-                        },
-                    )
-                    .await
-                    .unwrap();
-            }
-            "revoke" => {
-                fixture
-                    .providers
-                    .disable_provider(
-                        &context,
-                        &tool.workspace_id.clone(),
-                        &tool.provider_id,
-                        &IfMatch::any(),
-                    )
-                    .await
-                    .unwrap();
-            }
-            "archive" => {
-                fixture
-                    .workspaces
-                    .archive(&context, &tool.workspace_id, &IfMatch::any())
-                    .await
-                    .unwrap();
-            }
-            "cancel" => {
-                let canceled = tokio::time::timeout(
-                    Duration::from_secs(5),
-                    fixture.runs.cancel(
-                        &tool.principal,
-                        &tool.workspace_id,
-                        run.run_id(),
-                        &immediate(None, 100),
-                    ),
-                )
-                .await
-                .expect("an undispatched Invocation does not hold cancellation open")
-                .unwrap();
-                assert_eq!(canceled.state(), RunState::Canceled);
-            }
-            _ => unreachable!(),
-        }
-        let terminal = wait_for_terminal(
-            &fixture.runs,
-            &tool.principal,
-            &tool.workspace_id,
-            run.run_id(),
-        )
-        .await;
-        if action == "cancel" {
-            assert_eq!(terminal.state(), RunState::Canceled);
-        } else {
-            assert_final_code(
-                &terminal,
-                match action {
-                    "enable" => "sent",
-                    "disable" => "tool_disabled",
-                    _ => "dispatch_authority_lost",
-                },
-            );
-        }
-        assert_eq!(
-            upstream.sends.load(Ordering::SeqCst),
-            usize::from(action == "enable")
-        );
-        assert_eq!(
-            approvals
-                .get(&tool.principal, &tool.workspace_id, &request.id)
-                .await
-                .unwrap()
-                .state,
-            ApprovalState::Closed
-        );
-        assert_eq!(
-            approvals
-                .list_lifecycle_events(&tool.principal, &tool.workspace_id, &request.id)
-                .await
-                .unwrap()
-                .len(),
-            1
-        );
-    }
+        .await
+        .unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 #[expect(
     clippy::too_many_lines,
-    reason = "one Run seam scenario covers Account-before-approval for both credential routes and forbids approval reuse"
+    reason = "verifies account binding and non-reusability across both Caller and Fixed credential routes"
 )]
 async fn approval_binds_the_selected_account_and_is_not_reusable_by_another_invocation() {
-    use coral_credentials::Secret;
-    for fixed in [false, true] {
+    let engine = v8_engine();
+    let run_case = async |fixed: bool| {
         let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/forecast"))
-            .and(wiremock::matchers::header(
-                "authorization",
-                "Bearer approval-secret-canary",
-            ))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(serde_json::json!({"temperature":21})),
-            )
-            .expect(1)
-            .mount(&server)
-            .await;
-        let mut fixture = TestModules::with_upstream(
-            Arc::new(crate::engine::V8ProgramEngine::new(crate::IsolateLimits::default()).unwrap()),
-            Arc::new(
-                crate::invocation::ProductionUpstream::new(
-                    DestinationPolicy::default()
-                        .with_loopback(coral_outbound::NetworkAccess::HttpAndHttps),
-                )
-                .unwrap(),
-            ),
-        )
-        .await;
+        forecast_once(&server, "approval-secret-canary").await;
+        let policy =
+            DestinationPolicy::default().with_loopback(coral_outbound::NetworkAccess::HttpAndHttps);
+        let upstream = Arc::new(crate::invocation::ProductionUpstream::new(policy).unwrap());
+        let mut fixture = TestModules::with_upstream(engine.clone(), upstream).await;
         let mut tool = fixture
             .user_tool_at(
-                "user:account-approval",
-                "Select before approval",
+                if fixed {
+                    "user:approval-bind-fixed"
+                } else {
+                    "user:approval-bind-caller"
+                },
+                "Bind selected account",
                 &server.uri(),
             )
             .await;
-        let (_directory, accounts) = if fixed {
-            Box::pin(configure_shared_account(
-                &fixture,
-                &mut tool,
-                &server.uri(),
-                "approval-secret-canary",
-            ))
-            .await
+        let (_dir, accounts) = if fixed {
+            configure_shared_account(&fixture, &mut tool, &server.uri(), "approval-secret-canary")
+                .await
         } else {
             configure_user_caller(&fixture, &tool, &server.uri()).await
         };
         fixture.require_approval(&tool).await;
-        fixture.runs = fixture.runs.clone().with_accounts(accounts.clone());
-        fixture.serve().await;
+        let mut runs = fixture.runs.clone().with_accounts(accounts.clone());
+        runs.execution_policy = runs
+            .execution_policy
+            .with_wakeups(Duration::from_millis(20), Duration::from_millis(10));
+        fixture.replace_runs(runs).await;
         let approvals = fixture.approvals();
-        let context = change(tool.user.clone(), 50, '5');
-        let scope = tool.workspace_id.clone();
-        let shared_account_id = if fixed {
-            let account_id = accounts
+
+        let first = fixture
+            .runs
+            .start(
+                &tool.principal,
+                &tool.workspace_id,
+                submission(INVOKE_WEATHER),
+            )
+            .await
+            .unwrap();
+        let account_id = if fixed {
+            accounts
                 .get_account(
-                    &context,
-                    &scope,
+                    &change(tool.user.clone(), 40, '4'),
+                    &tool.workspace_id,
                     &tool.provider_id,
                     &coral_provider::account::AccountScope::Shared,
                 )
                 .await
                 .unwrap()
                 .account
-                .unwrap()
-                .id;
-            Some(account_id)
-        } else {
-            None
-        };
-        let source = "return await coral.providers.weather.getForecast({});";
-        let run = fixture
-            .runs
-            .start(&tool.principal, &tool.workspace_id, submission(source))
-            .await
-            .unwrap();
-        let account_id = if let Some(account_id) = shared_account_id {
-            account_id
+                .expect("shared account")
+                .id
         } else {
             wait_for_connection(&accounts, &tool).await;
-            assert_eq!(
+            assert!(
                 approvals
-                    .list_for_run(&tool.principal, &tool.workspace_id, run.run_id())
+                    .list_for_run(&tool.principal, &tool.workspace_id, first.run_id())
                     .await
-                    .unwrap(),
-                [] as [crate::approval::ApprovalRequest; 0]
+                    .unwrap()
+                    .is_empty(),
+                "approval is created only after Account selection"
             );
-            let authorization = accounts
-                .start_user_authorization(
-                    &context,
+            connect_caller(&accounts, &tool, "approval-secret-canary").await;
+            accounts
+                .get_account(
+                    &change(tool.user.clone(), 40, '4'),
                     &tool.workspace_id,
                     &tool.provider_id,
-                    ManagementRequestId::parse(&uuid::Uuid::new_v4().to_string()).unwrap(),
-                    None,
-                )
-                .await
-                .unwrap();
-            accounts
-                .submit_secret(
-                    &context,
-                    &scope,
-                    authorization.id,
-                    coral_credentials::CredentialValues::token(
-                        Secret::new("approval-secret-canary".into()).unwrap(),
-                    ),
+                    &coral_provider::account::AccountScope::User,
                 )
                 .await
                 .unwrap()
-                .account_id
-                .unwrap()
+                .account
+                .expect("caller account")
+                .id
         };
+
         let request = wait_for_approval(
             &approvals,
             &tool.principal,
             &tool.workspace_id,
-            run.run_id(),
+            first.run_id(),
         )
         .await;
         assert_eq!(request.provider_account_id, Some(account_id));
@@ -1293,6 +1550,7 @@ async fn approval_binds_the_selected_account_and_is_not_reusable_by_another_invo
             }
         );
         assert!(server.received_requests().await.unwrap().is_empty());
+
         approvals
             .decide(
                 &tool.principal,
@@ -1300,7 +1558,7 @@ async fn approval_binds_the_selected_account_and_is_not_reusable_by_another_invo
                 &request.id,
                 ApprovalDecision::Approve,
                 None,
-                context.trace_id(),
+                &trace('a'),
             )
             .await
             .unwrap();
@@ -1308,65 +1566,85 @@ async fn approval_binds_the_selected_account_and_is_not_reusable_by_another_invo
             &fixture.runs,
             &tool.principal,
             &tool.workspace_id,
-            run.run_id(),
+            first.run_id(),
         )
         .await;
         assert_eq!(terminal.state(), RunState::Succeeded);
         assert!(!format!("{terminal:?}{request:?}").contains("approval-secret-canary"));
-        let later = fixture
+
+        let second = fixture
             .runs
-            .start(&tool.principal, &tool.workspace_id, submission(source))
+            .start(
+                &tool.principal,
+                &tool.workspace_id,
+                submission(INVOKE_WEATHER),
+            )
             .await
             .unwrap();
         let new_request = wait_for_approval(
             &approvals,
             &tool.principal,
             &tool.workspace_id,
-            later.run_id(),
+            second.run_id(),
         )
         .await;
+        assert_eq!(new_request.state, ApprovalState::Pending);
         assert_ne!(new_request.id, request.id);
         assert_ne!(new_request.invocation_id, request.invocation_id);
-        assert_eq!(new_request.state, ApprovalState::Pending);
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
+
         fixture
             .runs
             .cancel(
                 &tool.principal,
                 &tool.workspace_id,
-                later.run_id(),
+                second.run_id(),
                 &immediate(None, 100),
             )
             .await
             .unwrap();
-    }
+        wait_for_terminal(
+            &fixture.runs,
+            &tool.principal,
+            &tool.workspace_id,
+            second.run_id(),
+        )
+        .await;
+    };
+
+    tokio::join!(run_case(false), run_case(true));
 }
 
 #[tokio::test]
 async fn approval_does_not_bypass_a_later_restrictive_policy_at_the_enforcement_point() {
     let upstream = Arc::new(ScriptedUpstream::json(
         200,
-        serde_json::json!({"temperature":21}),
+        serde_json::json!({"temperature": 18}),
     ));
     let (gate, release) = EnforcementGate::blocking();
-    let mut fixture = TestModules::with_invocation_adapters(
-        Arc::new(crate::engine::V8ProgramEngine::new(crate::IsolateLimits::default()).unwrap()),
-        upstream.clone(),
-        gate.clone(),
-    )
-    .await;
+    let mut fixture =
+        TestModules::with_invocation_adapters(v8_engine(), upstream.clone(), gate.clone()).await;
     fixture.serve().await;
     let tool = fixture
-        .user_tool("user:approved-policy", "Approved but disabled")
+        .user_tool("user:approval-disabled", "Policy still governs")
         .await;
     fixture.require_approval(&tool).await;
     let approvals = fixture.approvals();
-    let run = fixture.runs.start(&tool.principal, &tool.workspace_id, submission("try { await coral.providers.weather.getForecast({}); } catch (e) { return e.code; }")).await.unwrap();
+
+    let accepted = fixture
+        .runs
+        .start(
+            &tool.principal,
+            &tool.workspace_id,
+            submission(CATCH_FORECAST),
+        )
+        .await
+        .unwrap();
     let request = wait_for_approval(
         &approvals,
         &tool.principal,
         &tool.workspace_id,
-        run.run_id(),
+        accepted.run_id(),
     )
     .await;
     approvals
@@ -1376,11 +1654,12 @@ async fn approval_does_not_bypass_a_later_restrictive_policy_at_the_enforcement_
             &request.id,
             ApprovalDecision::Approve,
             None,
-            &TraceId::parse(&"a".repeat(32)).unwrap(),
+            &trace('a'),
         )
         .await
         .unwrap();
     wait_until(|| gate.entered()).await;
+
     fixture
         .policies
         .set_access_state(
@@ -1391,11 +1670,12 @@ async fn approval_does_not_bypass_a_later_restrictive_policy_at_the_enforcement_
         .await
         .unwrap();
     release.send(()).unwrap();
+
     let terminal = wait_for_terminal(
         &fixture.runs,
         &tool.principal,
         &tool.workspace_id,
-        run.run_id(),
+        accepted.run_id(),
     )
     .await;
     assert_final_code(&terminal, "tool_disabled");
@@ -1410,38 +1690,30 @@ async fn approval_does_not_bypass_a_later_restrictive_policy_at_the_enforcement_
     );
 }
 
-/// A definite fault in a decision's write fails the receiver's commit:
-/// the approver gets the database's answer, nothing of the decision is
-/// written (no decided lifecycle event, no `invocation.ended` of its own),
-/// and the Run still waits on the pending request. Its cancellation then
-/// closes the request and ends the Invocation with the Run.
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
-    reason = "one decided event seeds the fault; the rest is the one scenario"
+    reason = "seeds a prior event, injects a portable unique-index fault, verifies rollback, and cleans up"
 )]
 async fn a_decision_persistence_fault_leaves_the_run_waiting_and_records_no_partial_decision() {
-    let mut fixture = TestModules::new(Arc::new(
-        crate::engine::V8ProgramEngine::new(crate::IsolateLimits::default()).unwrap(),
-    ))
-    .await;
+    let mut fixture = TestModules::new(v8_engine()).await;
     fixture.serve().await;
     let tool = fixture
-        .user_tool("user:approval-fault", "Atomic approval evidence")
+        .user_tool("user:decision-fault", "Persistence fault on decide")
         .await;
     fixture.require_approval(&tool).await;
     let approvals = fixture.approvals();
-    let source =
-        "try { await coral.providers.weather.getForecast({}); } catch (e) { return e.code; }";
-    let trace = TraceId::parse(&"f".repeat(32)).unwrap();
-    // One decided lifecycle event in the Workspace, for the fault to collide
-    // with.
+
     let first = fixture
         .runs
-        .start(&tool.principal, &tool.workspace_id, submission(source))
+        .start(
+            &tool.principal,
+            &tool.workspace_id,
+            submission(CATCH_FORECAST),
+        )
         .await
         .unwrap();
-    let request = wait_for_approval(
+    let first_request = wait_for_approval(
         &approvals,
         &tool.principal,
         &tool.workspace_id,
@@ -1452,10 +1724,10 @@ async fn a_decision_persistence_fault_leaves_the_run_waiting_and_records_no_part
         .decide(
             &tool.principal,
             &tool.workspace_id,
-            &request.id,
+            &first_request.id,
             ApprovalDecision::Decline,
             None,
-            &trace,
+            &trace('1'),
         )
         .await
         .unwrap();
@@ -1466,24 +1738,28 @@ async fn a_decision_persistence_fault_leaves_the_run_waiting_and_records_no_part
         first.run_id(),
     )
     .await;
-    approval_event_fault(&fixture, true).await;
-    let run = fixture
+
+    fixture
+        .inject_fault(
+            "CREATE UNIQUE INDEX reject_second_decided_approval_event \
+             ON approval_lifecycle_events(workspace_id) WHERE state <> 'closed'",
+        )
+        .await;
+
+    let second = fixture
         .runs
         .start(
             &tool.principal,
             &tool.workspace_id,
-            RunSubmission::new(
-                ProgramSource::parse(source).unwrap(),
-                RunTimeout::from_millis(900_000).unwrap(),
-            ),
+            submission(INVOKE_WEATHER),
         )
         .await
         .unwrap();
-    let pending = wait_for_approval(
+    let second_request = wait_for_approval(
         &approvals,
         &tool.principal,
         &tool.workspace_id,
-        run.run_id(),
+        second.run_id(),
     )
     .await;
 
@@ -1491,235 +1767,195 @@ async fn a_decision_persistence_fault_leaves_the_run_waiting_and_records_no_part
         .decide(
             &tool.principal,
             &tool.workspace_id,
-            &pending.id,
+            &second_request.id,
             ApprovalDecision::Approve,
             None,
-            &trace,
+            &trace('2'),
         )
         .await
-        .expect_err("the decision's write fails");
+        .unwrap_err();
     assert!(refused.database_error().is_some(), "{refused:?}");
-    let still = approvals
-        .get(&tool.principal, &tool.workspace_id, &pending.id)
+
+    let still_pending = approvals
+        .get(&tool.principal, &tool.workspace_id, &second_request.id)
         .await
         .unwrap();
-    assert_eq!(still.state, ApprovalState::Pending);
-    assert_eq!(still.approver, None, "no decision was recorded");
-    approval_event_fault(&fixture, false).await;
-    let canceled = fixture
+    assert_eq!(still_pending.state, ApprovalState::Pending);
+    assert_eq!(still_pending.approver, None);
+
+    fixture
+        .inject_fault("DROP INDEX reject_second_decided_approval_event")
+        .await;
+
+    fixture
         .runs
         .cancel(
             &tool.principal,
             &tool.workspace_id,
-            run.run_id(),
+            second.run_id(),
             &immediate(None, 100),
         )
         .await
-        .expect("cancel the waiting Run");
-    assert_eq!(canceled.state(), RunState::Canceled);
-    assert!(
-        approvals
-            .list_lifecycle_events(&tool.principal, &tool.workspace_id, &pending.id)
-            .await
-            .unwrap()
-            .iter()
-            .map(|event| event.state)
-            .eq([ApprovalState::Closed]),
-        "the terminal write closed the request; the decision wrote nothing"
-    );
-    assert!(
-        retained_events(
-            &fixture.runs,
-            &tool.principal,
-            &tool.workspace_id,
-            run.run_id()
-        )
+        .unwrap();
+    let terminal = wait_for_terminal(
+        &fixture.runs,
+        &tool.principal,
+        &tool.workspace_id,
+        second.run_id(),
+    )
+    .await;
+    assert_eq!(terminal.state(), RunState::Canceled);
+
+    let events = approvals
+        .list_lifecycle_events(&tool.principal, &tool.workspace_id, &second_request.id)
         .await
-        .iter()
-        .filter_map(|event| match event.kind() {
-            RunEventKind::InvocationEnded { result_kind, .. } => Some(*result_kind),
-            _ => None,
-        })
-        .eq([crate::InvocationResultKind::RunTerminated]),
-        "the Invocation ended with the Run, not with the decision"
+        .unwrap();
+    assert_eq!(
+        events.iter().map(|event| event.state).collect::<Vec<_>>(),
+        vec![ApprovalState::Closed]
+    );
+    let result_kinds = retained_events(
+        &fixture.runs,
+        &tool.principal,
+        &tool.workspace_id,
+        second.run_id(),
+    )
+    .await
+    .into_iter()
+    .filter_map(|event| match event.kind() {
+        RunEventKind::InvocationEnded { result_kind, .. } => Some(*result_kind),
+        _ => None,
+    })
+    .collect::<Vec<_>>();
+    assert_eq!(
+        result_kinds,
+        vec![crate::InvocationResultKind::RunTerminated]
     );
 }
 
-/// Rejects a second decided (not Closed) lifecycle event in a Workspace:
-/// the decision's own write fails, the terminal write's Closed does not.
-async fn approval_event_fault(fixture: &TestModules, enabled: bool) {
-    fixture
-        .inject_fault(if enabled {
-            "CREATE UNIQUE INDEX reject_second_decided_approval_event ON approval_lifecycle_events(workspace_id) WHERE state <> 'closed'"
-        } else {
-            "DROP INDEX reject_second_decided_approval_event"
-        })
-        .await;
-}
-
-/// Holds the enforcement point and, when set, moves time to `expire_at_checks`
-/// once the enforcement point has loaded its final checks.
-struct ApprovalEnforcementExpiry {
-    /// Holds the Invocation as it is about to wait for the decision.
-    wait: Arc<EnforcementGate>,
-    enforcement: Arc<EnforcementGate>,
-    clock: Arc<TestClock>,
-    expire_at_checks: Option<i64>,
-}
-
-#[async_trait]
-impl InvocationObserver for ApprovalEnforcementExpiry {
-    fn enforcement_check_finished(&self, permit: bool, durable_start: bool) {
-        self.enforcement
-            .enforcement_check_finished(permit, durable_start);
-    }
-
-    async fn approval_waiting(&self) -> Result<(), Error> {
-        self.wait.before_enforcement().await
-    }
-
-    async fn before_enforcement(&self) -> Result<(), Error> {
-        self.enforcement.before_enforcement().await
-    }
-
-    async fn enforcement_checks_loaded(&self) {
-        if let Some(at) = self.expire_at_checks {
-            self.clock.next.store(at, Ordering::SeqCst);
-        }
-    }
-}
-
-/// The enforcement point counts an approval by its decision time, not the
-/// clock. An approval decided before its deadline dispatches although the
-/// deadline passed before the held gate read it, or while the enforcement
-/// point loaded its final checks. One recorded after its deadline, as by a
-/// decider whose clock ran ahead, is denied `approval_expired`. The approval
-/// itself stays approved either way.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 #[expect(
     clippy::too_many_lines,
-    reason = "one table of deadline placements, each driven through the gate and the enforcement point"
+    reason = "tests all three deadline-versus-decision-time placements concurrently"
 )]
 async fn an_approval_counts_by_its_decision_time_whenever_the_dispatch_comes() {
-    /// Where the request's deadline lies against its recorded decision.
-    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-    enum Deadline {
-        /// After the decision; it passes before the held gate reads it.
+    #[derive(Clone, Copy)]
+    enum DeadlinePlacement {
         PassesBeforeTheGate,
-        /// After the decision; it passes while the enforcement point loads
-        /// its final checks.
         PassesDuringFinalChecks,
-        /// Before the decision time the decider recorded.
         BeforeTheDecision,
     }
-    const APPROVAL_DEADLINE: i64 = 1_000_000;
-    let cases = [
-        (Deadline::PassesBeforeTheGate, true),
-        (Deadline::PassesDuringFinalChecks, true),
-        (Deadline::BeforeTheDecision, false),
-    ];
-    for (deadline, dispatches) in cases {
-        let during_final_checks = deadline == Deadline::PassesDuringFinalChecks;
-        let upstream = Arc::new(ScriptedUpstream::json(200, serde_json::json!({})));
-        let mut fixture = TestModules::with_upstream(
-            Arc::new(crate::engine::V8ProgramEngine::new(crate::IsolateLimits::default()).unwrap()),
+
+    let engine = v8_engine();
+    let run_case = async |placement: DeadlinePlacement| {
+        let upstream = Arc::new(ScriptedUpstream::json(
+            200,
+            serde_json::json!({"temperature": 18}),
+        ));
+        let (observer, release_wait, release_enforcement) = ApprovalEnforcementExpiry::blocking();
+        let mut fixture = TestModules::with_invocation_adapters(
+            engine.clone(),
             upstream.clone(),
+            observer.clone(),
         )
         .await;
-        let (wait, release_wait) = EnforcementGate::blocking();
-        let (enforcement, release_enforcement) = EnforcementGate::blocking();
-        fixture
-            .runs
-            .set_invocation_observer(Arc::new(ApprovalEnforcementExpiry {
-                wait: wait.clone(),
-                enforcement: enforcement.clone(),
-                clock: fixture.clock.clone(),
-                expire_at_checks: during_final_checks.then_some(APPROVAL_DEADLINE),
-            }));
+        // Keep the request deadline well ahead of the Run's 60 s timeout so
+        // advancing the clock past the approval deadline never trips the Run deadline.
+        fixture.runs.execution_policy =
+            ExecutionPolicy::testing_with_approval_wait(Duration::from_secs(30));
         fixture.serve().await;
-        let tool = fixture
-            .user_tool("user:approval-expiry", "Approval expiry")
-            .await;
+        let user = match placement {
+            DeadlinePlacement::PassesBeforeTheGate => "user:approval-passes-before-gate",
+            DeadlinePlacement::PassesDuringFinalChecks => "user:approval-passes-during-checks",
+            DeadlinePlacement::BeforeTheDecision => "user:approval-before-decision",
+        };
+        let tool = fixture.user_tool(user, "Decision time governs").await;
         fixture.require_approval(&tool).await;
         let approvals = fixture.approvals();
-        let run = fixture.runs.start(&tool.principal, &tool.workspace_id, submission("try { await coral.providers.weather.getForecast({}); } catch (e) { return e.code; } return 'dispatched';")).await.unwrap();
+
+        let accepted = fixture
+            .runs
+            .start(
+                &tool.principal,
+                &tool.workspace_id,
+                submission(CATCH_FORECAST),
+            )
+            .await
+            .unwrap();
+        wait_until(|| observer.wait_entered()).await;
         let request = wait_for_approval(
             &approvals,
             &tool.principal,
             &tool.workspace_id,
-            run.run_id(),
+            accepted.run_id(),
         )
         .await;
-        wait_until(|| wait.entered()).await;
-        // Isolate the request's deadline from the longer Run deadline.
-        // During final checks, the enforcement point's clock
-        // sample reaches the deadline the gate read; before the gate, every
-        // later clock read is at or past the deadline.
-        if during_final_checks {
-            crate::approval_repository::set_approval_deadline(
-                &fixture.database,
-                &tool.workspace_id,
-                &request.id,
-                APPROVAL_DEADLINE,
-            )
-            .await
-            .unwrap();
-        }
-        let decided_at = approvals
+        let approved = approvals
             .decide(
                 &tool.principal,
                 &tool.workspace_id,
                 &request.id,
                 ApprovalDecision::Approve,
                 None,
-                &TraceId::parse(&"a".repeat(32)).unwrap(),
+                &trace('a'),
             )
             .await
-            .unwrap()
-            .decided_at_unix_nanos
             .unwrap();
-        let moved_deadline = match deadline {
-            Deadline::PassesBeforeTheGate => Some(fixture.clock.next.load(Ordering::SeqCst)),
-            Deadline::PassesDuringFinalChecks => None,
-            Deadline::BeforeTheDecision => Some(decided_at - 1),
+        let decided_at = approved.decided_at_unix_nanos.expect("decided timestamp");
+
+        let dispatches = match placement {
+            DeadlinePlacement::PassesBeforeTheGate => {
+                let deadline = fixture.clock.next.load(Ordering::SeqCst);
+                crate::approval_repository::set_approval_deadline(
+                    &fixture.database,
+                    &tool.workspace_id,
+                    &request.id,
+                    deadline,
+                )
+                .await
+                .unwrap();
+                fixture.clock.next.store(deadline + 10, Ordering::SeqCst);
+                release_wait.send(()).unwrap();
+                release_enforcement.send(()).unwrap();
+                true
+            }
+            DeadlinePlacement::PassesDuringFinalChecks => {
+                release_wait.send(()).unwrap();
+                wait_until(|| observer.enforcement_entered()).await;
+                observer
+                    .advance_clock_on_load(fixture.clock.clone(), request.deadline_at_unix_nanos);
+                release_enforcement.send(()).unwrap();
+                true
+            }
+            DeadlinePlacement::BeforeTheDecision => {
+                crate::approval_repository::set_approval_deadline(
+                    &fixture.database,
+                    &tool.workspace_id,
+                    &request.id,
+                    decided_at - 1,
+                )
+                .await
+                .unwrap();
+                release_wait.send(()).unwrap();
+                release_enforcement.send(()).unwrap();
+                false
+            }
         };
-        if let Some(moved_deadline) = moved_deadline {
-            crate::approval_repository::set_approval_deadline(
-                &fixture.database,
-                &tool.workspace_id,
-                &request.id,
-                moved_deadline,
-            )
-            .await
-            .unwrap();
-        }
-        release_wait.send(()).unwrap();
-        if during_final_checks {
-            wait_until(|| enforcement.entered()).await;
-        }
-        release_enforcement.send(()).unwrap();
+
         let terminal = wait_for_terminal(
             &fixture.runs,
             &tool.principal,
             &tool.workspace_id,
-            run.run_id(),
+            accepted.run_id(),
         )
         .await;
-        assert_final_code(
-            &terminal,
-            if dispatches {
-                "dispatched"
-            } else {
-                "approval_expired"
-            },
-        );
-        assert_eq!(
-            upstream.sends.load(Ordering::SeqCst),
-            usize::from(dispatches),
-            "{deadline:?}"
-        );
-        if !dispatches {
-            enforcement.enforcement_checks.assert_no_dispatch();
+        if dispatches {
+            assert_final_code(&terminal, "dispatched");
+            assert_eq!(upstream.sends.load(Ordering::SeqCst), 1);
+        } else {
+            assert_final_code(&terminal, "approval_expired");
+            assert_eq!(upstream.sends.load(Ordering::SeqCst), 0);
+            observer.enforcement_checks.assert_no_dispatch();
         }
         assert_eq!(
             approvals
@@ -1727,46 +1963,57 @@ async fn an_approval_counts_by_its_decision_time_whenever_the_dispatch_comes() {
                 .await
                 .unwrap()
                 .state,
-            ApprovalState::Approved,
-            "{deadline:?}"
+            ApprovalState::Approved
         );
-    }
+    };
+
+    tokio::join!(
+        run_case(DeadlinePlacement::PassesBeforeTheGate),
+        run_case(DeadlinePlacement::PassesDuringFinalChecks),
+        run_case(DeadlinePlacement::BeforeTheDecision),
+    );
 }
 
-struct ApprovalFailureGate(Arc<EnforcementGate>);
-#[async_trait]
-impl InvocationObserver for ApprovalFailureGate {
-    async fn before_failure_commit(&self) -> Result<(), Error> {
-        self.0.before_enforcement().await
-    }
-}
-
-/// A decision reads no policy: a decline made after the Tool was
-/// disabled is recorded as the decline, and the Invocation ends declined
-/// even though the enforcement point already judged the policy failure.
 #[tokio::test]
 async fn a_decline_after_a_policy_change_is_recorded_as_the_decline() {
-    let (gate, release) = EnforcementGate::blocking();
+    let (gate, release) = ApprovalFailureGate::blocking();
     let mut fixture = TestModules::with_invocation_adapters(
-        Arc::new(crate::engine::V8ProgramEngine::new(crate::IsolateLimits::default()).unwrap()),
+        v8_engine(),
         Arc::new(RejectingUpstream),
-        Arc::new(ApprovalFailureGate(gate.clone())),
+        gate.clone(),
     )
     .await;
+    fixture.runs.execution_policy = fixture
+        .runs
+        .execution_policy
+        .with_wakeups(Duration::from_millis(20), Duration::from_millis(10));
     fixture.serve().await;
     let tool = fixture
-        .user_tool("user:decline-completion-race", "Recover winning rejection")
+        .user_tool(
+            "user:decline-after-policy",
+            "Decline wins before failure commit",
+        )
         .await;
     fixture.require_approval(&tool).await;
     let approvals = fixture.approvals();
-    let run = fixture.runs.start(&tool.principal, &tool.workspace_id, submission("try { await coral.providers.weather.getForecast({}); } catch (e) { return e.code; }")).await.unwrap();
+
+    let accepted = fixture
+        .runs
+        .start(
+            &tool.principal,
+            &tool.workspace_id,
+            submission(CATCH_FORECAST),
+        )
+        .await
+        .unwrap();
     let request = wait_for_approval(
         &approvals,
         &tool.principal,
         &tool.workspace_id,
-        run.run_id(),
+        accepted.run_id(),
     )
     .await;
+
     fixture
         .policies
         .set_access_state(
@@ -1777,84 +2024,1187 @@ async fn a_decline_after_a_policy_change_is_recorded_as_the_decline() {
         .await
         .unwrap();
     wait_until(|| gate.entered()).await;
-    approvals
+
+    let declined = approvals
         .decide(
             &tool.principal,
             &tool.workspace_id,
             &request.id,
             ApprovalDecision::Decline,
             None,
-            &TraceId::parse(&"d".repeat(32)).unwrap(),
+            &trace('d'),
         )
         .await
         .unwrap();
+    assert_eq!(declined.state, ApprovalState::Declined);
     release.send(()).unwrap();
+
     let terminal = wait_for_terminal(
         &fixture.runs,
         &tool.principal,
         &tool.workspace_id,
-        run.run_id(),
+        accepted.run_id(),
     )
     .await;
     assert_final_code(&terminal, "approval_declined");
+
+    let ended_events = retained_events(
+        &fixture.runs,
+        &tool.principal,
+        &tool.workspace_id,
+        accepted.run_id(),
+    )
+    .await
+    .into_iter()
+    .filter(|event| matches!(event.kind(), RunEventKind::InvocationEnded { .. }))
+    .count();
+    assert_eq!(ended_events, 1);
+}
+
+#[tokio::test]
+async fn an_unrelated_commit_while_an_approval_is_pending_causes_no_enforcement_check_and_no_read()
+{
+    let wake_gap = Duration::from_millis(30);
+    let (fixture, probe) =
+        probed_fixture(ExecutionPolicy::testing().with_wakeups(Duration::from_secs(15), wake_gap))
+            .await;
+    let tool = fixture
+        .user_tool("user:approval-quiet", "Quiet pending approval")
+        .await;
+    let bystander = fixture
+        .user_tool("user:approval-bystander", "Unrelated workspace")
+        .await;
+    fixture.require_approval(&tool).await;
+    let approvals = fixture.approvals();
+
+    let accepted = fixture
+        .runs
+        .start(
+            &tool.principal,
+            &tool.workspace_id,
+            submission(INVOKE_WEATHER),
+        )
+        .await
+        .unwrap();
+    wait_for_approval(
+        &approvals,
+        &tool.principal,
+        &tool.workspace_id,
+        accepted.run_id(),
+    )
+    .await;
+    probe.until_parked(1).await;
+    let held_before = probe.held();
+    let checks_before = probe.enforcement_checks();
+
+    commit_elsewhere(&fixture, &bystander, 50, ToolAccessState::Disabled).await;
+    commit_elsewhere(&fixture, &bystander, 51, ToolAccessState::Enabled).await;
+    commit_elsewhere(&fixture, &bystander, 52, ToolAccessState::ApprovalRequired).await;
+    tokio::time::sleep(Duration::from_millis(90)).await;
+
+    assert_eq!(probe.held() - held_before, 0);
+    assert_eq!(probe.enforcement_checks() - checks_before, 0);
+    assert_eq!(probe.parked(), 1);
+    assert!(probe.prechecks().is_empty(), "{:?}", probe.prechecks());
+
+    fixture
+        .runs
+        .cancel(
+            &tool.principal,
+            &tool.workspace_id,
+            accepted.run_id(),
+            &immediate(None, 100),
+        )
+        .await
+        .unwrap();
+    wait_for_terminal(
+        &fixture.runs,
+        &tool.principal,
+        &tool.workspace_id,
+        accepted.run_id(),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_wait_that_became_moot_is_found_by_the_periodic_precheck_and_its_request_closed() {
+    let (fixture, probe) = probed_fixture(
+        ExecutionPolicy::testing().with_wakeups(Duration::from_millis(30), Duration::from_secs(1)),
+    )
+    .await;
+    let tool = fixture
+        .user_tool("user:moot-precheck", "Periodic precheck closes moot wait")
+        .await;
+    fixture.require_approval(&tool).await;
+    let approvals = fixture.approvals();
+
+    let accepted = fixture
+        .runs
+        .start(
+            &tool.principal,
+            &tool.workspace_id,
+            submission(CATCH_FORECAST),
+        )
+        .await
+        .unwrap();
+    let request = wait_for_approval(
+        &approvals,
+        &tool.principal,
+        &tool.workspace_id,
+        accepted.run_id(),
+    )
+    .await;
+    probe.until_parked(1).await;
+    let held_before = probe.held();
+
+    fixture
+        .workspaces
+        .archive(
+            &change(tool.user.clone(), 50, '5'),
+            &tool.workspace_id,
+            &IfMatch::any(),
+        )
+        .await
+        .unwrap();
+
+    let terminal = wait_for_terminal(
+        &fixture.runs,
+        &tool.principal,
+        &tool.workspace_id,
+        accepted.run_id(),
+    )
+    .await;
+    assert_final_code(&terminal, "dispatch_authority_lost");
+
+    let prechecks = probe.prechecks();
+    assert_ne!(prechecks, []);
+    assert!(
+        prechecks.iter().all(|(check, _)| *check == Check::Periodic),
+        "{prechecks:?}"
+    );
+    assert_eq!(prechecks.last(), Some(&(Check::Periodic, 1)));
+    assert_eq!(probe.held() - held_before, 1);
+    assert_eq!(probe.enforcement_checks(), 0);
     assert_eq!(
-        retained_events(
+        approvals
+            .get(&tool.principal, &tool.workspace_id, &request.id)
+            .await
+            .unwrap()
+            .state,
+        ApprovalState::Closed
+    );
+}
+
+#[tokio::test]
+async fn a_pending_approval_expires_at_its_deadline_by_the_loops_timer() {
+    let (fixture, probe) = probed_fixture(
+        ExecutionPolicy::testing_with_approval_wait(Duration::from_millis(50))
+            .with_wakeups(Duration::from_secs(15), Duration::from_secs(1)),
+    )
+    .await;
+    let tool = fixture
+        .user_tool("user:loop-timer-expiry", "Loop timer expires approval")
+        .await;
+    fixture.require_approval(&tool).await;
+    let approvals = fixture.approvals();
+
+    let accepted = fixture
+        .runs
+        .start(
+            &tool.principal,
+            &tool.workspace_id,
+            RunSubmission::new(
+                ProgramSource::parse(CATCH_FORECAST).unwrap(),
+                RunTimeout::from_millis(900_000).unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+    let request = wait_for_approval(
+        &approvals,
+        &tool.principal,
+        &tool.workspace_id,
+        accepted.run_id(),
+    )
+    .await;
+
+    let terminal = wait_for_terminal(
+        &fixture.runs,
+        &tool.principal,
+        &tool.workspace_id,
+        accepted.run_id(),
+    )
+    .await;
+    assert_final_code(&terminal, "approval_expired");
+    assert_eq!(
+        approvals
+            .get(&tool.principal, &tool.workspace_id, &request.id)
+            .await
+            .unwrap()
+            .state,
+        ApprovalState::Expired
+    );
+    assert_eq!(probe.parked(), 1);
+    assert!(probe.prechecks().is_empty(), "{:?}", probe.prechecks());
+}
+
+#[tokio::test]
+async fn a_run_timeout_expires_its_pending_approval() {
+    let (fixture, probe) = probed_fixture(
+        ExecutionPolicy::testing().with_wakeups(Duration::from_secs(15), Duration::from_secs(1)),
+    )
+    .await;
+    let tool = fixture
+        .user_tool("user:run-timeout-expiry", "Run timeout expires approval")
+        .await;
+    fixture.require_approval(&tool).await;
+    let approvals = fixture.approvals();
+
+    let accepted = fixture
+        .runs
+        .start(
+            &tool.principal,
+            &tool.workspace_id,
+            submission(INVOKE_WEATHER),
+        )
+        .await
+        .unwrap();
+    let request = wait_for_approval(
+        &approvals,
+        &tool.principal,
+        &tool.workspace_id,
+        accepted.run_id(),
+    )
+    .await;
+    probe.until_parked(1).await;
+
+    fixture
+        .runs
+        .loops
+        .get(accepted.run_id())
+        .expect("live loop")
+        .send(Message::Timer(Timer::RunDeadline));
+
+    let terminal = wait_for_terminal(
+        &fixture.runs,
+        &tool.principal,
+        &tool.workspace_id,
+        accepted.run_id(),
+    )
+    .await;
+    assert_eq!(terminal.state(), RunState::TimedOut);
+
+    let expired = approvals
+        .get(&tool.principal, &tool.workspace_id, &request.id)
+        .await
+        .unwrap();
+    assert_eq!(expired.state, ApprovalState::Expired);
+    assert_eq!(expired.approver, None);
+    assert_eq!(
+        expired.decided_at_unix_nanos,
+        Some(request.deadline_at_unix_nanos)
+    );
+
+    let rows = fixture
+        .invocation_rows(&tool.workspace_id, accepted.run_id())
+        .await;
+    let [row] = rows.as_slice() else {
+        panic!("one invocation row: {rows:?}");
+    };
+    assert_eq!(row.failure_code.as_deref(), Some("approval_expired"));
+
+    let events = approvals
+        .list_lifecycle_events(&tool.principal, &tool.workspace_id, &request.id)
+        .await
+        .unwrap();
+    let [event] = events.as_slice() else {
+        panic!("one lifecycle event: {events:?}");
+    };
+    assert_eq!(event.state, ApprovalState::Expired);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "arranges approved, declined, closed, expired, and newer approvals to verify ordering and cursor stability"
+)]
+async fn settled_approvals_list_decisions_and_expiries_newest_first_and_page_stably() {
+    let (fixture, probe) = probed_fixture(
+        ExecutionPolicy::testing().with_wakeups(Duration::from_secs(15), Duration::from_secs(1)),
+    )
+    .await;
+    let tool = fixture
+        .user_tool("user:settled-approvals", "Settled approval history")
+        .await;
+    fixture.require_approval(&tool).await;
+    let approvals = fixture.approvals();
+
+    let start_pending = async || {
+        let accepted = fixture
+            .runs
+            .start(
+                &tool.principal,
+                &tool.workspace_id,
+                submission(CATCH_FORECAST),
+            )
+            .await
+            .unwrap();
+        let request = wait_for_approval(
+            &approvals,
+            &tool.principal,
+            &tool.workspace_id,
+            accepted.run_id(),
+        )
+        .await;
+        (accepted.run_id().clone(), request)
+    };
+
+    let (
+        (approved_run, approved),
+        (declined_run, declined),
+        (closed_run, closed),
+        (expired_run, expiry),
+    ) = tokio::join!(
+        start_pending(),
+        start_pending(),
+        start_pending(),
+        start_pending(),
+    );
+    probe.until_parked(4).await;
+
+    approvals
+        .decide(
+            &tool.principal,
+            &tool.workspace_id,
+            &approved.id,
+            ApprovalDecision::Approve,
+            None,
+            &trace('1'),
+        )
+        .await
+        .unwrap();
+    approvals
+        .decide(
+            &tool.principal,
+            &tool.workspace_id,
+            &declined.id,
+            ApprovalDecision::Decline,
+            None,
+            &trace('2'),
+        )
+        .await
+        .unwrap();
+    fixture
+        .runs
+        .cancel(
+            &tool.principal,
+            &tool.workspace_id,
+            &closed_run,
+            &immediate(None, 100),
+        )
+        .await
+        .unwrap();
+    fixture
+        .runs
+        .loops
+        .get(&expired_run)
+        .expect("live loop")
+        .send(Message::Timer(Timer::RunDeadline));
+
+    let (_, _, _, expired_terminal) = tokio::join!(
+        wait_for_terminal(
             &fixture.runs,
             &tool.principal,
             &tool.workspace_id,
-            terminal.run_id()
+            &approved_run,
+        ),
+        wait_for_terminal(
+            &fixture.runs,
+            &tool.principal,
+            &tool.workspace_id,
+            &declined_run,
+        ),
+        wait_for_terminal(
+            &fixture.runs,
+            &tool.principal,
+            &tool.workspace_id,
+            &closed_run,
+        ),
+        wait_for_terminal(
+            &fixture.runs,
+            &tool.principal,
+            &tool.workspace_id,
+            &expired_run,
+        ),
+    );
+    assert_eq!(expired_terminal.state(), RunState::TimedOut);
+    assert_eq!(
+        approvals
+            .get(&tool.principal, &tool.workspace_id, &closed.id)
+            .await
+            .unwrap()
+            .state,
+        ApprovalState::Closed
+    );
+
+    let all = settled_approvals(
+        &fixture.runs,
+        &tool.principal,
+        &tool.workspace_id,
+        None,
+        100,
+    )
+    .await
+    .unwrap();
+    assert_eq!(all.next, None);
+    let summary = all
+        .approvals
+        .iter()
+        .map(|row| (row.approval.clone(), row.outcome, row.approver.is_some()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        summary,
+        vec![
+            (expiry.id.clone(), SettledOutcome::Expired, false),
+            (declined.id.clone(), SettledOutcome::Declined, true),
+            (approved.id.clone(), SettledOutcome::Approved, true),
+        ]
+    );
+    let [expired_row, declined_row, _approved_row] = all.approvals.as_slice() else {
+        panic!("three settled rows: {:?}", all.approvals);
+    };
+    assert_eq!(
+        expired_row.settled_at_unix_nanos,
+        expiry.deadline_at_unix_nanos
+    );
+    assert_eq!(
+        declined_row
+            .approver
+            .as_ref()
+            .expect("declined approver")
+            .principal,
+        *tool.principal.principal()
+    );
+
+    let page1 = settled_approvals(&fixture.runs, &tool.principal, &tool.workspace_id, None, 2)
+        .await
+        .unwrap();
+    let cursor = page1.next.clone().expect("continuation cursor");
+
+    let (newer_run, newer) = start_pending().await;
+    approvals
+        .decide(
+            &tool.principal,
+            &tool.workspace_id,
+            &newer.id,
+            ApprovalDecision::Approve,
+            None,
+            &trace('3'),
         )
         .await
+        .unwrap();
+    wait_for_terminal(
+        &fixture.runs,
+        &tool.principal,
+        &tool.workspace_id,
+        &newer_run,
+    )
+    .await;
+
+    let page2 = settled_approvals(
+        &fixture.runs,
+        &tool.principal,
+        &tool.workspace_id,
+        Some(&cursor),
+        2,
+    )
+    .await
+    .unwrap();
+    assert_eq!(page2.next, None);
+    let chained = page1
+        .approvals
         .iter()
-        .filter(|event| matches!(event.kind(), RunEventKind::InvocationEnded { .. }))
-        .count(),
+        .chain(&page2.approvals)
+        .map(|row| row.approval.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(chained, vec![expiry.id.clone(), declined.id, approved.id]);
+
+    let fresh = settled_approvals(&fixture.runs, &tool.principal, &tool.workspace_id, None, 2)
+        .await
+        .unwrap();
+    assert_eq!(
+        fresh
+            .approvals
+            .iter()
+            .map(|row| row.approval.clone())
+            .collect::<Vec<_>>(),
+        vec![expiry.id, newer.id]
+    );
+
+    for invalid_limit in [0, 101] {
+        assert!(matches!(
+            settled_approvals(
+                &fixture.runs,
+                &tool.principal,
+                &tool.workspace_id,
+                None,
+                invalid_limit,
+            )
+            .await,
+            Err(Error::InvalidInput(_))
+        ));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "covers both in-flight dispatch cancellation and already-terminal cancellation concurrently"
+)]
+async fn a_decision_on_a_terminated_run_closes_the_obsolete_request_and_records_no_approval() {
+    let engine = v8_engine();
+    let dispatch_in_flight = async {
+        let upstream = Arc::new(BlockingUpstream::new(HttpOutcome::new(
+            200,
+            serde_json::json!({"temperature": 18}),
+        )));
+        let mut fixture = TestModules::with_upstream(engine.clone(), upstream.clone()).await;
+        fixture.serve().await;
+        let tool = fixture
+            .user_tool("user:terminated-in-flight", "Obsolete while dispatching")
+            .await;
+        fixture.require_approval(&tool).await;
+        let approvals = fixture.approvals();
+
+        let source = "await Promise.all([coral.providers.weather.getForecast({city:'first'}), coral.providers.weather.getForecast({city:'second'})]);";
+        let accepted = fixture
+            .runs
+            .start(&tool.principal, &tool.workspace_id, submission(source))
+            .await
+            .unwrap();
+        let run_id = accepted.run_id().clone();
+        wait_until_async(async || {
+            approvals
+                .list_for_run(&tool.principal, &tool.workspace_id, &run_id)
+                .await
+                .unwrap()
+                .len()
+                == 2
+        })
+        .await;
+        let requests = approvals
+            .list_for_run(&tool.principal, &tool.workspace_id, &run_id)
+            .await
+            .unwrap();
+        let first = requests
+            .iter()
+            .find(|request| request.arguments == serde_json::json!({"city": "first"}))
+            .expect("first request")
+            .clone();
+        let obsolete = requests
+            .iter()
+            .find(|request| request.arguments == serde_json::json!({"city": "second"}))
+            .expect("second request")
+            .clone();
+
+        approvals
+            .decide(
+                &tool.principal,
+                &tool.workspace_id,
+                &first.id,
+                ApprovalDecision::Approve,
+                None,
+                &trace('1'),
+            )
+            .await
+            .unwrap();
+        wait_until(|| upstream.entered.load(Ordering::SeqCst)).await;
+
+        let runs = fixture.runs.clone();
+        let principal = tool.principal.clone();
+        let workspace = tool.workspace_id.clone();
+        let cancel_run = run_id.clone();
+        let cancel = tokio::spawn(async move {
+            runs.cancel(&principal, &workspace, &cancel_run, &immediate(None, 100))
+                .await
+                .unwrap()
+        });
+        wait_until_async(async || {
+            fixture
+                .run_record(&tool.workspace_id, &run_id)
+                .await
+                .state
+                .is_terminal()
+        })
+        .await;
+
+        let closed = approvals
+            .decide(
+                &tool.principal,
+                &tool.workspace_id,
+                &obsolete.id,
+                ApprovalDecision::Approve,
+                None,
+                &trace('2'),
+            )
+            .await
+            .unwrap();
+        assert_eq!(closed.state, ApprovalState::Closed);
+        assert_eq!(closed.approver, None);
+        assert!(!closed.actionable);
+        let events = approvals
+            .list_lifecycle_events(&tool.principal, &tool.workspace_id, &obsolete.id)
+            .await
+            .unwrap();
+        assert_eq!(
+            events.iter().map(|event| event.state).collect::<Vec<_>>(),
+            vec![ApprovalState::Closed]
+        );
+
+        upstream.release();
+        assert_eq!(cancel.await.unwrap().state(), RunState::Canceled);
+        assert_eq!(
+            approvals
+                .get(&tool.principal, &tool.workspace_id, &obsolete.id)
+                .await
+                .unwrap()
+                .state,
+            ApprovalState::Closed
+        );
+        assert_eq!(upstream.sends.load(Ordering::SeqCst), 1);
+    };
+
+    let once_terminal = async {
+        let mut fixture = TestModules::new(engine.clone()).await;
+        fixture.serve().await;
+        let tool = fixture
+            .user_tool("user:terminated-once-terminal", "Obsolete once terminal")
+            .await;
+        fixture.require_approval(&tool).await;
+        let approvals = fixture.approvals();
+
+        let accepted = fixture
+            .runs
+            .start(
+                &tool.principal,
+                &tool.workspace_id,
+                submission(INVOKE_WEATHER),
+            )
+            .await
+            .unwrap();
+        let request = wait_for_approval(
+            &approvals,
+            &tool.principal,
+            &tool.workspace_id,
+            accepted.run_id(),
+        )
+        .await;
+        fixture
+            .runs
+            .cancel(
+                &tool.principal,
+                &tool.workspace_id,
+                accepted.run_id(),
+                &immediate(None, 100),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            wait_for_terminal(
+                &fixture.runs,
+                &tool.principal,
+                &tool.workspace_id,
+                accepted.run_id(),
+            )
+            .await
+            .state(),
+            RunState::Canceled
+        );
+        let before = fixture
+            .run_record(&tool.workspace_id, accepted.run_id())
+            .await;
+
+        let closed = approvals
+            .decide(
+                &tool.principal,
+                &tool.workspace_id,
+                &request.id,
+                ApprovalDecision::Approve,
+                None,
+                &trace('3'),
+            )
+            .await
+            .unwrap();
+        assert_eq!(closed.state, ApprovalState::Closed);
+        assert_eq!(closed.approver, None);
+        let events = approvals
+            .list_lifecycle_events(&tool.principal, &tool.workspace_id, &request.id)
+            .await
+            .unwrap();
+        assert_eq!(
+            events.iter().map(|event| event.state).collect::<Vec<_>>(),
+            vec![ApprovalState::Closed]
+        );
+        assert_eq!(
+            fixture
+                .run_record(&tool.workspace_id, accepted.run_id())
+                .await,
+            before
+        );
+    };
+
+    tokio::join!(dispatch_in_flight, once_terminal);
+}
+
+#[tokio::test]
+async fn a_pending_request_with_no_valid_stored_id_is_corrupt_data_to_its_reader() {
+    let held = HeldApproval::new("user:corrupt-approval-id").await;
+    let before = held
+        .fixture
+        .run_record(&held.tool.workspace_id, &held.run)
+        .await;
+    assert_eq!(
+        held.fixture
+            .inject_fault(&format!(
+                "UPDATE invocation_approvals SET id = 'unknown' WHERE run_id = '{}'",
+                held.run
+            ))
+            .await,
         1
+    );
+    assert!(matches!(
+        held.fixture
+            .runs
+            .observe(
+                &held.actor,
+                &held.tool.workspace_id,
+                &held.run,
+                &immediate(None, 100),
+            )
+            .await,
+        Err(Error::CorruptData(_))
+    ));
+    assert_eq!(
+        held.fixture
+            .run_record(&held.tool.workspace_id, &held.run)
+            .await,
+        before
     );
 }
 
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
-    reason = "one deterministic blocked-worker matrix checks both decision orders for policy changes and invoking Agent disablement"
+    reason = "verifies per-request state, actionability, and approver names across five concurrent requests"
 )]
-async fn first_durable_decision_wins_against_policy_changes_before_the_worker_observes_them() {
-    for (policy_first, agent_case) in [(false, false), (true, false), (false, true), (true, true)] {
-        let (gate, release) = EnforcementGate::blocking();
-        let mut fixture = TestModules::with_invocation_adapters(
-            Arc::new(crate::engine::V8ProgramEngine::new(crate::IsolateLimits::default()).unwrap()),
-            Arc::new(RejectingUpstream),
-            Arc::new(ApprovalWaitGate(gate.clone())),
+async fn a_runs_approval_list_shows_each_request_its_own_decision_and_approver() {
+    let mut fixture = TestModules::new(v8_engine()).await;
+    // Keep periodic prechecks out of the snapshot check after policy changes.
+    fixture.runs.execution_policy = ExecutionPolicy::testing()
+        .with_wakeups(Duration::from_secs(3600), Duration::from_secs(3600));
+    fixture.serve().await;
+    let tool = fixture
+        .user_tool("user:list-creator", "Two tools two approvers")
+        .await;
+    fixture.require_approval(&tool).await;
+    publish_default_approval_tool(&fixture, &tool, "public", "publishPost").await;
+
+    let first_owner_user = fixture
+        .workspace_user(
+            &tool.workspace_id,
+            &tool.user,
+            "user:first-approver",
+            WorkspaceRole::Owner,
         )
         .await;
-        fixture.serve().await;
+    let second_owner_user = fixture
+        .workspace_user(
+            &tool.workspace_id,
+            &tool.user,
+            "user:second-approver",
+            WorkspaceRole::Owner,
+        )
+        .await;
+    set_user_name(
+        &fixture.database,
+        first_owner_user.user_id(),
+        "First approver",
+        20,
+    )
+    .await;
+    set_user_name(
+        &fixture.database,
+        second_owner_user.user_id(),
+        "Second approver",
+        21,
+    )
+    .await;
+    let first_owner = AuthenticatedPrincipal::user(first_owner_user);
+    let second_owner = AuthenticatedPrincipal::user(second_owner_user);
+    let agent = registered_agent(&fixture.workspaces, &tool.principal, &tool.workspace_id).await;
+    let approvals = fixture.approvals();
+
+    let source = "\
+        await Promise.all([\
+            coral.providers.weather.getForecast({city:'w1'}).catch(() => null),\
+            coral.providers.weather.getForecast({city:'w2'}).catch(() => null),\
+            coral.providers.public.publishPost({}).catch(() => null),\
+            coral.providers.public.publishPost({}).catch(() => null),\
+            coral.providers.public.publishPost({}).catch(() => null),\
+        ]);";
+    let accepted = fixture
+        .runs
+        .start(&agent, &tool.workspace_id, submission(source))
+        .await
+        .unwrap();
+    wait_until_async(async || {
+        approvals
+            .list_for_run(&first_owner, &tool.workspace_id, accepted.run_id())
+            .await
+            .unwrap()
+            .len()
+            == 5
+    })
+    .await;
+
+    let initial = approvals
+        .list_for_run(&first_owner, &tool.workspace_id, accepted.run_id())
+        .await
+        .unwrap();
+    assert_eq!(initial.len(), 5);
+    assert!(
+        initial
+            .iter()
+            .all(|request| request.state == ApprovalState::Pending && request.actionable)
+    );
+
+    let weather_ids = initial
+        .iter()
+        .filter(|request| request.call_path == "coral.providers.weather.getForecast")
+        .map(|request| request.id.clone())
+        .collect::<Vec<_>>();
+    let public_ids = initial
+        .iter()
+        .filter(|request| request.call_path == "coral.providers.public.publishPost")
+        .map(|request| request.id.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(weather_ids.len(), 2);
+    let [public_first, public_second, public_undecided] = public_ids.as_slice() else {
+        panic!("three public requests: {public_ids:?}");
+    };
+
+    approvals
+        .decide(
+            &first_owner,
+            &tool.workspace_id,
+            public_first,
+            ApprovalDecision::Decline,
+            None,
+            &trace('1'),
+        )
+        .await
+        .unwrap();
+    approvals
+        .decide(
+            &second_owner,
+            &tool.workspace_id,
+            public_second,
+            ApprovalDecision::Decline,
+            None,
+            &trace('2'),
+        )
+        .await
+        .unwrap();
+    fixture
+        .policies
+        .set_access_state(
+            &change(tool.user.clone(), 50, '5'),
+            tool.policy_target.clone(),
+            ToolAccessState::Enabled,
+        )
+        .await
+        .unwrap();
+
+    let listed = approvals
+        .list_for_run(&first_owner, &tool.workspace_id, accepted.run_id())
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 5);
+    let by_id = listed
+        .iter()
+        .map(|request| (request.id.clone(), request))
+        .collect::<std::collections::HashMap<_, _>>();
+    for weather_id in &weather_ids {
+        let item = by_id.get(weather_id).expect("weather request");
+        assert_eq!(
+            (item.state, item.actionable, item.approver_name.as_deref()),
+            (ApprovalState::Pending, false, None)
+        );
+    }
+    let undecided_public = by_id.get(public_undecided).expect("undecided public");
+    assert_eq!(
+        (
+            undecided_public.state,
+            undecided_public.actionable,
+            undecided_public.approver_name.as_deref(),
+        ),
+        (ApprovalState::Pending, true, None)
+    );
+    let first_declined = by_id.get(public_first).expect("first declined");
+    assert_eq!(
+        (
+            first_declined.state,
+            first_declined.actionable,
+            first_declined.approver_name.as_deref(),
+        ),
+        (ApprovalState::Declined, false, Some("First approver"))
+    );
+    let second_declined = by_id.get(public_second).expect("second declined");
+    assert_eq!(
+        (
+            second_declined.state,
+            second_declined.actionable,
+            second_declined.approver_name.as_deref(),
+        ),
+        (ApprovalState::Declined, false, Some("Second approver"))
+    );
+
+    for item in &listed {
+        assert_eq!(
+            approvals
+                .get(&first_owner, &tool.workspace_id, &item.id)
+                .await
+                .unwrap(),
+            *item
+        );
+    }
+
+    fixture
+        .runs
+        .cancel(
+            &first_owner,
+            &tool.workspace_id,
+            accepted.run_id(),
+            &immediate(None, 100),
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "runs all five live-recheck outcomes concurrently against one shared upstream"
+)]
+async fn pending_approval_rechecks_live_policy_authority_and_run_termination() {
+    #[derive(Clone, Copy)]
+    enum RecheckCase {
+        Enable,
+        Disable,
+        Revoke,
+        Archive,
+        Cancel,
+    }
+
+    let upstream = Arc::new(ScriptedUpstream::json(
+        200,
+        serde_json::json!({"temperature": 18}),
+    ));
+    let mut fixture = TestModules::with_upstream(v8_engine(), upstream.clone()).await;
+    fixture.runs.execution_policy = fixture
+        .runs
+        .execution_policy
+        .with_wakeups(Duration::from_millis(20), Duration::from_millis(10));
+    fixture.serve().await;
+    let approvals = fixture.approvals();
+
+    let source = "try { await coral.providers.weather.getForecast({}); return 'sent'; } catch (e) { return e.code; }";
+    let fixture = &fixture;
+    let approvals = &approvals;
+    let run_case = async |case: RecheckCase| {
+        let user = match case {
+            RecheckCase::Enable => "user:recheck-enable",
+            RecheckCase::Disable => "user:recheck-disable",
+            RecheckCase::Revoke => "user:recheck-revoke",
+            RecheckCase::Archive => "user:recheck-archive",
+            RecheckCase::Cancel => "user:recheck-cancel",
+        };
+        let tool = fixture.user_tool(user, "Live approval recheck").await;
+        fixture.require_approval(&tool).await;
+
+        let accepted = fixture
+            .runs
+            .start(&tool.principal, &tool.workspace_id, submission(source))
+            .await
+            .unwrap();
+        let request = wait_for_approval(
+            approvals,
+            &tool.principal,
+            &tool.workspace_id,
+            accepted.run_id(),
+        )
+        .await;
+        let context = change(tool.user.clone(), 50, '5');
+
+        match case {
+            RecheckCase::Enable => {
+                fixture
+                    .policies
+                    .set_access_state(
+                        &context,
+                        tool.policy_target.clone(),
+                        ToolAccessState::Enabled,
+                    )
+                    .await
+                    .unwrap();
+            }
+            RecheckCase::Disable => {
+                fixture
+                    .policies
+                    .set_access_state(
+                        &context,
+                        tool.policy_target.clone(),
+                        ToolAccessState::Disabled,
+                    )
+                    .await
+                    .unwrap();
+            }
+            RecheckCase::Revoke => {
+                fixture
+                    .providers
+                    .disable_provider(
+                        &context,
+                        &tool.workspace_id,
+                        &tool.provider_id,
+                        &IfMatch::any(),
+                    )
+                    .await
+                    .unwrap();
+            }
+            RecheckCase::Archive => {
+                fixture
+                    .workspaces
+                    .archive(&context, &tool.workspace_id, &IfMatch::any())
+                    .await
+                    .unwrap();
+            }
+            RecheckCase::Cancel => {
+                fixture
+                    .runs
+                    .cancel(
+                        &tool.principal,
+                        &tool.workspace_id,
+                        accepted.run_id(),
+                        &immediate(None, 100),
+                    )
+                    .await
+                    .unwrap();
+            }
+        }
+
+        let terminal = wait_for_terminal(
+            &fixture.runs,
+            &tool.principal,
+            &tool.workspace_id,
+            accepted.run_id(),
+        )
+        .await;
+        match case {
+            RecheckCase::Enable => assert_final_code(&terminal, "sent"),
+            RecheckCase::Disable => assert_final_code(&terminal, "tool_disabled"),
+            RecheckCase::Revoke | RecheckCase::Archive => {
+                assert_final_code(&terminal, "dispatch_authority_lost");
+            }
+            RecheckCase::Cancel => assert_eq!(terminal.state(), RunState::Canceled),
+        }
+
+        assert_eq!(
+            approvals
+                .get(&tool.principal, &tool.workspace_id, &request.id)
+                .await
+                .unwrap()
+                .state,
+            ApprovalState::Closed
+        );
+        let events = approvals
+            .list_lifecycle_events(&tool.principal, &tool.workspace_id, &request.id)
+            .await
+            .unwrap();
+        let [event] = events.as_slice() else {
+            panic!("one lifecycle event: {events:?}");
+        };
+        assert_eq!(event.state, ApprovalState::Closed);
+    };
+
+    tokio::join!(
+        run_case(RecheckCase::Enable),
+        run_case(RecheckCase::Disable),
+        run_case(RecheckCase::Revoke),
+        run_case(RecheckCase::Archive),
+        run_case(RecheckCase::Cancel),
+    );
+    assert_eq!(upstream.sends.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "covers all four policy-order and actor-kind combinations against one held wait gate"
+)]
+async fn first_durable_decision_wins_against_policy_changes_before_the_worker_observes_them() {
+    let gate = MultiApprovalWaitGate::holding();
+    let mut fixture = TestModules::with_invocation_adapters(
+        v8_engine(),
+        Arc::new(RejectingUpstream),
+        gate.clone(),
+    )
+    .await;
+    fixture.serve().await;
+    let approvals = fixture.approvals();
+
+    let mut cases = Vec::new();
+    for (index, (policy_first, agent_case)) in
+        [(false, false), (false, true), (true, false), (true, true)]
+            .into_iter()
+            .enumerate()
+    {
         let tool = fixture
-            .user_tool("user:decline-winner", "Keep durable denial")
+            .user_tool(&format!("user:first-wins-{index}"), "First decision wins")
             .await;
-        let invoker = if agent_case {
+        fixture.require_approval(&tool).await;
+        let caller = if agent_case {
             registered_agent(&fixture.workspaces, &tool.principal, &tool.workspace_id).await
         } else {
             tool.principal.clone()
         };
-        fixture.require_approval(&tool).await;
-        let approvals = fixture.approvals();
-        let run = fixture.runs.start(&invoker, &tool.workspace_id, submission("try { await coral.providers.weather.getForecast({}); } catch (e) { return e.code; }")).await.unwrap();
-        wait_until(|| gate.entered()).await;
-        let request = wait_for_approval(
-            &approvals,
-            &tool.principal,
-            &tool.workspace_id,
-            run.run_id(),
-        )
-        .await;
+        let accepted = fixture
+            .runs
+            .start(&caller, &tool.workspace_id, submission(CATCH_FORECAST))
+            .await
+            .unwrap();
+        cases.push((
+            policy_first,
+            agent_case,
+            tool,
+            caller,
+            accepted.run_id().clone(),
+        ));
+    }
+
+    gate.until_arrived(cases.len()).await;
+
+    for (policy_first, agent_case, tool, caller, run_id) in &cases {
+        let request =
+            wait_for_approval(&approvals, &tool.principal, &tool.workspace_id, run_id).await;
         let context = change(tool.user.clone(), 50, '5');
-        let disable = || async {
-            if agent_case {
+        let apply_policy_change = async || {
+            if *agent_case {
                 fixture
                     .workspaces
                     .set_agent_state(
                         &context,
                         &tool.workspace_id,
-                        invoker.principal().id(),
+                        caller.principal().id(),
                         &IfMatch::any(),
                         coral_workspace::AgentState::Disabled,
                     )
@@ -1872,34 +3222,30 @@ async fn first_durable_decision_wins_against_policy_changes_before_the_worker_ob
                     .unwrap();
             }
         };
-        if policy_first {
-            disable().await;
-            assert_eq!(
-                fixture
-                    .runs
-                    .required_actions(&tool.principal, None, None, 10)
-                    .await
-                    .unwrap()
-                    .action_count,
-                0
-            );
+
+        if *policy_first {
+            apply_policy_change().await;
+            let queue = fixture
+                .runs
+                .required_actions(&tool.principal, Some(&tool.workspace_id), None, 100)
+                .await
+                .unwrap();
+            assert_eq!(queue.action_count, 0);
+            let detail = fixture
+                .runs
+                .inspect_run(
+                    &tool.principal,
+                    &tool.workspace_id,
+                    run_id,
+                    &crate::RunInspection::default(),
+                )
+                .await
+                .unwrap();
             assert!(
-                fixture
-                    .runs
-                    .inspect_run(
-                        &tool.principal,
-                        &tool.workspace_id,
-                        run.run_id(),
-                        &crate::RunInspection {
-                            event_limit: 1,
-                            ..Default::default()
-                        }
-                    )
-                    .await
-                    .unwrap()
+                detail
                     .summary
                     .action_page
-                    .unwrap()
+                    .expect("action page")
                     .actions
                     .is_empty()
             );
@@ -1910,904 +3256,51 @@ async fn first_durable_decision_wins_against_policy_changes_before_the_worker_ob
                     .unwrap()
                     .actionable
             );
+            let declined = approvals
+                .decide(
+                    &tool.principal,
+                    &tool.workspace_id,
+                    &request.id,
+                    ApprovalDecision::Decline,
+                    None,
+                    &trace('d'),
+                )
+                .await
+                .unwrap();
+            assert_eq!(declined.state, ApprovalState::Declined);
+        } else {
+            let declined = approvals
+                .decide(
+                    &tool.principal,
+                    &tool.workspace_id,
+                    &request.id,
+                    ApprovalDecision::Decline,
+                    None,
+                    &trace('d'),
+                )
+                .await
+                .unwrap();
+            assert_eq!(declined.state, ApprovalState::Declined);
+            apply_policy_change().await;
         }
-        let result = approvals
-            .decide(
-                &tool.principal,
-                &tool.workspace_id,
-                &request.id,
-                ApprovalDecision::Decline,
-                None,
-                &TraceId::parse(&"d".repeat(32)).unwrap(),
-            )
-            .await
-            .unwrap();
-        // The decision reads no policy: the decline is the durable decision
-        // in both orders, and the Invocation ends declined.
-        assert_eq!(result.state, ApprovalState::Declined);
-        if !policy_first {
-            disable().await;
-        }
-        release.send(()).unwrap();
-        let terminal = wait_for_terminal(
-            &fixture.runs,
-            &tool.principal,
-            &tool.workspace_id,
-            run.run_id(),
-        )
-        .await;
+    }
+
+    gate.release();
+
+    let [c0, c1, c2, c3] = cases.as_slice() else {
+        unreachable!("four policy/actor combinations");
+    };
+    let wait_case = async |(_, _, tool, _, run_id): &(
+        bool,
+        bool,
+        ToolFixture,
+        AuthenticatedPrincipal,
+        crate::RunId,
+    )| {
+        wait_for_terminal(&fixture.runs, &tool.principal, &tool.workspace_id, run_id).await
+    };
+    let (t0, t1, t2, t3) = tokio::join!(wait_case(c0), wait_case(c1), wait_case(c2), wait_case(c3));
+    for terminal in [t0, t1, t2, t3] {
         assert_final_code(&terminal, "approval_declined");
-    }
-}
-
-/// While an Approval Request is pending, its Invocation is parked with its
-/// loop and holds nothing. Commits elsewhere ring the content-free
-/// change signal, but a loop subscribes only for a connection wait, so
-/// they wake nothing, read nothing and enforce nothing: the decision comes
-/// through the loop, and the periodic precheck (15 s away here) is the
-/// ceiling for everything else. Polling a snapshot per parked wait on every
-/// commit used to starve the pool.
-#[tokio::test]
-async fn an_unrelated_commit_while_an_approval_is_pending_causes_no_enforcement_check_and_no_read()
-{
-    let wake_gap = Duration::from_secs(1);
-    let (fixture, probe) = probed_fixture(
-        crate::execution::ExecutionPolicy::testing()
-            .with_wakeups(Duration::from_secs(15), wake_gap),
-    )
-    .await;
-    let tool = fixture
-        .user_tool("user:quiet-wait", "Wait without holding the Run")
-        .await;
-    let bystander = fixture
-        .user_tool("user:quiet-bystander", "Commit elsewhere")
-        .await;
-    fixture.require_approval(&tool).await;
-    let run = fixture
-        .runs
-        .start(
-            &tool.principal,
-            &tool.workspace_id,
-            submission("await coral.providers.weather.getForecast({});"),
-        )
-        .await
-        .unwrap();
-    // The held gate requests the approval and parks the Invocation.
-    probe.until_parked(1).await;
-    let (held, enforcement_checks) = (probe.held(), probe.enforcement_checks());
-    for at in 0..3 {
-        commit_elsewhere(&fixture, &bystander, at).await;
-    }
-    // Past the wake gap: a subscribed loop would have read by now.
-    tokio::time::sleep(wake_gap + Duration::from_millis(500)).await;
-
-    assert_eq!(probe.held() - held, 0, "held rechecks");
-    assert_eq!(
-        probe.enforcement_checks() - enforcement_checks,
-        0,
-        "enforcement checks"
-    );
-    assert_eq!(probe.parked(), 1, "the Invocation stays parked");
-    assert_eq!(probe.prechecks(), Vec::new(), "snapshot reads");
-    fixture
-        .runs
-        .cancel(
-            &tool.principal,
-            &tool.workspace_id,
-            run.run_id(),
-            &immediate(None, 100),
-        )
-        .await
-        .unwrap();
-}
-
-/// A wait that became moot with no wake-up (the Workspace archived while a
-/// decision is pending) is found by the periodic precheck alone: its
-/// snapshot finds the authority lost, and the Invocation goes back to its
-/// held gate, which refuses it under the enforcement point's shared holds and
-/// closes the request. No enforcement check ever runs. The loop's timers run
-/// on the host clock, so the test shortens the precheck's period instead of
-/// advancing a clock 15 s.
-#[tokio::test]
-async fn a_wait_that_became_moot_is_found_by_the_periodic_precheck_and_its_request_closed() {
-    let (fixture, probe) = probed_fixture(
-        crate::execution::ExecutionPolicy::testing()
-            .with_wakeups(Duration::from_millis(300), Duration::from_secs(1)),
-    )
-    .await;
-    let tool = fixture
-        .user_tool("user:moot-wait", "A wait that became moot")
-        .await;
-    fixture.require_approval(&tool).await;
-    let approvals = fixture.approvals();
-    let run = fixture
-        .runs
-        .start(
-            &tool.principal,
-            &tool.workspace_id,
-            submission(
-                "try { await coral.providers.weather.getForecast({}); } catch (e) { return e.code; }",
-            ),
-        )
-        .await
-        .unwrap();
-    let request = wait_for_approval(
-        &approvals,
-        &tool.principal,
-        &tool.workspace_id,
-        run.run_id(),
-    )
-    .await;
-    probe.until_parked(1).await;
-    let held = probe.held();
-    fixture
-        .workspaces
-        .archive(
-            &change(tool.user.clone(), 50, '5'),
-            &tool.workspace_id,
-            &IfMatch::any(),
-        )
-        .await
-        .unwrap();
-
-    let terminal = wait_for_terminal(
-        &fixture.runs,
-        &tool.principal,
-        &tool.workspace_id,
-        run.run_id(),
-    )
-    .await;
-    assert_final_code(&terminal, "dispatch_authority_lost");
-    let prechecks = probe.prechecks();
-    assert!(
-        prechecks
-            .iter()
-            .all(|(check, _)| *check == crate::run_stream::run_loop::Check::Periodic),
-        "no change wake-up reads an approval wait: {prechecks:?}"
-    );
-    assert_eq!(
-        prechecks.last(),
-        Some(&(crate::run_stream::run_loop::Check::Periodic, 1)),
-        "the periodic precheck found the moot wait: {prechecks:?}"
-    );
-    assert_eq!(
-        probe.held() - held,
-        1,
-        "one held recheck, after the finding"
-    );
-    assert_eq!(probe.enforcement_checks(), 0, "no enforcement check");
-    assert_eq!(
-        approvals
-            .get(&tool.principal, &tool.workspace_id, &request.id)
-            .await
-            .unwrap()
-            .state,
-        ApprovalState::Closed
-    );
-}
-
-/// A parked approval wait ends when the loop's timer records the expiry:
-/// the chunk that records it ends the Invocation and wakes the parked wait,
-/// with no read, long before the periodic precheck. The wait parks once.
-#[tokio::test]
-async fn a_pending_approval_expires_at_its_deadline_by_the_loops_timer() {
-    // Isolate approval expiry from the capped Run deadline: the request
-    // expires two seconds after its creation, long
-    // before the periodic precheck.
-    let (fixture, probe) = probed_fixture(
-        crate::execution::ExecutionPolicy::testing_with_approval_wait(Duration::from_secs(2))
-            .with_wakeups(Duration::from_secs(15), Duration::from_secs(1)),
-    )
-    .await;
-    let tool = fixture
-        .user_tool("user:quiet-expiry", "Expire by the timer")
-        .await;
-    fixture.require_approval(&tool).await;
-    let approvals = fixture.approvals();
-    let run = fixture.runs.start(&tool.principal, &tool.workspace_id, RunSubmission::new(
-        ProgramSource::parse("try { await coral.providers.weather.getForecast({}); } catch (e) { return e.code; }").unwrap(),
-        RunTimeout::from_millis(900_000).unwrap())).await.unwrap();
-    let request = wait_for_approval(
-        &approvals,
-        &tool.principal,
-        &tool.workspace_id,
-        run.run_id(),
-    )
-    .await;
-    probe.until_parked(1).await;
-
-    // Without the timer's chunk, the wait would sleep until the precheck.
-    wait_until_async(async || {
-        fixture
-            .run_record(&tool.workspace_id, run.run_id())
-            .await
-            .state
-            .is_terminal()
-    })
-    .await;
-    let terminal = wait_for_terminal(
-        &fixture.runs,
-        &tool.principal,
-        &tool.workspace_id,
-        run.run_id(),
-    )
-    .await;
-    assert_final_code(&terminal, "approval_expired");
-    assert_eq!(
-        approvals
-            .get(&tool.principal, &tool.workspace_id, &request.id)
-            .await
-            .unwrap()
-            .state,
-        ApprovalState::Expired
-    );
-    assert_eq!(probe.parked(), 1, "parked once, woken once");
-    assert_eq!(probe.prechecks(), Vec::new(), "no read woke it");
-}
-
-/// A request the Run's timeout reaches while it is pending expires, as
-/// its own deadline (capped at the Run's) would have expired it: no
-/// approver, dated at its deadline, its Invocation failed
-/// `approval_expired`, and one Expired lifecycle event. The Run still ends
-/// `timed_out`.
-///
-/// The test sends the deadline's timer message itself, once the Invocation
-/// waits on its request: a real timer would race the request's creation,
-/// and on a slow database the Run timed out with nothing pending.
-#[tokio::test]
-async fn a_run_timeout_expires_its_pending_approval() {
-    let (fixture, probe) = probed_fixture(crate::execution::ExecutionPolicy::testing()).await;
-    let tool = fixture
-        .user_tool("user:timed-out-review", "Nobody answers in time")
-        .await;
-    fixture.require_approval(&tool).await;
-    let approvals = fixture.approvals();
-    // The real deadline never fires here.
-    let run = fixture
-        .runs
-        .start(
-            &tool.principal,
-            &tool.workspace_id,
-            submission("await coral.providers.weather.getForecast({});"),
-        )
-        .await
-        .unwrap();
-    let request = wait_for_approval(
-        &approvals,
-        &tool.principal,
-        &tool.workspace_id,
-        run.run_id(),
-    )
-    .await;
-    probe.until_parked(1).await;
-    fixture
-        .runs
-        .loops
-        .get(run.run_id())
-        .expect("live loop")
-        .send(crate::run_stream::run_loop::Message::Timer(
-            crate::run_stream::run_loop::Timer::RunDeadline,
-        ));
-    let terminal = wait_for_terminal(
-        &fixture.runs,
-        &tool.principal,
-        &tool.workspace_id,
-        run.run_id(),
-    )
-    .await;
-    assert_eq!(terminal.state(), RunState::TimedOut);
-    let expired = approvals
-        .get(&tool.principal, &tool.workspace_id, &request.id)
-        .await
-        .unwrap();
-    assert_eq!(expired.state, ApprovalState::Expired);
-    assert_eq!(expired.approver, None);
-    assert_eq!(
-        expired.decided_at_unix_nanos,
-        Some(request.deadline_at_unix_nanos),
-        "dated at its deadline"
-    );
-    let rows = fixture
-        .invocation_rows(&tool.workspace_id, run.run_id())
-        .await;
-    assert!(
-        matches!(rows.as_slice(), [row] if row.failure_code.as_deref() == Some("approval_expired")),
-        "{rows:?}"
-    );
-    let events = approvals
-        .list_lifecycle_events(&tool.principal, &tool.workspace_id, &request.id)
-        .await
-        .unwrap();
-    assert!(
-        matches!(events.as_slice(), [event] if event.state == ApprovalState::Expired),
-        "{events:?}"
-    );
-}
-
-/// History holds the requests a person approved or declined and those whose
-/// deadline passed, newest first, and leaves out a request Coral closed. Its
-/// keyset seeks past a position, so a page already read stays put when a
-/// newer request settles, and paging never repeats or skips a row. A page
-/// size outside 1–100 is refused.
-#[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one history arranged through every way a request settles"
-)]
-async fn settled_approvals_list_decisions_and_expiries_newest_first_and_page_stably() {
-    use crate::SettledOutcome::{Approved, Declined, Expired};
-    let mut fixture = TestModules::new(Arc::new(
-        crate::engine::V8ProgramEngine::new(crate::IsolateLimits::default()).unwrap(),
-    ))
-    .await;
-    fixture.serve().await;
-    let tool = fixture.user_tool("user:history", "Approval history").await;
-    fixture.require_approval(&tool).await;
-    let approvals = fixture.approvals();
-    let (actor, workspace) = (&tool.principal, &tool.workspace_id);
-    let call =
-        "try { await coral.providers.weather.getForecast({}); } catch (e) { return e.code; }";
-    let start = async |timeout_ms: u64| {
-        let run = fixture
-            .runs
-            .start(
-                actor,
-                workspace,
-                RunSubmission::new(
-                    ProgramSource::parse(call).unwrap(),
-                    RunTimeout::from_millis(timeout_ms).unwrap(),
-                ),
-            )
-            .await
-            .unwrap()
-            .run_id()
-            .clone();
-        let request = wait_for_approval(&approvals, actor, workspace, &run).await;
-        (run, request.id)
-    };
-    let decide = async |request: &crate::approval::ApprovalId, decision| {
-        approvals
-            .decide(
-                actor,
-                workspace,
-                request,
-                decision,
-                None,
-                &TraceId::parse(&"d".repeat(32)).unwrap(),
-            )
-            .await
-            .unwrap();
-    };
-    let settled = async |after: Option<&crate::SettledCursor>, limit| {
-        settled_approvals(&fixture.runs, actor, workspace, after, limit)
-            .await
-            .unwrap()
-    };
-
-    let (_, approved) = start(60_000).await;
-    decide(&approved, ApprovalDecision::Approve).await;
-    let (_, declined) = start(60_000).await;
-    decide(&declined, ApprovalDecision::Decline).await;
-    let (closed_run, closed) = start(60_000).await;
-    fixture
-        .runs
-        .cancel(actor, workspace, &closed_run, &immediate(None, 1))
-        .await
-        .unwrap();
-    wait_for_terminal(&fixture.runs, actor, workspace, &closed_run).await;
-    // Nobody answers before the Run's timeout.
-    let (expired_run, expired) = start(500).await;
-    wait_for_terminal(&fixture.runs, actor, workspace, &expired_run).await;
-    assert_eq!(
-        approvals
-            .get(actor, workspace, &closed)
-            .await
-            .unwrap()
-            .state,
-        ApprovalState::Closed
-    );
-
-    let all = settled(None, 100).await;
-    let rows: Vec<_> = all
-        .approvals
-        .iter()
-        .map(|row| (row.approval.clone(), row.outcome, row.approver.is_some()))
-        .collect();
-    assert_eq!(
-        rows,
-        [
-            (expired.clone(), Expired, false),
-            (declined.clone(), Declined, true),
-            (approved.clone(), Approved, true),
-        ],
-        "newest first, and the closed request stays out"
-    );
-    assert!(all.next.is_none());
-    let expiry = approvals.get(actor, workspace, &expired).await.unwrap();
-    let [expired_row, declined_row, _] = all.approvals.as_slice() else {
-        panic!("three settled rows")
-    };
-    assert_eq!(
-        expired_row.settled_at_unix_nanos, expiry.deadline_at_unix_nanos,
-        "an expiry is dated at its deadline"
-    );
-    assert_eq!(
-        declined_row
-            .approver
-            .as_ref()
-            .map(|approver| &approver.principal),
-        Some(actor.principal())
-    );
-
-    let first = settled(None, 2).await;
-    let cursor = first.next.clone().expect("a later page");
-    // A request that settles now is newer than every row read so far.
-    let (_, newer) = start(60_000).await;
-    decide(&newer, ApprovalDecision::Approve).await;
-    let rest = settled(Some(&cursor), 2).await;
-    let paged: Vec<_> = first
-        .approvals
-        .iter()
-        .chain(&rest.approvals)
-        .map(|row| row.approval.clone())
-        .collect();
-    assert_eq!(paged, [expired.clone(), declined, approved]);
-    assert!(rest.next.is_none());
-    // A fresh read shows it beside the rows it is newer than. The expiry stays
-    // first: it is dated at its deadline, later than any decision here.
-    let fresh: Vec<_> = settled(None, 2)
-        .await
-        .approvals
-        .into_iter()
-        .map(|row| row.approval)
-        .collect();
-    assert_eq!(fresh, [expired, newer]);
-
-    for limit in [0, 101] {
-        assert!(matches!(
-            settled_approvals(&fixture.runs, actor, workspace, None, limit).await,
-            Err(Error::InvalidInput(_))
-        ));
-    }
-}
-
-/// A fixture under `policy` whose Invocations and loops one
-/// [`WaitProbe`] watches; approval-gated calls go to an upstream that
-/// rejects them.
-async fn probed_fixture(
-    policy: crate::execution::ExecutionPolicy,
-) -> (TestModules, Arc<WaitProbe>) {
-    let probe = WaitProbe::new();
-    let mut fixture = TestModules::with_execution_adapters(
-        Arc::new(crate::engine::V8ProgramEngine::new(crate::IsolateLimits::default()).unwrap()),
-        Arc::new(RejectingUpstream),
-        probe.clone(),
-        probe.clone(),
-    )
-    .await;
-    fixture.runs.execution_policy = policy;
-    fixture.serve().await;
-    (fixture, probe)
-}
-
-/// Commits a policy change in another Workspace. Each commit rings every
-/// change subscriber, as a busy deployment does.
-async fn commit_elsewhere(fixture: &TestModules, bystander: &ToolFixture, at: i64) {
-    fixture
-        .policies
-        .set_access_state(
-            &change(bystander.user.clone(), 60 + at, 'b'),
-            bystander.policy_target.clone(),
-            if at % 2 == 0 {
-                ToolAccessState::Disabled
-            } else {
-                ToolAccessState::Enabled
-            },
-        )
-        .await
-        .unwrap();
-}
-
-/// A decision on a terminated Run closes the obsolete request and records
-/// no new Approved decision: once the cancellation ended the Run while a
-/// dispatch of the other call is still in flight, and once the Run is
-/// terminal and its loop gone, where the record answers.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[expect(
-    clippy::too_many_lines,
-    reason = "two cases of one rule: a decision while a dispatch is in flight, and once the loop is gone"
-)]
-async fn a_decision_on_a_terminated_run_closes_the_obsolete_request_and_records_no_approval() {
-    // A dispatch in flight: two gated calls, the first approved and held upstream.
-    {
-        let upstream = Arc::new(BlockingUpstream::new(HttpOutcome::new(
-            200,
-            serde_json::json!({"temperature": 21}),
-        )));
-        let mut fixture = TestModules::with_upstream(
-            Arc::new(
-                crate::engine::V8ProgramEngine::new(crate::IsolateLimits::default())
-                    .expect("V8 engine"),
-            ),
-            upstream.clone(),
-        )
-        .await;
-        fixture.serve().await;
-        let tool = fixture
-            .user_tool("user:decide-dispatching", "Decide while dispatching")
-            .await;
-        fixture.require_approval(&tool).await;
-        let approvals = fixture.approvals();
-        let run = fixture
-            .runs
-            .start(
-                &tool.principal,
-                &tool.workspace_id,
-                submission(
-                    "await Promise.all([coral.providers.weather.getForecast({}), coral.providers.weather.getForecast({})]); return 'done';",
-                ),
-            )
-            .await
-            .unwrap();
-        wait_for_actions(
-            &fixture.runs,
-            &tool.principal,
-            &tool.workspace_id,
-            run.run_id(),
-            2,
-            2,
-        )
-        .await;
-        let requests = approvals
-            .list_for_run(&tool.principal, &tool.workspace_id, run.run_id())
-            .await
-            .unwrap();
-        let [dispatched, obsolete] = requests.as_slice() else {
-            panic!("two requests: {requests:?}");
-        };
-        let trace = TraceId::parse(&"b".repeat(32)).unwrap();
-        approvals
-            .decide(
-                &tool.principal,
-                &tool.workspace_id,
-                &dispatched.id,
-                ApprovalDecision::Approve,
-                None,
-                &trace,
-            )
-            .await
-            .unwrap();
-        wait_until(|| upstream.entered.load(Ordering::SeqCst)).await;
-        let runs = fixture.runs.clone();
-        let actor = tool.principal.clone();
-        let workspace = tool.workspace_id.clone();
-        let run_id = run.run_id().clone();
-        let cancel = tokio::spawn(async move {
-            runs.cancel(&actor, &workspace, &run_id, &immediate(None, 100))
-                .await
-        });
-        wait_until_async(async || {
-            fixture
-                .run_record(&tool.workspace_id, run.run_id())
-                .await
-                .state
-                .is_terminal()
-        })
-        .await;
-        let closed = approvals
-            .decide(
-                &tool.principal,
-                &tool.workspace_id,
-                &obsolete.id,
-                ApprovalDecision::Approve,
-                None,
-                &trace,
-            )
-            .await
-            .expect("the decision is answered from the record");
-        assert_eq!(closed.state, ApprovalState::Closed);
-        assert_eq!(closed.approver, None);
-        assert!(!closed.actionable);
-        assert_eq!(
-            approvals
-                .list_lifecycle_events(&tool.principal, &tool.workspace_id, &obsolete.id)
-                .await
-                .unwrap()
-                .iter()
-                .map(|event| event.state)
-                .collect::<Vec<_>>(),
-            [ApprovalState::Closed]
-        );
-        upstream.release();
-        let canceled = cancel.await.expect("join").expect("cancel");
-        assert_eq!(canceled.state(), RunState::Canceled);
-        assert_eq!(
-            approvals
-                .get(&tool.principal, &tool.workspace_id, &obsolete.id)
-                .await
-                .unwrap()
-                .state,
-            ApprovalState::Closed
-        );
-        assert_eq!(upstream.sends.load(Ordering::SeqCst), 1);
-    }
-
-    // Once terminal: the terminal chunk closed the request; the decision
-    // reads it.
-    {
-        let mut fixture = TestModules::new(v8_engine()).await;
-        fixture.serve().await;
-        let tool = fixture
-            .user_tool("user:decide-terminal", "Decide once terminal")
-            .await;
-        fixture.require_approval(&tool).await;
-        let approvals = fixture.approvals();
-        let run = fixture
-            .runs
-            .start(
-                &tool.principal,
-                &tool.workspace_id,
-                submission(INVOKE_WEATHER),
-            )
-            .await
-            .unwrap();
-        let request = wait_for_approval(
-            &approvals,
-            &tool.principal,
-            &tool.workspace_id,
-            run.run_id(),
-        )
-        .await;
-        let canceled = fixture
-            .runs
-            .cancel(
-                &tool.principal,
-                &tool.workspace_id,
-                run.run_id(),
-                &immediate(None, 100),
-            )
-            .await
-            .unwrap();
-        assert_eq!(canceled.state(), RunState::Canceled);
-        let before = fixture.run_record(&tool.workspace_id, run.run_id()).await;
-        let closed = approvals
-            .decide(
-                &tool.principal,
-                &tool.workspace_id,
-                &request.id,
-                ApprovalDecision::Approve,
-                None,
-                &TraceId::parse(&"c".repeat(32)).unwrap(),
-            )
-            .await
-            .expect("a terminal Run answers from the record");
-        assert_eq!(closed.state, ApprovalState::Closed);
-        assert_eq!(closed.approver, None);
-        assert_eq!(
-            approvals
-                .list_lifecycle_events(&tool.principal, &tool.workspace_id, &request.id)
-                .await
-                .unwrap()
-                .iter()
-                .map(|event| event.state)
-                .collect::<Vec<_>>(),
-            [ApprovalState::Closed]
-        );
-        assert_eq!(
-            fixture.run_record(&tool.workspace_id, run.run_id()).await,
-            before,
-            "nothing is written for a terminal Run"
-        );
-    }
-}
-
-/// A pending Approval Request whose stored ID is not one Coral issues is the
-/// row's fault: reading the Run's Required Actions fails as corrupt data, not
-/// as the reader's invalid input, and writes nothing to the Run.
-/// Catches: a stored row that does not decode reported as a caller's mistake.
-#[tokio::test]
-async fn a_pending_request_with_no_valid_stored_id_is_corrupt_data_to_its_reader() {
-    let held = HeldApproval::new("user:corrupt-approval-id").await;
-    let (fixture, workspace_id) = (&held.fixture, &held.tool.workspace_id);
-    let before = fixture.run_record(workspace_id, &held.run).await;
-    let corrupted = fixture
-        .inject_fault(&format!(
-            "UPDATE invocation_approvals SET id = 'unknown' WHERE run_id = '{}'",
-            held.run
-        ))
-        .await;
-    assert_eq!(corrupted, 1);
-
-    let observed = fixture
-        .runs
-        .observe(&held.actor, workspace_id, &held.run, &immediate(None, 1))
-        .await;
-
-    assert!(
-        matches!(observed, Err(Error::CorruptData(_))),
-        "{observed:?}"
-    );
-    assert_eq!(fixture.run_record(workspace_id, &held.run).await, before);
-}
-
-/// Holds every Invocation at its approval wait, so that no held recheck
-/// moves a request while a test reads it.
-struct HeldApprovalWaits {
-    held: AtomicUsize,
-    release: watch::Receiver<bool>,
-}
-
-#[async_trait]
-impl InvocationObserver for HeldApprovalWaits {
-    async fn approval_waiting(&self) -> Result<(), Error> {
-        self.held.fetch_add(1, Ordering::SeqCst);
-        let mut release = self.release.clone();
-        let released = release.wait_for(|released| *released).await;
-        released
-            .map(drop)
-            .map_err(|_closed| Error::ProgramHostTerminated)
-    }
-}
-
-/// An Agent's Run held at five approval waits, so that either of its
-/// Workspace's two named Owners decides its requests: two calls of the Tool
-/// whose policy asks for approval, three of the Tool that asks by default.
-struct TwoToolsTwoApprovers {
-    fixture: TestModules,
-    tool: ToolFixture,
-    /// The Owner who is not the Tool's User.
-    second: AuthenticatedPrincipal,
-    run: crate::RunId,
-    _release: watch::Sender<bool>,
-}
-
-impl TwoToolsTwoApprovers {
-    async fn new() -> Self {
-        let (release, released) = watch::channel(false);
-        let waits = Arc::new(HeldApprovalWaits {
-            held: AtomicUsize::new(0),
-            release: released,
-        });
-        let mut fixture = TestModules::with_invocation_adapters(
-            Arc::new(crate::engine::V8ProgramEngine::new(crate::IsolateLimits::default()).unwrap()),
-            Arc::new(RejectingUpstream),
-            waits.clone(),
-        )
-        .await;
-        fixture.serve().await;
-        let tool = fixture.user_tool("user:first-approver", "Two Tools").await;
-        super::required_actions::publish_approval_provider(&fixture, &tool).await;
-        fixture.require_approval(&tool).await;
-        let workspace = &tool.workspace_id;
-        let second = fixture.workspace_user(
-            workspace,
-            &tool.user,
-            "user:second-approver",
-            WorkspaceRole::Owner,
-        );
-        let second = AuthenticatedPrincipal::user(second.await);
-        let mut tx = fixture.database.begin().await.unwrap();
-        coral_workspace::OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
-            .await
-            .unwrap();
-        for (approver, name) in [
-            (&tool.principal, "First approver"),
-            (&second, "Second approver"),
-        ] {
-            coral_workspace::OrganizationModule::refresh_profile_in_transaction(
-                &mut tx,
-                approver.authenticated_user().unwrap().user_id(),
-                coral_workspace::VerifiedUserProfile::new(Some(name), None, None, None),
-                coral_db::UnixNanos::new(40),
-            )
-            .await
-            .unwrap();
-        }
-        tx.commit().await.unwrap();
-
-        let agent = registered_agent(&fixture.workspaces, &tool.principal, workspace).await;
-        let calls = "await Promise.allSettled([\
-            coral.providers.weather.getForecast({}), coral.providers.weather.getForecast({}), \
-            coral.providers.public.getForecast({}), coral.providers.public.getForecast({}), \
-            coral.providers.public.getForecast({})]);";
-        let accepted = fixture.runs.start(&agent, workspace, submission(calls));
-        let run = accepted.await.unwrap().run_id().clone();
-        wait_until(|| waits.held.load(Ordering::SeqCst) == 5).await;
-        Self {
-            fixture,
-            tool,
-            second,
-            run,
-            _release: release,
-        }
-    }
-}
-
-/// Catches: a list of a Run's Approval Requests that shows one request the
-/// answer it decided or the name it read for another: a pending request of a
-/// Tool whose policy no longer asks shown as taking a decision because the
-/// Run's other Tool still asks, or a decided request shown with the name of
-/// another request's approver.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_runs_approval_list_shows_each_request_its_own_decision_and_approver() {
-    let held = TwoToolsTwoApprovers::new().await;
-    let (fixture, tool, run) = (&held.fixture, &held.tool, &held.run);
-    let (workspace, first, second) = (&tool.workspace_id, &tool.principal, &held.second);
-    let approvals = fixture.approvals();
-    let list = async || approvals.list_for_run(first, workspace, run).await.unwrap();
-    let waiting = list().await;
-    assert_eq!(waiting.len(), 5);
-    assert!(
-        waiting
-            .iter()
-            .all(|request| request.state == ApprovalState::Pending && request.actionable),
-        "{waiting:?}"
-    );
-    let of_tool = |tool: &str| {
-        let call_path = format!("coral.providers.{tool}.getForecast");
-        let requests = waiting
-            .iter()
-            .filter(move |request| request.call_path == call_path);
-        requests
-            .map(|request| request.id.clone())
-            .collect::<Vec<_>>()
-    };
-    let [asks_by_policy, also_asks_by_policy] = &of_tool("weather")[..] else {
-        panic!("two requests of the Tool whose policy asks: {waiting:?}")
-    };
-    let [declined_by_first, declined_by_second, undecided] = &of_tool("public")[..] else {
-        panic!("three requests of the Tool that asks by default: {waiting:?}")
-    };
-
-    // Each Owner declines one request, and the first Tool stops asking.
-    for (approver, request) in [(first, declined_by_first), (second, declined_by_second)] {
-        approvals
-            .decide(
-                approver,
-                workspace,
-                request,
-                ApprovalDecision::Decline,
-                None,
-                &TraceId::parse(&"d".repeat(32)).unwrap(),
-            )
-            .await
-            .unwrap();
-    }
-    fixture
-        .policies
-        .set_access_state(
-            &change(tool.user.clone(), 41, '5'),
-            tool.policy_target.clone(),
-            ToolAccessState::Enabled,
-        )
-        .await
-        .unwrap();
-
-    let listed = list().await;
-    let shown = |id: &crate::approval::ApprovalId| {
-        let request = listed.iter().find(|request| request.id == *id);
-        let request = request.expect("the list keeps each request");
-        (
-            request.state,
-            request.actionable,
-            request.approver_name.as_deref(),
-        )
-    };
-    let pending_and_moot = (ApprovalState::Pending, false, None);
-    assert_eq!(shown(asks_by_policy), pending_and_moot);
-    assert_eq!(shown(also_asks_by_policy), pending_and_moot);
-    assert_eq!(shown(undecided), (ApprovalState::Pending, true, None));
-    assert_eq!(
-        shown(declined_by_first),
-        (ApprovalState::Declined, false, Some("First approver"))
-    );
-    assert_eq!(
-        shown(declined_by_second),
-        (ApprovalState::Declined, false, Some("Second approver"))
-    );
-    // The read of one request shows what the list shows of it.
-    for request in &listed {
-        let alone = approvals.get(first, workspace, &request.id).await.unwrap();
-        assert_eq!(request, &alone);
     }
 }

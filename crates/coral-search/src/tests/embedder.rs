@@ -1443,63 +1443,65 @@ async fn assert_a_skipped_row_shows_in_the_metrics_on(cores: usize) {
     );
 }
 
-/// With four cores, the other batches end on their threads, and new threads
-/// embed the rest.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_model_panic_fails_its_batch_and_a_new_thread_embeds_the_rows() {
-    for cores in [1, 4] {
-        assert_a_model_panic_fails_one_batch_on(cores).await;
-    }
-}
+    use tracing::instrument::WithSubscriber as _;
 
-async fn assert_a_model_panic_fails_one_batch_on(cores: usize) {
-    let world = World::publish_tracer_with_vectors().await;
-    let many = world.publish_many(4 * BATCH_ROWS).await;
-    let metrics = MetricCapture::default();
-    let spans = SpanCapture::default();
-    let _measured = tracing::subscriber::set_default(
-        tracing_subscriber::Registry::default()
-            .with(metrics.layer())
-            .with(spans.layer()),
-    );
-    let index = world.index_with_cores(&FixedVectors::default().panicking_once(), cores);
-    let _background = Background(index.spawn_reconcile_task());
+    let run_case = |cores: usize| {
+        tokio::spawn(async move {
+            let world = World::publish_tracer_with_vectors().await;
+            let many = world.publish_many(4 * BATCH_ROWS).await;
+            let metrics = MetricCapture::default();
+            let spans = SpanCapture::default();
+            let subscriber = tracing_subscriber::registry()
+                .with(metrics.layer())
+                .with(spans.layer());
 
-    world.index_and_embed(&index, &[&world.tracer, &many]).await;
+            async {
+                let index =
+                    world.index_with_cores(&FixedVectors::default().panicking_once(), cores);
+                let _background = Background(index.spawn_reconcile_task());
+                world.index_and_embed(&index, &[&world.tracer, &many]).await;
+            }
+            .with_subscriber(subscriber)
+            .await;
 
-    assert_eq!(
-        batch_outcomes(&metrics),
-        ["failed".to_owned(), "ok".to_owned()].into(),
-        "{cores} cores: the batch the model panicked in failed, the other batches were written"
-    );
-    let failed = metrics
-        .named("coral.search.embed.batch.duration")
-        .into_iter()
-        .filter(|point| point.attributes.get("outcome").map(String::as_str) == Some("failed"))
-        .map(|point| point.count)
-        .sum::<u64>();
-    assert_eq!(
-        failed, 1,
-        "{cores} cores: one batch failed, the one the model panicked in"
-    );
-    let failures = spans
-        .finished()
-        .iter()
-        .filter(|span| span.name == "coral.search.embed_batch")
-        .filter_map(|span| {
-            attribute(span, "error.type").map(|failure| {
-                (
-                    failure,
-                    attribute(span, "coral.search.embedder.vectors_embedded"),
-                )
-            })
+            assert_eq!(
+                batch_outcomes(&metrics),
+                ["failed".to_owned(), "ok".to_owned()].into(),
+                "{cores} cores: the panicking batch failed, other batches wrote vectors"
+            );
+            let failed_batches: u64 = metrics
+                .named("coral.search.embed.batch.duration")
+                .into_iter()
+                .filter(|point| {
+                    point.attributes.get("outcome").map(String::as_str) == Some("failed")
+                })
+                .map(|point| point.count)
+                .sum();
+            assert_eq!(failed_batches, 1, "{cores} cores: exactly one failed batch");
+
+            let failed_spans: Vec<_> = spans
+                .finished()
+                .iter()
+                .filter(|span| span.name == "coral.search.embed_batch")
+                .filter_map(|span| {
+                    let error_type = attribute(span, "error.type")?;
+                    let embedded = attribute(span, "coral.search.embedder.vectors_embedded");
+                    Some((error_type, embedded))
+                })
+                .collect();
+            assert_eq!(
+                failed_spans,
+                vec![("thread_gone".to_owned(), None)],
+                "{cores} cores: failed batch span records thread_gone and no vectors_embedded"
+            );
         })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        failures,
-        [("thread_gone".to_owned(), None)],
-        "{cores} cores: the batch the model panicked in reports no vector the model made"
-    );
+    };
+
+    let (one, four) = tokio::join!(run_case(1), run_case(4));
+    one.unwrap();
+    four.unwrap();
 }
 
 /// The outcomes of the Embedder's batches.

@@ -1334,90 +1334,6 @@ async fn user_identifier_rows(dir: &std::path::Path) -> Vec<(String, String, Str
         .unwrap()
 }
 
-/// Every sign-in mode (`oidc`, `built-in`, and a registered mode) reports its
-/// own mode name and [`coral_workspace::InviteMode`] on the runtime, and local
-/// mode reports none.
-#[tokio::test]
-async fn runtime_reports_the_configured_sign_in_mode_in_every_mode() {
-    use coral_workspace::InviteMode;
-
-    let cases = [
-        (
-            "local mode without [auth]",
-            None,
-            false,
-            None,
-            InviteMode::None,
-        ),
-        (
-            "OIDC with omitted mode",
-            Some(
-                "issuer = 'https://accounts.example.test'\n\
-                 client_id = 'upstream-client'\nclient_secret = 'test-secret'\n",
-            ),
-            false,
-            Some("oidc"),
-            InviteMode::None,
-        ),
-        (
-            "OIDC with explicit mode",
-            Some(
-                "mode = 'oidc'\nissuer = 'https://accounts.example.test'\n\
-                 client_id = 'upstream-client'\nclient_secret = 'test-secret'\n",
-            ),
-            false,
-            Some("oidc"),
-            InviteMode::None,
-        ),
-        (
-            "OIDC with invited admission",
-            Some(
-                "mode = 'oidc'\nadmission = 'invited'\n\
-                 issuer = 'https://accounts.example.test'\n\
-                 client_id = 'upstream-client'\nclient_secret = 'test-secret'\n",
-            ),
-            false,
-            Some("oidc"),
-            InviteMode::IdentityProvider,
-        ),
-        (
-            "registered sign-in mode",
-            Some("mode = 'test'\nsign_in_url = 'https://idp.example.test/start'\n"),
-            true,
-            Some("test"),
-            InviteMode::None,
-        ),
-        (
-            "Built-in Sign-in",
-            Some("mode = 'built-in'\n"),
-            false,
-            Some("built-in"),
-            InviteMode::CredentialLink,
-        ),
-    ];
-
-    for (case, provider, register_test_mode, expected_mode, expected_invite) in cases {
-        let temp = TempDir::new().unwrap();
-        match provider {
-            Some(provider_toml) => write_auth_config_with_provider(temp.path(), provider_toml),
-            None => coral_test_support::write_server_config(temp.path(), WEB),
-        }
-        let mut builder = ServerBuilder::new().with_config_dir(temp.path());
-        if register_test_mode {
-            builder = builder.with_extensions(super::Extensions {
-                sign_in_modes: crate::auth::test_config::test_modes(),
-                ..super::Extensions::default()
-            });
-        }
-        let server = start(builder)
-            .await
-            .unwrap_or_else(|error| panic!("{case}: {error}"));
-        assert_eq!(server.sign_in_mode(), expected_mode, "{case}");
-        assert_eq!(server.invite_mode, expected_invite, "{case}");
-        server.shutdown().await.unwrap();
-    }
-}
-
 /// Built-in Sign-in starts cleanly on an empty database and keeps starting
 /// once Built-in Users (with or without a Sign-in Credential) exist.
 #[tokio::test]
@@ -1787,4 +1703,117 @@ fn runtime_mounts_registered_provisioning_mode_calls_started_and_reports_live_en
 
             server.shutdown().await.unwrap();
         });
+}
+
+/// Copies the already-migrated, checkpointed SQLite state database and v1 state
+/// marker from `from` into `to` so concurrent runtime startups do not repeat
+/// the full migration chain or contend on SQLite DDL fsyncs.
+fn copy_migrated_state_db(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::copy(from.join("state-format"), to.join("state-format")).unwrap();
+    std::fs::copy(from.join("coral.db"), to.join("coral.db")).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn runtime_reports_the_configured_sign_in_mode_in_every_mode() {
+    use coral_workspace::InviteMode;
+    use sqlx::Connection as _;
+
+    // 1. Local mode without `[auth]`. Also seeds a clean migrated `coral.db`
+    // with no users so the remaining 5 modes can start concurrently without
+    // repeating SQLite migrations.
+    let local_dir = TempDir::new().unwrap();
+    coral_test_support::write_server_config(local_dir.path(), WEB);
+    let local_server = start(ServerBuilder::new().with_config_dir(local_dir.path()))
+        .await
+        .unwrap();
+    assert_eq!(
+        (local_server.sign_in_mode(), local_server.invite_mode),
+        (None, InviteMode::None)
+    );
+    local_server.shutdown().await.unwrap();
+
+    // Flush the WAL into `coral.db` so each copy is self-contained without
+    // racing on transient `-wal`/`-shm` sidecar files.
+    let mut conn = state_database(local_dir.path()).await;
+    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    conn.close().await.unwrap();
+
+    let run_auth_case = |provider_toml: &'static str,
+                         extensions: super::Extensions,
+                         expected_mode: Option<&'static str>,
+                         expected_invite: InviteMode| {
+        let dir = TempDir::new().unwrap();
+        copy_migrated_state_db(local_dir.path(), dir.path());
+        write_auth_config_with_provider(dir.path(), provider_toml);
+        async move {
+            let server = start(
+                ServerBuilder::new()
+                    .with_config_dir(dir.path())
+                    .with_extensions(extensions),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                (server.sign_in_mode(), server.invite_mode),
+                (expected_mode, expected_invite),
+                "provider_toml:\n{provider_toml}"
+            );
+            server.shutdown().await.unwrap();
+            drop(dir);
+        }
+    };
+
+    tokio::join!(
+        // 2. OIDC with omitted `mode`.
+        run_auth_case(
+            "issuer = 'https://accounts.example.test'\n\
+             client_id = 'upstream-client'\n\
+             client_secret = 'test-secret'\n",
+            super::Extensions::default(),
+            Some("oidc"),
+            InviteMode::None,
+        ),
+        // 3. OIDC with explicit `mode = 'oidc'`.
+        run_auth_case(
+            "mode = 'oidc'\n\
+             issuer = 'https://accounts.example.test'\n\
+             client_id = 'upstream-client'\n\
+             client_secret = 'test-secret'\n",
+            super::Extensions::default(),
+            Some("oidc"),
+            InviteMode::None,
+        ),
+        // 4. OIDC with `mode = 'oidc'` + `admission = 'invited'`.
+        run_auth_case(
+            "mode = 'oidc'\n\
+             admission = 'invited'\n\
+             issuer = 'https://accounts.example.test'\n\
+             client_id = 'upstream-client'\n\
+             client_secret = 'test-secret'\n",
+            super::Extensions::default(),
+            Some("oidc"),
+            InviteMode::IdentityProvider,
+        ),
+        // 5. Registered sign-in mode (`mode = 'test'`).
+        run_auth_case(
+            "mode = 'test'\n\
+             sign_in_url = 'https://idp.example.test/start'\n",
+            super::Extensions {
+                sign_in_modes: crate::auth::test_config::test_modes(),
+                ..super::Extensions::default()
+            },
+            Some("test"),
+            InviteMode::None,
+        ),
+        // 6. Built-in Sign-in (`mode = 'built-in'`).
+        run_auth_case(
+            "mode = 'built-in'\n",
+            super::Extensions::default(),
+            Some("built-in"),
+            InviteMode::CredentialLink,
+        ),
+    );
 }

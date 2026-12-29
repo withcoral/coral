@@ -433,104 +433,142 @@ async fn known_incomplete_response_is_a_durable_coral_failure() {
     assert_eq!(upstream.sends.load(Ordering::SeqCst), 1);
 }
 
+struct QueuedFailingUpstream {
+    sends: AtomicUsize,
+    failures: Mutex<std::collections::VecDeque<crate::invocation::UpstreamSendError>>,
+}
+
+impl QueuedFailingUpstream {
+    fn new(failures: impl IntoIterator<Item = crate::invocation::UpstreamSendError>) -> Self {
+        Self {
+            sends: AtomicUsize::new(0),
+            failures: Mutex::new(failures.into_iter().collect()),
+        }
+    }
+}
+
+#[async_trait]
+impl UpstreamSender for QueuedFailingUpstream {
+    async fn send(
+        &self,
+        _dispatch: ReadyDispatch,
+        _stop: Arc<ExecutionStop>,
+    ) -> Result<UpstreamOutcome, crate::invocation::UpstreamSendError> {
+        self.sends.fetch_add(1, Ordering::SeqCst);
+        Err(self
+            .failures
+            .lock()
+            .expect("queued failures lock")
+            .pop_front()
+            .expect("expected a queued upstream failure"))
+    }
+}
+
 #[tokio::test]
 async fn upstream_send_failures_keep_their_cause_in_the_coral_failure() {
     use crate::invocation::UpstreamSendError;
-    type SendFailure = fn() -> UpstreamSendError;
-    let cases: [(SendFailure, &str, &str); 4] = [
+    use coral_upstream::McpRejection;
+
+    let cases = [
         (
-            || UpstreamSendError::Rejected(coral_upstream::McpRejection::InvalidParams),
+            UpstreamSendError::Rejected(McpRejection::InvalidParams),
             "invalid_input",
             "Tool arguments are invalid",
         ),
         (
-            || UpstreamSendError::Rejected(coral_upstream::McpRejection::UnknownTool),
+            UpstreamSendError::Rejected(McpRejection::UnknownTool),
             "tool_unavailable",
             "Tool is unavailable",
         ),
         (
-            || UpstreamSendError::Rejected(coral_upstream::McpRejection::Other(-32603)),
+            UpstreamSendError::Rejected(McpRejection::Other(-32603)),
             "upstream_rejected",
             "Upstream rejected the request",
         ),
         (
-            || UpstreamSendError::Incomplete,
+            UpstreamSendError::Incomplete,
             "upstream_incomplete",
             "Upstream result is incomplete",
         ),
     ];
-    for (failure, code, message) in cases {
-        let upstream = Arc::new(FailingUpstream::new(failure));
-        let mut fixture = TestModules::with_upstream(
-            Arc::new(
-                crate::engine::V8ProgramEngine::new(crate::IsolateLimits::default())
-                    .expect("V8 engine"),
-            ),
-            upstream.clone(),
-        )
+
+    let upstream = Arc::new(QueuedFailingUpstream::new(cases.iter().map(
+        |(failure, _, _)| match failure {
+            UpstreamSendError::Rejected(rejection) => UpstreamSendError::Rejected(*rejection),
+            UpstreamSendError::Incomplete => UpstreamSendError::Incomplete,
+            _ => unreachable!(),
+        },
+    )));
+    let mut fixture = TestModules::with_upstream(v8_engine(), upstream.clone()).await;
+    fixture.serve().await;
+    let tool = fixture
+        .user_tool("user:upstream-send-failures", "Preserve failure cause")
         .await;
-        fixture.serve().await;
-        let tool = fixture
-            .user_tool("user:send-failure", "Catch an upstream send failure")
-            .await;
-        let accepted = fixture
-            .runs
-            .start(
-                &tool.principal,
-                &tool.workspace_id,
-                submission(
-                    r#"
-            try { await coral.providers.weather.getForecast({}); }
-            catch (error) {
+
+    let source = r#"
+        const results = [];
+        for (let i = 0; i < 4; i++) {
+            try {
+                await coral.providers.weather.getForecast({});
+                throw new Error("expected ToolError");
+            } catch (error) {
                 if (!(error instanceof coral.ToolError)) throw error;
-                return {code: error.code, message: error.message};
+                results.push({ code: error.code, message: error.message });
             }
-            return "resolved";
-        "#,
-                ),
-            )
-            .await
-            .expect("accept Program");
-        let terminal = wait_for_terminal(
-            &fixture.runs,
-            &tool.principal,
-            &tool.workspace_id,
-            accepted.run_id(),
+        }
+        return results;
+    "#;
+
+    let accepted = fixture
+        .runs
+        .start(&tool.principal, &tool.workspace_id, submission(source))
+        .await
+        .expect("accept Program");
+    let terminal = wait_for_terminal(
+        &fixture.runs,
+        &tool.principal,
+        &tool.workspace_id,
+        accepted.run_id(),
+    )
+    .await;
+
+    let expected: Vec<_> = cases
+        .iter()
+        .map(|(_, code, message)| serde_json::json!({ "code": code, "message": message }))
+        .collect();
+    assert_eq!(terminal.state(), RunState::Succeeded);
+    assert!(
+        matches!(
+            terminal.terminal_outcome(),
+            Some(RunTerminalOutcome::Succeeded {
+                final_value: FinalValue::Present(value)
+            }) if value.as_json() == &serde_json::Value::Array(expected)
+        ),
+        "{terminal:?}"
+    );
+    let coral_failures = retained_events(
+        &fixture.runs,
+        &tool.principal,
+        &tool.workspace_id,
+        terminal.run_id(),
+    )
+    .await
+    .iter()
+    .filter(|event| {
+        matches!(
+            event.kind(),
+            RunEventKind::InvocationEnded {
+                result_kind: crate::InvocationResultKind::CoralFailure,
+                ..
+            }
         )
-        .await;
-        assert_eq!(
-            terminal.state(),
-            RunState::Succeeded,
-            "{code}: {terminal:?}"
-        );
-        assert!(
-            matches!(
-                terminal.terminal_outcome(),
-                Some(RunTerminalOutcome::Succeeded { final_value: FinalValue::Present(value) })
-                    if value.as_json() == &serde_json::json!({"code": code, "message": message})
-            ),
-            "{code}: {terminal:?}"
-        );
-        assert!(
-            retained_events(
-                &fixture.runs,
-                &tool.principal,
-                &tool.workspace_id,
-                terminal.run_id()
-            )
-            .await
-            .iter()
-            .any(|event| matches!(
-                event.kind(),
-                RunEventKind::InvocationEnded {
-                    result_kind: crate::InvocationResultKind::CoralFailure,
-                    ..
-                }
-            )),
-            "{code}"
-        );
-        assert_eq!(upstream.sends.load(Ordering::SeqCst), 1, "{code}");
-    }
+    })
+    .count();
+    assert_eq!(
+        coral_failures, 4,
+        "expected one CoralFailure InvocationEnded per upstream send error"
+    );
+    assert_eq!(upstream.sends.load(Ordering::SeqCst), 4);
 }
 
 /// Each error of a dispatch phase has one outcome: a Coral Failure that ends
