@@ -309,15 +309,22 @@ impl RunModule {
         limits: RuntimeLimits,
         instance: CoralInstanceId,
     ) -> Result<Self, Error> {
-        let compiler = coral_run_executor::InProcessCompiler::new(limits.isolate())
-            .map_err(|error| Error::ProgramRuntimeUnavailable(error.to_string()))?;
+        let compiler: Arc<dyn coral_run_executor::CompilerClient> =
+            if limits.isolate() == coral_v8::IsolateLimits::defaults() {
+                coral_run_executor::testing::LazyTestCompiler::client()
+            } else {
+                Arc::new(
+                    coral_run_executor::InProcessCompiler::new(limits.isolate())
+                        .map_err(|error| Error::ProgramRuntimeUnavailable(error.to_string()))?,
+                )
+            };
         Self::with_compiler_client(
             RunOutbound::new(policy),
             database,
             workspaces,
             providers,
             limits,
-            Arc::new(compiler),
+            compiler,
             instance,
         )
     }

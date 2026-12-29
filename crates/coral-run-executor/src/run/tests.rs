@@ -1,10 +1,9 @@
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use coral_telemetry::metric::CompilerRole;
 use coral_telemetry::testing::ExportCapture;
 use coral_test_support::TEST_COMPILATION_TIMEOUT;
-use coral_v8::{IsolateLimits, LinkedToolSource, ProgramCompiler};
+use coral_v8::{BuiltinTools, LinkedToolSource};
 use tokio::sync::{mpsc, oneshot};
 use tonic::Status;
 
@@ -23,10 +22,6 @@ use crate::wire::v1::{
 };
 
 const WAITS: &str = "return await coral.providers.tracker.issues.get({ id: 1 });";
-
-static COMPILER: LazyLock<ProgramCompiler> = LazyLock::new(|| {
-    ProgramCompiler::new(IsolateLimits::defaults(), CompilerRole::Run).expect("program compiler")
-});
 
 /// What `receiver` gets next, within 10 s.
 pub(super) async fn next<T>(receiver: &mut mpsc::UnboundedReceiver<T>, what: &str) -> T {
@@ -90,22 +85,24 @@ async fn linked(applied_cap_bytes: usize) -> Linked {
     .await
 }
 
-fn compiled(source: &str) -> RunPackage {
-    let deadline = Instant::now() + TEST_COMPILATION_TIMEOUT;
-    let program = COMPILER
-        .compile(deadline, source)
-        .unwrap_or_else(|error| panic!("compile `{source}`: {error}"));
+async fn compile_async(source: &'static str) -> RunPackage {
+    let program = LazyTestCompiler::client()
+        .compile(
+            TEST_COMPILATION_TIMEOUT,
+            source,
+            &[],
+            &BuiltinTools::default(),
+            None,
+        )
+        .await
+        .unwrap_or_else(|error| panic!("compile `{source}`: {error:?}"));
     package(program.javascript(), program.source_map())
 }
 
-async fn compile_async(source: &'static str) -> RunPackage {
-    tokio::task::spawn_blocking(move || compiled(source))
-        .await
-        .expect("compile task")
-}
-
-fn compiled_linked(source: &str, private_tools: &[(&[&str], &str, &str)]) -> RunPackage {
-    let deadline = Instant::now() + TEST_COMPILATION_TIMEOUT;
+async fn compile_linked_async(
+    source: &'static str,
+    private_tools: &'static [(&'static [&'static str], &'static str, &'static str)],
+) -> RunPackage {
     let linked_sources: Vec<LinkedToolSource> = private_tools
         .iter()
         .map(|(segments, tool_source, _)| {
@@ -115,9 +112,16 @@ fn compiled_linked(source: &str, private_tools: &[(&[&str], &str, &str)]) -> Run
             )
         })
         .collect();
-    let program = COMPILER
-        .compile_linked(deadline, source, &linked_sources)
-        .unwrap_or_else(|error| panic!("compile linked `{source}`: {error}"));
+    let program = LazyTestCompiler::client()
+        .compile(
+            TEST_COMPILATION_TIMEOUT,
+            source,
+            &linked_sources,
+            &BuiltinTools::default(),
+            None,
+        )
+        .await
+        .unwrap_or_else(|error| panic!("compile linked `{source}`: {error:?}"));
     let mut pkg = package(program.javascript(), program.source_map());
     pkg.linked_snapshots = private_tools
         .iter()
@@ -128,15 +132,6 @@ fn compiled_linked(source: &str, private_tools: &[(&[&str], &str, &str)]) -> Run
         })
         .collect();
     pkg
-}
-
-async fn compile_linked_async(
-    source: &'static str,
-    private_tools: &'static [(&'static [&'static str], &'static str, &'static str)],
-) -> RunPackage {
-    tokio::task::spawn_blocking(move || compiled_linked(source, private_tools))
-        .await
-        .expect("compile linked task")
 }
 
 const fn committed(request_number: u64) -> run_response::Message {

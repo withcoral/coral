@@ -155,9 +155,15 @@ impl V8ProgramEngine {
         Self { compiler }
     }
 
-    /// An engine with a warm compiler of its own in the test process.
+    /// An engine backed by the lazy, disk-cached test compiler for default
+    /// isolate limits, or a dedicated in-process compiler for custom limits.
     #[cfg(test)]
     pub(crate) fn new(isolate_limits: coral_v8::IsolateLimits) -> Result<Self, Error> {
+        if isolate_limits == coral_v8::IsolateLimits::defaults() {
+            return Ok(Self::with_compiler(
+                coral_run_executor::testing::LazyTestCompiler::client(),
+            ));
+        }
         let compiler = coral_run_executor::InProcessCompiler::new(isolate_limits)
             .map_err(|error| Error::ProgramRuntimeUnavailable(error.to_string()))?;
         Ok(Self::with_compiler(Arc::new(compiler)))
