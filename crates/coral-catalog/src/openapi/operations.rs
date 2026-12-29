@@ -73,6 +73,11 @@ pub(super) fn locate_operations(
                     "an identifiable OpenAPI Operation is not an object",
                 )
             })?;
+            // `x-helper` marks a method of a vendor's API client, built from
+            // other operations; its path is not an endpoint the server serves.
+            if object.get("x-helper") == Some(&Value::Bool(true)) {
+                continue;
+            }
             let key = tool_key(object, method, path)?;
             if !keys.insert(key.clone()) {
                 return Err(CatalogDiagnostic::stable(

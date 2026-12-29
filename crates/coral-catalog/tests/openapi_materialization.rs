@@ -372,6 +372,41 @@ fn reserved_openapi_header_parameters_do_not_become_caller_arguments() {
 }
 
 #[test]
+fn operations_marked_as_client_helpers_are_not_imported() {
+    let prepared = ready(
+        r#"
+openapi: 3.1.0
+info:
+  title: Helpers
+  version: "1"
+servers:
+  - url: https://api.example.test
+paths:
+  /waitForTask:
+    get:
+      operationId: waitForTask
+      x-helper: true
+      responses:
+        "200":
+          description: ok
+  /batch:
+    post:
+      operationId: batch
+      responses:
+        "200":
+          description: ok
+"#,
+    );
+    let keys: Vec<_> = prepared
+        .tools()
+        .iter()
+        .map(|tool| tool.key().as_str().to_owned())
+        .collect();
+
+    assert_eq!(keys, ["batch"]);
+}
+
+#[test]
 fn http_declarations_list_only_declared_successes() {
     let prepared = ready(HTTP_CORPUS_SLICE);
     let list = prepared
