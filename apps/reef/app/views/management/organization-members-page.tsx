@@ -31,6 +31,12 @@ export interface OrganizationMembershipView {
   upstreamDisabled: boolean
   /** Whether an owner can make a new Credential Link for this person. */
   canMakeCredentialLink?: boolean
+  /** Whether an owner can change this person's email address. */
+  canChangeEmail?: boolean
+  /** Whether an owner can remove this person from the organization. */
+  canRemove?: boolean
+  /** Whether this person is the sole active organization owner. */
+  isLastEnabledOwner?: boolean
   /** Whether this person has a password. Older servers can omit this flag. */
   hasSignInCredential?: boolean
   /** The workspaces this person alone owns, by display name. */
@@ -86,6 +92,9 @@ export function OrganizationMembersPage({
   const { pageHref } = useListSearchParams(['page'])
   const cloudManaged = useEdition()?.cloudManaged
   const sendsInvitation = sendsOrganizationInvitation(inviteMode, canResendInvitation)
+  const enabledOwnerCount = memberships.filter(
+    (m) => m.role === 'Owner' && m.state !== 'Disabled',
+  ).length
   const [inviteOpen, setInviteOpen] = useState(false)
   const inviteTrigger = useRef<HTMLButtonElement>(null)
   const [newLinkTarget, setNewLinkTarget] = useState<NewLinkTarget | null>(null)
@@ -137,36 +146,44 @@ export function OrganizationMembersPage({
             </Button.Container>
           ) : undefined
         }
-        rows={memberships.map((m) => ({
-          key: m.name,
-          profile: m.profile,
-          role: m.role,
-          state: m.state,
-          stateTitle: m.upstreamDisabled ? 'Disabled by your directory' : undefined,
-          actions: (
-            <OrganizationMembershipActions
-              membership={m}
-              candidates={candidates.filter((c) => c.name !== m.name)}
-              currentUser={currentUser}
-              form={form}
-              canChangeEmail={canChangeEmail}
-              canResend={canResendInvitation && m.state === 'Invited'}
-              resendPending={resendFetcher.state !== 'idle'}
-              onResend={() => {
-                void resendFetcher.submit(
-                  {
-                    csrf: form.csrf,
-                    requestId: crypto.randomUUID(),
-                    intent: 'resendOrganizationMemberInvitation',
-                    name: m.name,
-                  },
-                  { method: 'post' },
-                )
-              }}
-              onNewLink={(trigger) => setNewLinkTarget({ membership: m, trigger })}
-            />
-          ),
-        }))}
+        rows={memberships.map((m) => {
+          const isLastEnabledOwner =
+            m.isLastEnabledOwner ??
+            (m.role === 'Owner' && m.state !== 'Disabled' && enabledOwnerCount === 1)
+          const removeBlockedByDirectory =
+            m.canRemove === false && m.state !== 'Disabled' && !isLastEnabledOwner
+          return {
+            key: m.name,
+            profile: m.profile,
+            role: m.role,
+            state: m.state,
+            stateTitle: m.upstreamDisabled ? 'Disabled by your directory' : undefined,
+            actions: (
+              <OrganizationMembershipActions
+                membership={m}
+                candidates={candidates.filter((c) => c.name !== m.name)}
+                currentUser={currentUser}
+                form={form}
+                canChangeEmail={m.canChangeEmail ?? canChangeEmail}
+                canResend={canResendInvitation && m.state === 'Invited'}
+                removeBlockedByDirectory={removeBlockedByDirectory}
+                resendPending={resendFetcher.state !== 'idle'}
+                onResend={() => {
+                  void resendFetcher.submit(
+                    {
+                      csrf: form.csrf,
+                      requestId: crypto.randomUUID(),
+                      intent: 'resendOrganizationMemberInvitation',
+                      name: m.name,
+                    },
+                    { method: 'post' },
+                  )
+                }}
+                onNewLink={(trigger) => setNewLinkTarget({ membership: m, trigger })}
+              />
+            ),
+          }
+        })}
       />
       {nextPage && (
         <Button.InternalLink to={pageHref('page', nextPage)}>Next page</Button.InternalLink>
@@ -477,6 +494,7 @@ function OrganizationMembershipActions({
   form,
   canChangeEmail,
   canResend,
+  removeBlockedByDirectory,
   resendPending,
   onResend,
   onNewLink,
@@ -488,6 +506,7 @@ function OrganizationMembershipActions({
   form: FormContext
   canChangeEmail: boolean
   canResend: boolean
+  removeBlockedByDirectory: boolean
   resendPending: boolean
   onResend: () => void
   onNewLink: (trigger: React.RefObject<HTMLButtonElement | null>) => void
@@ -580,14 +599,23 @@ function OrganizationMembershipActions({
               Change role
             </Menu.Item>
           )}
-          <Menu.Item
-            onClick={() => {
-              setTransferTo('')
-              setAction('remove')
-            }}
-          >
-            Remove from organization
-          </Menu.Item>
+          {removeBlockedByDirectory ? (
+            <Menu.Item
+              disabled
+              description="To remove this member, suspend them in your directory first."
+            >
+              Remove from organization
+            </Menu.Item>
+          ) : (
+            <Menu.Item
+              onClick={() => {
+                setTransferTo('')
+                setAction('remove')
+              }}
+            >
+              Remove from organization
+            </Menu.Item>
+          )}
         </Menu.Content>
       </Menu.Container>
       <ActionDialog

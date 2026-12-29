@@ -16,14 +16,16 @@ import {
   OrganizationMembershipOrder,
   OrganizationRole,
 } from '@/generated/coral/management/v1/organization_membership_pb'
+import type { InviteMode } from '@/generated/coral/management/v1/workspace_pb'
 import { OrganizationMembersPage } from '@/views/management/organization-members-page'
 import type { InviteModeView, MemberState } from '@/views/management/types'
 import { refusalMetadata } from '@/lib/error-info.server'
 import { parseOrganizationMembersListParams } from '@/lib/management-list.server'
-import { inviteModeView, profileView } from '@/lib/management-views.server'
+import { canChangePassword, inviteModeView, profileView } from '@/lib/management-views.server'
 import {
-  enabledOrganizationPeople,
+  enabledPeople,
   organizationMember,
+  organizationMemberships,
   organizationWorkspaces,
   soleOwnerWorkspaces,
 } from '@/lib/organization.server'
@@ -36,7 +38,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     const all = management(context)
     const api = all.organizationMemberships
     const listParams = parseOrganizationMembersListParams(new URL(request.url))
-    const [result, current, workspaces, candidates] = await Promise.all([
+    const [result, current, workspaces, allMemberships] = await Promise.all([
       api.listOrganizationMemberships({
         includeDirectoryStatus: true,
         pageToken: listParams.pageToken,
@@ -47,8 +49,13 @@ export async function loader({ request, context }: Route.LoaderArgs) {
       }),
       api.getCurrentOrganizationMembership({}),
       organizationWorkspaces(all),
-      enabledOrganizationPeople(all),
+      organizationMemberships(all),
     ])
+    const candidates = enabledPeople(allMemberships)
+    const enabledOwners = allMemberships.filter(
+      (m) => m.enabled && m.role === OrganizationRole.OWNER,
+    )
+    const soleEnabledOwner = enabledOwners.length === 1 ? enabledOwners[0]!.name : null
     const soleOwner = soleOwnerWorkspaces(workspaces)
     const inviteMode = inviteModeView(result.inviteMode)
     return data({
@@ -57,14 +64,25 @@ export async function loader({ request, context }: Route.LoaderArgs) {
       canResendInvitation: result.canResendInvitation,
       memberships: result.memberships.map((m) => {
         const profile = memberProfile(m)
+        const isLastEnabledOwner = soleEnabledOwner === m.name
         return {
           name: m.name,
           etag: m.etag,
           profile,
           role: organizationRoleLabel(m.role),
-          state: organizationMemberState(m, inviteMode, result.canResendInvitation),
+          state: organizationMemberState(
+            m,
+            inviteMode,
+            result.inviteMode,
+            result.canResendInvitation,
+          ),
           upstreamDisabled: m.upstreamDisabled ?? false,
           canMakeCredentialLink: canMakeCredentialLink(m, inviteMode),
+          // Fall back to response-level canChangeEmail / last-enabled-Owner logic for
+          // a previous-release Coral Instance that omits per-membership flags (ADR 0046).
+          canChangeEmail: m.canChangeEmail ?? result.canChangeEmail,
+          canRemove: m.canRemove ?? !isLastEnabledOwner,
+          isLastEnabledOwner,
           hasSignInCredential: m.hasSignInCredential,
           soleOwnerOf: soleOwner.get(profile.user) ?? [],
         }
@@ -93,10 +111,16 @@ function organizationRoleLabel(role: OrganizationRole): 'Owner' | 'Member' | 'Un
 function organizationMemberState(
   membership: OrganizationMembership,
   inviteMode: InviteModeView,
+  rawInviteMode: InviteMode,
   canResendInvitation: boolean,
 ): MemberState {
   if (!membership.enabled) return 'Disabled'
-  if (inviteMode === 'credential_link' && membership.hasSignInCredential === false) return 'Invited'
+  if (canChangePassword(membership, rawInviteMode) || inviteMode === 'credential_link') {
+    if (membership.hasSignInCredential === false) {
+      return inviteMode === 'credential_link' ? 'Invited' : 'Not joined'
+    }
+    return 'Enabled'
+  }
   if (
     inviteMode === 'identity_provider' &&
     membership.hasUserIdentifier === false &&
@@ -111,6 +135,8 @@ function canMakeCredentialLink(
   membership: OrganizationMembership,
   inviteMode: InviteModeView,
 ): boolean {
+  // Fall back to the legacy inviteMode heuristic for a previous-release Coral Instance (ADR 0046).
+  if (membership.canMakeCredentialLink !== undefined) return membership.canMakeCredentialLink
   if (inviteMode === 'credential_link') return membership.hasUserIdentifier !== true
   return membership.hasSignInCredential === true && membership.hasUserIdentifier === false
 }

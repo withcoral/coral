@@ -52,6 +52,14 @@ export const EmptyName: Story = {
   args: { displayName: '', email: 'invited@example.test' },
 }
 
+export const DirectoryManaged: Story = {
+  args: {
+    canChangeProfileName: false,
+    displayName: 'Ada Lovelace',
+    email: 'ada@example.test',
+  },
+}
+
 export const PasswordTicketError: Story = {
   args: {
     result: {

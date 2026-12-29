@@ -28,6 +28,8 @@ const SESSION_HANDLE = 'coral_ws_profile-test-handle'
 const SESSION_ENDPOINT = `${issuer}/oauth/session`
 
 let inviteMode: InviteMode
+let canChangePassword: boolean | undefined
+let canChangeProfileName: boolean | undefined
 let role: OrganizationRole
 let displayName: string
 let email: string
@@ -38,6 +40,8 @@ let savedNames: string[]
 
 beforeEach(() => {
   inviteMode = InviteMode.CREDENTIAL_LINK
+  canChangePassword = undefined
+  canChangeProfileName = undefined
   role = OrganizationRole.MEMBER
   displayName = 'Ada Lovelace'
   email = 'ada@example.test'
@@ -56,6 +60,8 @@ beforeEach(() => {
           role,
           enabled: true,
           inviteMode,
+          canChangePassword,
+          canChangeProfileName,
           ...(includeProfile
             ? {
                 profile: {
@@ -78,6 +84,8 @@ beforeEach(() => {
           role,
           enabled: true,
           inviteMode,
+          canChangePassword,
+          canChangeProfileName,
           profile: {
             user: 'users/ada',
             displayName,
@@ -145,31 +153,71 @@ async function thrownResponse(promise: Promise<unknown>): Promise<Response> {
 }
 
 // Catches: /profile opening for non-Built-in Sign-in modes or older Coral
-// Instances without invite_mode, or blocking a Built-in Sign-in member with 0 workspaces.
+// Instances without invite_mode, blocking Built-in Sign-in when provisioning
+// sets invite_mode to NONE, or dropping per-member canChangeProfileName.
 it.each([
-  ['a Built-in Sign-in member', OrganizationRole.MEMBER],
-  ['a Built-in Sign-in owner', OrganizationRole.OWNER],
-] as const)('loads the profile for %s without exposing session handles', async (_, caseRole) => {
-  role = caseRole
-  const result = await loader(
-    authRouteTestArgs(new Request(url), {}, 'test-coral-token', hostedRuntimeConfig),
-  )
-  expect(result.data).toMatchObject({
-    displayName: 'Ada Lovelace',
-    email: 'ada@example.test',
-    form: { csrf: 'test-csrf-token', requestId: expect.any(String) },
-  })
-  const serialized = JSON.stringify(result.data)
-  expect(serialized).not.toContain('coral_ws_')
-  expect(serialized).not.toContain('lastSignIn')
-})
+  [
+    'a Built-in Sign-in member (rolling upgrade)',
+    OrganizationRole.MEMBER,
+    InviteMode.CREDENTIAL_LINK,
+    undefined,
+    undefined,
+    true,
+  ],
+  [
+    'a Built-in Sign-in owner (rolling upgrade)',
+    OrganizationRole.OWNER,
+    InviteMode.CREDENTIAL_LINK,
+    undefined,
+    undefined,
+    true,
+  ],
+  [
+    'a Directory-managed Built-in Sign-in member when invite_mode is none',
+    OrganizationRole.MEMBER,
+    InviteMode.NONE,
+    true,
+    false,
+    false,
+  ],
+  [
+    'a locally managed Built-in Sign-in member when invite_mode is none',
+    OrganizationRole.MEMBER,
+    InviteMode.NONE,
+    true,
+    true,
+    true,
+  ],
+] as const)(
+  'loads the profile for %s without exposing session handles',
+  async (_, caseRole, mode, passwordCapable, nameCapable, expectedNameEditable) => {
+    role = caseRole
+    inviteMode = mode
+    canChangePassword = passwordCapable
+    canChangeProfileName = nameCapable
+    const result = await loader(
+      authRouteTestArgs(new Request(url), {}, 'test-coral-token', hostedRuntimeConfig),
+    )
+    expect(result.data).toMatchObject({
+      canChangeProfileName: expectedNameEditable,
+      displayName: 'Ada Lovelace',
+      email: 'ada@example.test',
+      form: { csrf: 'test-csrf-token', requestId: expect.any(String) },
+    })
+    const serialized = JSON.stringify(result.data)
+    expect(serialized).not.toContain('coral_ws_')
+    expect(serialized).not.toContain('lastSignIn')
+  },
+)
 
 it.each([
-  ['invite_mode is none', InviteMode.NONE],
-  ['invite_mode is identity_provider', InviteMode.IDENTITY_PROVIDER],
-  ['invite_mode is unset (older Coral Instance)', InviteMode.UNSPECIFIED],
-] as const)('refuses /profile with 404 when %s', async (_, mode) => {
+  ['invite_mode is none (rolling upgrade)', InviteMode.NONE, undefined],
+  ['invite_mode is identity_provider (rolling upgrade)', InviteMode.IDENTITY_PROVIDER, undefined],
+  ['invite_mode is unset (older Coral Instance)', InviteMode.UNSPECIFIED, undefined],
+  ['canChangePassword is false despite credential_link', InviteMode.CREDENTIAL_LINK, false],
+] as const)('refuses /profile with 404 when %s', async (_, mode, passwordCapable) => {
   inviteMode = mode
+  canChangePassword = passwordCapable
   const response = await thrownResponse(
     loader(authRouteTestArgs(new Request(url), {}, 'test-coral-token', hostedRuntimeConfig)),
   )
@@ -196,13 +244,26 @@ it('reports Coral outages through managementFailure when loading /profile', asyn
 // when Built-in Sign-in is off or an older Coral Instance omits invite_mode.
 it.each([
   [
-    'invite_mode is none (setProfileName)',
+    'invite_mode is none (setProfileName, rolling upgrade)',
     InviteMode.NONE,
+    undefined,
     { intent: 'setProfileName', displayName: '' },
   ],
-  ['invite_mode is unset (changePassword)', InviteMode.UNSPECIFIED, { intent: 'changePassword' }],
-] as const)('refuses /profile POST with 404 when %s', async (_, mode, fields) => {
+  [
+    'invite_mode is unset (changePassword, rolling upgrade)',
+    InviteMode.UNSPECIFIED,
+    undefined,
+    { intent: 'changePassword' },
+  ],
+  [
+    'canChangePassword is false despite credential_link (changePassword)',
+    InviteMode.CREDENTIAL_LINK,
+    false,
+    { intent: 'changePassword' },
+  ],
+] as const)('refuses /profile POST with 404 when %s', async (_, mode, passwordCapable, fields) => {
   inviteMode = mode
+  canChangePassword = passwordCapable
   const fetch = vi.fn<typeof globalThis.fetch>()
   vi.stubGlobal('fetch', fetch)
 
@@ -342,6 +403,12 @@ it.each([
     "Couldn't save your name. Check the highlighted fields and try again.",
   ],
   [
+    'directory-managed profile submitted from a stale tab',
+    coralRefusal(Code.FailedPrecondition, 'PROFILE_MANAGED_BY_DIRECTORY'),
+    409,
+    "Your organization's directory manages this profile. To see the latest settings, reload the page.",
+  ],
+  [
     'older Coral Instance during rolling upgrade',
     new ConnectError('UNIMPLEMENTED', Code.Unimplemented),
     501,
@@ -356,6 +423,30 @@ it.each([
     init: { status },
     data: { error },
   })
+})
+
+// Catches: blocking password changes when provisioning sets invite_mode to NONE
+// and locks profile names for a Directory-managed Built-in Sign-in user.
+it('allows changePassword when canChangePassword is true even with invite_mode none and locked profile name', async () => {
+  inviteMode = InviteMode.NONE
+  canChangePassword = true
+  canChangeProfileName = false
+  const passwordUrl = `${issuer}/change-password?ticket=dir-sealed-ticket`
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({ expires_in: 300, ticket: 'dir-sealed-ticket', url: passwordUrl }),
+        { headers: { 'content-type': 'application/json' }, status: 200 },
+      ),
+    )
+  vi.stubGlobal('fetch', fetch)
+
+  const result = (await action(await hostedPostArgs({ intent: 'changePassword' }))) as Response
+
+  expect(result).toBeInstanceOf(Response)
+  expect(result.status).toBe(303)
+  expect(result.headers.get('Location')).toBe(passwordUrl)
 })
 
 // Catches: password-change handoff failing to mint a fresh ticket server-side,

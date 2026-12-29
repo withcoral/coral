@@ -258,6 +258,14 @@ describe('actionFailure', () => {
       "This action isn't available with your current sign-in settings. Reload the page.",
     ],
     [
+      'PROFILE_MANAGED_BY_DIRECTORY',
+      "Your organization's directory manages this profile. To see the latest settings, reload the page.",
+    ],
+    [
+      'DIRECTORY_MANAGED_USER_ACTIVE',
+      'To remove this member, suspend them in your directory first.',
+    ],
+    [
       'AMBIGUOUS_EMAIL',
       'Multiple people share this email, so no access was granted. Contact your administrator.',
     ],

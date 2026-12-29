@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite'
 
 import { useState } from 'react'
 import { MemoryRouter } from 'react-router'
-import { expect, screen, waitFor } from 'storybook/test'
+import { expect, fn, screen, waitFor } from 'storybook/test'
 
 import { Button, Menu } from '@/wax/components'
 
@@ -450,5 +450,51 @@ export const ClosingMenuHidesItsItems: Story = {
         'false',
       ),
     )
+  },
+}
+
+const disabledRemove = fn()
+const disabledReason = 'To remove this member, suspend them in your directory first.'
+
+// Catches: a disabled item folding its description into its accessible name,
+// skipping keyboard focus, or firing onClick on click or Enter.
+export const DisabledWithDescription: Story = {
+  render: () => (
+    <div style={{ padding: '100px' }}>
+      <Menu.Container>
+        <Menu.Trigger
+          render={<Button.IconButton name="Ellipsis" ariaLabel="Actions" variant="secondary" />}
+        >
+          {null}
+        </Menu.Trigger>
+        <Menu.Content fitContent>
+          <Menu.Item>Change role</Menu.Item>
+          <Menu.Item disabled description={disabledReason} onClick={disabledRemove}>
+            Remove from organization
+          </Menu.Item>
+        </Menu.Content>
+      </Menu.Container>
+    </div>
+  ),
+  play: async ({ canvas, userEvent }) => {
+    disabledRemove.mockClear()
+    await userEvent.click(canvas.getByRole('button', { name: 'Actions' }))
+    const menu = await screen.findByRole('menu')
+    const locked = screen.getByRole('menuitem', { name: 'Remove from organization' })
+    await waitFor(() => {
+      expect(menu).toContainElement(document.activeElement as HTMLElement)
+      expect(locked).toBeVisible()
+    })
+    await expect(locked).toHaveAttribute('aria-disabled', 'true')
+    await expect(locked).toHaveAccessibleDescription(disabledReason)
+    await expect(screen.getByText(disabledReason)).toBeVisible()
+    await userEvent.click(locked)
+    await expect(disabledRemove).not.toHaveBeenCalled()
+    await userEvent.keyboard('{ArrowDown}')
+    await userEvent.keyboard('{ArrowDown}')
+    await waitFor(() => expect(locked).toHaveFocus())
+    await userEvent.keyboard('{Enter}')
+    await expect(disabledRemove).not.toHaveBeenCalled()
+    await expect(locked).toBeVisible()
   },
 }

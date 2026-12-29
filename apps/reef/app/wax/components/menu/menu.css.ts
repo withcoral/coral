@@ -96,6 +96,13 @@ export const item = style({
   },
 })
 
+export const itemWithDescription = style({
+  alignItems: 'flex-start',
+  height: 'auto',
+  minHeight: '32px',
+  paddingInlineEnd: '8px',
+})
+
 // An item that is only its icon: a square the height of a row.
 export const itemIconOnly = style({
   flex: 'none',
@@ -119,11 +126,30 @@ export const itemContent = style({
   overflow: 'hidden',
 })
 
+export const itemContentWithDescription = style({
+  alignItems: 'stretch',
+  flexDirection: 'column',
+  gap: '2px',
+})
+
 export const itemLabel = style({
   flex: '1 0 0',
   overflow: 'hidden',
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',
+})
+
+export const itemLabelStacked = style({
+  flex: 'none',
+  maxWidth: '100%',
+})
+
+export const itemDescription = style({
+  color: theme.content.tertiary,
+  maxWidth: '240px',
+  overflowWrap: 'anywhere',
+  whiteSpace: 'normal',
+  ...theme.typography.bodySmall,
 })
 
 export const separator = style({

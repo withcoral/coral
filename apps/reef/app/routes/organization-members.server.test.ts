@@ -26,6 +26,11 @@ const member = (
     hasSignInCredential?: boolean
     hasUserIdentifier?: boolean
     activeInDirectory?: boolean
+    canChangePassword?: boolean
+    canChangeProfileName?: boolean
+    canMakeCredentialLink?: boolean
+    canChangeEmail?: boolean
+    canRemove?: boolean
     displayName?: string
     email?: string
   } = {},
@@ -43,6 +48,11 @@ const member = (
   hasSignInCredential: flags.hasSignInCredential,
   hasUserIdentifier: flags.hasUserIdentifier,
   activeInDirectory: flags.activeInDirectory,
+  canChangePassword: flags.canChangePassword,
+  canChangeProfileName: flags.canChangeProfileName,
+  canMakeCredentialLink: flags.canMakeCredentialLink,
+  canChangeEmail: flags.canChangeEmail,
+  canRemove: flags.canRemove,
 })
 let inviteMode: InviteMode
 let canChangeEmail: boolean
@@ -323,6 +333,14 @@ it.each([
         { state: 'Invited', canMakeCredentialLink: true, hasSignInCredential: false },
       ],
       [
+        member('invitedNoPasswordCap', true, OrganizationRole.MEMBER, {
+          hasSignInCredential: false,
+          hasUserIdentifier: false,
+          canChangePassword: false,
+        }),
+        { state: 'Invited', canMakeCredentialLink: true, hasSignInCredential: false },
+      ],
+      [
         member('suspended', false, OrganizationRole.MEMBER, {
           upstreamDisabled: true,
           hasSignInCredential: false,
@@ -547,6 +565,185 @@ it.each([
   },
 )
 
+// Catches: Built-in Sign-in with [auth.provisioning] (invite_mode = NONE)
+// showing password-holding members as Not joined because hasUserIdentifier is
+// false, hiding New link on provisioned members, leaking page-level
+// canChangeEmail onto directory-managed rows, or miscomputing sole-owner status
+// across pages.
+it('honors per-membership capabilities under Built-in Sign-in with provisioning and rolling-upgrade fallbacks', async () => {
+  inviteMode = InviteMode.NONE
+  canChangeEmail = true
+  listedMemberships = [
+    member('ada', true, OrganizationRole.OWNER, {
+      hasSignInCredential: true,
+      hasUserIdentifier: false,
+      canChangePassword: true,
+      canMakeCredentialLink: true,
+      canChangeEmail: false,
+      canRemove: false,
+    }),
+    member('provisionedActive', true, OrganizationRole.MEMBER, {
+      hasSignInCredential: true,
+      hasUserIdentifier: false,
+      canChangePassword: true,
+      canMakeCredentialLink: true,
+      canChangeEmail: false,
+      canRemove: false,
+    }),
+    member('provisionedNew', true, OrganizationRole.MEMBER, {
+      hasSignInCredential: false,
+      hasUserIdentifier: false,
+      canChangePassword: true,
+      canMakeCredentialLink: true,
+      canChangeEmail: false,
+      canRemove: false,
+    }),
+    member('provisionedSuspended', false, OrganizationRole.MEMBER, {
+      upstreamDisabled: true,
+      hasSignInCredential: false,
+      hasUserIdentifier: false,
+      canChangePassword: true,
+      canMakeCredentialLink: false,
+      canChangeEmail: false,
+      canRemove: true,
+    }),
+    member('localMember', true, OrganizationRole.MEMBER, {
+      hasSignInCredential: true,
+      hasUserIdentifier: false,
+      canChangePassword: true,
+      canMakeCredentialLink: true,
+      canChangeEmail: true,
+      canRemove: true,
+    }),
+  ]
+  // Second enabled owner lives on page 2, so Ada is NOT the sole enabled owner.
+  extraMembershipsPage = [
+    member('owner2', true, OrganizationRole.OWNER, {
+      hasSignInCredential: true,
+      hasUserIdentifier: false,
+      canChangePassword: true,
+      canMakeCredentialLink: true,
+      canChangeEmail: true,
+      canRemove: true,
+    }),
+  ]
+
+  const result = await loader(authRouteTestArgs(new Request(url), {}))
+  expect(
+    result.data.memberships.map((m) => [
+      m.name.slice('organizationMemberships/'.length),
+      {
+        state: m.state,
+        canMakeCredentialLink: m.canMakeCredentialLink,
+        canChangeEmail: m.canChangeEmail,
+        canRemove: m.canRemove,
+        isLastEnabledOwner: m.isLastEnabledOwner,
+      },
+    ]),
+  ).toEqual([
+    [
+      'ada',
+      {
+        state: 'Enabled',
+        canMakeCredentialLink: true,
+        canChangeEmail: false,
+        canRemove: false,
+        isLastEnabledOwner: false,
+      },
+    ],
+    [
+      'provisionedActive',
+      {
+        state: 'Enabled',
+        canMakeCredentialLink: true,
+        canChangeEmail: false,
+        canRemove: false,
+        isLastEnabledOwner: false,
+      },
+    ],
+    [
+      'provisionedNew',
+      {
+        state: 'Not joined',
+        canMakeCredentialLink: true,
+        canChangeEmail: false,
+        canRemove: false,
+        isLastEnabledOwner: false,
+      },
+    ],
+    [
+      'provisionedSuspended',
+      {
+        state: 'Disabled',
+        canMakeCredentialLink: false,
+        canChangeEmail: false,
+        canRemove: true,
+        isLastEnabledOwner: false,
+      },
+    ],
+    [
+      'localMember',
+      {
+        state: 'Enabled',
+        canMakeCredentialLink: true,
+        canChangeEmail: true,
+        canRemove: true,
+        isLastEnabledOwner: false,
+      },
+    ],
+  ])
+
+  // Rolling upgrade: when all 5 optional booleans are omitted, fall back to
+  // result.canChangeEmail and last-enabled-Owner logic.
+  extraMembershipsPage = []
+  inviteMode = InviteMode.CREDENTIAL_LINK
+  canChangeEmail = true
+  listedMemberships = [
+    member('ada', true, OrganizationRole.OWNER, {
+      hasSignInCredential: true,
+      hasUserIdentifier: false,
+    }),
+    member('ben', true, OrganizationRole.MEMBER, {
+      hasSignInCredential: false,
+      hasUserIdentifier: false,
+    }),
+  ]
+  const legacy = await loader(authRouteTestArgs(new Request(url), {}))
+  expect(
+    legacy.data.memberships.map((m) => [
+      m.name.slice('organizationMemberships/'.length),
+      {
+        state: m.state,
+        canMakeCredentialLink: m.canMakeCredentialLink,
+        canChangeEmail: m.canChangeEmail,
+        canRemove: m.canRemove,
+        isLastEnabledOwner: m.isLastEnabledOwner,
+      },
+    ]),
+  ).toEqual([
+    [
+      'ada',
+      {
+        state: 'Enabled',
+        canMakeCredentialLink: true,
+        canChangeEmail: true,
+        canRemove: false,
+        isLastEnabledOwner: true,
+      },
+    ],
+    [
+      'ben',
+      {
+        state: 'Invited',
+        canMakeCredentialLink: true,
+        canChangeEmail: true,
+        canRemove: true,
+        isLastEnabledOwner: false,
+      },
+    ],
+  ])
+})
+
 // Catches: the chosen new owner dropped on the way to Coral, which then
 // refuses the removal; or a transfer sent when none was chosen.
 // Ben alone owns Research and needs a transfer; Cy owns nothing.
@@ -576,6 +773,7 @@ it.each([
     'OWNER_TARGET_NOT_ENABLED',
     "This person's organization membership isn't active. Choose someone else.",
   ],
+  ['DIRECTORY_MANAGED_USER_ACTIVE', 'To remove this member, suspend them in your directory first.'],
 ])('explains the refusal %s in the form', async (reason, error) => {
   refuse = reason
   const result = await remove({ transferTo: 'organizationMemberships/ada' })
@@ -947,6 +1145,12 @@ it.each([
     coralRefusal(Code.FailedPrecondition, 'NOT_ALLOWED_BY_SIGN_IN'),
     409,
     "This action isn't available with your current sign-in settings. Reload the page.",
+  ],
+  [
+    'a directory-managed member submitted from a stale tab',
+    coralRefusal(Code.FailedPrecondition, 'PROFILE_MANAGED_BY_DIRECTORY'),
+    409,
+    "Your organization's directory manages this profile. To see the latest settings, reload the page.",
   ],
   [
     'a caller without owner permission',

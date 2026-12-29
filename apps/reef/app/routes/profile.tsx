@@ -3,7 +3,6 @@ import { data, redirect } from 'react-router'
 import type { Route } from './+types/profile'
 import { markAuthResponsePrivate } from '@/auth/response.server'
 import { requestCoralPasswordChangeUrl } from '@/auth/session.server'
-import { InviteMode } from '@/generated/coral/management/v1/workspace_pb'
 import {
   actionFailure,
   assertPeopleManagement,
@@ -14,7 +13,7 @@ import {
   managementFailure,
   mutationForm,
 } from '@/lib/management.server'
-import { profileView } from '@/lib/management-views.server'
+import { canChangePassword, profileView } from '@/lib/management-views.server'
 import { runtimeConfigContext } from '@/lib/runtime-config.server'
 import { ProfilePage } from '@/views/management/profile-page'
 
@@ -31,7 +30,7 @@ async function assertBuiltInSignIn(context: Route.LoaderArgs['context']) {
   const membership = await management(
     context,
   ).organizationMemberships.getCurrentOrganizationMembership({})
-  if (membership.inviteMode !== InviteMode.CREDENTIAL_LINK) {
+  if (!canChangePassword(membership)) {
     throw new Response('Not found', { status: 404 })
   }
   return membership
@@ -47,6 +46,7 @@ export async function loader({ context }: Route.LoaderArgs) {
     }
     const view = profileView(profile, profile.user)
     return data({
+      canChangeProfileName: membership.canChangeProfileName ?? canChangePassword(membership),
       displayName: view.name,
       email: view.email,
       form: formContext(context),
@@ -139,6 +139,7 @@ export async function action({ request, context }: Route.ActionArgs) {
 export default function ProfileRoute({ loaderData, actionData }: Route.ComponentProps) {
   return (
     <ProfilePage
+      canChangeProfileName={loaderData.canChangeProfileName}
       displayName={loaderData.displayName}
       email={loaderData.email}
       form={loaderData.form}

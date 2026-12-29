@@ -1,5 +1,6 @@
 import { Menu as BaseMenu } from '@base-ui/react/menu'
 import classNames from 'classnames'
+import { useId } from 'react'
 import { Link, To } from 'react-router'
 
 import { Icon } from '@/wax/components/icon'
@@ -15,6 +16,8 @@ export interface ItemProps {
   children?: React.ReactNode
   className?: string
   closeOnClick?: boolean
+  /** Visible explanation under the label, linked via `aria-describedby`. Requires `children`. */
+  description?: string
   disabled?: boolean
   icon?: IconName
   /** A URL to navigate to; pass `newTab` to open it in a new tab. */
@@ -32,6 +35,7 @@ export function Item({
   children,
   className,
   closeOnClick = true,
+  description,
   disabled = false,
   href,
   icon,
@@ -40,20 +44,44 @@ export function Item({
   to,
   tooltip,
 }: ItemProps) {
+  const labelId = useId()
+  const descriptionId = useId()
+  const hasDescription = Boolean(description) && children !== undefined
   const label = (
     <Tooltip content={children} showOnlyWhenTruncated>
-      <span className={styles.itemLabel}>{children}</span>
+      <span
+        id={hasDescription && !ariaLabel ? labelId : undefined}
+        className={classNames(styles.itemLabel, {
+          [styles.itemLabelStacked]: hasDescription,
+        })}
+      >
+        {children}
+      </span>
     </Tooltip>
   )
 
   const content = (
     <>
       {icon && <Icon color="tertiary" name={icon} size="18" />}
-      {children !== undefined && <div className={styles.itemContent}>{label}</div>}
+      {children !== undefined && (
+        <div
+          className={classNames(styles.itemContent, {
+            [styles.itemContentWithDescription]: hasDescription,
+          })}
+        >
+          {label}
+          {hasDescription && (
+            <span id={descriptionId} className={styles.itemDescription}>
+              {description}
+            </span>
+          )}
+        </div>
+      )}
     </>
   )
   const itemClass = classNames(styles.item, className, {
     [styles.itemIconOnly]: children === undefined,
+    [styles.itemWithDescription]: hasDescription,
   })
 
   // A URL opens directly, or in a new tab when `newTab`; a path opens in the app; anything else is a command.
@@ -64,10 +92,13 @@ export function Item({
   ) : undefined
   const item = (
     <BaseMenu.Item
+      aria-describedby={hasDescription ? descriptionId : undefined}
       aria-label={ariaLabel}
+      aria-labelledby={hasDescription && !ariaLabel ? labelId : undefined}
       className={itemClass}
       closeOnClick={closeOnClick}
       disabled={disabled}
+      label={hasDescription && typeof children === 'string' ? children : undefined}
       onClick={onClick}
       render={render}
     >

@@ -32,7 +32,7 @@ const transport = fakeManagementTransport({
   organizationMemberships: {
     getCurrentOrganizationMembership: () => {
       if (membershipUnavailable) throw new ConnectError('down', Code.Unavailable)
-      return { role, inviteMode }
+      return { role, inviteMode, canChangePassword }
     },
   },
   secretStores: {
@@ -56,6 +56,7 @@ const transport = fakeManagementTransport({
 })
 let role = OrganizationRole.UNSPECIFIED
 let inviteMode = InviteMode.UNSPECIFIED
+let canChangePassword: boolean | undefined
 let membershipUnavailable = false
 let noWorkspaces = false
 let release: { version: string; notesUrl: string } | undefined | 'unavailable'
@@ -199,51 +200,77 @@ it.each([
   expect(result.data.consoleUrl).toBe(expected)
 })
 
-// Catches: hiding Profile from a Built-in Sign-in member with 0 workspaces, or
-// exposing Profile in local mode, under an identity provider, or against an
-// older Coral Instance whose invite_mode is unset (ADR 0046).
+// Catches: hiding Profile from a Built-in Sign-in member with 0 workspaces or
+// when [auth.provisioning] sets invite_mode to NONE, exposing Profile in local
+// mode or under an identity provider, or breaking the rolling-upgrade fallback
+// when an older Coral Instance omits canChangePassword (ADR 0046).
 it.each([
   [
-    'a Built-in Sign-in member with no workspaces',
+    'a Built-in Sign-in member with no workspaces (rolling upgrade)',
     'test-coral-token',
     OrganizationRole.MEMBER,
     InviteMode.CREDENTIAL_LINK,
+    undefined,
     true,
     false,
     true,
   ],
   [
-    'a Built-in Sign-in owner',
+    'a Built-in Sign-in owner (rolling upgrade)',
     'test-coral-token',
     OrganizationRole.OWNER,
     InviteMode.CREDENTIAL_LINK,
+    undefined,
     false,
     false,
     true,
   ],
   [
-    'an identity-provider member',
-    'test-coral-token',
-    OrganizationRole.MEMBER,
-    InviteMode.IDENTITY_PROVIDER,
-    false,
-    false,
-    false,
-  ],
-  [
-    'a deployment with invite_mode none',
+    'a Built-in Sign-in member when provisioning sets invite_mode none',
     'test-coral-token',
     OrganizationRole.MEMBER,
     InviteMode.NONE,
+    true,
+    true,
+    false,
+    true,
+  ],
+  [
+    'a member whose server sets canChangePassword false despite credential_link',
+    'test-coral-token',
+    OrganizationRole.MEMBER,
+    InviteMode.CREDENTIAL_LINK,
+    false,
     false,
     false,
     false,
   ],
   [
-    'an older Coral Instance with unset invite_mode',
+    'an identity-provider member (rolling upgrade)',
+    'test-coral-token',
+    OrganizationRole.MEMBER,
+    InviteMode.IDENTITY_PROVIDER,
+    undefined,
+    false,
+    false,
+    false,
+  ],
+  [
+    'a deployment with invite_mode none (rolling upgrade)',
+    'test-coral-token',
+    OrganizationRole.MEMBER,
+    InviteMode.NONE,
+    undefined,
+    false,
+    false,
+    false,
+  ],
+  [
+    'an older Coral Instance with unset invite_mode and capability flag',
     'test-coral-token',
     OrganizationRole.MEMBER,
     InviteMode.UNSPECIFIED,
+    undefined,
     false,
     false,
     false,
@@ -253,24 +280,27 @@ it.each([
     'test-coral-token',
     OrganizationRole.MEMBER,
     InviteMode.CREDENTIAL_LINK,
+    true,
     false,
     true,
     false,
   ],
   [
-    'a local deployment even if invite_mode were set',
+    'a local deployment even if canChangePassword and invite_mode were set',
     null,
     OrganizationRole.OWNER,
     InviteMode.CREDENTIAL_LINK,
+    true,
     false,
     false,
     false,
   ],
 ] as const)(
   'projects builtInSignIn for %s',
-  async (_case, token, caseRole, mode, emptyWorkspaces, unavailable, expected) => {
+  async (_case, token, caseRole, mode, passwordCapable, emptyWorkspaces, unavailable, expected) => {
     role = caseRole
     inviteMode = mode
+    canChangePassword = passwordCapable
     noWorkspaces = emptyWorkspaces
     membershipUnavailable = unavailable
     try {
@@ -288,6 +318,7 @@ it.each([
       noWorkspaces = false
       membershipUnavailable = false
       inviteMode = InviteMode.UNSPECIFIED
+      canChangePassword = undefined
     }
   },
 )
