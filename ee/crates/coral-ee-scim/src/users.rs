@@ -587,7 +587,7 @@ pub(crate) fn parse_scim_bool(value: &Value, field: &'static str) -> Result<bool
     }
 }
 
-fn optional_string_attr<'a>(
+pub(crate) fn optional_string_attr<'a>(
     obj: &'a Map<String, Value>,
     name: &'static str,
 ) -> Result<Option<&'a str>, ScimError> {

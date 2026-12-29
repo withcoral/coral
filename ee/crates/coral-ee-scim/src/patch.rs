@@ -26,7 +26,7 @@ use crate::filter::{
 use crate::protocol::{PATCH_OP_SCHEMA, ScimError, ScimJson, ScimPath, USER_SCHEMA};
 use crate::users::{
     ScimUserResource, UniqueJsonValue, extract_primary_email, get_attr, map_provisioning_error,
-    parse_scim_bool, scim_context,
+    optional_string_attr, parse_scim_bool, scim_context,
 };
 
 const MAX_PATH_BYTES: usize = 4096;
@@ -114,33 +114,26 @@ enum EmailSubAttr {
     Unadvertised,
 }
 
-struct EmailFilter(Vec<EmailClause>);
+struct EmailFilter {
+    static_match: bool,
+    value_eq: Vec<String>,
+}
 
 impl EmailFilter {
     fn matches(&self, current_email: Option<&str>) -> bool {
-        self.0.iter().all(|clause| match clause {
-            EmailClause::TypeIsWork(matched) | EmailClause::PrimaryIsTrue(matched) => *matched,
-            EmailClause::ValueEq(expected) => current_email
-                .is_some_and(|actual| actual.trim().eq_ignore_ascii_case(expected.trim())),
-            EmailClause::UnmatchedAttr => false,
-        })
+        self.static_match
+            && self.value_eq.iter().all(|expected| {
+                current_email
+                    .is_some_and(|actual| actual.trim().eq_ignore_ascii_case(expected.trim()))
+            })
     }
-}
-
-enum EmailClause {
-    TypeIsWork(bool),
-    PrimaryIsTrue(bool),
-    ValueEq(String),
-    UnmatchedAttr,
 }
 
 fn reject_case_variant_duplicate_keys(obj: &Map<String, Value>) -> Result<(), ScimError> {
     let mut seen = HashSet::with_capacity(obj.len());
     for key in obj.keys() {
         if !seen.insert(key.to_ascii_lowercase()) {
-            return Err(bad_syntax(
-                "SCIM payload contains duplicate attribute names.",
-            ));
+            return Err(bad_syntax("SCIM payload has duplicate keys."));
         }
     }
     Ok(())
@@ -149,12 +142,12 @@ fn reject_case_variant_duplicate_keys(obj: &Map<String, Value>) -> Result<(), Sc
 fn parse_patch_request(payload: &Value) -> Result<Vec<PatchOperation<'_>>, ScimError> {
     let obj = payload
         .as_object()
-        .ok_or_else(|| bad_syntax("SCIM PatchOp payload must be a JSON object."))?;
+        .ok_or_else(|| bad_syntax("SCIM PatchOp payload must be an object."))?;
     reject_case_variant_duplicate_keys(obj)?;
 
     let schemas = get_attr(obj, "schemas")?
         .and_then(Value::as_array)
-        .ok_or_else(|| bad_val("SCIM PatchOp schemas must be a non-empty array."))?;
+        .ok_or_else(|| bad_val("SCIM PatchOp schemas must be an array."))?;
     if schemas.iter().any(|item| !item.is_string()) {
         return Err(bad_val("SCIM PatchOp schemas entries must be strings."));
     }
@@ -162,15 +155,13 @@ fn parse_patch_request(payload: &Value) -> Result<Vec<PatchOperation<'_>>, ScimE
         .iter()
         .any(|item| item.as_str() == Some(PATCH_OP_SCHEMA))
     {
-        return Err(bad_val(
-            "SCIM PatchOp schemas must include urn:ietf:params:scim:api:messages:2.0:PatchOp.",
-        ));
+        return Err(bad_val("SCIM PatchOp schemas must include PatchOp URN."));
     }
 
     let raw_ops = get_attr(obj, "Operations")?
         .and_then(Value::as_array)
         .filter(|ops| !ops.is_empty())
-        .ok_or_else(|| bad_val("SCIM PatchOp Operations must be a non-empty array."))?;
+        .ok_or_else(|| bad_val("SCIM PatchOp Operations must be non-empty."))?;
 
     let mut parsed = Vec::with_capacity(raw_ops.len());
     for raw_op in raw_ops {
@@ -185,21 +176,17 @@ fn parse_single_operation<'a>(
 ) -> Result<(), ScimError> {
     let op_obj = raw_op
         .as_object()
-        .ok_or_else(|| bad_syntax("Each SCIM PatchOp operation must be a JSON object."))?;
+        .ok_or_else(|| bad_syntax("SCIM PatchOp operation must be an object."))?;
     reject_case_variant_duplicate_keys(op_obj)?;
 
     let Some(Value::String(op_name)) = get_attr(op_obj, "op")? else {
-        return Err(bad_val("SCIM PatchOp operation `op` must be a string."));
+        return Err(bad_val("SCIM PatchOp `op` must be a string."));
     };
     let set_kind = match op_name.to_ascii_lowercase().as_str() {
         "add" => Some(SetKind::Add),
         "replace" => Some(SetKind::Replace),
         "remove" => None,
-        _ => {
-            return Err(bad_val(
-                "SCIM PatchOp `op` must be add, replace, or remove.",
-            ));
-        }
+        _ => return Err(bad_val("SCIM PatchOp `op` must be add/replace/remove.")),
     };
 
     let raw_path = match get_attr(op_obj, "path")? {
@@ -217,8 +204,8 @@ fn parse_single_operation<'a>(
         return Ok(());
     };
 
-    let value = get_attr(op_obj, "value")?
-        .ok_or_else(|| bad_val("SCIM add and replace operations require a value."))?;
+    let value =
+        get_attr(op_obj, "value")?.ok_or_else(|| bad_val("SCIM add/replace requires a value."))?;
     if let Some(path) = raw_path {
         out.push(PatchOperation::Set {
             kind,
@@ -228,7 +215,7 @@ fn parse_single_operation<'a>(
     } else {
         let entries = value
             .as_object()
-            .ok_or_else(|| bad_val("Pathless SCIM add/replace requires an object value."))?;
+            .ok_or_else(|| bad_val("Pathless SCIM add/replace needs an object."))?;
         reject_case_variant_duplicate_keys(entries)?;
         for (key, entry_value) in entries {
             out.push(PatchOperation::Set {
@@ -272,19 +259,11 @@ fn apply_set(
     match target {
         PatchTarget::Id => match value {
             Value::String(raw) if raw == expected_path_id => {}
-            _ => {
-                return Err(bad_mut(
-                    "SCIM User id is immutable and must match the path.",
-                ));
-            }
+            _ => return Err(bad_mut("SCIM User id is immutable.")),
         },
         PatchTarget::UserName => match value {
             Value::String(raw) => update.user_name.clone_from(raw),
-            _ => {
-                return Err(bad_val(
-                    "SCIM User userName is required and must be a string.",
-                ));
-            }
+            _ => return Err(bad_val("SCIM User userName must be a string.")),
         },
         PatchTarget::ExternalId => {
             update.external_id = match value {
@@ -315,7 +294,7 @@ fn apply_set(
 
 fn apply_remove(update: &mut DirectoryUserUpdate, target: &PatchTarget) -> Result<(), ScimError> {
     match target {
-        PatchTarget::Id => return Err(bad_mut("SCIM User id is read-only and cannot be removed.")),
+        PatchTarget::Id => return Err(bad_mut("SCIM User id cannot be removed.")),
         PatchTarget::UserName => return Err(bad_mut("SCIM User userName cannot be removed.")),
         PatchTarget::Active => return Err(bad_mut("SCIM User active cannot be removed.")),
         PatchTarget::ExternalId => update.external_id = None,
@@ -330,7 +309,7 @@ fn apply_remove(update: &mut DirectoryUserUpdate, target: &PatchTarget) -> Resul
             let matches = filter
                 .as_ref()
                 .is_none_or(|f| f.matches(update.email.as_deref()));
-            if matches && matches!(sub_attr, None | Some(EmailSubAttr::Value)) {
+            if matches && !matches!(sub_attr, Some(EmailSubAttr::Unadvertised)) {
                 return Err(bad_mut("SCIM User primary email cannot be removed."));
             }
         }
@@ -408,16 +387,8 @@ fn parse_email_entry(obj: &Map<String, Value>) -> Result<ParsedEmailEntry<'_>, S
         None | Some(Value::Null) => None,
         Some(val) => Some(parse_scim_bool(val, "emails.primary")?),
     };
-    let email_type = match get_attr(obj, "type")? {
-        None | Some(Value::Null) => None,
-        Some(Value::String(raw)) => Some(raw.as_str()),
-        Some(_) => return Err(bad_val("SCIM User emails.type must be a string.")),
-    };
-    let value = match get_attr(obj, "value")? {
-        None => None,
-        Some(Value::String(raw)) => Some(raw.as_str()),
-        Some(_) => return Err(bad_val("SCIM User emails.value must be a string.")),
-    };
+    let email_type = optional_string_attr(obj, "type")?;
+    let value = optional_string_attr(obj, "value")?;
     Ok(ParsedEmailEntry {
         primary,
         email_type,
@@ -443,23 +414,44 @@ fn apply_set_emails(
             }
             _ => Err(bad_val("SCIM User emails.value must be a string.")),
         },
-        Some(EmailSubAttr::Type) => value
-            .is_string()
-            .then_some(())
-            .ok_or_else(|| bad_val("SCIM User emails.type must be a string.")),
-        Some(EmailSubAttr::Primary) => parse_scim_bool(value, "emails.primary").map(drop),
+        Some(EmailSubAttr::Type) => match value {
+            Value::String(raw) if raw.eq_ignore_ascii_case("work") => Ok(()),
+            Value::String(_) => Err(bad_val("SCIM User primary email type must be `work`.")),
+            _ => Err(bad_val("SCIM User emails.type must be a string.")),
+        },
+        Some(EmailSubAttr::Primary) => {
+            if parse_scim_bool(value, "emails.primary")? {
+                Ok(())
+            } else {
+                Err(bad_mut("SCIM User primary email must remain primary."))
+            }
+        }
         Some(EmailSubAttr::Unadvertised) => Ok(()),
         None if filter.is_some() => {
             let obj = value
                 .as_object()
                 .ok_or_else(|| bad_val("SCIM User email entry must be a JSON object."))?;
-            match parse_email_entry(obj)?.value {
+            let entry = parse_email_entry(obj)?;
+            if entry
+                .email_type
+                .is_some_and(|ty| !ty.eq_ignore_ascii_case("work"))
+            {
+                return Err(bad_val("SCIM primary email type must be `work`."));
+            }
+            if entry.primary == Some(false) {
+                return Err(bad_mut("SCIM primary email must remain primary."));
+            }
+            match entry.value {
                 Some(raw) => {
                     update.email = Some(raw.to_owned());
                     Ok(())
                 }
-                None if kind == SetKind::Add => Ok(()),
-                None => Err(bad_val("SCIM User primary email must include a value.")),
+                None if kind == SetKind::Add
+                    && !get_attr(obj, "value")?.is_some_and(Value::is_null) =>
+                {
+                    Ok(())
+                }
+                None => Err(bad_val("SCIM primary email needs a value.")),
             }
         }
         None => apply_set_emails_collection(update, kind, value),
@@ -472,32 +464,52 @@ fn apply_set_emails_collection(
     value: &Value,
 ) -> Result<(), ScimError> {
     if kind == SetKind::Add {
-        let single_obj = match value {
-            Value::Object(obj) => Some(obj),
-            Value::Array(entries) if entries.len() == 1 => {
-                let obj = entries
-                    .first()
-                    .and_then(Value::as_object)
-                    .ok_or_else(|| bad_val("Each SCIM User emails entry must be an object."))?;
-                Some(obj)
-            }
-            _ => None,
+        let entries = match value {
+            Value::Object(obj) => vec![parse_email_entry(obj)?],
+            Value::Array(items) if !items.is_empty() => items
+                .iter()
+                .map(|item| {
+                    let obj = item
+                        .as_object()
+                        .ok_or_else(|| bad_val("SCIM emails entry must be an object."))?;
+                    parse_email_entry(obj)
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+            _ => return Err(bad_val("SCIM emails must be non-empty array or object.")),
         };
-        if let Some(obj) = single_obj {
-            let entry = parse_email_entry(obj)?;
-            if entry.primary != Some(true)
+        let mut explicit_primary: Option<&str> = None;
+        let mut candidate_primary: Option<Option<&str>> = None;
+        let mut candidate_count = 0_usize;
+        for entry in entries {
+            if entry.primary == Some(true) {
+                if explicit_primary.is_some() {
+                    return Err(bad_val("SCIM User emails allow only one primary entry."));
+                }
+                explicit_primary = Some(
+                    entry
+                        .value
+                        .ok_or_else(|| bad_val("SCIM User primary email needs a value."))?,
+                );
+            } else if entry.primary != Some(false)
                 && entry
                     .email_type
-                    .is_some_and(|ty| !ty.eq_ignore_ascii_case("work"))
+                    .is_none_or(|ty| ty.eq_ignore_ascii_case("work"))
             {
-                return Ok(());
+                candidate_count += 1;
+                candidate_primary = Some(entry.value);
             }
-            let raw = entry
-                .value
-                .ok_or_else(|| bad_val("SCIM User email entry must include a value."))?;
-            update.email = Some(raw.to_owned());
-            return Ok(());
         }
+        if let Some(raw) = explicit_primary {
+            update.email = Some(raw.to_owned());
+        } else if candidate_count == 1 {
+            let raw = candidate_primary
+                .flatten()
+                .ok_or_else(|| bad_val("SCIM User email entry needs a value."))?;
+            update.email = Some(raw.to_owned());
+        } else if candidate_count > 1 {
+            return Err(bad_val("Multiple SCIM User emails need one primary entry."));
+        }
+        return Ok(());
     }
     if let Value::Array(entries) = value {
         for entry in entries {
@@ -515,9 +527,7 @@ fn parse_patch_path(raw: &str) -> Result<PatchTarget, ScimError> {
         return Err(bad_path("SCIM patch path is invalid."));
     }
     if raw.eq_ignore_ascii_case(USER_SCHEMA) {
-        return Err(bad_path(
-            "SCIM patch path must name an attribute after schema URI.",
-        ));
+        return Err(bad_path("SCIM patch path needs an attribute name."));
     }
     if let Some(stripped) = strip_user_schema_prefix_opt(raw) {
         return parse_core_attr_path(stripped);
@@ -570,14 +580,14 @@ fn parse_core_attr_path(path: &str) -> Result<PatchTarget, ScimError> {
                 filter: Some(compile_email_filter(clauses)?),
                 sub_attr: sub_attr.map(classify_email_sub_attr),
             }),
-            "id" | "username" | "externalid" | "active" | "displayname" | "name" => Err(bad_path(
-                "SCIM value filter requires a multi-valued attribute.",
-            )),
+            "id" | "username" | "externalid" | "active" | "displayname" | "name" => {
+                Err(bad_path("SCIM value filter needs multi-valued attr."))
+            }
             _ => Ok(PatchTarget::Unadvertised),
         };
     }
     if path.contains(']') {
-        return Err(bad_path("SCIM patch path contains an unexpected `]`."));
+        return Err(bad_path("SCIM patch path has an unexpected `]`."));
     }
     if let Some((attr, sub)) = path.split_once('.') {
         if !is_attr_name(attr) || !is_attr_name(sub) {
@@ -595,7 +605,7 @@ fn parse_core_attr_path(path: &str) -> Result<PatchTarget, ScimError> {
                 sub_attr: Some(classify_email_sub_attr(sub)),
             }),
             "id" | "username" | "externalid" | "active" | "displayname" => {
-                Err(bad_path("SCIM attribute does not support sub-attributes."))
+                Err(bad_path("SCIM attr does not support sub-attributes."))
             }
             _ => Ok(PatchTarget::Unadvertised),
         };
@@ -655,31 +665,33 @@ fn parse_bracket_filter_and_sub_attr(
 }
 
 fn compile_email_filter(raw_clauses: Vec<FilterClause<'_>>) -> Result<EmailFilter, ScimError> {
-    let clauses = raw_clauses
-        .into_iter()
-        .map(|raw| match raw.attr.to_ascii_lowercase().as_str() {
+    let mut static_match = true;
+    let mut value_eq = Vec::new();
+    for raw in raw_clauses {
+        match raw.attr.to_ascii_lowercase().as_str() {
             "type" => match raw.value {
-                CompValue::String(text) => {
-                    Ok(EmailClause::TypeIsWork(text.eq_ignore_ascii_case("work")))
+                CompValue::String(text) => static_match &= text.eq_ignore_ascii_case("work"),
+                CompValue::Bool(_) => {
+                    return Err(bad_path("SCIM email filter `type` needs string."));
                 }
-                CompValue::Bool(_) => Err(bad_path("SCIM email filter `type` needs string.")),
             },
-            "primary" => match raw.value {
-                CompValue::Bool(flag) => Ok(EmailClause::PrimaryIsTrue(flag)),
-                CompValue::String(text) if text.eq_ignore_ascii_case("true") => {
-                    Ok(EmailClause::PrimaryIsTrue(true))
-                }
-                CompValue::String(text) if text.eq_ignore_ascii_case("false") => {
-                    Ok(EmailClause::PrimaryIsTrue(false))
-                }
-                CompValue::String(_) => Err(bad_path("SCIM email filter `primary` needs boolean.")),
-            },
+            "primary" => {
+                let Some(flag) = raw.value.into_scim_bool() else {
+                    return Err(bad_path("SCIM email filter `primary` needs bool."));
+                };
+                static_match &= flag;
+            }
             "value" => match raw.value {
-                CompValue::String(text) => Ok(EmailClause::ValueEq(text)),
-                CompValue::Bool(_) => Err(bad_path("SCIM email filter `value` needs string.")),
+                CompValue::String(text) => value_eq.push(text),
+                CompValue::Bool(_) => {
+                    return Err(bad_path("SCIM email filter `value` needs string."));
+                }
             },
-            _ => Ok(EmailClause::UnmatchedAttr),
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(EmailFilter(clauses))
+            _ => static_match = false,
+        }
+    }
+    Ok(EmailFilter {
+        static_match,
+        value_eq,
+    })
 }

@@ -143,6 +143,17 @@ pub(crate) enum CompValue {
     Bool(bool),
 }
 
+impl CompValue {
+    pub(crate) fn into_scim_bool(self) -> Option<bool> {
+        match self {
+            Self::Bool(flag) => Some(flag),
+            Self::String(text) if text.eq_ignore_ascii_case("true") => Some(true),
+            Self::String(text) if text.eq_ignore_ascii_case("false") => Some(false),
+            Self::String(_) => None,
+        }
+    }
+}
+
 pub(crate) struct FilterClause<'a> {
     pub(crate) attr: &'a str,
     pub(crate) value: CompValue,
@@ -382,15 +393,10 @@ fn apply_attribute_predicate(
     } else if attr.eq_ignore_ascii_case("id") {
         acc.set_user_id(expect_string(value, "id")?);
     } else if attr.eq_ignore_ascii_case("active") {
-        let flag = match value {
-            CompValue::Bool(flag) => flag,
-            CompValue::String(text) if text.eq_ignore_ascii_case("true") => true,
-            CompValue::String(text) if text.eq_ignore_ascii_case("false") => false,
-            CompValue::String(_) => {
-                return Err(ScimError::invalid_filter(
-                    "SCIM filter on `active` requires a boolean value.",
-                ));
-            }
+        let Some(flag) = value.into_scim_bool() else {
+            return Err(ScimError::invalid_filter(
+                "SCIM filter on `active` requires a boolean value.",
+            ));
         };
         acc.set_active(flag);
     } else {
