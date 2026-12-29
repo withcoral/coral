@@ -1,5 +1,8 @@
 export type InviteModeView = 'none' | 'credential_link' | 'identity_provider'
 export type MemberState = 'Enabled' | 'Invited' | 'Not joined' | 'Disabled'
+export type WorkspaceState = 'active' | 'archived'
+export type WorkspaceRole = 'owner' | 'member'
+export type MemberRole = 'Owner' | 'Member' | 'Unknown'
 /**
  * Whether adding an organization member sends an invitation or issues a one-time link.
  * Plain identity-provider pre-addition creates the membership without sending anything.
@@ -64,37 +67,29 @@ export interface MembershipView {
   etag: string
 }
 /** A designated owner of a workspace. */
-export interface OwnerView {
-  user: string
-  profile: PersonView
-  /** False when the person's organization membership is disabled. */
-  enabled: boolean
-}
+export type OwnerView = Pick<MembershipView, 'user' | 'profile' | 'enabled'>
 /** An enabled organization member, by organization membership name. */
 export interface OrganizationPersonView {
   name: string
   profile: PersonView
 }
-/** A workspace you are a member of, as your settings list it. */
-export interface MemberWorkspaceView {
-  name: string
-  displayName: string
-  /** Where the workspace opens. An archived one opens on its activity, the one page it keeps. */
-  path: string
-  state: 'active' | 'archived'
-  /** Only an owner archives or restores the workspace. */
-  role: 'owner' | 'member'
-  etag: string
-  /** Who to ask for a change you cannot make. Empty in a local deployment, which has no other people. */
-  owners: OwnerView[]
-}
 /** A workspace as an organization owner sees it. */
 export interface OrganizationWorkspaceView {
   name: string
   displayName: string
-  state: 'active' | 'archived'
+  state: WorkspaceState
   etag: string
   owners: OwnerView[]
+}
+/**
+ * A workspace you are a member of, as your settings list it.
+ * `owners` are who to ask for a change you cannot make (empty in a local deployment, which has no other people).
+ */
+export interface MemberWorkspaceView extends OrganizationWorkspaceView {
+  /** Where the workspace opens. An archived one opens on its activity, the one page it keeps. */
+  path: string
+  /** Only an owner archives or restores the workspace. */
+  role: WorkspaceRole
 }
 export interface AgentView {
   name: string

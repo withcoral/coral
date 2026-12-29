@@ -356,6 +356,7 @@ function LiveToggle({
  * `record` is the record it selects.
  */
 type FollowStep = { key: string; href: string; last?: boolean; record?: string }
+type FollowOutcome = FollowStep | 'done' | 'blocked' | null
 /**
  * The step live mode, or an advance with live mode off, takes next in `scope`: the
  * followed Run's oldest action, else its newest record. 'done' rests on the record
@@ -376,7 +377,7 @@ function liveFollow(
     /** The request the details review. */
     reviewed: string | undefined
   },
-): FollowStep | 'done' | 'blocked' | null {
+): FollowOutcome {
   // The records that lead to the selected one stay open until the selection moves.
   const selectedChain = liveChain(page.selectedRow)
   // An advance follows the reviewed Run with live mode off.
@@ -1089,7 +1090,7 @@ export function Activity({
   // comment, a payload you inspect expanded, a pending navigation or decision, or a lost
   // connection. 'done' rests on the record shown. Only the newest activity follows while
   // the details are closed.
-  const follow = ((): FollowStep | 'done' | 'blocked' | null => {
+  const follow = ((): FollowOutcome => {
     if (!following || glimpse || closing !== null || guarded || inspecting || !connected)
       return null
     // A Task shows in its header, as a record shows in the details: live mode follows from it.

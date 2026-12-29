@@ -10,6 +10,7 @@ import { privateToolPath } from '@/lib/call-root'
 import type {
   ActivityPage,
   ActivityRow,
+  CallRow,
   DiscoveryContext,
   InteractionEvidence,
   InteractionRow,
@@ -22,7 +23,9 @@ import type {
   RunDetail,
   RunEvent,
   RunFailureCode,
+  RunRow,
   RunState,
+  ToolRow,
 } from './types'
 import { minutesAfterStoryNow } from './story-clock'
 
@@ -41,10 +44,7 @@ export const runName = `${workspace}/runs/8f3c`
 export const invocationName = `${workspace}/invocations/mail`
 
 type TaskRow = Extract<ActivityRow, { kind: 'task' }>
-type RunRow = Extract<ActivityRow, { kind: 'run' }>
-type InvocationRow = Extract<ActivityRow, { kind: 'invocation' }>
 type OutputRow = Extract<ActivityRow, { kind: 'output' }>
-type ToolRow = Extract<ActivityRow, { kind: 'tool' }>
 export type Approval = Extract<RequestDetail, { kind: 'approval' }>
 export type Connection = Extract<RequestDetail, { kind: 'account_connection' }>
 
@@ -165,7 +165,7 @@ export function runDetail(row: RunRow, overrides: Partial<RunDetail> = {}): RunD
 }
 
 /** A tool call of the Run, stored at its call path's call in the accepted program. */
-export function invocation(overrides: Partial<InvocationRow> = {}): InvocationRow {
+export function invocation(overrides: Partial<CallRow> = {}): CallRow {
   const callPath = overrides.callPath ?? 'coral.providers.mail.send'
   return {
     kind: 'invocation',
@@ -193,10 +193,7 @@ export function invocation(overrides: Partial<InvocationRow> = {}): InvocationRo
 }
 
 /** A call that dispatched one second after it started and ended with `outcome`. */
-export const endedInvocation = (
-  outcome: InvocationOutcome,
-  overrides: Partial<InvocationRow> = {},
-) =>
+export const endedInvocation = (outcome: InvocationOutcome, overrides: Partial<CallRow> = {}) =>
   invocation({
     state: 'ended',
     outcome,
@@ -214,7 +211,7 @@ export const mailArguments = JSON.stringify({
 
 /** The tool's detail, with the Run it ran in as context, as Coral's loader reads it. */
 export function invocationDetail(
-  row: InvocationRow,
+  row: CallRow,
   overrides: Partial<InvocationDetail> = {},
 ): InvocationDetail {
   return {
@@ -351,7 +348,7 @@ const afterApproval = {
 } satisfies Record<
   Exclude<ApprovalState, 'pending'>,
   {
-    row: () => InvocationRow
+    row: () => CallRow
     result: InvocationResult
     run: () => RunRow
     terminal: RunDetail['terminal']

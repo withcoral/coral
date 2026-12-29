@@ -8,45 +8,31 @@ import { Icon } from '@/wax/components/icon'
 import type { IconName } from '@/wax/components/icon'
 import * as styles from '@/wax/components/inputs/base-input.css'
 
-export interface TextInputProps {
-  ariaLabel?: string
-  ariaDescribedBy?: string
+import type { TextFieldProps } from './text-field-props'
+
+export interface TextInputProps extends TextFieldProps<HTMLInputElement> {
   /**
    * Off for a name the browser should not suggest, such as a new identifier.
    * Off also keeps password managers out of the field.
    */
   autoComplete?: string
-  autoFocus?: boolean
   /** Shows no border until hovered or focused, for an input that sits in a table cell. */
   bare?: boolean
-  className?: string
   defaultValue?: string
-  disabled?: boolean
   icon?: IconName
-  id?: string
-  invalid?: boolean
-  name?: string
   maxLength?: number
-  onBlur?: () => void
-  onChange?: (value: string) => void
-  onFocus?: () => void
-  onKeyDown?: (e: React.KeyboardEvent<HTMLInputElement>) => void
   /** A regular expression the whole value must match, checked by the browser on submit. */
   pattern?: string
-  placeholder?: string
   /**
    * Fixed text inside the field, before the value, such as the start of a path
    * that the reader cannot change. It is not part of the value.
    */
   prefix?: string
   readOnly?: boolean
-  ref?: React.Ref<HTMLInputElement>
-  required?: boolean
   spellCheck?: boolean
   step?: number | string
   /** A controlled `search` input shows a clear button while it has text. */
   type?: 'datetime-local' | 'email' | 'password' | 'search' | 'tel' | 'text' | 'url'
-  value?: string
 }
 
 export function TextInput({

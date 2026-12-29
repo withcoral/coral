@@ -1,4 +1,5 @@
 import { recipe, style } from '@/wax/css'
+import type { RecipeVariants } from '@/wax/css'
 
 import { theme } from '@/wax/theme/theme.css'
 
@@ -64,3 +65,5 @@ export const action = style({
   alignSelf: 'center',
   flexShrink: 0,
 })
+
+export type BannerVariant = NonNullable<NonNullable<RecipeVariants<typeof banner>>['variant']>

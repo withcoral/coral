@@ -1,19 +1,12 @@
 import classNames from 'classnames'
-import type { ElementType, PropsWithChildren, Ref } from 'react'
+import type { ElementType } from 'react'
+
+import type { PolymorphicProps } from '@/wax/utils/polymorphic'
 
 import * as styles from './list.css'
 
-type ContainerProps<T extends ElementType = 'div'> = Omit<
-  React.ComponentPropsWithoutRef<T>,
-  'ref'
-> &
-  PropsWithChildren<{
-    /** An `ol` or `ul` for items that are a list, such as ranked results. */
-    as?: T
-    className?: string
-    ref?: Ref<HTMLElement>
-    style?: React.CSSProperties
-  }>
+/** Pass `as="ol"` or `as="ul"` for items that are a list, such as ranked results. */
+type ContainerProps<T extends ElementType = 'div'> = PolymorphicProps<T>
 
 export function Container<T extends ElementType = 'div'>({
   as,

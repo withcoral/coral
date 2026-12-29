@@ -65,7 +65,7 @@ const isPositiveInteger = (value: number) => Number.isInteger(value) && value > 
 function shownAt(
   context: RunDetail,
   documentId: string | null,
-  { line, column }: { line: number; column: number },
+  { line, column }: Pick<SourceLocation, 'line' | 'column'>,
 ): SourceLocation | null {
   if (!documentId || !isPositiveInteger(line) || !isPositiveInteger(column)) return null
   const document = sourceDocumentsFor(context).find((candidate) => candidate.id === documentId)

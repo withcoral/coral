@@ -143,11 +143,13 @@ async function subscribe(pushManager: PushManager, key: Uint8Array<ArrayBuffer>)
   }
 }
 
+type SubscriptionIntent = 'register' | 'renew'
+
 async function saveSubscription(
   pushManager: PushManager,
   csrf: string,
   key: Uint8Array<ArrayBuffer>,
-  intent: 'register' | 'renew',
+  intent: SubscriptionIntent,
 ) {
   let subscription = await pushManager.getSubscription()
   if (subscription) {
@@ -180,7 +182,7 @@ async function save(
   user: string,
   csrf: string,
   key: Uint8Array<ArrayBuffer>,
-  intent: 'register' | 'renew',
+  intent: SubscriptionIntent,
 ) {
   const previous = await navigator.serviceWorker.getRegistration('/')
   const worker = await navigator.serviceWorker.register('/sw.js')

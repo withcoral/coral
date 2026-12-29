@@ -15,6 +15,7 @@ import {
   type ActionResult,
   type FormContext,
   type InviteModeView,
+  type MemberRole,
   type MemberState,
   type OrganizationPersonView,
   type PersonView,
@@ -26,7 +27,7 @@ export interface OrganizationMembershipView {
   name: string
   etag: string
   profile: PersonView
-  role: 'Owner' | 'Member' | 'Unknown'
+  role: MemberRole
   state: MemberState
   upstreamDisabled: boolean
   /** Whether an owner can make a new Credential Link for this person. */

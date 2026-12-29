@@ -6,11 +6,14 @@ import { inputReference } from './input-reference'
 // The server builds source choices from recipes; page code never sees the recipe
 // format itself (ADR 0004).
 
+/** Which of the two source kinds a provider is read from. */
+export type ProviderSourceKind = 'openapi' | 'mcp'
+
 /** Where the source is read from: a URL, or a document bundled beside the recipe. */
 export type SourceLocation =
   | {
       /** Which of the two the source is; the person states it for a typed URL. */
-      kind: 'openapi' | 'mcp'
+      kind: ProviderSourceKind
       /** URL of the OpenAPI document or the MCP server endpoint. */
       url: string
     }

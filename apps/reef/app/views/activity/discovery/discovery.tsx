@@ -20,7 +20,7 @@ import type {
   SearchHit,
   SearchPage,
 } from '../types'
-import { coverageLine, worstTone, type CoverageTone } from './coverage'
+import { coverageLine, worstTone, type CoverageLine } from './coverage'
 import * as styles from './discovery.css'
 
 /** A declaration or a source stays open, but takes less than one screen. */
@@ -155,17 +155,7 @@ function CoverageStrip({ page }: { page: SearchPage }) {
     </div>
   )
 }
-function CoverageRow({
-  subject,
-  label,
-  tone,
-  detail,
-}: {
-  subject: string
-  label: string
-  tone: CoverageTone
-  detail: string | null
-}) {
+function CoverageRow({ subject, label, tone, detail }: CoverageLine) {
   return (
     <>
       <Typography.BodySmallStrong>{subject}</Typography.BodySmallStrong>

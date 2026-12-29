@@ -1,16 +1,13 @@
 import classNames from 'classnames'
-import { ElementType, PropsWithChildren, Ref } from 'react'
+import type { ElementType } from 'react'
+
+import type { PolymorphicProps } from '@/wax/utils/polymorphic'
 
 import * as styles from './list.css'
 
-type ItemProps<T extends ElementType = 'div'> = Omit<React.ComponentPropsWithoutRef<T>, 'ref'> &
-  PropsWithChildren & {
-    as?: T
-    className?: string
-    interactive?: boolean
-    ref?: Ref<HTMLElement>
-    style?: React.CSSProperties
-  }
+type ItemProps<T extends ElementType = 'div'> = PolymorphicProps<T> & {
+  interactive?: boolean
+}
 
 export function Item<T extends ElementType = 'div'>({
   as,

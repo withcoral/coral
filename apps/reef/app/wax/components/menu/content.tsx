@@ -2,6 +2,8 @@ import { Menu as BaseMenu } from '@base-ui/react/menu'
 import classNames from 'classnames'
 import { RefObject } from 'react'
 
+import type { PositioningProps } from '@/wax/utils/positioning'
+
 import * as styles from './menu.css'
 
 /**
@@ -13,16 +15,12 @@ export function hideWhileClosing(props: React.ComponentProps<'div'>, state: { op
   return <div {...props} aria-hidden={state.open ? undefined : true} />
 }
 
-export interface ContentProps {
-  align?: 'center' | 'end' | 'start'
-  alignOffset?: number
+export interface ContentProps extends PositioningProps {
   children: React.ReactNode
   className?: string
   container?: HTMLElement | null | RefObject<HTMLElement | null>
   /** Fit the longest item within the available space. */
   fitContent?: boolean
-  side?: 'bottom' | 'left' | 'right' | 'top'
-  sideOffset?: number
 }
 
 export function Content({

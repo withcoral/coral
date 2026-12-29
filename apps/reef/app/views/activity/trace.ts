@@ -8,14 +8,12 @@ import {
 import type { Interval } from '@/wax/components/timeline'
 import { expandable, recordParents, type ActivityStop } from './navigation'
 import { rowStatus } from './record'
-import type { ActivityPage, ActivityRow } from './types'
+import type { ActivityPage, ActivityRow, CallRow, RunRow } from './types'
 
 /** A record with a place of its own in a waterfall: everything but a Run's Events. */
 export type SpanRow = Exclude<ActivityRow, { kind: 'output' }>
 /** A Run's Event. A waterfall shows it as a mark on its Run. */
 export type EventRow = Extract<ActivityRow, { kind: 'output' }>
-type CallRow = Extract<ActivityRow, { kind: 'invocation' }>
-type RunRow = Extract<ActivityRow, { kind: 'run' }>
 
 /**
  * How a record's interval ends. `ongoing` only when Coral's record says the work goes on:

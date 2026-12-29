@@ -1,21 +1,13 @@
 import { Fragment, useContext, useId, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { fallbackVar } from '@/wax/css'
-import { ReadingContext } from './reading-position'
+import { ReadingContext, type ReadingViewport, type ReadingWindow } from './reading-position'
 import * as styles from './table.css'
 
-export interface WindowViewport {
-  offset: number
-  anchor: string
-  preceding: number
-}
-export interface WindowProps {
+export type WindowViewport = ReadingViewport
+
+export interface WindowProps extends Omit<ReadingWindow, 'items'> {
   label: string
-  /** Total logical rows, not just the materialized window. */
-  total: number
   items: { key: string; index: number; content: ReactNode }[]
-  /** Bounded query capacity; the caller loads at most this many ordinary rows. */
-  size: number
-  onViewportChange?: (viewport: WindowViewport) => void
 }
 
 /** Sparse sections share their table's one measurement and reading controller. */

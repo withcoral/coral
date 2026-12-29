@@ -152,6 +152,12 @@ export function eksRunNames(runName: string, domain: string) {
   }
 }
 
+export interface EksImageSet {
+  coral: string
+  web: string
+  executor?: string
+}
+
 export interface EksInstallOptions {
   /** Names the run's namespace, database and hosts: lowercase letters, digits and hyphens. */
   run: string
@@ -162,14 +168,14 @@ export interface EksInstallOptions {
    * The release's images, pinned by digest, as images.txt lists them. Unset
    * means the chart's own.
    */
-  images?: { coral: string; web: string; executor?: string }
+  images?: EksImageSet
   /**
    * Rehearse an upgrade: install this published chart first, then upgrade to
    * `chart`, and roll back, when the scenario asks. The chart is a verified
    * packaged `.tgz`, and its images are pinned by digest, as the release's
    * images.txt lists them: a tag could change under the run.
    */
-  upgradeFrom?: { chart: string; images: { coral: string; web: string; executor?: string } }
+  upgradeFrom?: { chart: string; images: EksImageSet }
   /** Leave the namespace, database and records after the run, for a person to look at. */
   keep: boolean
   /** Where the namespace's objects, events and pod logs go when the run ends. */

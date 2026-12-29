@@ -1,9 +1,11 @@
 import type { ComplexStyleRule } from '@/wax/css'
 
+type AppRegion = 'drag' | 'no-drag'
+
 declare module 'csstype' {
   interface Properties {
-    appRegion?: 'drag' | 'no-drag'
-    WebkitAppRegion?: 'drag' | 'no-drag'
+    appRegion?: AppRegion
+    WebkitAppRegion?: AppRegion
   }
 }
 

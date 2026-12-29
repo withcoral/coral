@@ -21,12 +21,12 @@ import {
   type SortDirection,
 } from './list-controls'
 import { Person, personLabel } from './person'
-import type { MemberState, PersonView } from './types'
+import type { MemberRole, MemberState, PersonView } from './types'
 
 export interface MemberRow {
   key: string
   profile: PersonView
-  role: 'Owner' | 'Member' | 'Unknown'
+  role: MemberRole
   state: MemberState
   /** Explains why a disabled person cannot access the organization, when external. */
   stateTitle?: string

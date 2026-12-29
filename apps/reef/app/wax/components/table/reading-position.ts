@@ -5,7 +5,12 @@ import {
 } from '../reading-area/reading-position'
 import { windowRowHeight } from './table.css'
 
-export { ReadingContext } from '../reading-area/reading-position'
+export {
+  ReadingContext,
+  type ReadingProps,
+  type ReadingViewport,
+  type ReadingWindow,
+} from '../reading-area/reading-position'
 
 /** Table geometry participates in the same pre-mutation reading owner as ordinary scroll areas. */
 export function ReadingPosition(

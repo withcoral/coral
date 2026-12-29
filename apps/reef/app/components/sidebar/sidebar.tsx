@@ -2,7 +2,7 @@ import { Fragment, useRef, useState } from 'react'
 import { Form, Link, useLocation } from 'react-router'
 import type { BrowserAuth } from '@/auth/types'
 import { Menu, ScrollArea } from '@/wax/components'
-import { Avatar } from '@/wax/components/avatar'
+import { Avatar, type AvatarSize } from '@/wax/components/avatar'
 import type { IconName } from '@/wax/components/icon'
 import { Sidebar as WaxSidebar } from '@/wax/components/sidebar'
 import { SidebarBadge, SidebarButton } from '@/wax/components/sidebar-button/sidebar-button'
@@ -501,7 +501,7 @@ function WorkspaceSwitcher({
       : 'Workspaces',
     elsewhere,
   )
-  const avatar = (w: SidebarWorkspace, size: '20' | '28') => (
+  const avatar = (w: SidebarWorkspace, size: AvatarSize) => (
     <Avatar name={w.displayName} seed={w.path} shape="square" size={size} />
   )
   const menuAvatar = (w: SidebarWorkspace) => (

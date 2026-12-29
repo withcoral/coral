@@ -1,4 +1,4 @@
-import type { ProviderLogo } from '@/views/providers/types'
+import type { ProviderLogo, ProviderView } from '@/views/providers/types'
 import type { ActivitySummaryData, CallerCalls, StopReason } from '@/lib/activity-summary'
 import { toolOwner } from '@/lib/call-root'
 import { compareText, type SortColumn } from '@/wax/components/table'
@@ -6,12 +6,7 @@ import { compareText, type SortColumn } from '@/wax/components/table'
 export const STOP_REASONS: readonly StopReason[] = ['blocked', 'notAllowed', 'needsSetup']
 
 /** A provider in the workspace, which names the rows under its Call Root and opens their pages. */
-export interface SummaryProvider {
-  callRoot: string
-  displayName: string
-  path: string
-  icons?: ProviderLogo
-}
+export type SummaryProvider = Pick<ProviderView, 'callRoot' | 'displayName' | 'path' | 'icons'>
 
 export interface ToolRow {
   /** The tool's resource name. Two tools that held one Call Path are two rows. */
@@ -118,7 +113,7 @@ export function toolRows(
  * The page that fixes a stop: the tool's drawer, where you change its access, for a
  * blocked call; the provider's settings for one that needs setup.
  */
-export function fixFor(reason: 'blocked' | 'needsSetup', pages: ToolRow['pages']) {
+export function fixFor(reason: Exclude<StopReason, 'notAllowed'>, pages: ToolRow['pages']) {
   if (!pages) return undefined
   return reason === 'blocked' ? pages.tool : pages.settings
 }
