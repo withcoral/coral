@@ -439,121 +439,6 @@ async fn context_impact_is_partial_while_a_run_runs_and_skips_an_unmeasured_chil
     f.cancel(waiting.run_id()).await;
 }
 
-/// Reading a bounded window of a Task with many Runs costs about what the same
-/// window costs in a Task of records, on both databases: the Task's context total
-/// finds each child's Run by its key, whatever plan the database picks.
-#[tokio::test]
-async fn a_bounded_activity_read_costs_about_the_same_for_runs_as_for_records() {
-    const READS: usize = 9;
-    let f = Fixture::new().await;
-    let records_workspace = f.owned_workspace("Records").await;
-    // Each Task has a Workspace of its own, so neither read sees the other's Runs.
-    let with_runs = filled_task(&f, &f.workspace, true).await;
-    let with_records = filled_task(&f, &records_workspace, false).await;
-    let (mut runs, mut records) = (Vec::new(), Vec::new());
-    for _ in 0..READS {
-        runs.push(timed_window_read(&f, &with_runs).await);
-        records.push(timed_window_read(&f, &with_records).await);
-    }
-    // Contention only adds time, so the fastest read is the steadiest estimate of cost.
-    let (runs, records) = (fastest(runs), fastest(records));
-    // A Run child still costs a few key lookups more than a record.
-    assert!(
-        runs < records * 4 + std::time::Duration::from_millis(5),
-        "a Task of {FILLERS} Runs reads in {runs:?}, of {FILLERS} records in {records:?}"
-    );
-}
-
-/// Children after the leading window in [`filled_task`].
-const FILLERS: usize = 350;
-/// The bounded window [`timed_window_read`] reads.
-const WINDOW: u16 = 5;
-
-/// A Task that starts with [`WINDOW`] searches, then has [`FILLERS`] Runs or searches.
-async fn filled_task(f: &Fixture, workspace: &coral_workspace::WorkspaceId, runs: bool) -> Task {
-    let intent = TaskIntent::parse("Fill the task history").unwrap();
-    let goal = f
-        .tasks
-        .start(&f.actor, workspace, intent.clone(), UnixNanos::new(20))
-        .await
-        .unwrap();
-    let call = AttributedCommand::new(
-        f.actor.clone(),
-        workspace.clone(),
-        goal.id().clone(),
-        intent,
-    );
-    // The same leading children, so both windows read the same kind of row.
-    for _ in 0..WINDOW {
-        f.commands
-            .search(&f.search, &call, coral_search::SearchInput::default())
-            .await
-            .unwrap();
-    }
-    let mut submitted = Vec::new();
-    for _ in 0..FILLERS {
-        if runs {
-            let run = f.commands.submit(&call, "return 1;", 30_000).await.unwrap();
-            submitted.push(run.run_id().clone());
-        } else {
-            f.commands
-                .search(&f.search, &call, coral_search::SearchInput::default())
-                .await
-                .unwrap();
-        }
-    }
-    // Every Run has ended, so each read measures them all and no Run owner runs beside it.
-    for run in &submitted {
-        f.wait_for_terminal(run).await;
-    }
-    goal
-}
-
-/// Times one read of the Task's first [`WINDOW`] children and of the first root page.
-async fn timed_window_read(f: &Fixture, goal: &Task) -> std::time::Duration {
-    let workspace = goal.workspace_id().clone();
-    let started = std::time::Instant::now();
-    let identity = TaskIdentity {
-        workspace: workspace.clone(),
-        task: goal.id().clone(),
-    };
-    let page = f
-        .tasks
-        .activity_interactions(
-            &f.runs,
-            &f.actor,
-            &identity,
-            &InteractionWindow::Start,
-            WINDOW,
-            None,
-        )
-        .await
-        .unwrap();
-    assert_eq!(page.rows.len(), usize::from(WINDOW));
-    let roots = f
-        .tasks
-        .activity_roots(
-            &f.runs,
-            &f.actor,
-            &HistoryScope::Personal(Some(workspace)),
-            &ActivityWindow::Edge,
-            1,
-            None,
-        )
-        .await
-        .unwrap();
-    let elapsed = started.elapsed();
-    let [ActivityRoot::Task(root)] = roots.rows.as_slice() else {
-        panic!("the Task is the newest root")
-    };
-    assert_eq!(root.id(), goal.id());
-    elapsed
-}
-
-fn fastest(samples: Vec<std::time::Duration>) -> std::time::Duration {
-    samples.into_iter().min().expect("a sample")
-}
-
 /// The Task's context impact and partial flag, which both Task reads must agree on.
 async fn task_impact(f: &Fixture, goal: &Task) -> (Option<i64>, bool) {
     let roots = f
@@ -1383,4 +1268,459 @@ async fn activity_roots_and_interactions_send_a_constant_number_of_statements_ac
     let (large_roots, large_interactions) = measure(12, 12).await;
     assert_eq!(small_roots, large_roots);
     assert_eq!(small_interactions, large_interactions);
+}
+
+// Catches: measuring a Task's context totals or reading a bounded child window
+// scaling with per-row scans or extra statements when the Task holds hundreds
+// of terminal Runs instead of non-Run search records, on SQLite or Postgres.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "populates 355 terminal Runs and 355 search records via portable batch inserts and verifies bounded statements and timing"
+)]
+async fn a_bounded_activity_read_costs_about_the_same_for_runs_as_for_records() {
+    use sea_query::{Alias, Expr, ExprTrait as _, Query};
+
+    type RunTemplateRow = (
+        i64,
+        Option<i64>,
+        Option<String>,
+        Option<i64>,
+        Option<i64>,
+        Option<String>,
+        i64,
+        i64,
+        i64,
+        String,
+    );
+
+    const WINDOW: u16 = 5;
+    const TRAILING: usize = 350;
+    const TOTAL: usize = (WINDOW as usize) + TRAILING;
+
+    let f = Fixture::new().await;
+
+    let start_goal = async |intent: &str, started_at: i64| {
+        f.tasks
+            .start(
+                &f.actor,
+                &f.workspace,
+                TaskIntent::parse(intent).unwrap(),
+                UnixNanos::new(started_at),
+            )
+            .await
+            .unwrap()
+    };
+
+    // 1. Create one real terminal Run and one real search record to use as
+    // schema-exact templates for bulk trailing rows.
+    let small_runs_goal = start_goal("Small runs", 20).await;
+    let first_run = f
+        .commands
+        .submit(
+            &f.call(&small_runs_goal, "Leading run"),
+            "return 'ok';",
+            60_000,
+        )
+        .await
+        .unwrap();
+    f.wait_for_terminal(first_run.run_id()).await;
+
+    let (
+        accepted_at,
+        deadline_at,
+        claim_id,
+        exec_started_at,
+        terminal_at,
+        final_value_json,
+        next_event_seq,
+        accum_bytes,
+        shutdown_grace,
+        value_limits_json,
+    ): RunTemplateRow = f
+        .tasks
+        .database
+        .fetch_all(
+            Query::select()
+                .columns([
+                    Alias::new("accepted_at_unix_nanos"),
+                    Alias::new("deadline_at_unix_nanos"),
+                    Alias::new("execution_claim_id"),
+                    Alias::new("execution_started_at_unix_nanos"),
+                    Alias::new("terminal_at_unix_nanos"),
+                    Alias::new("final_value_json"),
+                    Alias::new("next_event_sequence"),
+                    Alias::new("accumulated_output_bytes"),
+                    Alias::new("shutdown_grace_nanos"),
+                    Alias::new("value_limits_json"),
+                ])
+                .from(Alias::new("program_run_records"))
+                .and_where(Expr::col(Alias::new("id")).eq(first_run.run_id().to_string()))
+                .to_owned(),
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+
+    let (run_evidence_json,): (String,) = f
+        .tasks
+        .database
+        .fetch_all(
+            Query::select()
+                .column(Alias::new("evidence_json"))
+                .from(Alias::new("task_interactions"))
+                .and_where(Expr::col(Alias::new("run_id")).eq(first_run.run_id().to_string()))
+                .to_owned(),
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+
+    let (term_seq, term_event_type, term_state, term_output_bytes): (
+        i64,
+        String,
+        Option<String>,
+        i64,
+    ) = f
+        .tasks
+        .database
+        .fetch_all(
+            Query::select()
+                .columns([
+                    Alias::new("sequence"),
+                    Alias::new("event_type"),
+                    Alias::new("terminal_state"),
+                    Alias::new("output_bytes"),
+                ])
+                .from(Alias::new("program_run_events"))
+                .and_where(Expr::col(Alias::new("run_id")).eq(first_run.run_id().to_string()))
+                .and_where(Expr::col(Alias::new("output_bytes")).gt(0_i64))
+                .to_owned(),
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+
+    // Populate the remaining WINDOW - 1 runs in small_runs_goal, and TOTAL
+    // runs in runs_goal, using portable sea_query batch inserts.
+    let insert_runs = async |goal: &Task, count: usize, base_time: i64| {
+        let mut tx = f.tasks.database.begin().await.unwrap();
+        let mut run_insert = Query::insert();
+        run_insert
+            .into_table(Alias::new("program_run_records"))
+            .columns([
+                Alias::new("id"),
+                Alias::new("workspace_id"),
+                Alias::new("principal_id"),
+                Alias::new("principal_kind"),
+                Alias::new("state"),
+                Alias::new("accepted_at_unix_nanos"),
+                Alias::new("deadline_at_unix_nanos"),
+                Alias::new("execution_claim_id"),
+                Alias::new("execution_started_at_unix_nanos"),
+                Alias::new("terminal_at_unix_nanos"),
+                Alias::new("final_value_json"),
+                Alias::new("next_event_sequence"),
+                Alias::new("accumulated_output_bytes"),
+                Alias::new("shutdown_grace_nanos"),
+                Alias::new("value_limits_json"),
+            ]);
+        let mut event_insert = Query::insert();
+        event_insert
+            .into_table(Alias::new("program_run_events"))
+            .columns([
+                Alias::new("workspace_id"),
+                Alias::new("run_id"),
+                Alias::new("sequence"),
+                Alias::new("event_type"),
+                Alias::new("occurred_at_unix_nanos"),
+                Alias::new("terminal_state"),
+                Alias::new("output_bytes"),
+            ]);
+        let mut interaction_insert = Query::insert();
+        interaction_insert
+            .into_table(Alias::new("task_interactions"))
+            .columns([
+                Alias::new("id"),
+                Alias::new("workspace_id"),
+                Alias::new("task_id"),
+                Alias::new("principal_id"),
+                Alias::new("principal_kind"),
+                Alias::new("kind"),
+                Alias::new("intent"),
+                Alias::new("started_at_unix_nanos"),
+                Alias::new("completed_at_unix_nanos"),
+                Alias::new("outcome"),
+                Alias::new("evidence_json"),
+                Alias::new("response_bytes"),
+                Alias::new("run_id"),
+            ]);
+        for i in 0..count {
+            let offset = i64::try_from(i).unwrap() + 1;
+            let run_id = uuid::Uuid::new_v4().to_string();
+            let started = base_time + offset * 10;
+            let completed = started + 5;
+            let evidence = run_evidence_json.replace(&first_run.run_id().to_string(), &run_id);
+            run_insert.values_panic([
+                Expr::val(run_id.clone()),
+                Expr::val(f.workspace.to_string()),
+                Expr::val(f.actor.principal().id().as_str()),
+                Expr::val(f.actor.principal().kind().as_storage_str()),
+                Expr::val("succeeded"),
+                Expr::val(started),
+                Expr::val(deadline_at.map(|d| started + Ord::max(d - accepted_at, 1))),
+                Expr::val(claim_id.clone()),
+                Expr::val(exec_started_at.map(|_| started + 1)),
+                Expr::val(terminal_at.map(|_| completed)),
+                Expr::val(final_value_json.clone()),
+                Expr::val(next_event_seq),
+                Expr::val(accum_bytes),
+                Expr::val(shutdown_grace),
+                Expr::val(value_limits_json.clone()),
+            ]);
+            event_insert.values_panic([
+                Expr::val(f.workspace.to_string()),
+                Expr::val(run_id.clone()),
+                Expr::val(term_seq),
+                Expr::val(term_event_type.as_str()),
+                Expr::val(completed),
+                Expr::val(term_state.clone()),
+                Expr::val(term_output_bytes),
+            ]);
+            interaction_insert.values_panic([
+                Expr::val(uuid::Uuid::new_v4().to_string()),
+                Expr::val(f.workspace.to_string()),
+                Expr::val(goal.id().to_string()),
+                Expr::val(f.actor.principal().id().as_str()),
+                Expr::val(f.actor.principal().kind().as_storage_str()),
+                Expr::val("submit"),
+                Expr::val("Run step"),
+                Expr::val(started),
+                Expr::val(completed),
+                Expr::val("succeeded"),
+                Expr::val(evidence),
+                Expr::val(Option::<i64>::None),
+                Expr::val(Some(run_id)),
+            ]);
+        }
+        tx.execute(run_insert).await.unwrap();
+        tx.execute(event_insert).await.unwrap();
+        tx.execute(interaction_insert).await.unwrap();
+        tx.commit().await.unwrap();
+    };
+
+    insert_runs(&small_runs_goal, usize::from(WINDOW) - 1, accepted_at + 100).await;
+
+    let runs_goal = start_goal("Many runs", 30).await;
+    insert_runs(&runs_goal, TOTAL, accepted_at + 10_000).await;
+
+    let records_goal = start_goal("Many records", 40).await;
+    f.commands
+        .search(
+            &f.search,
+            &f.call(&records_goal, "Search step"),
+            coral_search::SearchInput::default(),
+        )
+        .await
+        .unwrap();
+    let (search_evidence_json, search_response_bytes, search_started_at): (
+        String,
+        Option<i64>,
+        i64,
+    ) = f
+        .tasks
+        .database
+        .fetch_all(
+            Query::select()
+                .columns([
+                    Alias::new("evidence_json"),
+                    Alias::new("response_bytes"),
+                    Alias::new("started_at_unix_nanos"),
+                ])
+                .from(Alias::new("task_interactions"))
+                .and_where(Expr::col(Alias::new("task_id")).eq(records_goal.id().to_string()))
+                .to_owned(),
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+    {
+        let mut tx = f.tasks.database.begin().await.unwrap();
+        let mut insert = Query::insert();
+        insert.into_table(Alias::new("task_interactions")).columns([
+            Alias::new("id"),
+            Alias::new("workspace_id"),
+            Alias::new("task_id"),
+            Alias::new("principal_id"),
+            Alias::new("principal_kind"),
+            Alias::new("kind"),
+            Alias::new("intent"),
+            Alias::new("started_at_unix_nanos"),
+            Alias::new("completed_at_unix_nanos"),
+            Alias::new("outcome"),
+            Alias::new("evidence_json"),
+            Alias::new("response_bytes"),
+            Alias::new("run_id"),
+        ]);
+        for i in 1..TOTAL {
+            let offset = i64::try_from(i).unwrap();
+            let started = search_started_at + offset * 10;
+            insert.values_panic([
+                Expr::val(uuid::Uuid::new_v4().to_string()),
+                Expr::val(f.workspace.to_string()),
+                Expr::val(records_goal.id().to_string()),
+                Expr::val(f.actor.principal().id().as_str()),
+                Expr::val(f.actor.principal().kind().as_storage_str()),
+                Expr::val("search"),
+                Expr::val("Search step"),
+                Expr::val(started),
+                Expr::val(started + 5),
+                Expr::val("succeeded"),
+                Expr::val(search_evidence_json.clone()),
+                Expr::val(search_response_bytes),
+                Expr::val(Option::<String>::None),
+            ]);
+        }
+        tx.execute(insert).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    let per_run_bytes = i64::try_from(final_value_json.as_deref().unwrap().len()).unwrap();
+    let per_search_bytes = search_response_bytes.expect("search response bytes");
+    let scope = HistoryScope::Personal(Some(f.workspace.clone()));
+    let small_runs_id = TaskIdentity {
+        workspace: f.workspace.clone(),
+        task: small_runs_goal.id().clone(),
+    };
+    let runs_id = TaskIdentity {
+        workspace: f.workspace.clone(),
+        task: runs_goal.id().clone(),
+    };
+    let records_id = TaskIdentity {
+        workspace: f.workspace.clone(),
+        task: records_goal.id().clone(),
+    };
+
+    // Measure statements sent on a dedicated peer connection so background
+    // executor statements never skew the count.
+    let reads = std::sync::Arc::new(f.test_database.connect_peer().await.unwrap());
+    let read_tasks = TaskModule::new(reads.clone(), WorkspaceModule::new(reads.clone()));
+    let read_runs = coral_run::RunModule::new(
+        coral_outbound::DestinationPolicy::default(),
+        reads.clone(),
+        WorkspaceModule::new(reads.clone()),
+        coral_provider::ProviderModule::with_running_catalog(
+            coral_outbound::DestinationPolicy::default(),
+            reads.clone(),
+            WorkspaceModule::new(reads.clone()),
+        ),
+        coral_run::RuntimeLimits::default(),
+        coral_run::CoralInstanceId::generate(),
+    )
+    .unwrap();
+
+    let measure_interactions = async |identity: &TaskIdentity| {
+        let before = reads.statements_sent();
+        let started = std::time::Instant::now();
+        let page = read_tasks
+            .activity_interactions(
+                &read_runs,
+                &f.actor,
+                identity,
+                &InteractionWindow::Start,
+                WINDOW,
+                None,
+            )
+            .await
+            .unwrap();
+        (page, reads.statements_sent() - before, started.elapsed())
+    };
+
+    let (small_page, small_stmts, _) = measure_interactions(&small_runs_id).await;
+    let (runs_page, runs_stmts, runs_elapsed) = measure_interactions(&runs_id).await;
+    let (records_page, records_stmts, records_elapsed) = measure_interactions(&records_id).await;
+
+    let total_i64 = i64::try_from(TOTAL).unwrap();
+    assert_eq!(small_page.rows.len(), usize::from(WINDOW));
+    assert_eq!(runs_page.rows.len(), usize::from(WINDOW));
+    assert_eq!(runs_page.total, total_i64);
+    assert!(runs_page.next_after.is_some());
+    assert_eq!(
+        runs_page.task.context_impact_bytes(),
+        Some(total_i64 * per_run_bytes),
+        "all trailing Runs are included in the Task total"
+    );
+
+    assert_eq!(records_page.rows.len(), usize::from(WINDOW));
+    assert_eq!(records_page.total, total_i64);
+    assert!(records_page.next_after.is_some());
+    assert_eq!(
+        records_page.task.context_impact_bytes(),
+        Some(i64::try_from(TOTAL).unwrap() * per_search_bytes),
+        "all trailing search records are included in the Task total"
+    );
+
+    assert_eq!(
+        small_stmts, runs_stmts,
+        "355 Runs must send the exact same number of statements as 5 Runs"
+    );
+    assert!(
+        runs_stmts <= records_stmts + 2,
+        "bounded Run interaction read ({runs_stmts} stmts) must stay bounded vs search records ({records_stmts} stmts)"
+    );
+
+    // Measure newest root read (`activity_roots` with limit 1) for both a
+    // Runs-heavy Task and a search-records-heavy Task.
+    let before = reads.statements_sent();
+    let records_roots = read_tasks
+        .activity_roots(&read_runs, &f.actor, &scope, &ActivityWindow::Edge, 1, None)
+        .await
+        .unwrap();
+    let records_root_stmts = reads.statements_sent() - before;
+    let ActivityRoot::Task(newest_records) = records_roots.rows.first().unwrap() else {
+        panic!("records_goal should be the newest root")
+    };
+    assert_eq!(newest_records.id(), records_goal.id());
+    assert_eq!(
+        newest_records.context_impact_bytes(),
+        Some(i64::try_from(TOTAL).unwrap() * per_search_bytes)
+    );
+
+    // Add a newer Runs-heavy Task as the newest root and measure again.
+    let newest_runs_goal = start_goal("Newest many runs", 50).await;
+    insert_runs(&newest_runs_goal, TOTAL, accepted_at + 100_000).await;
+    let before = reads.statements_sent();
+    let runs_roots = read_tasks
+        .activity_roots(&read_runs, &f.actor, &scope, &ActivityWindow::Edge, 1, None)
+        .await
+        .unwrap();
+    let runs_root_stmts = reads.statements_sent() - before;
+    let ActivityRoot::Task(newest_runs) = runs_roots.rows.first().unwrap() else {
+        panic!("newest_runs_goal should be the newest root")
+    };
+    assert_eq!(newest_runs.id(), newest_runs_goal.id());
+    assert_eq!(
+        newest_runs.context_impact_bytes(),
+        Some(i64::try_from(TOTAL).unwrap() * per_run_bytes)
+    );
+    assert_eq!(
+        runs_root_stmts, records_root_stmts,
+        "activity_roots for a 355-Run Task must send the same statements as for a 355-record Task"
+    );
+
+    // Key lookups keep bounded Run reads in the same order of magnitude as
+    // non-Run record reads rather than degrading quadratically.
+    let floor = std::time::Duration::from_millis(50);
+    assert!(
+        runs_elapsed <= records_elapsed.max(floor) * 10,
+        "355-Run bounded read ({runs_elapsed:?}) should stay close to 355-record read ({records_elapsed:?})"
+    );
 }

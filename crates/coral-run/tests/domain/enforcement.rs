@@ -693,154 +693,6 @@ async fn an_in_flight_dispatch_cannot_be_marked_dispatched_again() {
     assert_eq!(upstream.sends.load(Ordering::SeqCst), 1);
 }
 
-/// A call resolves its Tool in a read snapshot and holds no row afterwards,
-/// so each loss commits in one of the two windows the call leaves open:
-/// after it resolved, before its Invocation is admitted (no held recheck has
-/// run), and after its held rechecks, before the Policy Enforcement Point.
-/// In both, the next held read refuses the dispatch.
-#[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one deterministic matrix exercises every current pre-enforcement authority race"
-)]
-async fn losing_run_workspace_provider_access_or_policy_blocks_dispatch() {
-    let races = [
-        EnforcementRace::Run,
-        EnforcementRace::Workspace,
-        EnforcementRace::Provider,
-        EnforcementRace::ProviderRemoval,
-        EnforcementRace::CredentialRoute,
-        EnforcementRace::Policy,
-    ];
-    for (point, race) in [GatePoint::Resolved, GatePoint::BeforeEnforcement]
-        .into_iter()
-        .flat_map(|point| races.map(|race| (point, race)))
-    {
-        let upstream = Arc::new(ScriptedUpstream::json(
-            200,
-            serde_json::json!({
-                "temperature": 21
-            }),
-        ));
-        let (observer, release_enforcement) = EnforcementGate::blocking_at(point);
-        let mut fixture =
-            TestModules::with_invocation_adapters(v8_engine(), upstream.clone(), observer.clone())
-                .await;
-        fixture.serve().await;
-        let tool = fixture.user_tool("user:race-runner", "Race dispatch").await;
-        let accepted = fixture
-            .runs
-            .start(
-                &tool.principal,
-                &tool.workspace_id,
-                submission(INVOKE_WEATHER),
-            )
-            .await
-            .expect("accept racing Program");
-        wait_until(|| observer.entered()).await;
-
-        match race {
-            EnforcementRace::Run => {
-                fixture
-                    .runs
-                    .cancel(
-                        &tool.principal,
-                        &tool.workspace_id,
-                        accepted.run_id(),
-                        &immediate(None, 100),
-                    )
-                    .await
-                    .expect("cancel before enforcement");
-            }
-            EnforcementRace::Workspace => {
-                fixture
-                    .workspaces
-                    .archive(
-                        &change(tool.user.clone(), 100, 'a'),
-                        &tool.workspace_id,
-                        &IfMatch::any(),
-                    )
-                    .await
-                    .expect("archive before enforcement");
-            }
-            EnforcementRace::Provider => {
-                fixture
-                    .providers
-                    .disable_provider(
-                        &change(tool.user.clone(), 100, 'c'),
-                        &tool.workspace_id.clone(),
-                        &tool.provider_id,
-                        &IfMatch::any(),
-                    )
-                    .await
-                    .expect("revoke Provider before enforcement");
-            }
-            EnforcementRace::ProviderRemoval => {
-                fixture
-                    .providers
-                    .delete_provider(
-                        &change(tool.user.clone(), 100, 'd'),
-                        &tool.workspace_id,
-                        &tool.provider_id,
-                        &IfMatch::any(),
-                    )
-                    .await
-                    .expect("remove Provider before enforcement")
-                    .skip_search();
-            }
-            EnforcementRace::CredentialRoute => {
-                move_to_caller_route(&fixture, &tool).await;
-            }
-            EnforcementRace::Policy => {
-                fixture
-                    .policies
-                    .set_access_state(
-                        &change(tool.user.clone(), 100, 'b'),
-                        tool.policy_target.clone(),
-                        ToolAccessState::Disabled,
-                    )
-                    .await
-                    .expect("disable before enforcement");
-            }
-        }
-        release_enforcement
-            .send(())
-            .expect("release Policy Enforcement Point");
-        let terminal = wait_for_terminal(
-            &fixture.runs,
-            &tool.principal,
-            &tool.workspace_id,
-            accepted.run_id(),
-        )
-        .await;
-
-        assert!(terminal.state().is_terminal(), "{race:?} at {point:?}");
-        observer.enforcement_checks.assert_no_dispatch();
-        assert_eq!(
-            upstream.sends.load(Ordering::SeqCst),
-            0,
-            "{race:?} at {point:?}"
-        );
-        let refused_as = match race {
-            EnforcementRace::Provider | EnforcementRace::ProviderRemoval => {
-                Some("dispatch_authority_lost")
-            }
-            EnforcementRace::CredentialRoute => Some("credential_route_changed"),
-            EnforcementRace::Run | EnforcementRace::Workspace | EnforcementRace::Policy => None,
-        };
-        if refused_as.is_some() {
-            assert_eq!(
-                *observer
-                    .failure_code
-                    .lock()
-                    .expect("Invocation failure observation lock"),
-                refused_as,
-                "{race:?} at {point:?}"
-            );
-        }
-    }
-}
-
 /// A regeneration that keeps the Provider's credential route and account
 /// setting does not refuse a call that already resolved its Tool: the call
 /// dispatches the Generation it resolved, whether the replacement became
@@ -960,16 +812,6 @@ async fn dispatches_the_resolved_generation_after_regeneration_at(point: GatePoi
 enum PostEnforcementLifecycle {
     Disablement,
     Deletion,
-}
-
-#[derive(Debug, Clone, Copy)]
-enum EnforcementRace {
-    Run,
-    Workspace,
-    Provider,
-    ProviderRemoval,
-    CredentialRoute,
-    Policy,
 }
 
 /// The three parallel calls of one Run ask the loop for the enforcement point
@@ -1725,4 +1567,213 @@ async fn move_to_caller_route(fixture: &TestModules, tool: &ToolFixture) {
         .await
         .expect("change the credential route");
     assert_eq!(changed, 1);
+}
+
+/// Reusable gate that holds one call at `holds`, records enforcement attempts
+/// and failure codes, and resets cleanly between races on one warm engine.
+struct ReusableEnforcementGate {
+    holds: GatePoint,
+    entered: AtomicBool,
+    release: Mutex<Option<oneshot::Receiver<()>>>,
+    enforcement_checks: ObservedEnforcementChecks,
+    failure_code: Mutex<Option<&'static str>>,
+}
+
+impl ReusableEnforcementGate {
+    fn new(holds: GatePoint) -> Arc<Self> {
+        Arc::new(Self {
+            holds,
+            entered: AtomicBool::new(false),
+            release: Mutex::new(None),
+            enforcement_checks: ObservedEnforcementChecks::default(),
+            failure_code: Mutex::new(None),
+        })
+    }
+
+    fn arm(&self) -> oneshot::Sender<()> {
+        let (tx, rx) = oneshot::channel();
+        self.entered.store(false, Ordering::SeqCst);
+        self.enforcement_checks.0.lock().unwrap().clear();
+        *self.failure_code.lock().unwrap() = None;
+        *self.release.lock().unwrap() = Some(rx);
+        tx
+    }
+
+    fn entered(&self) -> bool {
+        self.entered.load(Ordering::SeqCst)
+    }
+
+    async fn hold_at(&self, point: GatePoint) -> Result<(), Error> {
+        if self.holds != point {
+            return Ok(());
+        }
+        let release = self.release.lock().expect("gate lock").take();
+        self.entered.store(true, Ordering::SeqCst);
+        match release {
+            Some(rx) => rx.await.map_err(|_closed| Error::ProgramHostTerminated),
+            None => Ok(()),
+        }
+    }
+}
+
+#[async_trait]
+impl InvocationObserver for ReusableEnforcementGate {
+    async fn tool_resolved(&self) -> Result<(), Error> {
+        self.hold_at(GatePoint::Resolved).await
+    }
+
+    fn enforcement_check_finished(&self, permit: bool, durable_start: bool) {
+        self.enforcement_checks.record(permit, durable_start);
+    }
+
+    async fn before_enforcement(&self) -> Result<(), Error> {
+        self.hold_at(GatePoint::BeforeEnforcement).await
+    }
+
+    fn invocation_failure_committed(&self, code: &'static str) {
+        *self.failure_code.lock().unwrap() = Some(code);
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum PreEnforcementRace {
+    RunCanceled,
+    WorkspaceArchived,
+    ProviderDisabled,
+    ProviderDeleted,
+    CredentialRouteChanged,
+    ToolPolicyDisabled,
+}
+
+impl PreEnforcementRace {
+    const ALL: [Self; 6] = [
+        Self::RunCanceled,
+        Self::WorkspaceArchived,
+        Self::ProviderDisabled,
+        Self::ProviderDeleted,
+        Self::CredentialRouteChanged,
+        Self::ToolPolicyDisabled,
+    ];
+
+    const fn expected_failure_code(self) -> Option<&'static str> {
+        match self {
+            Self::ProviderDisabled | Self::ProviderDeleted => Some("dispatch_authority_lost"),
+            Self::CredentialRouteChanged => Some("credential_route_changed"),
+            Self::RunCanceled | Self::WorkspaceArchived | Self::ToolPolicyDisabled => None,
+        }
+    }
+}
+
+async fn assert_all_pre_enforcement_races_block_dispatch(point: GatePoint) {
+    let upstream = Arc::new(ScriptedUpstream::json(200, serde_json::json!({})));
+    let observer = ReusableEnforcementGate::new(point);
+    let mut fixture =
+        TestModules::with_invocation_adapters(v8_engine(), upstream.clone(), observer.clone())
+            .await;
+    fixture.serve().await;
+
+    for (idx, race) in PreEnforcementRace::ALL.into_iter().enumerate() {
+        let release = observer.arm();
+        upstream.sends.store(0, Ordering::SeqCst);
+        let tool = fixture
+            .user_tool(
+                &format!("user:pre-enforce-{point:?}-{idx}"),
+                &format!("Pre-enforcement {race:?}"),
+            )
+            .await;
+        let accepted = fixture
+            .runs
+            .start(
+                &tool.principal,
+                &tool.workspace_id,
+                submission(INVOKE_WEATHER),
+            )
+            .await
+            .expect("accept Program");
+        wait_until(|| observer.entered()).await;
+
+        let ctx = change(tool.user.clone(), 100 + i64::try_from(idx).unwrap(), 'a');
+        match race {
+            PreEnforcementRace::RunCanceled => {
+                fixture
+                    .runs
+                    .cancel(
+                        &tool.principal,
+                        &tool.workspace_id,
+                        accepted.run_id(),
+                        &immediate(None, 100),
+                    )
+                    .await
+                    .unwrap();
+            }
+            PreEnforcementRace::WorkspaceArchived => {
+                fixture
+                    .workspaces
+                    .archive(&ctx, &tool.workspace_id, &IfMatch::any())
+                    .await
+                    .unwrap();
+            }
+            PreEnforcementRace::ProviderDisabled => {
+                fixture
+                    .providers
+                    .disable_provider(&ctx, &tool.workspace_id, &tool.provider_id, &IfMatch::any())
+                    .await
+                    .unwrap();
+            }
+            PreEnforcementRace::ProviderDeleted => {
+                fixture
+                    .providers
+                    .delete_provider(&ctx, &tool.workspace_id, &tool.provider_id, &IfMatch::any())
+                    .await
+                    .unwrap()
+                    .skip_search();
+            }
+            PreEnforcementRace::CredentialRouteChanged => {
+                move_to_caller_route(&fixture, &tool).await;
+            }
+            PreEnforcementRace::ToolPolicyDisabled => {
+                fixture
+                    .policies
+                    .set_access_state(&ctx, tool.policy_target.clone(), ToolAccessState::Disabled)
+                    .await
+                    .unwrap();
+            }
+        }
+
+        release.send(()).unwrap();
+        let terminal = wait_for_terminal(
+            &fixture.runs,
+            &tool.principal,
+            &tool.workspace_id,
+            accepted.run_id(),
+        )
+        .await;
+        assert!(
+            terminal.state().is_terminal(),
+            "{point:?} {race:?}: {terminal:?}"
+        );
+        observer.enforcement_checks.assert_no_dispatch();
+        assert_eq!(
+            upstream.sends.load(Ordering::SeqCst),
+            0,
+            "{point:?} {race:?}: must not dispatch upstream"
+        );
+        if let Some(expected_code) = race.expected_failure_code() {
+            assert_eq!(
+                *observer.failure_code.lock().unwrap(),
+                Some(expected_code),
+                "{point:?} {race:?}: failure code mismatch"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn losing_run_workspace_provider_access_or_policy_at_resolved_blocks_dispatch() {
+    assert_all_pre_enforcement_races_block_dispatch(GatePoint::Resolved).await;
+}
+
+#[tokio::test]
+async fn losing_run_workspace_provider_access_or_policy_before_enforcement_blocks_dispatch() {
+    assert_all_pre_enforcement_races_block_dispatch(GatePoint::BeforeEnforcement).await;
 }

@@ -2525,3 +2525,216 @@ async fn a_long_page_sends_the_statements_of_a_short_one() {
     }
     tx.commit().await.unwrap();
 }
+
+// Catches: approval_revision or connection_revision failing to track changes
+// to each kind's pending set (including same-count swaps, approval decisions,
+// policy-driven closure, shared connection requests, and unrelated Runs).
+#[tokio::test(flavor = "multi_thread")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies the complete approval and connection revision state machine in one sequence"
+)]
+async fn required_action_revisions_follow_each_kinds_pending_set() {
+    let upstream = Arc::new(ScriptedUpstream::json(200, serde_json::json!({})));
+    let fixture = TestModules::with_upstream(v8_engine(), upstream).await;
+    let tool = fixture
+        .user_tool("user:revisions", "Required action revisions")
+        .await;
+    let (_vault_dir, accounts) =
+        configure_user_caller(&fixture, &tool, "https://upstream.example").await;
+    publish_approval_provider(&fixture, &tool).await;
+    let runs = fixture
+        .served(fixture.runs.clone().with_accounts(accounts.clone()))
+        .await;
+    let approvals = runs.approvals();
+    let (actor, workspace) = (&tool.principal, &tool.workspace_id);
+
+    let counts = async || runs.required_action_counts(actor, None).await.unwrap();
+
+    // 1. Idle state: action_count == 0, repeated reads identical.
+    let idle1 = counts().await;
+    let idle2 = counts().await;
+    assert_eq!(idle1.total(), 0);
+    assert_eq!(idle1.approval_revision, idle2.approval_revision);
+    assert_eq!(idle1.connection_revision, idle2.connection_revision);
+
+    // 2. Creating a pending Approval Request changes approval_revision, not connection_revision.
+    let approval_program = "await coral.providers.public.getForecast({}); return 'done';";
+    let first_approval = runs
+        .start(actor, workspace, submission(approval_program))
+        .await
+        .unwrap()
+        .run_id()
+        .clone();
+    wait_for_actions(&runs, actor, workspace, &first_approval, 1, 1).await;
+    let after_one = counts().await;
+    assert_eq!(after_one.approvals, 1);
+    assert_ne!(after_one.approval_revision, idle1.approval_revision);
+    assert_eq!(after_one.connection_revision, idle1.connection_revision);
+
+    // 3. Unrelated Run activity creating no request changes neither revision.
+    let unrelated = runs
+        .start(actor, workspace, submission("return 42;"))
+        .await
+        .unwrap()
+        .run_id()
+        .clone();
+    wait_for_terminal(&runs, actor, workspace, &unrelated).await;
+    let after_unrelated = counts().await;
+    assert_eq!(
+        after_unrelated.approval_revision,
+        after_one.approval_revision
+    );
+    assert_eq!(
+        after_unrelated.connection_revision,
+        after_one.connection_revision
+    );
+
+    // 4. Adding a second pending Approval Request changes approval_revision;
+    // canceling the first brings approval_count back to 1 with a different revision.
+    let second_approval = runs
+        .start(actor, workspace, submission(approval_program))
+        .await
+        .unwrap()
+        .run_id()
+        .clone();
+    wait_for_actions(&runs, actor, workspace, &second_approval, 1, 1).await;
+    let after_two = counts().await;
+    assert_eq!(after_two.approvals, 2);
+    assert_ne!(after_two.approval_revision, after_one.approval_revision);
+    assert_eq!(after_two.connection_revision, idle1.connection_revision);
+
+    runs.cancel(actor, workspace, &first_approval, &immediate(None, 100))
+        .await
+        .unwrap();
+    wait_for_terminal(&runs, actor, workspace, &first_approval).await;
+    let after_swap = counts().await;
+    assert_eq!(after_swap.approvals, 1);
+    assert_ne!(
+        after_swap.approval_revision, after_one.approval_revision,
+        "same count with a different pending set must yield a different approval_revision"
+    );
+    assert_ne!(after_swap.approval_revision, after_two.approval_revision);
+    assert_eq!(after_swap.connection_revision, idle1.connection_revision);
+
+    // 5. Deciding an Approval Request (Approve) while another pending Approval
+    // Request keeps approval_count at 1 changes approval_revision.
+    let third_approval = runs
+        .start(actor, workspace, submission(approval_program))
+        .await
+        .unwrap()
+        .run_id()
+        .clone();
+    wait_for_actions(&runs, actor, workspace, &third_approval, 1, 1).await;
+    let req2 = wait_for_approval(&approvals, actor, workspace, &second_approval).await;
+    approvals
+        .decide(
+            actor,
+            workspace,
+            &req2.id,
+            ApprovalDecision::Approve,
+            None,
+            &TraceId::parse(&"e".repeat(32)).unwrap(),
+        )
+        .await
+        .unwrap();
+    wait_for_terminal(&runs, actor, workspace, &second_approval).await;
+    let after_approve = counts().await;
+    assert_eq!(after_approve.approvals, 1);
+    assert_ne!(
+        after_approve.approval_revision,
+        after_swap.approval_revision
+    );
+    assert_eq!(after_approve.connection_revision, idle1.connection_revision);
+
+    // 6. Closing a pending Approval Request by changing Tool policy to Enabled
+    // changes approval_revision and drops pending actions to 0.
+    let public_provider = fixture
+        .providers
+        .inspect_provider_configuration(
+            &tool.user,
+            workspace,
+            &ProviderNamespace::parse("public").unwrap(),
+        )
+        .await
+        .unwrap()
+        .provider;
+    fixture
+        .policies
+        .set_access_state(
+            &change(tool.user.clone(), 90, '9'),
+            ToolPolicyTarget::new(
+                workspace.clone(),
+                public_provider.id().clone(),
+                ToolKey::parse("getForecast").unwrap(),
+            ),
+            ToolAccessState::Enabled,
+        )
+        .await
+        .unwrap();
+    wait_for_terminal(&runs, actor, workspace, &third_approval).await;
+    let after_policy_close = counts().await;
+    assert_eq!(after_policy_close.total(), 0);
+    assert_ne!(
+        after_policy_close.approval_revision,
+        after_approve.approval_revision
+    );
+    assert_eq!(
+        after_policy_close.connection_revision,
+        idle1.connection_revision
+    );
+
+    // 7. Creating a pending Account Connection Request changes connection_revision
+    // and leaves approval_revision unchanged.
+    let conn_run1 = runs
+        .start(actor, workspace, submission(WAIT_FOR_ACCOUNT))
+        .await
+        .unwrap()
+        .run_id()
+        .clone();
+    let conn_req = wait_for_connection(&accounts, &tool).await;
+    wait_for_actions(&runs, actor, workspace, &conn_run1, 1, 1).await;
+    let after_conn1 = counts().await;
+    assert_eq!(after_conn1.connections, 1);
+    assert_eq!(
+        after_conn1.approval_revision,
+        after_policy_close.approval_revision
+    );
+    assert_ne!(after_conn1.connection_revision, idle1.connection_revision);
+
+    // 8. A second Run waiting on the same pending Account Connection Request
+    // changes neither revision.
+    let conn_run2 = runs
+        .start(actor, workspace, submission(WAIT_FOR_ACCOUNT))
+        .await
+        .unwrap()
+        .run_id()
+        .clone();
+    wait_for_actions(&runs, actor, workspace, &conn_run2, 1, 1).await;
+    let after_conn2 = counts().await;
+    assert_eq!(after_conn2.connections, 1);
+    assert_eq!(after_conn2.approval_revision, after_conn1.approval_revision);
+    assert_eq!(
+        after_conn2.connection_revision,
+        after_conn1.connection_revision
+    );
+
+    // 9. Declining the Account Connection Request drops pending actions to 0
+    // and changes connection_revision.
+    accounts
+        .decline_connection(&change(tool.user.clone(), 95, 'a'), workspace, conn_req.id)
+        .await
+        .unwrap();
+    wait_for_terminal(&runs, actor, workspace, &conn_run1).await;
+    wait_for_terminal(&runs, actor, workspace, &conn_run2).await;
+    let after_decline = counts().await;
+    assert_eq!(after_decline.total(), 0);
+    assert_eq!(
+        after_decline.approval_revision,
+        after_policy_close.approval_revision
+    );
+    assert_ne!(
+        after_decline.connection_revision,
+        after_conn1.connection_revision
+    );
+}

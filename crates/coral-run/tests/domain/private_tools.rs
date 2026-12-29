@@ -1,295 +1,551 @@
-//! `coral.addCustomTool`, `coral.updateCustomTool` and `coral.removeCustomTool` author the
-//! invoking Principal's Private Tools from inside a Program, over the real
-//! V8 engine. Authoring rules are tested at their owner, coral-tools, and
-//! the default Access State at coral-policy.
-use super::provider_setup::{AdminScope, RunEndsAfterPreparation, final_value, workspace_call};
+//! Private Tools in `coral-run`: authoring (`coral.addCustomTool`,
+//! `coral.updateCustomTool`, `coral.removeCustomTool`), admission, invocation,
+//! error propagation, policy resolution, rule cleanup, and nested calls.
+use super::provider_setup::{AdminScope, RunEndsAfterPreparation, final_value};
 use super::*;
-use coral_policy::ToolAccessState;
+use crate::approval::ApprovalDecision;
+use coral_tools::{LifecycleAction as PrivateToolLifecycleAction, PrivateTool};
 use serde_json::{Value, json};
+use std::fmt::Write as _;
 
-/// The function each Program saves: `saved`, declared at its top level.
-const SOURCE: &str = "const saved = ({ name }: { name: string }): string => `hello ${name}`;";
-
-/// An Admin scope whose Runs author Private Tools, with no exact rule on
-/// either Tool, and the index each save notifies.
-async fn authoring_scope(user: &str) -> (AdminScope, coral_search::SearchIndex) {
-    let mut scope = AdminScope::new(user).await;
-    let module = private_tool_module(&scope);
-    let index =
-        coral_search::SearchIndex::new(scope.fixture.database.clone(), Duration::from_secs(3_600));
-    let runs = scope
-        .fixture
-        .runs
-        .clone()
-        .with_private_tools(crate::PrivateTools::new(module, index.clone()));
-    scope.fixture.replace_runs(runs).await;
-    (scope, index)
+/// A Workspace wired with one V8 engine + single `RunExecutor`, `PrivateToolModule`,
+/// `SearchIndex`, plus an Owner, Member, and registered Agent.
+struct PrivateScope {
+    fixture: TestModules,
+    workspace_id: coral_workspace::WorkspaceId,
+    owner: AuthenticatedPrincipal,
+    member: AuthenticatedPrincipal,
+    agent: AuthenticatedPrincipal,
+    private_tools: PrivateToolModule,
+    index: coral_search::SearchIndex,
 }
 
-/// The module that stores `scope`'s Private Tools.
-fn private_tool_module(scope: &AdminScope) -> PrivateToolModule {
-    PrivateToolModule::new(
-        scope.fixture.database.clone(),
-        scope.fixture.workspaces.clone(),
-        crate::IsolateLimits::default(),
-        coral_test_support::TEST_COMPILATION_TIMEOUT,
-    )
-    .unwrap()
-}
-
-/// A Workspace member who does not own the Workspace.
-async fn member(scope: &AdminScope, user: &str) -> AuthenticatedPrincipal {
-    let member = organization_user(
-        scope.fixture.database.clone(),
-        user,
-        OrganizationRole::Member,
-    )
-    .await;
-    scope
-        .fixture
-        .workspaces
-        .set_membership(
-            &change(scope.owner_user(), 14, '5'),
-            &scope.workspace_id,
-            &member,
-            WorkspaceRole::Member,
-        )
-        .await
-        .unwrap();
-    AuthenticatedPrincipal::user(member)
-}
-
-/// A Program that declares `declarations`, which declare `saved`, and adds
-/// `saved` at `path`. It returns a Tool error's code and message.
-fn add(path: &str, declarations: &str) -> RunSubmission {
-    author("addCustomTool", path, declarations, "")
-}
-
-fn greet() -> RunSubmission {
-    submission("return coral.private.people.greet({ name: 'Ada' });")
-}
-
-/// Runs `run` as `actor` and returns its Final Value.
-async fn outcome(scope: &AdminScope, actor: &AuthenticatedPrincipal, run: RunSubmission) -> Value {
-    let run = scope.start(actor, run).await;
-    final_value(&scope.terminal(actor, &run).await)
-}
-
-/// Whether admission refuses `run`, as it does a Program that names a
-/// Private Tool the caller does not have.
-async fn admission_refuses(
-    scope: &AdminScope,
-    actor: &AuthenticatedPrincipal,
-    run: RunSubmission,
-) -> bool {
-    matches!(
-        scope
-            .fixture
-            .runs
-            .start(actor, &scope.workspace_id, run)
-            .await,
-        Err(crate::Error::ProgramAdmission(_))
-    )
-}
-
-/// Who reads the Activity and approvals of `principal`'s Runs: a User
-/// itself, or the Owner of an Agent.
-fn reader<'a>(
-    scope: &'a AdminScope,
-    principal: &'a AuthenticatedPrincipal,
-) -> &'a AuthenticatedPrincipal {
-    if principal.authenticated_user().is_some() {
-        principal
-    } else {
-        &scope.owner
+impl PrivateScope {
+    async fn new(user: &str) -> Self {
+        Self::with_observer(user, Arc::new(NoopInvocationObserver)).await
     }
-}
 
-/// How many Invocations `run` recorded, as Activity shows them.
-async fn invocations(
-    scope: &AdminScope,
-    principal: &AuthenticatedPrincipal,
-    run: &crate::RunId,
-) -> usize {
-    scope
-        .fixture
-        .runs
-        .activity_entries(
-            reader(scope, principal),
-            &scope.workspace_id,
-            run,
-            &crate::RunEntryWindow::Start,
-            &crate::RunEntryLevel::Every,
-            100,
-            None,
+    async fn with_observer(user: &str, observer: Arc<dyn InvocationObserver>) -> Self {
+        let upstream = Arc::new(ScriptedUpstream::json(200, json!({})));
+        let mut fixture =
+            TestModules::with_invocation_adapters(v8_engine(), upstream, observer).await;
+        let (workspace_id, owner) = fixture.user_scope(user, "Private tools").await;
+        let owner_user = owner.authenticated_user().unwrap().clone();
+        let mut tx = fixture.database.begin().await.unwrap();
+        fixture
+            .providers
+            .install_coral_defined_in_transaction(
+                &mut tx,
+                &change(owner_user.clone(), 11, '2'),
+                &workspace_id,
+                coral_provider::CoralDefinedProvider::Builtin,
+            )
+            .await
+            .expect("install Built-in Provider")
+            .skip_search();
+        tx.commit().await.unwrap();
+
+        let compiler = coral_run_executor::testing::LazyTestCompiler::client();
+        let private_tools = PrivateToolModule::with_compiler_client(
+            fixture.database.clone(),
+            fixture.workspaces.clone(),
+            compiler,
+            coral_test_support::TEST_COMPILATION_TIMEOUT,
+        );
+        let index =
+            coral_search::SearchIndex::new(fixture.database.clone(), Duration::from_secs(3_600));
+        fixture.runs = fixture
+            .runs
+            .clone()
+            .with_private_tools(crate::PrivateTools::new(
+                private_tools.clone(),
+                index.clone(),
+            ));
+        // Single serve() call — avoids spawning duplicate RunExecutors.
+        fixture.serve().await;
+
+        let member_user = organization_user(
+            fixture.database.clone(),
+            &format!("{user}-member"),
+            OrganizationRole::Member,
         )
-        .await
-        .unwrap()
-        .entries
-        .iter()
-        .filter(|entry| matches!(entry, crate::RunEntry::Invocation(_)))
-        .count()
-}
+        .await;
+        fixture
+            .workspaces
+            .set_membership(
+                &change(owner_user, 14, '5'),
+                &workspace_id,
+                &member_user,
+                WorkspaceRole::Member,
+            )
+            .await
+            .expect("add Member");
+        let agent = registered_agent(&fixture.workspaces, &owner, &workspace_id).await;
+        Self {
+            fixture,
+            workspace_id,
+            owner,
+            member: AuthenticatedPrincipal::user(member_user),
+            agent,
+            private_tools,
+            index,
+        }
+    }
 
-// Catches: a Principal that cannot add a tool without an Owner's rule, or
-// waits for approval; a tool a later Program cannot call, recorded as
-// anything but an Invocation of its Run; a Program adding into another
-// Principal's namespace; or a removal that leaves the tool callable.
-#[tokio::test]
-async fn each_principal_adds_and_removes_its_own_tool_with_no_rule() {
-    let (scope, _index) = authoring_scope("user:functions-owner").await;
-    let member = member(&scope, "user:functions-member").await;
-    let agent =
-        registered_agent(&scope.fixture.workspaces, &scope.owner, &scope.workspace_id).await;
-    let principals = [scope.owner.clone(), member, agent];
-    for principal in &principals {
-        let run = scope.start(principal, add("people.greet", SOURCE)).await;
-        let saved = final_value(&scope.terminal(principal, &run).await);
-        assert_eq!(
-            saved.pointer("/data/call_path"),
-            Some(&json!("coral.private.people.greet")),
-            "{principal:?}: {saved}"
-        );
-        assert!(
-            saved
-                .pointer("/data/declaration")
-                .and_then(Value::as_str)
-                .is_some_and(|declaration| declaration.contains("name: string")),
-            "{saved}"
-        );
-        assert_eq!(
-            invocations(&scope, principal, &run).await,
-            1,
-            "{principal:?}"
-        );
-        let approvals = scope
+    fn owner_user(&self) -> AuthenticatedUser {
+        self.owner.authenticated_user().unwrap().clone()
+    }
+
+    fn reader<'a>(&'a self, principal: &'a AuthenticatedPrincipal) -> &'a AuthenticatedPrincipal {
+        if principal.authenticated_user().is_some() {
+            principal
+        } else {
+            &self.owner
+        }
+    }
+
+    async fn start(&self, actor: &AuthenticatedPrincipal, source: &str) -> crate::RunId {
+        self.fixture
+            .runs
+            .start(actor, &self.workspace_id, submission(source))
+            .await
+            .expect("accept Program")
+            .run_id()
+            .clone()
+    }
+
+    async fn terminal(
+        &self,
+        actor: &AuthenticatedPrincipal,
+        run: &crate::RunId,
+    ) -> crate::RunUpdate {
+        wait_for_terminal(&self.fixture.runs, actor, &self.workspace_id, run).await
+    }
+
+    async fn run(&self, principal: &AuthenticatedPrincipal, source: &str) -> (crate::RunId, Value) {
+        let run = self.start(principal, source).await;
+        let value = final_value(&self.terminal(principal, &run).await);
+        (run, value)
+    }
+
+    async fn approve(&self, actor: &AuthenticatedPrincipal, run: &crate::RunId) {
+        let approvals = self.fixture.approvals();
+        let request = wait_for_approval(&approvals, actor, &self.workspace_id, run).await;
+        approvals
+            .decide(
+                actor,
+                &self.workspace_id,
+                &request.id,
+                ApprovalDecision::Approve,
+                None,
+                &TraceId::parse(&"d".repeat(32)).unwrap(),
+            )
+            .await
+            .expect("approve");
+    }
+
+    async fn set_builtin_access(&self, tool_key: &str, state: ToolAccessState) {
+        let builtin = self
             .fixture
-            .approvals()
-            .list_for_run(reader(&scope, principal), &scope.workspace_id, &run)
+            .providers
+            .builtin_provider(&self.workspace_id)
+            .await
+            .unwrap()
+            .unwrap();
+        self.fixture
+            .policies
+            .set_access_state(
+                &change(self.owner_user(), 12, '3'),
+                ToolPolicyTarget::new(
+                    self.workspace_id.clone(),
+                    builtin,
+                    ToolKey::parse(tool_key).unwrap(),
+                ),
+                state,
+            )
             .await
             .unwrap();
-        assert!(approvals.is_empty(), "{principal:?}: {approvals:?}");
     }
-    // Each Principal saved its own; none replaced another's.
-    for principal in &principals {
-        assert_eq!(
-            outcome(&scope, principal, greet()).await,
-            json!("hello Ada"),
-            "{principal:?}"
-        );
-    }
-    for principal in &principals {
-        let removed = outcome(&scope, principal, remove("people.greet")).await;
-        assert_eq!(
-            removed.pointer("/data/call_path"),
-            Some(&json!("coral.private.people.greet")),
-            "{removed}"
-        );
-        assert!(admission_refuses(&scope, principal, greet()).await);
-    }
-}
 
-// Catches: a save that throws on an advisory type error, admits a function
-// that cannot become a Private Tool, or saves at a path that cannot hold it.
-#[tokio::test]
-async fn type_errors_are_advisory_and_invalid_private_tools_save_nothing() {
-    let (scope, _index) = authoring_scope("user:functions-diagnostics").await;
-    let typed = outcome(
-        &scope,
-        &scope.owner,
-        add(
-            "people.count",
-            "const saved = (): number => { const n: number = 'one'; return n; };",
-        ),
-    )
-    .await;
-    assert_eq!(
-        typed.pointer("/data/diagnostics/0/category"),
-        Some(&json!("error")),
-        "{typed}"
-    );
-
-    // Admission extracts the function from the Program, so the Program
-    // itself is refused.
-    for (path, declarations) in [
-        ("people.broken", "const saved = ("),
-        (
-            "people.imports",
-            "import x from 'y';\nconst saved = () => x;",
-        ),
-    ] {
-        assert!(
-            admission_refuses(&scope, &scope.owner, add(path, declarations)).await,
-            "{path}"
-        );
-    }
-    // `people` is a namespace that holds people.count.
-    for path in ["1bad", "people"] {
-        let refused = outcome(&scope, &scope.owner, add(path, SOURCE)).await;
-        assert_eq!(
-            refused.get("code"),
-            Some(&json!("invalid_input")),
-            "{path}: {refused}"
-        );
-        assert!(
-            refused
-                .get("message")
-                .and_then(Value::as_str)
-                .is_some_and(|message| message.contains("`path`")),
-            "{path}: {refused}"
-        );
-    }
-    for path in ["people.broken", "people.imports", "1bad", "people"] {
-        assert!(
-            admission_refuses(
-                &scope,
-                &scope.owner,
-                submission(&format!("return coral.private.{path}();")),
+    async fn save_direct(
+        &self,
+        actor: &AuthenticatedPrincipal,
+        workspace: &coral_workspace::WorkspaceId,
+        path: &str,
+        description: &str,
+        source: &str,
+        default_access: Option<ToolAccessState>,
+    ) -> PrivateTool {
+        self.private_tools
+            .save(
+                &private_tool_change(actor.clone(), 50, '4'),
+                workspace,
+                PrivateToolSave::new(
+                    PrivateToolPath::parse(path).unwrap(),
+                    AuthoredToolDescription::parse(description).unwrap(),
+                    AuthoredToolSource::parse(source).unwrap(),
+                )
+                .declaring_default(default_access),
             )
-            .await,
-            "{path}: nothing was saved"
-        );
+            .await
+            .expect("save Private Tool directly")
+    }
+
+    async fn private_provider(&self) -> coral_provider::Provider {
+        self.fixture
+            .providers
+            .inspect_authored_tool_provider(
+                &self.owner_user(),
+                &self.workspace_id,
+                coral_catalog::AuthoredToolKind::Private,
+            )
+            .await
+            .expect("Private Provider installed")
+    }
+
+    async fn private_policy_target(&self, tool: &PrivateTool) -> ToolPolicyTarget {
+        let provider = self.private_provider().await;
+        ToolPolicyTarget::new(
+            self.workspace_id.clone(),
+            provider.id().clone(),
+            tool.id().tool_key(),
+        )
+    }
+
+    async fn assert_admission_refused(
+        &self,
+        actor: &AuthenticatedPrincipal,
+        source: &str,
+    ) -> String {
+        match self
+            .fixture
+            .runs
+            .start(actor, &self.workspace_id, submission(source))
+            .await
+        {
+            Err(Error::ProgramAdmission(message)) => message,
+            other => panic!("expected ProgramAdmission error for {source:?}, got {other:?}"),
+        }
+    }
+
+    async fn invocation_paths(&self, run: &crate::RunId) -> Vec<String> {
+        let mut paths: Vec<String> = self
+            .fixture
+            .invocation_rows(&self.workspace_id, run)
+            .await
+            .into_iter()
+            .map(|row| row.call_path)
+            .collect();
+        paths.sort();
+        paths
     }
 }
 
-// Catches: a save that an Owner's rule holds for approval and that does not
-// compile and commit once approved. coral-policy owns which rule applies.
+// 1.1: Per-Principal authoring, isolation, cross-principal boundaries, and removal without rules.
 #[tokio::test]
-async fn an_approved_save_compiles_and_commits() {
-    let (scope, _index) = authoring_scope("user:functions-rules").await;
-    scope
-        .set_access_to("coral.addCustomTool", ToolAccessState::ApprovalRequired)
-        .await;
-    let run = scope.start(&scope.owner, add("people.greet", SOURCE)).await;
-    scope.approve(&scope.owner, &run).await;
-    let saved = final_value(&scope.terminal(&scope.owner, &run).await);
-    assert_eq!(
-        saved.pointer("/data/call_path"),
-        Some(&json!("coral.private.people.greet")),
-        "{saved}"
-    );
-    assert_eq!(
-        outcome(&scope, &scope.owner, greet()).await,
-        json!("hello Ada")
-    );
-}
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies Owner, Member, and Agent authoring, concurrent namespace isolation, cross-principal refusal, and removal on one warm fixture"
+)]
+async fn per_principal_authoring_isolation_and_removal_without_rules() {
+    let ps = PrivateScope::new("user:pt-principals").await;
+    let owner = ps.owner.clone();
+    let principals = [
+        ("owner", owner.clone()),
+        ("member", ps.member.clone()),
+        ("agent", ps.agent.clone()),
+    ];
 
-// Catches: a save undone when its Run fails afterwards, or a function that
-// search finds only after a reconcile pass.
-#[tokio::test]
-async fn a_save_outlives_its_failed_run_and_search_finds_it() {
-    let (scope, index) = authoring_scope("user:functions-outlives").await;
-    let run = scope
-        .start(
-            &scope.owner,
-            submission(&format!(
-                "{SOURCE}\nawait coral.addCustomTool({{ path: 'people.greet', \
-                 description: 'Greet one person by name.', source: saved }});\n\
-                 throw new Error('after the save');"
-            )),
+    for (label, principal) in &principals {
+        let source = format!(
+            "function greet({{ name }}: {{ name: string }}) {{ return `{label}:${{name}}`; }}\n\
+             return await coral.addCustomTool({{ path: 'people.greet', description: 'Greet {label}', source: greet }});"
+        );
+        let (run, result) = ps.run(principal, &source).await;
+        assert!(
+            ps.fixture
+                .approvals()
+                .list_for_run(ps.reader(principal), &ps.workspace_id, &run)
+                .await
+                .unwrap()
+                .is_empty(),
+            "{label}: no approval required"
+        );
+        assert_eq!(
+            result.pointer("/data/call_path"),
+            Some(&json!("coral.private.people.greet")),
+            "{label}"
+        );
+        let declaration = result
+            .pointer("/data/declaration")
+            .and_then(Value::as_str)
+            .expect("declaration string");
+        assert!(
+            declaration.contains("name: string"),
+            "{label}: declaration missing parameter signature: {declaration}"
+        );
+        let entries = ps
+            .fixture
+            .runs
+            .activity_entries(
+                ps.reader(principal),
+                &ps.workspace_id,
+                &run,
+                &crate::RunEntryWindow::Start,
+                &crate::RunEntryLevel::Every,
+                100,
+                None,
+            )
+            .await
+            .unwrap();
+        let invocation_count = entries
+            .entries
+            .iter()
+            .filter(|e| matches!(e, crate::RunEntry::Invocation(_)))
+            .count();
+        assert_eq!(invocation_count, 1, "{label}: expected 1 Invocation");
+    }
+
+    for (label, principal) in &principals {
+        let (_, result) = ps
+            .run(
+                principal,
+                "const greeted = await coral.private.people.greet({ name: 'Ada' });\n\
+                 const removed = await coral.removeCustomTool({ path: 'people.greet' });\n\
+                 return { greeted, removed };",
+            )
+            .await;
+        assert_eq!(result.get("greeted"), Some(&json!(format!("{label}:Ada"))));
+        assert_eq!(
+            result.pointer("/removed/data/call_path"),
+            Some(&json!("coral.private.people.greet"))
+        );
+        ps.assert_admission_refused(
+            principal,
+            "return await coral.private.people.greet({ name: 'Ada' });",
         )
         .await;
-    let terminal = scope.terminal(&scope.owner, &run).await;
+    }
+
+    // Cross-principal isolation: Owner adds `people.greet` ("hello Ada"); neither
+    // Member nor Agent can update or remove it, and each can add/invoke/remove
+    // their own `people.greet` ("bye Ada", rev 1) without affecting Owner's tool.
+    ps.run(
+        &owner,
+        "function greet({ name }: { name: string }) { return `hello ${name}`; }\n\
+         return await coral.addCustomTool({ path: 'people.greet', description: 'Owner greet', source: greet });",
+    )
+    .await;
+
+    for (label, other) in [("member", &ps.member), ("agent", &ps.agent)] {
+        let (_, checks) = ps
+            .run(
+                other,
+                r"
+                function otherGreet({ name }: { name: string }) { return `bye ${name}`; }
+                let updateCode = null;
+                try {
+                    await coral.updateCustomTool({ path: 'people.greet', description: 'Hijack', source: otherGreet });
+                } catch (e) {
+                    if (!(e instanceof coral.ToolError)) throw e;
+                    updateCode = e.code;
+                }
+                let removeCode = null;
+                try {
+                    await coral.removeCustomTool({ path: 'people.greet' });
+                } catch (e) {
+                    if (!(e instanceof coral.ToolError)) throw e;
+                    removeCode = e.code;
+                }
+                const added = await coral.addCustomTool({ path: 'people.greet', description: 'Own greet', source: otherGreet });
+                return { updateCode, removeCode, added };
+                ",
+            )
+            .await;
+        assert_eq!(
+            checks.get("updateCode"),
+            Some(&json!("private_tool_not_found")),
+            "{label}"
+        );
+        assert_eq!(
+            checks.get("removeCode"),
+            Some(&json!("private_tool_not_found")),
+            "{label}"
+        );
+        assert_eq!(checks.pointer("/added/data/revision"), Some(&json!(1)));
+
+        let (_, own) = ps
+            .run(
+                other,
+                "const out = await coral.private.people.greet({ name: 'Ada' });\n\
+                 await coral.removeCustomTool({ path: 'people.greet' });\n\
+                 return out;",
+            )
+            .await;
+        assert_eq!(own, json!("bye Ada"), "{label}");
+    }
+
+    let (_, owner_still) = ps
+        .run(
+            &owner,
+            "return await coral.private.people.greet({ name: 'Ada' });",
+        )
+        .await;
+    assert_eq!(owner_still, json!("hello Ada"));
+}
+
+// 1.2 & 1.6: Advisory type diagnostics vs. invalid tools/paths, and same-Run call semantics.
+#[tokio::test]
+async fn advisory_diagnostics_invalid_paths_and_same_run_call_semantics() {
+    let ps = PrivateScope::new("user:pt-diag-same-run").await;
+    let owner = ps.owner.clone();
+
+    // --- 1.6: Same-Run call semantics ---
+    ps.assert_admission_refused(
+        &owner,
+        "function saved({ name }: { name: string }) { return `hello ${name}`; }\n\
+         await coral.addCustomTool({ path: 'people.greet', description: 'Greet', source: saved });\n\
+         return await coral.private.people.greet({ name: 'Ada' });",
+    )
+    .await;
+    ps.assert_admission_refused(
+        &owner,
+        "return await coral.private.people.greet({ name: 'Ada' });",
+    )
+    .await;
+
+    let (_, same_run) = ps
+        .run(
+            &owner,
+            "function saved({ name }: { name: string }) { return `hello ${name}`; }\n\
+             const direct = saved({ name: 'Ada' });\n\
+             await coral.addCustomTool({ path: 'people.greet', description: 'Greet', source: saved });\n\
+             return direct;",
+        )
+        .await;
+    assert_eq!(same_run, json!("hello Ada"));
+
+    // --- 1.2: Advisory diagnostics, invalid paths, and syntax/import refusal ---
+    ps.save_direct(
+        &owner,
+        &ps.workspace_id,
+        "people.count",
+        "Count people",
+        "export default function count() { return 1; }",
+        None,
+    )
+    .await;
+
+    let (_, results) = ps
+        .run(
+            &owner,
+            r"
+            function badTypes() {
+                const n: number = 'one';
+                return n;
+            }
+            function fine() { return 1; }
+            const laterGreet = await coral.private.people.greet({ name: 'Grace' });
+            const typed = await coral.addCustomTool({
+                path: 'people.typed',
+                description: 'Has advisory error',
+                source: badTypes,
+            });
+            const catchCall = async (path: string) => {
+                try {
+                    await coral.addCustomTool({ path, description: 'Invalid', source: fine });
+                    return { ok: true };
+                } catch (e) {
+                    if (!(e instanceof coral.ToolError)) throw e;
+                    return { code: e.code, message: e.message };
+                }
+            };
+            const malformed = await catchCall('1bad');
+            const collision = await catchCall('people');
+            return { laterGreet, typed, malformed, collision };
+            ",
+        )
+        .await;
+
+    assert_eq!(results.get("laterGreet"), Some(&json!("hello Grace")));
+    assert_eq!(
+        results.pointer("/typed/data/diagnostics/0/category"),
+        Some(&json!("error"))
+    );
+    for key in ["malformed", "collision"] {
+        assert_eq!(
+            results.pointer(&format!("/{key}/code")),
+            Some(&json!("invalid_input")),
+            "{key}: {results}"
+        );
+        let msg = results
+            .pointer(&format!("/{key}/message"))
+            .and_then(Value::as_str)
+            .unwrap();
+        assert!(
+            msg.contains("`path`"),
+            "{key}: message should mention `path`: {msg}"
+        );
+    }
+
+    ps.assert_admission_refused(
+        &owner,
+        "const saved = (\nreturn await coral.addCustomTool({ path: 'people.syntax', description: 'Bad', source: saved });",
+    )
+    .await;
+    ps.assert_admission_refused(
+        &owner,
+        "import x from 'y';\nfunction saved() { return x; }\nreturn await coral.addCustomTool({ path: 'people.imported', description: 'Bad', source: saved });",
+    )
+    .await;
+    for path in ["people.syntax", "people.imported", "people"] {
+        ps.assert_admission_refused(&owner, &format!("return await coral.private.{path}();"))
+            .await;
+    }
+}
+
+// 1.3 & 1.4: Approval-gated authoring, persistence across failed Runs, and immediate search indexing.
+#[tokio::test]
+async fn approval_gated_authoring_failed_run_persistence_and_immediate_search_indexing() {
+    let ps = PrivateScope::new("user:pt-approval-persist").await;
+    let owner = ps.owner.clone();
+
+    // --- 1.3: Approval-gated authoring ---
+    ps.set_builtin_access("addCustomTool", ToolAccessState::ApprovalRequired)
+        .await;
+    let approved_run = ps
+        .start(
+            &owner,
+            "function greet({ name }: { name: string }) { return `hi ${name}`; }\n\
+             return await coral.addCustomTool({ path: 'people.approved', description: 'Approved greet', source: greet });",
+        )
+        .await;
+    wait_for_approval(
+        &ps.fixture.approvals(),
+        &owner,
+        &ps.workspace_id,
+        &approved_run,
+    )
+    .await;
+    ps.approve(&owner, &approved_run).await;
+    let saved = final_value(&ps.terminal(&owner, &approved_run).await);
+    assert_eq!(
+        saved.pointer("/data/call_path"),
+        Some(&json!("coral.private.people.approved"))
+    );
+
+    // --- 1.4: Persistence across failed Runs & immediate search indexing ---
+    ps.set_builtin_access("addCustomTool", ToolAccessState::Enabled)
+        .await;
+    let failed_run = ps
+        .start(
+            &owner,
+            "function greet({ name }: { name: string }) { return `hello ${name}`; }\n\
+             await coral.addCustomTool({ path: 'people.greet', description: 'greet person', source: greet });\n\
+             throw new Error('boom after save');",
+        )
+        .await;
+    let terminal = ps.terminal(&owner, &failed_run).await;
     assert!(
         matches!(
             terminal.terminal_outcome(),
@@ -297,616 +553,81 @@ async fn a_save_outlives_its_failed_run_and_search_finds_it() {
         ),
         "{terminal:?}"
     );
-    assert_eq!(
-        outcome(&scope, &scope.owner, greet()).await,
-        json!("hello Ada")
-    );
 
-    index.settled().await;
-    let found = outcome(
-        &scope,
-        &scope.owner,
-        workspace_call("search", &json!({ "query": "greet person" }).to_string()),
-    )
-    .await;
-    assert!(
-        found
-            .pointer("/data/hits")
-            .and_then(Value::as_array)
-            .is_some_and(|hits| hits
-                .iter()
-                .any(|hit| { hit.get("call_path") == Some(&json!("coral.private.people.greet")) })),
-        "{found}"
-    );
-}
+    // Wait for the post-commit SearchIndex notification without running reconcile().
+    ps.index.settled().await;
 
-// Catches: a save committed for a Run that ended while its source compiled.
-#[tokio::test]
-async fn a_run_that_ends_while_its_save_compiles_saves_nothing() {
-    let (mut scope, _index) = authoring_scope("user:functions-ended").await;
-    scope
-        .fixture
-        .runs
-        .set_invocation_observer(Arc::new(RunEndsAfterPreparation {
-            clock: scope.fixture.clock.clone(),
-        }));
-    scope.fixture.serve().await;
-    let run = scope.start(&scope.owner, add("people.greet", SOURCE)).await;
-    assert_eq!(
-        scope.terminal(&scope.owner, &run).await.state(),
-        RunState::TimedOut
-    );
-    assert!(admission_refuses(&scope, &scope.owner, greet()).await);
-}
-
-// Catches: a Program that cannot test the function it saves before saving
-// it, or that names it by its path in the same Run, which admission links
-// before the save exists.
-#[tokio::test]
-async fn a_program_calls_its_function_then_saves_it_in_one_run() {
-    let (scope, _index) = authoring_scope("user:functions-same-run").await;
-    let by_path = format!(
-        "{SOURCE}\nawait coral.addCustomTool({{ path: 'people.greet', \
-         description: 'Greet one person by name.', source: saved }});\n\
-         return coral.private.people.greet({{ name: 'Ada' }});"
-    );
-    assert!(admission_refuses(&scope, &scope.owner, submission(&by_path)).await);
-    assert!(
-        admission_refuses(&scope, &scope.owner, greet()).await,
-        "the refused Program saved nothing"
-    );
-
-    let tested = format!(
-        "{SOURCE}\nconst greeting = saved({{ name: 'Ada' }});\n\
-         await coral.addCustomTool({{ path: 'people.greet', \
-         description: 'Greet one person by name.', source: saved }});\n\
-         return greeting;"
-    );
-    assert_eq!(
-        outcome(&scope, &scope.owner, submission(&tested)).await,
-        json!("hello Ada")
-    );
-    assert_eq!(
-        outcome(&scope, &scope.owner, greet()).await,
-        json!("hello Ada")
-    );
-}
-
-// Catches: a Private Tool that cannot add a tool from a function it
-// declares, or remove one, when a later Program calls it.
-#[tokio::test]
-async fn a_private_tool_adds_and_removes_tools() {
-    let (scope, _index) = authoring_scope("user:functions-from-functions").await;
-    let tools = format!(
-        "{SOURCE}
-async function saver() {{
-    return coral.addCustomTool({{ path: 'people.greet', description: 'Greet one person by name.', source: saved }});
-}}
-async function remover() {{
-    return coral.removeCustomTool({{ path: 'people.greet' }});
-}}
-const saving = await coral.addCustomTool({{ path: 'tools.saver', description: 'Add the greeting.', source: saver }});
-const removing = await coral.addCustomTool({{ path: 'tools.remover', description: 'Remove the greeting.', source: remover }});
-return [saving.data.diagnostics, removing.data.diagnostics];"
-    );
-    // A function is the type `source` takes, so neither save has a type error.
-    assert_eq!(
-        outcome(&scope, &scope.owner, submission(&tools)).await,
-        json!([[], []])
-    );
-    assert!(admission_refuses(&scope, &scope.owner, greet()).await);
-
-    let saved = outcome(
-        &scope,
-        &scope.owner,
-        submission("return await coral.private.tools.saver();"),
-    )
-    .await;
-    assert_eq!(
-        saved.pointer("/data/call_path"),
-        Some(&json!("coral.private.people.greet")),
-        "{saved}"
-    );
-    assert_eq!(
-        outcome(&scope, &scope.owner, greet()).await,
-        json!("hello Ada")
-    );
-
-    outcome(
-        &scope,
-        &scope.owner,
-        submission("return await coral.private.tools.remover();"),
-    )
-    .await;
-    assert!(admission_refuses(&scope, &scope.owner, greet()).await);
-}
-
-// Catches: authoring Tools that run where no Private Tool module is wired.
-#[tokio::test]
-async fn without_private_tools_the_tools_are_unavailable() {
-    let scope = AdminScope::new("user:functions-unwired").await;
-    for run in [add("people.greet", SOURCE), remove("people.greet")] {
-        let refused = outcome(&scope, &scope.owner, run).await;
-        assert_eq!(
-            refused.get("code"),
-            Some(&json!("tool_unavailable")),
-            "{refused}"
-        );
-    }
-}
-
-// Catches: a Built-in Tool or Private Tool that its root on `coral` does not
-// reach, or a result or description that reports another root.
-#[tokio::test]
-async fn programs_reach_the_builtin_and_private_tools_on_coral() {
-    let (scope, _index) = authoring_scope("user:functions-roots").await;
-    let saved = outcome(&scope, &scope.owner, add("people.greet", SOURCE)).await;
-    assert_eq!(
-        saved.pointer("/data/call_path"),
-        Some(&json!("coral.private.people.greet")),
-        "{saved}"
-    );
-    assert_eq!(
-        outcome(&scope, &scope.owner, greet()).await,
-        json!("hello Ada")
-    );
-    let described = outcome(
-        &scope,
-        &scope.owner,
-        submission(
-            "const { data } = await coral.search({ paths: \
-             ['coral.search', 'coral.private.people.greet'] });\n\
-             return data.descriptions.map((description) => description.call_path);",
-        ),
-    )
-    .await;
-    assert_eq!(
-        described,
-        json!(["coral.search", "coral.private.people.greet"])
-    );
-}
-
-/// The function `addCustomTool` and `updateCustomTool` save in place of `saved`: it
-/// says goodbye, so a call shows which version is current.
-const OTHER_SOURCE: &str = "const saved = ({ name }: { name: string }): string => `bye ${name}`;";
-
-/// A Program that declares `declarations` and returns `expression`'s
-/// value, or a Tool error's code and message.
-fn tool_call(declarations: &str, expression: &str) -> RunSubmission {
-    submission(&format!(
-        "{declarations}
-try {{
-    return await {expression};
-}} catch (error) {{
-    if (!(error instanceof coral.ToolError)) throw error;
-    return {{ code: error.code, message: error.message }};
-}}"
-    ))
-}
-
-/// `coral.addCustomTool` or `coral.updateCustomTool` saving `saved` from
-/// `declarations` at `path`, with `extra` fields after `source`.
-fn author(verb: &str, path: &str, declarations: &str, extra: &str) -> RunSubmission {
-    tool_call(
-        declarations,
-        &format!(
-            "coral.{verb}({{ path: {path}, description: 'Greet one person by name.', \
-             source: saved{extra} }})",
-            path = json!(path),
-        ),
-    )
-}
-
-fn remove(path: &str) -> RunSubmission {
-    tool_call(
-        "",
-        &format!(
-            "coral.removeCustomTool({{ path: {path} }})",
-            path = json!(path)
-        ),
-    )
-}
-
-/// The actions of `actor`'s lifecycle Events, oldest first.
-async fn lifecycle_actions(
-    scope: &AdminScope,
-    functions: &PrivateToolModule,
-    actor: &AuthenticatedPrincipal,
-) -> Vec<coral_tools::LifecycleAction> {
-    let mut events = functions
-        .list_lifecycle_events(actor, &scope.workspace_id)
-        .await
-        .unwrap();
-    events.sort_by_key(coral_tools::AdministrativeLifecycleEvent::occurred_at);
-    events
-        .iter()
-        .map(coral_tools::AdministrativeLifecycleEvent::action)
-        .collect()
-}
-
-// Catches: an authoring Tool whose refusal reaches the Program under any
-// code but its own, or without saying what to correct (a taken path that
-// does not name itself and coral.updateCustomTool), or whose result reports the
-// wrong path or revision.
-// coral-tools tests that a refusal changes nothing.
-#[tokio::test]
-async fn create_only_replace_only_and_revision_conflicts_reach_the_program_with_their_codes() {
-    use coral_tools::LifecycleAction::{Created, Deleted, Replaced};
-    let (scope, _index) = authoring_scope("user:tools-intents").await;
-    let functions = private_tool_module(&scope);
-    let before = lifecycle_actions(&scope, &functions, &scope.owner).await;
-    let added = outcome(
-        &scope,
-        &scope.owner,
-        author("addCustomTool", "people.greet", SOURCE, ""),
-    )
-    .await;
-    assert_eq!(
-        (
-            added.pointer("/data/call_path"),
-            added.pointer("/data/revision")
-        ),
-        (Some(&json!("coral.private.people.greet")), Some(&json!(1))),
-        "{added}"
-    );
-
-    for (run, code, message) in [
-        (
-            author("addCustomTool", "people.greet", OTHER_SOURCE, ""),
-            "private_tool_exists",
-            "A Private Tool already exists at `path`: coral.private.people.greet is one of your \
-             tools; change it with coral.updateCustomTool, or choose another path",
-        ),
-        (
-            author("updateCustomTool", "people.missing", OTHER_SOURCE, ""),
-            "private_tool_not_found",
-            "Private Tool was not found",
-        ),
-        (
-            author(
-                "updateCustomTool",
-                "people.greet",
-                OTHER_SOURCE,
-                ", expectedRevision: 2",
-            ),
-            "private_tool_revision_conflict",
-            "Private Tool changed since the expected revision at `expectedRevision`: the \
-             current revision is 1",
-        ),
-        (
-            remove("people.missing"),
-            "private_tool_not_found",
-            "Private Tool was not found",
-        ),
-    ] {
-        let refused = outcome(&scope, &scope.owner, run).await;
-        assert_eq!(
-            refused,
-            json!({ "code": code, "message": message }),
-            "{refused}"
-        );
-    }
-
-    for (run, revision) in [
-        (
-            author(
-                "updateCustomTool",
-                "people.greet",
-                OTHER_SOURCE,
-                ", expectedRevision: 1",
-            ),
-            2,
-        ),
-        (author("updateCustomTool", "people.greet", SOURCE, ""), 3),
-    ] {
-        let updated = outcome(&scope, &scope.owner, run).await;
-        assert_eq!(
-            updated.pointer("/data/revision"),
-            Some(&json!(revision)),
-            "{updated}"
-        );
-    }
-    assert_eq!(
-        outcome(&scope, &scope.owner, greet()).await,
-        json!("hello Ada")
-    );
-    let removed = outcome(&scope, &scope.owner, remove("people.greet")).await;
-    assert_eq!(
-        removed.pointer("/data/call_path"),
-        Some(&json!("coral.private.people.greet")),
-        "{removed}"
-    );
-    assert!(admission_refuses(&scope, &scope.owner, greet()).await);
-    let after = lifecycle_actions(&scope, &functions, &scope.owner).await;
-    assert_eq!(
-        after.get(before.len()..),
-        Some(&[Created, Replaced, Replaced, Deleted][..])
-    );
-}
-
-// Catches: an authoring Tool an Agent or Member cannot reach without a
-// rule, or one that adds, updates or removes another Principal's tool.
-#[tokio::test]
-async fn each_principal_adds_updates_and_removes_only_its_own_tools() {
-    let (scope, _index) = authoring_scope("user:tools-own").await;
-    let member = member(&scope, "user:tools-member").await;
-    let agent =
-        registered_agent(&scope.fixture.workspaces, &scope.owner, &scope.workspace_id).await;
-    outcome(
-        &scope,
-        &scope.owner,
-        author("addCustomTool", "people.greet", SOURCE, ""),
-    )
-    .await;
-    for principal in [&member, &agent] {
-        for (run, code) in [
-            (
-                author("updateCustomTool", "people.greet", OTHER_SOURCE, ""),
-                "private_tool_not_found",
-            ),
-            (remove("people.greet"), "private_tool_not_found"),
-        ] {
-            let refused = outcome(&scope, principal, run).await;
-            assert_eq!(
-                refused.get("code"),
-                Some(&json!(code)),
-                "{principal:?}: {refused}"
-            );
-        }
-        let added = outcome(
-            &scope,
-            principal,
-            author("addCustomTool", "people.greet", OTHER_SOURCE, ""),
+    let (_, check) = ps
+        .run(
+            &owner,
+            "const approved = await coral.private.people.approved({ name: 'Ada' });\n\
+             const persisted = await coral.private.people.greet({ name: 'Ada' });\n\
+             const searched = await coral.search({ query: 'greet person' });\n\
+             return { approved, persisted, searched };",
         )
         .await;
-        assert_eq!(
-            added.pointer("/data/revision"),
-            Some(&json!(1)),
-            "{principal:?}: {added}"
-        );
-        assert_eq!(
-            outcome(&scope, principal, greet()).await,
-            json!("bye Ada"),
-            "{principal:?}"
-        );
-        let removed = outcome(&scope, principal, remove("people.greet")).await;
-        assert!(removed.pointer("/data/call_path").is_some(), "{removed}");
-    }
-    assert_eq!(
-        outcome(&scope, &scope.owner, greet()).await,
-        json!("hello Ada")
+    assert_eq!(check.get("approved"), Some(&json!("hi Ada")));
+    assert_eq!(check.get("persisted"), Some(&json!("hello Ada")));
+    let hits = check
+        .pointer("/searched/data/hits")
+        .and_then(Value::as_array)
+        .expect("search hits");
+    assert!(
+        hits.iter()
+            .any(|h| h.get("call_path") == Some(&json!("coral.private.people.greet"))),
+        "expected coral.private.people.greet in hits: {hits:?}"
     );
 }
 
-/// The Invocations `run` recorded, oldest first, with their detail as the
-/// Run's reader inspects it.
-async fn invocation_details(
-    scope: &AdminScope,
-    principal: &AuthenticatedPrincipal,
-    run: &crate::RunId,
-) -> Vec<crate::InvocationDetail> {
-    let reader = reader(scope, principal);
-    let entries = scope
-        .fixture
-        .runs
-        .activity_entries(
-            reader,
-            &scope.workspace_id,
-            run,
-            &crate::RunEntryWindow::Start,
-            &crate::RunEntryLevel::Every,
-            100,
-            None,
-        )
-        .await
-        .unwrap()
-        .entries;
-    let mut details = Vec::new();
-    for entry in entries {
-        if let crate::RunEntry::Invocation(summary) = entry {
-            details.push(
-                scope
-                    .fixture
-                    .runs
-                    .inspect_invocation(reader, &scope.workspace_id, &summary.id)
-                    .await
-                    .unwrap(),
-            );
-        }
-    }
-    details
-}
-
-// Catches: a Private Tool call that is not asynchronous, records no
-// Invocation or more than one, wraps its value as a Tool Result, or shares
-// a value with its caller instead of copying it as JSON, so that an
-// `undefined` array element arrives as anything but null or a change the
-// body makes reaches the caller's object.
+// 1.5, 1.13, 1.14: Admission refuses legacy roots & reports nearest suggestions,
+// and a Run ending during save compilation commits nothing.
 #[tokio::test]
-async fn each_private_tool_call_is_one_invocation_that_copies_data_and_returns_the_raw_value() {
-    let (scope, _index) = authoring_scope("user:functions-invocations").await;
-    let echo = "const saved = async (input: { values: (number | null)[] }) => {
-        const second = input.values[1];
-        input.values.push(4);
-        return { values: input.values, secondIsNull: second === null, missing: [undefined] };
-    };";
-    outcome(&scope, &scope.owner, add("data.echo", echo)).await;
+async fn admission_diagnostics_and_run_ending_during_save_compilation() {
+    let ps = PrivateScope::new("user:pt-admission-timeout").await;
+    let owner = ps.owner.clone();
 
-    let run = scope
-        .start(
-            &scope.owner,
-            submission(
-                "const input = { values: [1, undefined, 3] };
-                 const pending = coral.private.data.echo(input);
-                 const asynchronous = pending instanceof Promise;
-                 const result = await pending;
-                 const again = await coral.private.data.echo({ values: [] });
-                 return { asynchronous, callerLength: input.values.length, result, again };",
-            ),
-        )
-        .await;
-    assert_eq!(
-        final_value(&scope.terminal(&scope.owner, &run).await),
-        json!({
-            "asynchronous": true,
-            "callerLength": 3,
-            "result": { "values": [1, null, 3, 4], "secondIsNull": true, "missing": [null] },
-            "again": { "values": [4], "secondIsNull": false, "missing": [null] },
-        })
-    );
-    let details = invocation_details(&scope, &scope.owner, &run).await;
-    let recorded = details
-        .iter()
-        .map(|detail| {
-            (
-                detail.summary.call_path.as_str(),
-                detail.arguments.clone(),
-                detail.outcome.clone(),
-            )
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        recorded,
-        [
-            (
-                "coral.private.data.echo",
-                json!({ "values": [1, null, 3] }),
-                Some(crate::InvocationOutcome::UpstreamOutcome(
-                    json!({ "values": [1, null, 3, 4], "secondIsNull": true, "missing": [null] })
-                )),
-            ),
-            (
-                "coral.private.data.echo",
-                json!({ "values": [] }),
-                Some(crate::InvocationOutcome::UpstreamOutcome(
-                    json!({ "values": [4], "secondIsNull": false, "missing": [null] })
-                )),
-            ),
-        ]
-    );
-}
+    ps.save_direct(
+        &owner,
+        &ps.workspace_id,
+        "old.workspace",
+        "Legacy workspace root",
+        "export default async () => coral.workspace.search({});",
+        None,
+    )
+    .await;
+    ps.save_direct(
+        &owner,
+        &ps.workspace_id,
+        "old.functions",
+        "Legacy functions root",
+        "export default async () => coral.functions.people.greet({});",
+        None,
+    )
+    .await;
+    ps.save_direct(
+        &owner,
+        &ps.workspace_id,
+        "people.greetPerson",
+        "Greet a person",
+        "export default function greetPerson() { return 'hi'; }",
+        None,
+    )
+    .await;
 
-// Catches: a throw in a Private Tool's body that reaches its caller as
-// anything but a Tool Error coded `tool_failed` with its message, a result
-// that is not JSON under any code but `invalid_tool_result`, a Tool Error
-// from a call the body makes that loses its own code, or an Invocation that
-// records a code other than the one its caller read.
-#[tokio::test]
-async fn a_private_tool_that_throws_or_returns_no_data_fails_its_caller_with_a_tool_error() {
-    let (scope, _index) = authoring_scope("user:functions-failures").await;
-    for (path, source, caller_code, caller_message, recorded_code) in [
-        (
-            "fails.error",
-            "const saved = async (): Promise<number> => { throw new Error('boom'); };",
-            "tool_failed",
-            "boom",
-            "tool_failed",
-        ),
-        (
-            "fails.text",
-            "const saved = async (): Promise<number> => { throw 'plain text'; };",
-            "tool_failed",
-            "plain text",
-            "tool_failed",
-        ),
-        (
-            "fails.result",
-            "const saved = async (): Promise<any> => 10n;",
-            "invalid_tool_result",
-            "Tool result is not a JSON value at `result`: it is a bigint; use a number or a string",
-            "invalid_tool_result",
-        ),
-        (
-            "fails.huge",
-            "const saved = async (): Promise<string> => 'x'.repeat(20_000_000);",
-            "upstream_result_too_large",
-            "Tool result exceeds its limit",
-            "upstream_result_too_large",
-        ),
-        (
-            "fails.nested",
-            "const saved = async () => coral.removeCustomTool({ path: 'nothing.here' });",
-            "private_tool_not_found",
-            "Private Tool was not found",
-            "private_tool_not_found",
-        ),
-    ] {
-        outcome(&scope, &scope.owner, add(path, source)).await;
-        let run = scope
-            .start(
-                &scope.owner,
-                tool_call("", &format!("coral.private.{path}()")),
-            )
-            .await;
-        assert_eq!(
-            final_value(&scope.terminal(&scope.owner, &run).await),
-            json!({ "code": caller_code, "message": caller_message }),
-            "{path}"
-        );
-        let outer = invocation_details(&scope, &scope.owner, &run)
-            .await
-            .into_iter()
-            .find(|detail| detail.summary.call_path == format!("coral.private.{path}"))
-            .expect("the call is an Invocation");
-        assert!(
-            matches!(
-                &outer.outcome,
-                Some(crate::InvocationOutcome::CoralFailure { code, .. }) if code == recorded_code
-            ),
-            "{path}: {:?}",
-            outer.outcome
-        );
-    }
-}
+    let runs_before = ps.fixture.runs.count_runs().await.unwrap();
 
-// Catches: an old root (`coral.workspace`, `coral.functions`, or
-// `saveFunction` on `coral`) that admission lets through, in a Program or in
-// a stored Private Tool's source, so the Program fails only when it calls
-// it; or a refused admission that creates a Run.
-#[tokio::test]
-async fn old_roots_fail_at_admission_in_a_program_and_in_a_stored_tool() {
-    let (scope, _index) = authoring_scope("user:functions-old-roots").await;
-    let module = private_tool_module(&scope);
-    for (path, body) in [
-        ("old.workspace", "coral.workspace.search({ query: 'x' })"),
+    // --- 1.13: Legacy roots refused in Programs & stored tools ---
+    for (source, expected_prefix) in [
         (
-            "old.functions",
-            "coral.functions.people.greet({ name: 'Ada' })",
-        ),
-    ] {
-        // Coral never rewrites a stored source, so one saved before the old
-        // roots went can still name them.
-        module
-            .save(
-                &coral_tools::PrivateToolChangeContext::new(
-                    scope.owner.clone(),
-                    coral_db::UnixNanos::new(60),
-                    coral_workspace::TraceId::current_or_new(),
-                ),
-                &scope.workspace_id,
-                coral_tools::PrivateToolSave::new(
-                    coral_tools::PrivateToolPath::parse(path).unwrap(),
-                    coral_tools::AuthoredToolDescription::parse("Call an old root").unwrap(),
-                    coral_tools::AuthoredToolSource::parse(&format!(
-                        "export default async () => {body};"
-                    ))
-                    .unwrap(),
-                ),
-            )
-            .await
-            .unwrap();
-    }
-    for (source, refusal) in [
-        (
-            "return await coral.workspace.search({ query: 'x' });",
+            "return await coral.workspace.search({});",
             "Program:1:14: coral.workspace.search names no Tool that you can call.",
         ),
         (
-            "return await coral.saveFunction({ path: 'a' });",
+            "return await coral.saveFunction({});",
             "Program:1:14: coral.saveFunction names no Tool that you can call.",
         ),
         (
-            "return await coral.functions.people.greet({ name: 'Ada' });",
+            "return await coral.functions.people.greet({});",
             "Program:1:14: coral.functions.people.greet names no Tool that you can call.",
         ),
         (
@@ -918,644 +639,1044 @@ async fn old_roots_fail_at_admission_in_a_program_and_in_a_stored_tool() {
             "Private Tool coral.private.old.functions:1:28: coral.functions.people.greet names no Tool that you can call.",
         ),
     ] {
-        let before = scope.fixture.runs.count_runs().await.unwrap();
-        let refused = scope
-            .fixture
-            .runs
-            .start(&scope.owner, &scope.workspace_id, submission(source))
-            .await;
+        let message = ps.assert_admission_refused(&owner, source).await;
         assert!(
-            matches!(&refused, Err(crate::Error::ProgramAdmission(message)) if message.starts_with(refusal)),
-            "{source}: {:?}",
-            refused.err()
-        );
-        assert_eq!(
-            scope.fixture.runs.count_runs().await.unwrap(),
-            before,
-            "{source}"
+            message.starts_with(expected_prefix),
+            "{source}: expected prefix {expected_prefix:?}, got {message:?}"
         );
     }
+
+    // --- 1.14: Nearest suggestion and fallback suggestion ---
+    assert_eq!(
+        ps.assert_admission_refused(&owner, "return await coral.private.people.personGreet();")
+            .await,
+        "Program:1:14: coral.private.people.personGreet names no Tool that you can call. Nearest: coral.private.people.greetPerson."
+    );
+    assert_eq!(
+        ps.assert_admission_refused(&owner, "return await coral.private.nobody.here();")
+            .await,
+        "Program:1:14: coral.private.nobody.here names no Tool that you can call. Find one with coral.search."
+    );
+    assert_eq!(
+        ps.fixture.runs.count_runs().await.unwrap(),
+        runs_before,
+        "refused admissions must create no Runs"
+    );
+
+    // --- 1.5: Run ending during save compilation commits nothing ---
+    let mut ps_timeout = ps;
+    ps_timeout
+        .fixture
+        .runs
+        .set_invocation_observer(Arc::new(RunEndsAfterPreparation {
+            clock: ps_timeout.fixture.clock.clone(),
+        }));
+    ps_timeout.fixture.serve().await;
+    let run = ps_timeout
+        .start(
+            &owner,
+            "function greet() { return 'late'; }\n\
+             return await coral.addCustomTool({ path: 'people.greet', description: 'Greet', source: greet });",
+        )
+        .await;
+    assert_eq!(
+        ps_timeout.terminal(&owner, &run).await.state(),
+        RunState::TimedOut
+    );
+    ps_timeout
+        .assert_admission_refused(&owner, "return await coral.private.people.greet();")
+        .await;
 }
 
-// Catches: a call to a Private Tool the caller does not have refused with
-// other words than any path that names no Tool, or without the caller's own
-// nearest Private Tools to call instead.
-#[tokio::test]
-async fn a_missing_private_tool_is_refused_like_any_unknown_path_with_its_nearest_tools() {
-    let (scope, _index) = authoring_scope("user:functions-missing").await;
-    outcome(
-        &scope,
-        &scope.owner,
-        author(
-            "addCustomTool",
-            "people.greetPerson",
-            "const saved = async ({ name }: { name: string }): Promise<string> => `hello ${name}`;",
-            "",
-        ),
-    )
-    .await;
-    for (source, refusal) in [
-        (
-            "return await coral.private.people.personGreet({ name: 'Ada' });",
-            "Program:1:14: coral.private.people.personGreet names no Tool that you can call. \
-             Nearest: coral.private.people.greetPerson.",
-        ),
-        (
-            "return await coral.private.nobody.here();",
-            "Program:1:14: coral.private.nobody.here names no Tool that you can call. \
-             Find one with coral.search.",
-        ),
-    ] {
-        let refused = scope
-            .fixture
-            .runs
-            .start(&scope.owner, &scope.workspace_id, submission(source))
-            .await;
-        assert!(
-            matches!(&refused, Err(crate::Error::ProgramAdmission(message)) if message == refusal),
-            "{source}: {:?}",
-            refused.err()
-        );
-    }
-}
-
-/// A tool whose body makes one call of its own, so a row for that call
-/// shows the body ran.
-const CALLING_SOURCE: &str =
-    "const saved = async ({ name }: { name: string }): Promise<string> => {
-    await coral.listProviders();
-    return `hello ${name}`;
-};";
-
-/// Who authors and calls the tool in a policy row.
-#[derive(Debug, Clone, Copy)]
-enum Author {
-    Owner,
-    Agent,
-}
-
-/// What an Owner does after the save, before the call.
-#[derive(Debug, Clone, Copy)]
-enum Gate {
-    Nothing,
-    /// An Owner's rule on the Private Tool.
-    Rule(ToolAccessState),
-    /// An Owner's rule on the Private Tool, then its author, an Owner, is
-    /// made a Member by another Owner.
-    RuleThenDemote(ToolAccessState),
-    /// An Owner's rule on the call the body makes.
-    InnerRule(ToolAccessState),
-    DisableProvider,
-}
-
-/// One row: who authors the tool, the policy its save declares, the
-/// Owner's gate, the decision on an approval the call waits for, and the
-/// call's outcome: its value or its Tool Error's code.
-struct PolicyRow {
-    author: Author,
-    declared: Option<&'static str>,
-    gate: Gate,
-    decision: Option<crate::approval::ApprovalDecision>,
-    outcome: Value,
-}
-
-// Catches: a Private Tool whose declared default, or an Owner's rule over
-// it, does not decide its call; a rule that still decides it once its
-// author is a Member; a call its body makes that does not follow its own
-// rule; a disabled Private Provider that leaves a Private Tool callable; an
-// outer call that needs approval whose body runs before the decision, or at
-// all once declined; an Agent's call that its Owner cannot approve; or a
-// call that waits on approval while the action queue or its Run's required
-// actions leave its request out.
+// 1.7 & 1.10: Create-only, replace-only, revision conflicts, lifecycle events,
+// and Private Tools authoring other Private Tools.
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
-    reason = "one table covers each source of a Private Tool's policy"
+    reason = "verifies revision/conflict lifecycle sequence and meta-authoring on one warm fixture"
 )]
-async fn a_private_tool_call_follows_its_declared_default_owner_rules_and_the_private_provider() {
-    use crate::approval::ApprovalDecision::{Approve, Decline};
-    use Gate::{DisableProvider, InnerRule, Nothing, Rule, RuleThenDemote};
-    let hello = || json!("hello Ada");
-    let code = |code: &str| json!({ "code": code });
-    let rows = [
-        PolicyRow {
-            author: Author::Owner,
-            declared: None,
-            gate: Nothing,
-            decision: None,
-            outcome: hello(),
-        },
-        PolicyRow {
-            author: Author::Owner,
-            declared: Some("enabled"),
-            gate: Nothing,
-            decision: None,
-            outcome: hello(),
-        },
-        PolicyRow {
-            author: Author::Owner,
-            declared: Some("disabled"),
-            gate: Nothing,
-            decision: None,
-            outcome: code("tool_disabled"),
-        },
-        PolicyRow {
-            author: Author::Owner,
-            declared: Some("approval_required"),
-            gate: Nothing,
-            decision: Some(Approve),
-            outcome: hello(),
-        },
-        PolicyRow {
-            author: Author::Owner,
-            declared: Some("approval_required"),
-            gate: Nothing,
-            decision: Some(Decline),
-            outcome: code("approval_declined"),
-        },
-        PolicyRow {
-            author: Author::Owner,
-            declared: Some("approval_required"),
-            gate: Rule(ToolAccessState::Enabled),
-            decision: None,
-            outcome: hello(),
-        },
-        PolicyRow {
-            author: Author::Owner,
-            declared: None,
-            gate: RuleThenDemote(ToolAccessState::Disabled),
-            decision: None,
-            outcome: hello(),
-        },
-        PolicyRow {
-            author: Author::Owner,
-            declared: Some("approval_required"),
-            gate: RuleThenDemote(ToolAccessState::Enabled),
-            decision: Some(Approve),
-            outcome: hello(),
-        },
-        PolicyRow {
-            author: Author::Owner,
-            declared: None,
-            gate: InnerRule(ToolAccessState::Disabled),
-            decision: None,
-            outcome: code("tool_disabled"),
-        },
-        PolicyRow {
-            author: Author::Owner,
-            declared: None,
-            gate: DisableProvider,
-            decision: None,
-            outcome: code("provider_unavailable"),
-        },
-        PolicyRow {
-            author: Author::Agent,
-            declared: Some("approval_required"),
-            gate: Nothing,
-            decision: Some(Approve),
-            outcome: hello(),
-        },
-    ];
-    for (index, row) in rows.into_iter().enumerate() {
-        let label = format!(
-            "row {index}: {:?} {:?} {:?}",
-            row.author, row.declared, row.gate
-        );
-        let (scope, _index) = authoring_scope(&format!("user:private-policy-{index}")).await;
-        let author = match row.author {
-            Author::Owner => scope.owner.clone(),
-            Author::Agent => {
-                registered_agent(&scope.fixture.workspaces, &scope.owner, &scope.workspace_id).await
-            }
-        };
-        let policy = row
-            .declared
-            .map_or_else(String::new, |policy| format!(", policy: {}", json!(policy)));
-        let saved = outcome(
-            &scope,
-            &author,
-            author_with("addCustomTool", CALLING_SOURCE, &policy),
+async fn revisions_conflicts_lifecycle_events_and_nested_authoring() {
+    let ps = PrivateScope::new("user:pt-rev-meta").await;
+    let owner = ps.owner.clone();
+
+    // --- 1.10: Create-only, replace-only, revision conflicts, lifecycle events ---
+    let (_, seq) = ps
+        .run(
+            &owner,
+            r"
+            function v1({ name }: { name: string }) { return `v1:${name}`; }
+            function v2({ name }: { name: string }) { return `v2:${name}`; }
+            function v3({ name }: { name: string }) { return `v3:${name}`; }
+            const catchErr = async (fn: () => Promise<unknown>) => {
+                try {
+                    await fn();
+                    return { ok: true };
+                } catch (e) {
+                    if (!(e instanceof coral.ToolError)) throw e;
+                    return { code: e.code, message: e.message };
+                }
+            };
+            const created = await coral.addCustomTool({ path: 'people.greet', description: 'v1', source: v1 });
+            const dupAdd = await catchErr(() => coral.addCustomTool({ path: 'people.greet', description: 'dup', source: v2 }));
+            const missingUpdate = await catchErr(() => coral.updateCustomTool({ path: 'people.missing', description: 'm', source: v2 }));
+            const conflictUpdate = await catchErr(() => coral.updateCustomTool({ path: 'people.greet', description: 'c', source: v2, expectedRevision: 2 }));
+            const missingRemove = await catchErr(() => coral.removeCustomTool({ path: 'people.missing' }));
+            const rev2 = await coral.updateCustomTool({ path: 'people.greet', description: 'v2', source: v2, expectedRevision: 1 });
+            const rev3 = await coral.updateCustomTool({ path: 'people.greet', description: 'v3', source: v3 });
+            return { created, dupAdd, missingUpdate, conflictUpdate, missingRemove, rev2, rev3 };
+            ",
         )
         .await;
-        assert!(
-            saved.pointer("/data/revision").is_some(),
-            "{label}: {saved}"
-        );
-        match row.gate {
-            Nothing => {}
-            Rule(state) | RuleThenDemote(state) => {
-                let tool = private_tool_module(&scope)
-                    .get(
-                        &author,
-                        &scope.workspace_id,
-                        &PrivateToolPath::parse("people.greet").unwrap(),
-                    )
-                    .await
-                    .unwrap();
-                scope
-                    .fixture
-                    .policies
-                    .set_access_state(
-                        &change(scope.owner_user(), 13, '4'),
-                        ToolPolicyTarget::new(
-                            scope.workspace_id.clone(),
-                            private_provider(&scope).await.id().clone(),
-                            tool.id().tool_key(),
-                        ),
-                        state,
-                    )
-                    .await
-                    .expect("set the Owner's rule");
-                if matches!(row.gate, RuleThenDemote(_)) {
-                    demote_the_owner(&scope, index).await;
-                }
-            }
-            InnerRule(state) => scope.set_access_to("coral.listProviders", state).await,
-            DisableProvider => disable_private_provider(&scope).await,
-        }
 
-        let run = scope.start(&author, greet_or_code()).await;
-        if let Some(decision) = row.decision {
-            let approver = reader(&scope, &author);
-            let approvals = scope.fixture.approvals();
-            let request = wait_for_approval(&approvals, approver, &scope.workspace_id, &run).await;
-            // The approver can decide it: the Invocation keeps the default
-            // the linked revision declared.
-            assert!(request.actionable, "{label}");
-            // The action queue and the Run's required actions select the
-            // request by the same decision.
-            let expected = crate::RequiredActionRequest::InvocationApproval(request.id.clone());
-            let queue = scope
-                .fixture
-                .runs
-                .required_actions(approver, Some(&scope.workspace_id), None, 10)
-                .await
-                .expect("read the action queue");
-            assert_eq!(
-                queue
-                    .actions
-                    .iter()
-                    .map(|queued| &queued.action.request)
-                    .collect::<Vec<_>>(),
-                [&expected],
-                "{label}"
-            );
-            let observed = scope
-                .fixture
-                .runs
-                .observe(approver, &scope.workspace_id, &run, &immediate(None, 100))
-                .await
-                .expect("observe the Run");
-            assert_eq!(
-                observed
-                    .required_actions()
-                    .iter()
-                    .map(|action| &action.request)
-                    .collect::<Vec<_>>(),
-                [&expected],
-                "{label}"
-            );
-            // The call waits on its decision with its body not yet run.
-            let paths = |rows: Vec<InvocationRow>| {
-                rows.into_iter()
-                    .map(|row| row.call_path)
-                    .collect::<Vec<_>>()
-            };
-            assert_eq!(
-                paths(
-                    scope
-                        .fixture
-                        .invocation_rows(&scope.workspace_id, &run)
-                        .await
-                ),
-                ["coral.private.people.greet"],
-                "{label}"
-            );
-            approvals
-                .decide(
-                    approver,
-                    &scope.workspace_id,
-                    &request.id,
-                    decision,
-                    None,
-                    &TraceId::parse(&"d".repeat(32)).unwrap(),
-                )
-                .await
-                .expect("decide the call");
-        }
-        let value = final_value(&scope.terminal(&author, &run).await);
-        let found = value
-            .get("code")
-            .map_or_else(|| value.clone(), |code| json!({ "code": code }));
-        assert_eq!(found, row.outcome, "{label}: {value}");
-        // The body ran, and made its own call, only when the call ran. A
-        // disabled Provider admits no call, as for any Provider.
-        let mut called: Vec<_> = scope
-            .fixture
-            .invocation_rows(&scope.workspace_id, &run)
-            .await
-            .into_iter()
-            .map(|row| row.call_path)
-            .collect();
-        called.sort();
-        let expected = match (row.gate, row.outcome == hello()) {
-            (DisableProvider, _) => Vec::new(),
-            (InnerRule(_), _) | (_, true) => {
-                vec!["coral.listProviders", "coral.private.people.greet"]
+    assert_eq!(
+        seq.pointer("/created/data/call_path"),
+        Some(&json!("coral.private.people.greet"))
+    );
+    assert_eq!(seq.pointer("/created/data/revision"), Some(&json!(1)));
+    assert_eq!(
+        seq.get("dupAdd"),
+        Some(&json!({
+            "code": "private_tool_exists",
+            "message": "A Private Tool already exists at `path`: coral.private.people.greet is one of your tools; change it with coral.updateCustomTool, or choose another path",
+        }))
+    );
+    assert_eq!(
+        seq.get("missingUpdate"),
+        Some(&json!({
+            "code": "private_tool_not_found",
+            "message": "Private Tool was not found",
+        }))
+    );
+    assert_eq!(
+        seq.get("conflictUpdate"),
+        Some(&json!({
+            "code": "private_tool_revision_conflict",
+            "message": "Private Tool changed since the expected revision at `expectedRevision`: the current revision is 1",
+        }))
+    );
+    assert_eq!(
+        seq.get("missingRemove"),
+        Some(&json!({
+            "code": "private_tool_not_found",
+            "message": "Private Tool was not found",
+        }))
+    );
+    assert_eq!(seq.pointer("/rev2/data/revision"), Some(&json!(2)));
+    assert_eq!(seq.pointer("/rev3/data/revision"), Some(&json!(3)));
+
+    let (_, after) = ps
+        .run(
+            &owner,
+            "const greeted = await coral.private.people.greet({ name: 'Ada' });\n\
+             const removed = await coral.removeCustomTool({ path: 'people.greet' });\n\
+             return { greeted, removed };",
+        )
+        .await;
+    assert_eq!(after.get("greeted"), Some(&json!("v3:Ada")));
+    assert_eq!(
+        after.pointer("/removed/data/call_path"),
+        Some(&json!("coral.private.people.greet"))
+    );
+    ps.assert_admission_refused(
+        &owner,
+        "return await coral.private.people.greet({ name: 'Ada' });",
+    )
+    .await;
+
+    let actions: Vec<_> = ps
+        .private_tools
+        .list_lifecycle_events(&owner, &ps.workspace_id)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| e.action())
+        .collect();
+    assert_eq!(
+        actions,
+        vec![
+            PrivateToolLifecycleAction::Created,
+            PrivateToolLifecycleAction::Replaced,
+            PrivateToolLifecycleAction::Replaced,
+            PrivateToolLifecycleAction::Deleted,
+        ]
+    );
+
+    // --- 1.7: Private Tools authoring other Private Tools ---
+    let (_, diags) = ps
+        .run(
+            &owner,
+            r"
+            function greet({ name }: { name: string }) {
+                return `nested ${name}`;
             }
-            (_, false) => vec!["coral.private.people.greet"],
-        };
-        assert_eq!(called, expected, "{label}");
-    }
+            async function saver() {
+                return await coral.addCustomTool({
+                    path: 'people.greet',
+                    description: 'Nested greet',
+                    source: greet,
+                });
+            }
+            async function remover() {
+                return await coral.removeCustomTool({ path: 'people.greet' });
+            }
+            const s = await coral.addCustomTool({ path: 'meta.save', description: 'Save tool', source: saver });
+            const r = await coral.addCustomTool({ path: 'meta.remove', description: 'Remove tool', source: remover });
+            return [s.data.diagnostics, r.data.diagnostics];
+            ",
+        )
+        .await;
+    assert_eq!(diags, json!([[], []]));
+
+    ps.assert_admission_refused(
+        &owner,
+        "return await coral.private.people.greet({ name: 'Ada' });",
+    )
+    .await;
+
+    let (_, saved) = ps
+        .run(&owner, "return await coral.private.meta.save();")
+        .await;
+    assert_eq!(
+        saved.pointer("/data/call_path"),
+        Some(&json!("coral.private.people.greet"))
+    );
+
+    let (_, step) = ps
+        .run(
+            &owner,
+            "const greeted = await coral.private.people.greet({ name: 'Ada' });\n\
+             const removed = await coral.private.meta.remove();\n\
+             return { greeted, removed };",
+        )
+        .await;
+    assert_eq!(step.get("greeted"), Some(&json!("nested Ada")));
+    assert_eq!(
+        step.pointer("/removed/data/call_path"),
+        Some(&json!("coral.private.people.greet"))
+    );
+    ps.assert_admission_refused(
+        &owner,
+        "return await coral.private.people.greet({ name: 'Ada' });",
+    )
+    .await;
 }
 
-// Catches: a `coral.removeCustomTool` that leaves its Private Tool's exact rule
-// among the Workspace's rules or takes another Tool's, a refused one that
-// takes a rule, or one that commits although its rule removal failed.
+// 1.8: Unwired PrivateTools module fails addCustomTool and removeCustomTool with tool_unavailable.
 #[tokio::test]
-async fn removing_a_tool_removes_its_exact_rule_and_no_other() {
-    let (scope, _index) = authoring_scope("user:remove-rule").await;
-    let functions = private_tool_module(&scope);
-    let provider = private_provider(&scope).await.id().clone();
-    let mut keys = Vec::new();
-    for path in ["people.greet", "people.part"] {
-        let saved = outcome(&scope, &scope.owner, add(path, SOURCE)).await;
-        assert!(saved.pointer("/data/revision").is_some(), "{path}: {saved}");
-        let tool = functions
-            .get(
-                &scope.owner,
-                &scope.workspace_id,
-                &PrivateToolPath::parse(path).unwrap(),
-            )
+async fn unwired_private_tools_module_returns_tool_unavailable() {
+    let scope = AdminScope::new("user:pt-unwired").await;
+    let out = scope
+        .outcome(submission(
+            r"
+            function greet() { return 'hi'; }
+            let addCode = null;
+            try {
+                await coral.addCustomTool({ path: 'people.greet', description: 'Greet', source: greet });
+            } catch (e) {
+                if (!(e instanceof coral.ToolError)) throw e;
+                addCode = e.code;
+            }
+            let removeCode = null;
+            try {
+                await coral.removeCustomTool({ path: 'people.greet' });
+            } catch (e) {
+                if (!(e instanceof coral.ToolError)) throw e;
+                removeCode = e.code;
+            }
+            return { addCode, removeCode };
+            ",
+        ))
+        .await;
+    assert_eq!(
+        out,
+        json!({ "addCode": "tool_unavailable", "removeCode": "tool_unavailable" })
+    );
+}
+
+// 1.9, 1.11, 1.12: Root paths on `coral`, invocation contract (async Promise,
+// JSON copy isolation, raw return value), and runtime failure / ToolError propagation.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies root paths, invocation contract, and all 5 runtime failure modes on one warm fixture"
+)]
+async fn root_paths_invocation_contract_and_runtime_error_propagation() {
+    let ps = PrivateScope::new("user:pt-contract-errors").await;
+    let owner = ps.owner.clone();
+
+    // Save tools for 1.9, 1.11, and 1.12 directly.
+    ps.save_direct(
+        &owner,
+        &ps.workspace_id,
+        "people.greet",
+        "Greet a person",
+        "export default function greet({ name }: { name: string }) { return `hello ${name}`; }",
+        None,
+    )
+    .await;
+    ps.save_direct(
+        &owner,
+        &ps.workspace_id,
+        "people.mutate",
+        "Mutate copy",
+        "export default function mutate(input: { values: Array<number | undefined> }) {\n\
+            input.values.push(4);\n\
+            return { seen: input.values, out: [1, undefined, 3] };\n\
+        }",
+        None,
+    )
+    .await;
+    let failure_tools = [
+        (
+            "fail.err",
+            "export default function f() { throw new Error('boom'); }",
+            "tool_failed",
+            "boom",
+        ),
+        (
+            "fail.text",
+            "export default function f() { throw 'plain text'; }",
+            "tool_failed",
+            "plain text",
+        ),
+        (
+            "fail.bigint",
+            "export default function f(): unknown { return 10n as unknown; }",
+            "invalid_tool_result",
+            "Tool result is not a JSON value at `result`: it is a bigint; use a number or a string",
+        ),
+        (
+            "fail.large",
+            "export default function f() { return 'x'.repeat(20_000_000); }",
+            "upstream_result_too_large",
+            "Tool result exceeds its limit",
+        ),
+        (
+            "fail.nested",
+            "export default async function f() { return await coral.removeCustomTool({ path: 'nothing.here' }); }",
+            "private_tool_not_found",
+            "Private Tool was not found",
+        ),
+    ];
+    for (path, source, _, _) in &failure_tools {
+        ps.save_direct(&owner, &ps.workspace_id, path, "Fails", source, None)
+            .await;
+    }
+    ps.index.reconcile().await;
+
+    // --- 1.11: Invocation contract (isolated 1-Invocation Run) ---
+    let (contract_run, contract_out) = ps
+        .run(
+            &owner,
+            "const values = [1, undefined, 2];\n\
+             const pending = coral.private.people.mutate({ values });\n\
+             const isPromise = pending instanceof Promise;\n\
+             const result = await pending;\n\
+             const callerIsolated = values.length === 3 && values[0] === 1 && values[1] === undefined && values[2] === 2;\n\
+             return { isPromise, callerIsolated, result };",
+        )
+        .await;
+    assert_eq!(contract_out.get("isPromise"), Some(&json!(true)));
+    assert_eq!(contract_out.get("callerIsolated"), Some(&json!(true)));
+    let expected_raw = json!({ "seen": [1, null, 2, 4], "out": [1, null, 3] });
+    assert_eq!(contract_out.get("result"), Some(&expected_raw));
+
+    let contract_rows = ps
+        .fixture
+        .invocation_rows(&ps.workspace_id, &contract_run)
+        .await;
+    let [contract_row] = contract_rows.as_slice() else {
+        panic!("expected 1 Invocation row, got {contract_rows:?}");
+    };
+    let contract_detail = ps
+        .fixture
+        .runs
+        .inspect_invocation(&owner, &ps.workspace_id, &contract_row.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        contract_detail.summary.call_path,
+        "coral.private.people.mutate"
+    );
+    assert_eq!(contract_detail.arguments, json!({ "values": [1, null, 2] }));
+    assert_eq!(
+        contract_detail.outcome,
+        Some(crate::InvocationOutcome::UpstreamOutcome(expected_raw))
+    );
+
+    // --- 1.9 & 1.12: Root paths + all 5 runtime failure modes in one Run ---
+    let mut js = String::from(
+        "const greeted = await coral.private.people.greet({ name: 'Ada' });\n\
+         const described = await coral.search({ paths: ['coral.search', 'coral.private.people.greet'] });\n\
+         const errors = [];\n",
+    );
+    for (path, _, _, _) in &failure_tools {
+        writeln!(
+            js,
+            "try {{ await coral.private.{path}(); errors.push({{ ok: true }}); }} \
+             catch (e) {{ if (!(e instanceof coral.ToolError)) throw e; errors.push({{ code: e.code, message: e.message }}); }}"
+        )
+        .unwrap();
+    }
+    js.push_str(
+        "return { greeted, paths: described.data.descriptions.map((d: { call_path: string }) => d.call_path), errors };",
+    );
+
+    let (err_run, out) = ps.run(&owner, &js).await;
+    assert_eq!(out.get("greeted"), Some(&json!("hello Ada")));
+    assert_eq!(
+        out.get("paths"),
+        Some(&json!(["coral.search", "coral.private.people.greet"]))
+    );
+    let errors = out.get("errors").and_then(Value::as_array).unwrap();
+    assert_eq!(errors.len(), failure_tools.len());
+
+    let fail_rows: Vec<_> = ps
+        .fixture
+        .invocation_rows(&ps.workspace_id, &err_run)
+        .await
+        .into_iter()
+        .filter(|row| row.parent_id.is_none() && row.call_path.starts_with("coral.private.fail."))
+        .collect();
+    assert_eq!(fail_rows.len(), failure_tools.len());
+
+    for ((path, _, expected_code, expected_message), (actual, row)) in
+        failure_tools.iter().zip(errors.iter().zip(&fail_rows))
+    {
+        assert_eq!(
+            actual,
+            &json!({ "code": expected_code, "message": expected_message }),
+            "{path}"
+        );
+        let detail = ps
+            .fixture
+            .runs
+            .inspect_invocation(&owner, &ps.workspace_id, &row.id)
             .await
             .unwrap();
-        keys.push(tool.id().tool_key());
+        assert!(
+            matches!(
+                detail.outcome,
+                Some(crate::InvocationOutcome::CoralFailure { ref code, .. })
+                    if code == expected_code
+            ),
+            "{path}: outer Invocation outcome: {:?}",
+            detail.outcome
+        );
     }
-    scope
+}
+
+const GREET_CALLING_LIST_PROVIDERS: &str = "export default async function greet({ name }: { name: string }) {\n\
+    await coral.listProviders();\n\
+    return `hello ${name}`;\n\
+}";
+
+const CALL_GREET_CATCHING: &str = "try {\n\
+    return await coral.private.people.greet({ name: 'Ada' });\n\
+} catch (e) {\n\
+    if (!(e instanceof coral.ToolError)) throw e;\n\
+    return e.code;\n\
+}";
+
+async fn assert_pending_approval_visible(
+    ps: &PrivateScope,
+    approver: &AuthenticatedPrincipal,
+    caller: &AuthenticatedPrincipal,
+    run: &crate::RunId,
+) -> crate::approval::ApprovalRequest {
+    let approvals = ps.fixture.approvals();
+    let request = wait_for_approval(&approvals, approver, &ps.workspace_id, run).await;
+    assert!(request.actionable, "approval request must be actionable");
+
+    let queue = ps
         .fixture
-        .policies
-        .set_access_states(
-            &change(scope.owner_user(), 13, '4'),
-            keys.iter()
-                .map(|key| {
-                    (
-                        ToolPolicyTarget::new(
-                            scope.workspace_id.clone(),
-                            provider.clone(),
-                            key.clone(),
-                        ),
-                        ToolAccessState::Disabled,
-                    )
-                })
-                .collect(),
+        .runs
+        .required_actions(approver, Some(&ps.workspace_id), None, 10)
+        .await
+        .unwrap();
+    assert!(
+        queue.actions.iter().any(|a| {
+            a.action.request == crate::RequiredActionRequest::InvocationApproval(request.id.clone())
+        }),
+        "approval request must appear in required_actions queue"
+    );
+
+    let observed = ps
+        .fixture
+        .runs
+        .observe(caller, &ps.workspace_id, run, &immediate(None, 100))
+        .await
+        .unwrap();
+    assert!(
+        observed.required_actions().iter().any(|a| {
+            a.request == crate::RequiredActionRequest::InvocationApproval(request.id.clone())
+        }),
+        "approval request must appear in observe().required_actions()"
+    );
+    assert_eq!(
+        ps.invocation_paths(run).await,
+        vec!["coral.private.people.greet"],
+        "body must not run while waiting for approval"
+    );
+    request
+}
+
+// 1.15 (part 1): Policy resolution matrix — Owner declared defaults, approval approve/decline,
+// Owner exact rule overrides, inner Tool policy, and Private Provider kill switch (cases 1-6, 9, 10).
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies cases 1-6, 9, and 10 of the Private Tool policy resolution matrix on one warm engine"
+)]
+async fn private_tool_policy_matrix_owner_rules_and_kill_switch() {
+    let ps = PrivateScope::new("user:pt-policy-owner").await;
+    let owner = ps.owner.clone();
+    let owner_user = ps.owner_user();
+    let ws = ps.workspace_id.clone();
+    let both = vec!["coral.listProviders", "coral.private.people.greet"];
+    let outer_only = vec!["coral.private.people.greet"];
+
+    let save_greet = async |default_access: Option<ToolAccessState>| {
+        ps.save_direct(
+            &owner,
+            &ws,
+            "people.greet",
+            "Greet",
+            GREET_CALLING_LIST_PROVIDERS,
+            default_access,
         )
         .await
-        .expect("set the Owner's rules");
-    // Whether an exact rule names each Tool: with no policy facts a Tool
-    // defaults to `approval_required`, so only its rule disables it.
-    let ruled = async || {
-        let mut transaction = scope.fixture.database.begin_read_snapshot().await.unwrap();
-        let rules =
-            coral_policy::exact_tool_rules_in_transaction(&mut transaction, &scope.workspace_id)
-                .await
-                .unwrap();
-        transaction.rollback().await.unwrap();
-        keys.iter()
-            .map(|key| {
-                rules.access_state(&provider, key, coral_catalog::ToolPolicyFacts::default())
-                    == ToolAccessState::Disabled
-            })
-            .collect::<Vec<_>>()
     };
-    assert_eq!(ruled().await, [true, true]);
 
-    // An Owner's rule refuses the remove of the ruled Tool itself.
-    scope
-        .set_access_to("coral.removeCustomTool", ToolAccessState::Disabled)
+    // Case 1: Owner, no declared policy, no gate -> succeeds, both invocations.
+    save_greet(None).await;
+    let (run, val) = ps.run(&owner, CALL_GREET_CATCHING).await;
+    assert_eq!(val, json!("hello Ada"));
+    assert_eq!(ps.invocation_paths(&run).await, both);
+
+    // Case 2: Owner, declared "enabled", no gate -> succeeds, both invocations.
+    save_greet(Some(ToolAccessState::Enabled)).await;
+    let (run, val) = ps.run(&owner, CALL_GREET_CATCHING).await;
+    assert_eq!(val, json!("hello Ada"));
+    assert_eq!(ps.invocation_paths(&run).await, both);
+
+    // Case 3: Owner, declared "disabled", no gate -> tool_disabled, outer only.
+    save_greet(Some(ToolAccessState::Disabled)).await;
+    let (run, val) = ps.run(&owner, CALL_GREET_CATCHING).await;
+    assert_eq!(val, json!("tool_disabled"));
+    assert_eq!(ps.invocation_paths(&run).await, outer_only);
+
+    // Case 4: Owner, declared "approval_required", approved.
+    save_greet(Some(ToolAccessState::ApprovalRequired)).await;
+    let run = ps.start(&owner, CALL_GREET_CATCHING).await;
+    let req = assert_pending_approval_visible(&ps, &owner, &owner, &run).await;
+    ps.fixture
+        .approvals()
+        .decide(
+            &owner,
+            &ws,
+            &req.id,
+            ApprovalDecision::Approve,
+            None,
+            &TraceId::parse(&"1".repeat(32)).unwrap(),
+        )
+        .await
+        .unwrap();
+    let val = final_value(&ps.terminal(&owner, &run).await);
+    assert_eq!(val, json!("hello Ada"));
+    assert_eq!(ps.invocation_paths(&run).await, both);
+
+    // Case 5: Owner, declared "approval_required", declined.
+    let run = ps.start(&owner, CALL_GREET_CATCHING).await;
+    let req = assert_pending_approval_visible(&ps, &owner, &owner, &run).await;
+    ps.fixture
+        .approvals()
+        .decide(
+            &owner,
+            &ws,
+            &req.id,
+            ApprovalDecision::Decline,
+            None,
+            &TraceId::parse(&"2".repeat(32)).unwrap(),
+        )
+        .await
+        .unwrap();
+    let val = final_value(&ps.terminal(&owner, &run).await);
+    assert_eq!(val, json!("approval_declined"));
+    assert_eq!(ps.invocation_paths(&run).await, outer_only);
+
+    // Case 6: Owner, declared "approval_required", Owner exact rule Enabled -> overrides default.
+    let tool = save_greet(Some(ToolAccessState::ApprovalRequired)).await;
+    let target = ps.private_policy_target(&tool).await;
+    ps.fixture
+        .policies
+        .set_access_state(
+            &change(owner_user.clone(), 60, '6'),
+            target,
+            ToolAccessState::Enabled,
+        )
+        .await
+        .unwrap();
+    let (run, val) = ps.run(&owner, CALL_GREET_CATCHING).await;
+    assert_eq!(val, json!("hello Ada"));
+    assert_eq!(ps.invocation_paths(&run).await, both);
+    assert_eq!(
+        ps.fixture
+            .approvals()
+            .list_for_run(&owner, &ws, &run)
+            .await
+            .unwrap(),
+        [] as [crate::approval::ApprovalRequest; 0]
+    );
+
+    // Case 9: Owner, no declared policy, inner call coral.listProviders disabled -> tool_disabled, both.
+    save_greet(None).await;
+    ps.set_builtin_access("listProviders", ToolAccessState::Disabled)
         .await;
-    let refused = outcome(&scope, &scope.owner, remove("people.greet")).await;
-    assert_eq!(
-        refused.get("code"),
-        Some(&json!("tool_disabled")),
-        "{refused}"
-    );
-    assert_eq!(
-        ruled().await,
-        [true, true],
-        "a refused remove takes no rule"
-    );
-    scope
-        .set_access_to("coral.removeCustomTool", ToolAccessState::Enabled)
+    let (run, val) = ps.run(&owner, CALL_GREET_CATCHING).await;
+    assert_eq!(val, json!("tool_disabled"));
+    assert_eq!(ps.invocation_paths(&run).await, both);
+
+    // Case 10: Owner, Private Provider disabled (kill switch) -> provider_unavailable, NO invocations.
+    ps.set_builtin_access("listProviders", ToolAccessState::Enabled)
         .await;
-
-    // While the rule delete fails, the remove fails with it and keeps its
-    // Tool: the remove below still finds the Tool.
-    let table = "tool_access_rules";
-    let database = &scope.fixture.test_database;
-    database.fail_deletes(table, true).await.unwrap();
-    let run = scope.start(&scope.owner, remove("people.greet")).await;
-    let failed = scope.terminal(&scope.owner, &run).await;
-    assert!(
-        matches!(
-            failed.terminal_outcome(),
-            Some(RunTerminalOutcome::Interrupted)
-        ),
-        "{failed:?}"
-    );
-    assert_eq!(ruled().await, [true, true], "a failed remove takes no rule");
-    database.fail_deletes(table, false).await.unwrap();
-
-    let removed = outcome(&scope, &scope.owner, remove("people.greet")).await;
-    assert_eq!(
-        removed.pointer("/data/call_path"),
-        Some(&json!("coral.private.people.greet")),
-        "{removed}"
-    );
-    assert_eq!(ruled().await, [false, true]);
-}
-
-/// The Workspace's Private Provider, in any state.
-async fn private_provider(scope: &AdminScope) -> coral_provider::Provider {
-    let mut transaction = scope.fixture.database.begin().await.unwrap();
-    let private = coral_provider::authored_tool_provider_in_transaction(
-        &mut transaction,
-        &scope.workspace_id,
-        coral_catalog::AuthoredToolKind::Private,
-    )
-    .await
-    .unwrap()
-    .expect("the Private Provider");
-    transaction.rollback().await.unwrap();
-    private
-}
-
-/// The Owner disables the Workspace's Private Provider.
-async fn disable_private_provider(scope: &AdminScope) {
-    let private = private_provider(scope).await;
-    scope
-        .fixture
+    let private_provider = ps.private_provider().await;
+    ps.fixture
         .providers
         .disable_provider(
-            &change(scope.owner_user(), 17, '8'),
-            &scope.workspace_id,
-            private.id(),
-            &private.if_match(),
+            &change(owner_user, 70, '7'),
+            &ws,
+            private_provider.id(),
+            &IfMatch::any(),
         )
         .await
-        .expect("disable the Private Provider");
+        .unwrap();
+    let (run, val) = ps.run(&owner, CALL_GREET_CATCHING).await;
+    assert_eq!(val, json!("provider_unavailable"));
+    assert_eq!(ps.invocation_paths(&run).await, [] as [String; 0]);
 }
 
-/// Makes `scope`'s Owner a Member: another Owner, added for it, changes
-/// the role, since a Workspace keeps one Owner.
-async fn demote_the_owner(scope: &AdminScope, index: usize) {
-    let second = member(scope, &format!("user:private-policy-{index}-second")).await;
-    let second = second.authenticated_user().unwrap().clone();
-    let workspaces = &scope.fixture.workspaces;
-    workspaces
-        .set_membership(
-            &change(scope.owner_user(), 15, '6'),
-            &scope.workspace_id,
-            &second,
-            WorkspaceRole::Owner,
+// 1.15 (part 2): Policy resolution matrix — Owner demotion to Member (cases 7 & 8)
+// and Agent declared approval_required approved by Owner (case 11).
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies cases 7, 8, and 11 of the Private Tool policy matrix on one warm fixture"
+)]
+async fn private_tool_policy_matrix_demotion_and_agent_approval() {
+    let ps = PrivateScope::new("user:pt-policy-demote").await;
+    let owner = ps.owner.clone();
+    let owner_user = ps.owner_user();
+    let ws = ps.workspace_id.clone();
+    let both = vec!["coral.listProviders", "coral.private.people.greet"];
+
+    // Case 11: Agent, declared "approval_required" -> Owner approves it.
+    ps.save_direct(
+        &ps.agent,
+        &ws,
+        "people.greet",
+        "Agent greet",
+        GREET_CALLING_LIST_PROVIDERS,
+        Some(ToolAccessState::ApprovalRequired),
+    )
+    .await;
+    let agent_run = ps.start(&ps.agent, CALL_GREET_CATCHING).await;
+    let req = assert_pending_approval_visible(&ps, &owner, &ps.agent, &agent_run).await;
+    ps.fixture
+        .approvals()
+        .decide(
+            &owner,
+            &ws,
+            &req.id,
+            ApprovalDecision::Approve,
+            None,
+            &TraceId::parse(&"3".repeat(32)).unwrap(),
         )
         .await
-        .expect("make a second Owner");
-    workspaces
+        .unwrap();
+    let val = final_value(&ps.terminal(&ps.agent, &agent_run).await);
+    assert_eq!(val, json!("hello Ada"));
+    assert_eq!(ps.invocation_paths(&agent_run).await, both);
+
+    let second_owner = ps
+        .fixture
+        .workspace_user(
+            &ws,
+            &owner_user,
+            "user:pt-second-owner",
+            WorkspaceRole::Owner,
+        )
+        .await;
+
+    // Case 7: Owner, no declared policy, Owner exact rule Disabled, then demoted to Member
+    // -> Owner rule no longer governs a Member's Private Tool, falls back to Enabled.
+    let tool = ps
+        .save_direct(
+            &owner,
+            &ws,
+            "people.greet",
+            "Owner greet",
+            GREET_CALLING_LIST_PROVIDERS,
+            None,
+        )
+        .await;
+    let target = ps.private_policy_target(&tool).await;
+    ps.fixture
+        .policies
+        .set_access_state(
+            &change(owner_user.clone(), 60, '6'),
+            target,
+            ToolAccessState::Disabled,
+        )
+        .await
+        .unwrap();
+    ps.fixture
+        .workspaces
         .set_membership(
-            &change(second, 16, '7'),
-            &scope.workspace_id,
-            &scope.owner_user(),
+            &change(second_owner.clone(), 61, '6'),
+            &ws,
+            &owner_user,
             WorkspaceRole::Member,
         )
         .await
-        .expect("make the first Owner a Member");
+        .unwrap();
+    let (run, val) = ps.run(&owner, CALL_GREET_CATCHING).await;
+    assert_eq!(val, json!("hello Ada"));
+    assert_eq!(ps.invocation_paths(&run).await, both);
+
+    // Case 8: declared "approval_required", Owner exact rule Enabled, then demoted to Member
+    // -> falls back to declared "approval_required", waits & succeeds after Approve.
+    ps.fixture
+        .workspaces
+        .set_membership(
+            &change(second_owner.clone(), 62, '6'),
+            &ws,
+            &owner_user,
+            WorkspaceRole::Owner,
+        )
+        .await
+        .unwrap();
+    let tool = ps
+        .save_direct(
+            &owner,
+            &ws,
+            "people.greet",
+            "Owner greet",
+            GREET_CALLING_LIST_PROVIDERS,
+            Some(ToolAccessState::ApprovalRequired),
+        )
+        .await;
+    let target = ps.private_policy_target(&tool).await;
+    ps.fixture
+        .policies
+        .set_access_state(
+            &change(owner_user.clone(), 63, '6'),
+            target,
+            ToolAccessState::Enabled,
+        )
+        .await
+        .unwrap();
+    ps.fixture
+        .workspaces
+        .set_membership(
+            &change(second_owner, 64, '6'),
+            &ws,
+            &owner_user,
+            WorkspaceRole::Member,
+        )
+        .await
+        .unwrap();
+    let run = ps.start(&owner, CALL_GREET_CATCHING).await;
+    let req = assert_pending_approval_visible(&ps, &owner, &owner, &run).await;
+    ps.fixture
+        .approvals()
+        .decide(
+            &owner,
+            &ws,
+            &req.id,
+            ApprovalDecision::Approve,
+            None,
+            &TraceId::parse(&"4".repeat(32)).unwrap(),
+        )
+        .await
+        .unwrap();
+    let val = final_value(&ps.terminal(&owner, &run).await);
+    assert_eq!(val, json!("hello Ada"));
+    assert_eq!(ps.invocation_paths(&run).await, both);
 }
 
-/// `coral.addCustomTool` or `coral.updateCustomTool` saving `saved` from
-/// `declarations` at `people.greet`, with `extra` fields after `source`.
-fn author_with(verb: &str, declarations: &str, extra: &str) -> RunSubmission {
-    author(verb, "people.greet", declarations, extra)
-}
-
-/// Calls `people.greet` and returns its value, or its Tool Error's code
-/// and message.
-fn greet_or_code() -> RunSubmission {
-    tool_call("", "coral.private.people.greet({ name: 'Ada' })")
-}
-
-/// One row of [`calls_inside_a_body_follow_their_own_policy_and_the_kill_switch`]:
-/// the policy `people.inner` declares, whether the Owner disables the
-/// Private Provider while the body waits on its first call, the outcome's
-/// code, and the Call Paths the Run records.
-struct NestedRow {
-    inner_declared: &'static str,
-    disable_mid_body: bool,
-    code: &'static str,
-    called: &'static [&'static str],
-}
-
-// Catches: a nested Private Tool call that its own declared default does
-// not decide, or a Private Provider disabled while a body runs that leaves
-// the body's next Private Tool call to run.
+// 1.16: Removal cleans up exact policy rules atomically.
 #[tokio::test]
-async fn calls_inside_a_body_follow_their_own_policy_and_the_kill_switch() {
-    let rows = [
-        NestedRow {
-            inner_declared: "disabled",
-            disable_mid_body: false,
-            code: "tool_disabled",
-            called: &[
-                "coral.listProviders",
-                "coral.private.people.greet",
-                "coral.private.people.inner",
-            ],
-        },
-        NestedRow {
-            inner_declared: "enabled",
-            disable_mid_body: true,
-            code: "provider_unavailable",
-            called: &["coral.listProviders", "coral.private.people.greet"],
-        },
-    ];
-    for (index, row) in rows.into_iter().enumerate() {
-        let (scope, _index) = authoring_scope(&format!("user:private-nested-{index}")).await;
-        let inner = outcome(
-            &scope,
-            &scope.owner,
-            author(
-                "addCustomTool",
-                "people.inner",
-                "const saved = async ({ name }: { name: string }): Promise<string> => `inner ${name}`;",
-                &format!(", policy: {}", json!(row.inner_declared)),
-            ),
-        )
-        .await;
-        assert!(inner.pointer("/data/revision").is_some(), "{inner}");
-        let greet = outcome(
-            &scope,
-            &scope.owner,
-            author_with(
-                "addCustomTool",
-                "const saved = async ({ name }: { name: string }): Promise<string> => {
-                    await coral.listProviders();
-                    return await coral.private.people.inner({ name });
-                };",
-                "",
-            ),
-        )
-        .await;
-        assert!(greet.pointer("/data/revision").is_some(), "{greet}");
-        if row.disable_mid_body {
-            scope
-                .set_access_to("coral.listProviders", ToolAccessState::ApprovalRequired)
-                .await;
-        }
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies disabled removal, rolled-back DB fault, and atomic rule cleanup on one warm fixture"
+)]
+async fn removal_cleans_up_exact_policy_rules_atomically() {
+    let ps = PrivateScope::new("user:pt-cleanup").await;
+    let owner = ps.owner.clone();
+    let owner_user = ps.owner_user();
+    let ws = ps.workspace_id.clone();
 
-        let run = scope.start(&scope.owner, greet_or_code()).await;
-        if row.disable_mid_body {
-            let approvals = scope.fixture.approvals();
-            let request =
-                wait_for_approval(&approvals, &scope.owner, &scope.workspace_id, &run).await;
-            disable_private_provider(&scope).await;
-            approvals
-                .decide(
-                    &scope.owner,
-                    &scope.workspace_id,
-                    &request.id,
-                    crate::approval::ApprovalDecision::Approve,
-                    None,
-                    &TraceId::parse(&"d".repeat(32)).unwrap(),
-                )
-                .await
-                .expect("approve the body's first call");
-        }
-        let value = final_value(&scope.terminal(&scope.owner, &run).await);
-        assert_eq!(
-            value.get("code"),
-            Some(&json!(row.code)),
-            "row {index}: {value}"
-        );
-        let rows = scope
-            .fixture
-            .invocation_rows(&scope.workspace_id, &run)
-            .await;
-        let greet_id = rows
-            .iter()
-            .find(|row| row.call_path == "coral.private.people.greet")
-            .map(|row| row.id.clone());
-        // Each call the body made is a child of the call it ran for.
-        for child in rows
-            .iter()
-            .filter(|row| row.call_path != "coral.private.people.greet")
-        {
-            assert_eq!(
-                child.parent_id, greet_id,
-                "row {index}: {}",
-                child.call_path
-            );
-        }
-        let mut called: Vec<_> = rows.iter().map(|row| row.call_path.as_str()).collect();
-        called.sort_unstable();
-        assert_eq!(called, row.called, "row {index}");
+    let greet = ps
+        .save_direct(
+            &owner,
+            &ws,
+            "people.greet",
+            "Greet",
+            "export default function greet() { return 'hi'; }",
+            None,
+        )
+        .await;
+    let part = ps
+        .save_direct(
+            &owner,
+            &ws,
+            "people.part",
+            "Part",
+            "export default function part() { return 'bye'; }",
+            None,
+        )
+        .await;
+
+    let greet_target = ps.private_policy_target(&greet).await;
+    let part_target = ps.private_policy_target(&part).await;
+    for target in [&greet_target, &part_target] {
+        ps.fixture
+            .policies
+            .set_access_state(
+                &change(owner_user.clone(), 55, '5'),
+                target.clone(),
+                ToolAccessState::Disabled,
+            )
+            .await
+            .unwrap();
     }
+
+    let is_explicit_disabled = async |target: &ToolPolicyTarget| {
+        let decision = ps
+            .fixture
+            .policies
+            .decision(&owner_user, target)
+            .await
+            .unwrap();
+        decision.is_explicit() && decision.access_state() == ToolAccessState::Disabled
+    };
+
+    let remove_program = "try {\n\
+        return await coral.removeCustomTool({ path: 'people.greet' });\n\
+    } catch (e) {\n\
+        if (!(e instanceof coral.ToolError)) throw e;\n\
+        return e.code;\n\
+    }";
+
+    // 1. Disabled removeCustomTool fails with tool_disabled and keeps both rules.
+    ps.set_builtin_access("removeCustomTool", ToolAccessState::Disabled)
+        .await;
+    let (_, denied) = ps.run(&owner, remove_program).await;
+    assert_eq!(denied, json!("tool_disabled"));
+    assert!(is_explicit_disabled(&greet_target).await);
+    assert!(is_explicit_disabled(&part_target).await);
+
+    // 2. Database delete fault on tool_access_rules interrupts the Run and rolls back both Tool and rules.
+    ps.set_builtin_access("removeCustomTool", ToolAccessState::Enabled)
+        .await;
+    ps.fixture
+        .test_database
+        .fail_deletes("tool_access_rules", true)
+        .await
+        .unwrap();
+    let failed_run = ps.start(&owner, remove_program).await;
+    let terminal = ps.terminal(&owner, &failed_run).await;
+    assert!(
+        matches!(
+            terminal.terminal_outcome(),
+            Some(RunTerminalOutcome::Interrupted)
+        ),
+        "expected Interrupted when tool_access_rules delete fails, got {terminal:?}"
+    );
+    ps.fixture
+        .test_database
+        .fail_deletes("tool_access_rules", false)
+        .await
+        .unwrap();
+    assert!(
+        ps.private_tools
+            .get(
+                &owner,
+                &ws,
+                &PrivateToolPath::parse("people.greet").unwrap()
+            )
+            .await
+            .is_ok(),
+        "Tool must remain intact after rolled-back delete"
+    );
+    assert!(is_explicit_disabled(&greet_target).await);
+    assert!(is_explicit_disabled(&part_target).await);
+
+    // 3. Once deletes succeed, removing people.greet deletes its exact rule and preserves people.part's rule.
+    let (_, removed) = ps.run(&owner, remove_program).await;
+    assert_eq!(
+        removed.pointer("/data/call_path"),
+        Some(&json!("coral.private.people.greet"))
+    );
+    let remaining_keys: Vec<(String,)> = ps
+        .fixture
+        .database
+        .fetch_all(
+            Query::select()
+                .column(Alias::new("tool_key"))
+                .from(Alias::new("tool_access_rules"))
+                .and_where(Expr::col(Alias::new("workspace_id")).eq(ws.to_string()))
+                .and_where(
+                    Expr::col(Alias::new("provider_id")).eq(ps
+                        .private_provider()
+                        .await
+                        .id()
+                        .to_string()),
+                )
+                .to_owned(),
+        )
+        .await
+        .unwrap();
+    let remaining_keys: Vec<&str> = remaining_keys.iter().map(|(k,)| k.as_str()).collect();
+    assert!(
+        !remaining_keys.contains(&greet.id().tool_key().as_str()),
+        "people.greet's exact rule must be removed: {remaining_keys:?}"
+    );
+    assert!(
+        remaining_keys.contains(&part.id().tool_key().as_str()),
+        "people.part's exact rule must remain intact: {remaining_keys:?}"
+    );
+    assert!(
+        is_explicit_disabled(&part_target).await,
+        "people.part's exact rule must remain intact via policy decision"
+    );
+}
+
+// 1.17: Nested Private Tool calls — own policy, mid-body kill switch, and parent-child attribution.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies nested tool policy, mid-body kill switch, and parent-child attribution on one warm fixture"
+)]
+async fn nested_private_tool_calls_own_policy_mid_body_kill_switch_and_parent_attribution() {
+    let ps = PrivateScope::new("user:pt-nested").await;
+    let owner = ps.owner.clone();
+    let owner_user = ps.owner_user();
+    let ws = ps.workspace_id.clone();
+
+    ps.save_direct(
+        &owner,
+        &ws,
+        "people.inner",
+        "Inner tool",
+        "export default function inner() { return 'inner'; }",
+        Some(ToolAccessState::Disabled),
+    )
+    .await;
+    ps.save_direct(
+        &owner,
+        &ws,
+        "people.greet",
+        "Outer tool",
+        "export default async function greet() {\n\
+            await coral.listProviders();\n\
+            return await coral.private.people.inner();\n\
+        }",
+        None,
+    )
+    .await;
+
+    let call_outer = "try {\n\
+        return await coral.private.people.greet();\n\
+    } catch (e) {\n\
+        if (!(e instanceof coral.ToolError)) throw e;\n\
+        return e.code;\n\
+    }";
+
+    // Case 1: people.inner declared "disabled" -> tool_disabled, 3 invocations, both children parented to greet.
+    let (run1, val1) = ps.run(&owner, call_outer).await;
+    assert_eq!(val1, json!("tool_disabled"));
+    assert_eq!(
+        ps.invocation_paths(&run1).await,
+        vec![
+            "coral.listProviders",
+            "coral.private.people.greet",
+            "coral.private.people.inner",
+        ]
+    );
+    let rows1 = ps.fixture.invocation_rows(&ws, &run1).await;
+    let greet_id1 = rows1
+        .iter()
+        .find(|r| r.call_path == "coral.private.people.greet")
+        .unwrap()
+        .id
+        .clone();
+    for child_path in ["coral.listProviders", "coral.private.people.inner"] {
+        let child = rows1.iter().find(|r| r.call_path == child_path).unwrap();
+        assert_eq!(
+            child.parent_id.as_ref(),
+            Some(&greet_id1),
+            "{child_path} must have parent_id == greet_id"
+        );
+    }
+
+    // Case 2: people.inner declared "enabled", coral.listProviders requires approval;
+    // while waiting on listProviders's approval, Owner disables Private Provider, then approves listProviders
+    // -> people.inner refused with provider_unavailable; recorded invocations are [listProviders, greet] with parent_id == greet_id.
+    ps.save_direct(
+        &owner,
+        &ws,
+        "people.inner",
+        "Inner tool",
+        "export default function inner() { return 'inner'; }",
+        Some(ToolAccessState::Enabled),
+    )
+    .await;
+    ps.set_builtin_access("listProviders", ToolAccessState::ApprovalRequired)
+        .await;
+
+    let run2 = ps.start(&owner, call_outer).await;
+    let req = wait_for_approval(&ps.fixture.approvals(), &owner, &ws, &run2).await;
+    let private_provider = ps.private_provider().await;
+    ps.fixture
+        .providers
+        .disable_provider(
+            &change(owner_user, 80, '8'),
+            &ws,
+            private_provider.id(),
+            &IfMatch::any(),
+        )
+        .await
+        .unwrap();
+    ps.fixture
+        .approvals()
+        .decide(
+            &owner,
+            &ws,
+            &req.id,
+            ApprovalDecision::Approve,
+            None,
+            &TraceId::parse(&"9".repeat(32)).unwrap(),
+        )
+        .await
+        .unwrap();
+    let val2 = final_value(&ps.terminal(&owner, &run2).await);
+    assert_eq!(val2, json!("provider_unavailable"));
+    assert_eq!(
+        ps.invocation_paths(&run2).await,
+        vec!["coral.listProviders", "coral.private.people.greet"]
+    );
+    let rows2 = ps.fixture.invocation_rows(&ws, &run2).await;
+    let greet_id2 = rows2
+        .iter()
+        .find(|r| r.call_path == "coral.private.people.greet")
+        .unwrap()
+        .id
+        .clone();
+    let list_row = rows2
+        .iter()
+        .find(|r| r.call_path == "coral.listProviders")
+        .unwrap();
+    assert_eq!(list_row.parent_id.as_ref(), Some(&greet_id2));
 }

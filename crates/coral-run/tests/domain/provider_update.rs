@@ -1,615 +1,1028 @@
-//! `coral.updateProvider` changes an Owner-created Provider through
-//! an Update Setup, as Reef's update page does. The call returns Reef's update
-//! page, where a person reviews and publishes the change. A rename alone keeps
-//! the Generation, as Reef's settings page does.
+//! `coral.updateProvider`: updating Providers in place (rename) or through
+//! Reef's Update Setup review page, preserving omitted fields and policies,
+//! rejecting invalid inputs cleanly, and handling concurrent renames and
+//! mid-flight cancellation.
 use super::provider_setup::{
-    AdminScope, DOCUMENT, HeldDocument, PRIVATE_DOCUMENT, document_server, document_source,
-    fetches, final_value, url_source, workflow, workspace_call,
+    AdminScope, DOCUMENT, PRIVATE_DOCUMENT, document_server, document_source, fetches, final_value,
+    linked_setup, url_source, workflow, workspace_call,
 };
 use super::*;
+use coral_provider::{ProviderDisplayName, ProviderRenamer};
+use serde_json::{Value, json};
+use std::fmt::Write as _;
+use tokio::sync::Notify;
 
-/// A Program that calls `updateProvider` with exactly `arguments` and returns
-/// its Tool Result, or the failure it catches.
-fn update_provider(arguments: &serde_json::Value) -> RunSubmission {
-    workspace_call("updateProvider", &arguments.to_string())
-}
+const WITH_ALERTS: &str = r#"{"openapi":"3.1.0","info":{"title":"Weather","version":"1"},"security":[],"servers":[{"url":"https://weather.example"}],"paths":{"/forecast":{"get":{"operationId":"getForecast","responses":{"200":{"description":"OK"}}}},"/alerts":{"get":{"operationId":"getAlerts","responses":{"200":{"description":"OK"}}}}}}"#;
 
-/// Runs a Built-in Tool and returns its result, or the failure it catches.
-async fn call(scope: &AdminScope, tool: &str, arguments: &serde_json::Value) -> serde_json::Value {
-    scope
-        .outcome(workspace_call(tool, &arguments.to_string()))
-        .await
-}
+const BROKEN_FORECAST: &str = r#"{"openapi":"3.1.0","info":{"title":"Weather","version":"1"},"security":[],"servers":[{"url":"https://weather.example"}],"paths":{"/forecast":{"get":{"operationId":"getForecast","parameters":[{"name":"city","in":"query","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"OK"}}}}}}"#;
 
-/// What `getProvider` returns for `namespace`.
-async fn saved(scope: &AdminScope, namespace: &str) -> serde_json::Value {
-    call(
-        scope,
-        "getProvider",
-        &serde_json::json!({ "namespace": namespace }),
-    )
-    .await
-}
-
-/// The Publications completed since `before` was read.
-async fn publications_since(
-    scope: &AdminScope,
-    before: &[coral_provider::AdministrativeLifecycleEvent],
-) -> Vec<coral_provider::AdministrativeLifecycleEvent> {
-    scope
-        .lifecycle_events()
-        .await
-        .into_iter()
-        .filter(|event| {
-            !before.contains(event)
-                && event.action() == coral_provider::LifecycleAction::PublicationCompleted
-        })
-        .collect()
-}
-
-// Catches: an update that resets a field the call omits, or that loses a kept
-// Tool's Call Path or Tool Access State once the person publishes it.
-#[tokio::test]
-async fn a_published_change_keeps_what_the_call_omits() {
-    let scope = AdminScope::new("user:update-provider").await;
-    scope.publish_weather().await;
-    let forecast = "coral.providers.weather.getForecast";
-    scope
-        .set_access_to(forecast, ToolAccessState::Disabled)
-        .await;
-    let before = saved(&scope, "weather").await;
-
-    let run = scope
-        .start(
-            &scope.owner,
-            update_provider(&serde_json::json!({
-                "namespace": "weather",
-                "displayName": "Forecasts",
-                "requestHeaders": { "x-trace": "on" },
-            })),
-        )
-        .await;
-    scope.approve(&scope.owner, &run).await;
-    let result = final_value(&scope.terminal(&scope.owner, &run).await);
-    scope.person_publishes_update(&result).await;
-
-    let mut expected = before;
-    *expected.pointer_mut("/data/displayName").unwrap() = serde_json::json!("Forecasts");
-    *expected.pointer_mut("/data/requestHeaders").unwrap() = serde_json::json!({ "x-trace": "on" });
-    assert_eq!(saved(&scope, "weather").await, expected);
-    // The kept Tool keeps its Call Path, so it resolves, and its policy.
-    let decision = scope
-        .fixture
-        .policies
-        .decision(&scope.owner_user(), &scope.policy_target(forecast).await)
-        .await
-        .unwrap();
-    assert_eq!(decision.access_state(), ToolAccessState::Disabled);
-}
-
-/// The Weather document with a second Tool, `getAlerts`.
-const WITH_ALERTS: &str = r#"{"openapi":"3.1.0","info":{"title":"Weather","version":"2"},"security":[],"servers":[{"url":"https://weather.example"}],"paths":{"/forecast":{"get":{"operationId":"getForecast","responses":{"200":{"description":"OK"}}}},"/alerts":{"get":{"operationId":"getAlerts","responses":{"200":{"description":"OK"}}}}}}"#;
-/// [`WITH_ALERTS`] with no responses for `getForecast`, which cannot run then.
-const BROKEN_FORECAST: &str = r#"{"openapi":"3.1.0","info":{"title":"Weather","version":"2"},"security":[],"servers":[{"url":"https://weather.example"}],"paths":{"/forecast":{"get":{"operationId":"getForecast"}},"/alerts":{"get":{"operationId":"getAlerts","responses":{"200":{"description":"OK"}}}}}}"#;
-
-fn openapi_document(document: &str) -> serde_json::Value {
-    serde_json::json!({ "kind": "openapi_document", "document": document })
-}
-
-/// An Owner whose Programs call addProvider and updateProvider without
-/// approval, so each test reads the call's own outcome.
-async fn unattended(user: &str) -> AdminScope {
-    let scope = AdminScope::new(user).await;
-    for tool in ["addProvider", "updateProvider"] {
-        scope
-            .set_access_to(&format!("coral.{tool}"), ToolAccessState::Enabled)
-            .await;
-    }
-    scope
-}
-
-/// Creates the credential-free `weather` Provider from `source`: a Program
-/// adds it and a person publishes it.
-async fn create_weather(scope: &AdminScope, source: serde_json::Value) -> coral_provider::Provider {
-    let created = call(
-        scope,
-        "addProvider",
-        &serde_json::json!({ "namespace": "weather", "source": source, "credentialRoute": "none" }),
-    )
-    .await;
-    scope.person_publishes(&created).await;
-    scope.weather().await.expect("the weather Provider")
-}
-
-// Catches: a call that changes only the display name opening an Update Setup
-// or publishing a new Generation, where Reef's settings page renames in place.
-#[tokio::test]
-async fn a_rename_alone_keeps_the_generation() {
-    let scope = unattended("user:update-rename").await;
-    create_weather(&scope, document_source()).await;
-    let before_setups = scope.created_setups().await;
-    let before = scope.lifecycle_events().await;
-    let mut expected = saved(&scope, "weather").await;
-
-    // An Update Setup trims the name it confirms, so a rename does too.
-    let result = call(
-        &scope,
-        "updateProvider",
-        &serde_json::json!({ "namespace": "weather", "displayName": " Forecasts " }),
-    )
-    .await;
-
-    assert_eq!(
-        result.pointer("/data/status"),
-        Some(&serde_json::json!("published")),
-        "{result}"
-    );
-    assert_eq!(
-        result.pointer("/data/displayName"),
-        Some(&serde_json::json!("Forecasts"))
-    );
-    *expected.pointer_mut("/data/displayName").unwrap() = serde_json::json!("Forecasts");
-    assert_eq!(saved(&scope, "weather").await, expected);
-    assert_eq!(
-        scope.setups_created_since(&before_setups).await,
-        [] as [coral_provider::ProviderSetupId; 0]
-    );
-    assert_eq!(
-        publications_since(&scope, &before).await,
-        [] as [coral_provider::AdministrativeLifecycleEvent; 0]
-    );
-}
-
-// Catches: a refresh that reads a URL other than the one saved when the call
-// runs.
-#[tokio::test]
-async fn refresh_reads_the_source_url_saved_when_the_call_runs() {
-    let scope = unattended("user:update-refresh").await;
-    let first = document_server(DOCUMENT).await;
-    let second = document_server(WITH_ALERTS).await;
-    create_weather(&scope, url_source(&first)).await;
-    let replaced = call(
-        &scope,
-        "updateProvider",
-        &serde_json::json!({ "namespace": "weather", "source": url_source(&second) }),
-    )
-    .await;
-    scope.person_publishes_update(&replaced).await;
-    assert_eq!(
-        saved(&scope, "weather").await.pointer("/data/source"),
-        Some(&url_source(&second))
-    );
-
-    let (first_before, second_before) = (fetches(&first).await, fetches(&second).await);
-    let refreshed = call(
-        &scope,
-        "updateProvider",
-        &serde_json::json!({ "namespace": "weather", "refresh": true }),
-    )
-    .await;
-    scope.person_publishes_update(&refreshed).await;
-    assert_eq!(
-        (fetches(&first).await, fetches(&second).await),
-        (first_before, second_before + 1),
-        "the refresh reads the saved URL, and only it"
-    );
-}
-
-/// How a test arranges the `weather` Provider before the call.
-#[derive(Debug, Clone, Copy)]
-enum Saved {
-    /// Created from the credential-free Weather document.
-    Document,
-    /// Created from the document with `getAlerts`.
-    WithAlerts,
-    /// Published by the Owner from the document that takes a bearer token,
-    /// which each caller gives. A Program cannot publish a Provider that
-    /// needs a sign-in.
-    PerCaller,
-}
-
-// Catches: Coral publishing a change no person reviewed, even one that keeps
-// every Tool and the route, or a link that confirms the change for the person,
-// opens another task than Reef starts for the same change, or loses the route
-// the Program asked for.
-#[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one table checks the page each change opens"
-)]
-async fn every_change_but_a_rename_returns_the_update_page() {
-    let confidential = serde_json::json!({
+fn confidential_oauth() -> Value {
+    json!({
         "method": "oauth_authorization_code",
         "authorization_url": "https://weather.example/authorize",
         "token_url": "https://weather.example/token",
         "scopes": ["read"],
-        "client": { "client_id": "weather-app", "authentication": "client_secret_post" },
-    });
-    // Each link opens Reef's update page on `task`, followed by `then`.
-    for (arranged, changes, task, then) in [
-        // A change that keeps the route, the contract and every Tool.
-        (
-            Saved::Document,
-            serde_json::json!({ "requestHeaders": { "x-trace": "on" } }),
-            "configuration",
-            "",
-        ),
-        // A source that only adds a Tool.
-        (
-            Saved::Document,
-            serde_json::json!({ "source": openapi_document(WITH_ALERTS) }),
-            "refresh",
-            "",
-        ),
-        // The route the Provider has.
-        (
-            Saved::Document,
-            serde_json::json!({ "credentialRoute": "none" }),
-            "accounts",
-            "&account=none",
-        ),
-        (
-            Saved::WithAlerts,
-            serde_json::json!({ "source": document_source() }),
-            "refresh",
-            "",
-        ),
-        // A source that keeps a Tool Programs call now, but breaks it.
-        (
-            Saved::Document,
-            serde_json::json!({ "source": openapi_document(BROKEN_FORECAST) }),
-            "refresh",
-            "",
-        ),
-        // A way to sign in, on a route that sends no credential.
-        (
-            Saved::Document,
-            serde_json::json!({ "authentication": { "method": "bearer" } }),
-            "configuration",
-            "",
-        ),
-        // A new read that breaks access opens on the configuration it keeps.
-        (
-            Saved::Document,
-            serde_json::json!({
-                "source": openapi_document(PRIVATE_DOCUMENT),
-                "authentication": { "method": "bearer" },
-                "credentialRoute": "fixed",
-            }),
-            "refresh",
-            "&configure=1&account=fixed",
-        ),
-        // Only the person enters the application's secret.
-        (
-            Saved::Document,
-            serde_json::json!({ "authentication": confidential, "credentialRoute": "caller" }),
-            "configuration",
-            "&account=caller",
-        ),
-        // A shared account needs a person to connect it.
-        (
-            Saved::PerCaller,
-            serde_json::json!({ "credentialRoute": "fixed" }),
-            "accounts",
-            "&account=fixed",
-        ),
-    ] {
-        let scope = unattended("user:update-needs-person").await;
-        let provider = match arranged {
-            Saved::Document => create_weather(&scope, document_source()).await,
-            Saved::WithAlerts => create_weather(&scope, openapi_document(WITH_ALERTS)).await,
-            Saved::PerCaller => scope
+        "client": {
+            "client_id": "weather-app",
+            "authentication": "client_secret_basic",
+        },
+    })
+}
+
+fn update_provider_call(arguments: &Value, caught: &str) -> RunSubmission {
+    submission(
+        &"
+        try {
+            return await coral.updateProvider(ARGUMENTS);
+        } catch (error) {
+            if (!(error instanceof coral.ToolError)) throw error;
+            return CAUGHT;
+        }
+    "
+        .replace("CAUGHT", caught)
+        .replace("ARGUMENTS", &arguments.to_string()),
+    )
+}
+
+/// Arranges a Workspace in `scope`'s database with Built-in Provider installed,
+/// optional `coral.updateProvider` enabled, and optionally `weather` published.
+async fn arrange_workspace(
+    scope: &AdminScope,
+    name: &str,
+    enable_update: bool,
+    publish: Option<(&str, CredentialRoute)>,
+) -> (
+    coral_workspace::WorkspaceId,
+    Option<coral_provider::Provider>,
+) {
+    let owner_user = scope.owner_user();
+    let workspace = scope
+        .fixture
+        .workspaces
+        .create(
+            &change(owner_user.clone(), 10, '1'),
+            WorkspaceDisplayName::parse(name).unwrap(),
+        )
+        .await
+        .unwrap()
+        .id()
+        .clone();
+    let mut tx = scope.fixture.database.begin().await.unwrap();
+    scope
+        .fixture
+        .providers
+        .install_coral_defined_in_transaction(
+            &mut tx,
+            &change(owner_user.clone(), 11, '2'),
+            &workspace,
+            coral_provider::CoralDefinedProvider::Builtin,
+        )
+        .await
+        .unwrap()
+        .skip_search();
+    tx.commit().await.unwrap();
+    let builtin = scope
+        .fixture
+        .providers
+        .builtin_provider(&workspace)
+        .await
+        .unwrap()
+        .unwrap();
+    if enable_update {
+        for tool in ["addProvider", "updateProvider"] {
+            scope
                 .fixture
-                .providers
-                .publish_openapi_fixture(
-                    &change(scope.owner_user(), 30, '6'),
-                    &scope.workspace_id,
-                    OpenApiDocument::parse(PRIVATE_DOCUMENT).unwrap(),
-                    "weather",
-                    CredentialRoute::Caller,
+                .policies
+                .set_access_state(
+                    &change(owner_user.clone(), 12, '3'),
+                    ToolPolicyTarget::new(
+                        workspace.clone(),
+                        builtin.clone(),
+                        ToolKey::parse(tool).unwrap(),
+                    ),
+                    ToolAccessState::Enabled,
                 )
                 .await
-                .unwrap(),
-        };
-        let before_setups = scope.created_setups().await;
-        let before = scope.lifecycle_events().await;
-        let saved_before = saved(&scope, "weather").await;
-        let mut arguments = serde_json::json!({ "namespace": "weather" });
-        arguments
-            .as_object_mut()
-            .unwrap()
-            .extend(changes.as_object().unwrap().clone());
-
-        let result = call(&scope, "updateProvider", &arguments).await;
-
-        let created = scope.setups_created_since(&before_setups).await;
-        let [setup] = created.as_slice() else {
-            panic!("{changes}: one Update Setup: {created:?}")
-        };
-        // The link never confirms an incompatible configuration for the person.
-        let url = format!(
-            "{TEST_REEF}/workspaces/{}/providers/{}/update?setup={setup}&task={task}&etag={}{then}",
-            scope.workspace_id,
-            provider.id(),
-            provider.etag(),
-        );
-        assert_eq!(
-            result,
-            serde_json::json!({
-                "data": { "status": "needs_person", "url": url, "namespace": "weather" },
-                "metadata": { "kind": "builtin" },
-            }),
-            "{changes}"
-        );
-        assert!(
-            publications_since(&scope, &before).await.is_empty(),
-            "{changes}: nothing is published"
-        );
-        assert_eq!(saved(&scope, "weather").await, saved_before, "{changes}");
-        // The person finishes the Setup that Coral configured.
-        assert!(
+                .unwrap();
+        }
+    }
+    let provider = if let Some((document, route)) = publish {
+        let setup = scope
+            .fixture
+            .providers
+            .prepare_openapi_fixture(
+                &change(owner_user.clone(), 20, '5'),
+                &workspace,
+                OpenApiDocument::parse(document).unwrap(),
+            )
+            .await
+            .unwrap();
+        Some(
             scope
                 .fixture
                 .providers
-                .get_setup(&scope.owner_user(), &scope.workspace_id, setup)
+                .publish_workspace_provider(
+                    &change(owner_user, 21, '5'),
+                    WorkspaceProviderPublicationRequest::new(
+                        ManagementRequestId::parse(&uuid::Uuid::new_v4().to_string()).unwrap(),
+                        workspace.clone(),
+                        setup.id().clone(),
+                        ProviderNamespace::parse("weather").unwrap(),
+                        route,
+                    ),
+                )
                 .await
                 .unwrap()
-                .state()
-                .is_open(),
-            "{changes}"
-        );
-    }
+                .skip_search()
+                .published_provider()
+                .unwrap()
+                .clone(),
+        )
+    } else {
+        None
+    };
+    (workspace, provider)
 }
 
-// Catches: a rejected update that leaves a Setup open or changes the
-// Provider, or one rejected with a code the Program cannot act on.
+async fn run_in(
+    scope: &AdminScope,
+    workspace: &coral_workspace::WorkspaceId,
+    run: RunSubmission,
+) -> Value {
+    let id = scope
+        .fixture
+        .runs
+        .start(&scope.owner, workspace, run)
+        .await
+        .expect("accept Program")
+        .run_id()
+        .clone();
+    final_value(&wait_for_terminal(&scope.fixture.runs, &scope.owner, workspace, &id).await)
+}
+
+async fn publish_update_in(
+    scope: &AdminScope,
+    workspace: &coral_workspace::WorkspaceId,
+    result: &Value,
+) {
+    let setup = linked_setup(result);
+    let provider = scope
+        .fixture
+        .providers
+        .inspect_provider_configuration(
+            &scope.owner_user(),
+            workspace,
+            &ProviderNamespace::parse("weather").unwrap(),
+        )
+        .await
+        .unwrap()
+        .provider;
+    let revision = scope
+        .fixture
+        .providers
+        .review_setup_configuration(&scope.owner_user(), workspace, &setup)
+        .await
+        .unwrap()
+        .revision;
+    let publication = workflow(&scope.fixture)
+        .regenerate_provider(
+            &change(scope.owner_user(), 21, '5'),
+            &provider.if_match(),
+            ProviderRegenerationRequest::new(
+                ManagementRequestId::parse(&setup.to_string()).unwrap(),
+                workspace.clone(),
+                provider.id().clone(),
+                setup,
+                revision,
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        publication.outcome(),
+        coral_provider::ProviderPublicationOutcome::Succeeded
+    );
+}
+
+// 2.1, 2.2, 2.3: Published change preserves omitted fields & tool policies;
+// rename-only updates in place without Setup or Generation; refresh reads the
+// currently saved source URL.
 #[tokio::test]
-async fn each_rejection_names_its_cause_and_changes_nothing() {
-    let scope = unattended("user:update-rejected").await;
-    create_weather(&scope, document_source()).await;
-    for (arguments, expected) in [
-        (
-            serde_json::json!({ "namespace": "forecasts", "displayName": "Forecasts" }),
-            serde_json::json!({ "code": "provider_not_found", "message": "Provider was not found" }),
-        ),
-        (
-            serde_json::json!({ "namespace": "weather", "refresh": true }),
-            serde_json::json!({
-                "code": "invalid_input",
-                "message": "Tool arguments are invalid at `refresh`: the Provider was read \
-                            from an uploaded document, which Coral cannot read again; send \
-                            `source` with the new document instead",
-            }),
-        ),
-        (
-            // The route must suit the source, as addProvider's must.
-            serde_json::json!({ "namespace": "weather", "credentialRoute": "caller" }),
-            serde_json::json!({
-                "code": "invalid_input",
-                "message": "Tool arguments are invalid at `credentialRoute`: the source \
-                            declares no credential; use `none`, or give `authentication` to say \
-                            how a person signs in",
-            }),
-        ),
-        (
-            // A configuration the source cannot take fails once Coral reads it.
-            serde_json::json!({
-                "namespace": "weather",
-                "servers": { "#/paths/~1missing/servers": { "kind": "custom", "url": "https://weather.example" } },
-            }),
-            serde_json::json!({ "code": "invalid_input" }),
-        ),
-        (
-            // A rename takes the name rule Reef's settings page does.
-            serde_json::json!({ "namespace": "weather", "displayName": " " }),
-            serde_json::json!({
-                "code": "invalid_input",
-                "message": "Tool arguments are invalid at `displayName`: Provider display \
-                            name must be non-blank, contain no control or format characters, \
-                            and be at most 256 bytes",
-            }),
-        ),
-    ] {
-        let before = scope.lifecycle_events().await;
-        let saved_before = saved(&scope, "weather").await;
-        let mut result = call(&scope, "updateProvider", &arguments).await;
-        if expected.get("message").is_none() {
-            result.as_object_mut().unwrap().remove("message");
-        }
-        assert_eq!(result, expected, "{arguments}");
-        scope
-            .assert_denial_changed_nothing(&before, &arguments.to_string())
-            .await;
-        assert_eq!(saved(&scope, "weather").await, saved_before, "{arguments}");
+#[expect(
+    clippy::too_many_lines,
+    reason = "shares one warm V8 engine across the three published updateProvider journeys"
+)]
+async fn update_provider_published_changes_rename_only_and_url_refresh() {
+    let scope = AdminScope::new("user:update-published").await;
+
+    // --- 2.1: Published change preserves omitted fields and kept Tool policies ---
+    scope.publish_weather().await;
+    scope
+        .set_access_to(
+            "coral.providers.weather.getForecast",
+            ToolAccessState::Disabled,
+        )
+        .await;
+    let before = scope
+        .outcome(workspace_call(
+            "getProvider",
+            r#"{ "namespace": "weather" }"#,
+        ))
+        .await;
+    // coral.updateProvider requires approval by default.
+    let run = scope
+        .start(
+            &scope.owner,
+            update_provider_call(
+                &json!({
+                    "namespace": "weather",
+                    "displayName": "Forecasts",
+                    "requestHeaders": { "x-trace": "on" },
+                }),
+                "{ code: error.code, message: error.message }",
+            ),
+        )
+        .await;
+    wait_for_approval(
+        &scope.fixture.approvals(),
+        &scope.owner,
+        &scope.workspace_id,
+        &run,
+    )
+    .await;
+    scope.approve(&scope.owner, &run).await;
+    let result = final_value(&scope.terminal(&scope.owner, &run).await);
+    scope.person_publishes_update(&result).await;
+
+    let after = scope
+        .outcome(workspace_call(
+            "getProvider",
+            r#"{ "namespace": "weather" }"#,
+        ))
+        .await;
+    let mut expected = before;
+    if let Some(data) = expected.get_mut("data").and_then(Value::as_object_mut) {
+        data.insert("displayName".to_owned(), json!("Forecasts"));
+        data.insert("requestHeaders".to_owned(), json!({ "x-trace": "on" }));
     }
+    assert_eq!(after, expected);
+
+    let decision = scope
+        .fixture
+        .policies
+        .decision(
+            &scope.owner_user(),
+            &scope
+                .policy_target("coral.providers.weather.getForecast")
+                .await,
+        )
+        .await
+        .unwrap();
+    assert_eq!(decision.access_state(), ToolAccessState::Disabled);
+    assert!(decision.is_explicit());
+
+    // --- 2.2: Rename-only updates in place without new Setup or Generation ---
+    let (rename_ws, _) = arrange_workspace(
+        &scope,
+        "Rename only",
+        true,
+        Some((DOCUMENT, CredentialRoute::None)),
+    )
+    .await;
+    let events_before = scope
+        .fixture
+        .providers
+        .list_lifecycle_events(&scope.owner_user(), &rename_ws)
+        .await
+        .unwrap();
+    let rename_out = run_in(
+        &scope,
+        &rename_ws,
+        submission(
+            r#"
+            const updated = await coral.updateProvider({
+                namespace: "weather",
+                displayName: " Forecasts ",
+            });
+            const after = await coral.getProvider({ namespace: "weather" });
+            return { updated, after };
+        "#,
+        ),
+    )
+    .await;
+    assert_eq!(
+        rename_out.pointer("/updated/data/status"),
+        Some(&json!("published"))
+    );
+    assert_eq!(
+        rename_out.pointer("/updated/data/displayName"),
+        Some(&json!("Forecasts"))
+    );
+    assert_eq!(
+        rename_out.pointer("/after/data/displayName"),
+        Some(&json!("Forecasts"))
+    );
+    for event in scope
+        .fixture
+        .providers
+        .list_lifecycle_events(&scope.owner_user(), &rename_ws)
+        .await
+        .unwrap()
+    {
+        if !events_before.contains(&event) {
+            assert_ne!(
+                event.action(),
+                coral_provider::LifecycleAction::SetupCreated,
+                "rename-only must create no ProviderSetup"
+            );
+            assert_ne!(
+                event.action(),
+                coral_provider::LifecycleAction::PublicationCompleted,
+                "rename-only must record no PublicationCompleted event"
+            );
+        }
+    }
+
+    // --- 2.3: Refresh reads the currently saved source URL ---
+    let (refresh_ws, _) = arrange_workspace(&scope, "Refresh URL", true, None).await;
+    let first = document_server(DOCUMENT).await;
+    let second = document_server(DOCUMENT).await;
+    let added = run_in(
+        &scope,
+        &refresh_ws,
+        workspace_call(
+            "addProvider",
+            &json!({
+                "namespace": "weather",
+                "source": url_source(&first),
+                "credentialRoute": "none",
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    let added_setup = linked_setup(&added);
+    let added_request = scope
+        .fixture
+        .providers
+        .get_setup(&scope.owner_user(), &refresh_ws, &added_setup)
+        .await
+        .unwrap()
+        .request()
+        .cloned()
+        .unwrap();
+    workflow(&scope.fixture)
+        .publish_workspace_provider(
+            &change(scope.owner_user(), 20, '5'),
+            WorkspaceProviderPublicationRequest::new(
+                ManagementRequestId::parse(&added_setup.to_string()).unwrap(),
+                refresh_ws.clone(),
+                added_setup,
+                added_request.namespace,
+                added_request.route,
+            ),
+        )
+        .await
+        .unwrap()
+        .published_provider()
+        .expect("published Provider");
+
+    let replaced = run_in(
+        &scope,
+        &refresh_ws,
+        update_provider_call(
+            &json!({
+                "namespace": "weather",
+                "source": url_source(&second),
+            }),
+            "error.code",
+        ),
+    )
+    .await;
+    publish_update_in(&scope, &refresh_ws, &replaced).await;
+
+    let first_before = fetches(&first).await;
+    let second_before = fetches(&second).await;
+    let step = run_in(
+        &scope,
+        &refresh_ws,
+        submission(
+            r#"
+            const current = await coral.getProvider({ namespace: "weather" });
+            const refreshed = await coral.updateProvider({ namespace: "weather", refresh: true });
+            return { current, refreshed };
+        "#,
+        ),
+    )
+    .await;
+    assert_eq!(
+        step.pointer("/current/data/source"),
+        Some(&url_source(&second))
+    );
+    publish_update_in(&scope, &refresh_ws, step.get("refreshed").unwrap()).await;
+    assert_eq!(fetches(&second).await, second_before + 1);
+    assert_eq!(fetches(&first).await, first_before);
 }
 
-/// Renames the Provider first, as an Owner racing the call would, then forwards
-/// the rename under the etag that race made stale.
-struct RenamedFirst(coral_administration::ProviderWorkflow);
+// 2.4 & 2.5: Every non-rename change returns the Reef review page without
+// publishing, and rejected updates return actionable codes and change nothing.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies all 9 non-rename review-page URL shapes and all 5 rejection cases on one warm engine"
+)]
+async fn update_provider_review_pages_and_actionable_rejections() {
+    let scope = AdminScope::new("user:update-review-and-reject").await;
+    scope
+        .set_access_to("coral.updateProvider", ToolAccessState::Enabled)
+        .await;
+    let doc_provider = scope.publish_weather().await;
+    let (alerts_ws, alerts_provider) = arrange_workspace(
+        &scope,
+        "With alerts",
+        true,
+        Some((WITH_ALERTS, CredentialRoute::None)),
+    )
+    .await;
+    let alerts_provider = alerts_provider.unwrap();
+    let (caller_ws, caller_provider) = arrange_workspace(
+        &scope,
+        "Per caller",
+        true,
+        Some((PRIVATE_DOCUMENT, CredentialRoute::Caller)),
+    )
+    .await;
+    let caller_provider = caller_provider.unwrap();
+
+    // --- 2.5: Rejected updates return actionable codes and change nothing ---
+    let events_before_reject = scope.lifecycle_events().await;
+    let reject_cases = [
+        json!({ "namespace": "forecasts", "displayName": "Nope" }),
+        json!({ "namespace": "weather", "refresh": true }),
+        json!({ "namespace": "weather", "credentialRoute": "caller" }),
+        json!({
+            "namespace": "weather",
+            "servers": {
+                "#/paths/~1missing/servers": {
+                    "kind": "custom",
+                    "url": "https://other.example",
+                }
+            }
+        }),
+        json!({ "namespace": "weather", "displayName": " " }),
+    ];
+    let mut reject_js = String::from("const out = [];\n");
+    for args in &reject_cases {
+        writeln!(
+            reject_js,
+            "try {{ await coral.updateProvider({args}); out.push({{ ok: true }}); }} \
+             catch (e) {{ if (!(e instanceof coral.ToolError)) throw e; out.push({{ code: e.code, message: e.message }}); }}"
+        )
+        .unwrap();
+    }
+    reject_js.push_str("return out;");
+    let rejected = scope.outcome(submission(&reject_js)).await;
+    let [r0, r1, r2, r3, r4] = rejected.as_array().expect("5 rejection results").as_slice() else {
+        panic!("expected 5 rejection results: {rejected}");
+    };
+    assert_eq!(
+        *r0,
+        json!({
+            "code": "provider_not_found",
+            "message": "Provider was not found",
+        })
+    );
+    assert_eq!(
+        *r1,
+        json!({
+            "code": "invalid_input",
+            "message": "Tool arguments are invalid at `refresh`: the Provider was read from an uploaded document, which Coral cannot read again; send `source` with the new document instead",
+        })
+    );
+    assert_eq!(
+        *r2,
+        json!({
+            "code": "invalid_input",
+            "message": "Tool arguments are invalid at `credentialRoute`: the source declares no credential; use `none`, or give `authentication` to say how a person signs in",
+        })
+    );
+    assert_eq!(r3.get("code"), Some(&json!("invalid_input")));
+    assert_eq!(
+        *r4,
+        json!({
+            "code": "invalid_input",
+            "message": "Tool arguments are invalid at `displayName`: Provider display name must be non-blank, contain no control or format characters, and be at most 256 bytes",
+        })
+    );
+    scope
+        .assert_denial_changed_nothing(&events_before_reject, "rejected updates")
+        .await;
+    let after_reject = scope.weather().await.expect("weather still exists");
+    assert_eq!(after_reject.etag(), doc_provider.etag());
+    assert_eq!(after_reject.display_name(), doc_provider.display_name());
+
+    // --- 2.4: All 9 non-rename changes return the review page without publishing ---
+    let run_cases = async |workspace: &coral_workspace::WorkspaceId,
+                           provider: &coral_provider::Provider,
+                           cases: &[(&str, Value, &str, &str)]| {
+        let events_before = scope
+            .fixture
+            .providers
+            .list_lifecycle_events(&scope.owner_user(), workspace)
+            .await
+            .unwrap();
+        let setups_before: Vec<_> = events_before
+            .iter()
+            .filter(|e| e.action() == coral_provider::LifecycleAction::SetupCreated)
+            .map(|e| coral_provider::ProviderSetupId::parse(e.target_id()).unwrap())
+            .collect();
+
+        let mut js = String::from("const out = [];\n");
+        for (_, changes, _, _) in cases {
+            let mut args = changes.clone();
+            args.as_object_mut()
+                .unwrap()
+                .insert("namespace".to_owned(), json!("weather"));
+            writeln!(js, "out.push(await coral.updateProvider({args}));").unwrap();
+        }
+        js.push_str("return out;");
+
+        let results = run_in(&scope, workspace, submission(&js)).await;
+        let results = results.as_array().expect("array of results");
+        assert_eq!(results.len(), cases.len());
+
+        let events_after = scope
+            .fixture
+            .providers
+            .list_lifecycle_events(&scope.owner_user(), workspace)
+            .await
+            .unwrap();
+        for event in &events_after {
+            if !events_before.contains(event) {
+                assert_ne!(
+                    event.action(),
+                    coral_provider::LifecycleAction::PublicationCompleted,
+                    "updateProvider must publish nothing"
+                );
+            }
+        }
+        let created_setups: Vec<_> = events_after
+            .iter()
+            .filter(|e| e.action() == coral_provider::LifecycleAction::SetupCreated)
+            .map(|e| coral_provider::ProviderSetupId::parse(e.target_id()).unwrap())
+            .filter(|id| !setups_before.contains(id))
+            .collect();
+        assert_eq!(created_setups.len(), cases.len());
+
+        for ((label, _, task, then), (result, setup)) in
+            cases.iter().zip(results.iter().zip(&created_setups))
+        {
+            assert_eq!(linked_setup(result), *setup, "{label}");
+            let expected_url = format!(
+                "{TEST_REEF}/workspaces/{workspace}/providers/{}/update?setup={setup}&task={task}&etag={}{then}",
+                provider.id(),
+                provider.etag(),
+            );
+            assert_eq!(
+                result,
+                &json!({
+                    "data": {
+                        "status": "needs_person",
+                        "url": expected_url,
+                        "namespace": "weather",
+                    },
+                    "metadata": { "kind": "builtin" },
+                }),
+                "{label}"
+            );
+            let stored_setup = scope
+                .fixture
+                .providers
+                .get_setup(&scope.owner_user(), workspace, setup)
+                .await
+                .unwrap();
+            assert!(
+                stored_setup.state().is_open(),
+                "{label}: Update Setup should remain open, got {:?}",
+                stored_setup.state()
+            );
+        }
+
+        let current = scope
+            .fixture
+            .providers
+            .inspect_provider_configuration(
+                &scope.owner_user(),
+                workspace,
+                &ProviderNamespace::parse("weather").unwrap(),
+            )
+            .await
+            .unwrap()
+            .provider;
+        assert_eq!(current.etag(), provider.etag());
+    };
+
+    run_cases(
+        &scope.workspace_id,
+        &doc_provider,
+        &[
+            (
+                "1: requestHeaders",
+                json!({ "requestHeaders": { "x-trace": "on" } }),
+                "configuration",
+                "",
+            ),
+            (
+                "2: add tool (WITH_ALERTS)",
+                json!({ "source": { "kind": "openapi_document", "document": WITH_ALERTS } }),
+                "refresh",
+                "",
+            ),
+            (
+                "3: same credentialRoute none",
+                json!({ "credentialRoute": "none" }),
+                "accounts",
+                "&account=none",
+            ),
+            (
+                "5: break existing tool (BROKEN_FORECAST)",
+                json!({ "source": { "kind": "openapi_document", "document": BROKEN_FORECAST } }),
+                "refresh",
+                "",
+            ),
+            (
+                "6: authentication bearer",
+                json!({ "authentication": { "method": "bearer" } }),
+                "configuration",
+                "",
+            ),
+            (
+                "7: PRIVATE_DOCUMENT + bearer + fixed",
+                json!({
+                    "source": { "kind": "openapi_document", "document": PRIVATE_DOCUMENT },
+                    "authentication": { "method": "bearer" },
+                    "credentialRoute": "fixed",
+                }),
+                "refresh",
+                "&configure=1&account=fixed",
+            ),
+            (
+                "8: confidential_oauth + caller",
+                json!({
+                    "authentication": confidential_oauth(),
+                    "credentialRoute": "caller",
+                }),
+                "configuration",
+                "&account=caller",
+            ),
+        ],
+    )
+    .await;
+    run_cases(
+        &alerts_ws,
+        &alerts_provider,
+        &[(
+            "4: remove tool (DOCUMENT)",
+            json!({ "source": document_source() }),
+            "refresh",
+            "",
+        )],
+    )
+    .await;
+    run_cases(
+        &caller_ws,
+        &caller_provider,
+        &[(
+            "9: PerCaller -> fixed",
+            json!({ "credentialRoute": "fixed" }),
+            "accounts",
+            "&account=fixed",
+        )],
+    )
+    .await;
+}
+
+enum RenamerMode {
+    RaceToRaced,
+    Block {
+        entered: Arc<Notify>,
+        release: Arc<Notify>,
+    },
+}
+
+struct ControlledRenamer {
+    mode: Mutex<RenamerMode>,
+    inner: coral_administration::ProviderWorkflow,
+}
 
 #[async_trait]
-impl coral_provider::ProviderRenamer for RenamedFirst {
+impl ProviderRenamer for ControlledRenamer {
     async fn rename_provider(
         &self,
-        context: &coral_workspace::ChangeContext,
+        context: &ChangeContext,
         workspace: &coral_workspace::WorkspaceId,
-        provider: &coral_provider::ProviderId,
+        provider: &ProviderId,
         if_match: &IfMatch,
-        display_name: coral_provider::ProviderDisplayName,
+        display_name: ProviderDisplayName,
     ) -> Result<coral_provider::Provider, coral_provider::Error> {
-        self.0
+        let block = match &*self.mode.lock().unwrap() {
+            RenamerMode::RaceToRaced => None,
+            RenamerMode::Block { entered, release } => Some((entered.clone(), release.clone())),
+        };
+        if let Some((entered, release)) = block {
+            entered.notify_one();
+            release.notified().await;
+            return self
+                .inner
+                .rename_provider(context, workspace, provider, if_match, display_name)
+                .await;
+        }
+        self.inner
             .rename_provider(
                 context,
                 workspace,
                 provider,
                 if_match,
-                coral_provider::ProviderDisplayName::parse("Raced").unwrap(),
+                ProviderDisplayName::parse("Raced").unwrap(),
             )
-            .await?;
-        self.0
+            .await
+            .expect("racing rename succeeds first");
+        self.inner
             .rename_provider(context, workspace, provider, if_match, display_name)
             .await
     }
 }
 
-// Catches: a rename an Owner raced ending the Run instead of failing the call
-// with a code the Program can catch.
-#[tokio::test]
-async fn a_rename_an_owner_raced_is_a_failure_the_program_catches() {
-    let mut scope = unattended("user:update-rename-raced").await;
-    create_weather(&scope, document_source()).await;
-    let runs = scope
-        .fixture
+// 2.6 & 2.7: Concurrent rename race fails as catchable ToolError; cancellation
+// mid-Setup settles as RunTerminated while cancellation mid-Rename settles as
+// Indeterminate.
+#[tokio::test(flavor = "multi_thread")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "shares one custom-renamer fixture across the concurrent rename race and all 3 mid-flight cancellation checks"
+)]
+async fn update_provider_concurrent_rename_race_and_mid_flight_cancellation() {
+    let upstream = Arc::new(ScriptedUpstream::json(200, json!({})));
+    let mut fixture = TestModules::with_upstream(v8_engine(), upstream).await;
+    let (workspace_id, owner) = fixture
+        .user_scope("user:update-race-cancel", "Update race and cancel")
+        .await;
+    let owner_user = owner.authenticated_user().unwrap().clone();
+    let (_vault, accounts) = fixture.accounts();
+    let renamer = Arc::new(ControlledRenamer {
+        mode: Mutex::new(RenamerMode::RaceToRaced),
+        inner: workflow(&fixture),
+    });
+    fixture.runs = fixture
         .runs
         .clone()
-        .with_provider_renamer(Arc::new(RenamedFirst(workflow(&scope.fixture))));
-    scope.fixture.replace_runs(runs).await;
+        .with_provider_renamer(renamer.clone())
+        .with_accounts(accounts);
+    fixture.serve().await;
 
-    let mut result = call(
-        &scope,
-        "updateProvider",
-        &serde_json::json!({ "namespace": "weather", "displayName": "Forecasts" }),
-    )
-    .await;
-
-    result.as_object_mut().unwrap().remove("message");
-    assert_eq!(
-        result,
-        serde_json::json!({ "code": "provider_publication_failed" })
-    );
-    assert_eq!(
-        saved(&scope, "weather").await.pointer("/data/displayName"),
-        Some(&serde_json::json!("Raced"))
-    );
-}
-
-/// Renames through the real workflow, but stalls first until released, so
-/// the Run can end while the rename is in flight.
-struct StallingRenamer {
-    workflow: coral_administration::ProviderWorkflow,
-    entered: AtomicBool,
-    release: tokio::sync::Notify,
-}
-
-#[async_trait]
-impl coral_provider::ProviderRenamer for StallingRenamer {
-    async fn rename_provider(
-        &self,
-        context: &coral_workspace::ChangeContext,
-        workspace: &coral_workspace::WorkspaceId,
-        provider: &coral_provider::ProviderId,
-        if_match: &IfMatch,
-        display_name: coral_provider::ProviderDisplayName,
-    ) -> Result<coral_provider::Provider, coral_provider::Error> {
-        self.entered.store(true, Ordering::SeqCst);
-        self.release.notified().await;
-        self.workflow
-            .rename_provider(context, workspace, provider, if_match, display_name)
-            .await
-    }
-}
-
-/// Cancels `run` while its one call is in flight, and returns how that
-/// Invocation ended: the cancellation's terminal write ends it.
-async fn cancel_mid_call(scope: &AdminScope, run: &crate::RunId) -> crate::InvocationResultKind {
-    scope
-        .fixture
-        .runs
-        .cancel(
-            &scope.owner,
-            &scope.workspace_id,
-            run,
-            &immediate(None, 100),
+    let mut tx = fixture.database.begin().await.unwrap();
+    fixture
+        .providers
+        .install_coral_defined_in_transaction(
+            &mut tx,
+            &change(owner_user.clone(), 11, '2'),
+            &workspace_id,
+            coral_provider::CoralDefinedProvider::Builtin,
         )
         .await
-        .expect("cancel the Run");
-    wait_for_terminal(&scope.fixture.runs, &scope.owner, &scope.workspace_id, run).await;
-    let ended: Vec<_> =
-        retained_events(&scope.fixture.runs, &scope.owner, &scope.workspace_id, run)
-            .await
-            .iter()
-            .filter_map(|event| match event.kind() {
-                RunEventKind::InvocationEnded { result_kind, .. } => Some(*result_kind),
-                _ => None,
-            })
-            .collect();
-    let [ended] = ended.as_slice() else {
-        panic!("one ended Invocation: {ended:?}")
-    };
-    *ended
-}
-
-// Catches: a Run that ends while Coral prepares a Setup leaving the call
-// indeterminate, though it publishes nothing.
-#[tokio::test]
-async fn a_setup_call_cut_off_by_its_runs_end_settles_as_the_run_ending_first() {
+        .unwrap()
+        .skip_search();
+    tx.commit().await.unwrap();
+    let builtin = fixture
+        .providers
+        .builtin_provider(&workspace_id)
+        .await
+        .unwrap()
+        .unwrap();
     for tool in ["addProvider", "updateProvider"] {
-        let scope = unattended("user:lost-setup").await;
-        let server = MockServer::start().await;
-        let entered = Arc::new(tokio::sync::Notify::new());
-        let (release, released) = mpsc::channel();
-        Mock::given(method("GET"))
-            .and(path("/openapi.json"))
-            .respond_with(HeldDocument {
-                entered: entered.clone(),
-                release: Mutex::new(released),
-            })
-            .mount(&server)
-            .await;
-        let arguments = if tool == "addProvider" {
-            serde_json::json!({
-                "namespace": "weather",
-                "source": url_source(&server),
-                "credentialRoute": "none",
-            })
-        } else {
-            scope.publish_weather().await;
-            serde_json::json!({ "namespace": "weather", "source": url_source(&server) })
-        };
-        let run = scope
-            .start(&scope.owner, workspace_call(tool, &arguments.to_string()))
-            .await;
-        entered.notified().await;
-
-        let ended = cancel_mid_call(&scope, &run).await;
-
-        assert_eq!(ended, crate::InvocationResultKind::RunTerminated, "{tool}");
-        release.send(()).unwrap();
-        wait_until(|| !scope.fixture.runs.has_loop(&run)).await;
+        fixture
+            .policies
+            .set_access_state(
+                &change(owner_user.clone(), 12, '3'),
+                ToolPolicyTarget::new(
+                    workspace_id.clone(),
+                    builtin.clone(),
+                    ToolKey::parse(tool).unwrap(),
+                ),
+                ToolAccessState::Enabled,
+            )
+            .await
+            .unwrap();
     }
-}
-
-// Catches: a rename cut off by its Run's end, which nothing records,
-// claiming the Run ended first.
-#[tokio::test]
-async fn a_rename_cut_off_by_its_runs_end_is_indeterminate() {
-    let mut scope = unattended("user:lost-rename").await;
-    scope.publish_weather().await;
-    let renamer = Arc::new(StallingRenamer {
-        workflow: workflow(&scope.fixture),
-        entered: AtomicBool::new(false),
-        release: tokio::sync::Notify::new(),
-    });
-    let runs = scope
-        .fixture
-        .runs
-        .clone()
-        .with_provider_renamer(renamer.clone());
-    scope.fixture.replace_runs(runs).await;
-    let run = scope
-        .start(
-            &scope.owner,
-            update_provider(
-                &serde_json::json!({ "namespace": "weather", "displayName": "Forecasts" }),
+    let setup = fixture
+        .providers
+        .prepare_openapi_fixture(
+            &change(owner_user.clone(), 20, '5'),
+            &workspace_id,
+            OpenApiDocument::parse(DOCUMENT).unwrap(),
+        )
+        .await
+        .unwrap();
+    fixture
+        .providers
+        .publish_workspace_provider(
+            &change(owner_user.clone(), 21, '5'),
+            WorkspaceProviderPublicationRequest::new(
+                ManagementRequestId::parse(&uuid::Uuid::new_v4().to_string()).unwrap(),
+                workspace_id.clone(),
+                setup.id().clone(),
+                ProviderNamespace::parse("weather").unwrap(),
+                CredentialRoute::None,
             ),
         )
-        .await;
-    wait_until(|| renamer.entered.load(Ordering::SeqCst)).await;
+        .await
+        .unwrap()
+        .skip_search();
 
-    let ended = cancel_mid_call(&scope, &run).await;
+    // --- 2.6: Concurrent rename race fails as catchable ToolError ---
+    let race_run = fixture
+        .runs
+        .start(
+            &owner,
+            &workspace_id,
+            update_provider_call(
+                &json!({ "namespace": "weather", "displayName": "Stale" }),
+                "error.code",
+            ),
+        )
+        .await
+        .unwrap()
+        .run_id()
+        .clone();
+    let caught =
+        final_value(&wait_for_terminal(&fixture.runs, &owner, &workspace_id, &race_run).await);
+    assert_eq!(caught, json!("provider_publication_failed"));
+    let weather = fixture
+        .providers
+        .inspect_provider_configuration(
+            &owner_user,
+            &workspace_id,
+            &ProviderNamespace::parse("weather").unwrap(),
+        )
+        .await
+        .unwrap()
+        .provider;
+    assert_eq!(weather.display_name(), "Raced");
 
-    assert_eq!(ended, crate::InvocationResultKind::Indeterminate);
-    renamer.release.notify_one();
-    wait_until(|| !scope.fixture.runs.has_loop(&run)).await;
+    // --- 2.7: Cancellation mid-Setup vs. mid-Rename ---
+    let fetch_entered = Arc::new(Notify::new());
+    let fetch_release = Arc::new(Notify::new());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    {
+        let entered = fetch_entered.clone();
+        let release = fetch_release.clone();
+        let app = axum::Router::new().route(
+            "/slow.json",
+            axum::routing::get(move || {
+                let entered = entered.clone();
+                let release = release.clone();
+                async move {
+                    entered.notify_one();
+                    release.notified().await;
+                    DOCUMENT
+                }
+            }),
+        );
+        tokio::spawn(async move {
+            drop(axum::serve(listener, app).await);
+        });
+    }
+    let slow_source = json!({
+        "kind": "openapi_url",
+        "url": format!("http://{addr}/slow.json"),
+    });
+
+    // Case A: addProvider canceled mid-fetch -> RunTerminated.
+    let add_run = fixture
+        .runs
+        .start(
+            &owner,
+            &workspace_id,
+            workspace_call(
+                "addProvider",
+                &json!({
+                    "namespace": "slow_add",
+                    "source": slow_source,
+                    "credentialRoute": "none",
+                })
+                .to_string(),
+            ),
+        )
+        .await
+        .unwrap()
+        .run_id()
+        .clone();
+    tokio::time::timeout(EVENTUALLY, fetch_entered.notified())
+        .await
+        .expect("addProvider entered fetch");
+    fixture
+        .runs
+        .cancel(&owner, &workspace_id, &add_run, &immediate(None, 100))
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_for_terminal(&fixture.runs, &owner, &workspace_id, &add_run)
+            .await
+            .state(),
+        RunState::Canceled
+    );
+    fetch_release.notify_one();
+    assert_eq!(
+        fixture
+            .invocation_rows(&workspace_id, &add_run)
+            .await
+            .first()
+            .and_then(|row| row.result_kind),
+        Some(crate::InvocationResultKind::RunTerminated)
+    );
+
+    // Case B: updateProvider canceled mid-fetch -> RunTerminated.
+    let update_run = fixture
+        .runs
+        .start(
+            &owner,
+            &workspace_id,
+            update_provider_call(
+                &json!({ "namespace": "weather", "source": slow_source }),
+                "error.code",
+            ),
+        )
+        .await
+        .unwrap()
+        .run_id()
+        .clone();
+    tokio::time::timeout(EVENTUALLY, fetch_entered.notified())
+        .await
+        .expect("updateProvider entered fetch");
+    fixture
+        .runs
+        .cancel(&owner, &workspace_id, &update_run, &immediate(None, 100))
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_for_terminal(&fixture.runs, &owner, &workspace_id, &update_run)
+            .await
+            .state(),
+        RunState::Canceled
+    );
+    fetch_release.notify_one();
+    assert_eq!(
+        fixture
+            .invocation_rows(&workspace_id, &update_run)
+            .await
+            .first()
+            .and_then(|row| row.result_kind),
+        Some(crate::InvocationResultKind::RunTerminated)
+    );
+
+    // Case C: updateProvider canceled mid-rename -> Indeterminate.
+    let rename_entered = Arc::new(Notify::new());
+    let rename_release = Arc::new(Notify::new());
+    *renamer.mode.lock().unwrap() = RenamerMode::Block {
+        entered: rename_entered.clone(),
+        release: rename_release.clone(),
+    };
+    let rename_run = fixture
+        .runs
+        .start(
+            &owner,
+            &workspace_id,
+            update_provider_call(
+                &json!({ "namespace": "weather", "displayName": "SlowRename" }),
+                "error.code",
+            ),
+        )
+        .await
+        .unwrap()
+        .run_id()
+        .clone();
+    tokio::time::timeout(EVENTUALLY, rename_entered.notified())
+        .await
+        .expect("updateProvider entered ProviderRenamer");
+    fixture
+        .runs
+        .cancel(&owner, &workspace_id, &rename_run, &immediate(None, 100))
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_for_terminal(&fixture.runs, &owner, &workspace_id, &rename_run)
+            .await
+            .state(),
+        RunState::Canceled
+    );
+    rename_release.notify_one();
+    assert_eq!(
+        fixture
+            .invocation_rows(&workspace_id, &rename_run)
+            .await
+            .first()
+            .and_then(|row| row.result_kind),
+        Some(crate::InvocationResultKind::Indeterminate)
+    );
 }

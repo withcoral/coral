@@ -329,6 +329,218 @@ async fn queries_match_safe_tool_fields_and_private_tool_declarations() {
     );
 }
 
+// Catches: a full 50-hit search page exceeding SEARCH_PAGE_MAX_BYTES,
+// leaking full declarations into search hits, exceeding signature or snippet
+// bounds, or constructing snippets as late-match excerpts instead of prefixes.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "compiles one huge declaration, clones 49 siblings, indexes all 50, and checks page/signature/snippet budgets"
+)]
+async fn a_page_of_fifty_hits_fits_the_budget_with_bounded_text() {
+    use sea_query::ExprTrait as _;
+    let fixture = TestModules::new().await;
+    let user = organization_user(fixture.search.database.clone(), "user:search-budget").await;
+    let principal = AuthenticatedPrincipal::user(user.clone());
+    let workspace_id = fixture.create_workspace(&user).await;
+
+    // Compile one genuinely huge 1,800-field declaration (~45 KB, so 50 copies
+    // exceed the 2 MB SEARCH_PAGE_MAX_BYTES if declarations were included) and
+    // clone its compiled row into 49 sibling Private Tools so the full search
+    // indexing, retrieval, signature-truncation, snippet-truncation, and page
+    // projection pipeline runs on all 50 hits without redundant compiles.
+    // Putting the 1,800 fields on the returned type and 40 fields on the input
+    // keeps both the input and result over SIGNATURE_LINE_MAX_BYTES while
+    // avoiding quadratic debug-mode work in signature input trimming.
+    let mut wide_fields = String::with_capacity(1_800 * 24);
+    for i in 0..1_800 {
+        writeln!(&mut wide_fields, "  field{i}: string;").unwrap();
+    }
+    let mut input_fields = String::with_capacity(45 * 24);
+    for i in 0..45 {
+        writeln!(&mut input_fields, "  param{i}: string;").unwrap();
+    }
+    let source = format!(
+        "interface WidePayload {{\n{wide_fields}}}\n\
+         interface WideInput {{\n  detail: WidePayload;\n{input_fields}}}\n\
+         export default function wideTool(input: WideInput): WidePayload {{ return input.detail; }}"
+    );
+    let description = format!(
+        "Filler words before the match. {}paging",
+        "filler ".repeat(120)
+    );
+    assert!(
+        description.len() > SNIPPET_MAX_BYTES,
+        "description must place 'paging' well past SNIPPET_MAX_BYTES"
+    );
+
+    let seed = fixture
+        .save_source(
+            &principal,
+            &workspace_id,
+            "budget.tool0",
+            &description,
+            &source,
+            20,
+        )
+        .await;
+    assert!(
+        seed.declaration().as_str().contains("field1799"),
+        "seed declaration must contain field1799"
+    );
+
+    let (
+        fields_format,
+        fields_status,
+        fields_json,
+        fields_failure,
+        diagnostics_json,
+        diagnostics_truncated,
+        default_access_state,
+    ): (
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        String,
+        bool,
+        String,
+    ) = fixture
+        .search
+        .database
+        .fetch_all(
+            sea_query::Query::select()
+                .columns([
+                    sea_query::Alias::new("declaration_fields_format"),
+                    sea_query::Alias::new("declaration_fields_status"),
+                    sea_query::Alias::new("declaration_fields_json"),
+                    sea_query::Alias::new("declaration_fields_failure"),
+                    sea_query::Alias::new("diagnostics_json"),
+                    sea_query::Alias::new("diagnostics_truncated"),
+                    sea_query::Alias::new("default_access_state"),
+                ])
+                .from(sea_query::Alias::new("private_tool_records"))
+                .and_where(
+                    sea_query::Expr::col(sea_query::Alias::new("id")).eq(seed.id().to_string()),
+                )
+                .to_owned(),
+        )
+        .await
+        .expect("read seed private_tool_records row")
+        .into_iter()
+        .next()
+        .expect("seed row");
+
+    let mut tx = fixture.search.database.begin().await.unwrap();
+    let mut insert = sea_query::Query::insert();
+    insert
+        .into_table(sea_query::Alias::new("private_tool_records"))
+        .columns([
+            sea_query::Alias::new("id"),
+            sea_query::Alias::new("workspace_id"),
+            sea_query::Alias::new("principal_id"),
+            sea_query::Alias::new("principal_kind"),
+            sea_query::Alias::new("path"),
+            sea_query::Alias::new("description"),
+            sea_query::Alias::new("source"),
+            sea_query::Alias::new("declaration"),
+            sea_query::Alias::new("declaration_fields_format"),
+            sea_query::Alias::new("declaration_fields_status"),
+            sea_query::Alias::new("declaration_fields_json"),
+            sea_query::Alias::new("declaration_fields_failure"),
+            sea_query::Alias::new("diagnostics_json"),
+            sea_query::Alias::new("diagnostics_truncated"),
+            sea_query::Alias::new("saved_at_unix_nanos"),
+            sea_query::Alias::new("definition_revision"),
+            sea_query::Alias::new("default_access_state"),
+        ]);
+    for index in 1..50_usize {
+        insert.values_panic([
+            sea_query::Expr::val(format!("53000000-0000-4000-8000-{index:012}")),
+            sea_query::Expr::val(workspace_id.to_string()),
+            sea_query::Expr::val(principal.principal().id().as_str()),
+            sea_query::Expr::val(principal.principal().kind().as_storage_str()),
+            sea_query::Expr::val(format!("budget.tool{index}")),
+            sea_query::Expr::val(description.as_str()),
+            sea_query::Expr::val(source.as_str()),
+            sea_query::Expr::val(seed.declaration().as_str()),
+            sea_query::Expr::val(fields_format.as_str()),
+            sea_query::Expr::val(fields_status.as_str()),
+            sea_query::Expr::val(fields_json.clone()),
+            sea_query::Expr::val(fields_failure.clone()),
+            sea_query::Expr::val(diagnostics_json.as_str()),
+            sea_query::Expr::val(diagnostics_truncated),
+            sea_query::Expr::val(coral_db::UnixNanos::new(20 + i64::try_from(index).unwrap())),
+            sea_query::Expr::val(1_i64),
+            sea_query::Expr::val(default_access_state.as_str()),
+        ]);
+    }
+    tx.execute(insert)
+        .await
+        .expect("clone 49 wide Private Tools");
+    tx.commit().await.unwrap();
+
+    fixture.converge().await;
+
+    let page = fixture
+        .search
+        .search(
+            &principal,
+            &workspace_id,
+            &SearchRequest::query(SearchQuery::parse("paging").expect("query"))
+                .with_limit(SearchLimit::parse(50).expect("limit 50")),
+        )
+        .await
+        .expect("search 50 wide hits");
+
+    assert_eq!(page.hits().len(), 50);
+
+    let projected = serde_json::to_string(&crate::projection::search(&page)).unwrap();
+    assert!(
+        projected.len() <= crate::SEARCH_PAGE_MAX_BYTES,
+        "projected page {} bytes exceeds SEARCH_PAGE_MAX_BYTES ({})",
+        projected.len(),
+        crate::SEARCH_PAGE_MAX_BYTES
+    );
+    assert!(
+        !projected.contains("field1799"),
+        "declarations must be excluded from search hits"
+    );
+
+    for hit in page.hits() {
+        let sig = hit.signature_line();
+        assert!(
+            sig.len() <= SIGNATURE_LINE_MAX_BYTES,
+            "signature line too long ({} > {SIGNATURE_LINE_MAX_BYTES}): {sig}",
+            sig.len()
+        );
+        assert!(
+            sig.ends_with(CUT_MARKER),
+            "wide signature line must end with CUT_MARKER: {sig}"
+        );
+        assert!(!hit.complete(), "wide signature line must not be complete");
+
+        let snippet = hit.description_snippet();
+        assert!(
+            snippet.len() <= SNIPPET_MAX_BYTES,
+            "description snippet too long ({} > {SNIPPET_MAX_BYTES}): {snippet}",
+            snippet.len()
+        );
+        assert!(
+            snippet.starts_with("Filler words before the match."),
+            "description snippet must start with the description prefix: {snippet}"
+        );
+        assert!(
+            snippet.ends_with(CUT_MARKER),
+            "long description snippet must end with CUT_MARKER: {snippet}"
+        );
+        assert!(
+            !snippet.contains("paging"),
+            "description snippet must be a prefix, not a late-match excerpt: {snippet}"
+        );
+    }
+}
+
 /// The Private Provider of `scope`'s Workspace.
 async fn private_provider(fixture: &TestModules, scope: &TracerScope) -> coral_provider::Provider {
     let mut transaction = fixture.search.database.begin_read_snapshot().await.unwrap();
@@ -1918,56 +2130,6 @@ async fn private_tool_projection_bounds_do_not_become_authoring_limits() {
         .await
         .expect("failed per-function declaration lane does not fail metadata search");
     assert_eq!(declaration.hits(), []);
-}
-
-#[tokio::test]
-async fn a_page_of_fifty_hits_fits_the_budget_with_bounded_text() {
-    let fixture = TestModules::new().await;
-    let user = organization_user(fixture.search.database.clone(), "user:search-hit-bounds").await;
-    let principal = AuthenticatedPrincipal::user(user.clone());
-    let workspace_id = fixture.create_workspace(&user).await;
-    for index in 0..50 {
-        fixture
-            .save_large_private_tool(&principal, &workspace_id, index)
-            .await;
-    }
-    fixture.converge().await;
-
-    let page = fixture
-        .search
-        .search(
-            &principal,
-            &workspace_id,
-            &SearchRequest::query(SearchQuery::parse("paging").expect("query"))
-                .with_limit(SearchLimit::parse(50).expect("maximum page limit")),
-        )
-        .await
-        .expect("search large functions");
-
-    assert_eq!(page.hits().len(), 50);
-    let projected = serde_json::to_string(&crate::projection::search(&page)).expect("page JSON");
-    assert!(projected.len() <= crate::SEARCH_PAGE_MAX_BYTES);
-    assert!(
-        !projected.contains("field1799"),
-        "no hit carries the declaration"
-    );
-    for hit in page.hits() {
-        assert!(
-            hit.signature_line().len() <= SIGNATURE_LINE_MAX_BYTES
-                && hit.signature_line().ends_with(CUT_MARKER)
-                && !hit.complete()
-        );
-        assert!(
-            hit.description_snippet().len() <= SNIPPET_MAX_BYTES
-                && hit
-                    .description_snippet()
-                    .starts_with("Filler words before the match.")
-                && hit.description_snippet().ends_with(CUT_MARKER)
-                && !hit.description_snippet().contains("paging"),
-            "the snippet is the start of the description, not the late match: {}",
-            hit.description_snippet()
-        );
-    }
 }
 
 #[tokio::test]
@@ -4337,42 +4499,6 @@ impl TestModules {
                 tool_key,
             ),
         }
-    }
-
-    async fn save_large_private_tool(
-        &self,
-        principal: &AuthenticatedPrincipal,
-        workspace_id: &WorkspaceId,
-        index: usize,
-    ) -> coral_tools::PrivateTool {
-        let fields = (0..1_800)
-            .map(|field| format!("field{field:04}: string;"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        self.private_tools
-            .save(
-                &PrivateToolChangeContext::new(
-                    principal.clone(),
-                    coral_db::UnixNanos::new(100),
-                    trace('7'),
-                ),
-                workspace_id,
-                PrivateToolSave::new(
-                    PrivateToolPath::parse(&format!("large.function{index:02}"))
-                        .expect("Private Tool path"),
-                    AuthoredToolDescription::parse(&format!(
-                        "{}Large paging contract",
-                        "Filler words before the match. ".repeat(100)
-                    ))
-                    .expect("description"),
-                    AuthoredToolSource::parse(&format!(
-                        "interface LargeType {{\n{fields}\n}}\nexport default function large(input: LargeType): LargeType {{ return input; }}"
-                    ))
-                    .expect("large source"),
-                ),
-            )
-            .await
-            .expect("save large function")
     }
 
     async fn save_tracer(
