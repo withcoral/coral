@@ -1,4 +1,4 @@
-//! The Run Ledger head and the one chunk-commit write path (ADR 0018, kept by ADR 0027).
+//! The Run Ledger head and the one chunk-commit write path (ADR 0027).
 //!
 //! A chunk is everything one Run write carries: its Events, the Run Output
 //! Budget total after them, and its commit time.

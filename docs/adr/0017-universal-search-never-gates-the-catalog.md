@@ -4,38 +4,30 @@ status: accepted
 
 # Universal Search never gates the catalog
 
-Universal Search is a projection of the catalog. It never changes whether an Operation can be called, and no Setup or
-Publication waits for it. An index bound or an indexing failure is logged when the index is written and is never a
-reason to refuse a call. An agent that cannot find an Operation through search can still call it.
+Universal Search is an asynchronous projection of the catalog. It never affects whether a Tool can be called, and no
+Provider Setup, Publication, or Authored Tool write waits for it. An indexing limit or failure is logged and never
+refuses a call; an agent that knows a Tool's Call Path can call it even if search has not indexed it.
 
-Search therefore prepares its entries from the stored Generation after the commit, not during materialization. When the
-walk that builds search material ran inside materialization, a bound on it (one declaration field over 256 KiB) made an
-Operation unavailable, and its cost (about 13 s on Microsoft Graph) landed on every Setup preview.
+Search therefore builds entries from committed Generations and Authored Tools after commit, not inside materialization
+or source transactions (building search text during materialization previously made large declarations block Provider
+Tools and added heavy latency to Setup previews).
 
-Rejected: keeping the walk in Publication so that the index activates atomically with the Generation. The reconcile task
-already tolerates the gap, and retrieval reads only each Provider's active Generation.
+## Source writes never touch search tables
 
-## Source changes never wait for search
+Source transactions never read or write search tables, and search tables hold no foreign keys to Provider Generations or
+Authored Tools (a cascade from Private Tools into search previously caused lock waits and Postgres deadlocks,
+[#2684](https://github.com/withcoral/coral/issues/2684)). Post-commit notifications pass IDs only and are idempotent;
+a periodic reconcile pass repairs anything missed and cleans up replaced Generations and deleted Tools. Search queries
+always filter against live sources, so deleted Tools vanish from results immediately even before their index rows are
+removed. Lexical search tables keep a foreign key to `workspace_records` (Workspaces are never deleted on user request
+paths), while vector tables hold no foreign keys at all because `sqlite-vec` cannot enforce them
+([ADR 0035](0035-universal-search-adds-a-vector-list-from-a-bundled-cpu-model.md)).
 
-The rule covers deletes too. A write to a source never reads or writes the search tables, and those tables hold no
-foreign key to an Authored Tool or a Provider Generation. Every change to a Private or Shared Tool goes through one rule
-that reads the Tool by id: index what is stale, remove what is gone, otherwise do nothing. A notification after commit
-names ids alone, so it may run late, twice or out of order, and a lost one costs only time: a reconcile pass runs the
-same rule over every Authored Tool it finds stale or orphaned, by default every five minutes. Provider Generations reach
-the same end by their own paths: each notification names ids, and a pass removes what is no Provider's active
-Generation. Reads answer only from live sources, so a deleted Private Tool or a removed Shared Tool leaves search at
-once, before its row does.
+## Considered options
 
-A cascade from Private Tools into `search_entities` made a delete wait for any index write that held the row, and on
-Postgres the two could deadlock (#2684).
-
-Each search table but the vector table keeps its foreign key to `workspace_records`. No user action deletes a Workspace,
-so that cascade is not on any request path, and it removes a tenant's search text when a host removes the Workspace. The
-vector table ([ADR 0035](0035-universal-search-adds-a-vector-list-from-a-bundled-cpu-model.md)) keeps no foreign key,
-because a sqlite-vec table cannot hold one: the reconcile pass removes vectors whose Search Entity or Workspace is gone,
-and since reads answer only from live sources, such a vector never reaches a page.
-
-Rejected: taking the Workspace's index lock in the delete, or holding the Tool's row in the index write. Each fixes this
-deadlock, but the first makes a delete wait for search and the second leaves the lock order a rule every writer must
-remember. Rejected: a transactional outbox. Reconcile compares state, so it finds a lost notification without a queue,
-and an outbox would add a write to every source transaction.
+- **Indexing inside Publication for atomic activation.** Rejected: blocks Setup/Publication on indexing failures and
+  cost, while reconcile already handles the brief visibility gap.
+- **Locking the Workspace index or holding Tool rows during indexing.** Rejected: serializes deletes behind search or
+  imposes fragile cross-module lock ordering.
+- **Transactional outbox.** Rejected: adds a write to every source transaction when state-based reconciliation already
+  heals missed notifications.

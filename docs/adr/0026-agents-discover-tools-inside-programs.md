@@ -4,34 +4,25 @@ status: accepted
 
 # Agents discover Tools from inside Programs
 
-An agent finds Provider, Private and Shared Tools by calling the Built-in Tool `coral.search` from a Program,
-not through MCP `search` and `describe` tools. One discovery operation in `coral-search` serves it: a query returns
-ranked Search Hits, and exact Call Paths return their Authoring Descriptions, each from one read snapshot and typed for
-the Program that receives them. Coral's MCP surface keeps only the tools that run, observe and record work.
+Agents discover Provider, Private and Shared Tools by calling the Built-in Tool `coral.search` inside Programs rather
+than through MCP `search` and `describe` tools. One discovery operation in `coral-search` serves both ranked search
+and exact Call Path Authoring Descriptions from a single read snapshot, typed for the Program. Alongside
+[ADR 0031](0031-agents-save-functions-inside-programs.md), this keeps Coral's MCP surface focused on executing Programs,
+observing Runs and ending Tasks. Measured ablations showed in-Program discovery plus starting Tasks in `exec` cut model
+turns and prompt tokens without changing ranking quality, while leaving one discovery contract to evolve.
 
-In a Duel ablation on 17 challenges, three attempts each, moving discovery into Programs alone cut prompt tokens by
-about a fifth on Claude Code and a sixth on a code-mode-only client, and about one model turn per Task. Starting the
-Task in `exec` saved nothing alone, because MCP `search` still needed a Task, but with discovery in Programs the two cut
-about 1.5 turns on Claude Code and 2 on the code-mode-only client. Cutting MCP search hits to the Call Path and
-signature line instead saved nothing on Claude Code and part of the gain on the other client. Replaying 600 labelled
-queries, both surfaces gave the same rank on 597, so the choice is about turns and iteration, not ranking. One surface
-also lets the discovery API change without keeping two contracts in step.
+## Considered options
 
-Rejected: MCP-only discovery (main before this), which costs both measured clients turns and tokens; serving both
-surfaces and choosing one per client from `clientInfo`, which keeps two contracts and puts client detection in the
-product; and a dynamic `coral.call(path, args)`, which invites calls to Tools whose declaration the agent never read.
+- **MCP `search` and `describe` tools, or serving both surfaces based on client detection.** Rejected: cost extra turns
+  and tokens, duplicated the discovery contract, and introduced brittle client detection.
+- **Dynamic `coral.call(path, args)`.** Rejected: encourages calling Tools without inspecting their declarations.
 
 ## Consequences
 
-- A search a Program makes is part of that Program's Run, a Tool Invocation like any other, not a separate record in
-  its Task's history.
-- Agents learn the interface from its TypeScript types, one example in `exec`'s description, and errors that say what
-  to do next. Behaviour changes through types, errors and ranking, measured in Duel, not through more guidance prose.
-- Program Admission rejects a literal Call Path that names no Tool the Principal can call, and `tool_not_found` names
-  the path with nearby Discoverable Call Paths. A Call Path built at run time stays allowed and undocumented, and is
-  checked only when called.
-- A client that turns code mode off, such as one that calls Provider Tools directly (ADR 0024), has no discovery
-  surface. Serving one again is a new decision, not a default.
-- Coral's Sub-agent has a `search` tool of its own, which runs the same search outside a Program (ADR 0040).
-  `coral.search` still works in a Sub-agent's Program. Core's MCP tools are unchanged, and core still has one
-  implementation of search.
+- Discovery calls are recorded as normal Tool Invocations inside their Run rather than separate Task history entries.
+- Program admission rejects invalid literal Call Paths with nearby Discoverable Call Paths (`tool_not_found`), and
+  rejects computed Private and Shared Tool paths. Computed Provider Tool paths remain validated at call time.
+- Coral's Sub-agent keeps its own `search` tool calling the same core search module outside Programs to shield trained
+  models from `coral.search` changes
+  ([ADR 0040](0040-a-sub-agent-does-data-work-for-the-agent-that-calls-it.md)).
+- A client operating without code mode has no discovery surface until explicitly designed.

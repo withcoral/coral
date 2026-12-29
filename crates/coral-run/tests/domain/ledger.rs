@@ -1,5 +1,5 @@
-//! The Run Ledger head and the chunk-commit predicate (ADR 0018, contract
-//! lines 1, 2, 4 and 5), on a Run no worker touches.
+//! The Run Ledger head and the chunk-commit predicate (ADR 0027), on a Run no
+//! worker touches.
 use super::*;
 
 use super::run_streams::take;

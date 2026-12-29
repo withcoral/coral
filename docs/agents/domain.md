@@ -29,13 +29,15 @@ is not an ADR.
 
 Leave out what the code, a schema or a test already states, because it goes
 stale there first: constants and limits, field, column and wire names, migration
-numbers, file layouts, implementation steps and issue-by-issue history. Name the
-rule and link the issue that holds the detail.
+numbers, file layouts, benchmark tables, rollout steps, test plans, and
+issue-by-issue history. Name the rule and why, and link the issue that holds the
+detail.
 
-When a new decision replaces an ADR, mark the old one
-`status: superseded by ADR-NNNN`. When it changes only part of one, edit the
-original to state the current decision. Do not write sentences that patch
-another ADR.
+When a new decision replaces an ADR, state what was dropped and why in the new
+ADR's rejected options and delete the old ADR; git keeps the history. When it
+changes only part of one, edit the original to state the current decision. Do
+not write sentences that patch another ADR or keep superseded ADRs in
+`docs/adr/`.
 
 ## ADR conflicts
 

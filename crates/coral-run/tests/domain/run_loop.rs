@@ -1,4 +1,4 @@
-//! A Run stream's loop (ADR 0018, ADR 0027): Program requests answer at
+//! A Run stream's loop (ADR 0027): Program requests answer at
 //! Applied (at Recorded above the Applied cap), the Run Ledger lands in
 //! chunks, and a claim mismatch stops the loop. The `apply` tables drive the
 //! loop without a database.

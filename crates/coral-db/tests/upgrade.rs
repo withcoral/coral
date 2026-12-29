@@ -9,7 +9,7 @@ use coral_db::{DatabaseSystem, Transaction};
 use coral_test_support::TestDatabase;
 use sea_query::Values;
 
-/// The step that renamed Operations to Provider Tools (ADR 0024).
+/// The step that renamed Operations to Provider Tools.
 const TOOL_SCHEMA_NAMES: i64 = 45;
 
 /// The step that rewrote the stored values that named Operations.
