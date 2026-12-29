@@ -154,6 +154,11 @@ When [`[auth.provider]`](/reference/configuration#auth-provider) uses `mode = "b
 
 2. Provision members from your directory first. Because Built-in Sign-in has no external sign-in identifier, SCIM cannot adopt an existing user.
 3. **First-owner claim on a new server:** While no owner exists and an Enterprise Edition license is active, provision users over SCIM before opening the one-time `/claim?value=...` URL from Coral's startup logs. Choose an enabled directory-managed member with no password and no upstream sign-in identifier. Enter their email and a new password on the claim page; the **Name** field is optional. Submitting promotes them to organization owner and keeps their Coral user ID and directory-controlled profile intact. Suspended directory members cannot be claimed until you enable them in your directory (the claim link stays valid). Once an owner exists, the claim link closes permanently.
+
+   <Warning>
+     Treat the claim URL as a secret and restrict access to Coral's startup logs until you finish claiming. Anyone who reads it can claim ownership using an eligible directory member's email.
+   </Warning>
+
 4. For other provisioned members, open **Settings → Members** in the Coral UI, open the member's actions menu, select **Set up password** (or **Reset password** if they already have one), and choose **Create one-time link**.
 5. Share the one-time **credential link** with the member (Coral sends no email). Setting a password leaves their directory-controlled name and email intact.
 6. On `/profile`, directory-managed members see their name and email as read-only while **Change password** remains available.
