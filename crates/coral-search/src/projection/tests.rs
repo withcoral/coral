@@ -29,11 +29,7 @@ fn hints_project_only_what_the_provider_declared() {
             json!({ "idempotent": true, "open_world": false }),
         ),
     ] {
-        assert_eq!(
-            json!(coral_catalog::DeclaredHints::from(hints)),
-            expected,
-            "{hints:?}"
-        );
+        assert_eq!(json!(hints), expected, "{hints:?}");
     }
 }
 

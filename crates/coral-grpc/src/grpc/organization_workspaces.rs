@@ -3,7 +3,7 @@ use super::status::invalid;
 use super::workspaces::{RollingPageToken, change, error, owner, state, workspace_id};
 use super::{GrpcServices, management as wire};
 use coral_workspace::{
-    AuthenticatedUser, IfMatch, OrganizationWorkspace, OrganizationWorkspaceCursor,
+    AuthenticatedUser, IfMatch, ListQuery, OrganizationWorkspace, OrganizationWorkspaceCursor,
     OrganizationWorkspaceOrder, OrganizationWorkspaceQuery, RequestId, WorkspaceId, WorkspaceState,
     parse_list_query,
 };
@@ -93,11 +93,13 @@ impl wire::organization_workspace_service_server::OrganizationWorkspaceService f
             |t| OrganizationWorkspaceCursor::from_cursor(order, t),
         )?;
         let query = OrganizationWorkspaceQuery {
-            order,
-            after,
-            size,
+            page: ListQuery {
+                order,
+                after,
+                size,
+                query: text_query,
+            },
             state: state_filter,
-            query: text_query,
         };
         let page = self
             .workspaces

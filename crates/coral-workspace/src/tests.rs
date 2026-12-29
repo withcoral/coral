@@ -1095,24 +1095,31 @@ async fn agent_creation_returns_one_credential_and_safe_durable_attribution() {
         )
         .await
         .unwrap();
-    assert_eq!(actor.principal(), issued.agent.principal());
+    assert_eq!(actor.principal(), issued.inspection.agent.principal());
     assert_eq!(actor.agent_workspace_id(), Some(workspace.id()));
-    assert_eq!(issued.agent.created_by(), owner.user_id());
-    assert_eq!(issued.registration.agent_id(), actor.principal().id());
+    assert_eq!(issued.inspection.agent.created_by(), owner.user_id());
+    assert_eq!(
+        issued.inspection.registration.agent_id(),
+        actor.principal().id()
+    );
     assert_eq!(
         module
             .list_agents(&owner, workspace.id())
             .await
             .unwrap()
             .as_slice(),
-        std::slice::from_ref(&issued.agent)
+        std::slice::from_ref(&issued.inspection.agent)
     );
     assert_eq!(
         module
-            .get_agent_registration(&owner, workspace.id(), issued.agent.principal().id())
+            .get_agent_registration(
+                &owner,
+                workspace.id(),
+                issued.inspection.agent.principal().id()
+            )
             .await
             .unwrap(),
-        issued.registration
+        issued.inspection.registration
     );
     let events = module
         .list_lifecycle_events(&owner, workspace.id())
@@ -1286,13 +1293,16 @@ async fn rotation_preserves_identity_and_lifecycle_loss_blocks_stale_authority()
             &change(owner.clone(), 20, '2'),
             &RequestId::generate(),
             workspace.id(),
-            issued.registration.id(),
+            issued.inspection.registration.id(),
             &IfMatch::any(),
         )
         .await
         .unwrap();
-    assert_eq!(rotated.agent, issued.agent);
-    assert_eq!(rotated.registration, issued.registration);
+    assert_eq!(rotated.inspection.agent, issued.inspection.agent);
+    assert_eq!(
+        rotated.inspection.registration,
+        issued.inspection.registration
+    );
     assert!(matches!(
         authenticate_both(&module, workspace.id(), issued.credential.expose(), 21).await,
         Err(Error::InvalidAgentCredential)
@@ -1321,7 +1331,7 @@ async fn rotation_preserves_identity_and_lifecycle_loss_blocks_stale_authority()
         .update_agent_registration(
             &context,
             workspace.id(),
-            issued.registration.id(),
+            issued.inspection.registration.id(),
             &IfMatch::any(),
             true,
             None,
@@ -1362,7 +1372,7 @@ async fn rotation_preserves_identity_and_lifecycle_loss_blocks_stale_authority()
         .update_agent_registration(
             &context,
             workspace.id(),
-            issued.registration.id(),
+            issued.inspection.registration.id(),
             &IfMatch::any(),
             false,
             None,

@@ -14,8 +14,8 @@
 use coral_db::{Transaction, UnixNanos};
 
 use super::{
-    OrganizationLifecycleAction, OrganizationMembership, OrganizationModule, absent_target,
-    hold_target, next_version, read_membership, repository, require_owner,
+    DirectoryProvisioning, OrganizationLifecycleAction, OrganizationMembership, OrganizationModule,
+    absent_target, hold_target, next_version, read_membership, repository, require_owner,
 };
 use crate::profile::{ProfileName, parse_email};
 use crate::{
@@ -94,6 +94,83 @@ impl EmailChanges {
             Self::Off
         }
     }
+}
+
+/// Validated email and optional display name for claiming the first
+/// Organization Owner. Intentionally not `Debug` so raw profile input stays
+/// out of debug logs.
+pub struct FirstOwnerClaimInput<'a> {
+    email: OwnerEmail<'a>,
+    name: Option<ProfileName>,
+}
+
+impl<'a> FirstOwnerClaimInput<'a> {
+    /// Trims and validates `email` and `name` for `directory_provisioning`.
+    ///
+    /// When `directory_provisioning` is [`DirectoryProvisioning::Unconfigured`],
+    /// `name` is required. When [`DirectoryProvisioning::Configured`], a blank
+    /// `name` is permitted so an existing Directory-managed Member can be
+    /// promoted without supplying a display name; any non-blank `name` is still
+    /// validated with [`ProfileName::parse`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidInput`] for an invalid email, a missing name
+    /// when unconfigured, or a non-blank name that [`ProfileName::parse`]
+    /// refuses.
+    pub fn parse(
+        email: &'a str,
+        name: &str,
+        directory_provisioning: DirectoryProvisioning,
+    ) -> Result<Self, Error> {
+        let email = OwnerEmail::parse(email)?;
+        let name = if directory_provisioning == DirectoryProvisioning::Configured
+            && name.trim().is_empty()
+        {
+            None
+        } else {
+            Some(ProfileName::parse(name)?)
+        };
+        Ok(Self { email, name })
+    }
+
+    /// The validated, trimmed display name, when supplied.
+    #[must_use]
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_ref().map(ProfileName::as_str)
+    }
+}
+
+/// Single-use proof from
+/// [`OrganizationModule::resolve_first_owner_claim_in_transaction`] that the
+/// Organization had no current Owner, the administration guard was held, and
+/// this Directory-managed Membership was exclusively held in the active
+/// transaction. Cannot be constructed or cloned outside `coral-workspace`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PendingFirstOwnerPromotion {
+    membership: OrganizationMembership,
+}
+
+impl PendingFirstOwnerPromotion {
+    /// The Directory-managed User whose Membership will be promoted.
+    #[must_use]
+    pub const fn user_id(&self) -> &UserId {
+        self.membership.user_id()
+    }
+}
+
+/// Resolution of a first-owner claim before promoting a Directory-managed
+/// Member.
+#[derive(Debug, PartialEq, Eq)]
+pub enum FirstOwnerClaim {
+    /// Created a new Owner Membership and profile for the supplied User ID.
+    Created(OrganizationMembership),
+    /// Found and exclusively held a single existing Directory-managed Member
+    /// matching the email. The caller verifies auth-layer eligibility (no
+    /// existing Sign-in Credential or upstream sign-in identifier) before
+    /// passing this proof to
+    /// [`OrganizationModule::promote_first_owner_in_transaction`].
+    DirectoryMember(PendingFirstOwnerPromotion),
 }
 
 /// Validated email and display name for the first Organization Owner.
@@ -234,45 +311,131 @@ impl OrganizationModule {
         Ok(())
     }
 
-    /// Makes `user` the first Organization Owner with `profile`, when the
-    /// Organization has no current Owner. Holds the Organization administration
-    /// guard first so concurrent claims serialize cleanly on SQLite and
-    /// Postgres.
+    /// Resolves a first-owner claim inside `tx` while the Organization has no
+    /// current Owner. Holds the Organization administration guard first so
+    /// concurrent claims serialize cleanly on SQLite and Postgres.
     ///
-    /// `user` is a new User ID that the caller made; the caller writes the
-    /// User directory row and Sign-in Credential in the same transaction.
+    /// - When no current Member holds `input`'s email, validates that `input`
+    ///   carries a display name and creates a new Owner Membership and profile
+    ///   under `new_user`, returning [`FirstOwnerClaim::Created`].
+    /// - When [`DirectoryProvisioning::Configured`] is active on this Module
+    ///   and exactly one current Member holds `input`'s email and is
+    ///   Directory-managed, exclusively holds that Membership row and returns
+    ///   [`FirstOwnerClaim::DirectoryMember`] without promoting yet so the
+    ///   caller can verify auth-layer eligibility before calling
+    ///   [`Self::promote_first_owner_in_transaction`].
     ///
     /// # Errors
     ///
     /// Refuses with [`Error::OrganizationOwnerAlreadyExists`] once any current
-    /// Owner exists (enabled or disabled), [`Error::EmailHeld`] if a current
-    /// Member already holds the email, or a persistence/corrupt-data error;
-    /// never commits independently.
-    pub async fn create_first_owner_in_transaction(
+    /// Owner exists (enabled or disabled), [`Error::InvalidInput`] when no
+    /// Member holds the email and `input` has no display name,
+    /// [`Error::EmailHeld`] if a non-Directory Member (or any Member when
+    /// unconfigured, or multiple Members) already holds the email, or a
+    /// persistence/corrupt-data failure; never commits independently.
+    pub async fn resolve_first_owner_claim_in_transaction(
+        &self,
         tx: &mut Transaction<'_>,
-        user: &UserId,
-        profile: &FirstOwnerProfile<'_>,
+        new_user: &UserId,
+        input: &FirstOwnerClaimInput<'_>,
         occurred_at: UnixNanos,
         trace_id: TraceId,
-    ) -> Result<OrganizationMembership, Error> {
+    ) -> Result<FirstOwnerClaim, Error> {
         repository::hold_administration(tx).await?;
         if repository::has_current_owner(tx).await? {
             return Err(Error::OrganizationOwnerAlreadyExists);
         }
-        refuse_held(tx, &profile.email, None).await?;
-        if !repository::insert_membership_if_absent(tx, user, OrganizationRole::Owner).await? {
-            return Err(Error::CorruptData(
-                "a new User already has an Organization Membership".into(),
-            ));
+        let holders = crate::profile::current_holders(tx, &input.email.key).await?;
+        match holders.as_slice() {
+            [] => {
+                let Some(parsed_name) = input.name.clone() else {
+                    return Err(ProfileName::parse("")
+                        .err()
+                        .unwrap_or_else(|| Error::InvalidInput("name must be non-empty".into())));
+                };
+                let profile = FirstOwnerProfile {
+                    email: OwnerEmail {
+                        text: input.email.text,
+                        key: input.email.key.clone(),
+                    },
+                    name: parsed_name,
+                };
+                insert_first_owner_membership_and_profile(
+                    tx,
+                    new_user,
+                    &profile,
+                    occurred_at,
+                    trace_id,
+                )
+                .await
+                .map(FirstOwnerClaim::Created)
+            }
+            [existing_user] => {
+                if !self
+                    .is_directory_managed_in_transaction(tx, existing_user)
+                    .await?
+                {
+                    return Err(Error::EmailHeld(existing_user.clone()));
+                }
+                let membership = repository::hold_membership(tx, existing_user)
+                    .await?
+                    .ok_or_else(|| {
+                        Error::CorruptData(
+                            "current email holder has no Organization Membership".into(),
+                        )
+                    })?;
+                Ok(FirstOwnerClaim::DirectoryMember(
+                    PendingFirstOwnerPromotion { membership },
+                ))
+            }
+            [first, ..] => Err(Error::EmailHeld(first.clone())),
         }
+    }
+
+    /// Promotes an enabled Directory-managed Member previously held by
+    /// [`Self::resolve_first_owner_claim_in_transaction`] into the first
+    /// Organization Owner inside the same transaction, leaving their
+    /// Directory-managed profile untouched (ADR 0045, ADR 0049).
+    ///
+    /// Consumes the single-use [`PendingFirstOwnerPromotion`] proof and
+    /// re-verifies that no current Owner exists in `tx` before updating the
+    /// Membership.
+    ///
+    /// # Errors
+    ///
+    /// Refuses with [`Error::OrganizationOwnerAlreadyExists`] if an Owner
+    /// already exists in `tx`, refuses a disabled Member with
+    /// [`Error::MemberTargetNotEnabled`], or returns persistence/corrupt-data
+    /// failures; never commits independently.
+    pub async fn promote_first_owner_in_transaction(
+        tx: &mut Transaction<'_>,
+        pending: PendingFirstOwnerPromotion,
+        occurred_at: UnixNanos,
+        trace_id: TraceId,
+    ) -> Result<OrganizationMembership, Error> {
+        if repository::has_current_owner(tx).await? {
+            return Err(Error::OrganizationOwnerAlreadyExists);
+        }
+        let membership = pending.membership;
+        if !membership.enabled() {
+            return Err(Error::MemberTargetNotEnabled);
+        }
+        let user_id = membership.user_id();
+        let version = next_version(membership.version)?;
+        repository::update_membership(tx, user_id, OrganizationRole::Owner, version.get()).await?;
         let context = ChangeContext::new(
-            AuthenticatedUser::organization_member(user.clone(), OrganizationRole::Owner),
+            AuthenticatedUser::organization_member(user_id.clone(), OrganizationRole::Owner),
             occurred_at,
             trace_id,
         );
-        repository::record_event(tx, &context, user, &OrganizationLifecycleAction::Created).await?;
-        crate::profile::insert_owner_profile(tx, user, profile).await?;
-        read_membership(tx, user).await
+        repository::record_event(
+            tx,
+            &context,
+            user_id,
+            &OrganizationLifecycleAction::RoleUpdated,
+        )
+        .await?;
+        read_membership(tx, user_id).await
     }
 
     /// Makes `user` an enabled Member whose profile holds `email`, for an
@@ -425,6 +588,28 @@ async fn validate_new_member_email<'a>(
         return Err(Error::EmailAdmissionOff);
     }
     OwnerEmail::parse(email)
+}
+
+async fn insert_first_owner_membership_and_profile(
+    tx: &mut Transaction<'_>,
+    user: &UserId,
+    profile: &FirstOwnerProfile<'_>,
+    occurred_at: UnixNanos,
+    trace_id: TraceId,
+) -> Result<OrganizationMembership, Error> {
+    if !repository::insert_membership_if_absent(tx, user, OrganizationRole::Owner).await? {
+        return Err(Error::CorruptData(
+            "a new User already has an Organization Membership".into(),
+        ));
+    }
+    let context = ChangeContext::new(
+        AuthenticatedUser::organization_member(user.clone(), OrganizationRole::Owner),
+        occurred_at,
+        trace_id,
+    );
+    repository::record_event(tx, &context, user, &OrganizationLifecycleAction::Created).await?;
+    crate::profile::insert_owner_profile(tx, user, profile).await?;
+    read_membership(tx, user).await
 }
 
 /// Refuses an email that a current member other than `except` holds, and

@@ -136,7 +136,7 @@ async fn creating_a_workspace_creates_its_coral_defined_providers_with_the_creat
         .iter()
         .map(|tool| {
             (
-                format!("coral.{}", tool.key.as_str()),
+                format!("coral.{}", tool.listing.key.as_str()),
                 "coral Coral".to_string(),
             )
         })

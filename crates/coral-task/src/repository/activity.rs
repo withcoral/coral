@@ -1,14 +1,15 @@
 use super::TaskRecords;
 use crate::interaction_repository::TaskInteractions;
 use crate::{
-    ActivityIdentity, ActivityWindow, Error, IntentQuery, MatchingRuns, TaskId, TaskIdentity,
+    ActivityIdentity, ActivityWindow, ActivityWindowPage, Error, IntentQuery, MatchingRuns, TaskId,
+    TaskIdentity,
 };
 use coral_db::{DatabaseSystem, Transaction, UnixNanos};
 use coral_workspace::{HistoryAuthority, WorkspaceId};
 mod window;
 use sea_query::{Alias, Expr, ExprTrait as _, IntoColumnRef as _, Order, Query, UnionType};
 use std::collections::BTreeMap;
-use window::{PositionIdentity, PositionWindow, select_window};
+use window::{PositionIdentity, select_window};
 
 fn selected_tasks(
     workspace_column: &sea_query::SimpleExpr,
@@ -372,12 +373,6 @@ pub(crate) async fn matching_runs(
         .collect()
 }
 
-pub(crate) struct RootPage {
-    pub identities: Vec<ActivityIdentity>,
-    pub has_before: bool,
-    pub has_after: bool,
-    pub anchor_unavailable: bool,
-}
 fn identity(value: &ActivityIdentity) -> PositionIdentity {
     match value {
         ActivityIdentity::Task(w, id) => PositionIdentity {
@@ -454,7 +449,7 @@ pub(crate) async fn roots(
     window: &ActivityWindow,
     limit: u16,
     query: Option<&IntentQuery>,
-) -> Result<RootPage, Error> {
+) -> Result<ActivityWindowPage<ActivityIdentity>, Error> {
     use super::TaskRecords as T;
     let mut tasks = Query::select();
     tasks
@@ -483,13 +478,7 @@ pub(crate) async fn roots(
         .column(sea_query::Asterisk)
         .from_subquery(tasks, Alias::new("activity_roots"))
         .to_owned();
-    let window = match window {
-        ActivityWindow::Edge => PositionWindow::Edge,
-        ActivityWindow::Before(id) => PositionWindow::Before(identity(id)),
-        ActivityWindow::After(id) => PositionWindow::After(identity(id)),
-        ActivityWindow::At(id) => PositionWindow::At(identity(id)),
-        ActivityWindow::Records(ids) => PositionWindow::Records(ids.iter().map(identity).collect()),
-    };
+    let window = window.map(identity);
     let page = select_window(tx, positions.clone(), &window, limit).await?;
     let mut selected = positions;
     page.restrict(
@@ -518,8 +507,8 @@ pub(crate) async fn roots(
             }
         })
         .collect::<Result<_, Error>>()?;
-    Ok(RootPage {
-        identities,
+    Ok(ActivityWindowPage {
+        rows: identities,
         has_before: page.has_before,
         has_after: page.has_after,
         anchor_unavailable: page.anchor_unavailable,

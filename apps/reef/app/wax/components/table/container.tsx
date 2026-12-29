@@ -15,7 +15,7 @@ import { Container as ScrollArea } from '@/wax/components/scroll-area'
 import { shownHeight, SIDEWAYS_ATTRIBUTE } from '@/wax/utils/scroll-padding'
 
 import { usePinnedGroup } from './pinned-group'
-import { ReadingPosition } from './reading-position'
+import { ReadingPosition, type ReadingProps } from './reading-position'
 
 import type { Column } from './columns'
 import { columnStyle } from './columns'
@@ -111,7 +111,7 @@ type ContainerFixedLayoutProps = ContainerFixedBaseProps &
       }
   )
 
-interface ContainerScrollLayoutProps extends ContainerBaseProps {
+interface ContainerScrollLayoutProps extends ContainerBaseProps, ReadingProps {
   /** Bordered, two-axis scroll port with sticky headings. The flex parent bounds its height. */
   layout: 'scroll'
   maxRows?: never
@@ -128,17 +128,6 @@ interface ContainerScrollLayoutProps extends ContainerBaseProps {
    * under the head, or null before the first one, whenever it changes.
    */
   onPinnedGroupChange?: (id: string | null) => void
-  /** Keep visible record keys fixed during live updates and restore bounded navigation history. */
-  readingKey?: string
-  /** No formerly visible record survives; the table retains the nearest valid scroll offset. */
-  onReadingPositionLost?: () => void
-  /** Temporarily concealed content must not erase identity-only coordinates. */
-  readingPaused?: boolean
-  /** Follow insertions only at the global edge selected by the caller, never a local page top. */
-  readingFollowStart?: boolean
-  onReadingStartChange?: (atStart: boolean) => void
-  /** Reveal an explicitly selected record once, without moving it on each update. */
-  revealRecord?: string
   /**
    * Reports the `recordKey`s on screen, first to last, whenever they change. A
    * pinned heading counts while any row of its group is on screen. Needs `readingKey`.
@@ -147,15 +136,8 @@ interface ContainerScrollLayoutProps extends ContainerBaseProps {
 }
 
 export type ContainerProps = PropsWithChildren<
-  | ((ContainerAutoLayoutProps | ContainerFixedLayoutProps) & {
-      readingKey?: never
-      onReadingPositionLost?: never
-      readingPaused?: never
-      readingFollowStart?: never
-      onReadingStartChange?: never
-      revealRecord?: never
-      onVisibleRecordsChange?: never
-    })
+  | ((ContainerAutoLayoutProps | ContainerFixedLayoutProps) &
+      Partial<Record<keyof ReadingProps | 'onVisibleRecordsChange', never>>)
   | ContainerScrollLayoutProps
 >
 

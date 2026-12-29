@@ -969,7 +969,7 @@ async fn anonymous_mcp_catalog_still_requires_explicit_configuration_confirmatio
                 tool,
             )
             .await
-            .map(|tool| tool.key.as_str().to_owned())
+            .map(|tool| tool.listing.key.as_str().to_owned())
     };
     assert_eq!(inspect("search").await.unwrap(), "search");
     assert!(matches!(inspect("lookup").await, Err(Error::ToolNotFound)));

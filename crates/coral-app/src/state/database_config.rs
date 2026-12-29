@@ -39,14 +39,8 @@ enum PersistedDatabaseBackend {
     Postgres,
 }
 
-#[derive(Debug)]
-enum PersistedDatabaseConfig {
-    Sqlite { path: Option<PathBuf> },
-    Postgres { url_env: String },
-}
-
 impl RawPersistedDatabaseConfig {
-    fn into_config(self) -> Result<PersistedDatabaseConfig, AppError> {
+    fn into_config(self, layout: &AppStateLayout) -> Result<DatabaseConfig, AppError> {
         if let Some(field) = self.extra.keys().next() {
             return Err(invalid_config(
                 &format!("database.{field}"),
@@ -69,7 +63,11 @@ impl RawPersistedDatabaseConfig {
                         "database backend 'sqlite' does not support [database].url_env",
                     ));
                 }
-                Ok(PersistedDatabaseConfig::Sqlite { path: self.path })
+                let path = self.path.map_or_else(
+                    || layout.database_file(),
+                    |path| resolve_sqlite_path(layout, path),
+                );
+                Ok(DatabaseConfig::Sqlite { path })
             }
             PersistedDatabaseBackend::Postgres => {
                 if self.path.is_some() {
@@ -84,7 +82,7 @@ impl RawPersistedDatabaseConfig {
                         "database backend 'postgres' requires [database].url_env",
                     )
                 })?;
-                Ok(PersistedDatabaseConfig::Postgres { url_env })
+                Ok(DatabaseConfig::Postgres { url_env })
             }
         }
     }
@@ -97,16 +95,7 @@ impl DatabaseConfig {
             return Ok(Self::default_sqlite(layout));
         };
 
-        match database.into_config()? {
-            PersistedDatabaseConfig::Sqlite { path } => {
-                let path = path.map_or_else(
-                    || layout.database_file(),
-                    |path| resolve_sqlite_path(layout, path),
-                );
-                Ok(Self::Sqlite { path })
-            }
-            PersistedDatabaseConfig::Postgres { url_env } => Ok(Self::Postgres { url_env }),
-        }
+        database.into_config(layout)
     }
 
     fn default_sqlite(layout: &AppStateLayout) -> Self {

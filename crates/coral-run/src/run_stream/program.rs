@@ -15,6 +15,7 @@ use coral_run_executor::wire::v1::{
     LogLevel, Permitted, RunRequest, Started, UpstreamOutcome, complete, finish, invocation_result,
     request, run_request, run_response,
 };
+use coral_v8::{ProgramOutputHostError, ToolBodyOutcome};
 use tokio_stream::StreamExt as _;
 use tracing::Instrument as _;
 
@@ -23,10 +24,8 @@ mod resume;
 use super::{StreamLink, StreamRun};
 use crate::engine::{self, ExecutionCompletion};
 use crate::execution::ExecutionStop;
-use crate::invocation::{
-    InvocationHostError, PerformedCall, ToolBody, ToolBodyOutcome, ToolCall, ToolInvoker,
-};
-use crate::program_output::{ProgramOutputWriteError, ProgramOutputWriter};
+use crate::invocation::{InvocationHostError, PerformedCall, ToolBody, ToolCall, ToolInvoker};
+use crate::program_output::ProgramOutputWriter;
 use crate::run_stream::run_loop::{LoopHandle, Message, RequestTicket};
 use crate::types::{AcceptedRun, HeldRunId, LinkedTool};
 use crate::{
@@ -632,10 +631,10 @@ const fn log_level(level: LogLevel) -> Option<ProgramLogLevel> {
 /// An Emission or a Log the Run Executor sent: one the loop refuses for
 /// its value or the budget breaks the protocol, since the Run Executor
 /// checks both first; one it no longer takes is not recorded.
-const fn valid_output(written: Result<(), ProgramOutputWriteError>) -> Option<()> {
+const fn valid_output(written: Result<(), ProgramOutputHostError>) -> Option<()> {
     match written {
-        Ok(()) | Err(ProgramOutputWriteError::Fatal) => Some(()),
-        Err(ProgramOutputWriteError::InvalidValue | ProgramOutputWriteError::LimitExceeded) => None,
+        Ok(()) | Err(ProgramOutputHostError::Fatal) => Some(()),
+        Err(ProgramOutputHostError::InvalidValue | ProgramOutputHostError::LimitExceeded) => None,
     }
 }
 

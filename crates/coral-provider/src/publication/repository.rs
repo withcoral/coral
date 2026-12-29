@@ -199,37 +199,25 @@ impl PublicationRequestRow {
 }
 
 #[derive(Debug, FromRow)]
-struct PublicationRow {
-    id: String,
-    request_id: String,
-    workspace_id: String,
-    setup_id: String,
-    requested_namespace: String,
-    requested_route: String,
-    requested_account_grant: Option<String>,
+struct PublicationOutcomeRow {
     outcome: String,
     diagnostic_code: Option<String>,
     diagnostic_message: Option<String>,
-    provider_id: Option<String>,
-    provider_display_name: Option<String>,
-    provider_account_setting_version: Option<i64>,
     completed_at_unix_nanos: UnixNanos,
 }
 
-impl PublicationRow {
-    fn decode(self) -> Result<ProviderPublication, Error> {
-        let id = ProviderPublicationId::parse(&self.id).map_err(|_error| {
-            Error::CorruptData("Provider Publication has invalid identity".to_string())
-        })?;
-        let request = PublicationRequestRow {
-            request_id: self.request_id,
-            workspace_id: self.workspace_id,
-            setup_id: self.setup_id,
-            requested_namespace: self.requested_namespace,
-            requested_route: self.requested_route,
-            requested_account_grant: self.requested_account_grant,
-        }
-        .decode()?;
+impl PublicationOutcomeRow {
+    fn decode_diagnostic(
+        self,
+        resource: &str,
+    ) -> Result<
+        (
+            ProviderPublicationOutcome,
+            Option<PublicationDiagnostic>,
+            UnixNanos,
+        ),
+        Error,
+    > {
         let outcome = ProviderPublicationOutcome::from_storage_str(&self.outcome)?;
         let diagnostic = match (self.diagnostic_code, self.diagnostic_message) {
             (Some(code), Some(message)) => {
@@ -237,11 +225,35 @@ impl PublicationRow {
             }
             (None, None) => None,
             _ => {
-                return Err(Error::CorruptData(
-                    "Provider Publication has partial diagnostic evidence".to_string(),
-                ));
+                return Err(Error::CorruptData(format!(
+                    "{resource} has partial diagnostic evidence"
+                )));
             }
         };
+        Ok((outcome, diagnostic, self.completed_at_unix_nanos))
+    }
+}
+
+#[derive(Debug, FromRow)]
+struct PublicationRow {
+    id: String,
+    #[sqlx(flatten)]
+    request: PublicationRequestRow,
+    #[sqlx(flatten)]
+    outcome: PublicationOutcomeRow,
+    provider_id: Option<String>,
+    provider_display_name: Option<String>,
+    provider_account_setting_version: Option<i64>,
+}
+
+impl PublicationRow {
+    fn decode(self) -> Result<ProviderPublication, Error> {
+        let id = ProviderPublicationId::parse(&self.id).map_err(|_error| {
+            Error::CorruptData("Provider Publication has invalid identity".to_string())
+        })?;
+        let request = self.request.decode()?;
+        let (outcome, diagnostic, completed_at) =
+            self.outcome.decode_diagnostic("Provider Publication")?;
         let provider_id = self
             .provider_id
             .map(|value| ProviderId::parse(&value))
@@ -279,11 +291,11 @@ impl PublicationRow {
                     id,
                     request,
                     Provider::new(access, display_name, ProviderState::Active),
-                    self.completed_at_unix_nanos,
+                    completed_at,
                 ))
             }
             (ProviderPublicationOutcome::Failed, Some(diagnostic), None, None, None) => Ok(
-                ProviderPublication::failed(id, request, diagnostic, self.completed_at_unix_nanos),
+                ProviderPublication::failed(id, request, diagnostic, completed_at),
             ),
             _ => Err(Error::CorruptData(
                 "Provider Publication has inconsistent terminal snapshot".to_string(),
@@ -302,10 +314,8 @@ struct RegenerationPublicationRow {
     workspace_id: Option<String>,
     provider_id: String,
     setup_id: String,
-    outcome: String,
-    diagnostic_code: Option<String>,
-    diagnostic_message: Option<String>,
-    completed_at_unix_nanos: UnixNanos,
+    #[sqlx(flatten)]
+    outcome: PublicationOutcomeRow,
 }
 
 impl RegenerationPublicationRow {
@@ -345,23 +355,15 @@ impl RegenerationPublicationRow {
         } else {
             request
         };
-        let outcome = ProviderPublicationOutcome::from_storage_str(&self.outcome)?;
-        match (self.diagnostic_code, self.diagnostic_message, outcome) {
-            (None, None, ProviderPublicationOutcome::Succeeded) => {
-                Ok(ProviderRegenerationPublication::succeeded(
-                    id,
-                    request,
-                    self.completed_at_unix_nanos,
-                ))
-            }
-            (Some(code), Some(message), ProviderPublicationOutcome::Failed) => {
-                Ok(ProviderRegenerationPublication::failed(
-                    id,
-                    request,
-                    PublicationDiagnostic::from_storage(code, message)?,
-                    self.completed_at_unix_nanos,
-                ))
-            }
+        let (outcome, diagnostic, completed_at) =
+            self.outcome.decode_diagnostic("Provider regeneration")?;
+        match (outcome, diagnostic) {
+            (ProviderPublicationOutcome::Succeeded, None) => Ok(
+                ProviderRegenerationPublication::succeeded(id, request, completed_at),
+            ),
+            (ProviderPublicationOutcome::Failed, Some(diagnostic)) => Ok(
+                ProviderRegenerationPublication::failed(id, request, diagnostic, completed_at),
+            ),
             _ => Err(Error::CorruptData(
                 "Provider regeneration has inconsistent terminal evidence".to_string(),
             )),

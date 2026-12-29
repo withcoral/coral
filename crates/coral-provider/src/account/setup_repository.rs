@@ -2,9 +2,10 @@
 use coral_workspace::WorkspaceId;
 
 use super::ProviderAccountId;
+use super::completion::SealedMaterial;
 use super::setup::{
-    Provisional, SealedProvisionalMaterial, SealedSetupCredential, SetupAuthorizationState,
-    SetupPublication, StoredClient, StoredRequirement, callback_state_digest,
+    Provisional, SealedSetupCredential, SetupAuthorizationState, SetupPublication, StoredClient,
+    StoredRequirement, callback_state_digest,
 };
 use crate::access::{CredentialRoute, ProviderNamespace};
 use crate::{Error, ManagementRequestId, ProviderSetupId};
@@ -192,8 +193,8 @@ pub(crate) async fn insert(
                 sealed.provisional_grant_id.to_string().into(),
                 sealed.contract.to_storage()?.into(),
                 sealed.credential_generation.as_str().into(),
-                Some(sealed.ciphertext.clone()).into(),
-                sealed.secret_references.clone().into(),
+                Some(sealed.material.ciphertext.clone()).into(),
+                sealed.material.secret_references.clone().into(),
                 sealed.granted_scope.clone().into(),
                 sealed.expires_at.into(),
                 publish_request_id,
@@ -268,13 +269,11 @@ impl ProvisionalRow {
             })?,
             contract: ProviderCredentialContract::from_storage(&self.contract)?,
             credential_generation: self.credential_generation,
-            sealed: self
-                .encrypted_credentials
-                .map(|ciphertext| SealedProvisionalMaterial {
-                    ciphertext,
-                    secret_references: self.secret_references,
-                    token_expires_at: self.token_expires_at_unix_nanos,
-                }),
+            sealed: self.encrypted_credentials.map(|ciphertext| SealedMaterial {
+                ciphertext,
+                secret_references: self.secret_references,
+                token_expires_at: self.token_expires_at_unix_nanos,
+            }),
             granted_scope: self.granted_scope,
             expires_at: self.expires_at_unix_nanos,
             oauth_client: self
@@ -286,7 +285,7 @@ impl ProvisionalRow {
             private_flow: self.private_flow,
             authorization_url: self.authorization_url,
             user_code: self.user_code,
-            authorization_state: SetupAuthorizationState::parse(&self.authorization_state)?,
+            authorization_state: parse_setup_authorization_state(&self.authorization_state)?,
             authorization_expires_at: self.authorization_expires_at_unix_nanos,
             callback_fingerprint: self.callback_fingerprint,
             failure_code: self.failure_code,
@@ -376,7 +375,7 @@ pub(super) async fn insert_authorization(
                     .into(),
                 Some(new.private_flow).into(),
                 Some(new.navigation).into(),
-                SetupAuthorizationState::Pending.as_storage_str().into(),
+                setup_authorization_state_storage(SetupAuthorizationState::Pending).into(),
                 Some(new.authorization_expires_at).into(),
                 Some(new.state_digest).into(),
                 publish_request_id,
@@ -401,7 +400,7 @@ pub(super) async fn mark_exchanging(
             .table(Columns::Table)
             .value(
                 Columns::AuthorizationState,
-                SetupAuthorizationState::Exchanging.as_storage_str(),
+                setup_authorization_state_storage(SetupAuthorizationState::Exchanging),
             )
             .value(Columns::AuthorizationUrl, Option::<String>::None)
             .value(Columns::CallbackFingerprint, Some(fingerprint))
@@ -431,7 +430,7 @@ pub(super) async fn seal_authorization(
             .value(Columns::GrantedScope, granted_scope)
             .value(
                 Columns::AuthorizationState,
-                SetupAuthorizationState::Succeeded.as_storage_str(),
+                setup_authorization_state_storage(SetupAuthorizationState::Succeeded),
             )
             .value(Columns::PrivateFlow, Option::<String>::None)
             .value(Columns::FailureCode, Option::<String>::None)
@@ -453,7 +452,10 @@ pub(super) async fn end_authorization(
     use ProviderSetupCredentials as Columns;
     let mut statement = Query::update()
         .table(Columns::Table)
-        .value(Columns::AuthorizationState, state.as_storage_str())
+        .value(
+            Columns::AuthorizationState,
+            setup_authorization_state_storage(state),
+        )
         .value(Columns::PrivateFlow, Option::<String>::None)
         .value(Columns::AuthorizationUrl, Option::<String>::None)
         .value(Columns::FailureCode, failure_code.map(str::to_owned))
@@ -461,8 +463,12 @@ pub(super) async fn end_authorization(
         .to_owned();
     if let Some(expected) = expected {
         statement.and_where(
-            Expr::col(Columns::AuthorizationState)
-                .is_in(expected.iter().map(|state| state.as_storage_str())),
+            Expr::col(Columns::AuthorizationState).is_in(
+                expected
+                    .iter()
+                    .copied()
+                    .map(setup_authorization_state_storage),
+            ),
         );
     }
     tx.execute(statement).await?;
@@ -480,7 +486,10 @@ pub(super) async fn clear_authorization(
     tx.execute(
         Query::update()
             .table(Columns::Table)
-            .value(Columns::AuthorizationState, state.as_storage_str())
+            .value(
+                Columns::AuthorizationState,
+                setup_authorization_state_storage(state),
+            )
             .value(Columns::GrantedScope, "")
             .value(Columns::CallbackStateDigest, Option::<String>::None)
             .value(Columns::CallbackFingerprint, Option::<String>::None)
@@ -511,30 +520,28 @@ impl StoredRequirement {
     }
 }
 
-impl SetupAuthorizationState {
-    pub(super) const fn as_storage_str(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Exchanging => "exchanging",
-            Self::Succeeded => "authorized",
-            Self::Failed => "failed",
-            Self::Canceled => "canceled",
-            Self::Expired => "expired",
-        }
+const fn setup_authorization_state_storage(state: SetupAuthorizationState) -> &'static str {
+    match state {
+        SetupAuthorizationState::Pending => "pending",
+        SetupAuthorizationState::Exchanging => "exchanging",
+        SetupAuthorizationState::Succeeded => "authorized",
+        SetupAuthorizationState::Failed => "failed",
+        SetupAuthorizationState::Canceled => "canceled",
+        SetupAuthorizationState::Expired => "expired",
     }
+}
 
-    pub(super) fn parse(value: &str) -> Result<Self, Error> {
-        match value {
-            "pending" => Ok(Self::Pending),
-            "exchanging" => Ok(Self::Exchanging),
-            "authorized" => Ok(Self::Succeeded),
-            "failed" => Ok(Self::Failed),
-            "canceled" => Ok(Self::Canceled),
-            "expired" => Ok(Self::Expired),
-            _ => Err(Error::CorruptData(
-                "invalid setup authorization state".into(),
-            )),
-        }
+fn parse_setup_authorization_state(value: &str) -> Result<SetupAuthorizationState, Error> {
+    match value {
+        "pending" => Ok(SetupAuthorizationState::Pending),
+        "exchanging" => Ok(SetupAuthorizationState::Exchanging),
+        "authorized" => Ok(SetupAuthorizationState::Succeeded),
+        "failed" => Ok(SetupAuthorizationState::Failed),
+        "canceled" => Ok(SetupAuthorizationState::Canceled),
+        "expired" => Ok(SetupAuthorizationState::Expired),
+        _ => Err(Error::CorruptData(
+            "invalid setup authorization state".into(),
+        )),
     }
 }
 

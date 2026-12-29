@@ -63,7 +63,7 @@ pub type MigrationReport = std::sync::Arc<dyn Fn(MigrationProgress<'_>) + Send +
 /// What the launching process says about this launch.
 ///
 /// [`Launch::from_env`] reads it once at process bootstrap.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Launch {
     /// Desktop owns this launch and its local outbound defaults.
     pub desktop: bool,
@@ -99,49 +99,13 @@ pub struct Launch {
 }
 
 impl Launch {
-    /// Passes this launch to `builder`.
-    fn configure(self, builder: ServerBuilder) -> ServerBuilder {
-        let builder = builder.with_extensions(self.extensions);
-        let builder = match self.sub_agent_factory {
-            Some(factory) => builder.with_sub_agent_factory(factory),
-            None => builder,
-        };
-        let builder = match self.run_executor_program {
-            Some(program) => builder.with_run_executor_program(program),
-            None => builder,
-        };
-        let builder = match self.service_version {
-            Some(version) => builder.with_service_version(version),
-            None => builder,
-        };
-        let builder = match self.local_web_url {
-            Some(url) => builder.with_local_web_url(url),
-            None => builder,
-        };
-        let builder = match self.config_dir {
-            Some(config_dir) => builder.with_config_dir(config_dir),
-            None => builder,
-        };
-        let builder = match self.usage_environment {
-            Some(environment) => builder.with_usage_environment(environment),
-            None => builder,
-        };
-        let builder = match self.migration_report {
-            Some(report) => builder.with_migration_report(report),
-            None => builder,
-        };
-        let builder = match self.clock {
-            Some(clock) => builder.with_clock(clock),
-            None => builder,
-        };
-        if self.desktop {
-            // Desktop owns this launch default even if its operator configures sign-in.
-            builder
-                .with_desktop_launch()
-                .with_outbound_defaults(LOCAL_OUTBOUND_DEFAULTS)
-        } else {
-            builder
-        }
+    /// The one clock of this Coral Instance: the host's, unless a test
+    /// drives its own. Everything that issues or verifies a credential reads
+    /// it, so a token is dated and checked by the same clock.
+    pub(crate) fn clock(&self) -> Arc<dyn coral_db::Clock> {
+        self.clock
+            .clone()
+            .unwrap_or_else(|| Arc::new(coral_db::SystemClock))
     }
 }
 
@@ -217,8 +181,8 @@ fn cleanup_clause(cleanup: Option<&ShutdownFailures>) -> String {
 ///
 /// Returns an error when state initialization or a listener fails to start.
 pub async fn start_runtime(launch: Launch) -> Result<RunningRuntime, RuntimeError> {
-    let builder = launch
-        .configure(ServerBuilder::configured_standalone_grpc())
+    let builder = ServerBuilder::configured_standalone_grpc()
+        .with_launch(launch)
         .prepare()
         .await?;
     start_prepared(builder).await

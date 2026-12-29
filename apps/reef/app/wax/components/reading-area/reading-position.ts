@@ -1,12 +1,20 @@
 import { Component, createContext, createElement, type ReactNode, type RefObject } from 'react'
 import { shownHeight, SIDEWAYS_ATTRIBUTE } from '@/wax/utils/scroll-padding'
 
+export interface ReadingViewport {
+  offset: number
+  anchor: string
+  preceding: number
+}
+
 /** The concrete sparse-section protocol shared with Table.Window. */
-interface ReadingWindow {
+export interface ReadingWindow {
+  /** Total logical rows, not just the materialized window. */
   total: number
+  /** Bounded query capacity; the caller loads at most this many ordinary rows. */
   size: number
   items: readonly { index: number }[]
-  onViewportChange?: (viewport: { offset: number; anchor: string; preceding: number }) => void
+  onViewportChange?: (viewport: ReadingViewport) => void
 }
 
 export interface ReadingProps {

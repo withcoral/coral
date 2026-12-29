@@ -26,7 +26,7 @@ use zeroize::Zeroizing;
 use super::super::query;
 use super::super::sealed_handshake::PendingCredentialLink;
 use super::AuthorizationServerHttpState;
-use super::approval_page::{self, BrowserBinding, escape_html, render_template};
+use super::approval_page::{self, BrowserBinding, SealedTicket, escape_html, render_template};
 use super::response::{direct_error, direct_server_error};
 
 const PAGE_TEMPLATE: &str = include_str!("credential_link_page/page.html");
@@ -74,8 +74,8 @@ pub(super) async fn post(
     let now = state.clock.now();
     let Some(pending) = PendingCredentialLink::open(
         state.settings.handshake_keys(),
-        submission.browser_binding.as_bytes(),
-        submission.ticket.as_bytes(),
+        submission.sealed.browser_binding.as_bytes(),
+        submission.sealed.ticket.as_bytes(),
         now.whole_seconds(),
     ) else {
         return submission_error();
@@ -90,7 +90,7 @@ pub(super) async fn post(
             return render_form_response(
                 &state,
                 &pending,
-                &submission.browser_binding,
+                &submission.sealed.browser_binding,
                 &inspected,
                 FormView::ValidationError {
                     submitted_name: &submission.name,
@@ -161,8 +161,7 @@ enum FormView<'a> {
 }
 
 struct Submission {
-    ticket: Zeroizing<String>,
-    browser_binding: BrowserBinding,
+    sealed: SealedTicket,
     name: String,
     password: Zeroizing<String>,
 }
@@ -198,10 +197,9 @@ async fn parse_submission(
             _ => return Err(()),
         }
     }
-    let ticket = approval_page::parse_base64url_ticket(ticket)?;
+    let sealed = SealedTicket::parse(ticket, form.browser_binding)?;
     Ok(Submission {
-        ticket,
-        browser_binding: form.browser_binding,
+        sealed,
         name: name.ok_or(())?,
         password: password.ok_or(())?,
     })

@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import { Banner, Typography } from '@/wax/components'
 import { RestoreWorkspaceButton } from './restore-workspace'
 import type { Segment } from '@/wax/components/breadcrumbs/breadcrumbs'
-import { PageLayout } from '@/wax/components/page-layout'
+import { PageLayout, type PageLayoutProps } from '@/wax/components/page-layout'
 import type { Crumb, WorkspaceView } from './types'
 import * as styles from './management.css'
 
@@ -13,18 +13,8 @@ export function ManagementLayout({
   actions,
   bounded,
   children,
-}: {
-  breadcrumbs: Segment[]
-  /** The content carries the page's h1; see `PageLayout`. */
-  titled?: boolean
-  /** Tighter page spacing; see `PageLayout`. */
-  compact?: boolean
-  /** Page actions at the end of the top bar. */
-  actions?: ReactNode
-  /** The page is no taller than the viewport; its scroll table scrolls instead. */
-  bounded?: boolean
-  children: ReactNode
-}) {
+}: Pick<PageLayoutProps, 'titled' | 'compact' | 'actions' | 'bounded' | 'children'> &
+  Required<Pick<PageLayoutProps, 'breadcrumbs'>>) {
   return (
     <PageLayout
       breadcrumbs={breadcrumbs}

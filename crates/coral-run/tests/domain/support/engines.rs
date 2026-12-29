@@ -108,11 +108,13 @@ impl FailingCompileEngine {
             return Ok(());
         };
         Err(match failure {
-            "busy" => CompileFailure::Busy,
+            "busy" => CompileFailure::Unavailable(coral_v8::CompilerUnavailable::Busy),
             "timed-out" => CompileFailure::TimedOut,
-            "stopped" => CompileFailure::Stopped,
-            "no-compiler" => CompileFailure::NoCompiler,
-            "failed" => CompileFailure::Failed("engine"),
+            "stopped" => CompileFailure::Unavailable(coral_v8::CompilerUnavailable::Stopped),
+            "no-compiler" => CompileFailure::Unavailable(coral_v8::CompilerUnavailable::NoCompiler),
+            "failed" => {
+                CompileFailure::Unavailable(coral_v8::CompilerUnavailable::Failed("engine"))
+            }
             _ => CompileFailure::Rejected("scripted rejection".to_string()),
         })
     }
@@ -158,7 +160,7 @@ async fn wait_for_release(release: &Arc<Mutex<mpsc::Receiver<()>>>) -> Result<()
             .map_err(|error| error.to_string())
     })
     .await
-    .map_err(|_join_error| CompileFailure::Stopped)?
+    .map_err(|_join_error| CompileFailure::Unavailable(coral_v8::CompilerUnavailable::Stopped))?
     .map_err(CompileFailure::from)
 }
 

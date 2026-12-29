@@ -255,7 +255,7 @@ pub(super) async fn agent_scope(
         )
         .await
         .unwrap();
-    (actor, issued.registration.id().clone())
+    (actor, issued.inspection.registration.id().clone())
 }
 
 struct ExpireApprovalAuthority(Arc<TestClock>);

@@ -87,7 +87,9 @@ pub enum AuthorizationState {
     Pending,
     /// Host token exchange is underway.
     Exchanging,
-    /// The exact Account was connected.
+    /// Authorization completed: connected the exact Account (for a Provider
+    /// Account authorization) or sealed the provisional credential for
+    /// publication (for a Provider Setup authorization).
     Succeeded,
     /// Authorization failed safely.
     Failed,
@@ -95,6 +97,13 @@ pub enum AuthorizationState {
     Canceled,
     /// The host deadline elapsed.
     Expired,
+}
+
+impl AuthorizationState {
+    /// Whether this authorization is still awaiting completion.
+    pub(crate) const fn is_open(self) -> bool {
+        matches!(self, Self::Pending | Self::Exchanging)
+    }
 }
 
 /// Safe progress; never contains tokens, PKCE verifier, or token response data.

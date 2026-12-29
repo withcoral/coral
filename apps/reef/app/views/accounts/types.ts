@@ -1,7 +1,11 @@
-import type { ProviderLogo } from '@/views/providers/types'
+import type {
+  AccountChoice,
+  CredentialFieldView,
+  ProviderLogo,
+  SavedReferenceView,
+} from '@/views/providers/types'
 import type { Crumb, FormContext, ActionResult, WorkspaceView } from '@/views/management/types'
 import type { ReferenceFormView } from '@/lib/reference-form'
-import type { CredentialFieldView, SavedReferenceView } from '@/views/providers/types'
 export type { FormContext, ActionResult }
 
 /** Safe Account metadata. The configuring Coral User is not an upstream identity. */
@@ -40,9 +44,17 @@ export interface AccountsView {
   canConnect: boolean
   canReconnect: boolean
   active: boolean
-  route: 'none' | 'caller' | 'fixed'
+  route: AccountChoice
   form: FormContext
 }
+/** Progress of an OAuth authorization attempt. */
+export type AuthorizationState =
+  | 'pending'
+  | 'exchanging'
+  | 'succeeded'
+  | 'failed'
+  | 'canceled'
+  | 'expired'
 export interface AuthorizationView {
   providerName: string
   /** Validated root-relative navigation only; it grants no authority. */
@@ -50,7 +62,7 @@ export interface AuthorizationView {
   scope: 'user' | AccountsView['scope']
   path: string
   parents: Crumb[]
-  state: 'pending' | 'exchanging' | 'succeeded' | 'failed' | 'canceled' | 'expired'
+  state: AuthorizationState
   /** Your own account page, where a new attempt starts after this one ends. */
   retryPath?: string
   oauth: boolean

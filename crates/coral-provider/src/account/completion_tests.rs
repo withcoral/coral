@@ -74,7 +74,7 @@ async fn initial_completion_fence(for_agent: bool, shared: bool) {
             )
             .await
             .unwrap();
-        AccountScope::Agent(agent.agent.principal().id().clone())
+        AccountScope::Agent(agent.inspection.agent.principal().id().clone())
     } else if shared {
         AccountScope::Shared
     } else {

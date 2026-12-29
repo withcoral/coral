@@ -337,8 +337,7 @@ fn request_failure(captured: &Mutex<Option<transport::Captured>>) -> SendError {
 /// Host-authorized MCP sender. Each dispatch owns a fresh, bounded session.
 #[derive(Clone)]
 pub struct McpUpstream {
-    client: coral_outbound::Client,
-    attribution_headers: bool,
+    sender: crate::UpstreamSender,
 }
 
 impl McpUpstream {
@@ -349,8 +348,7 @@ impl McpUpstream {
     /// Returns an HTTP client initialization error.
     pub fn new(policy: coral_outbound::DestinationPolicy) -> Result<Self, ClientError> {
         Ok(Self {
-            client: crate::http_client(policy)?,
-            attribution_headers: false,
+            sender: crate::UpstreamSender::new(policy)?,
         })
     }
 
@@ -358,7 +356,7 @@ impl McpUpstream {
     /// `coral-invocation-id` headers on each HTTP request.
     #[must_use]
     pub const fn with_attribution_headers(mut self, enabled: bool) -> Self {
-        self.attribution_headers = enabled;
+        self.sender.set_attribution_headers(enabled);
         self
     }
 
@@ -408,13 +406,14 @@ impl McpUpstream {
         config.retry_config = Arc::new(NeverRetry::default());
         config.auth_header = dispatch.credential_header()?;
         let attribution = self
-            .attribution_headers
+            .sender
+            .attribution_headers()
             .then(|| dispatch.attribution.clone())
             .flatten();
         Ok(StreamableHttpClientTransport::with_client(
             transport::McpHttpClient {
                 request_headers: dispatch.binding.request_headers().clone(),
-                client: self.client.clone(),
+                client: self.sender.client().clone(),
                 limit: dispatch.limits.upstream_bytes(),
                 result: captured,
                 span,

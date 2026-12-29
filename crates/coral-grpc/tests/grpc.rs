@@ -1449,7 +1449,7 @@ async fn audience_reachability_is_not_principal_authority() {
     let name = format!(
         "workspaces/{}/agents/{}/registration",
         f.workspace.id(),
-        issued.agent.principal().id()
+        issued.inspection.agent.principal().id()
     );
     let mut client = f.registrations();
     for (user, token_audience, claimed_audience, expected) in [
@@ -1491,7 +1491,10 @@ async fn audience_reachability_is_not_principal_authority() {
         .unwrap()
         .into_inner();
     assert_eq!(registered.name, name);
-    assert_eq!(registered.uid, issued.registration.id().to_string());
+    assert_eq!(
+        registered.uid,
+        issued.inspection.registration.id().to_string()
+    );
     assert!(registered.enabled);
     // The same token does not retain a role after the owning domain changes it.
     let retained = f.token(&f.member, "reef");

@@ -4208,7 +4208,7 @@ async fn confidential_application_lifecycle(organization: bool) {
         .start_agent_authorization(
             &context,
             workspace.id(),
-            agent.agent.principal().id(),
+            agent.inspection.agent.principal().id(),
             provider_access.id(),
             super::account_tests::authorization_request(),
             Some(
@@ -4246,7 +4246,7 @@ async fn confidential_application_lifecycle(organization: bool) {
                 &context,
                 workspace.id(),
                 provider_access.id(),
-                &AccountScope::Agent(agent.agent.principal().id().clone()),
+                &AccountScope::Agent(agent.inspection.agent.principal().id().clone()),
             )
             .await
             .unwrap()

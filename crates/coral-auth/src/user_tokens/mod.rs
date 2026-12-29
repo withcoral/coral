@@ -560,7 +560,7 @@ impl UserTokens {
         let (digest, presented) = self
             .current_refresh_token(refresh_token, |scope| scope.accepts(request), now)
             .await?;
-        let (scope, grant_id) = (&presented.scope, presented.grant_id.as_str());
+        let (scope, grant_id) = (&presented.grant.scope, presented.grant.grant_id.as_str());
         let mut tx = self.spend(&digest, &presented, now).await?;
         if !repository::record_rotation(&mut tx, grant_id, MAX_ROTATIONS).await? {
             repository::delete_grant(&mut tx, grant_id).await?;
@@ -601,8 +601,8 @@ impl UserTokens {
             return Ok(());
         };
         match repository::find(&self.database, &digest).await? {
-            Some(presented) if presented.scope.client_id == client.client_id() => {
-                self.end_grant(&presented.grant_id).await
+            Some(presented) if presented.grant.scope.client_id == client.client_id() => {
+                self.end_grant(&presented.grant.grant_id).await
             }
             _ => Ok(()),
         }
@@ -635,10 +635,10 @@ impl UserTokens {
         let (digest, presented) = self
             .current_refresh_token(refresh_token, reef_grant, now)
             .await?;
-        let grant_id = presented.grant_id.as_str();
+        let grant_id = presented.grant.grant_id.as_str();
         let expires_at = now
             .saturating_add(max_age.min(MAX_WEB_SESSION_AGE))
-            .min(presented.expires_at);
+            .min(presented.grant.expires_at);
         if expires_at <= now {
             return Err(TokenRefusal::InvalidGrant);
         }
@@ -1052,11 +1052,11 @@ impl UserTokens {
         let presented = repository::find(&self.database, &digest)
             .await?
             .ok_or(TokenRefusal::InvalidGrant)?;
-        if !binds(&presented.scope) || presented.expires_at <= now {
+        if !binds(&presented.grant.scope) || presented.grant.expires_at <= now {
             return Err(TokenRefusal::InvalidGrant);
         }
         if presented.consumed {
-            self.end_grant(&presented.grant_id).await?;
+            self.end_grant(&presented.grant.grant_id).await?;
             return Err(TokenRefusal::InvalidGrant);
         }
         Ok((digest, presented))
@@ -1076,9 +1076,12 @@ impl UserTokens {
         presented: &repository::PresentedToken,
         now: UnixNanos,
     ) -> Result<Transaction<'_>, TokenRefusal> {
-        let grant_id = presented.grant_id.as_str();
+        let grant_id = presented.grant.grant_id.as_str();
         let mut tx = self.database.begin().await.map_err(unavailable)?;
-        if let Err(refusal) = self.hold_authority(&mut tx, &presented.scope, now).await {
+        if let Err(refusal) = self
+            .hold_authority(&mut tx, &presented.grant.scope, now)
+            .await
+        {
             rollback(tx).await;
             return Err(refusal);
         }

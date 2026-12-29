@@ -351,7 +351,10 @@ async fn management_profiles_follow_people_and_retained_creator_visibility() {
         .unwrap();
     coral_test_support::set_upstream_disabled(&f.database.database(), f.member.user_id(), true)
         .await;
-    let name = format!("{parent}/agents/{}", issued.agent.principal().id());
+    let name = format!(
+        "{parent}/agents/{}",
+        issued.inspection.agent.principal().id()
+    );
     let mut agents = f.agents();
     let retained = agents
         .get_agent(request(
@@ -788,7 +791,7 @@ async fn management_registration_masks_preserve_unmasked_fields_and_reject_stale
     let name = format!(
         "workspaces/{}/agents/{}/registration",
         f.workspace.id(),
-        created.agent.principal().id()
+        created.inspection.agent.principal().id()
     );
     let mut client = f.registrations();
     let token = f.token(&f.owner, "reef");
@@ -969,7 +972,7 @@ async fn a_registration_shows_its_version_as_its_etag_and_no_time_that_its_row_l
     let name = format!(
         "workspaces/{}/agents/{}/registration",
         f.workspace.id(),
-        created.agent.principal().id()
+        created.inspection.agent.principal().id()
     );
     let token = f.token(&f.owner, "reef");
     let (mut reader, mut client) = (f.registrations(), f.registrations());
@@ -1458,7 +1461,10 @@ async fn a_change_without_its_etag_or_its_request_identity_is_an_invalid_argumen
         )
         .await
         .unwrap();
-    let agent = format!("{workspace}/agents/{}", issued.agent.principal().id());
+    let agent = format!(
+        "{workspace}/agents/{}",
+        issued.inspection.agent.principal().id()
+    );
     let registration = format!("{agent}/registration");
     let membership = format!("{workspace}/memberships/member");
     // No such Provider or Setup exists: a handler reads the etag first.
@@ -2087,7 +2093,7 @@ async fn agents_list_sorts_filters_and_echoes_applied_order() {
         .set_agent_state(
             &change(&f.owner),
             f.workspace.id(),
-            blocked_agent.agent.principal().id(),
+            blocked_agent.inspection.agent.principal().id(),
             &IfMatch::any(),
             coral_workspace::AgentState::Disabled,
         )

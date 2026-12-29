@@ -19,7 +19,10 @@ use axum::response::{IntoResponse, Response};
 use coral_auth::FirstOwnerError;
 use coral_auth::sign_in_credentials::{MAX_PASSWORD_CHARS, MIN_PASSWORD_CHARS, PasswordRefusal};
 use coral_telemetry::safe;
-use coral_workspace::{FirstOwnerProfile, MAX_PROFILE_NAME_CHARS, OrganizationModule, TraceId};
+use coral_workspace::{
+    DirectoryProvisioning, FirstOwnerClaimInput, MAX_PROFILE_NAME_CHARS, OrganizationModule,
+    TraceId,
+};
 use subtle::ConstantTimeEq as _;
 use url::{Url, form_urlencoded};
 use zeroize::Zeroizing;
@@ -29,7 +32,7 @@ use super::super::error::AuthServerError;
 use super::super::query;
 use super::super::sealed_handshake::PendingFirstOwnerClaim;
 use super::AuthorizationServerHttpState;
-use super::approval_page::{self, BrowserBinding, escape_html, render_template};
+use super::approval_page::{self, BrowserBinding, SealedTicket, escape_html, render_template};
 use super::callback;
 
 /// Route where Built-in Sign-in serves the first Organization Owner claim.
@@ -206,8 +209,8 @@ pub(super) async fn claim_post(
     let now = state.clock.now();
     let Some(pending) = PendingFirstOwnerClaim::open(
         state.settings.handshake_keys(),
-        submission.browser_binding.as_bytes(),
-        submission.ticket.as_bytes(),
+        submission.sealed.browser_binding.as_bytes(),
+        submission.sealed.ticket.as_bytes(),
         now.whole_seconds(),
     ) else {
         return invalid_submission_page();
@@ -257,13 +260,20 @@ fn handle_claim_error(
             "Password must be {MAX_PASSWORD_CHARS} characters or fewer."
         ))),
         FirstOwnerError::Organization(coral_workspace::Error::InvalidInput(_)) => {
-            if FirstOwnerProfile::parse(&submission.email, "a").is_err() {
+            if FirstOwnerClaimInput::parse(&submission.email, "", DirectoryProvisioning::Configured)
+                .is_err()
+            {
                 Some(Cow::Borrowed("Enter a valid email address with no spaces."))
             } else {
                 Some(Cow::Owned(format!(
                     "Enter a valid name (up to {MAX_PROFILE_NAME_CHARS} characters)."
                 )))
             }
+        }
+        FirstOwnerError::Organization(coral_workspace::Error::MemberTargetNotEnabled) => {
+            Some(Cow::Borrowed(
+                "This account is disabled. To claim ownership, enable it in your directory.",
+            ))
         }
         FirstOwnerError::Organization(coral_workspace::Error::EmailHeld(_)) => {
             Some(Cow::Borrowed("That email address is already in use."))
@@ -274,7 +284,7 @@ fn handle_claim_error(
         return render_sealed_claim_form(
             state,
             pending,
-            &submission.browser_binding,
+            &submission.sealed.browser_binding,
             now_unix_secs,
             ClaimFormView {
                 status: StatusCode::BAD_REQUEST,
@@ -326,8 +336,7 @@ fn parse_claim_value(raw: &str) -> Result<Option<Zeroizing<String>>, ()> {
 }
 
 struct ClaimSubmission {
-    ticket: Zeroizing<String>,
-    browser_binding: BrowserBinding,
+    sealed: SealedTicket,
     email: String,
     name: String,
     password: Zeroizing<String>,
@@ -357,8 +366,7 @@ async fn parse_claim_submission(
         }
     }
     Ok(ClaimSubmission {
-        ticket: approval_page::parse_base64url_ticket(ticket)?,
-        browser_binding: form.browser_binding,
+        sealed: SealedTicket::parse(ticket, form.browser_binding)?,
         email: email.ok_or(())?,
         name: name.ok_or(())?,
         password: password.ok_or(())?,
@@ -394,11 +402,20 @@ fn render_sealed_claim_form(
             escape_html(message)
         )
     });
+    let directory_active = state.user_directory.is_directory_provisioning_active();
+    let intro = if directory_active {
+        "To claim ownership, enter your email and password. Your name is optional if your directory already added you."
+    } else {
+        "Create your owner account to get started with Coral."
+    };
+    let name_required = if directory_active { "" } else { " required" };
     let Some(body) = render_template(CLAIM_FORM_PAGE, |slot| {
         Some(match slot {
+            "intro" => Cow::Borrowed(intro),
             "ticket" => Cow::Owned(escape_html(&ticket)),
             "email" => Cow::Owned(escape_html(view.email)),
             "name" => Cow::Owned(escape_html(view.name)),
+            "name_required" => Cow::Borrowed(name_required),
             "error" => Cow::Borrowed(&error_block),
             _ => return None,
         })
@@ -1409,5 +1426,215 @@ mod tests {
         for raw in query::rejected_queries() {
             assert_eq!(parse_claim_value(&raw), Err(()), "accepted malformed query");
         }
+    }
+
+    async fn seed_directory_member(
+        db: &Arc<coral_db::Database>,
+        email: &str,
+        display_name: &str,
+        active: bool,
+    ) -> coral_workspace::UserId {
+        let workflow = coral_administration::DirectoryProvisioningWorkflow::new(db.clone());
+        let trace_id = trace('d');
+        workflow
+            .create_user(
+                coral_administration::DirectoryUserInput {
+                    user_name: &email.to_ascii_lowercase(),
+                    external_id: Some(email),
+                    display_name: Some(display_name),
+                    given_name: None,
+                    family_name: None,
+                    email: Some(email),
+                    active,
+                },
+                coral_administration::DirectoryRequestContext {
+                    channel: "directory",
+                    request_method: Some("POST"),
+                    occurred_at: NOW,
+                    trace_id: &trace_id,
+                },
+            )
+            .await
+            .expect("create directory user")
+            .user_id
+    }
+
+    /// Catches: `/claim` requiring a name or failing to promote an enabled
+    /// Directory-managed Member when Directory provisioning is configured,
+    /// overwriting their Directory profile, or failing to report a disabled
+    /// Directory Member without burning the claim link.
+    #[tokio::test]
+    async fn claim_promotes_directory_managed_member_and_refuses_disabled_member() {
+        let fixture = database().await;
+        let db = fixture.database();
+        let mut state = crate::auth::authorization_server::test_state::built_in_http_state(
+            &fixture,
+            Arc::new(ManualClock::starting_at(NOW)),
+            "",
+            &[],
+        );
+        state.organization = state
+            .organization
+            .with_directory_provisioning(coral_workspace::DirectoryProvisioning::Configured);
+        state.user_directory = state
+            .user_directory
+            .with_directory_provisioning(coral_workspace::DirectoryProvisioning::Configured);
+        state.first_owner_claim = FirstOwnerClaim::prepare(&state.settings, &state.organization)
+            .await
+            .expect("prepare claim");
+        let server = serve(state).await;
+        let value = claim_value_from_url(
+            &server
+                .first_owner_claim_url()
+                .expect("unclaimed built-in start mints a claim URL"),
+        );
+        let endpoint = server.endpoint_uri().to_owned();
+        let http = browser();
+
+        let _disabled =
+            seed_directory_member(&db, "off@example.test", "Disabled Member", false).await;
+        let enabled_id = seed_directory_member(&db, "Ada@Example.test", "Ada Lovelace", true).await;
+
+        let (cookie, ticket, form_html) = open_claim_form(&http, &endpoint, &value).await;
+        assert!(
+            form_html.contains(
+                "To claim ownership, enter your email and password. Your name is optional if your directory already added you."
+            ),
+            "{form_html}"
+        );
+        assert!(
+            form_html.contains(
+                r#"<input id="name" name="name" type="text" value="" autocomplete="name">"#
+            ),
+            "{form_html}"
+        );
+
+        let disabled_resp = submit_claim(
+            &http,
+            &endpoint,
+            &cookie,
+            &ticket,
+            "off@example.test",
+            "",
+            PASSWORD,
+        )
+        .await;
+        assert_eq!(disabled_resp.status(), StatusCode::BAD_REQUEST);
+        let next_cookie = cookie_pair(&disabled_resp, "__Host-coral_oauth_approval=");
+        let disabled_html = disabled_resp.text().await.expect("disabled HTML");
+        assert!(
+            disabled_html.contains(
+                "This account is disabled. To claim ownership, enable it in your directory."
+            ),
+            "{disabled_html}"
+        );
+        let next_ticket = ticket_from_page(&disabled_html);
+
+        let ok = submit_claim(
+            &http,
+            &endpoint,
+            &next_cookie,
+            &next_ticket,
+            "ADA@example.test",
+            "",
+            PASSWORD,
+        )
+        .await;
+        assert_eq!(ok.status(), StatusCode::OK);
+        assert!(
+            ok.text()
+                .await
+                .expect("done")
+                .contains("Your owner account is ready")
+        );
+        assert_eq!(server.first_owner_claim_url(), None);
+
+        let (claimed_id, membership, _) = assert_owner_record(
+            &db,
+            "ada@example.test",
+            "Ada@Example.test",
+            "Ada Lovelace",
+            PASSWORD,
+        )
+        .await;
+        assert_eq!(claimed_id, enabled_id);
+        assert_eq!(membership.version().get(), 2);
+
+        server.shutdown().await.expect("shutdown");
+    }
+
+    /// Catches: `/claim` still offering or performing Directory-member
+    /// promotion when the Enterprise Feature gate for Directory provisioning
+    /// is disabled at runtime.
+    #[tokio::test]
+    async fn claim_pauses_directory_promotion_when_provisioning_feature_is_disabled() {
+        let fixture = database().await;
+        let db = fixture.database();
+        let mut state = crate::auth::authorization_server::test_state::built_in_http_state(
+            &fixture,
+            Arc::new(ManualClock::starting_at(NOW)),
+            "",
+            &[],
+        );
+        state.organization = state
+            .organization
+            .with_directory_provisioning(coral_workspace::DirectoryProvisioning::Configured);
+        state.user_directory = state
+            .user_directory
+            .with_directory_provisioning_enabled(Arc::new(|| false));
+        state.first_owner_claim = FirstOwnerClaim::prepare(&state.settings, &state.organization)
+            .await
+            .expect("prepare claim");
+        let server = serve(state).await;
+        let value = claim_value_from_url(
+            &server
+                .first_owner_claim_url()
+                .expect("unclaimed built-in start mints a claim URL"),
+        );
+        let endpoint = server.endpoint_uri().to_owned();
+        let http = browser();
+
+        let _enabled_id =
+            seed_directory_member(&db, "Ada@Example.test", "Ada Lovelace", true).await;
+
+        let (cookie, ticket, form_html) = open_claim_form(&http, &endpoint, &value).await;
+        assert!(
+            form_html.contains("Create your owner account to get started with Coral."),
+            "{form_html}"
+        );
+        assert!(
+            form_html.contains(
+                r#"<input id="name" name="name" type="text" value="" autocomplete="name" required>"#
+            ),
+            "{form_html}"
+        );
+
+        let refused = submit_claim(
+            &http,
+            &endpoint,
+            &cookie,
+            &ticket,
+            "ada@example.test",
+            "Ada Lovelace",
+            PASSWORD,
+        )
+        .await;
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            refused
+                .text()
+                .await
+                .expect("refused HTML")
+                .contains("That email address is already in use.")
+        );
+        assert!(server.first_owner_claim_url().is_some());
+        assert!(
+            !OrganizationModule::new(db)
+                .has_owner()
+                .await
+                .expect("has_owner")
+        );
+
+        server.shutdown().await.expect("shutdown");
     }
 }

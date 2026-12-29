@@ -179,10 +179,10 @@ const ENDPOINT_REASON: &str = "use an absolute `http` or `https` URL without cre
 /// beside every other.
 pub(super) fn choices(
     display_name: Option<String>,
-    servers: Option<BTreeMap<String, ServerInput>>,
+    servers: Option<BTreeMap<String, ServerWire>>,
     authentication: Option<AuthenticationInput>,
     request_headers: Option<BTreeMap<String, String>>,
-    credential_fields: Option<BTreeMap<String, CredentialFieldInput>>,
+    credential_fields: Option<BTreeMap<String, CredentialFieldWire>>,
     problems: &mut Vec<ArgumentProblem>,
 ) -> ConfigurationChoices {
     ConfigurationChoices {
@@ -210,10 +210,10 @@ pub(super) fn choices(
 }
 
 /// One server choice per server declaration.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[schemars(rename = "ServerSelection", description = "")]
-pub(super) enum ServerInput {
+pub(super) enum ServerWire {
     Declared {
         #[schemars(description = "A server URL template the source declares.")]
         url: String,
@@ -228,20 +228,29 @@ pub(super) enum ServerInput {
     },
 }
 
-impl From<ServerInput> for ServerSelection {
-    fn from(input: ServerInput) -> Self {
+impl From<ServerWire> for ServerSelection {
+    fn from(input: ServerWire) -> Self {
         match input {
-            ServerInput::Declared { url, variables } => Self::Declared { url, variables },
-            ServerInput::Custom { url } => Self::Custom { url },
+            ServerWire::Declared { url, variables } => Self::Declared { url, variables },
+            ServerWire::Custom { url } => Self::Custom { url },
+        }
+    }
+}
+
+impl From<ServerSelection> for ServerWire {
+    fn from(server: ServerSelection) -> Self {
+        match server {
+            ServerSelection::Declared { url, variables } => Self::Declared { url, variables },
+            ServerSelection::Custom { url } => Self::Custom { url },
         }
     }
 }
 
 /// How a person is asked for one value when they sign in.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(rename = "CredentialField", description = "")]
-pub(super) struct CredentialFieldInput {
+pub(super) struct CredentialFieldWire {
     #[schemars(description = "The name of the box the person fills in.")]
     label: String,
     #[serde(default)]
@@ -251,12 +260,22 @@ pub(super) struct CredentialFieldInput {
     sensitive: bool,
 }
 
-impl From<CredentialFieldInput> for CredentialField {
-    fn from(input: CredentialFieldInput) -> Self {
+impl From<CredentialFieldWire> for CredentialField {
+    fn from(input: CredentialFieldWire) -> Self {
         Self {
             label: input.label,
             description: input.description,
             sensitive: input.sensitive,
+        }
+    }
+}
+
+impl From<CredentialField> for CredentialFieldWire {
+    fn from(field: CredentialField) -> Self {
+        Self {
+            label: field.label,
+            description: field.description,
+            sensitive: field.sensitive,
         }
     }
 }
@@ -295,7 +314,8 @@ pub(super) enum AuthenticationInput {
         token_url: String,
         scopes: Vec<String>,
         #[serde(default)]
-        scope_format: ScopeFormatInput,
+        #[schemars(description = "How scopes are joined in the request. Omit it for space.")]
+        scope_format: ScopeFormat,
         #[serde(default, deserialize_with = "crate::builtin::present")]
         #[schemars(with = "DeviceClientInput")]
         client: Option<DeviceClientInput>,
@@ -305,7 +325,8 @@ pub(super) enum AuthenticationInput {
         token_url: String,
         scopes: Vec<String>,
         #[serde(default)]
-        scope_format: ScopeFormatInput,
+        #[schemars(description = "How scopes are joined in the request. Omit it for space.")]
+        scope_format: ScopeFormat,
         #[serde(default, deserialize_with = "crate::builtin::present")]
         #[schemars(with = "ClientInput")]
         client: Option<ClientInput>,
@@ -453,23 +474,32 @@ fn credential_source(
     }
 }
 
-#[derive(Default, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[schemars(
     rename = "ScopeFormat",
-    description = "How scopes are joined in the request. Omit it for space."
+    description = "How scopes are joined in the request."
 )]
-pub(super) enum ScopeFormatInput {
+pub(super) enum ScopeFormat {
     #[default]
     Space,
     Comma,
 }
 
-impl From<ScopeFormatInput> for OAuthScopeFormat {
-    fn from(input: ScopeFormatInput) -> Self {
+impl From<ScopeFormat> for OAuthScopeFormat {
+    fn from(input: ScopeFormat) -> Self {
         match input {
-            ScopeFormatInput::Space => Self::Space,
-            ScopeFormatInput::Comma => Self::Comma,
+            ScopeFormat::Space => Self::Space,
+            ScopeFormat::Comma => Self::Comma,
+        }
+    }
+}
+
+impl From<OAuthScopeFormat> for ScopeFormat {
+    fn from(format: OAuthScopeFormat) -> Self {
+        match format {
+            OAuthScopeFormat::Space => Self::Space,
+            OAuthScopeFormat::Comma => Self::Comma,
         }
     }
 }
@@ -489,13 +519,13 @@ pub(super) struct ClientInput {
     client_id: String,
     #[serde(default)]
     #[schemars(description = CLIENT_AUTHENTICATION_DESCRIPTION)]
-    authentication: ClientAuthenticationInput,
+    authentication: ClientAuthentication,
     #[serde(default, deserialize_with = "crate::builtin::present")]
     #[schemars(
-        with = "PkceInput",
+        with = "Pkce",
         description = "Authorization-code protection. Omit it for s256."
     )]
-    pkce: Option<PkceInput>,
+    pkce: Option<Pkce>,
     #[serde(default)]
     #[schemars(description = "Non-secret authorization options, such as access_type.")]
     authorization_parameters: BTreeMap<String, String>,
@@ -523,20 +553,9 @@ impl ClientInput {
         Ok(OAuthClientPolicy {
             bootstrap: OAuthClientBootstrap::Manual,
             client_id: self.client_id,
-            authentication: match self.authentication {
-                ClientAuthenticationInput::None => OAuthClientAuthenticationMethod::None,
-                ClientAuthenticationInput::ClientSecretBasic => {
-                    OAuthClientAuthenticationMethod::ClientSecretBasic
-                }
-                ClientAuthenticationInput::ClientSecretPost => {
-                    OAuthClientAuthenticationMethod::ClientSecretPost
-                }
-            },
-            pkce: fixed_pkce.unwrap_or(match self.pkce {
-                None => OAuthPkcePolicy::default(),
-                Some(PkceInput::S256) => OAuthPkcePolicy::S256,
-                Some(PkceInput::Disabled) => OAuthPkcePolicy::Disabled,
-            }),
+            authentication: self.authentication.into(),
+            pkce: fixed_pkce
+                .unwrap_or_else(|| self.pkce.map_or_else(OAuthPkcePolicy::default, Into::into)),
             authorization_parameters: self.authorization_parameters,
         })
     }
@@ -556,10 +575,10 @@ pub(super) struct DeviceClientInput {
     client_id: String,
     #[serde(default)]
     #[schemars(description = CLIENT_AUTHENTICATION_DESCRIPTION)]
-    authentication: ClientAuthenticationInput,
+    authentication: ClientAuthentication,
     #[serde(default, deserialize_with = "crate::builtin::present")]
-    #[schemars(with = "PkceInput", description = "Device code never uses it.")]
-    pkce: Option<PkceInput>,
+    #[schemars(with = "Pkce", description = "Device code never uses it.")]
+    pkce: Option<Pkce>,
 }
 
 impl From<DeviceClientInput> for ClientInput {
@@ -573,20 +592,58 @@ impl From<DeviceClientInput> for ClientInput {
     }
 }
 
-#[derive(Default, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[schemars(inline)]
-pub(super) enum ClientAuthenticationInput {
+pub(super) enum ClientAuthentication {
     #[default]
     None,
     ClientSecretBasic,
     ClientSecretPost,
 }
 
-#[derive(Deserialize, JsonSchema)]
+impl From<ClientAuthentication> for OAuthClientAuthenticationMethod {
+    fn from(method: ClientAuthentication) -> Self {
+        match method {
+            ClientAuthentication::None => Self::None,
+            ClientAuthentication::ClientSecretBasic => Self::ClientSecretBasic,
+            ClientAuthentication::ClientSecretPost => Self::ClientSecretPost,
+        }
+    }
+}
+
+impl From<OAuthClientAuthenticationMethod> for ClientAuthentication {
+    fn from(method: OAuthClientAuthenticationMethod) -> Self {
+        match method {
+            OAuthClientAuthenticationMethod::None => Self::None,
+            OAuthClientAuthenticationMethod::ClientSecretBasic => Self::ClientSecretBasic,
+            OAuthClientAuthenticationMethod::ClientSecretPost => Self::ClientSecretPost,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[schemars(inline)]
-pub(super) enum PkceInput {
+pub(super) enum Pkce {
     S256,
     Disabled,
+}
+
+impl From<Pkce> for OAuthPkcePolicy {
+    fn from(policy: Pkce) -> Self {
+        match policy {
+            Pkce::S256 => Self::S256,
+            Pkce::Disabled => Self::Disabled,
+        }
+    }
+}
+
+impl From<OAuthPkcePolicy> for Pkce {
+    fn from(policy: OAuthPkcePolicy) -> Self {
+        match policy {
+            OAuthPkcePolicy::S256 => Self::S256,
+            OAuthPkcePolicy::Disabled => Self::Disabled,
+        }
+    }
 }

@@ -27,21 +27,13 @@ use crate::CallPath;
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct AuthoredToolIndexer;
 
-/// The search rows of one Authored Tool that no longer exists: a deleted
-/// Private Tool, or a removed Shared Tool.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct AuthoredToolRemoval {
-    pub(crate) workspace_id: WorkspaceId,
-    pub(crate) id: AuthoredToolId,
-}
-
 /// What it takes to bring the index in line with one Authored Tool.
 pub(crate) enum AuthoredToolSync {
     /// The Tool exists and the index lacks it, holds another revision of
     /// it, or holds a failure of it that is due again.
     Index(Box<AuthoredToolEntry>),
     /// The Tool is gone and the index still holds rows of it.
-    Remove(AuthoredToolRemoval),
+    Remove(WorkspaceAuthoredTool),
     /// The index already agrees with the Tool.
     Nothing,
 }
@@ -50,7 +42,7 @@ pub(crate) enum AuthoredToolSync {
 impl EntityIndexer for AuthoredToolIndexer {
     type Entry = AuthoredToolEntry;
     type Rows<'e> = AuthoredToolRow<'e>;
-    type Removal = AuthoredToolRemoval;
+    type Removal = WorkspaceAuthoredTool;
     type Expected = AuthoredToolEntry;
 
     fn workspace_id<'e>(&self, entry: &'e AuthoredToolEntry) -> &'e WorkspaceId {
@@ -79,7 +71,7 @@ impl EntityIndexer for AuthoredToolIndexer {
     async fn remove(
         &self,
         transaction: &mut Transaction<'_>,
-        removal: &AuthoredToolRemoval,
+        removal: &WorkspaceAuthoredTool,
     ) -> Result<Option<WorkspaceId>, IndexError> {
         let removed =
             repository::delete_authored_tool_entry(transaction, &removal.workspace_id, &removal.id)
@@ -177,7 +169,7 @@ impl AuthoredToolIndexer {
                 AuthoredToolSync::Index(Box::new(entry))
             }
             None if failure.is_some() || fingerprint.is_some() => {
-                AuthoredToolSync::Remove(AuthoredToolRemoval {
+                AuthoredToolSync::Remove(WorkspaceAuthoredTool {
                     workspace_id: workspace_id.clone(),
                     id: id.clone(),
                 })
@@ -198,7 +190,7 @@ impl AuthoredToolIndexer {
         &self,
         transaction: &mut Transaction<'_>,
         current: &[AuthoredToolIndexRevision],
-    ) -> Result<Vec<AuthoredToolRemoval>, IndexError> {
+    ) -> Result<Vec<WorkspaceAuthoredTool>, IndexError> {
         let current = current
             .iter()
             .map(|tool| (tool.workspace_id(), tool.id()))
@@ -210,10 +202,6 @@ impl AuthoredToolIndexer {
             .map(|row| row.tool)
             .chain(failed.into_iter().map(|failed| failed.tool))
             .filter(|held| !current.contains(&(&held.workspace_id, &held.id)))
-            .map(|held| AuthoredToolRemoval {
-                workspace_id: held.workspace_id,
-                id: held.id,
-            })
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect())

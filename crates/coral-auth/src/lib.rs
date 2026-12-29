@@ -60,8 +60,9 @@ pub use authentication::{AuthenticationError, PrincipalAuthentication, Workspace
 pub use repository::DirectoryUserMetadata;
 pub use session::{IssuedAccessToken, SessionTokenError, SessionTokenIssuer};
 pub use user_identifiers::{
-    DirectoryIdentifierError, DirectoryIdentifierKind, DirectoryUserNameMatch,
-    SignInIdentifierMatch, StoredDirectoryIdentifiers, UserIdentifier, UserIdentifierKind,
+    DirectoryIdentifierError, DirectoryIdentifierKind, DirectorySignInTarget,
+    DirectoryUserNameMatch, SignInIdentifierMatch, StoredDirectoryIdentifiers, UserIdentifier,
+    UserIdentifierKind, UserIdentifierMatch,
 };
 
 use std::collections::HashMap;
@@ -71,9 +72,9 @@ use coral_db::{Database, Transaction, UnixNanos};
 use coral_telemetry::safe;
 pub use coral_workspace::UserId;
 use coral_workspace::{
-    AuthenticatedUser, ChangeContext, EmailAdmission, EmailChanges, FirstOwnerProfile, IfMatch,
-    OrganizationMembership, OrganizationModule, OrganizationRole, ProfileNameChanges, RequestId,
-    TraceId,
+    AuthenticatedUser, ChangeContext, EmailAdmission, EmailChanges, FirstOwnerClaim,
+    FirstOwnerClaimInput, IfMatch, OrganizationMembership, OrganizationModule, OrganizationRole,
+    ProfileNameChanges, RequestId, TraceId,
 };
 use sign_in_credentials::{NewPassword, PasswordRefusal, SignInCredentialError};
 use user_identifiers::LinkOutcome;
@@ -392,9 +393,9 @@ pub enum LoginProvisioning {
 /// Result of resolving one verified login before offering the password-join
 /// page for deployments migrating from Built-in Sign-in.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LoginResolution {
+pub enum LoginResolution<T = LoginProvisioning> {
     /// The login finished without needing the password-join page.
-    Completed(LoginProvisioning),
+    Completed(T),
     /// The login's identifier found no User and joined nobody by email, while
     /// some current member still holds a Sign-in Credential and no User
     /// Identifier; nothing was written.
@@ -504,15 +505,7 @@ impl TransactionLogin {
 }
 
 /// Outcome of [`UserDirectory::resolve_login_in_transaction`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TransactionLoginResolution {
-    /// The login finished without needing the password-join page.
-    Completed(TransactionLogin),
-    /// The login's identifier found no User and joined nobody by email, while
-    /// some current member still holds a Sign-in Credential and no User
-    /// Identifier; caller must roll back `transaction`.
-    UnjoinedSignInCredentialRemains,
-}
+pub type TransactionLoginResolution = LoginResolution<TransactionLogin>;
 
 impl TransactionLoginResolution {
     /// Commits a completed login (or rolls back a refused one) via
@@ -840,6 +833,7 @@ pub struct UserDirectory {
     admission: LoginAdmission,
     trust_provider_emails: bool,
     directory_provisioning: coral_workspace::DirectoryProvisioning,
+    directory_provisioning_enabled: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     directory_join: Option<DirectoryJoinConfig>,
 }
 
@@ -853,6 +847,7 @@ impl UserDirectory {
             admission: LoginAdmission::Open,
             trust_provider_emails: false,
             directory_provisioning: coral_workspace::DirectoryProvisioning::Unconfigured,
+            directory_provisioning_enabled: None,
             directory_join: None,
         }
     }
@@ -861,7 +856,8 @@ impl UserDirectory {
     /// Directory-managed User Profiles untouched on sign-in while
     /// [`coral_workspace::DirectoryProvisioning::Configured`] (ADR 0049).
     /// Setting [`coral_workspace::DirectoryProvisioning::Unconfigured`] also
-    /// clears any configured Directory-first sign-in join policy.
+    /// clears any configured Directory provisioning gate and Directory-first
+    /// sign-in join policy.
     #[must_use]
     pub fn with_directory_provisioning(
         mut self,
@@ -869,6 +865,7 @@ impl UserDirectory {
     ) -> Self {
         self.directory_provisioning = directory_provisioning;
         if directory_provisioning == coral_workspace::DirectoryProvisioning::Unconfigured {
+            self.directory_provisioning_enabled = None;
             self.directory_join = None;
         }
         self
@@ -878,6 +875,32 @@ impl UserDirectory {
     #[must_use]
     pub const fn directory_provisioning(&self) -> coral_workspace::DirectoryProvisioning {
         self.directory_provisioning
+    }
+
+    /// Supplies the live Enterprise Feature gate for Directory provisioning so
+    /// `/claim` and first-owner promotion pause immediately if the Enterprise
+    /// Feature is disabled while leaving
+    /// [`coral_workspace::DirectoryProvisioning::Configured`] profile locks
+    /// active (ADR 0045, ADR 0049).
+    #[must_use]
+    pub fn with_directory_provisioning_enabled(
+        mut self,
+        is_enabled: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Self {
+        self.directory_provisioning = coral_workspace::DirectoryProvisioning::Configured;
+        self.directory_provisioning_enabled = Some(is_enabled);
+        self
+    }
+
+    /// Whether Directory provisioning is configured and its Enterprise Feature
+    /// gate currently allows Directory-backed flows.
+    #[must_use]
+    pub fn is_directory_provisioning_active(&self) -> bool {
+        self.directory_provisioning == coral_workspace::DirectoryProvisioning::Configured
+            && self
+                .directory_provisioning_enabled
+                .as_ref()
+                .is_none_or(|is_enabled| is_enabled())
     }
 
     /// Enables Directory-first sign-in matching for Identity Provider sign-ins
@@ -892,6 +915,7 @@ impl UserDirectory {
         is_enabled: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Self {
         self.directory_provisioning = coral_workspace::DirectoryProvisioning::Configured;
+        self.directory_provisioning_enabled = Some(Arc::clone(&is_enabled));
         self.directory_join = Some(DirectoryJoinConfig {
             link_by,
             is_enabled,
@@ -2097,8 +2121,12 @@ impl UserDirectory {
     ) -> Result<coral_db::Page<ListedOrganizationMember, coral_workspace::MemberCursor>, Error>
     {
         let mut tx = self.database.begin_read_snapshot().await?;
-        OrganizationModule::require_owner_directory_page_in_transaction(&mut tx, actor, query.size)
-            .await?;
+        OrganizationModule::require_owner_directory_page_in_transaction(
+            &mut tx,
+            actor,
+            query.page.size,
+        )
+        .await?;
         let mut memberships = repository::list_organization_memberships_query(
             &mut tx,
             invite_mode,
@@ -2106,7 +2134,7 @@ impl UserDirectory {
             query,
         )
         .await?;
-        let size = usize::try_from(query.size.get()).unwrap_or(usize::MAX);
+        let size = usize::try_from(query.page.size.get()).unwrap_or(usize::MAX);
         let has_more = memberships.len() > size;
         memberships.truncate(size);
         let rows =
@@ -2134,7 +2162,7 @@ impl UserDirectory {
                 unjoined,
             );
             coral_workspace::MemberCursor::for_organization_member(
-                query.order,
+                query.page.order,
                 &item.profile,
                 item.membership.role(),
                 state,
@@ -2147,19 +2175,29 @@ impl UserDirectory {
     /// display name, and Sign-in Credential in one transaction, when the
     /// Organization has no current Owner.
     ///
+    /// When [`coral_workspace::DirectoryProvisioning::Configured`] is active on
+    /// this directory and `email` matches an existing enabled Directory-managed
+    /// Member with no Sign-in Credential and no upstream sign-in identifier,
+    /// promotes that Member to Owner while keeping their Directory-managed
+    /// profile untouched and sets their Sign-in Credential (ADR 0049).
+    ///
     /// Checks whether a current Owner exists, validates the inputs, and hashes
     /// `password` off the Tokio runtime before opening a write transaction.
     /// Inside the transaction, holds the Organization administration guard so
-    /// concurrent calls serialize on both SQLite and Postgres: one creates the
-    /// Owner and every other is refused without writing anything.
+    /// concurrent calls serialize on both SQLite and Postgres: one creates or
+    /// promotes the Owner and every other is refused without writing anything.
     ///
     /// # Errors
     ///
     /// Returns [`FirstOwnerError::Organization`] wrapping
     /// [`coral_workspace::Error::OrganizationOwnerAlreadyExists`] once a
     /// current Owner exists, [`coral_workspace::Error::InvalidInput`] for an
-    /// invalid email or display name, or [`coral_workspace::Error::EmailHeld`]
-    /// if a current Member already holds the email;
+    /// invalid email or display name,
+    /// [`coral_workspace::Error::MemberTargetNotEnabled`] if a matching
+    /// Directory-managed Member is disabled, or
+    /// [`coral_workspace::Error::EmailHeld`] if a non-Directory Member (or a
+    /// Member that already holds a Sign-in Credential or upstream sign-in
+    /// identifier) holds the email;
     /// [`FirstOwnerError::Password`] for a password that breaks the password
     /// rules; [`FirstOwnerError::Hashing`] if password hashing fails; or a
     /// persistence/corrupt-data failure. A refusal commits nothing.
@@ -2171,39 +2209,87 @@ impl UserDirectory {
         occurred_at: UnixNanos,
         trace_id: TraceId,
     ) -> Result<OrganizationMembership, FirstOwnerError> {
-        let organization = OrganizationModule::new(self.database.clone());
+        let claim_provisioning = if self.is_directory_provisioning_active() {
+            coral_workspace::DirectoryProvisioning::Configured
+        } else {
+            coral_workspace::DirectoryProvisioning::Unconfigured
+        };
+        let organization = OrganizationModule::new(self.database.clone())
+            .with_directory_provisioning(claim_provisioning);
         if organization.has_owner().await? {
             return Err(FirstOwnerError::Organization(
                 coral_workspace::Error::OrganizationOwnerAlreadyExists,
             ));
         }
-        let profile = FirstOwnerProfile::parse(email, name)?;
+        let input = FirstOwnerClaimInput::parse(email, name, claim_provisioning)?;
         let password = NewPassword::parse(password)?;
         let hash = password.hash().await?;
         let user = UserId::parse(&uuid::Uuid::new_v4().to_string())?;
         let mut transaction = self.database.begin().await?;
-        let membership = OrganizationModule::create_first_owner_in_transaction(
-            &mut transaction,
-            &user,
-            &profile,
-            occurred_at,
-            trace_id,
-        )
-        .await?;
-        // `last_login_at_unix_nanos` cannot be empty, so the new User's row
-        // holds the creation instant; the claim sets a password and signs
-        // nobody in.
-        repository::insert_user_columns(
-            &mut transaction,
-            &user,
-            None,
-            None,
-            Some(profile.name()),
-            occurred_at,
-        )
-        .await?;
-        sign_in_credentials::set_in_transaction(&mut transaction, &user, &hash, occurred_at)
-            .await?;
+        let membership = match organization
+            .resolve_first_owner_claim_in_transaction(
+                &mut transaction,
+                &user,
+                &input,
+                occurred_at,
+                trace_id.clone(),
+            )
+            .await?
+        {
+            FirstOwnerClaim::Created(membership) => {
+                // `last_login_at_unix_nanos` cannot be empty, so the new User's
+                // row holds the creation instant; the claim sets a password and
+                // signs nobody in.
+                repository::insert_user_columns(
+                    &mut transaction,
+                    &user,
+                    None,
+                    None,
+                    input.name(),
+                    occurred_at,
+                )
+                .await?;
+                sign_in_credentials::set_in_transaction(
+                    &mut transaction,
+                    &user,
+                    &hash,
+                    occurred_at,
+                )
+                .await?;
+                membership
+            }
+            FirstOwnerClaim::DirectoryMember(pending) => {
+                let target = pending.user_id();
+                if Self::has_upstream_identity_in_transaction(&mut transaction, target)
+                    .await
+                    .map_err(|error| match error {
+                        Error::Database(db) => FirstOwnerError::Database(db),
+                        Error::CorruptData(msg) => FirstOwnerError::CorruptData(msg),
+                        Error::Organization(org) => FirstOwnerError::Organization(org),
+                    })?
+                    || sign_in_credentials::exists(&mut transaction, target).await?
+                {
+                    return Err(FirstOwnerError::Organization(
+                        coral_workspace::Error::EmailHeld(target.clone()),
+                    ));
+                }
+                let promoted = OrganizationModule::promote_first_owner_in_transaction(
+                    &mut transaction,
+                    pending,
+                    occurred_at,
+                    trace_id,
+                )
+                .await?;
+                sign_in_credentials::set_in_transaction(
+                    &mut transaction,
+                    promoted.user_id(),
+                    &hash,
+                    occurred_at,
+                )
+                .await?;
+                promoted
+            }
+        };
         transaction.commit().await?;
         Ok(membership)
     }
@@ -2633,7 +2719,7 @@ async fn bind_unjoined_user(
             "upstream identifier already belongs to another User".to_string(),
         ));
     }
-    let oidc_subject = oidc_issuer.map(|issuer| repository::OidcSubjectColumns {
+    let oidc_subject = oidc_issuer.map(|issuer| repository::UpstreamSubject {
         issuer,
         subject: identifier.value(),
     });

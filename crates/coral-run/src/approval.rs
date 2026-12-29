@@ -39,6 +39,7 @@ use uuid::Uuid;
 use crate::approval_repository::{self, StoredApproval};
 use crate::enforcement::ApprovalFact;
 use crate::invocation::AdmittedInvocation;
+use crate::invocation_repository::PolicySubject;
 use crate::run_repository::PendingEvent;
 use crate::run_stream::run_loop::{ChunkWork, DecisionRequest};
 use crate::run_wake::RunWakes;
@@ -434,19 +435,7 @@ impl ApprovalModule {
         let row = approval_repository::load(&mut tx, workspace, id).await?;
         self.visible_run(&mut tx, actor, workspace, &row.run_id)
             .await?;
-        let events = approval_repository::list_lifecycle_events(&mut tx, workspace, id)
-            .await?
-            .into_iter()
-            .map(|event| ApprovalLifecycleEvent {
-                id: event.id,
-                request_id: id.clone(),
-                actor: event.actor,
-                state: event.state,
-                changed_field_paths: vec!["state".into()],
-                occurred_at_unix_nanos: event.occurred_at_unix_nanos,
-                trace_id: event.trace_id,
-            })
-            .collect();
+        let events = approval_repository::list_lifecycle_events(&mut tx, workspace, id).await?;
         tx.commit().await?;
         Ok(events)
     }
@@ -496,30 +485,6 @@ fn conceal(error: coral_workspace::Error) -> Error {
         | None => error.into(),
     }
 }
-/// What of an Invocation [`decision_required`] reads. Two requests of one
-/// Run that agree on it get one answer in one snapshot, so a list decides
-/// once for each.
-#[derive(PartialEq, Eq, Hash)]
-struct PolicySubject {
-    provider_id: ProviderId,
-    tool: coral_catalog::ToolKey,
-    generation: coral_catalog::ProviderGenerationId,
-    call_path: String,
-    declared_default: Option<coral_catalog::ToolAccessState>,
-}
-
-impl PolicySubject {
-    fn of(target: &invocation_repository::ApprovalTarget) -> Self {
-        Self {
-            provider_id: target.provider_id.clone(),
-            tool: target.tool.clone(),
-            generation: target.generation.clone(),
-            call_path: target.call_path.clone(),
-            declared_default: target.declared_default,
-        }
-    }
-}
-
 /// Whether the Tool's current policy asks for a decision, as a read
 /// snapshot shows it: the request's `actionable` projection. A decision
 /// itself reads no policy; the Policy Enforcement Point judges the approval
@@ -612,12 +577,12 @@ impl<'a> Actionable<'a> {
         {
             return Ok(false);
         }
-        let subject = PolicySubject::of(target);
-        if let Some(required) = self.decisions.get(&subject) {
+        if let Some(required) = self.decisions.get(&target.policy) {
             return Ok(*required);
         }
-        let required = decision_required(tx, self.workspaces, self.run, &subject, self.now).await?;
-        self.decisions.insert(subject, required);
+        let required =
+            decision_required(tx, self.workspaces, self.run, &target.policy, self.now).await?;
+        self.decisions.insert(target.policy.clone(), required);
         Ok(required)
     }
 }
@@ -720,11 +685,11 @@ fn request(
         invocation_id: row.invocation_id,
         run_id: run.id.clone(),
         invoking_principal: run.principal.clone(),
-        provider_id: target.provider_id,
+        provider_id: target.policy.provider_id,
         provider_account_setting_version: target.provider_account_setting_version,
         credential_route: target.credential_route,
         provider_account_id: target.provider_account_id,
-        call_path: target.call_path,
+        call_path: target.policy.call_path,
         arguments: target.arguments,
         state: row.state,
         actionable,

@@ -217,7 +217,7 @@ impl OpenApiDocument {
         let review = self.configuration_review().ok();
         let configuration = validate_openapi_configuration(review.as_ref(), configuration)?;
         let mut configured = self.clone();
-        configured.configuration = Some(Box::new(configuration));
+        configured.pinned.set_configuration(configuration);
         Ok(configured)
     }
 
@@ -229,22 +229,15 @@ impl OpenApiDocument {
         value: &str,
         revision: i64,
     ) -> Result<Self, crate::Error> {
-        if revision < 1 {
-            return Err(crate::Error::CorruptData(
-                "invalid configuration revision".into(),
-            ));
-        }
-        self.configuration = Some(serde_json::from_str(value).map_err(|_invalid| {
-            crate::Error::CorruptData("invalid provider configuration".into())
-        })?);
-        self.configuration_revision = revision;
+        self.pinned
+            .restore_configuration(value, revision, "invalid provider configuration")?;
         Ok(self)
     }
 
     /// Separately confirmed settings, if the owner has reviewed them.
     #[must_use]
     pub fn configuration(&self) -> Option<&ProviderConfiguration> {
-        self.configuration.as_deref()
+        self.pinned.configuration()
     }
 }
 

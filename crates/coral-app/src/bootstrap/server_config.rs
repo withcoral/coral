@@ -9,6 +9,7 @@ use zeroize::Zeroizing;
 
 use super::env::AppEnvironment;
 use super::lifecycle::{LifecycleCredentials, LifecycleListener};
+use super::runtime::Launch;
 use super::secret_store_config::{self, SecretStoreDefinitions};
 use super::sub_agent::SubAgentToolsFactory;
 use super::{AppError, is_loopback_ip};
@@ -98,45 +99,6 @@ fn refused_without_auth(setting: &str, problem: &str) -> AppError {
     AppError::config(setting, format!("auth-disabled {setting} {problem}"))
 }
 
-/// What the launching process supplies beside the configuration file.
-///
-/// These are not settings: the process that launches Coral reads them at its
-/// own bootstrap and passes them in through `ServerBuilder`.
-#[derive(Clone, Default)]
-pub(crate) struct Launcher {
-    /// Desktop owns this launch, so local auth support defaults to its fixed port.
-    pub(crate) desktop: bool,
-    /// A local launcher's web origin for human handoff, used only without `[auth]`.
-    pub(crate) local_web_url: Option<coral_mcp::HumanInterfaceUrl>,
-    /// The launching binary's version, for telemetry's `service.version`.
-    pub(crate) service_version: Option<&'static str>,
-    /// The variables that stop this process from sending usage data. A
-    /// launch that supplies none sends nothing.
-    pub(crate) usage_environment: Option<coral_usage::SendEnvironment>,
-    /// What the launching binary adds to Coral, such as its Edition check.
-    pub(crate) extensions: super::runtime::Extensions,
-    /// Builds the Sub-agent's Tools from its config section.
-    pub(crate) sub_agent_factory: Option<std::sync::Arc<dyn super::SubAgentToolsFactory>>,
-    /// The binary local Run Executors run, for a test that starts Coral in
-    /// its own process. Without one, this process's own binary.
-    pub(crate) run_executor_program: Option<std::path::PathBuf>,
-    /// Where startup reports each database migration step it applies.
-    pub(crate) migration_report: Option<super::runtime::MigrationReport>,
-    /// The clock a test drives. Without one, the host's clock.
-    pub(crate) clock: Option<std::sync::Arc<dyn coral_db::Clock>>,
-}
-
-impl Launcher {
-    /// The one clock of this Coral Instance: the host's, unless a test
-    /// drives its own. Everything that issues or verifies a credential reads
-    /// it, so a token is dated and checked by the same clock.
-    pub(crate) fn clock(&self) -> std::sync::Arc<dyn coral_db::Clock> {
-        self.clock
-            .clone()
-            .unwrap_or_else(|| std::sync::Arc::new(coral_db::SystemClock))
-    }
-}
-
 /// Local auth support's default port under Desktop, which registers it as a
 /// fixed Provider OAuth callback.
 const DESKTOP_AUTH_PORT: u16 = 8779;
@@ -202,15 +164,15 @@ impl LoadedServerConfig {
     /// so the configuration alone cannot prove the key has one source.
     pub(crate) fn validate(
         &self,
-        launcher: &Launcher,
+        launch: &Launch,
         grpc_bind: Option<SocketAddr>,
     ) -> Result<DeploymentConfig, AppError> {
         let document = Document::parse(&self.raw).map_err(AppError::ConfigDecode)?;
         let named_variables = secret_store_config::named_variables(document.table());
         let mut file = ServerConfigFile::decode(document)?;
         let auth = file.auth_settings(
-            &launcher.extensions.sign_in_modes,
-            &launcher.extensions.provisioning_modes,
+            &launch.extensions.sign_in_modes,
+            &launch.extensions.provisioning_modes,
         )?;
         let ServerConfigFile {
             mut listeners,
@@ -240,12 +202,12 @@ impl LoadedServerConfig {
                 SecretStoreDefinitions::validate(
                     named_variables,
                     defined.to_vec(),
-                    &launcher.extensions.secret_store_kinds,
+                    &launch.extensions.secret_store_kinds,
                 )
             })
             .transpose()?;
         let (mcp_http, auth_bind_addr, session_auth) =
-            listeners.validate_session_surfaces(auth, grpc_bind, launcher.desktop)?;
+            listeners.validate_session_surfaces(auth, grpc_bind, launch.desktop)?;
         listeners.run_executor.validate()?;
         if let Some(lifecycle) = &mut listeners.lifecycle {
             lifecycle.validate(session_auth.is_some())?;
@@ -253,7 +215,7 @@ impl LoadedServerConfig {
         let human_interface = human_interface(
             listeners.web,
             session_auth.is_some(),
-            launcher.local_web_url.clone(),
+            launch.local_web_url.clone(),
         )?;
         let hosts =
             coral_outbound::PushHosts::new(&notifications.push_hosts).map_err(|_invalid| {
@@ -265,7 +227,7 @@ impl LoadedServerConfig {
         // Auth registers a web client only for an HTTPS public URL.
         let https = session_auth
             .as_ref()
-            .is_some_and(|auth| auth.web_public_url.is_some());
+            .is_some_and(|auth| auth.settings.web_public_url().is_some());
         Ok(DeploymentConfig {
             push_hosts: (notifications.web_push && https).then_some(hosts),
             config_path: self.config_path.clone(),
@@ -286,7 +248,7 @@ impl LoadedServerConfig {
             license,
             cloud,
             secret_stores,
-            sub_agent_factory: launcher.sub_agent_factory.clone(),
+            sub_agent_factory: launch.sub_agent_factory.clone(),
             session_auth,
             telemetry: TelemetryConfig { otel },
         })
@@ -332,12 +294,18 @@ pub(crate) struct DeploymentConfig {
     telemetry: TelemetryConfig,
 }
 
+/// Public OAuth surface identities shared between validated and resolved
+/// session authentication.
+#[derive(Clone)]
+struct SessionSurfaceIdentities {
+    public_audiences: Vec<String>,
+    mcp_workspace_urls: WorkspaceMcpUrls,
+}
+
 /// Validated session authentication, before its secrets are read.
 struct SessionAuthConfig {
     settings: AuthSettings,
-    public_audiences: Vec<String>,
-    mcp_workspace_urls: WorkspaceMcpUrls,
-    web_public_url: Option<String>,
+    surfaces: SessionSurfaceIdentities,
 }
 
 impl SessionAuthConfig {
@@ -360,14 +328,14 @@ impl SessionAuthConfig {
             settings.allowed_audiences(),
             settings.web_public_url(),
         )?;
-        let web_public_url = settings.web_public_url().map(str::to_owned);
         Ok((
             mcp_http,
             Self {
                 settings,
-                public_audiences,
-                mcp_workspace_urls,
-                web_public_url,
+                surfaces: SessionSurfaceIdentities {
+                    public_audiences,
+                    mcp_workspace_urls,
+                },
             },
         ))
     }
@@ -413,7 +381,7 @@ impl DeploymentConfig {
     pub(crate) fn mcp_oauth_client_bootstrap(
         &self,
     ) -> coral_provider::account::ClientBootstrapPolicy {
-        self.outbound.mcp_oauth_client_bootstrap()
+        self.outbound.mcp_oauth_client_bootstrap
     }
 
     /// Whether Coral sends `Coral-Run-Id` and `Coral-Invocation-Id` on
@@ -671,9 +639,7 @@ impl DeploymentConfig {
         Ok(Some(SessionAuthSettings {
             settings,
             session_tokens,
-            public_audiences: auth.public_audiences.clone(),
-            mcp_workspace_urls: auth.mcp_workspace_urls.clone(),
-            web_public_url: auth.web_public_url.clone(),
+            surfaces: auth.surfaces.clone(),
         }))
     }
 }
@@ -730,36 +696,6 @@ impl From<NetworkAccessSetting> for coral_outbound::NetworkAccess {
     }
 }
 
-/// Operator spelling of [`coral_provider::account::ClientBootstrapPolicy`]. Only
-/// MCP discovery reports document support and a registration endpoint, so the
-/// policy decides nothing for other Provider kinds.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-enum McpOAuthClientBootstrapSetting {
-    /// Assess the document's addresses here; prefer it only when they are public.
-    #[default]
-    Automatic,
-    /// Prefer the document whenever the server supports it, whatever the local
-    /// resolver answers: split DNS, or a server with approved internal access.
-    PreferClientIdMetadataDocument,
-    /// Register dynamically or not at all; never present the document.
-    DynamicClientRegistrationOnly,
-}
-
-impl From<McpOAuthClientBootstrapSetting> for coral_provider::account::ClientBootstrapPolicy {
-    fn from(value: McpOAuthClientBootstrapSetting) -> Self {
-        match value {
-            McpOAuthClientBootstrapSetting::Automatic => Self::Automatic,
-            McpOAuthClientBootstrapSetting::PreferClientIdMetadataDocument => {
-                Self::PreferClientIdMetadataDocument
-            }
-            McpOAuthClientBootstrapSetting::DynamicClientRegistrationOnly => {
-                Self::DynamicClientRegistrationOnly
-            }
-        }
-    }
-}
-
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct OutboundSettings {
@@ -767,17 +703,13 @@ struct OutboundSettings {
     private_networks: Option<NetworkAccessSetting>,
     /// How Coral identifies itself to an upstream MCP authorization server when
     /// nobody enters a client ID: the identity it presents, not what it may reach.
-    mcp_oauth_client_bootstrap: McpOAuthClientBootstrapSetting,
+    mcp_oauth_client_bootstrap: coral_provider::account::ClientBootstrapPolicy,
     /// Sends `Coral-Run-Id` and `Coral-Invocation-Id` on same-origin Provider
     /// Tool calls when `true`.
     attribution_headers: bool,
 }
 
 impl OutboundSettings {
-    fn mcp_oauth_client_bootstrap(&self) -> coral_provider::account::ClientBootstrapPolicy {
-        self.mcp_oauth_client_bootstrap.into()
-    }
-
     fn policy(
         &self,
         mut defaults: coral_outbound::DestinationPolicy,
@@ -1607,16 +1539,14 @@ impl ServeSettings {
 pub struct SessionAuthSettings {
     pub(super) settings: ResolvedAuthSettings,
     pub(super) session_tokens: SessionTokenIssuer,
-    pub(super) public_audiences: Vec<String>,
-    pub(super) mcp_workspace_urls: WorkspaceMcpUrls,
-    web_public_url: Option<String>,
+    surfaces: SessionSurfaceIdentities,
 }
 
 impl SessionAuthSettings {
     /// Reef's configured public HTTPS origin, when one is configured.
     #[must_use]
     pub fn web_public_url(&self) -> Option<&str> {
-        self.web_public_url.as_deref()
+        self.settings.authorization_server().web_public_url()
     }
 
     /// How an Organization Owner invites people in this deployment.
@@ -1664,7 +1594,7 @@ impl SessionAuthSettings {
     ) -> crate::WorkspaceAuthentication {
         crate::WorkspaceAuthentication::new(
             self.principal_authentication(database, clock),
-            self.mcp_workspace_urls.clone(),
+            self.surfaces.mcp_workspace_urls.clone(),
             self.settings.authorization_server().issuer().to_owned(),
         )
     }
@@ -1676,13 +1606,13 @@ impl SessionAuthSettings {
     /// enumerated here, so it is deliberately not in this list.
     #[must_use]
     pub fn public_audiences(&self) -> &[String] {
-        &self.public_audiences
+        &self.surfaces.public_audiences
     }
 
     /// The mandatory per-workspace MCP resource family.
     #[must_use]
     pub fn mcp_workspace_urls(&self) -> &WorkspaceMcpUrls {
-        &self.mcp_workspace_urls
+        &self.surfaces.mcp_workspace_urls
     }
 
     /// Consumes these settings into the authorization server for the instance.
@@ -1726,12 +1656,12 @@ impl SessionAuthSettings {
             clock,
         )
         .map_err(AppError::Auth)?;
-        for audience in &self.public_audiences {
+        for audience in &self.surfaces.public_audiences {
             server = server
                 .with_authorization_resource(audience)
                 .map_err(|message| AppError::Auth(AuthServerError::Config(message)))?;
         }
-        Ok(server.with_workspace_resource_family(self.mcp_workspace_urls))
+        Ok(server.with_workspace_resource_family(self.surfaces.mcp_workspace_urls))
     }
 }
 
@@ -1815,9 +1745,7 @@ pub(super) mod tests {
 
     use tempfile::TempDir;
 
-    use super::{
-        DeploymentConfig, Launcher, LoadedServerConfig, McpHttpServeConfig, ServeSettings,
-    };
+    use super::{DeploymentConfig, Launch, LoadedServerConfig, McpHttpServeConfig, ServeSettings};
     use crate::auth::AuthServerError;
     use crate::bootstrap::AppError;
     use crate::state::AppStateLayout;
@@ -1844,14 +1772,14 @@ pub(super) mod tests {
         (temp, LoadedServerConfig::load(&layout).expect("load"))
     }
 
-    /// Validates `raw` as the whole configuration of a launch with `launcher`.
-    fn validated_launched(raw: &str, launcher: &Launcher) -> Result<DeploymentConfig, AppError> {
-        load(raw).1.validate(launcher, None)
+    /// Validates `raw` as the whole configuration of a launch with `launch`.
+    fn validated_launched(raw: &str, launch: &Launch) -> Result<DeploymentConfig, AppError> {
+        load(raw).1.validate(launch, None)
     }
 
     /// Validates `raw` as the whole configuration.
     fn validated(raw: &str) -> Result<DeploymentConfig, AppError> {
-        validated_launched(raw, &Launcher::default())
+        validated_launched(raw, &Launch::default())
     }
 
     /// Validates `raw` beside the web origin every deployment names, so a
@@ -1866,7 +1794,7 @@ pub(super) mod tests {
         raw: &str,
         kinds: &coral_secret_store::SecretStoreKinds,
     ) -> Result<DeploymentConfig, AppError> {
-        let launcher = Launcher {
+        let launch = Launch {
             extensions: crate::Extensions {
                 secret_store_kinds: kinds.clone(),
                 provisioning_modes: coral_provisioning::ProvisioningModes::default().with(
@@ -1876,9 +1804,9 @@ pub(super) mod tests {
                 ),
                 ..crate::Extensions::default()
             },
-            ..Launcher::default()
+            ..Launch::default()
         };
-        validated_launched(&format!("{raw}{WEB}"), &launcher)
+        validated_launched(&format!("{raw}{WEB}"), &launch)
     }
 
     /// Decodes `raw` and validates its auth settings as startup does, for
@@ -1933,14 +1861,14 @@ pub(super) mod tests {
              client_secret = 'test-secret'\n",
             "mode = 'test'\nsign_in_url = 'https://idp.example.test/start'\n",
         );
-        let launcher = Launcher {
+        let launch = Launch {
             extensions: crate::Extensions {
                 sign_in_modes: crate::auth::test_config::test_modes(),
                 ..crate::Extensions::default()
             },
-            ..Launcher::default()
+            ..Launch::default()
         };
-        if let Err(error) = validated_launched(&raw, &launcher) {
+        if let Err(error) = validated_launched(&raw, &launch) {
             panic!("a launch that adds the test mode starts with it: {error}");
         }
         let Err(error) = validated(&raw) else {
@@ -1960,7 +1888,7 @@ pub(super) mod tests {
         if let Err(error) = validated(&built_in_raw) {
             panic!("every build starts with `mode = 'built-in'`: {error}");
         }
-        if let Err(error) = validated_launched(&built_in_raw, &launcher) {
+        if let Err(error) = validated_launched(&built_in_raw, &launch) {
             panic!("a build with extra modes also starts with `mode = 'built-in'`: {error}");
         }
     }
@@ -1978,7 +1906,7 @@ pub(super) mod tests {
                 "",
             )
         );
-        let launcher = Launcher {
+        let launch = Launch {
             extensions: crate::Extensions {
                 provisioning_modes: coral_provisioning::ProvisioningModes::default().with(
                     std::sync::Arc::new(
@@ -1987,9 +1915,9 @@ pub(super) mod tests {
                 ),
                 ..crate::Extensions::default()
             },
-            ..Launcher::default()
+            ..Launch::default()
         };
-        if let Err(error) = validated_launched(&raw, &launcher) {
+        if let Err(error) = validated_launched(&raw, &launch) {
             panic!("a launch that adds the test provisioning mode starts with it: {error}");
         }
         let Err(error) = validated(&raw) else {
@@ -2010,14 +1938,14 @@ pub(super) mod tests {
 
     /// Resolves the serving settings `raw` configures, with deny/deny outbound defaults.
     fn serve(raw: &str) -> Result<ServeSettings, AppError> {
-        serve_launched(raw, &Launcher::default())
+        serve_launched(raw, &Launch::default())
     }
 
-    fn serve_launched(raw: &str, launcher: &Launcher) -> Result<ServeSettings, AppError> {
+    fn serve_launched(raw: &str, launch: &Launch) -> Result<ServeSettings, AppError> {
         // The directory holds the signing key that resolution reads.
         let (_temp, config) = load(raw);
         config
-            .validate(launcher, None)?
+            .validate(launch, None)?
             .serve_settings(coral_outbound::DestinationPolicy::default())
     }
 
@@ -2302,11 +2230,11 @@ client_secret = 'test-secret'
     #[test]
     fn launcher_destination_is_explicit_local_only_and_cannot_conflict_with_web_configuration() {
         let origin = "http://127.0.0.1:49123";
-        let launcher = Launcher {
+        let launch = Launch {
             local_web_url: Some(coral_mcp::HumanInterfaceUrl::parse(origin).unwrap()),
-            ..Launcher::default()
+            ..Launch::default()
         };
-        let settings = serve_launched("", &launcher).unwrap();
+        let settings = serve_launched("", &launch).unwrap();
         assert_eq!(settings.human_interface().as_str(), origin);
         for (raw, expected) in [
             (WEB.to_owned(), Refused::Setting("CORAL_LOCAL_WEB_URL")),
@@ -2318,7 +2246,7 @@ client_secret = 'test-secret'
                 Refused::Setting("CORAL_LOCAL_WEB_URL"),
             ),
         ] {
-            let Err(error) = serve_launched(&raw, &launcher) else {
+            let Err(error) = serve_launched(&raw, &launch) else {
                 panic!("unsafe launcher configuration accepted: {raw}");
             };
             assert_refused(&error, expected, &raw);
@@ -2379,7 +2307,7 @@ client_secret = 'test-secret'
                     });
                     let config = LoadedServerConfig::load(&layout)
                         .unwrap()
-                        .validate(&Launcher::default(), None)
+                        .validate(&Launch::default(), None)
                         .unwrap();
                     let policy = config.outbound_policy(defaults);
                     assert_eq!(
@@ -2405,7 +2333,7 @@ client_secret = 'test-secret'
                     assert_eq!(
                         LoadedServerConfig::load(&layout)
                             .unwrap()
-                            .validate(&Launcher::default(), None)
+                            .validate(&Launch::default(), None)
                             .unwrap()
                             .outbound_policy(defaults),
                         defaults
@@ -3137,9 +3065,9 @@ client_secret = 'test-secret'
     #[test]
     fn desktop_callback_default_preserves_explicit_binds_and_hosted_defaults() {
         for desktop in [false, true] {
-            let launcher = Launcher {
+            let launcher = Launch {
                 desktop,
-                ..Launcher::default()
+                ..Launch::default()
             };
             let default_bind = if desktop {
                 "127.0.0.1:8779"
@@ -3285,11 +3213,11 @@ client_secret = 'test-secret'
         // base, not an enumerable entry, so the explicit audience list carries
         // only the configured extras.
         assert_eq!(
-            session_auth.public_audiences,
+            session_auth.public_audiences(),
             ["https://coral-web.example.test".to_string()]
         );
         assert_eq!(
-            session_auth.mcp_workspace_urls.base().identifier(),
+            session_auth.mcp_workspace_urls().base().identifier(),
             "https://mcp.example.test"
         );
     }
@@ -3305,7 +3233,7 @@ client_secret = 'test-secret'
         .expect("MCP settings");
         let session_auth = companions.session_auth.expect("session auth");
         assert_eq!(
-            session_auth.public_audiences,
+            session_auth.public_audiences(),
             [] as [std::string::String; 0]
         );
 
@@ -3442,7 +3370,7 @@ client_secret = 'test-secret'
 
         let config = LoadedServerConfig::load(&layout)
             .expect("load")
-            .validate(&Launcher::default(), None)
+            .validate(&Launch::default(), None)
             .expect("the configuration is valid without the key it names");
 
         // `ServeSettings` carries key material and so implements no `Debug`,

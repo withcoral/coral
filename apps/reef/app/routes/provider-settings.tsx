@@ -15,7 +15,11 @@ import { accountConnectionState } from '@/lib/accounts.server'
 import { ProviderSetupInputKind } from '@/generated/coral/management/v1/provider_pb'
 import { ProviderSettingsPage } from '@/views/providers/settings-page'
 import { redactSourceUrl } from '@/views/providers/source-url'
-import type { ProviderSettingsView, ProviderSourceView } from '@/views/providers/types'
+import type {
+  AccountChoice,
+  ProviderSettingsView,
+  ProviderSourceView,
+} from '@/views/providers/types'
 
 export { ManagementErrorBoundary as ErrorBoundary } from '@/views/management/management-error'
 // Rename and removal are the provider list's own mutations.
@@ -68,7 +72,7 @@ async function readConnection(
   api: ManagementApi,
   parent: string,
   provider: string,
-  account: 'caller' | 'fixed',
+  account: Exclude<AccountChoice, 'none'>,
   owner: boolean,
 ): Promise<Partial<Pick<ProviderSettingsView, 'connection' | 'canConnect' | 'canReconnect'>>> {
   if (account === 'fixed' && !owner) return { canConnect: false, canReconnect: false }

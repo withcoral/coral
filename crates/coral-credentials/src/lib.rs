@@ -6,6 +6,10 @@
 //! never enters persistence, diagnostic formatting, or a Program. Losing the key
 //! fails closed; an existing invalid key is never silently replaced.
 
+mod bearer;
+
+pub use bearer::{BearerTokenVerifier, BearerTokenVerifierError};
+
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ring::{
     aead,

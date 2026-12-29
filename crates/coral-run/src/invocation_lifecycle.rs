@@ -4,6 +4,7 @@
 //! caller's Run Ledger chunk: the loop's, a decision receiver's, the
 //! sweeper's, or a terminal chunk.
 
+use crate::history::InvocationStatus;
 use crate::invocation::{AdmittedInvocation, InvocationCompletion};
 use crate::lifecycle::{RunRecord, RunTerminationKind};
 use crate::run_repository::{PendingEvent, PendingEventKind};
@@ -13,16 +14,9 @@ use crate::{
 use coral_db::Transaction;
 use coral_telemetry::safe;
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum InvocationState {
-    Pending,
-    Dispatching,
-    Ended,
-}
-
 pub(crate) struct UnfinishedInvocation {
     pub(crate) id: InvocationId,
-    pub(crate) state: InvocationState,
+    pub(crate) state: InvocationStatus,
     /// The Generation and Tool the Invocation called.
     pub(crate) generation: coral_catalog::ProviderGenerationId,
     pub(crate) tool: coral_catalog::ToolKey,
@@ -41,13 +35,13 @@ impl UnfinishedInvocation {
         run: &RunRecord,
     ) -> Result<(InvocationResultKind, Option<String>), Error> {
         match self.state {
-            InvocationState::Pending => Ok((InvocationResultKind::RunTerminated, None)),
-            InvocationState::Dispatching
+            InvocationStatus::Pending => Ok((InvocationResultKind::RunTerminated, None)),
+            InvocationStatus::Dispatching
                 if generation_runs_in_program(transaction, &self.generation).await? =>
             {
                 Ok((InvocationResultKind::RunTerminated, None))
             }
-            InvocationState::Dispatching => Ok(crate::builtin::recover(
+            InvocationStatus::Dispatching => Ok(crate::builtin::recover(
                 transaction,
                 run,
                 &self.id,
@@ -56,7 +50,7 @@ impl UnfinishedInvocation {
             )
             .await?
             .unwrap_or((InvocationResultKind::Indeterminate, None))),
-            InvocationState::Ended => Err(Error::CorruptData(
+            InvocationStatus::Ended => Err(Error::CorruptData(
                 "Invocation has invalid nonterminal state".into(),
             )),
         }
@@ -100,9 +94,9 @@ pub(crate) async fn finish(
     ended_at_unix_nanos: i64,
 ) -> Result<FinishOutcome, Error> {
     let expected = match completion {
-        InvocationCompletion::Upstream { .. } => InvocationState::Dispatching,
-        InvocationCompletion::Failure(_) if dispatch_started => InvocationState::Dispatching,
-        InvocationCompletion::Failure(_) => InvocationState::Pending,
+        InvocationCompletion::Upstream { .. } => InvocationStatus::Dispatching,
+        InvocationCompletion::Failure(_) if dispatch_started => InvocationStatus::Dispatching,
+        InvocationCompletion::Failure(_) => InvocationStatus::Pending,
     };
     if !invocation_repository::finish(
         transaction,
@@ -217,7 +211,7 @@ pub(crate) async fn end_nonterminal_invocations(
     let mut events = Vec::with_capacity(invocations.len());
     for invocation in &invocations {
         if kind == RunTerminationKind::TimedOut
-            && matches!(invocation.state, InvocationState::Pending)
+            && matches!(invocation.state, InvocationStatus::Pending)
             && let Some(expired) =
                 approval::expire_for_timeout(transaction, run, &invocation.id, ended_at_unix_nanos)
                     .await?
@@ -307,7 +301,7 @@ pub(crate) async fn settle_lost_dispatches(
     let mut events = Vec::new();
     for invocation in invocations
         .iter_mut()
-        .filter(|invocation| matches!(invocation.state, InvocationState::Dispatching))
+        .filter(|invocation| matches!(invocation.state, InvocationStatus::Dispatching))
     {
         let recovered = if performs(invocation) {
             if !completes_lost.contains(&invocation.request_number) {
@@ -367,7 +361,7 @@ pub(crate) async fn settle_lost(
     )
     .await?
     .ok_or(Error::HeadMismatch)?;
-    invocation.state = InvocationState::Ended;
+    invocation.state = InvocationStatus::Ended;
     invocation.outcome = Some(invocation_repository::RecordedOutcome::of(
         result_kind,
         result_json,

@@ -8,11 +8,7 @@ import {
 import { intervalsLength, unionIntervals, type Interval } from '@/wax/components/timeline'
 import { expandable } from './navigation'
 import { spanOf, waitOf, type SpanRow } from './trace'
-import type { ActivityRow } from './types'
-
-type CallRow = Extract<ActivityRow, { kind: 'invocation' }>
-type RunRow = Extract<ActivityRow, { kind: 'run' }>
-type ToolRow = Extract<ActivityRow, { kind: 'tool' }>
+import type { CallRow, RunRow, ToolRow } from './types'
 
 /**
  * Whether a summary can state exact values. `loading`: the trace has not read every

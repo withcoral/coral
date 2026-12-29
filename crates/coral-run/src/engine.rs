@@ -11,7 +11,7 @@ use std::time::Instant;
 use coral_catalog::AuthoredToolKind;
 use coral_run_executor::{AnalysisError, CompileError, CompilerClient, Diagnostics, time_left};
 use coral_tools::{AuthoredToolPath, LinkedToolReference, LinkedToolSelection};
-use coral_v8::{BuiltinTools, CompileFailure};
+use coral_v8::{BuiltinTools, CompileFailure, CompilerUnavailable};
 
 use crate::{
     EMITTED_JAVASCRIPT_MAX_BYTES, Error, FinalValue, ProgramValue, RunFailure, RunFailureCode,
@@ -197,10 +197,14 @@ impl ProgramEngine for V8ProgramEngine {
             .await
             .map_err(|AnalysisError { index, error }| match sources.get(index) {
                 Some(source) => compile_failure_for_source(error, &source.name()),
-                None => CompileFailure::Failed("compiler_protocol"),
+                None => {
+                    CompileFailure::Unavailable(CompilerUnavailable::Failed("compiler_protocol"))
+                }
             })?;
         if references.len() != sources.len() {
-            return Err(CompileFailure::Failed("compiler_protocol"));
+            return Err(CompileFailure::Unavailable(CompilerUnavailable::Failed(
+                "compiler_protocol",
+            )));
         }
         sources
             .iter()
@@ -282,8 +286,9 @@ fn compile_failure_for_source(error: CompileError, source_name: &str) -> Compile
 fn package_from_compiled(
     compiled: &coral_v8::CompiledProgram,
 ) -> Result<ProgramPackage, CompileFailure> {
-    let diagnostics_json = serde_json::to_string(compiled.diagnostics())
-        .map_err(|_error| CompileFailure::Failed("compiler_diagnostics_encoding"))?;
+    let diagnostics_json = serde_json::to_string(compiled.diagnostics()).map_err(|_error| {
+        CompileFailure::Unavailable(CompilerUnavailable::Failed("compiler_diagnostics_encoding"))
+    })?;
     let profile = compiled.profile();
     Ok(ProgramPackage::new(
         compiled.javascript().to_string(),

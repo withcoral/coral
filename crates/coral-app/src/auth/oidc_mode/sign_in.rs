@@ -140,16 +140,17 @@ impl SignInMode for OidcMode {
 
     fn first_owner(&self) -> Option<PersonIdentifier<'_>> {
         self.provider
+            .core
             .bootstrap_owner_subject
             .as_deref()
             .map(|subject| PersonIdentifier::Subject {
-                issuer: &self.provider.issuer,
+                issuer: &self.provider.core.issuer,
                 subject,
             })
     }
 
     fn admission(&self) -> Admission {
-        self.provider.admission
+        self.provider.core.admission
     }
 }
 

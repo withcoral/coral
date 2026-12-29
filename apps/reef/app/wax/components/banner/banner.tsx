@@ -5,8 +5,9 @@ import { Icon } from '@/wax/components/icon'
 import type { IconName } from '@/wax/components/icon'
 
 import * as styles from './banner.css'
+import type { BannerVariant } from './banner.css'
 
-export type BannerVariant = 'error' | 'info' | 'success' | 'warning'
+export type { BannerVariant }
 
 const ICONS: Record<BannerVariant, IconName> = {
   error: 'CircleAlert',

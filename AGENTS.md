@@ -61,7 +61,7 @@
 - Read process environment only at process bootstrap. Pass explicit values to
   domain code. The `env` Secret Store is the one exception: bootstrap hands it
   a reader, and it reads only under its guarded prefix (ADR 0036).
-- Bootstrap builds one `coral_db::Clock` (`Launcher::clock()`). Give a new
+- Bootstrap builds one `coral_db::Clock` (`Launch::clock()`). Give a new
   reader of the time that clock, not a `SystemClock` of its own, so that a
   test can drive it. Code that only decides takes the instant from its caller.
 - A sweep, a check or a cleanup that the server runs on a cadence is a

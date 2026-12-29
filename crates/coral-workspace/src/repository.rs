@@ -4,14 +4,15 @@ use sqlx::FromRow;
 use coral_db::{Database, QueryExecutor, Transaction, UnixNanos, Version};
 
 use crate::list_query::{
-    MemberCursor, MemberOrder, OrganizationWorkspaceCursor, OrganizationWorkspaceOrder,
+    ListQuery, MemberCursor, MemberOrder, OrganizationWorkspaceCursor, OrganizationWorkspaceOrder,
     OrganizationWorkspaceQuery, WorkspaceMembershipQuery, WorkspaceOwnerQuery,
 };
 use crate::management_repository::{changed_at_version, row_metadata};
 use crate::{
-    AdministrativeLifecycleEvent, AuthoritySource, Error, LifecycleAction, LifecycleOutcome,
-    LifecycleTargetKind, ResourceMetadata, TraceId, UserId, Workspace, WorkspaceDisplayName,
-    WorkspaceId, WorkspaceMembership, WorkspaceRole, WorkspaceState,
+    AdministrativeLifecycleEvent, AuthoritySource, ChangeContext, Error, EventDetail,
+    LifecycleAction, LifecycleOutcome, LifecycleTargetKind, ResourceMetadata, TraceId, UserId,
+    Workspace, WorkspaceDisplayName, WorkspaceId, WorkspaceMembership, WorkspaceRole,
+    WorkspaceState,
 };
 
 #[derive(Iden)]
@@ -53,18 +54,17 @@ enum WorkspaceLifecycleEvents {
 }
 
 #[derive(Debug, FromRow)]
-struct AuthorityRow {
+struct WorkspaceRow {
     id: String,
     display_name: String,
     state: String,
     lifecycle_version: i64,
     created_at_unix_nanos: UnixNanos,
     updated_at_unix_nanos: UnixNanos,
-    membership_role: Option<String>,
 }
 
-impl AuthorityRow {
-    fn decode(self) -> Result<(Workspace, Option<WorkspaceRole>), Error> {
+impl WorkspaceRow {
+    fn decode(self) -> Result<Workspace, Error> {
         let workspace_id = WorkspaceId::parse(&self.id).map_err(|_parse_error| {
             Error::CorruptData(format!("Workspace row has invalid identity '{}'", self.id))
         })?;
@@ -80,48 +80,33 @@ impl AuthorityRow {
                 "Workspace '{workspace_id}' has nonpositive lifecycle version"
             ))
         })?;
-        let role = self
-            .membership_role
-            .as_deref()
-            .map(WorkspaceRole::from_storage_str)
-            .transpose()?;
-        Ok((
-            Workspace::new(
-                workspace_id,
-                display_name,
-                state,
-                version,
-                self.created_at_unix_nanos,
-                self.updated_at_unix_nanos,
-            ),
-            role,
+        Ok(Workspace::new(
+            workspace_id,
+            display_name,
+            state,
+            version,
+            self.created_at_unix_nanos,
+            self.updated_at_unix_nanos,
         ))
     }
 }
 
 #[derive(Debug, FromRow)]
-struct WorkspaceRow {
-    id: String,
-    display_name: String,
-    state: String,
-    lifecycle_version: i64,
-    created_at_unix_nanos: UnixNanos,
-    updated_at_unix_nanos: UnixNanos,
+struct AuthorityRow {
+    #[sqlx(flatten)]
+    workspace: WorkspaceRow,
+    membership_role: Option<String>,
 }
 
-impl WorkspaceRow {
-    fn decode(self) -> Result<Workspace, Error> {
-        AuthorityRow {
-            id: self.id,
-            display_name: self.display_name,
-            state: self.state,
-            lifecycle_version: self.lifecycle_version,
-            created_at_unix_nanos: self.created_at_unix_nanos,
-            updated_at_unix_nanos: self.updated_at_unix_nanos,
-            membership_role: None,
-        }
-        .decode()
-        .map(|(workspace, _)| workspace)
+impl AuthorityRow {
+    fn decode(self) -> Result<(Workspace, Option<WorkspaceRole>), Error> {
+        let workspace = self.workspace.decode()?;
+        let role = self
+            .membership_role
+            .as_deref()
+            .map(WorkspaceRole::from_storage_str)
+            .transpose()?;
+        Ok((workspace, role))
     }
 }
 
@@ -585,16 +570,7 @@ pub(super) async fn list_memberships_query(
     workspace_id: &WorkspaceId,
     query: &WorkspaceMembershipQuery,
 ) -> Result<Vec<(WorkspaceMembership, ResourceMetadata)>, Error> {
-    memberships_query(
-        tx,
-        workspace_id,
-        query.role,
-        query.order,
-        query.after.as_ref(),
-        query.size,
-        query.query.as_deref(),
-    )
-    .await
+    memberships_query(tx, workspace_id, query.role, &query.page).await
 }
 
 /// One page of the designated Owner Memberships of one Workspace, ordered by
@@ -622,16 +598,7 @@ pub(super) async fn list_owner_memberships_query(
     workspace_id: &WorkspaceId,
     query: &WorkspaceOwnerQuery,
 ) -> Result<Vec<WorkspaceMembership>, Error> {
-    let rows = memberships_query(
-        tx,
-        workspace_id,
-        Some(WorkspaceRole::Owner),
-        query.order,
-        query.after.as_ref(),
-        query.size,
-        query.query.as_deref(),
-    )
-    .await?;
+    let rows = memberships_query(tx, workspace_id, Some(WorkspaceRole::Owner), query).await?;
     Ok(rows
         .into_iter()
         .map(|(membership, _metadata)| membership)
@@ -642,10 +609,7 @@ async fn memberships_query(
     tx: &mut Transaction<'_>,
     workspace_id: &WorkspaceId,
     role: Option<WorkspaceRole>,
-    order: MemberOrder,
-    after: Option<&MemberCursor>,
-    size: coral_db::PageSize,
-    text_query: Option<&str>,
+    page: &ListQuery<MemberOrder, MemberCursor>,
 ) -> Result<Vec<(WorkspaceMembership, ResourceMetadata)>, Error> {
     let system = tx.system();
     let user_col = (WorkspaceMemberships::Table, WorkspaceMemberships::UserId);
@@ -676,7 +640,7 @@ async fn memberships_query(
             ))
             .eq(workspace_id.to_string()),
         );
-    if order != MemberOrder::UserId || text_query.is_some() {
+    if page.order != MemberOrder::UserId || page.query.is_some() {
         crate::profile_repository::left_join(&mut statement, user_col);
     }
     if let Some(role) = role {
@@ -685,7 +649,7 @@ async fn memberships_query(
                 .eq(role.as_storage_str()),
         );
     }
-    if let Some(needle) = text_query {
+    if let Some(needle) = page.query.as_deref() {
         statement.and_where(crate::profile_repository::matches_query_expr(
             system, user_col, needle,
         ));
@@ -698,24 +662,25 @@ async fn memberships_query(
         )
         .finally(1_i64)
         .into();
-    let state_rank_expr: Expr = if matches!(order, MemberOrder::StateAsc | MemberOrder::StateDesc) {
-        CaseStatement::new()
-            .case(crate::organization::user_enabled_expr(user_col), 0_i64)
-            .finally(1_i64)
-            .into()
-    } else {
-        Expr::val(0_i64)
-    };
+    let state_rank_expr: Expr =
+        if matches!(page.order, MemberOrder::StateAsc | MemberOrder::StateDesc) {
+            CaseStatement::new()
+                .case(crate::organization::user_enabled_expr(user_col), 0_i64)
+                .finally(1_i64)
+                .into()
+        } else {
+            Expr::val(0_i64)
+        };
     crate::profile_repository::apply_member_order_and_cursor(
         &mut statement,
         system,
         user_col,
         role_rank_expr,
         state_rank_expr,
-        order,
-        after,
+        page.order,
+        page.after.as_ref(),
     )?;
-    statement.limit(size.lookahead_limit());
+    statement.limit(page.size.lookahead_limit());
     let rows: Vec<MembershipRow> = tx.fetch_all(statement).await?;
     rows.into_iter().map(MembershipRow::decode).collect()
 }
@@ -949,8 +914,8 @@ pub(super) async fn workspaces_query(
     tx: &mut Transaction<'_>,
     query: &OrganizationWorkspaceQuery,
 ) -> Result<coral_db::Page<Workspace, OrganizationWorkspaceCursor>, Error> {
-    if let Some(cursor) = &query.after
-        && !cursor.matches_order(query.order)
+    if let Some(cursor) = &query.page.after
+        && !cursor.matches_order(query.page.order)
     {
         return Err(Error::InvalidInput(
             "list cursor does not match requested order".to_string(),
@@ -967,20 +932,25 @@ pub(super) async fn workspaces_query(
                 .eq(state.as_storage_str()),
         );
     }
-    if let Some(needle) = query.query.as_deref() {
+    if let Some(needle) = query.page.query.as_deref() {
         apply_workspace_text_filter(&mut statement, system, needle);
     }
-    apply_workspace_order_and_cursor(&mut statement, system, query.order, query.after.as_ref());
-    statement.limit(query.size.lookahead_limit());
+    apply_workspace_order_and_cursor(
+        &mut statement,
+        system,
+        query.page.order,
+        query.page.after.as_ref(),
+    );
+    statement.limit(query.page.size.lookahead_limit());
     let rows: Vec<WorkspaceRow> = tx.fetch_all(statement).await?;
     let decoded = rows
         .into_iter()
         .map(WorkspaceRow::decode)
         .collect::<Result<Vec<_>, Error>>()?;
-    let order = query.order;
+    let order = query.page.order;
     Ok(coral_db::Page::from_lookahead(
         decoded,
-        query.size,
+        query.page.size,
         |workspace| {
             OrganizationWorkspaceCursor::for_row(
                 order,
@@ -1163,23 +1133,13 @@ pub(super) async fn membership_workspace_ids(
         .collect()
 }
 
-pub(super) struct NewLifecycleEvent<'a> {
-    pub(super) workspace_id: &'a WorkspaceId,
-    pub(super) actor_user_id: &'a UserId,
-    pub(super) authority_source: AuthoritySource,
-    pub(super) action: LifecycleAction,
-    pub(super) target_kind: LifecycleTargetKind,
-    pub(super) target_id: &'a str,
-    pub(super) changed_field_paths: &'a [&'a str],
-    pub(super) occurred_at: UnixNanos,
-    pub(super) trace_id: &'a TraceId,
-}
-
 pub(super) async fn insert_lifecycle_event(
     transaction: &mut Transaction<'_>,
-    event: NewLifecycleEvent<'_>,
+    context: &ChangeContext,
+    workspace_id: &WorkspaceId,
+    detail: EventDetail<'_>,
 ) -> Result<(), Error> {
-    let fields = serde_json::to_string(event.changed_field_paths)?;
+    let fields = serde_json::to_string(detail.changed_field_paths)?;
     let statement = Query::insert()
         .into_table(WorkspaceLifecycleEvents::Table)
         .columns([
@@ -1197,16 +1157,16 @@ pub(super) async fn insert_lifecycle_event(
         ])
         .values_panic([
             Expr::val(uuid::Uuid::new_v4().hyphenated().to_string()),
-            Expr::val(event.workspace_id.to_string()),
-            Expr::val(event.actor_user_id.as_str()),
-            Expr::val(event.authority_source.as_storage_str()),
-            Expr::val(event.action.as_storage_str()),
-            Expr::val(event.target_kind.as_storage_str()),
-            Expr::val(event.target_id),
+            Expr::val(workspace_id.to_string()),
+            Expr::val(context.actor().user_id().as_str()),
+            Expr::val(detail.authority_source.as_storage_str()),
+            Expr::val(detail.action.as_storage_str()),
+            Expr::val(detail.target_kind.as_storage_str()),
+            Expr::val(detail.target_id),
             Expr::val(LifecycleOutcome::Accepted.as_storage_str()),
             Expr::val(fields),
-            Expr::val(event.occurred_at),
-            Expr::val(event.trace_id.as_str()),
+            Expr::val(context.occurred_at()),
+            Expr::val(context.trace_id().as_str()),
         ])
         .to_owned();
     transaction.execute_change(statement).await?;

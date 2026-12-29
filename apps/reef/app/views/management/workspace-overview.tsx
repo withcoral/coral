@@ -4,7 +4,7 @@ import { Button, Card, Typography } from '@/wax/components'
 import { Logo } from '@/wax/components/logo'
 import { Status, StatusDot } from '@/wax/components/status'
 import type { SourceChoice } from '@/lib/provider-recipes/choice'
-import type { ProviderLogo } from '@/views/providers/types'
+import type { ProviderView } from '@/views/providers/types'
 import { AddProviderLauncher } from '@/views/providers/add-provider'
 import { AgentKeyDialog } from './agent-key-dialog'
 import { ActionDialog, NameInput } from './forms'
@@ -23,15 +23,10 @@ import type {
 } from './types'
 import * as styles from './management.css'
 
-export interface ProviderSummary {
-  id: string
-  displayName: string
-  namespace: string
-  path: string
-  /** Why its tools cannot run now; empty when ready. */
-  blockers: string[]
-  icons?: ProviderLogo
-}
+export type ProviderSummary = Pick<
+  ProviderView,
+  'id' | 'displayName' | 'namespace' | 'path' | 'blockers' | 'icons'
+>
 
 export interface WorkspaceOverviewProps {
   workspace: WorkspaceView

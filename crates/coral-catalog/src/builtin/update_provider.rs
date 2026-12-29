@@ -15,8 +15,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
 use super::provider_input::{
-    AuthenticationInput, CredentialFieldInput, ProviderSourceArgument, ProviderSourceInput,
-    ServerInput,
+    AuthenticationInput, CredentialFieldWire, ProviderSourceArgument, ProviderSourceInput,
+    ServerWire,
 };
 use super::{
     ArgumentProblem, BuiltinCredentialRoute, BuiltinTool, Declared, Definition, NAMESPACE_REASON,
@@ -115,12 +115,12 @@ struct Arguments {
     display_name: Option<String>,
     #[serde(default, deserialize_with = "present")]
     #[schemars(
-        with = "BTreeMap<String, Option<ServerInput>>",
+        with = "BTreeMap<String, Option<ServerWire>>",
         description = "Server choices to change, keyed by declaration pointer such as \
                        #/servers. null removes the saved choice. An unnamed declaration keeps \
                        its saved choice."
     )]
-    servers: Option<BTreeMap<String, Option<ServerInput>>>,
+    servers: Option<BTreeMap<String, Option<ServerWire>>>,
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "AuthenticationInput")]
     authentication: Option<AuthenticationInput>,
@@ -133,12 +133,12 @@ struct Arguments {
     request_headers: Option<BTreeMap<String, Option<String>>>,
     #[serde(default, deserialize_with = "present")]
     #[schemars(
-        with = "BTreeMap<String, Option<CredentialFieldInput>>",
+        with = "BTreeMap<String, Option<CredentialFieldWire>>",
         description = "Values a person enters when they sign in, keyed by field name, such as \
                        token. null removes the saved field. An unnamed field stays. Never \
                        include a value."
     )]
-    credential_fields: Option<BTreeMap<String, Option<CredentialFieldInput>>>,
+    credential_fields: Option<BTreeMap<String, Option<CredentialFieldWire>>>,
 }
 
 /// A call must change something: the namespace alone changes nothing. The

@@ -3,10 +3,11 @@
  * large integers, number spelling, escapes and duplicate keys survive. Nothing is
  * reserialized.
  */
-export type JsonNode =
-  | { kind: 'object'; start: number; end: number; entries: JsonEntry[] }
-  | { kind: 'array'; start: number; end: number; items: JsonNode[] }
-  | { kind: 'string' | 'number' | 'literal'; start: number; end: number; raw: string }
+export type JsonNode = { start: number; end: number } & (
+  | { kind: 'object'; entries: JsonEntry[] }
+  | { kind: 'array'; items: JsonNode[] }
+  | { kind: 'string' | 'number' | 'literal'; raw: string }
+)
 
 /** One property, its key as retained, quotes included. */
 export type JsonEntry = { key: string; keyStart: number; value: JsonNode }
@@ -15,7 +16,7 @@ export type JsonEntry = { key: string; keyStart: number; value: JsonNode }
 export const MAX_STRUCTURE_DEPTH = 200
 
 type Container = Extract<JsonNode, { kind: 'object' | 'array' }>
-type Key = { key: string; keyStart: number }
+type Key = Pick<JsonEntry, 'key' | 'keyStart'>
 /** A container still open, and the key its next value takes. */
 type OpenContainer = { node: Container; key: Key | null }
 

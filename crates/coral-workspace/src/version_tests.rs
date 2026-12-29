@@ -545,8 +545,8 @@ impl Changes {
                     )
                     .await?;
                 self.agent = Some((
-                    issued.agent.principal().id().clone(),
-                    issued.registration.id().clone(),
+                    issued.inspection.agent.principal().id().clone(),
+                    issued.inspection.registration.id().clone(),
                 ));
                 Ok(())
             }
@@ -961,8 +961,8 @@ async fn a_creation_and_a_rotation_return_the_version_and_the_times_they_leave()
         )
         .await
         .unwrap();
-    let agent = created.agent.principal().id().clone();
-    let registration = created.registration.id().clone();
+    let agent = created.inspection.agent.principal().id().clone();
+    let registration = created.inspection.registration.id().clone();
     // What the inspection of the Agent shows: the rows as they are.
     let shown = || async {
         let inspection = module
@@ -972,7 +972,10 @@ async fn a_creation_and_a_rotation_return_the_version_and_the_times_they_leave()
         (inspection.agent_metadata, inspection.registration_metadata)
     };
     assert_eq!(
-        (created.agent_metadata, created.registration_metadata),
+        (
+            created.inspection.agent_metadata,
+            created.inspection.registration_metadata
+        ),
         (at(1, 20), at(1, 20))
     );
     assert_eq!(shown().await, (at(1, 20), at(1, 20)));
@@ -983,7 +986,7 @@ async fn a_creation_and_a_rotation_return_the_version_and_the_times_they_leave()
             &change(owner.clone(), 30, '3'),
             workspace,
             &agent,
-            &IfMatch::version(created.agent_metadata.version),
+            &IfMatch::version(created.inspection.agent_metadata.version),
             AgentState::Disabled,
         )
         .await
@@ -1006,7 +1009,7 @@ async fn a_creation_and_a_rotation_return_the_version_and_the_times_they_leave()
     };
     set_enabled(
         40,
-        IfMatch::version(created.registration_metadata.version),
+        IfMatch::version(created.inspection.registration_metadata.version),
         false,
     )
     .await
@@ -1026,7 +1029,10 @@ async fn a_creation_and_a_rotation_return_the_version_and_the_times_they_leave()
         .await
         .unwrap();
     assert_eq!(
-        (rotated.agent_metadata, rotated.registration_metadata),
+        (
+            rotated.inspection.agent_metadata,
+            rotated.inspection.registration_metadata
+        ),
         (at(2, 30), at(3, 50))
     );
     assert_eq!(shown().await, (at(2, 30), at(3, 50)));
@@ -1038,7 +1044,7 @@ async fn a_creation_and_a_rotation_return_the_version_and_the_times_they_leave()
     assert_eq!(shown().await, (at(2, 30), at(3, 50)));
     set_enabled(
         70,
-        IfMatch::version(rotated.registration_metadata.version),
+        IfMatch::version(rotated.inspection.registration_metadata.version),
         true,
     )
     .await

@@ -1,18 +1,11 @@
 import classNames from 'classnames'
-import { ElementType, PropsWithChildren, Ref } from 'react'
+import type { ElementType } from 'react'
+
+import type { PolymorphicProps } from '@/wax/utils/polymorphic'
 
 import * as styles from './card-list.css'
 
-export type ContainerProps<T extends ElementType = 'ul'> = Omit<
-  React.ComponentPropsWithoutRef<T>,
-  'ref'
-> &
-  PropsWithChildren & {
-    as?: T
-    className?: string
-    ref?: Ref<HTMLElement>
-    style?: React.CSSProperties
-  }
+export type ContainerProps<T extends ElementType = 'ul'> = PolymorphicProps<T>
 
 export function Container<T extends ElementType = 'ul'>({
   as,

@@ -51,12 +51,19 @@ pub(crate) async fn suggestions(
         return Ok(Vec::new());
     };
     let kind = match call_root {
-        ProviderCallRoot::Owner(_) | ProviderCallRoot::Builtin => EntityKind::ProviderTool,
+        ProviderCallRoot::Owner(_)
+        | ProviderCallRoot::CoralDefined(coral_provider::CoralDefinedProvider::Builtin) => {
+            EntityKind::ProviderTool
+        }
         // The caller's own Private Tools are the Entities under its Private
         // root.
-        ProviderCallRoot::Private => EntityKind::PrivateTool,
+        ProviderCallRoot::CoralDefined(coral_provider::CoralDefinedProvider::Private) => {
+            EntityKind::PrivateTool
+        }
         // Every Principal of the Workspace discovers its Shared Tools.
-        ProviderCallRoot::Shared => EntityKind::SharedTool,
+        ProviderCallRoot::CoralDefined(coral_provider::CoralDefinedProvider::Shared) => {
+            EntityKind::SharedTool
+        }
     };
     let Some(tools) = retrievers.iter().find(|retriever| retriever.kind() == kind) else {
         return Ok(Vec::new());

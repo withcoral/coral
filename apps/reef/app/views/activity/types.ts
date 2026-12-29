@@ -1,5 +1,7 @@
 import type { ConnectionState } from '@/views/accounts/types'
+import type { SettledApprovalState } from '@/views/actions/approval-state'
 import type { ToolHintsView } from '@/views/providers/types'
+import type { ToolSourceView } from '@/views/tools/types'
 import type { ActivityViewport } from '@/lib/activity-live-types'
 import type { ActivityTraceReader } from '@/lib/activity-trace-reader'
 
@@ -225,20 +227,20 @@ export interface ActionPage {
 /** One pending request, with a Run that waits on it as context. */
 export interface PendingAction {
   action: ActionSummary
-  run: Extract<ActivityRow, { kind: 'run' }>
+  run: RunRow
 }
 /** An approval request that a person approved or declined, or whose deadline passed. It never
  * holds arguments or a comment; the review reads those. */
 export interface SettledApproval {
   name: string
-  outcome: 'approved' | 'declined' | 'expired'
+  outcome: Exclude<SettledApprovalState, 'closed'>
   /** When it settled. For an expired request, its deadline. */
   settledAt: string
   /** "You", the reviewer's name, or "Unavailable user". Empty when nobody decided. */
   approverLabel: string
   callPath: string
   providerLabel: string
-  run: Extract<ActivityRow, { kind: 'run' }>
+  run: RunRow
 }
 /** One page of settled approvals, newest first. `next` continues it; empty at the end. */
 export interface SettledPage {
@@ -250,14 +252,12 @@ export type ActionSummary = Exclude<RequestReference, { kind: 'unknown' }> & {
   providerLabel: string
   deadline: string
 }
-export type RequestDetail =
+export type RequestDetail = { name: string; provider: string } & (
   | {
       kind: 'approval'
       actionable?: boolean
-      name: string
       run: string
       invocation: string
-      provider: string
       providerLabel?: string
       approverLabel?: string
       /** Intent of the Task that owns the Run; absent when that Task is unavailable. */
@@ -272,11 +272,10 @@ export type RequestDetail =
     }
   | {
       kind: 'account_connection'
-      name: string
-      provider: string
       state: ConnectionState
       expiresAt: string | null
     }
+)
 export type ApprovalDetail = Extract<RequestDetail, { kind: 'approval' }>
 /** What an approval review shows of the Run that waits on it. */
 export type ApprovalContext = Pick<RunDetail, 'run' | 'submission'>
@@ -286,7 +285,7 @@ export interface ApprovalReading {
   /** The Run that waits on it, with the source that made the call. */
   context: RunDetail
   /** The call it decides, whose recorded location the source highlights. */
-  call: Extract<ActivityRow, { kind: 'invocation' }>
+  call: CallRow
 }
 export interface InvocationDetail {
   kind: 'invocation'
@@ -397,6 +396,8 @@ export interface LiveAction {
 }
 
 export type RunRow = Extract<ActivityRow, { kind: 'run' }>
+export type CallRow = Extract<ActivityRow, { kind: 'invocation' }>
+export type ToolRow = Extract<ActivityRow, { kind: 'tool' }>
 
 /** What page live mode knows past the list and its loaded windows. */
 export interface LiveLatest {
@@ -544,13 +545,6 @@ export interface SearchPage {
   hasMore: boolean
   coverage: SearchCoverage[]
 }
-export interface DescriptionDiagnostic {
-  category: 'message' | 'warning' | 'error' | 'suggestion'
-  code: number
-  message: string
-  line: number | null
-  column: number | null
-}
 export interface Description {
   kind: DiscoveryEntityKind
   callPath: string
@@ -560,11 +554,7 @@ export interface Description {
   declaration: string
   tool: (ToolFacts & { tags: string[]; guidance: string | null }) | null
   /** The source of a private tool or a shared tool, with its diagnostics. */
-  authoredTool: {
-    source: string
-    diagnostics: DescriptionDiagnostic[]
-    diagnosticsTruncated: boolean
-  } | null
+  authoredTool: Omit<ToolSourceView, 'declaration'> | null
   currentHref: string | null
 }
 /** The stored response as Reef reads it; `raw` when Reef cannot read it. */

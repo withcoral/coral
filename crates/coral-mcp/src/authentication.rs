@@ -4,20 +4,7 @@ use coral_workspace::{AuthenticatedPrincipal, WorkspaceId};
 
 use crate::McpEndpoint;
 
-/// Bounded authentication failures; no token, claim, or verifier material.
-#[derive(Debug, Clone, Copy, thiserror::Error)]
-pub enum AuthenticationError {
-    /// Credentials are missing, invalid, expired, or disabled.
-    #[error("authentication required")]
-    Unauthenticated,
-    /// Current authentication evidence could not be loaded.
-    #[error("authentication unavailable")]
-    Unavailable,
-    /// No credential reached the Organization MCP Endpoint where no sign-in
-    /// can pick a Workspace: auth-disabled local mode.
-    #[error("Use the workspace MCP URL from Coral.")]
-    WorkspaceUrlRequired,
-}
+pub use coral_auth::AuthenticationError;
 
 /// Public OAuth discovery information, derived only from configured URLs.
 #[derive(Clone, Debug)]
@@ -63,19 +50,8 @@ impl WorkspaceAuthenticator for LocalAuthentication {
     ) -> Result<(AuthenticatedPrincipal, WorkspaceId, UnixNanos), AuthenticationError> {
         // Local mode verifies no User token, so no audience is read. An empty
         // audience matches no token if that ever changes.
-        Ok(self
-            .0
+        self.0
             .authenticate(endpoint.workspace_fixed_by(), bearer, "")
-            .await?)
-    }
-}
-
-impl From<coral_auth::AuthenticationError> for AuthenticationError {
-    fn from(error: coral_auth::AuthenticationError) -> Self {
-        match error {
-            coral_auth::AuthenticationError::Unauthenticated => Self::Unauthenticated,
-            coral_auth::AuthenticationError::Unavailable => Self::Unavailable,
-            coral_auth::AuthenticationError::WorkspaceUrlRequired => Self::WorkspaceUrlRequired,
-        }
+            .await
     }
 }

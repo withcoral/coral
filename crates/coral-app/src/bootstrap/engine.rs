@@ -15,8 +15,9 @@ use tokio::task::JoinHandle;
 use super::error::AppError;
 use super::health::EngineReadiness;
 use super::periodic::{Next, Passes, Schedule};
+use super::runtime::Launch;
 use super::search_model::{Delivery, SearchModel};
-use super::server_config::{Launcher, LocalRunExecutorSettings, RunExecutorListener};
+use super::server_config::{LocalRunExecutorSettings, RunExecutorListener};
 use crate::state::StateLock;
 use coral_db::Database;
 use coral_telemetry::safe;
@@ -191,19 +192,19 @@ impl UsageReporting {
     /// sends.
     pub(crate) fn new(
         database: &Arc<Database>,
-        launcher: &Launcher,
+        launch: &Launch,
         signs_in: bool,
         policy: coral_outbound::DestinationPolicy,
     ) -> Result<Option<Self>, AppError> {
-        let Some(environment) = &launcher.usage_environment else {
+        let Some(environment) = &launch.usage_environment else {
             return Ok(None);
         };
         let host = coral_usage::Host {
-            version: launcher
+            version: launch
                 .service_version
                 .unwrap_or(env!("CARGO_PKG_VERSION"))
                 .to_owned(),
-            kind: if launcher.desktop {
+            kind: if launch.desktop {
                 coral_usage::HostKind::Desktop
             } else {
                 coral_usage::HostKind::Server

@@ -34,10 +34,10 @@ struct UpstreamSubjectRow {
 }
 
 /// The identity provider's issuer and Subject stored on a User's `users` row.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct UpstreamSubject {
-    pub(crate) issuer: String,
-    pub(crate) subject: String,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct UpstreamSubject<S = String> {
+    pub(crate) issuer: S,
+    pub(crate) subject: S,
 }
 
 /// What `users` holds for a User's upstream issuer and Subject.
@@ -196,18 +196,12 @@ pub(crate) async fn insert_user_columns(
     Ok(())
 }
 
-/// OIDC `(issuer, subject)` columns written when binding an unjoined `users` row.
-pub(super) struct OidcSubjectColumns<'a> {
-    pub(super) issuer: &'a str,
-    pub(super) subject: &'a str,
-}
-
 /// Records `oidc_subject` and `display_name` on an unjoined `users` row when
 /// an upstream identity is bound to it.
 pub(super) async fn bind_unjoined_user_columns(
     transaction: &mut Transaction<'_>,
     user_id: &UserId,
-    oidc_subject: Option<OidcSubjectColumns<'_>>,
+    oidc_subject: Option<UpstreamSubject<&str>>,
     display_name: Option<&str>,
 ) -> Result<(), Error> {
     if oidc_subject.is_none() && display_name.is_none() {
@@ -219,7 +213,7 @@ pub(super) async fn bind_unjoined_user_columns(
         .and_where(Expr::col(Users::UserId).eq(user_id.as_str()))
         .and_where(Expr::col(Users::Issuer).is_null())
         .and_where(Expr::col(Users::Subject).is_null());
-    if let Some(OidcSubjectColumns { issuer, subject }) = oidc_subject {
+    if let Some(UpstreamSubject { issuer, subject }) = oidc_subject {
         update.values([
             (Users::Issuer, Expr::val(Some(issuer.to_string()))),
             (Users::Subject, Expr::val(Some(subject.to_string()))),

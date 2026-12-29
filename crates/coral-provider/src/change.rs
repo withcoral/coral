@@ -34,22 +34,14 @@ use crate::{
 /// One change to an existing Provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProviderChange {
-    /// Change the Provider's display name.
-    Rename,
-    /// Replace or remove the Provider's icon.
-    SetIcon,
-    /// Prepare or create a Setup that updates the Provider's configuration.
-    Reconfigure,
+    /// A change to the Provider's own fields, guarded by an etag.
+    Guarded(GuardedChange),
+    /// A change that holds the Provider without changing its own fields.
+    Unguarded(UnguardedChange),
     /// Materialize the Provider's catalog again.
     Regenerate,
-    /// Replace the Provider's shared OAuth application secret.
-    RotateOAuthClientSecret,
     /// Start or restart a Provider Account authorization.
     AuthorizeAccount,
-    /// Disable or restore the Provider.
-    SetState,
-    /// Remove the Provider.
-    Delete,
 }
 
 impl ProviderChange {
@@ -64,8 +56,8 @@ impl ProviderChange {
             ProviderCallRoot::Owner(_) => true,
             // Disabling the Private Provider stops every Private Tool, and
             // disabling the Shared Provider every Shared Tool.
-            ProviderCallRoot::Builtin | ProviderCallRoot::Private | ProviderCallRoot::Shared => {
-                matches!(self, Self::SetState)
+            ProviderCallRoot::CoralDefined(_) => {
+                matches!(self, Self::Guarded(GuardedChange::SetState))
             }
         };
         if permitted {
@@ -89,17 +81,6 @@ pub(crate) enum GuardedChange {
     Delete,
 }
 
-impl GuardedChange {
-    const fn change(self) -> ProviderChange {
-        match self {
-            Self::Rename => ProviderChange::Rename,
-            Self::SetIcon => ProviderChange::SetIcon,
-            Self::SetState => ProviderChange::SetState,
-            Self::Delete => ProviderChange::Delete,
-        }
-    }
-}
-
 /// A change that holds the Provider and leaves its own fields alone, so it
 /// takes no etag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,15 +89,6 @@ pub(crate) enum UnguardedChange {
     Reconfigure,
     /// Replace the Provider's shared OAuth application secret.
     RotateOAuthClientSecret,
-}
-
-impl UnguardedChange {
-    const fn change(self) -> ProviderChange {
-        match self {
-            Self::Reconfigure => ProviderChange::Reconfigure,
-            Self::RotateOAuthClientSecret => ProviderChange::RotateOAuthClientSecret,
-        }
-    }
 }
 
 /// A Provider that an Owner holds for one change, in that change's
@@ -179,7 +151,13 @@ impl ProviderModule {
         if_match: &IfMatch,
     ) -> Result<HeldProvider, Error> {
         let held = self
-            .hold(transaction, context, workspace, provider, change.change())
+            .hold(
+                transaction,
+                context,
+                workspace,
+                provider,
+                ProviderChange::Guarded(change),
+            )
             .await?;
         held.current.provider.admit(if_match)?;
         Ok(held)
@@ -201,8 +179,14 @@ impl ProviderModule {
         provider: &ProviderId,
         change: UnguardedChange,
     ) -> Result<HeldProvider, Error> {
-        self.hold(transaction, context, workspace, provider, change.change())
-            .await
+        self.hold(
+            transaction,
+            context,
+            workspace,
+            provider,
+            ProviderChange::Unguarded(change),
+        )
+        .await
     }
 
     /// The steps every hold shares: Owner configuration authority, the

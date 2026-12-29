@@ -8,7 +8,7 @@ use sea_query::{Alias, Expr, ExprTrait as _, Iden, JoinType, Order, Query, Simpl
 use sqlx::FromRow;
 use uuid::Uuid;
 
-use crate::approval::{ApprovalId, ApprovalState};
+use crate::approval::{ApprovalId, ApprovalLifecycleEvent, ApprovalState};
 use crate::{Error, InvocationId, RunId};
 
 #[cfg(test)]
@@ -72,14 +72,6 @@ pub(super) struct StoredApproval {
     pub comment: Option<String>,
 }
 
-pub(super) struct StoredLifecycleEvent {
-    pub id: String,
-    pub actor: Option<Principal>,
-    pub state: ApprovalState,
-    pub occurred_at_unix_nanos: i64,
-    pub trace_id: TraceId,
-}
-
 #[derive(FromRow)]
 struct ApprovalRow {
     id: String,
@@ -120,20 +112,20 @@ struct EventRow {
     trace_id: String,
 }
 
-impl TryFrom<EventRow> for StoredLifecycleEvent {
-    type Error = Error;
-
-    fn try_from(row: EventRow) -> Result<Self, Error> {
-        Ok(Self {
-            id: row.id,
-            actor: row
+impl EventRow {
+    fn decode(self, request_id: &ApprovalId) -> Result<ApprovalLifecycleEvent, Error> {
+        Ok(ApprovalLifecycleEvent {
+            id: self.id,
+            request_id: request_id.clone(),
+            actor: self
                 .actor_user_id
                 .as_deref()
                 .map(user_principal)
                 .transpose()?,
-            state: row.state,
-            occurred_at_unix_nanos: row.occurred_at_unix_nanos,
-            trace_id: TraceId::parse(&row.trace_id)
+            state: self.state,
+            changed_field_paths: vec!["state".into()],
+            occurred_at_unix_nanos: self.occurred_at_unix_nanos,
+            trace_id: TraceId::parse(&self.trace_id)
                 .map_err(|_error| Error::CorruptData("invalid approval trace".into()))?,
         })
     }
@@ -576,7 +568,7 @@ pub(super) async fn list_lifecycle_events(
     tx: &mut Transaction<'_>,
     workspace: &WorkspaceId,
     id: &ApprovalId,
-) -> Result<Vec<StoredLifecycleEvent>, Error> {
+) -> Result<Vec<ApprovalLifecycleEvent>, Error> {
     let rows: Vec<EventRow> = tx
         .fetch_all(
             Query::select()
@@ -596,9 +588,7 @@ pub(super) async fn list_lifecycle_events(
                 .to_owned(),
         )
         .await?;
-    rows.into_iter()
-        .map(StoredLifecycleEvent::try_from)
-        .collect()
+    rows.into_iter().map(|row| row.decode(id)).collect()
 }
 
 /// Counts the Approval Requests made in `[start, end)`, in every Workspace.

@@ -258,8 +258,8 @@ pub(super) async fn list_page_query(
     now: UnixNanos,
     query: &AgentQuery,
 ) -> Result<Vec<(Agent, ResourceMetadata)>, Error> {
-    if let Some(cursor) = &query.after
-        && !cursor.matches_order(query.order)
+    if let Some(cursor) = &query.page.after
+        && !cursor.matches_order(query.page.order)
     {
         return Err(Error::InvalidInput(
             "list cursor does not match requested order".to_string(),
@@ -286,7 +286,10 @@ pub(super) async fn list_page_query(
         .and_where(Expr::col((WorkspaceAgents::Table, WorkspaceAgents::Deleted)).eq(0_i64));
 
     let needs_status = query.status.is_some()
-        || matches!(query.order, AgentOrder::StatusAsc | AgentOrder::StatusDesc);
+        || matches!(
+            query.page.order,
+            AgentOrder::StatusAsc | AgentOrder::StatusDesc
+        );
     if needs_status && workspace_state == WorkspaceState::Active {
         statement.inner_join(
             AgentRegistrations::Table,
@@ -299,7 +302,7 @@ pub(super) async fn list_page_query(
         );
     }
     if matches!(
-        query.order,
+        query.page.order,
         AgentOrder::CreatorAsc | AgentOrder::CreatorDesc
     ) {
         crate::profile_repository::left_join(
@@ -315,7 +318,7 @@ pub(super) async fn list_page_query(
         };
         statement.and_where(status_rank_expr.clone().eq(wanted));
     }
-    if let Some(needle) = query.query.as_deref() {
+    if let Some(needle) = query.page.query.as_deref() {
         statement.and_where(coral_db::ascii_contains(
             system,
             Expr::col((WorkspaceAgents::Table, WorkspaceAgents::DisplayName)),
@@ -326,10 +329,10 @@ pub(super) async fn list_page_query(
         &mut statement,
         system,
         status_rank_expr,
-        query.order,
-        query.after.as_ref(),
+        query.page.order,
+        query.page.after.as_ref(),
     );
-    statement.limit(query.size.lookahead_limit());
+    statement.limit(query.page.size.lookahead_limit());
     let rows: Vec<AgentRow> = tx.fetch_all(statement).await?;
     rows.into_iter().map(AgentRow::decode).collect()
 }

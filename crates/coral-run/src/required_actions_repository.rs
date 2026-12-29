@@ -307,17 +307,7 @@ pub(crate) async fn page(
     let evidence = rows
         .into_iter()
         .take(usize::from(limit))
-        .map(|row| {
-            Ok(ActionEvidence {
-                request: RequiredActionRequest::from_parts(&row.kind, &row.request)
-                    .ok_or_else(|| Error::CorruptData("invalid action request".into()))?,
-                first_call_path: row.first_call_path,
-                last_call_path: row.last_call_path,
-                provider_label: row.provider_label,
-                run_deadline: row.run_deadline,
-                request_deadline: row.request_deadline,
-            })
-        })
+        .map(ActionRow::decode)
         .collect::<Result<Vec<_>, Error>>()?;
     Ok((evidence, total, has_more))
 }
@@ -330,6 +320,20 @@ struct ActionRow {
     provider_label: Option<String>,
     run_deadline: i64,
     request_deadline: i64,
+}
+
+impl ActionRow {
+    fn decode(self) -> Result<ActionEvidence, Error> {
+        Ok(ActionEvidence {
+            request: RequiredActionRequest::from_parts(&self.kind, &self.request)
+                .ok_or_else(|| Error::CorruptData("invalid action request".into()))?,
+            first_call_path: self.first_call_path,
+            last_call_path: self.last_call_path,
+            provider_label: self.provider_label,
+            run_deadline: self.run_deadline,
+            request_deadline: self.request_deadline,
+        })
+    }
 }
 
 /// Each current request once, with the waiting Run whose deadline comes first.
@@ -409,13 +413,8 @@ pub(crate) async fn queue(
         workspace: String,
         run: String,
         provider_id: String,
-        kind: String,
-        request: String,
-        first_call_path: String,
-        last_call_path: String,
-        provider_label: Option<String>,
-        run_deadline: i64,
-        request_deadline: i64,
+        #[sqlx(flatten)]
+        action: ActionRow,
     }
     let mut window = queued_requests(authority, now);
     if let Some(kind) = kind {
@@ -449,15 +448,7 @@ pub(crate) async fn queue(
                 workspace: WorkspaceId::parse(&row.workspace)?,
                 run: RunId::parse(&row.run)?,
                 provider: coral_provider::ProviderId::parse(&row.provider_id)?,
-                action: ActionEvidence {
-                    request: RequiredActionRequest::from_parts(&row.kind, &row.request)
-                        .ok_or_else(|| Error::CorruptData("invalid action request".into()))?,
-                    first_call_path: row.first_call_path,
-                    last_call_path: row.last_call_path,
-                    provider_label: row.provider_label,
-                    run_deadline: row.run_deadline,
-                    request_deadline: row.request_deadline,
-                },
+                action: row.action.decode()?,
             })
         })
         .collect::<Result<Vec<_>, Error>>()?;

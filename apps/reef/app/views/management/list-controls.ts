@@ -1,40 +1,35 @@
 import { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { Table } from '@/wax/components'
-import type { MemberState, PersonView } from './types'
+import type { MemberRole, MemberState, PersonView, WorkspaceState } from './types'
 
 export type SortDirection = Table.SortDirection
 export type MemberSortColumn = 'name' | 'email' | 'role' | 'state'
-export type MemberRoleFilter = 'all' | 'Owner' | 'Member'
+export type MemberRoleFilter = 'all' | Exclude<MemberRole, 'Unknown'>
 export type WorkspaceSortColumn = 'name' | 'state'
-export type WorkspaceStateFilter = 'all' | 'active' | 'archived'
+export type WorkspaceStateFilter = 'all' | WorkspaceState
 export type AgentSortColumn = 'name' | 'status' | 'creator'
 export type AgentStatusOption = 'all' | 'ready' | 'blocked'
 
-export interface MemberListQuery {
-  column: MemberSortColumn
+interface BaseListQuery<C extends string> {
+  column: C
   direction: SortDirection
-  role: MemberRoleFilter
-  state?: 'all' | MemberState
   query: string
   /** True when the server applied `order_by` and filters; false during a rolling upgrade against an older Coral Instance. */
   serverApplied: boolean
 }
 
-export interface WorkspaceListQuery {
-  column: WorkspaceSortColumn
-  direction: SortDirection
-  state: WorkspaceStateFilter
-  query: string
-  serverApplied: boolean
+export interface MemberListQuery extends BaseListQuery<MemberSortColumn> {
+  role: MemberRoleFilter
+  state?: 'all' | MemberState
 }
 
-export interface AgentListQuery {
-  column: AgentSortColumn
-  direction: SortDirection
+export interface WorkspaceListQuery extends BaseListQuery<WorkspaceSortColumn> {
+  state: WorkspaceStateFilter
+}
+
+export interface AgentListQuery extends BaseListQuery<AgentSortColumn> {
   status: AgentStatusOption
-  query: string
-  serverApplied: boolean
 }
 
 export const MEMBER_STATE_PARAM: Record<MemberState, string> = {
@@ -84,7 +79,7 @@ export function comparePeopleByEmail(
   return way * Table.compareText(a.email, b.email) || a.user.localeCompare(b.user)
 }
 
-export const MEMBER_ROLE_RANK: Record<'Owner' | 'Member' | 'Unknown', number> = {
+export const MEMBER_ROLE_RANK: Record<MemberRole, number> = {
   Owner: 0,
   Member: 1,
   Unknown: 2,
@@ -97,14 +92,14 @@ export const MEMBER_STATE_RANK: Record<MemberState, number> = {
   Disabled: 3,
 }
 
-export const WORKSPACE_STATE_RANK: Record<'active' | 'archived', number> = {
+export const WORKSPACE_STATE_RANK: Record<WorkspaceState, number> = {
   active: 0,
   archived: 1,
 }
 
 /** Workspaces by name or by state, then by name. The resource name breaks a tie. */
 export function sortWorkspaces<
-  W extends { name: string; displayName: string; state: 'active' | 'archived' },
+  W extends { name: string; displayName: string; state: WorkspaceState },
 >(rows: readonly W[], column: WorkspaceSortColumn, direction: SortDirection): W[] {
   const way = direction === 'ascending' ? 1 : -1
   return rows.toSorted((a, b) => {

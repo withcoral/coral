@@ -1812,8 +1812,6 @@ dependencies = [
  "coral-db",
  "serde",
  "serde_path_to_error",
- "sha2",
- "subtle",
  "thiserror",
  "toml",
  "url",

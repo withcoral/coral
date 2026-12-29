@@ -2,8 +2,10 @@ import { createServer, type Server } from 'node:net'
 
 import { readDesktopFile, updateDesktopFile } from './desktop-file'
 
+const LISTENERS = ['mcp', 'reef'] as const
+
 /** The listeners whose ports outlive a launch: clients and links store their URLs. */
-export type PersistedListener = 'mcp' | 'reef'
+export type PersistedListener = (typeof LISTENERS)[number]
 
 export interface Ports {
   grpc: number
@@ -21,7 +23,6 @@ export class PortInUseError extends Error {
   }
 }
 
-const LISTENERS: readonly PersistedListener[] = ['mcp', 'reef']
 export const LOOPBACK = '127.0.0.1'
 
 /**

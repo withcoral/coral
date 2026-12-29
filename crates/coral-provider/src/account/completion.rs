@@ -13,18 +13,24 @@ use coral_workspace::WorkspaceId;
 use coral_workspace::{AuthoritySource, ChangeContext};
 use uuid::Uuid;
 
+/// Sealed credential ciphertext with any Secret References and token expiry
+/// recorded beside it. Discarded together on expiry, consumption or challenge.
+pub(super) struct SealedMaterial {
+    pub(super) ciphertext: String,
+    /// The stored Secret References, for material that names any.
+    pub(super) secret_references: Option<String>,
+    /// When the sealed access token expires, recorded beside the material.
+    pub(super) token_expires_at: Option<UnixNanos>,
+}
+
 pub(super) struct AuthorizedAccount<'a> {
     pub(super) automatic_refresh: Option<bool>,
     pub(super) provider: &'a ProviderId,
     pub(super) id: ProviderAccountId,
     pub(super) generation: &'a str,
     pub(super) contract: &'a ProviderCredentialContract,
-    pub(super) ciphertext: &'a str,
-    /// The stored Secret References, for an Account with any.
-    pub(super) secret_references: Option<&'a str>,
+    pub(super) material: &'a SealedMaterial,
     pub(super) granted_scope: &'a str,
-    /// When the sealed access token expires, recorded beside the material.
-    pub(super) token_expires_at: Option<UnixNanos>,
 }
 
 /// Publication joins this facet after validating the exact provisional grant.
@@ -187,16 +193,19 @@ impl AccountModule {
             }
             CredentialMaterial::Values(_) | CredentialMaterial::OAuth(_) => None,
         };
+        let sealed = SealedMaterial {
+            ciphertext,
+            secret_references,
+            token_expires_at: material.token_expires_at(),
+        };
         let authorized = AuthorizedAccount {
             automatic_refresh,
             provider: &provider,
             id: account.id,
             generation: &generation,
             contract: &row.contract,
-            ciphertext: &ciphertext,
-            secret_references: secret_references.as_deref(),
+            material: &sealed,
             granted_scope: granted_scope.as_deref().unwrap_or_default(),
-            token_expires_at: material.token_expires_at(),
         };
         if repository::connect_account(
             &mut tx,

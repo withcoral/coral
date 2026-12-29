@@ -42,9 +42,7 @@ pub struct SecretsManagerSettings {
 /// One account's secrets in one region, read as one AWS identity.
 pub struct SecretsManagerStore {
     client: coral_outbound::Client,
-    endpoint: Url,
-    region: String,
-    identity: AwsIdentity,
+    settings: SecretsManagerSettings,
     clock: Arc<dyn coral_db::Clock>,
 }
 
@@ -56,16 +54,9 @@ impl SecretsManagerStore {
         settings: SecretsManagerSettings,
         clock: Arc<dyn coral_db::Clock>,
     ) -> Self {
-        let SecretsManagerSettings {
-            region,
-            endpoint,
-            identity,
-        } = settings;
         Self {
             client,
-            endpoint: endpoint.0,
-            region,
-            identity,
+            settings,
             clock,
         }
     }
@@ -84,16 +75,17 @@ impl SecretsManagerStore {
         })
         // Serializing two strings cannot fail.
         .map_err(|_error| Error::Unreachable)?;
-        let mut request = http::Request::post(self.endpoint.as_str())
+        let mut request = http::Request::post(self.settings.endpoint.0.as_str())
             .header(CONTENT_TYPE, CONTENT)
             .header("x-amz-target", TARGET)
             .body(body)
             .map_err(|_error| Error::Unreachable)?;
-        self.identity
+        self.settings
+            .identity
             .sign(
                 &mut request,
                 SERVICE,
-                &self.region,
+                &self.settings.region,
                 self.clock.now().to_system_time(),
             )
             .await
@@ -138,7 +130,7 @@ impl SecretStore for SecretsManagerStore {
         let (parts, body) = self.request(name).await?.into_parts();
         let response = self
             .client
-            .post(self.endpoint.as_str())
+            .post(self.settings.endpoint.0.as_str())
             .map_err(|_error| Error::Unreachable)?
             .headers(parts.headers)
             .body(body)

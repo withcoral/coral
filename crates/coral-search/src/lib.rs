@@ -584,7 +584,10 @@ impl UniversalSearchModule {
                         written,
                     )
                     .await?;
-                    missing.push(MissingPath::new(written.clone(), suggestions));
+                    missing.push(MissingPath {
+                        call_path: written.clone(),
+                        suggestions,
+                    });
                 }
                 Err(error) => return Err(error),
             }
@@ -795,9 +798,9 @@ fn record_marks(span: &tracing::Span, reranked: &rerank::Reranked) {
 
 /// A ranked retriever's state follows from its coverage.
 const fn ranked_status(retriever: EntityKind, coverage: RetrieverCoverage) -> RetrieverStatus {
-    let state = if coverage.failed_units() > 0 {
+    let state = if coverage.failed_units > 0 {
         RetrieverState::Partial
-    } else if coverage.returned_count() > 0 {
+    } else if coverage.returned_count > 0 {
         RetrieverState::ResultsFound
     } else {
         RetrieverState::Empty

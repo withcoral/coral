@@ -1350,7 +1350,7 @@ fn tools_returned(page: &SearchPage) -> u64 {
         .find(|status| status.retriever() == EntityKind::ProviderTool)
         .expect("the Tool retriever's status")
         .coverage()
-        .returned_count()
+        .returned_count
 }
 
 /// The whole path once with the real model: index, embed, search. Run it

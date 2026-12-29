@@ -1,8 +1,7 @@
 //! The model's `search` tool.
 
 use coral_catalog::{
-    Description, PathsResult, SearchArguments, SearchHit, SearchOutput, SearchResult,
-    SearchRetriever, SearchRetrieverState,
+    SearchArguments, SearchHit, SearchOutput, SearchResult, SearchRetriever, SearchRetrieverState,
 };
 use coral_search::{
     DiscoveryRequest, ExactPaths, SearchInput, SearchRequest, UniversalSearchModule,
@@ -51,7 +50,7 @@ async fn search(
         .await;
     match found.as_ref().map(coral_search::projection::discovery) {
         Ok(SearchOutput::Page(page)) => (json!(Page::from(&page)).to_string(), false),
-        Ok(SearchOutput::Paths(paths)) => (json!(Paths::from(&paths)).to_string(), false),
+        Ok(SearchOutput::Paths(paths)) => (json!(&paths).to_string(), false),
         Err(failure) => {
             let (code, message) = reason(failure);
             (error(code, &message), true)
@@ -62,112 +61,33 @@ async fn search(
 /// A page of hits.
 #[derive(Serialize)]
 struct Page<'a> {
-    hits: Vec<Hit<'a>>,
+    hits: &'a [SearchHit],
     #[serde(skip_serializing_if = "Option::is_none")]
     next_offset: Option<u32>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     retriever_statuses: Vec<RetrieverStatus>,
 }
 
-#[derive(Serialize)]
-struct Hit<'a> {
-    call_path: &'a str,
-    signature_line: &'a str,
-    complete: bool,
-    description_snippet: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    hints: Option<Hints>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    approval_required: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    deprecated: bool,
-}
-
-#[derive(Serialize)]
-struct Hints {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    read_only: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    destructive: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    idempotent: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    open_world: Option<bool>,
-}
-
 /// A retriever whose results may be missing from the page.
 #[derive(Serialize)]
 struct RetrieverStatus {
-    retriever: &'static str,
-    state: &'static str,
-}
-
-/// The declarations of the named paths, as core writes them, and the paths
-/// that name nothing.
-#[derive(Serialize)]
-struct Paths<'a> {
-    descriptions: &'a [Description],
-    missing: Vec<Missing<'a>>,
-}
-
-#[derive(Serialize)]
-struct Missing<'a> {
-    call_path: &'a str,
-    suggestions: &'a [String],
+    retriever: SearchRetriever,
+    state: SearchRetrieverState,
 }
 
 impl<'a> From<&'a SearchResult> for Page<'a> {
     fn from(page: &'a SearchResult) -> Self {
-        let hits = page.hits.iter();
-        let statuses = page.retriever_statuses.iter();
         Self {
-            hits: hits.map(Hit::from).collect(),
+            hits: &page.hits,
             next_offset: page.next_offset,
-            retriever_statuses: statuses
+            retriever_statuses: page
+                .retriever_statuses
+                .iter()
                 .map(|status| RetrieverStatus {
-                    retriever: match status.retriever {
-                        SearchRetriever::ProviderTool => "provider_tool",
-                        SearchRetriever::PrivateTool => "private_tool",
-                        SearchRetriever::SharedTool => "shared_tool",
-                    },
-                    state: match status.state {
-                        SearchRetrieverState::Partial => "partial",
-                        SearchRetrieverState::Error => "error",
-                    },
+                    retriever: status.retriever,
+                    state: status.state,
                 })
                 .collect(),
-        }
-    }
-}
-
-impl<'a> From<&'a SearchHit> for Hit<'a> {
-    fn from(hit: &'a SearchHit) -> Self {
-        Self {
-            call_path: &hit.call_path,
-            signature_line: &hit.signature_line,
-            complete: hit.complete,
-            description_snippet: &hit.description_snippet,
-            hints: hit.hints.map(|hints| Hints {
-                read_only: hints.read_only,
-                destructive: hints.destructive,
-                idempotent: hints.idempotent,
-                open_world: hints.open_world,
-            }),
-            approval_required: hit.approval_required,
-            deprecated: hit.deprecated,
-        }
-    }
-}
-
-impl<'a> From<&'a PathsResult> for Paths<'a> {
-    fn from(found: &'a PathsResult) -> Self {
-        let missing = found.missing.iter().map(|missing| Missing {
-            call_path: &missing.call_path,
-            suggestions: &missing.suggestions,
-        });
-        Self {
-            descriptions: &found.descriptions,
-            missing: missing.collect(),
         }
     }
 }

@@ -45,11 +45,7 @@ impl CoralDefinedProvider {
     /// The Call Root of this Provider in every Workspace.
     #[must_use]
     pub const fn call_root(self) -> ProviderCallRoot {
-        match self {
-            Self::Builtin => ProviderCallRoot::Builtin,
-            Self::Private => ProviderCallRoot::Private,
-            Self::Shared => ProviderCallRoot::Shared,
-        }
+        ProviderCallRoot::CoralDefined(self)
     }
 
     /// The lifecycle action that records its install.

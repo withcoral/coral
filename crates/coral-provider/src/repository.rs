@@ -364,12 +364,9 @@ pub(super) struct ProviderWithActiveGeneration {
 
 #[derive(Debug, FromRow)]
 struct ProviderWithActiveGenerationRow {
-    id: String,
-    workspace_id: Option<String>,
+    #[sqlx(flatten)]
+    access: crate::access::ProviderAccessRow,
     display_name: String,
-    namespace: String,
-    credential_route: String,
-    account_setting_version: i64,
     active_generation_id: String,
     source_url: Option<String>,
     resource_version: i64,
@@ -379,33 +376,19 @@ struct ProviderWithActiveGenerationRow {
 
 impl ProviderWithActiveGenerationRow {
     fn decode(self) -> Result<ProviderWithActiveGeneration, Error> {
-        let id = ProviderId::parse(&self.id)
-            .map_err(|_error| Error::CorruptData("Provider has invalid identity".to_string()))?;
-        let owner = decode_owner(self.workspace_id.as_deref(), "Provider")?;
+        let access = self.access.decode()?;
         let display_name = ProviderDisplayName::parse(&self.display_name).map_err(|_error| {
             Error::CorruptData("Provider has invalid display metadata".to_string())
         })?;
-        let call_root = crate::ProviderCallRoot::parse(&self.namespace)
-            .map_err(|_error| Error::CorruptData("Provider has invalid Call Root".to_string()))?;
         let generation_id =
             ProviderGenerationId::parse(&self.active_generation_id).map_err(|_error| {
                 Error::CorruptData("Provider has invalid active Generation".to_string())
             })?;
         let state = ProviderState::from_storage_str(&self.state)?;
         Ok(ProviderWithActiveGeneration {
-            provider: Provider::new(
-                crate::ProviderAccess::new(
-                    id,
-                    owner,
-                    call_root,
-                    crate::CredentialRoute::from_storage_str(&self.credential_route)?,
-                    self.account_setting_version,
-                ),
-                display_name,
-                state,
-            )
-            .with_version(self.resource_version)
-            .with_icon_digest(self.icon_digest),
+            provider: Provider::new(access, display_name, state)
+                .with_version(self.resource_version)
+                .with_icon_digest(self.icon_digest),
             generation_id,
             source_url: self.source_url,
         })
@@ -1067,7 +1050,7 @@ pub(super) async fn active_added_provider_names(
         )
         .and_where(Expr::col(ProviderRecords::State).eq(ProviderState::Active.as_storage_str()))
         .and_where(
-            Expr::col(ProviderRecords::Namespace).ne(crate::ProviderCallRoot::Builtin.as_str()),
+            Expr::col(ProviderRecords::Namespace).ne(crate::ProviderCallRoot::BUILTIN.as_str()),
         )
         .to_owned();
     let rows: Vec<(Option<String>, String)> = transaction.fetch_all(query).await?;
@@ -1088,8 +1071,8 @@ pub(super) async fn catalog_active_generations(
 ) -> Result<Vec<crate::ActiveGeneration>, Error> {
     let mut query = active_generation_query();
     query.and_where(Expr::col(ProviderRecords::Namespace).is_not_in([
-        crate::ProviderCallRoot::Private.as_str(),
-        crate::ProviderCallRoot::Shared.as_str(),
+        crate::ProviderCallRoot::PRIVATE.as_str(),
+        crate::ProviderCallRoot::SHARED.as_str(),
     ]));
     fetch_active_generations(transaction, query).await
 }
@@ -1099,7 +1082,7 @@ pub(super) async fn catalog_active_generations(
 pub(super) async fn builtin_active_generations(
     transaction: &mut Transaction<'_>,
 ) -> Result<Vec<crate::ActiveGeneration>, Error> {
-    root_active_generations(transaction, &crate::ProviderCallRoot::Builtin).await
+    root_active_generations(transaction, &crate::ProviderCallRoot::BUILTIN).await
 }
 
 /// The active Generation of one Workspace's Built-in Provider.
@@ -1110,7 +1093,7 @@ pub(super) async fn workspace_builtin_generation(
     let mut query = active_generation_query();
     query
         .and_where(
-            Expr::col(ProviderRecords::Namespace).eq(crate::ProviderCallRoot::Builtin.as_str()),
+            Expr::col(ProviderRecords::Namespace).eq(crate::ProviderCallRoot::BUILTIN.as_str()),
         )
         .and_where(Expr::col(ProviderRecords::WorkspaceId).eq(workspace_id.to_string()));
     let mut active = fetch_active_generations(transaction, query).await?;
@@ -1445,7 +1428,7 @@ pub(super) async fn activate_builtin_generation(
         replacement_generation_id,
     );
     statement.and_where(
-        Expr::col(ProviderRecords::Namespace).eq(crate::ProviderCallRoot::Builtin.as_str()),
+        Expr::col(ProviderRecords::Namespace).eq(crate::ProviderCallRoot::BUILTIN.as_str()),
     );
     Ok(transaction.execute(statement).await? == 1)
 }

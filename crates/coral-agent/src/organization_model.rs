@@ -2,14 +2,14 @@
 
 use std::sync::Arc;
 
-use coral_agent_model::{AgentModels, ModelProtocol, ModelSettings, ModelTester, TestFailure};
+use coral_agent_model::{AgentModels, ModelSettings, ModelTester, TestFailure};
 use coral_credentials::Secret;
 use coral_db::{Database, RowLock};
 use coral_workspace::WorkspaceId;
 use url::Url;
 use uuid::Uuid;
 
-use crate::model::{ModelClient, ModelError, Protocol};
+use crate::model::{ModelClient, ModelError};
 use crate::sub_agents::{ModelRefusal, ModelSource, TurnModel};
 
 /// Looks the model up where an Organization Owner set it. A Workspace uses it
@@ -90,11 +90,7 @@ fn client(
     let base_url = Url::parse(settings.base_url())?;
     Ok(ModelClient::new(
         http.clone(),
-        match settings.protocol() {
-            ModelProtocol::ChatCompletions => Protocol::ChatCompletions,
-            ModelProtocol::OpenAiResponses => Protocol::OpenAiResponses,
-            ModelProtocol::Anthropic => Protocol::Anthropic,
-        },
+        settings.protocol(),
         &base_url,
         settings.model().to_owned(),
         api_key,

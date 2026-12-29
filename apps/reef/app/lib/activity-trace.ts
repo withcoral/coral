@@ -4,6 +4,8 @@ import {
   type ActivityBranch,
   type ActivityPage,
   type ActivityRow,
+  type CallRow,
+  type RunRow,
 } from '@/views/activity/types'
 import { ACTIVITY_CHILD_WINDOW } from './activity-live-types'
 
@@ -135,9 +137,6 @@ export function loneTrace(row: ActivityRow, pending: boolean): ActivityTraceStor
     branches: pending ? {} : { [row.name]: withheld() },
   }
 }
-
-type RunRow = Extract<ActivityRow, { kind: 'run' }>
-type CallRow = Extract<ActivityRow, { kind: 'invocation' }>
 
 /** The loaded children of `parent`, in Coral's order. */
 export function traceChildren(store: ActivityTraceStore, parent: string): ActivityRow[] {

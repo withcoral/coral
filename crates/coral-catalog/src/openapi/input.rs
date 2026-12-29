@@ -1,4 +1,5 @@
 use crate::Error;
+use crate::types::PinnedSource;
 
 /// Maximum exact OpenAPI input size accepted by the synchronous profile.
 pub const OPENAPI_DOCUMENT_MAX_BYTES: usize = 64 * 1024 * 1024;
@@ -6,9 +7,7 @@ pub const OPENAPI_DOCUMENT_MAX_BYTES: usize = 64 * 1024 * 1024;
 /// Exact UTF-8 OpenAPI input accepted for durable Provider Setup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenApiDocument {
-    source: String,
-    pub(super) configuration: Option<Box<crate::ProviderConfiguration>>,
-    pub(super) configuration_revision: i64,
+    pub(super) pinned: PinnedSource,
 }
 
 impl OpenApiDocument {
@@ -28,9 +27,7 @@ impl OpenApiDocument {
             ));
         }
         Ok(Self {
-            source: value.to_string(),
-            configuration: None,
-            configuration_revision: 0,
+            pinned: PinnedSource::new(value.to_string()),
         })
     }
 
@@ -51,7 +48,7 @@ impl OpenApiDocument {
     /// Returns the exact accepted input.
     #[must_use]
     pub fn as_str(&self) -> &str {
-        &self.source
+        self.pinned.as_str()
     }
 }
 

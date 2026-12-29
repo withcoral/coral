@@ -1,13 +1,10 @@
 import type { ActivityNotificationsValue } from './activity-events'
 import type { ActivityPage, ActivityRow } from '@/views/activity/types'
+import type { WindowViewport } from '@/wax/components/table'
 
 export const ACTIVITY_CHILD_WINDOW = 100
 /** Ordinals only select a bounded window. Anchors are reauthorized, never retained content. */
-export interface ActivityViewport {
-  offset: number
-  anchor: string
-  preceding: number
-}
+export type ActivityViewport = WindowViewport
 export interface ActivityReadingWindow {
   roots: string[]
   followRoot: boolean

@@ -153,26 +153,23 @@ impl EventRow {
 
 pub(crate) enum NewEvent<'a> {
     Started,
-    CancellationRequested(&'a Principal),
     Ended(RunState, usize),
-    InvocationStarted(&'a InvocationId),
-    InvocationEnded(&'a InvocationId, InvocationResultKind),
-    /// A Program Emission as its encoded JSON.
-    Emitted(&'a str, Option<&'a SourceLocation>),
-    Logged(ProgramLogLevel, &'a str, Option<&'a SourceLocation>),
+    Pending(&'a PendingEventKind),
 }
 
 impl NewEvent<'_> {
     /// The Run Output Budget bytes this Event carries.
-    pub(crate) fn output_bytes(&self) -> usize {
+    pub(crate) const fn output_bytes(&self) -> usize {
         match self {
-            Self::Emitted(value, _) => value.len(),
-            Self::Logged(_, message, _) => message.len(),
             Self::Ended(_, bytes) => *bytes,
+            Self::Pending(PendingEventKind::Emitted(value, _)) => value.len(),
+            Self::Pending(PendingEventKind::Logged(_, message, _)) => message.len(),
             Self::Started
-            | Self::CancellationRequested(_)
-            | Self::InvocationStarted(_)
-            | Self::InvocationEnded(..) => 0,
+            | Self::Pending(
+                PendingEventKind::CancellationRequested(_)
+                | PendingEventKind::InvocationStarted(_)
+                | PendingEventKind::InvocationEnded(..),
+            ) => 0,
         }
     }
 }
@@ -206,24 +203,12 @@ impl PendingEvent {
         }
     }
 
-    pub(crate) fn as_new(&self) -> NewEvent<'_> {
-        match &self.kind {
-            PendingEventKind::InvocationStarted(id) => NewEvent::InvocationStarted(id),
-            PendingEventKind::InvocationEnded(id, kind) => NewEvent::InvocationEnded(id, *kind),
-            PendingEventKind::CancellationRequested(requester) => {
-                NewEvent::CancellationRequested(requester)
-            }
-            PendingEventKind::Emitted(value, location) => {
-                NewEvent::Emitted(value, location.as_ref())
-            }
-            PendingEventKind::Logged(level, message, location) => {
-                NewEvent::Logged(*level, message, location.as_ref())
-            }
-        }
+    pub(crate) const fn as_new(&self) -> NewEvent<'_> {
+        NewEvent::Pending(&self.kind)
     }
 
     /// The Run Output Budget bytes this Event carries.
-    pub(crate) fn output_bytes(&self) -> usize {
+    pub(crate) const fn output_bytes(&self) -> usize {
         self.as_new().output_bytes()
     }
 }
@@ -384,20 +369,21 @@ fn event_row(
     let output_bytes = i64::try_from(event.output_bytes())
         .map_err(|_overflow| Error::CorruptData("Event byte count overflow".into()))?;
     let source_location = match event {
-        NewEvent::Emitted(_, location) | NewEvent::Logged(_, _, location) => *location,
-        _ => None,
+        NewEvent::Pending(
+            PendingEventKind::Emitted(_, location) | PendingEventKind::Logged(_, _, location),
+        ) => location.as_ref(),
+        NewEvent::Started
+        | NewEvent::Ended(..)
+        | NewEvent::Pending(
+            PendingEventKind::CancellationRequested(_)
+            | PendingEventKind::InvocationStarted(_)
+            | PendingEventKind::InvocationEnded(..),
+        ) => None,
     };
     let [document, private_tool_id, shared_tool_id, line, column] =
         source_location_repository::row_values(source_location);
     let (event_type, payload) = match event {
         NewEvent::Started => ("run.started", EventPayload::default()),
-        NewEvent::CancellationRequested(principal) => (
-            "cancellation.requested",
-            EventPayload {
-                actor: Some(principal),
-                ..EventPayload::default()
-            },
-        ),
         NewEvent::Ended(state, _) => (
             "run.ended",
             EventPayload {
@@ -405,14 +391,21 @@ fn event_row(
                 ..EventPayload::default()
             },
         ),
-        NewEvent::InvocationStarted(id) => (
+        NewEvent::Pending(PendingEventKind::CancellationRequested(principal)) => (
+            "cancellation.requested",
+            EventPayload {
+                actor: Some(principal),
+                ..EventPayload::default()
+            },
+        ),
+        NewEvent::Pending(PendingEventKind::InvocationStarted(id)) => (
             "invocation.started",
             EventPayload {
                 invocation: Some(id),
                 ..EventPayload::default()
             },
         ),
-        NewEvent::InvocationEnded(id, kind) => (
+        NewEvent::Pending(PendingEventKind::InvocationEnded(id, kind)) => (
             "invocation.ended",
             EventPayload {
                 invocation: Some(id),
@@ -420,14 +413,14 @@ fn event_row(
                 ..EventPayload::default()
             },
         ),
-        NewEvent::Emitted(value, _) => (
+        NewEvent::Pending(PendingEventKind::Emitted(value, _)) => (
             "program.emitted",
             EventPayload {
                 value: Some(value),
                 ..EventPayload::default()
             },
         ),
-        NewEvent::Logged(level, message, _) => (
+        NewEvent::Pending(PendingEventKind::Logged(level, message, _)) => (
             "program.logged",
             EventPayload {
                 log: Some((level.as_storage_str(), message)),
