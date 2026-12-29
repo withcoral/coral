@@ -2258,8 +2258,8 @@ impl UserDirectory {
                 .await?;
                 membership
             }
-            FirstOwnerClaim::DirectoryMember(membership) => {
-                let target = membership.user_id();
+            FirstOwnerClaim::DirectoryMember(pending) => {
+                let target = pending.user_id();
                 if Self::has_upstream_identity_in_transaction(&mut transaction, target)
                     .await
                     .map_err(|error| match error {
@@ -2275,7 +2275,7 @@ impl UserDirectory {
                 }
                 let promoted = OrganizationModule::promote_first_owner_in_transaction(
                     &mut transaction,
-                    &membership,
+                    pending,
                     occurred_at,
                     trace_id,
                 )

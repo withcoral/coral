@@ -761,10 +761,10 @@ async fn try_claim_first_owner(
         .await;
     let outcome = match resolved {
         Ok(crate::FirstOwnerClaim::Created(created)) => Ok(ClaimResult::Created(created)),
-        Ok(crate::FirstOwnerClaim::DirectoryMember(membership)) => {
+        Ok(crate::FirstOwnerClaim::DirectoryMember(pending)) => {
             OrganizationModule::promote_first_owner_in_transaction(
                 &mut tx,
-                &membership,
+                pending,
                 UnixNanos::new(42),
                 trace(trace_ch),
             )

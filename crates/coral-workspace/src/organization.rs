@@ -15,7 +15,7 @@ mod repository;
 
 pub use member_email::{
     EmailAdmission, EmailChanges, FirstOwnerClaim, FirstOwnerClaimInput, FirstOwnerProfile,
-    InviteMode, ProfileNameChanges,
+    InviteMode, PendingFirstOwnerPromotion, ProfileNameChanges,
 };
 
 pub use repository::{

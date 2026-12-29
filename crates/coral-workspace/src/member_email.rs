@@ -141,17 +141,36 @@ impl<'a> FirstOwnerClaimInput<'a> {
     }
 }
 
+/// Single-use proof from
+/// [`OrganizationModule::resolve_first_owner_claim_in_transaction`] that the
+/// Organization had no current Owner, the administration guard was held, and
+/// this Directory-managed Membership was exclusively held in the active
+/// transaction. Cannot be constructed or cloned outside `coral-workspace`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PendingFirstOwnerPromotion {
+    membership: OrganizationMembership,
+}
+
+impl PendingFirstOwnerPromotion {
+    /// The Directory-managed User whose Membership will be promoted.
+    #[must_use]
+    pub const fn user_id(&self) -> &UserId {
+        self.membership.user_id()
+    }
+}
+
 /// Resolution of a first-owner claim before promoting a Directory-managed
 /// Member.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum FirstOwnerClaim {
     /// Created a new Owner Membership and profile for the supplied User ID.
     Created(OrganizationMembership),
     /// Found and exclusively held a single existing Directory-managed Member
     /// matching the email. The caller verifies auth-layer eligibility (no
     /// existing Sign-in Credential or upstream sign-in identifier) before
-    /// calling [`OrganizationModule::promote_first_owner_in_transaction`].
-    DirectoryMember(OrganizationMembership),
+    /// passing this proof to
+    /// [`OrganizationModule::promote_first_owner_in_transaction`].
+    DirectoryMember(PendingFirstOwnerPromotion),
 }
 
 /// Validated email and display name for the first Organization Owner.
@@ -365,7 +384,9 @@ impl OrganizationModule {
                             "current email holder has no Organization Membership".into(),
                         )
                     })?;
-                Ok(FirstOwnerClaim::DirectoryMember(membership))
+                Ok(FirstOwnerClaim::DirectoryMember(
+                    PendingFirstOwnerPromotion { membership },
+                ))
             }
             [first, ..] => Err(Error::EmailHeld(first.clone())),
         }
@@ -376,16 +397,26 @@ impl OrganizationModule {
     /// Organization Owner inside the same transaction, leaving their
     /// Directory-managed profile untouched (ADR 0045, ADR 0049).
     ///
+    /// Consumes the single-use [`PendingFirstOwnerPromotion`] proof and
+    /// re-verifies that no current Owner exists in `tx` before updating the
+    /// Membership.
+    ///
     /// # Errors
     ///
-    /// Refuses a disabled Member with [`Error::MemberTargetNotEnabled`] or
-    /// returns persistence/corrupt-data failures; never commits independently.
+    /// Refuses with [`Error::OrganizationOwnerAlreadyExists`] if an Owner
+    /// already exists in `tx`, refuses a disabled Member with
+    /// [`Error::MemberTargetNotEnabled`], or returns persistence/corrupt-data
+    /// failures; never commits independently.
     pub async fn promote_first_owner_in_transaction(
         tx: &mut Transaction<'_>,
-        membership: &OrganizationMembership,
+        pending: PendingFirstOwnerPromotion,
         occurred_at: UnixNanos,
         trace_id: TraceId,
     ) -> Result<OrganizationMembership, Error> {
+        if repository::has_current_owner(tx).await? {
+            return Err(Error::OrganizationOwnerAlreadyExists);
+        }
+        let membership = pending.membership;
         if !membership.enabled() {
             return Err(Error::MemberTargetNotEnabled);
         }

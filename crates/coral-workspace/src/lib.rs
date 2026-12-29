@@ -123,7 +123,8 @@ pub use organization::{
     DirectoryProvisioning, DirectoryUserChange, EmailAdmission, EmailChanges, FirstOwnerClaim,
     FirstOwnerClaimInput, FirstOwnerProfile, InviteMode, OrganizationLifecycleAction,
     OrganizationLifecycleEvent, OrganizationMembership, OrganizationMembershipState,
-    OrganizationModule, OwnerDesignationChange, ProfileNameChanges, UpstreamSyncState,
+    OrganizationModule, OwnerDesignationChange, PendingFirstOwnerPromotion, ProfileNameChanges,
+    UpstreamSyncState,
 };
 /// Narrow repository facet for authorized Organization Member directory reads.
 /// Only owning repositories compose SQL with this facet; domain callers receive typed records.
