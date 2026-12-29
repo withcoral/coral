@@ -431,12 +431,15 @@ impl ResolvedAuthSettings {
             .with_trusted_provider_emails(trust_emails)
             .with_directory_provisioning(self.directory_provisioning());
         if let Some(provisioning) = &self.provisioning
-            && let Some(link_by) = provisioning.link_by
             && let Some(provisioning_mode) = provisioning_mode
         {
             let provisioning_mode = Arc::clone(provisioning_mode);
-            directory = directory
-                .with_directory_join(link_by, Arc::new(move || provisioning_mode.is_enabled()));
+            let is_enabled: Arc<dyn Fn() -> bool + Send + Sync> =
+                Arc::new(move || provisioning_mode.is_enabled());
+            directory = directory.with_directory_provisioning_enabled(Arc::clone(&is_enabled));
+            if let Some(link_by) = provisioning.link_by {
+                directory = directory.with_directory_join(link_by, is_enabled);
+            }
         }
         let Some(person) = mode.first_owner() else {
             return directory;
@@ -3172,5 +3175,54 @@ mod tests {
             );
             assert!(!error.contains(SECRET), "secret leaked: {error}");
         }
+    }
+
+    #[tokio::test]
+    async fn built_in_user_directory_checks_provisioning_mode_is_enabled_live() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct ToggleMode(Arc<AtomicBool>);
+
+        impl ProvisioningMode for ToggleMode {
+            fn router(&self) -> axum::Router {
+                axum::Router::new()
+            }
+
+            fn is_enabled(&self) -> bool {
+                self.0.load(Ordering::Relaxed)
+            }
+        }
+
+        let enabled = Arc::new(AtomicBool::new(true));
+        let mode: Arc<dyn ProvisioningMode> = Arc::new(ToggleMode(Arc::clone(&enabled)));
+        let raw = format!(
+            "{}\n[auth.provisioning]\nmode = 'test-directory'\ntoken_env = 'PROV_A'\n",
+            with_mode("'built-in'", "")
+        );
+        let settings =
+            resolve_with_modes(&raw, &test_modes(), &test_provisioning_modes(), &|name| {
+                Ok((name == "PROV_A")
+                    .then(|| "canary-provisioning-alpha-token-0123456789".to_owned()))
+            })
+            .expect("resolved built-in settings with provisioning");
+        let db = coral_test_support::TestDatabase::new(coral_db::migration_plan())
+            .await
+            .expect("test database")
+            .database();
+        let (sign_in_name, sign_in_mode) = settings
+            .sign_in_mode(
+                coral_outbound::DestinationPolicy::new(
+                    coral_outbound::NetworkAccess::Deny,
+                    coral_outbound::NetworkAccess::Deny,
+                ),
+                coral_auth::UserDirectory::new(Arc::clone(&db)),
+            )
+            .expect("built-in sign-in mode");
+        let directory =
+            settings.user_directory(db, sign_in_name, sign_in_mode.as_ref(), Some(&mode));
+
+        assert!(directory.is_directory_provisioning_active());
+        enabled.store(false, Ordering::Relaxed);
+        assert!(!directory.is_directory_provisioning_active());
     }
 }

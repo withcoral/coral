@@ -35,9 +35,11 @@ those rules also hold when no SCIM request is in progress.
 
 Directory identifiers share the store for User Identifiers with sign-in identifiers ([ADR 0047][store]). With
 Built-in Sign-in there is no sign-in identifier: the Directory creates the Member first, an Organization Owner gives
-that User a Credential Link, and the Directory cannot adopt an existing User. With an Identity Provider, an existing
-sign-in identifier finds its User first. To make a new link, the operator's mapping compares the active protocol's
-sign-in identifier with one Directory identifier.
+that User a Credential Link, and the Directory cannot adopt an existing User (while no Owner exists yet, the
+[first-owner claim](0045-coral-can-sign-people-in-without-an-identity-provider.md) can promote an enabled
+Directory-managed Member who holds no Sign-in Credential and no upstream sign-in identifier). With an Identity
+Provider, an existing sign-in identifier finds its User first. To make a new link, the operator's mapping compares
+the active protocol's sign-in identifier with one Directory identifier.
 
 - If the Directory arrives first, a successful sign-in can add its identifier to the provisioned User.
 - If the person signs in first, the Directory's create can adopt that User. Adoption keeps the User ID, roles,

@@ -120,9 +120,10 @@ mod agent_types;
 mod error;
 mod organization;
 pub use organization::{
-    DirectoryProvisioning, DirectoryUserChange, EmailAdmission, EmailChanges, FirstOwnerProfile,
-    InviteMode, OrganizationLifecycleAction, OrganizationLifecycleEvent, OrganizationMembership,
-    OrganizationMembershipState, OrganizationModule, OwnerDesignationChange, ProfileNameChanges,
+    DirectoryProvisioning, DirectoryUserChange, EmailAdmission, EmailChanges, FirstOwnerClaim,
+    FirstOwnerClaimInput, FirstOwnerProfile, InviteMode, OrganizationLifecycleAction,
+    OrganizationLifecycleEvent, OrganizationMembership, OrganizationMembershipState,
+    OrganizationModule, OwnerDesignationChange, PendingFirstOwnerPromotion, ProfileNameChanges,
     UpstreamSyncState,
 };
 /// Narrow repository facet for authorized Organization Member directory reads.
