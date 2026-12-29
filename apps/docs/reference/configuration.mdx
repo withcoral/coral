@@ -38,7 +38,7 @@ Streamable HTTP server exposing Coral's [MCP endpoints](/learn/programs-and-runs
 
 ### `[listeners.auth]` {#listeners-auth}
 
-OAuth authorization and [sign-in](/learn/access-control#sign-in) listener for the Coral UI and MCP clients.
+OAuth authorization, [sign-in](/learn/access-control#sign-in), and [SCIM provisioning](/learn/access-control#directory-provisioning) listener for the Coral UI, MCP clients, and directories.
 
 | Key | Description | Required | Default |
 | --- | --- | --- | --- |
@@ -378,6 +378,26 @@ Optional OIDC-only section requiring claims on the upstream OIDC access token. S
 | --- | --- | --- | --- |
 | `audience` | Required `aud` claim on the OIDC access token. | Yes | N/A |
 | `required_claims` | Required claim values on the OIDC access token (same matching rules as `[auth.provider].required_claims`). | No | `{}` |
+
+### `[auth.provisioning]` {#auth-provisioning}
+
+<EnterpriseBadge />
+
+Enables inbound [directory provisioning](/learn/access-control#directory-provisioning) over SCIM 2.0 at `<listeners.auth.public_url>/scim/v2`. Mutually exclusive with `[auth.directory]`—Coral refuses to start if both tables are configured. See [Provision users with SCIM](/guides/provision-users-with-scim).
+
+```toml
+[auth.provisioning]
+mode = "scim"
+token_env = "CORAL_SCIM_TOKEN"
+link_by = "external_id"
+```
+
+| Key | Description | Required | Default |
+| --- | --- | --- | --- |
+| `mode` | Provisioning mode. Must be `"scim"`. | Yes | N/A |
+| `token_env` | Env var name (string) or 1–2 env var names (array, for zero-downtime bearer token rotation) holding visible-ASCII tokens of 32 to 16,384 characters. | Yes | N/A |
+| `link_by` | Directory attribute compared byte-for-byte against the identity provider sign-in identifier (`sub` or `NameID`): `"external_id"` or `"user_name"`. Required with OIDC or SAML; rejected when `auth.provider.mode` is `"built-in"`. | Yes, with OIDC or SAML | Unset |
+| `allow_owner_invitations` | When `true`, allows organization owners to invite or add members in **Settings → Members** while provisioning is configured. | No | `false` |
 
 ## Database
 

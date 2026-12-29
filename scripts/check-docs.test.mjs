@@ -126,6 +126,60 @@ test('coverage check is bidirectional for MCP tools and table-scoped config.toml
   });
 });
 
+test('coverage and cross-links checks enforce [auth.provisioning] and SCIM_PROVISIONING', () => {
+  const surface = extractSourceSurface(REPO_ROOT);
+  assert.deepEqual(surface.configKeysByTable['auth.provisioning'], [
+    'mode',
+    'token_env',
+    'link_by',
+    'allow_owner_invitations',
+  ]);
+  assert.ok(
+    surface.eeFeatures.includes('SCIM_PROVISIONING'),
+    `expected SCIM_PROVISIONING in eeFeatures, got: ${surface.eeFeatures}`,
+  );
+
+  withTempDocs((docsCopy) => {
+    const cfgPath = join(docsCopy, 'reference/configuration.mdx');
+    writeFileSync(
+      cfgPath,
+      readFileSync(cfgPath, 'utf8').replace('| `link_by` |', '| `stale_provisioning_key` |'),
+    );
+    const editionsPath = join(docsCopy, 'reference/editions.mdx');
+    writeFileSync(
+      editionsPath,
+      readFileSync(editionsPath, 'utf8').replaceAll('mode = "scim"', 'mode = "removed"'),
+    );
+    const learnPath = join(docsCopy, 'learn/why-coral.mdx');
+    writeFileSync(
+      learnPath,
+      readFileSync(learnPath, 'utf8') + '\nConfigure `[auth.provisioning]` in config.toml.\n',
+    );
+
+    const results = runAllChecks(REPO_ROOT, docsCopy, { baselineUrls: [] });
+    assert.ok(
+      results.coverage.some((e) =>
+        e.includes('missing key "link_by" in section #auth-provisioning'),
+      ),
+      `expected missing [auth.provisioning] key, got: ${results.coverage}`,
+    );
+    assert.ok(
+      results.coverage.some((e) =>
+        e.includes('stale key "stale_provisioning_key" in section #auth-provisioning'),
+      ),
+      `expected stale [auth.provisioning] key, got: ${results.coverage}`,
+    );
+    assert.ok(
+      results.coverage.some((e) => e.includes('missing Enterprise Feature "SCIM_PROVISIONING"')),
+      `expected missing SCIM_PROVISIONING feature error, got: ${results.coverage}`,
+    );
+    assert.ok(
+      results.crossLinks.some((e) => e.includes('unlinked export `[auth.provisioning]`')),
+      `expected unlinked [auth.provisioning] export error, got: ${results.crossLinks}`,
+    );
+  });
+});
+
 test('cross-links check fails on unlinked exports, wrong link targets, and unlinked metrics', () => {
   withTempDocs((docsCopy) => {
     const surface = extractSourceSurface(REPO_ROOT);

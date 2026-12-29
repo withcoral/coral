@@ -124,6 +124,7 @@
               "guides/deploy-on-kubernetes",
               "guides/install-from-aws-marketplace",
               "guides/connect-an-identity-provider",
+              "guides/provision-users-with-scim",
               "guides/configure-secret-stores",
               "guides/enable-notifications",
               "guides/upgrade-coral"

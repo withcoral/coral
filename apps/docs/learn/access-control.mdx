@@ -26,6 +26,17 @@ A shared Coral server runs one sign-in mode at a time, configured under [`[auth.
 
 You can start with Built-in Sign-in and later [connect an identity provider](/guides/connect-an-identity-provider) without losing users, memberships, accounts, or history. Once the first user joins through an identity provider, Coral refuses to return to `mode = "built-in"`.
 
+### Directory provisioning {#directory-provisioning}
+
+In the Enterprise Edition, a shared server can connect one directory over SCIM 2.0 through [`[auth.provisioning]`](/reference/configuration#auth-provisioning) to create, update, suspend, and reactivate users.
+
+- **Stable Coral user IDs:** Every user has one immutable Coral user ID, regardless of whether the directory creates them before first sign-in or they sign in first and the directory adopts them later. Under OIDC or SAML 2.0, `link_by` matches `externalId` or `userName` byte-for-byte against the active sign-in identifier (`sub` or `NameID`); email addresses never merge two users. Under Built-in Sign-in, there is no sign-in identifier, so the directory creates members first (it cannot adopt existing users) and an organization owner gives each member a one-time **credential link** to set a password.
+- **Directory-controlled profiles:** While [`[auth.provisioning]`](/reference/configuration#auth-provisioning) is configured, the directory alone controls each managed user's name and email. Sign-ins and local edits leave them unchanged, and no two current members (enabled or disabled) can share a primary email. Provisioning creates organization members without granting organization owner roles or workspace memberships, and organization owners cannot invite or add new members unless `allow_owner_invitations = true`.
+- **Non-destructive suspension:** Setting `active: false` or sending SCIM `DELETE` suspends the user's organization membership instead of deleting them. Suspension immediately ends their refresh grants, web sessions, and notification subscriptions and blocks new requests and upstream dispatches, while preserving their Coral user ID, workspace memberships, connected accounts, private tools, and retained history. Signing in again cannot lift a suspension, and workspace-owned agents the user created keep running.
+- **Removal requires suspension first:** Removing a member deletes their workspace memberships, connected accounts, private tools, and password (and requires transferring any workspaces they solely own). While [`[auth.provisioning]`](/reference/configuration#auth-provisioning) is configured, organization owners can remove a directory-managed member only after the directory suspends them.
+
+See [Provision users with SCIM](/guides/provision-users-with-scim) for setup, Okta and Microsoft Entra ID mapping, bearer token rotation, and operations.
+
 ### Agents {#agent-identities}
 
 Autonomous workflows (such as CI bots or scheduled investigators) cannot complete an interactive browser sign-in.

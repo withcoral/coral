@@ -24,6 +24,7 @@ Coral applies database migrations automatically at startup—there is no separat
    - **SQLite:** stop Coral, then copy the volume mounted at `/var/lib/coral` (database and `credentials.key`).
    - **Postgres:** take a database dump or snapshot and keep `CORAL_CREDENTIALS_KEY` alongside it.
 3. Upgrade both `coral` and `coral-web` to the same version.
+4. When enabling a new configuration section such as [SCIM provisioning](/guides/provision-users-with-scim) ([`[auth.provisioning]`](/reference/configuration#auth-provisioning)), finish upgrading every Coral instance before adding the section to `config.toml`.
 
 ## Docker Compose {#docker-compose}
 

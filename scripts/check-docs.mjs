@@ -39,9 +39,8 @@ const EXCLUDED_CONFIG_TABLES = new Set([
   'cloud',
   'listeners.lifecycle',
   'auth.directory',
-  'auth.provisioning',
 ]);
-const EXCLUDED_EE_FEATURES = new Set(['SCIM_PROVISIONING']);
+const EXCLUDED_EE_FEATURES = new Set();
 const EXCLUDED_RUN_EXECUTOR_ENVS = new Set(['CORAL_RUN_EXECUTOR_TOKEN_STDIN']);
 const EXCLUDED_WEB_ENVS = new Set([
   'NODE_ENV',
@@ -550,6 +549,12 @@ export function extractSourceSurface(repoRoot) {
     ],
     'auth.provider.access_token': extractRustStructFields(oidcCfg, 'AccessTokenAdmission'),
     'auth.provider.saml': ['mode', ...extractRustStructFields(samlCfg, 'RawSettings')],
+    'auth.provisioning': [
+      'mode',
+      ...extractRustStructFields(authCfg, 'ValidatedProvisioningSettings').filter(
+        (k) => !['factory', 'settings'].includes(k),
+      ),
+    ],
     database: extractRustStructFields(dbCfg, 'RawPersistedDatabaseConfig'),
     'secret_stores.common': ['name', 'kind'],
     'secret_stores.env': extractRustStructFields(envStoreCfg, 'RawSettings'),
@@ -885,6 +890,7 @@ export function checkCoverage(repoRoot, pagesByRoute, surface) {
       'auth.provider.oidc': 'sign-in-with-oidc',
       'auth.provider.access_token': 'auth-provider-access_token',
       'auth.provider.saml': 'sign-in-with-saml',
+      'auth.provisioning': 'auth-provisioning',
       database: 'database',
       'secret_stores.common': 'common-keys',
       'secret_stores.env': 'read-from-environment-variables',
@@ -994,6 +1000,7 @@ export function checkCoverage(repoRoot, pagesByRoute, surface) {
     const featureMatchers = {
       EXTERNAL_SECRET_STORES: 'kv-v2',
       SAML_SIGN_IN: 'mode = "saml"',
+      SCIM_PROVISIONING: 'mode = "scim"',
     };
     for (const feat of surface.eeFeatures) {
       const marker = featureMatchers[feat];
@@ -1046,6 +1053,7 @@ export function checkCrossLinks(repoRoot, pages, surface) {
     '[auth.session]',
     '[auth.provider]',
     '[auth.provider.access_token]',
+    '[auth.provisioning]',
     '[database]',
   ];
   for (const table of configTables) {

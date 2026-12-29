@@ -20,6 +20,7 @@ Coral ships two editions in the same official container image: the open-source *
 | Environment variable [secret store](/reference/configuration#read-from-environment-variables) (`env`) | Yes | Yes |
 | External [secret stores](/reference/configuration#secret_stores): HashiCorp Vault / OpenBao (`kv-v2`) and AWS Secrets Manager (`aws-secrets-manager`) | No | Yes |
 | [SAML 2.0 sign-in](/reference/configuration#sign-in-with-saml) (`mode = "saml"`) | No | Yes |
+| [SCIM 2.0 directory provisioning](/reference/configuration#auth-provisioning) (`mode = "scim"`) | No | Yes |
 
 To buy a license or request an evaluation, [contact us](https://withcoral.com/contact).
 
@@ -66,13 +67,14 @@ Without a license or marketplace agreement, official builds run as the Community
 
 - **[Secret stores](/learn/access-control#secret-stores):** `kv-v2` and `aws-secrets-manager` stores appear as **Needs Enterprise** and fail reads while preserving grants and references.
 - **[SAML sign-in](/learn/access-control#sign-in):** `mode = "saml"` starts with a warning, returns `404` on `/auth/saml/metadata`, and refuses sign-ins with `saml_needs_enterprise`.
+- **[SCIM provisioning](/learn/access-control#directory-provisioning):** `mode = "scim"` starts with a warning, returns `403` on `/scim/v2`, pauses new directory joins at sign-in without deleting stored identifiers or suspensions, and keeps directory profile and removal locks in place until [`[auth.provisioning]`](/reference/configuration#auth-provisioning) is removed.
 
-Adding a valid license and restarting restores both features.
+Adding a valid license and restarting restores these features.
 
 ## Building from source {#build-coral-from-source}
 
 A plain `cargo build` builds the Apache 2.0 `coral` binary without enterprise features:
 
 - External secret store kinds appear as **Not in this build**.
-- `mode = "saml"` is not compiled in, so Coral refuses to start with it.
+- `mode = "saml"` and `mode = "scim"` are not compiled in, so Coral refuses to start with either.
 - Source builds do not accept Coral-signed licenses. Use an official released build for the Enterprise Edition.
