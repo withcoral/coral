@@ -1,6 +1,6 @@
 import { utilityProcess } from 'electron'
 
-import { outputRecorder, type Launcher, type OutputSink, type ProcessExit } from './process'
+import { outputRecorder, type Launcher, type ProcessExit, type SpawnOptions } from './process'
 
 /**
  * Runs Reef's bundled server in an Electron utility process, on Electron's own
@@ -8,7 +8,7 @@ import { outputRecorder, type Launcher, type OutputSink, type ProcessExit } from
  */
 export function utilityLauncher(
   modulePath: string,
-  options: { cwd: string; baseEnv: NodeJS.ProcessEnv; output?: OutputSink },
+  options: Pick<SpawnOptions, 'cwd' | 'baseEnv' | 'output'>,
 ): Launcher {
   return (env) => {
     const output = outputRecorder(options.output)

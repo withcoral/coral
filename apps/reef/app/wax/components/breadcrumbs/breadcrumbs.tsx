@@ -16,23 +16,23 @@ interface BreadcrumbsProps {
   heading?: boolean
 }
 
-type LinkSegment = Omit<LinkProps, 'children'> & {
+interface BaseSegment {
   id: string
   text: string
-  type: 'link'
 }
 
+type LinkSegment = Omit<LinkProps, 'children'> &
+  BaseSegment & {
+    type: 'link'
+  }
+
 /** A browser-native link for documents without a React Router runtime. */
-interface AnchorSegment {
-  id: string
-  text: string
+interface AnchorSegment extends BaseSegment {
   type: 'anchor'
   href: string
 }
 
-interface TextSegment {
-  id: string
-  text: string
+interface TextSegment extends BaseSegment {
   type: 'text'
 }
 

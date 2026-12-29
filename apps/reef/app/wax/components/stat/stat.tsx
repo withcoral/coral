@@ -2,7 +2,7 @@ import classNames from 'classnames'
 import { useId } from 'react'
 import { Icon, type IconName } from '../icon'
 import { NumberPopIn } from '../number-pop-in'
-import { Typography } from '../typography'
+import { Typography, type ColorVariants } from '../typography'
 import { visuallyHidden } from '../visually-hidden.css'
 import * as styles from './stat.css'
 
@@ -15,7 +15,7 @@ export interface StatProps {
   detail?: string
   /** Under the value, or beside it to save a line in a row of stats; under it when unset. */
   detailPlacement?: 'below' | 'inline'
-  variant?: 'success' | 'error' | 'tertiary'
+  variant?: Extract<ColorVariants, 'success' | 'error' | 'tertiary'>
   /** A medium stat stands alone, as on a tile. A small one sits in a row of stats. */
   size?: 'medium' | 'small'
   className?: string

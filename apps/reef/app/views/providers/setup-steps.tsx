@@ -18,9 +18,9 @@ import { accountLabels } from './account-labels'
 import type {
   AccountChoice,
   FormContext,
-  RecipeOAuthClientView,
   SavedReferenceView,
   SetupView,
+  StepperPageProps,
   StepperResult,
 } from './types'
 import { StepFrame } from './step-frame'
@@ -208,13 +208,9 @@ export function DiscoveryPrompt({
   result,
   callbackUrl,
   recipeOAuthClient = null,
-}: {
+}: Pick<StepperPageProps, 'form' | 'result' | 'callbackUrl' | 'recipeOAuthClient'> & {
   setup: SetupView
-  form: FormContext
   pending: boolean
-  result?: StepperResult
-  callbackUrl: string
-  recipeOAuthClient?: RecipeOAuthClientView | null
 }) {
   const formId = useId()
   const secretId = useId()

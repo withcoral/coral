@@ -3,7 +3,7 @@ import classNames from 'classnames'
 
 import { Icon, type IconName } from '@/wax/components/icon'
 import { SkeletonText } from '@/wax/components/skeleton'
-import { Typography } from '@/wax/components/typography'
+import { Typography, type ColorVariants } from '@/wax/components/typography'
 
 import * as styles from './metric.css'
 
@@ -27,7 +27,7 @@ export interface MetricTabProps extends MetricFigure {
   value: string
   icon: IconName
   label: string
-  variant?: 'success' | 'error' | 'tertiary'
+  variant?: Extract<ColorVariants, 'success' | 'error' | 'tertiary'>
   /** Numbers beside the first, such as its parts. */
   parts?: readonly MetricFigure[]
 }

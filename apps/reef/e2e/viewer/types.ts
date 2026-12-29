@@ -1,23 +1,35 @@
-export interface Result {
+interface ScenarioRunBase {
   id: string
+  scenario: string
+  source: string
+  target: string
+  failure?: string
+}
+
+export interface ScenarioResult extends ScenarioRunBase {
+  status: 'pending' | 'passed' | 'failed' | 'skipped'
+  startedAt?: string
+  durationMs?: number
+  retries: number
+  repeats: number
+  note?: string
+}
+
+export interface Result extends ScenarioRunBase {
   scenarioId: string
   actor?: string
   label: string
   purpose: 'setup' | 'interaction'
   sequence: number
   attempt: number
-  scenario: string
-  source: string
-  target: string
   /**
    * Whether the session filmed a video. Sessions recorded before video became
    * opt-in have no value, and they always filmed.
    */
   film?: boolean
-  status: 'passed' | 'failed' | 'skipped'
+  status: Exclude<ScenarioResult['status'], 'pending'>
   startedAt: string
   durationMs: number
-  failure?: string
   steps: { label: string; screenshot: string; elapsedMs: number }[]
   recording?: string
   trace?: string
@@ -25,22 +37,10 @@ export interface Result {
   browserClosed: boolean
 }
 
-export interface ScenarioResult {
-  id: string
-  scenario: string
-  source: string
-  target: string
-  status: 'pending' | 'passed' | 'failed' | 'skipped'
-  startedAt?: string
-  durationMs?: number
-  retries: number
-  repeats: number
-  failure?: string
-  note?: string
-}
+type ResultEntry<T> = { path: string; result: T }
 
-export type SessionResult = { path: string; result: Result }
-export type ScenarioEntry = { path: string; result: ScenarioResult }
+export type SessionResult = ResultEntry<Result>
+export type ScenarioEntry = ResultEntry<ScenarioResult>
 export interface TargetSummary {
   name: string
   state: 'waiting' | 'starting' | 'ready' | 'closed' | 'failed' | 'unavailable'

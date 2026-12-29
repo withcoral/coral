@@ -5,7 +5,7 @@ import { Banner, Button, Dialog, Inputs, Typography } from '@/wax/components'
 import type { ButtonSize, ButtonVariant } from '@/wax/components/button/button.css'
 import type { PickerOption } from '@/wax/components/picker'
 
-import type { ActionResult, FormContext } from './types'
+import type { ActionResult, FormContext, WorkspaceRole } from './types'
 import * as styles from './management.css'
 
 /** The app shell's form context, for controls that sit outside any one page's loader. */
@@ -29,17 +29,14 @@ export function NameInput({ label, defaultValue }: { label: string; defaultValue
   )
 }
 
-export function Fields({
-  form,
-  intent,
-  etag,
-  name,
-}: {
+export interface FieldsProps {
   form: FormContext
   intent: string
   etag?: string
   name?: string
-}) {
+}
+
+export function Fields({ form, intent, etag, name }: FieldsProps) {
   return (
     <>
       <input type="hidden" name="csrf" value={form.csrf} />
@@ -51,20 +48,16 @@ export function Fields({
   )
 }
 
-export const ROLE_OPTIONS: readonly PickerOption<'member' | 'owner'>[] = [
+export const ROLE_OPTIONS: readonly PickerOption<WorkspaceRole>[] = [
   { value: 'member', label: 'Member' },
   { value: 'owner', label: 'Owner' },
 ]
 
-interface ActionDialogProps {
+interface ActionDialogProps extends FieldsProps {
   title: string
   description?: string
   submit?: string
-  form: FormContext
-  intent: string
   action?: string
-  etag?: string
-  name?: string
   children?: React.ReactNode
   disabled?: boolean
   destructive?: boolean

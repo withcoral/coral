@@ -301,9 +301,14 @@ export function freezeAttempt(
   return frozen
 }
 
+const ATTEMPT_ENDS = [
+  'expired',
+  'canceled',
+  'consumed',
+] as const satisfies readonly SetupView['state'][]
+
 /** The Setup states that end an attempt. Starting again needs a new Setup. */
-export type AttemptEnd = 'expired' | 'canceled' | 'consumed'
-const ATTEMPT_ENDS: readonly AttemptEnd[] = ['expired', 'canceled', 'consumed']
+export type AttemptEnd = (typeof ATTEMPT_ENDS)[number]
 
 /** Whether a person signs in through an OAuth application, in the browser or on a device. */
 export function isOAuthMethod(method: CredentialMethod | null) {

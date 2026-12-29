@@ -3,15 +3,15 @@ import { parser as javascript } from '@lezer/javascript'
 import { parser as json } from '@lezer/json'
 import * as styles from './code-block.css'
 
-export type Language = 'json' | 'typescript'
-
-/** One piece of the source, with the token class that colours it, if any. */
-export type Run = { text: string; className?: string }
-
 const PARSERS = {
   json,
   typescript: javascript.configure({ dialect: 'ts' }),
 }
+
+export type Language = keyof typeof PARSERS
+
+/** One piece of the source, with the token class that colours it, if any. */
+export type Run = { text: string; className?: string }
 
 const HIGHLIGHTER = tagHighlighter([
   { tag: tags.comment, class: styles.token.comment },

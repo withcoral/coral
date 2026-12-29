@@ -290,10 +290,8 @@ export function BranchBand({
 /** Whether the interval has a known end, goes on, or has no recorded end. */
 export type BarEnd = keyof typeof styles.bar
 
-export interface BarProps {
-  /** Axis positions. `to` at or before `from` draws the shortest bar. */
-  from: number
-  to: number
+/** Axis positions (`to` at or before `from` draws the shortest bar) and bar styling. */
+export interface BarProps extends Interval {
   color?: BarColor
   /** The shape of the end, so an open or unknown end reads apart without colour. */
   end?: BarEnd
@@ -486,7 +484,7 @@ export function MinimapSpan({
  * match is a line over the whole height under a pointer, so its shape tells it apart. The
  * find that draws it says the count in words.
  */
-export function MinimapMatch({ at, current = false }: { at: number; current?: boolean }) {
+export function MinimapMatch({ at, current = false }: Pick<MarkProps, 'at' | 'current'>) {
   return (
     <div
       className={classNames(styles.minimapMatch, current && styles.minimapMatchCurrent)}

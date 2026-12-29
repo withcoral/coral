@@ -15,10 +15,16 @@ import * as styles from './management.css'
 /** How to define a secret store in config.toml. */
 const secretStoresDocsUrl = 'https://withcoral.com/docs/reference/configuration#secret_stores'
 
-/** A workspace that holds a grant. */
-interface GrantedWorkspace {
+interface WorkspaceIdentity {
   name: string
   displayName: string
+}
+
+/** A workspace that can take a change. */
+type ActiveWorkspace = WorkspaceIdentity
+
+/** A workspace that holds a grant. */
+interface GrantedWorkspace extends WorkspaceIdentity {
   archived: boolean
 }
 
@@ -30,12 +36,6 @@ export interface SecretStoreRow {
   /** Why Coral cannot read from the store now. Empty when it can. */
   blockers: string[]
   workspaces: GrantedWorkspace[]
-}
-
-/** A workspace that can take a change. */
-interface ActiveWorkspace {
-  name: string
-  displayName: string
 }
 
 /** The kind a row shows. A store that config no longer defines has none. */
@@ -179,7 +179,7 @@ export function OrganizationSecretStoresPage({
  * One option per workspace. Names need not be unique, so a name shared with another
  * choice adds the start of the workspace's ID.
  */
-function workspaceOptions(workspaces: { name: string; displayName: string }[]) {
+function workspaceOptions(workspaces: WorkspaceIdentity[]) {
   const seen = new Map<string, number>()
   for (const w of workspaces) seen.set(w.displayName, (seen.get(w.displayName) ?? 0) + 1)
   return workspaces.map((w) => ({

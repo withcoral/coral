@@ -518,11 +518,12 @@ type CursorStop =
       tool: ToolView
     }
 
-type TableRowItem =
-  | { kind: 'provider'; key: string; provider: ProviderView }
-  | { kind: 'group'; key: string; provider: ProviderView; group: string }
-  | { kind: 'tool'; key: string; provider: ProviderView; tool: ToolView }
-  | { kind: 'status'; key: string; provider: ProviderView; message: string }
+type TableRowItem = { key: string; provider: ProviderView } & (
+  | { kind: 'provider' }
+  | { kind: 'group'; group: string }
+  | { kind: 'tool'; tool: ToolView }
+  | { kind: 'status'; message: string }
+)
 
 // The same rows as a tree, so the table renders them as nested `Table.Group`s
 // and Wax keeps the provider and tool-group headings sticky. `index` is a

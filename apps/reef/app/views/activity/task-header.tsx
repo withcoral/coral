@@ -5,10 +5,8 @@ import { IconPlate } from '@/wax/components/icon'
 import { ContextImpact } from './context-impact'
 import { stateIcon } from './detail-header'
 import { Instant } from './instant'
-import type { ActivityRow } from './types'
+import type { TaskRow } from './types'
 import * as styles from './task-header.css'
-
-type TaskRow = Extract<ActivityRow, { kind: 'task' }>
 
 /**
  * The open Task's name, which heads its drawer. Its state shows on the icon, whose shape
@@ -18,7 +16,7 @@ export function TaskTitle({
   task,
   actions,
 }: {
-  task: Omit<TaskRow, 'kind'>
+  task: TaskRow
   /** Controls for the Task, such as following it live. */
   actions?: ReactNode
 }) {
@@ -45,7 +43,7 @@ export function TaskFacts({
   task,
   feedback,
 }: {
-  task: Omit<TaskRow, 'kind'>
+  task: TaskRow
   /** What the agent said of the Task when it ended, when Coral has it. */
   feedback?: string
 }) {

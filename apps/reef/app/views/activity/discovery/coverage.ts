@@ -53,7 +53,7 @@ export function coverageLine(coverage: SearchCoverage): CoverageLine {
 }
 
 /** The tint of the whole strip: the worst state on the page. */
-export function worstTone(coverage: SearchCoverage[]): 'neutral' | 'warning' | 'error' {
+export function worstTone(coverage: SearchCoverage[]): Exclude<CoverageTone, 'success'> {
   const tones = coverage.map((row) => coverageLine(row).tone)
   if (tones.includes('error')) return 'error'
   return tones.includes('warning') ? 'warning' : 'neutral'

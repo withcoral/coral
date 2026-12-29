@@ -1,4 +1,5 @@
 import { createContext, useContext } from 'react'
+import type { WorkspaceRole } from '@/views/management/types'
 
 /** Whether the reader still holds an authorized live view. Decisions and local clocks
  * pause while it reconnects. Views outside a live reader count as connected.
@@ -24,14 +25,14 @@ export function useActivityInspect() {
 /** Your role in an archived Workspace, or null while it is active. Coral refuses
  * decisions and connections there, so views tell you to restore it instead.
  */
-export const ActivityArchivedContext = createContext<'owner' | 'member' | null>(null)
+export const ActivityArchivedContext = createContext<WorkspaceRole | null>(null)
 
 export function useActivityArchived() {
   return useContext(ActivityArchivedContext)
 }
 
 /** Tells you to restore the archived Workspace before you `then`. */
-export function restoreFirst(role: 'owner' | 'member', then: string) {
+export function restoreFirst(role: WorkspaceRole, then: string) {
   return role === 'owner'
     ? `To ${then}, restore this workspace first.`
     : `To ${then}, ask a workspace owner to restore this workspace.`

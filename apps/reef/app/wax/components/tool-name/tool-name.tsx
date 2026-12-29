@@ -1,7 +1,7 @@
 import classNames from 'classnames'
 import type { ReactNode } from 'react'
 
-import { Logo, type LogoIcons } from '@/wax/components/logo'
+import { Logo, type LogoProps } from '@/wax/components/logo'
 
 import * as styles from './tool-name.css'
 
@@ -10,7 +10,7 @@ export interface ToolNameProps {
   children: ReactNode
   /** The provider that owns the tool, shown by its logo. Leave it out where the context
    * already names the provider, such as under its heading. */
-  provider?: { name: string; icons?: LogoIcons | null }
+  provider?: Pick<LogoProps, 'name' | 'icons'>
   /** `small` sits in a line of metadata; `default` stands in a table cell. */
   size?: 'default' | 'small'
   /** The full name, shown on hover when the name is cut short. */

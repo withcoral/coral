@@ -2,7 +2,7 @@ import { useEffect } from 'react'
 import { tinykeys } from 'tinykeys'
 
 import { KeyboardHint } from '@/wax/components/keyboard-hint'
-import { Tooltip } from '@/wax/components/tooltip'
+import { Tooltip, type TooltipProps } from '@/wax/components/tooltip'
 
 export type KeyboardShortcutProps =
   | KeyboardShortcutWithoutTooltipProps
@@ -28,9 +28,9 @@ interface KeyboardShortcutWithoutTooltipProps extends KeyboardShortcutBaseProps 
 }
 
 interface KeyboardShortcutWithTooltipProps extends KeyboardShortcutBaseProps {
-  children: React.ReactElement<Record<string, unknown>>
+  children: TooltipProps['children']
   tooltipContent: string
-  tooltipSide?: 'bottom' | 'left' | 'right' | 'top'
+  tooltipSide?: TooltipProps['side']
 }
 
 export function KeyboardShortcut({
