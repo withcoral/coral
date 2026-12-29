@@ -1,4 +1,4 @@
-//! The Fan-out Limit (ADR 0018): at most the limit's number of one Run's
+//! The Fan-out Limit (ADR 0027): at most the limit's number of one Run's
 //! Invocations are `dispatching` at once. Admission stays eager; a ready
 //! Invocation above the limit stays `pending`, with no Event and no required
 //! action, and starts its dispatch in readiness order when an earlier one

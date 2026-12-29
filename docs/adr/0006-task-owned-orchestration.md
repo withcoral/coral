@@ -4,24 +4,18 @@ status: accepted
 
 # Task coordinates attributed work above the operation domains
 
-A Task represents an agent's goal and its history. Task-attributed orchestration sits above the operation domains
-(Functions, Search and Run), which know nothing about Tasks: no Task identifiers, callbacks or generic context fields
-appear in their interfaces or execution context. They expose preparation and transaction-compatible writes, and
-`coral-task` commits the owning mutation and its Task association in one transaction.
-
-This replaced a design in which the operation domains recorded into Task, every piece of work was assumed to belong to
-a Task, and a Task accepted new work after it ended. Rejected: a separate activity orchestration module. Coordination
-belongs to the goal, and Task must not absorb compilation, execution or policy to simplify its commands.
+A **Task** represents an agent's goal and its history. Task-attributed orchestration sits strictly above the operation
+domains (Tools, Search and Run), which know nothing about Tasks—no Task IDs, callbacks or generic context fields appear
+in their interfaces. Instead, they expose transaction-compatible writes, and `coral-task` commits each mutation and its
+Task association atomically. Rejected: embedding Task recording inside operation domains or adding a separate activity
+orchestration layer.
 
 ## Consequences
 
-- A Task is an MCP concept. Human work in Reef has no goal and creates no synthetic Task; it starts ordinary standalone
-  Runs through the same admission and execution.
-- An agent starts a Task with a Program that states the goal instead of naming a Task; there is no separate start call,
-  because it cost every Task a model turn. Coral never infers which Task a call belongs to: each call names its Task or
-  a new goal, and a call with neither is refused.
-- Ending a Task rejects new attempts and cancels nothing already accepted. The first completion wins. Goal success is
-  never inferred from a Run's result.
-- Completion feedback is part of ending a Task, not a separately submitted report, and shares the Task's visibility.
-- A Task and its execution history expire together after a period without activity, never while one of its Runs is
-  nonterminal. A standalone Run expires on its own.
+- Tasks are an MCP concept; human work in Reef starts standalone Runs with no synthetic Task.
+- Agents start a Task by passing a `goal` directly to `exec` (saving a round-trip start call); Coral never infers Task
+  membership—every call names an existing Task or a new goal.
+- Ending a Task rejects new work without canceling accepted Runs; first completion wins, goal success is never inferred
+  from a Run's outcome, and completion feedback is recorded with Task completion.
+- A Task and its history expire together after inactivity, never while any of its Runs is nonterminal; standalone Runs
+  expire independently.

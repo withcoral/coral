@@ -1,136 +1,62 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # Every callable is a Tool: Private and Shared Tools are Invocations that Coral performs
 
-A Program calls three kinds of Tool, and every Tool call has one contract: it is asynchronous, takes one object of
-data and returns data, is one Tool Invocation, and has a Tool Access State.
+Programs call three kinds of Tool under one uniform contract—asynchronous, taking one plain-data object, returning
+plain data, recorded as a Tool Invocation, and governed by a Tool Access State:
 
-- A **Provider Tool** is at `coral.providers.<namespace>.<path>`. The Built-in Provider's Tools now sit directly on
-  `coral`: `coral.search`, `coral.addProvider`, `coral.addCustomTool`.
-- A **Private Tool** is what a Saved Function was. It is at `coral.private.<path>` and belongs to the Principal who
-  saved it.
-- A **Shared Tool** is at `coral.shared.<path>`. A Workspace Owner publishes it from a Private Tool, and the Workspace
-  owns it.
+- **Provider Tools** at `coral.providers.<namespace>.<path>` and **Built-in Tools** directly on `coral`.
+- **Private Tools** at `coral.private.<path>`, owned by the Principal who saved them.
+- **Shared Tools** at `coral.shared.<path>`, published by a Workspace Owner from a Private Tool and owned by the
+  Workspace.
 
-Private Tools belong to a Private Provider and Shared Tools to a Shared Provider. Each Workspace has one of each,
-always present, and Coral performs their Tools, as it does the Built-in Provider's. So both kinds reuse the policy,
-approvals, Invocations, search and descriptions that Provider Tools already have.
-
-We wanted Members to reuse each other's work without a second governance model. We also wanted sharing to change a call
-site's prefix and nothing else. A tool that takes callbacks privately but data publicly would break every caller at the
-moment it is shared. Function Grants also need a tool that can run in its own isolated context, so only data may cross
-a call.
+Each Workspace has an always-present Private Provider and Shared Provider whose Tools Coral performs alongside the
+Built-in Provider, so Authored Tools reuse the same catalog, search, policy, approval and Invocation machinery as
+Provider Tools. This avoids a second governance model, lets sharing change only a call's prefix, and keeps the data-only
+boundary needed for future isolated Function Grants.
 
 ## Decisions
 
-- **Roots and verbs.** `coral.functions` becomes `coral.private`, and `coral.workspace.*` moves onto `coral`.
-  `coral.providers` keeps its name.
-  - There are no aliases and no pointers. An old path fails at admission like any path that names no Tool. Retained
-    Runs keep the paths they recorded, and Reef reads them under the new roots.
-  - `saveFunction` and `deleteFunction` become `coral.addCustomTool` (create only), `coral.updateCustomTool` (replace only, with an
-    optional expected revision) and `coral.removeCustomTool`.
-  - `addCustomTool` and `updateCustomTool` take an optional `policy`, the tool's default Tool Access State. It is `enabled` when
-    `addCustomTool` omits it, and an update that omits it keeps the current one. Owner rules override it, as for any Tool.
-- **A Private Tool call is an Invocation.** Each call crosses to Coral and back, so the call is always asynchronous and
-  takes and returns only data.
-  - **One object in.** A Private or Shared Tool takes one argument, an object, as a Provider Tool does. Its default
-    export declares at most one parameter, and that parameter's type is an object; a save or publish refuses anything
-    else. A call with no argument passes `{}`. Field paths start at `input`, whatever the parameter is called.
-  - **JSON data only, never converted.** Arguments and results hold only `null`, booleans, finite numbers, strings,
-    arrays and plain objects. Coral refuses anything else and names where it is: a function, a symbol, a `bigint`,
-    `NaN` or an infinity, a `Date`, `Map`, `Set` or other class instance, or a cycle. A call refuses bad arguments
-    with `invalid_input` before it becomes an Invocation, and a body that returns a bad value ends its call with
-    `invalid_tool_result`. A property set to `undefined` is absent, and an `undefined` array element is `null`.
-  - The Tool calls its body makes are child Invocations linked to it. The parent ends only after its children, and Coral
-    refuses a child call made after its parent ended.
-  - A throw in the body reaches the caller as a Tool Error with code `tool_failed`. A Tool Error from a nested call
-    keeps its own code.
-  - Tool calls made by top-level module code belong to the module, sit under no parent Invocation, and never receive a
-    grant.
-- **Private Tool policy.** Each Principal sees only their own part of the Private Provider. A Workspace Owner can
-  disable the whole Private Provider. An Owner can also set exact rules on the Private Tools they can read: their own and
-  every Agent's. A Member's Private Tool uses its declared default, because Owners cannot read Members' private work.
-- **Programs read and set policy by complete Call Path.** One read returns every rule that applies to a Tool in
-  every root: every Provider's Tools, the Built-in and Shared Tools, and the caller's own Private Tools. An Owner's
-  Program can set rules on any Provider's Tools, the Shared Tools and the Owner's own Private Tools, in one batch. It
-  never sets a Built-in Tool's rule, so a Program cannot loosen the approval on the Tools that change the Workspace.
-  An Owner reads and sets the rules on an Agent's Private Tools only in Reef, where the Owner can name whose tool it
-  is.
-- **Shared Tools.**
-  - **Publishing:** only a Workspace Owner publishes, and only in Reef. The Owner can publish their own Private Tool or
-    an Agent's, never a Member's. Publishing copies the tool; the Private Tool stays as it was.
-  - **Revisions:** each publish is an immutable, numbered revision, and the newest one is current. The publish request
-    carries the exact source and description the Owner reviewed, plus the revision the Owner expects to be current. So
-    Coral never publishes content that nobody reviewed.
-  - **Callers:** every Run links the current revision and records which one. Callers cannot pin a revision.
-  - **Policy at publish:** the Owner chooses the Shared Tool's default Tool Access State.
-  - **Running:** a Shared Tool runs with the caller's authority, policy and Provider Accounts, and returns its own value
-    rather than a Tool Result. Its body may call any Tool. Inside it, `coral.private.x` is the caller's `x`.
-  - **Ownership:** the author is attribution only. Removing, disabling or deleting the author leaves the Shared Tool
-    unchanged.
-  - **Removal:** only an Owner removes a Shared Tool. Removal frees the path and keeps the revisions. It is refused while
-    another Shared Tool's current revision calls the tool.
-  - **Visibility:** every Member and Agent can read a Shared Tool's source and current revision. Every Member User can
-    read its history; Agents cannot.
-- **Function Grants come later, on this shape.** An Owner will be able to grant any tool the Owner can read: their own
-  Private Tools, Agents' Private Tools and every Shared Tool. Grants need the tool to run in an isolated context, with a
-  JSON-only bridge and an origin bound to the call. This ADR keeps that path open:
-  - every boundary is data-only;
-  - nested calls carry their parent Invocation, never a stack frame;
-  - a Run pins each revision at admission.
-- **Reef shows one "Tools" page.** It replaces "Providers" and "Functions" and groups Coral, Shared, each Provider, and
-  Private. "Provider" still names a connected service.
+- **Code-performed Invocations with strict JSON data.** Every Private or Shared Tool call crosses to Coral for policy
+  and approval before executing in the Run Executor, taking at most one object argument and returning only strict JSON
+  data (`null`, booleans, finite numbers, strings, arrays, plain objects). Coral rejects non-JSON values (functions,
+  `Date`, `Map`, `Set`, `NaN`, cycles) with `invalid_input` or `invalid_tool_result` rather than silently coercing them
+  like `JSON.stringify`. Nested Tool calls link to their parent Invocation; an open code-performed Invocation holds no
+  Fan-out Limit slot so its children never deadlock behind it. Throws become `coral.ToolError` (`tool_failed`), while
+  nested `ToolError`s keep their own code.
+- **Private Tool policy.** Each Principal sees only their own Private Tools. A Workspace Owner can disable the Private
+  Provider or set exact rules on their own and Agents' Private Tools (never Members' Private Tools, which Owners cannot
+  read). In Programs, `getPolicy` reads exact rules across Provider Tools, Built-in Tools, Shared Tools and the
+  caller's own Private Tools (including an invoking Agent's own); `updatePolicy` is Workspace Owner-only and excludes
+  Built-in Tools (so a Program cannot weaken Workspace-admin approvals) and Agents' Private Tools (which Owners manage
+  in Reef).
+- **Owner-only Shared Tool publishing with immutable revisions.** Only a Workspace Owner publishes a Shared Tool (from
+  their own or an Agent's Private Tool, never a Member's), in Reef, submitting the exact reviewed source/description
+  and expected current revision. Each publish creates an immutable numbered revision; Runs pin the current revision at
+  admission. Shared Tools run under the caller's authority, policy, Provider Accounts and `coral.private` namespace. The
+  author is attribution only; removal is refused while another current Shared Tool calls it.
+- **Built-in authoring verbs.** Private Tool authoring uses `coral.addCustomTool`, `coral.updateCustomTool` and
+  `coral.removeCustomTool` ([ADR 0031](0031-agents-save-functions-inside-programs.md)), with an optional default Tool
+  Access State (`enabled` by default, overridable by Owner rules).
 
 ## Considered options
 
-- **A Workspace library of shared functions at `coral.library`, with private functions unchanged.** It would ship
-  faster, but it kept two contracts and two governance models. Sharing a function would also have changed how callers
-  call it.
-- **Shared functions as Tools, and private functions as plain linked functions.** We measured the cost first. A plain
-  linked function can be synchronous, aliased or passed as a callback, so it has no single call boundary to record. The
-  product owner chose consistency, so policy and grants apply to every tool.
-- **Shared Tools inside the Built-in Provider.** Coral replaces that catalog on every boot, and nobody may reconfigure
-  it. Owner-published Tools would have given one catalog two writers.
-- **`coral.tools` or `coral.library` as the shared root, `coral.mine` and `coral.ours`, or renaming `coral.providers`.**
-  `private` and `shared` name the scope, which is how people describe the act of sharing.
-- **Positional parameters, as Saved Functions took.** They kept every existing Saved Function working, but a tool
-  would take a different argument shape from a Provider Tool. Its Invocation would record an array, and its field
-  paths would need a root of their own.
-- **Copying as `JSON.stringify` does.** It needs no new code and matches what an isolated tool would receive, but it
-  loses data silently: a `Map` arrives as `{}`, a function disappears and `NaN` becomes `null`. A refusal that names
-  the field is cheaper for an agent to fix than wrong output it never notices.
-- **Permanent aliases for the old roots, or refusals that name the new path.** Either is code that Coral keeps for
-  names no Program should still use.
-- **Banning some calls from Shared Tool bodies:** the authoring Tools, Owner-only Built-ins, Private Tools, `globalThis`
-  and computed paths. Every call inside a Shared Tool already runs under the caller's authority and policy, and only
-  Owners publish. A ban would surprise authors and add no protection that policy does not already give.
-- **Members publishing, or a proposal queue, in v1.** Owner-only publishing adds no new trust relationship, and
-  loosening it later is additive.
+- **Keeping Private Tools as plain linked functions while making only Shared Tools Invocations.** Rejected: plain
+  functions can be synchronous or take callbacks, creating two contracts so sharing a function breaks callers and blocks
+  uniform policy and future Function Grants.
+- **Placing Shared Tools in the Built-in Provider.** Rejected: Coral replaces the Built-in Provider catalog on every
+  boot ([ADR 0021](0021-admin-operations-as-a-built-in-provider.md)).
+- **Positional parameters or silent `JSON.stringify` coercion.** Rejected: diverges from Provider Tool argument shapes,
+  and silent loss (`Map` -> `{}`, `NaN` -> `null`) causes subtle bugs that explicit refusals avoid.
+- **Banning Built-in or Private calls inside Shared Tool bodies.** Rejected: Shared Tools already run under the
+  caller's authority and policy, and only Owners publish them.
+- **Member publishing or a proposal queue.** Rejected initially: Owner-only publishing adds no new trust boundary and
+  can be relaxed additively later.
 
 ## Consequences
 
-- **Every Private Tool call is asynchronous, and its arguments and results are copied as data.** We checked 232
-  distinct Saved Function sources from local development and evaluation databases: all are already asynchronous, none
-  takes a callback or returns a function, a class instance or a `Date`, and one references another function. An
-  `undefined` array element now arrives as `null`. A caller now catches a `ToolError`, not the original error object.
-- **A Saved Function with positional parameters stops working.** Admission refuses a Program that links one, naming
-  the tool, until its author saves it again with one object parameter. A Shared Tool revision published that way
-  needs a new revision. A caller that passed a `Date` or a `Map` now converts it first, for example with
-  `toISOString()` or `Object.fromEntries()`.
-- **A Tool Invocation can perform no dispatch and have children.** This needs:
-  - a parent link in the Invocation schema;
-  - a call that resolves when it is permitted, then completes when its body ends;
-  - an outer call that does not hold a Fan-out Limit slot while its children wait for one;
-  - Run Executor messages that permit and complete a code-performed call.
-
-  Add these messages to the Run stream design before it ships.
-- **Run history grows.** Every Private Tool call is now a recorded Invocation, including calls in loops.
-- **Saved Function rows become Private Tools of the Private Provider.** Sources that still name `coral.functions` or
-  `coral.workspace` fail at their next admission, like any path that names no Tool.
-- **Block keeps its meaning until grants ship.** When grants ship, Reef's wording for `disabled` must change in the
-  same release. It will mean "blocked for direct calls".
-- This ADR amends [ADR 0020](0020-saved-functions-are-typed-from-the-callers-declarations.md) (the roots that
-  typing reads), [ADR 0026](0026-agents-discover-tools-inside-programs.md) (`coral.search`) and
-  [ADR 0031](0031-agents-save-functions-inside-programs.md) (the authoring Tools and their names).
+- Every Private and Shared Tool call—including calls inside loops—is recorded as a Tool Invocation in Run history.
+- Future Function Grants build directly on this contract (data-only boundary, parent-Invocation attribution, pinned
+  revisions).

@@ -1,4 +1,4 @@
-//! A Run stream's loop under uncertain commits (ADR 0018, slice 3): a
+//! A Run stream's loop under uncertain commits (ADR 0027): a
 //! commit the database does not answer is resolved by a reread and
 //! recommitted as built when it did not land; a definite rejection and a
 //! corrupt ledger stop the loop loudly.
