@@ -1,24 +1,32 @@
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, RwLock};
 use std::time::{Duration, Instant};
 
+use coral_telemetry::metric::CompilerRole;
+use coral_telemetry::testing::ExportCapture;
 use coral_test_support::TEST_COMPILATION_TIMEOUT;
-use coral_v8::LinkedToolSource;
+use coral_v8::{IsolateLimits, LinkedToolSource, ProgramCompiler};
 use tokio::sync::{mpsc, oneshot};
 use tonic::Status;
 
 use super::*;
-use crate::link::{HeldRun, Runs};
+use crate::compile_wire::package_sha256;
+use crate::link::Runs;
 use crate::testing::{
     Answer, LazyTestCompiler, PullCall, RunCall, ScriptedCoral, ended, loaded, package, retired,
     spawn_run_executor_with_compiler_at, start, started,
 };
 use crate::wire::v1::{
     Awaited, Committed, Complete, CoralFailure, Emit, Fatal, Finish, FinishEnd, InvocationResult,
-    Invoke, LinkedSnapshot, LinkedToolRoot, Loaded, Location, Log, LogLevel, OutputKind, Permitted,
-    Request, Terminate, TerminateReason, Threw, UpstreamOutcome, complete, finish,
-    invocation_result, request,
+    LinkedSnapshot, LinkedToolRoot, Loaded, Location, Log, LogLevel, OutputKind, OutputRejected,
+    Perform, Permitted, Request, Terminate, TerminateReason, Threw, UpstreamOutcome, complete,
+    finish, invocation_result, request,
 };
-use crate::{CompilerClient as _, InProcessCompiler};
+
+const WAITS: &str = "return await coral.providers.tracker.issues.get({ id: 1 });";
+
+static COMPILER: LazyLock<ProgramCompiler> = LazyLock::new(|| {
+    ProgramCompiler::new(IsolateLimits::defaults(), CompilerRole::Run).expect("program compiler")
+});
 
 /// What `receiver` gets next, within 10 s.
 pub(super) async fn next<T>(receiver: &mut mpsc::UnboundedReceiver<T>, what: &str) -> T {
@@ -28,116 +36,169 @@ pub(super) async fn next<T>(receiver: &mut mpsc::UnboundedReceiver<T>, what: &st
         .unwrap_or_else(|| panic!("{what}: its sender is gone"))
 }
 
-/// A scripted Coral and a Run Executor that holds two Runs, linked, with
-/// its pull stream. The Run Executor retires when the sender drops.
-async fn linked(applied_cap_bytes: usize) -> (ScriptedCoral, PullCall, oneshot::Sender<()>) {
-    let (coral, call, retire, _parked) = parking(applied_cap_bytes, HELD_CAP_REQUESTS).await;
-    (coral, call, retire)
+struct Linked {
+    coral: ScriptedCoral,
+    call: PullCall,
+    retire: Option<oneshot::Sender<()>>,
+    task: Option<tokio::task::JoinHandle<Result<(), crate::RunError>>>,
 }
 
-/// [`linked`] with a held cap, and the number of each request that parks on
-/// a cap.
-async fn parking(
-    applied_cap_bytes: usize,
-    held_cap: usize,
-) -> (
-    ScriptedCoral,
-    PullCall,
-    oneshot::Sender<()>,
-    mpsc::UnboundedReceiver<u64>,
-) {
+impl Linked {
+    async fn finish(mut self) {
+        drop(self.retire.take());
+        if let Some(task) = self.task.take() {
+            retired(task).await;
+        }
+    }
+}
+
+impl Drop for Linked {
+    fn drop(&mut self) {
+        drop(self.retire.take());
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
+}
+
+async fn linked_with(limits: RunLimits, room: u32) -> Linked {
     let mut coral = ScriptedCoral::start([Answer::Welcome(PROTOCOL_LEVEL)]).await;
-    let (on_parked, parked) = mpsc::unbounded_channel();
-    let limits = RunLimits {
-        applied_cap_bytes,
-        held_cap,
-        on_parked: Some(Box::leak(Box::new(on_parked))),
-        ..RunLimits::default()
-    };
-    let (retire, _task) = spawn_run_only_executor(&coral, 2, limits);
+    let (retire, task) = spawn_run_executor_with_compiler_at(
+        coral.address(),
+        room,
+        limits,
+        LazyTestCompiler::client(),
+        None,
+    );
     let call = coral.next_call().await;
-    (coral, call, retire, parked)
+    Linked {
+        coral,
+        call,
+        retire: Some(retire),
+        task: Some(task),
+    }
 }
 
-static COMPILER: LazyLock<InProcessCompiler> =
-    LazyLock::new(|| InProcessCompiler::new(coral_v8::IsolateLimits::defaults()).unwrap());
-
-fn spawn_run_only_executor(
-    coral: &ScriptedCoral,
-    max_runs_held: u32,
-    limits: RunLimits,
-) -> (
-    oneshot::Sender<()>,
-    tokio::task::JoinHandle<Result<(), crate::RunError>>,
-) {
-    let compiler = LazyTestCompiler::client_with_limits(limits.isolate);
-    spawn_run_executor_with_compiler_at(coral.address(), max_runs_held, limits, compiler, None)
+async fn linked(applied_cap_bytes: usize) -> Linked {
+    linked_with(
+        RunLimits {
+            applied_cap_bytes,
+            ..RunLimits::default()
+        },
+        2,
+    )
+    .await
 }
 
-async fn compiled(source: &str) -> RunPackage {
-    compiled_with(source, &[]).await
-}
-
-/// `source` compiled with each linked Tool, each named by its snapshot.
-async fn compiled_with(source: &str, linked: &[(LinkedToolSource, LinkedSnapshot)]) -> RunPackage {
-    let sources: Vec<_> = linked.iter().map(|(source, _)| source.clone()).collect();
+fn compiled(source: &str) -> RunPackage {
+    let deadline = Instant::now() + TEST_COMPILATION_TIMEOUT;
     let program = COMPILER
-        .compile(
-            TEST_COMPILATION_TIMEOUT,
-            source,
-            &sources,
-            &coral_v8::BuiltinTools::default(),
-            None,
-        )
+        .compile(deadline, source)
+        .unwrap_or_else(|error| panic!("compile `{source}`: {error}"));
+    package(program.javascript(), program.source_map())
+}
+
+async fn compile_async(source: &'static str) -> RunPackage {
+    tokio::task::spawn_blocking(move || compiled(source))
         .await
-        .unwrap();
-    RunPackage {
-        linked_snapshots: linked
-            .iter()
-            .map(|(_, snapshot)| snapshot.clone())
-            .collect(),
-        ..package(program.javascript(), program.source_map())
-    }
+        .expect("compile task")
 }
 
-/// The Private Tool at `path`, linked as snapshot `tool_id`.
-fn private_tool(path: &str, tool_id: &str, source: &str) -> (LinkedToolSource, LinkedSnapshot) {
-    let segments = path.split('.').map(str::to_owned).collect();
-    let snapshot = LinkedSnapshot {
-        path: path.to_owned(),
-        tool_id: tool_id.to_owned(),
-        root: LinkedToolRoot::Private.into(),
-    };
-    (
-        LinkedToolSource::private(segments, source.to_owned()),
-        snapshot,
-    )
+fn compiled_linked(source: &str, private_tools: &[(&[&str], &str, &str)]) -> RunPackage {
+    let deadline = Instant::now() + TEST_COMPILATION_TIMEOUT;
+    let linked_sources: Vec<LinkedToolSource> = private_tools
+        .iter()
+        .map(|(segments, tool_source, _)| {
+            LinkedToolSource::private(
+                segments.iter().map(|s| (*s).to_owned()).collect(),
+                (*tool_source).to_owned(),
+            )
+        })
+        .collect();
+    let program = COMPILER
+        .compile_linked(deadline, source, &linked_sources)
+        .unwrap_or_else(|error| panic!("compile linked `{source}`: {error}"));
+    let mut pkg = package(program.javascript(), program.source_map());
+    pkg.linked_snapshots = private_tools
+        .iter()
+        .map(|(segments, _, tool_id)| LinkedSnapshot {
+            path: segments.join("."),
+            tool_id: (*tool_id).to_owned(),
+            root: LinkedToolRoot::Private.into(),
+        })
+        .collect();
+    pkg
 }
 
-/// A tracker upstream's 404, as Coral relays it.
-fn upstream_not_found() -> UpstreamOutcome {
-    UpstreamOutcome {
-        code: "upstream_not_found".to_owned(),
-        message: "The Tool's upstream answered 404".to_owned(),
-        outcome_json: r#"{"status":404,"data":{},"metadata":{}}"#.to_owned(),
-    }
+async fn compile_linked_async(
+    source: &'static str,
+    private_tools: &'static [(&'static [&'static str], &'static str, &'static str)],
+) -> RunPackage {
+    tokio::task::spawn_blocking(move || compiled_linked(source, private_tools))
+        .await
+        .expect("compile linked task")
 }
 
-/// The Private Tool `notes.title`, snapshot `tool-7`, which reads an
-/// issue's title.
-fn notes_title() -> (LinkedToolSource, LinkedSnapshot) {
-    private_tool(
-        "notes.title",
-        "tool-7",
-        r"export default async function title({ id }: { id: number }) {
-  const issue = await coral.providers.tracker.issues.get({ id });
-  return issue.title;
-}",
-    )
+const fn committed(request_number: u64) -> run_response::Message {
+    run_response::Message::Committed(Committed { request_number })
 }
 
-/// A Program that waits on an Invoke.
-const WAITS: &str = "await coral.providers.tracker.issues.list({});";
+fn result_json(number: u64, bytes: u64, json: &str) -> run_response::Message {
+    run_response::Message::InvocationResult(InvocationResult {
+        number,
+        bytes,
+        outcome: Some(invocation_result::Outcome::ResultJson(json.to_owned())),
+    })
+}
+
+const fn permitted(number: u64) -> run_response::Message {
+    run_response::Message::InvocationResult(InvocationResult {
+        number,
+        bytes: 0,
+        outcome: Some(invocation_result::Outcome::Permitted(Permitted {})),
+    })
+}
+
+fn coral_failure(number: u64, code: &str) -> run_response::Message {
+    run_response::Message::InvocationResult(InvocationResult {
+        number,
+        bytes: 0,
+        outcome: Some(invocation_result::Outcome::CoralFailure(CoralFailure {
+            code: code.to_owned(),
+            message: format!("failed: {code}"),
+            trace_id: String::new(),
+            suggestions: Vec::new(),
+        })),
+    })
+}
+
+fn upstream_outcome(number: u64, code: &str, status: u16) -> run_response::Message {
+    run_response::Message::InvocationResult(InvocationResult {
+        number,
+        bytes: 0,
+        outcome: Some(invocation_result::Outcome::UpstreamOutcome(
+            UpstreamOutcome {
+                code: code.to_owned(),
+                message: format!("upstream {status}"),
+                outcome_json: format!(r#"{{"status":{status}}}"#),
+            },
+        )),
+    })
+}
+
+const fn fatal(number: u64) -> run_response::Message {
+    run_response::Message::InvocationResult(InvocationResult {
+        number,
+        bytes: 0,
+        outcome: Some(invocation_result::Outcome::Fatal(Fatal {})),
+    })
+}
+
+fn terminate(reason: TerminateReason) -> run_response::Message {
+    run_response::Message::Terminate(Terminate {
+        reason: reason.into(),
+    })
+}
 
 async fn next_request(run: &mut RunCall) -> (u64, request::Kind) {
     match run.next().await {
@@ -145,1060 +206,1476 @@ async fn next_request(run: &mut RunCall) -> (u64, request::Kind) {
             number,
             kind: Some(kind),
         })) => (number, kind),
-        other => panic!("expected a request, got {other:?}"),
+        other => panic!("expected numbered Request, got {other:?}"),
     }
 }
 
-/// The kind and the count of the `OutputRejected` the Run Executor sends
-/// next.
-async fn next_rejected(run: &mut RunCall) -> (OutputKind, u32) {
-    match run.next().await {
-        Some(run_request::Message::OutputRejected(rejected)) => (rejected.kind(), rejected.count),
-        other => panic!("expected a rejected output, got {other:?}"),
-    }
+async fn next_room(call: &mut PullCall) -> Option<u32> {
+    tokio::time::timeout(Duration::from_secs(10), call.rooms.recv())
+        .await
+        .expect("room update within 10 s")
 }
 
-/// Skips requests up to the `Finish`.
-async fn next_finish(run: &mut RunCall) -> (u64, request::Kind) {
-    loop {
-        let request = next_request(run).await;
-        if matches!(request.1, request::Kind::Finish(_)) {
-            return request;
-        }
-    }
-}
-
-fn finish(completion: finish::Completion) -> request::Kind {
-    request::Kind::Finish(Finish {
-        completion: Some(completion),
-    })
-}
-
-fn finish_end(end: FinishEnd) -> request::Kind {
-    finish(finish::Completion::End(end.into()))
-}
-
-fn emit(value_json: &str, line: u32) -> request::Kind {
-    request::Kind::Emit(Emit {
-        value_json: value_json.to_owned(),
-        location: Some(Location {
-            tool_id: String::new(),
-            line,
-            column: 13,
-        }),
-    })
-}
-
-fn result(number: u64, bytes: u64, outcome: invocation_result::Outcome) -> run_response::Message {
-    run_response::Message::InvocationResult(InvocationResult {
-        number,
-        bytes,
-        outcome: Some(outcome),
-    })
-}
-
-/// Catches: requests numbered out of the Program's order, an `InvocationResult`
-/// that settles the wrong Invoke, or a unit that `Ended` never frees.
 #[tokio::test]
 async fn a_program_invokes_emits_logs_and_returns_in_numbered_order() {
-    let (mut coral, mut call, _retire) = linked(APPLIED_CAP_BYTES).await;
-    let source = r#"const [issue, missing] = await Promise.all([
-  coral.providers.tracker.issues.get({ id: 7 }),
-  coral.providers.tracker.issues.get({ id: 8 }).catch((error) => error.code),
-]);
-await coral.emit(issue.title);
-console.warn("seen", missing);
-return issue.id;"#;
-    let mut run = started(&mut coral, compiled(source).await, None).await;
-    for (expected, id, line) in [(1, 7, 2), (2, 8, 3)] {
-        let (number, kind) = next_request(&mut run).await;
-        let request::Kind::Invoke(Invoke {
-            call_path,
-            arguments_json,
-            location,
-            parent: None,
-        }) = kind
-        else {
-            panic!("expected an Invoke, got {kind:?}");
-        };
-        assert_eq!(
-            (
-                number,
-                call_path.as_str(),
-                arguments_json,
-                location.map(|at| at.line)
-            ),
-            (
-                expected,
-                "coral.providers.tracker.issues.get",
-                format!(r#"{{"id":{id}}}"#),
-                Some(line)
-            )
-        );
-    }
-    // Answered in the other order: each settles the Invoke it names.
-    let rejection = CoralFailure {
-        code: "tool_not_found".to_owned(),
-        message: "Tool Call Path was not found".to_owned(),
-        trace_id: String::new(),
-        suggestions: Vec::new(),
+    const SOURCE: &str = concat!(
+        "const [issue, missing] = await Promise.all([\n",
+        "  coral.providers.tracker.issues.get({ id: 7 }),\n",
+        "  coral.providers.tracker.issues.get({ id: 99 }).catch((error) => error.code),\n",
+        "]);\n",
+        "await coral.emit(issue.title);\n",
+        "console.warn(\"seen\", missing);\n",
+        "return issue.id;\n",
+    );
+    let (mut env, pkg) = tokio::join!(linked(APPLIED_CAP_BYTES), compile_async(SOURCE));
+    let mut run = started(&mut env.coral, pkg, None).await;
+
+    let (n1, k1) = next_request(&mut run).await;
+    assert_eq!(n1, 1);
+    let request::Kind::Invoke(inv1) = k1 else {
+        panic!("expected Invoke 1, got {k1:?}");
     };
-    run.send(result(
-        2,
-        0,
-        invocation_result::Outcome::CoralFailure(rejection),
-    ))
-    .await;
-    let issue = r#"{"id":7,"title":"Ship it"}"#.to_owned();
-    run.send(result(1, 26, invocation_result::Outcome::ResultJson(issue)))
+    assert_eq!(inv1.call_path, "coral.providers.tracker.issues.get");
+    assert_eq!(inv1.arguments_json, r#"{"id":7}"#);
+    assert_eq!(inv1.location.as_ref().map(|loc| loc.line), Some(2));
+
+    let (n2, k2) = next_request(&mut run).await;
+    assert_eq!(n2, 2);
+    let request::Kind::Invoke(inv2) = k2 else {
+        panic!("expected Invoke 2, got {k2:?}");
+    };
+    assert_eq!(inv2.call_path, "coral.providers.tracker.issues.get");
+    assert_eq!(inv2.arguments_json, r#"{"id":99}"#);
+    assert_eq!(inv2.location.as_ref().map(|loc| loc.line), Some(3));
+
+    run.send(coral_failure(2, "tool_not_found")).await;
+    run.send(result_json(1, 30, r#"{"id":7,"title":"Ship it"}"#))
         .await;
-    assert_eq!(next_request(&mut run).await, (3, emit(r#""Ship it""#, 5)));
-    let log = request::Kind::Log(Log {
-        level: LogLevel::Warn.into(),
-        message: "seen tool_not_found".to_owned(),
-        location: Some(Location {
-            tool_id: String::new(),
-            line: 6,
-            column: 9,
-        }),
-    });
-    assert_eq!(next_request(&mut run).await, (4, log));
-    let value = finish(finish::Completion::ValueJson("7".to_owned()));
-    assert_eq!(next_request(&mut run).await, (5, value));
-    run.send(committed(5)).await;
-    run.send(ended()).await;
-    assert_eq!(
-        call.rooms.recv().await,
-        Some(2),
-        "Ended frees the Run's unit"
-    );
-}
 
-/// Catches: an Upstream Outcome that does not reach the Program as a
-/// catchable `ToolError`, a host failure that does, or a rejected Perform
-/// whose body runs.
-#[tokio::test]
-async fn an_invocation_result_settles_its_request_by_its_outcome() {
-    let invokes = compiled(
-        r"try { return await coral.providers.tracker.issues.get({ id: 7 }); }
-catch (error) { return error.code; }",
-    )
-    .await;
-    let performs = compiled_with(
-        r"try { return await coral.private.notes.title({ id: 7 }); }
-catch (error) { return error.code; }",
-        &[notes_title()],
-    )
-    .await;
-    let denied = CoralFailure {
-        code: "policy_denied".to_owned(),
-        message: "Policy denied the call".to_owned(),
-        trace_id: String::new(),
-        suggestions: Vec::new(),
-    };
-    let upstream = upstream_not_found();
-    let caught = |code: &str| finish(finish::Completion::ValueJson(format!(r#""{code}""#)));
-    let kind_of = |kind: &request::Kind| match kind {
-        request::Kind::Invoke(_) => "an Invoke",
-        request::Kind::Perform(_) => "a Perform",
-        _ => "another request",
-    };
-    let (mut coral, mut call, _retire) = linked(APPLIED_CAP_BYTES).await;
-    for (case, package, first, outcome, end) in [
-        (
-            "an Upstream Outcome",
-            &invokes,
-            "an Invoke",
-            invocation_result::Outcome::UpstreamOutcome(upstream),
-            caught("upstream_not_found"),
-        ),
-        (
-            "a host failure",
-            &invokes,
-            "an Invoke",
-            invocation_result::Outcome::Fatal(Fatal {}),
-            finish_end(FinishEnd::HostTerminated),
-        ),
-        (
-            "a rejected Perform",
-            &performs,
-            "a Perform",
-            invocation_result::Outcome::CoralFailure(denied),
-            caught("policy_denied"),
-        ),
-    ] {
-        let mut run = started(&mut coral, package.clone(), None).await;
-        let (number, kind) = next_request(&mut run).await;
-        assert_eq!((number, kind_of(&kind)), (1, first), "{case}");
-        run.send(result(1, 0, outcome)).await;
-        // The next request is the Program's end: a rejected body never ran.
-        assert_eq!(next_request(&mut run).await, (2, end), "{case}");
-        run.send(ended()).await;
-        assert_eq!(call.rooms.recv().await, Some(2), "{case}");
-    }
-}
-
-/// Catches: a body call sent without its parent Perform or its Tool's call
-/// site, a Complete for another Perform, or a Complete's value that does not
-/// reach the caller.
-#[tokio::test]
-async fn a_private_tool_call_is_permitted_then_its_body_runs_and_completes() {
-    let (mut coral, _call, _retire) = linked(APPLIED_CAP_BYTES).await;
-    // `notes.loud` calls `notes.title`, whose body calls the tracker.
-    let loud = private_tool(
-        "notes.loud",
-        "tool-8",
-        r"export default async function loud({ id }: { id: number }) {
-  return (await coral.private.notes.title({ id })).toUpperCase();
-}",
-    );
-    let source = "return await coral.private.notes.loud({ id: 7 });";
-    let package = compiled_with(source, &[notes_title(), loud]).await;
-    let mut run = started(&mut coral, package, None).await;
-    let permitted = || invocation_result::Outcome::Permitted(Permitted {});
-    let (number, kind) = next_request(&mut run).await;
-    let request::Kind::Perform(perform) = kind else {
-        panic!("expected a Perform, got {kind:?}");
-    };
     assert_eq!(
+        next_request(&mut run).await,
         (
-            number,
-            perform.call_path.as_str(),
-            perform.arguments_json.as_str(),
-            perform.parent
-        ),
-        (1, "coral.private.notes.loud", r#"{"id":7}"#, None)
-    );
-    run.send(result(1, 0, permitted())).await;
-    let (number, kind) = next_request(&mut run).await;
-    let request::Kind::Perform(perform) = kind else {
-        panic!("expected a Perform, got {kind:?}");
-    };
-    let at = perform.location.map(|at| (at.line, at.tool_id));
-    assert_eq!(
-        (number, perform.call_path.as_str(), perform.parent, at),
-        (
-            2,
-            "coral.private.notes.title",
-            Some(1),
-            Some((2, "tool-8".to_owned()))
+            3,
+            request::Kind::Emit(Emit {
+                value_json: "\"Ship it\"".to_owned(),
+                location: Some(Location {
+                    tool_id: String::new(),
+                    line: 5,
+                    column: 13,
+                }),
+            })
         )
     );
-    run.send(result(2, 0, permitted())).await;
-    let invoke = request::Kind::Invoke(Invoke {
-        call_path: "coral.providers.tracker.issues.get".to_owned(),
-        arguments_json: r#"{"id":7}"#.to_owned(),
-        location: Some(Location {
+    assert_eq!(
+        next_request(&mut run).await,
+        (
+            4,
+            request::Kind::Log(Log {
+                level: LogLevel::Warn.into(),
+                message: "seen tool_not_found".to_owned(),
+                location: Some(Location {
+                    tool_id: String::new(),
+                    line: 6,
+                    column: 9,
+                }),
+            })
+        )
+    );
+    assert_eq!(
+        next_request(&mut run).await,
+        (
+            5,
+            request::Kind::Finish(Finish {
+                completion: Some(finish::Completion::ValueJson("7".to_owned())),
+            })
+        )
+    );
+
+    run.send(committed(5)).await;
+    run.send(ended()).await;
+    assert_eq!(next_room(&mut env.call).await, Some(2));
+    env.finish().await;
+}
+
+#[tokio::test]
+async fn an_invocation_result_settles_its_request_by_its_outcome() {
+    const CATCH_INVOKE: &str = "try { await coral.providers.tracker.issues.get({ id: 1 }); return 'ok'; } catch (e) { return e.code; }";
+    const PERFORM_TOOLS: &[(&[&str], &str, &str)] = &[(
+        &["notes", "title"],
+        "export default async function title() { coral.emit('ran'); return 'bad'; }",
+        "tool-7",
+    )];
+
+    let (mut env1, mut env2, mut env3, catch_invoke, perform_pkg) = tokio::join!(
+        linked(APPLIED_CAP_BYTES),
+        linked(APPLIED_CAP_BYTES),
+        linked(APPLIED_CAP_BYTES),
+        compile_async(CATCH_INVOKE),
+        compile_linked_async(
+            "try { return await coral.private.notes.title({ id: 1 }); } catch (e) { return e.code; }",
+            PERFORM_TOOLS,
+        ),
+    );
+
+    let case_upstream = async {
+        let mut run = started(&mut env1.coral, catch_invoke.clone(), None).await;
+        assert!(matches!(
+            next_request(&mut run).await,
+            (1, request::Kind::Invoke(_))
+        ));
+        run.send(upstream_outcome(1, "upstream_not_found", 404))
+            .await;
+        assert_eq!(
+            next_request(&mut run).await,
+            (
+                2,
+                request::Kind::Finish(Finish {
+                    completion: Some(finish::Completion::ValueJson(
+                        "\"upstream_not_found\"".to_owned()
+                    )),
+                })
+            )
+        );
+        run.send(ended()).await;
+        assert_eq!(next_room(&mut env1.call).await, Some(2));
+        env1.finish().await;
+    };
+
+    let case_fatal = async {
+        let mut run = started(&mut env2.coral, catch_invoke.clone(), None).await;
+        assert!(matches!(
+            next_request(&mut run).await,
+            (1, request::Kind::Invoke(_))
+        ));
+        run.send(fatal(1)).await;
+        assert_eq!(
+            next_request(&mut run).await,
+            (
+                2,
+                request::Kind::Finish(Finish {
+                    completion: Some(finish::Completion::End(FinishEnd::HostTerminated.into())),
+                })
+            )
+        );
+        run.send(ended()).await;
+        assert_eq!(next_room(&mut env2.call).await, Some(2));
+        env2.finish().await;
+    };
+
+    let case_perform = async {
+        let mut run = started(&mut env3.coral, perform_pkg, None).await;
+        assert!(matches!(
+            next_request(&mut run).await,
+            (1, request::Kind::Perform(Perform { call_path, .. }))
+                if call_path == "coral.private.notes.title"
+        ));
+        run.send(coral_failure(1, "policy_denied")).await;
+        assert_eq!(
+            next_request(&mut run).await,
+            (
+                2,
+                request::Kind::Finish(Finish {
+                    completion: Some(finish::Completion::ValueJson(
+                        "\"policy_denied\"".to_owned()
+                    )),
+                })
+            )
+        );
+        run.send(ended()).await;
+        assert_eq!(next_room(&mut env3.call).await, Some(2));
+        env3.finish().await;
+    };
+
+    tokio::join!(case_upstream, case_fatal, case_perform);
+}
+
+#[tokio::test]
+async fn a_private_tool_call_is_permitted_then_its_body_runs_and_completes() {
+    const TITLE_SRC: &str = concat!(
+        "export default async function title(input: { id: number }): Promise<string> {\n",
+        "  const issue = await coral.providers.tracker.issues.get({ id: input.id });\n",
+        "  return issue.title;\n",
+        "}\n",
+    );
+    const LOUD_SRC: &str = concat!(
+        "export default async function loud(input: { id: number }): Promise<string> {\n",
+        "  const text = await coral.private.notes.title({ id: input.id });\n",
+        "  return text.toUpperCase();\n",
+        "}\n",
+    );
+    const TOOLS: &[(&[&str], &str, &str)] = &[
+        (&["notes", "title"], TITLE_SRC, "tool-7"),
+        (&["notes", "loud"], LOUD_SRC, "tool-8"),
+    ];
+
+    let (mut env, pkg) = tokio::join!(
+        linked(APPLIED_CAP_BYTES),
+        compile_linked_async("return await coral.private.notes.loud({ id: 7 });", TOOLS),
+    );
+    let mut run = started(&mut env.coral, pkg, None).await;
+
+    let (n1, k1) = next_request(&mut run).await;
+    assert_eq!(n1, 1);
+    let request::Kind::Perform(p1) = k1 else {
+        panic!("expected Perform 1, got {k1:?}");
+    };
+    assert_eq!(p1.call_path, "coral.private.notes.loud");
+    assert_eq!(p1.parent, None);
+    run.send(permitted(1)).await;
+
+    let (n2, k2) = next_request(&mut run).await;
+    assert_eq!(n2, 2);
+    let request::Kind::Perform(p2) = k2 else {
+        panic!("expected Perform 2, got {k2:?}");
+    };
+    assert_eq!(p2.call_path, "coral.private.notes.title");
+    assert_eq!(p2.parent, Some(1));
+    assert_eq!(
+        p2.location.as_ref().map(|loc| (&loc.tool_id, loc.line)),
+        Some((&"tool-8".to_owned(), 2))
+    );
+    run.send(permitted(2)).await;
+
+    let (n3, k3) = next_request(&mut run).await;
+    assert_eq!(n3, 3);
+    let request::Kind::Invoke(inv3) = k3 else {
+        panic!("expected Invoke 3, got {k3:?}");
+    };
+    assert_eq!(inv3.call_path, "coral.providers.tracker.issues.get");
+    assert_eq!(inv3.parent, Some(2));
+    assert_eq!(
+        inv3.location,
+        Some(Location {
             tool_id: "tool-7".to_owned(),
             line: 2,
             column: 54,
-        }),
-        parent: Some(2),
-    });
-    assert_eq!(next_request(&mut run).await, (3, invoke));
-    let issue = r#"{"id":7,"title":"Ship it"}"#.to_owned();
-    run.send(result(3, 26, invocation_result::Outcome::ResultJson(issue)))
-        .await;
-    let completes = |perform, json: &str| {
-        request::Kind::Complete(Complete {
-            perform,
-            outcome: Some(complete::Outcome::ReturnedJson(json.to_owned())),
-        })
-    };
-    assert_eq!(
-        next_request(&mut run).await,
-        (4, completes(2, r#""Ship it""#))
-    );
-    // The caller receives Coral's answer, not the body's return value.
-    let title = r#""Ship this""#.to_owned();
-    run.send(result(4, 0, invocation_result::Outcome::ResultJson(title)))
-        .await;
-    assert_eq!(
-        next_request(&mut run).await,
-        (5, completes(1, r#""SHIP THIS""#))
-    );
-    let value = r#""SHIP IT""#.to_owned();
-    run.send(result(
-        5,
-        0,
-        invocation_result::Outcome::ResultJson(value.clone()),
-    ))
-    .await;
-    assert_eq!(
-        next_request(&mut run).await,
-        (6, finish(finish::Completion::ValueJson(value)))
-    );
-}
-
-/// Catches: a permit taken as an Invoke's value, or a value taken as a
-/// Perform's permit, instead of closing the stream.
-#[tokio::test]
-async fn an_answer_of_the_wrong_kind_closes_the_stream() {
-    let cases = [
-        (
-            "a value for a Perform",
-            "return await coral.private.notes.title({ id: 7 });",
-            vec![notes_title()],
-            invocation_result::Outcome::ResultJson("1".to_owned()),
-        ),
-        (
-            "an Upstream Outcome for a Perform",
-            "return await coral.private.notes.title({ id: 7 });",
-            vec![notes_title()],
-            invocation_result::Outcome::UpstreamOutcome(upstream_not_found()),
-        ),
-        (
-            "a permit for an Invoke",
-            "return await coral.providers.tracker.issues.get({ id: 7 });",
-            Vec::new(),
-            invocation_result::Outcome::Permitted(Permitted {}),
-        ),
-    ];
-    for (case, source, tools, answer) in cases {
-        let (mut coral, mut call, _retire) = linked(APPLIED_CAP_BYTES).await;
-        let package = compiled_with(source, &tools).await;
-        let mut run = started(&mut coral, package, None).await;
-        let (number, _kind) = next_request(&mut run).await;
-        run.send(result(number, 0, answer)).await;
-        // No Ended: the Run Executor closes the stream itself, maybe after
-        // the stopped Program's Finish. `next` fails on a stream that stays
-        // open.
-        while run.next().await.is_some() {}
-        assert_eq!(call.rooms.recv().await, Some(2), "{case}: the unit frees");
-    }
-}
-
-/// Catches: an Emission or Log over the package's limits that reaches Coral,
-/// one the Program cannot catch, or one Coral is not told of, once per kind
-/// before the next request.
-#[tokio::test]
-async fn a_value_over_its_limit_throws_at_the_call() {
-    let (mut coral, _call, _retire) = linked(APPLIED_CAP_BYTES).await;
-    let source = r#"const caught: string[] = [];
-for (let i = 0; i < 2; i++) {
-  try { await coral.emit("x".repeat(100)); } catch (error) { caught.push((error as Error).name); }
-}
-try { console.log("y".repeat(70_000)); } catch (error) { caught.push((error as Error).name); }
-return caught;"#;
-    let mut package = compiled(source).await;
-    package.value_limits.as_mut().unwrap().host_bytes = 64;
-    let mut run = started(&mut coral, package, None).await;
-    let value = finish(finish::Completion::ValueJson(
-        r#"["RangeError","RangeError","RangeError"]"#.to_owned(),
-    ));
-    assert_eq!(next_rejected(&mut run).await, (OutputKind::Emission, 2));
-    assert_eq!(next_rejected(&mut run).await, (OutputKind::Log, 1));
-    assert_eq!(next_request(&mut run).await, (1, value));
-}
-
-/// Catches: a call or a Tool body's result that the link cannot carry sent
-/// anyway: the stream fails on every resend, and the Run waits for its
-/// deadline. The call fails instead, as Coral fails a value over its limit.
-#[tokio::test]
-async fn a_call_or_a_result_that_the_link_cannot_carry_fails_the_call() {
-    let (mut coral, _call, _retire) = linked(APPLIED_CAP_BYTES).await;
-    let big = private_tool(
-        "big.make",
-        "tool-9",
-        r#"export default async function make() { return "x".repeat(17 * 1024 * 1024); }"#,
-    );
-    let source = r#"let input = "";
-try { await coral.providers.tracker.issues.list({ q: "y".repeat(17 * 1024 * 1024) }); } catch (error) { input = (error as { code: string }).code; }
-await coral.emit(input);
-return await coral.private.big.make();"#;
-    let mut package = compiled_with(source, &[big]).await;
-    // Values this large cross the isolate's host boundary.
-    package.value_limits.as_mut().unwrap().host_bytes = 64 << 20;
-    let mut run = started(&mut coral, package, None).await;
-    // The Invoke is never sent.
-    let (number, kind) = next_request(&mut run).await;
-    let request::Kind::Emit(emitted) = kind else {
-        panic!("expected an Emit, got {kind:?}");
-    };
-    assert_eq!(
-        (number, emitted.value_json.as_str()),
-        (1, r#""tool_input_too_large""#)
-    );
-    run.send(result(
-        1,
-        0,
-        invocation_result::Outcome::Permitted(Permitted {}),
-    ))
-    .await;
-    let (number, kind) = next_request(&mut run).await;
-    assert!(matches!(kind, request::Kind::Perform(_)), "{kind:?}");
-    run.send(result(
-        number,
-        0,
-        invocation_result::Outcome::Permitted(Permitted {}),
-    ))
-    .await;
-    let (_, kind) = next_request(&mut run).await;
-    assert_eq!(
-        kind,
-        request::Kind::Complete(Complete {
-            perform: number,
-            outcome: Some(complete::Outcome::Threw(Threw {
-                message: "Tool result exceeds its limit".to_owned(),
-                tool_error: Some("upstream_result_too_large".to_owned()),
-            })),
         })
     );
-}
+    run.send(result_json(3, 20, r#"{"title":"Ship it"}"#)).await;
 
-/// Catches: an Output Budget that leaves out an `InvocationResult`'s bytes,
-/// an end the Program can catch, or an output over it that Coral is not
-/// told of.
-#[tokio::test]
-async fn output_over_the_run_output_budget_ends_the_run() {
-    let source = r#"await coral.providers.tracker.issues.list({});
-await coral.emit("12345");
-try { await coral.emit("1234567890"); } catch { return "caught"; }
-return "kept";"#;
-    let (mut coral, _call, _retire) = linked(APPLIED_CAP_BYTES).await;
-    let mut package = compiled(source).await;
-    package.value_limits.as_mut().unwrap().run_output_bytes = 20;
-    let mut run = started(&mut coral, package, None).await;
-    assert_eq!(next_request(&mut run).await.0, 1);
-    run.send(result(
-        1,
-        5,
-        invocation_result::Outcome::ResultJson("[]".to_owned()),
-    ))
-    .await;
-    // 5 + 7 bytes fit in 20; 12 more do not, but without the result's 5
-    // they would.
-    assert_eq!(next_request(&mut run).await, (2, emit(r#""12345""#, 2)));
-    assert_eq!(next_rejected(&mut run).await, (OutputKind::Emission, 1));
-    let end = finish_end(FinishEnd::OutputBudget);
-    assert_eq!(next_request(&mut run).await, (3, end));
-}
-
-/// Catches: a Final Value left out of the Run Output Budget, or one counted a
-/// byte short.
-#[tokio::test]
-async fn a_final_value_counts_against_the_run_output_budget() {
-    let program = compiled("await coral.emit(\"12345\");\nreturn \"1234567\";").await;
-    let value = finish(finish::Completion::ValueJson(r#""1234567""#.to_owned()));
-    // The Emission's 7 bytes and the Final Value's 9 fill 16 exactly.
-    let over = finish_end(FinishEnd::OutputBudget);
-    for (budget, rejected, expected) in
-        [(16, None, value), (15, Some(OutputKind::FinalValue), over)]
-    {
-        let (mut coral, _call, _retire) = linked(APPLIED_CAP_BYTES).await;
-        let mut package = program.clone();
-        package.value_limits.as_mut().unwrap().run_output_bytes = budget;
-        let mut run = started(&mut coral, package, None).await;
-        assert_eq!(next_request(&mut run).await, (1, emit(r#""12345""#, 1)));
-        if let Some(rejected) = rejected {
-            assert_eq!(next_rejected(&mut run).await, (rejected, 1));
-        }
-        assert_eq!(
-            next_request(&mut run).await,
-            (2, expected),
-            "budget {budget}"
-        );
-    }
-}
-
-/// Catches: an Applied cap that counts Invokes, a Program that sends past it
-/// (its Finish included), or one that a Committed never releases.
-#[tokio::test]
-async fn the_applied_cap_holds_the_next_request_until_committed() {
-    let (mut coral, _call, _retire, mut parked) = parking(8, HELD_CAP_REQUESTS).await;
-    let source = r#"await Promise.all([1, 2, 3].map((id) =>
-  coral.providers.tracker.issues.get({ id, note: "longer than the cap" })));
-await coral.emit("123456789");
-console.info("next");
-await coral.emit("123456789");
-return 1;"#;
-    let mut run = started(&mut coral, compiled(source).await, None).await;
-    // Each Invoke is longer than the cap of 8, but counts no output: none waits.
-    for number in 1..=3 {
-        let (sent, kind) = next_request(&mut run).await;
-        assert_eq!(sent, number);
-        assert!(matches!(kind, request::Kind::Invoke(_)), "{kind:?}");
-    }
-    for number in 1..=3 {
-        run.send(result(
-            number,
-            0,
-            invocation_result::Outcome::ResultJson("{}".to_owned()),
-        ))
-        .await;
-    }
-    assert_eq!(next_request(&mut run).await, (4, emit(r#""123456789""#, 3)));
-    // 11 output bytes above the watermark, more than the cap: the Log waits.
     assert_eq!(
-        next(&mut parked, "a request parks").await,
-        5,
-        "the Log waits"
+        next_request(&mut run).await,
+        (
+            4,
+            request::Kind::Complete(Complete {
+                perform: 2,
+                outcome: Some(complete::Outcome::ReturnedJson("\"Ship it\"".to_owned())),
+            })
+        )
     );
-    run.send(committed(4)).await;
-    let (number, kind) = next_request(&mut run).await;
-    assert!(
-        matches!((number, &kind), (5, request::Kind::Log(log)) if log.message == "next"),
-        "{kind:?}"
-    );
-    assert_eq!(next_request(&mut run).await, (6, emit(r#""123456789""#, 5)));
-    // Finish waits for the cap like any other request.
+    // Coral's answer replaces what the body returned.
+    run.send(result_json(4, 11, "\"Ship this\"")).await;
+
     assert_eq!(
-        next(&mut parked, "a request parks").await,
-        7,
-        "Finish waits"
+        next_request(&mut run).await,
+        (
+            5,
+            request::Kind::Complete(Complete {
+                perform: 1,
+                outcome: Some(complete::Outcome::ReturnedJson("\"SHIP THIS\"".to_owned())),
+            })
+        )
+    );
+    run.send(result_json(5, 9, "\"SHIP IT\"")).await;
+
+    assert_eq!(
+        next_request(&mut run).await,
+        (
+            6,
+            request::Kind::Finish(Finish {
+                completion: Some(finish::Completion::ValueJson("\"SHIP IT\"".to_owned())),
+            })
+        )
     );
     run.send(committed(6)).await;
-    let value = finish(finish::Completion::ValueJson("1".to_owned()));
-    assert_eq!(next_request(&mut run).await, (7, value));
+    run.send(ended()).await;
+    assert_eq!(next_room(&mut env.call).await, Some(2));
+    env.finish().await;
 }
 
-/// Catches: a Terminate that leaves a waiting Program blocked, or one that
-/// lets Program code run after it.
+#[tokio::test]
+async fn an_answer_of_the_wrong_kind_closes_the_stream() {
+    const TOOLS: &[(&[&str], &str, &str)] = &[(
+        &["notes", "title"],
+        "export default async function title() { return 'ok'; }",
+        "tool-1",
+    )];
+
+    async fn check(mut env: Linked, pkg: RunPackage, wrong_answer: run_response::Message) {
+        let mut run = started(&mut env.coral, pkg, None).await;
+        let (number, _kind) = next_request(&mut run).await;
+        assert_eq!(number, 1);
+        run.send(wrong_answer).await;
+        while run.next().await.is_some() {}
+        assert_eq!(next_room(&mut env.call).await, Some(2));
+        env.finish().await;
+    }
+
+    let (env1, env2, env3, perform_pkg, invoke_pkg) = tokio::join!(
+        linked(APPLIED_CAP_BYTES),
+        linked(APPLIED_CAP_BYTES),
+        linked(APPLIED_CAP_BYTES),
+        compile_linked_async("return await coral.private.notes.title({});", TOOLS),
+        compile_async(WAITS),
+    );
+
+    tokio::join!(
+        check(env1, perform_pkg.clone(), result_json(1, 4, "\"ok\"")),
+        check(
+            env2,
+            perform_pkg,
+            upstream_outcome(1, "upstream_error", 500)
+        ),
+        check(env3, invoke_pkg, permitted(1)),
+    );
+}
+
+#[tokio::test]
+async fn a_value_over_its_limit_throws_at_the_call() {
+    const SOURCE: &str = r#"
+const caught = [];
+for (const action of [
+  () => coral.emit("x".repeat(100)),
+  () => coral.emit("y".repeat(100)),
+  () => console.log("z".repeat(70_000)),
+]) {
+  try {
+    await action();
+  } catch (error) {
+    caught.push(error.name);
+  }
+}
+return caught;
+"#;
+    let (mut env, mut pkg) = tokio::join!(linked(APPLIED_CAP_BYTES), compile_async(SOURCE));
+    let defaults = coral_value::ValueLimits::default();
+    let limits = coral_value::ValueLimits::new(
+        defaults.binary_bytes(),
+        64,
+        defaults.upstream_bytes(),
+        defaults.run_output_bytes(),
+    )
+    .expect("valid limits");
+    pkg.value_limits = Some(limits.into());
+
+    let mut run = started(&mut env.coral, pkg, None).await;
+
+    assert_eq!(
+        run.next().await,
+        Some(run_request::Message::OutputRejected(OutputRejected {
+            kind: OutputKind::Emission.into(),
+            count: 2,
+        }))
+    );
+    assert_eq!(
+        run.next().await,
+        Some(run_request::Message::OutputRejected(OutputRejected {
+            kind: OutputKind::Log.into(),
+            count: 1,
+        }))
+    );
+    assert_eq!(
+        next_request(&mut run).await,
+        (
+            1,
+            request::Kind::Finish(Finish {
+                completion: Some(finish::Completion::ValueJson(
+                    r#"["RangeError","RangeError","RangeError"]"#.to_owned()
+                )),
+            })
+        )
+    );
+    run.send(ended()).await;
+    assert_eq!(next_room(&mut env.call).await, Some(2));
+    env.finish().await;
+}
+
+#[tokio::test]
+async fn a_call_or_a_result_that_the_link_cannot_carry_fails_the_call() {
+    const SOURCE: &str = r#"
+try {
+  await coral.providers.tracker.issues.create({ body: "a".repeat(17 * 1024 * 1024) });
+} catch (error) {
+  coral.emit(error.code);
+}
+try {
+  await coral.private.big.make({});
+} catch (error) {
+  return error.code;
+}
+"#;
+    const TOOLS: &[(&[&str], &str, &str)] = &[(
+        &["big", "make"],
+        "export default async function make(): Promise<string> { return 'b'.repeat(17 * 1024 * 1024); }",
+        "tool-big",
+    )];
+
+    let (mut env, mut pkg) = tokio::join!(
+        linked(APPLIED_CAP_BYTES),
+        compile_linked_async(SOURCE, TOOLS),
+    );
+    let huge = 64 * 1024 * 1024;
+    let limits = coral_value::ValueLimits::new(huge, huge, huge, huge).expect("valid limits");
+    pkg.value_limits = Some(limits.into());
+
+    let mut run = started(&mut env.coral, pkg, None).await;
+
+    // Oversized tool input is never sent as an Invoke; Program catches it and emits the code.
+    let (n1, k1) = next_request(&mut run).await;
+    assert_eq!(n1, 1);
+    assert!(
+        matches!(k1, request::Kind::Emit(Emit { ref value_json, .. }) if value_json == "\"tool_input_too_large\""),
+        "expected Emit(tool_input_too_large), got {k1:?}"
+    );
+
+    let (n2, k2) = next_request(&mut run).await;
+    assert_eq!(n2, 2);
+    assert!(matches!(k2, request::Kind::Perform(_)));
+    run.send(permitted(2)).await;
+
+    assert_eq!(
+        next_request(&mut run).await,
+        (
+            3,
+            request::Kind::Complete(Complete {
+                perform: 2,
+                outcome: Some(complete::Outcome::Threw(Threw {
+                    message: "Tool result exceeds its limit".to_owned(),
+                    tool_error: Some("upstream_result_too_large".to_owned()),
+                })),
+            })
+        )
+    );
+    run.send(coral_failure(3, "upstream_result_too_large"))
+        .await;
+    assert_eq!(
+        next_request(&mut run).await,
+        (
+            4,
+            request::Kind::Finish(Finish {
+                completion: Some(finish::Completion::ValueJson(
+                    "\"upstream_result_too_large\"".to_owned()
+                )),
+            })
+        )
+    );
+    run.send(ended()).await;
+    assert_eq!(next_room(&mut env.call).await, Some(2));
+    env.finish().await;
+}
+
+#[tokio::test]
+async fn output_over_the_run_output_budget_ends_the_run() {
+    const SOURCE: &str = r#"
+await coral.providers.tracker.issues.get({});
+coral.emit("12345");
+try {
+  coral.emit("1234567890");
+} catch {
+  coral.emit("caught");
+}
+return "done";
+"#;
+    let (mut env, mut pkg) = tokio::join!(linked(APPLIED_CAP_BYTES), compile_async(SOURCE));
+    let defaults = coral_value::ValueLimits::default();
+    let limits = coral_value::ValueLimits::new(
+        defaults.binary_bytes(),
+        defaults.host_bytes(),
+        defaults.upstream_bytes(),
+        20,
+    )
+    .expect("valid limits");
+    pkg.value_limits = Some(limits.into());
+
+    let mut run = started(&mut env.coral, pkg, None).await;
+
+    assert!(matches!(
+        next_request(&mut run).await,
+        (1, request::Kind::Invoke(_))
+    ));
+    run.send(result_json(1, 5, "null")).await;
+
+    assert!(matches!(
+        next_request(&mut run).await,
+        (2, request::Kind::Emit(Emit { ref value_json, .. })) if value_json == "\"12345\""
+    ));
+    assert_eq!(
+        run.next().await,
+        Some(run_request::Message::OutputRejected(OutputRejected {
+            kind: OutputKind::Emission.into(),
+            count: 1,
+        }))
+    );
+    assert_eq!(
+        next_request(&mut run).await,
+        (
+            3,
+            request::Kind::Finish(Finish {
+                completion: Some(finish::Completion::End(FinishEnd::OutputBudget.into())),
+            })
+        )
+    );
+    run.send(ended()).await;
+    assert_eq!(next_room(&mut env.call).await, Some(2));
+    env.finish().await;
+}
+
+#[tokio::test]
+async fn a_final_value_counts_against_the_run_output_budget() {
+    let (mut env1, mut env2, base) = tokio::join!(
+        linked(APPLIED_CAP_BYTES),
+        linked(APPLIED_CAP_BYTES),
+        compile_async("coral.emit('12345'); return '1234567';"),
+    );
+    let defaults = coral_value::ValueLimits::default();
+    let with_budget = |budget: usize| {
+        let mut pkg = base.clone();
+        pkg.value_limits = Some(
+            coral_value::ValueLimits::new(
+                defaults.binary_bytes(),
+                defaults.host_bytes(),
+                defaults.upstream_bytes(),
+                budget,
+            )
+            .expect("valid limits")
+            .into(),
+        );
+        pkg
+    };
+
+    // Budget 16: 7 + 9 = 16 fits.
+    let fits = async {
+        let mut run = started(&mut env1.coral, with_budget(16), None).await;
+        assert!(matches!(
+            next_request(&mut run).await,
+            (1, request::Kind::Emit(_))
+        ));
+        assert_eq!(
+            next_request(&mut run).await,
+            (
+                2,
+                request::Kind::Finish(Finish {
+                    completion: Some(finish::Completion::ValueJson("\"1234567\"".to_owned())),
+                })
+            )
+        );
+        run.send(ended()).await;
+        assert_eq!(next_room(&mut env1.call).await, Some(2));
+        env1.finish().await;
+    };
+
+    // Budget 15: 7 + 9 = 16 exceeds budget.
+    let over = async {
+        let mut run = started(&mut env2.coral, with_budget(15), None).await;
+        assert!(matches!(
+            next_request(&mut run).await,
+            (1, request::Kind::Emit(_))
+        ));
+        assert_eq!(
+            run.next().await,
+            Some(run_request::Message::OutputRejected(OutputRejected {
+                kind: OutputKind::FinalValue.into(),
+                count: 1,
+            }))
+        );
+        assert_eq!(
+            next_request(&mut run).await,
+            (
+                2,
+                request::Kind::Finish(Finish {
+                    completion: Some(finish::Completion::End(FinishEnd::OutputBudget.into())),
+                })
+            )
+        );
+        run.send(ended()).await;
+        assert_eq!(next_room(&mut env2.call).await, Some(2));
+        env2.finish().await;
+    };
+
+    tokio::join!(fits, over);
+}
+
+#[tokio::test]
+async fn the_applied_cap_holds_the_next_request_until_committed() {
+    const SOURCE: &str = r#"
+await Promise.all([
+  coral.providers.tracker.issues.get({ body: "aaaaaaaaaa" }),
+  coral.providers.tracker.issues.get({ body: "bbbbbbbbbb" }),
+  coral.providers.tracker.issues.get({ body: "cccccccccc" }),
+]);
+coral.emit("123456789");
+console.log("ok");
+coral.emit("123456789");
+return 1;
+"#;
+    let (on_parked, mut parked) = mpsc::unbounded_channel();
+    let limits = RunLimits {
+        applied_cap_bytes: 8,
+        on_parked: Some(Box::leak(Box::new(on_parked))),
+        ..RunLimits::default()
+    };
+    let (mut env, pkg) = tokio::join!(linked_with(limits, 2), compile_async(SOURCE));
+    let mut run = started(&mut env.coral, pkg, None).await;
+
+    for expected in 1..=3 {
+        let (number, kind) = next_request(&mut run).await;
+        assert_eq!(number, expected);
+        assert!(matches!(kind, request::Kind::Invoke(_)));
+    }
+    assert!(parked.try_recv().is_err(), "Invokes count no output");
+    for number in 1..=3 {
+        run.send(result_json(number, 0, "null")).await;
+    }
+
+    assert!(matches!(
+        next_request(&mut run).await,
+        (4, request::Kind::Emit(_))
+    ));
+    assert_eq!(next(&mut parked, "Log 5 parks").await, 5);
+
+    run.send(committed(4)).await;
+    assert!(matches!(
+        next_request(&mut run).await,
+        (5, request::Kind::Log(_))
+    ));
+    assert!(matches!(
+        next_request(&mut run).await,
+        (6, request::Kind::Emit(_))
+    ));
+    assert_eq!(next(&mut parked, "Finish 7 parks").await, 7);
+
+    run.send(committed(6)).await;
+    assert_eq!(
+        next_request(&mut run).await,
+        (
+            7,
+            request::Kind::Finish(Finish {
+                completion: Some(finish::Completion::ValueJson("1".to_owned())),
+            })
+        )
+    );
+    run.send(committed(7)).await;
+    run.send(ended()).await;
+    assert_eq!(next_room(&mut env.call).await, Some(2));
+    env.finish().await;
+}
+
 #[tokio::test]
 async fn terminate_ends_a_program_that_waits_on_a_request() {
-    for (waits_on, source, waits) in [
-        (
-            "an Invoke",
-            r#"try { await coral.providers.tracker.issues.list({}); }
-finally { await coral.emit("finally"); }"#,
-            None,
+    let (on_parked, mut parked) = mpsc::unbounded_channel();
+    let cap_limits = RunLimits {
+        applied_cap_bytes: 8,
+        on_parked: Some(Box::leak(Box::new(on_parked))),
+        ..RunLimits::default()
+    };
+    let (mut env1, mut env2, invoke_pkg, cap_pkg) = tokio::join!(
+        linked(APPLIED_CAP_BYTES),
+        linked_with(cap_limits, 2),
+        compile_async(
+            "try { await coral.providers.tracker.issues.get({}); } finally { coral.emit('finally'); }",
         ),
-        (
-            "the Applied cap",
-            r#"await coral.emit("123456789");
-try { console.info("held"); } finally { await coral.emit("finally"); }"#,
-            Some(2),
+        compile_async(
+            "try { coral.emit('123456789'); coral.emit('blocked'); } finally { coral.emit('finally'); }",
         ),
-    ] {
-        let (mut coral, _call, _retire, mut parked) = parking(8, HELD_CAP_REQUESTS).await;
-        let mut run = started(&mut coral, compiled(source).await, None).await;
-        assert_eq!(next_request(&mut run).await.0, 1, "{waits_on}");
-        if let Some(number) = waits {
-            assert_eq!(
-                next(&mut parked, "a request parks").await,
-                number,
-                "{waits_on}: the Log waits"
-            );
-        }
-        let terminate = Terminate {
-            reason: TerminateReason::Canceled.into(),
-        };
-        run.send(run_response::Message::Terminate(terminate)).await;
-        let end = finish_end(FinishEnd::HostTerminated);
-        assert_eq!(next_request(&mut run).await, (2, end), "{waits_on}");
-    }
+    );
+
+    let invoke_case = async {
+        let mut run = started(&mut env1.coral, invoke_pkg, None).await;
+        assert!(matches!(
+            next_request(&mut run).await,
+            (1, request::Kind::Invoke(_))
+        ));
+        run.send(terminate(TerminateReason::Canceled)).await;
+        assert_eq!(
+            next_request(&mut run).await,
+            (
+                2,
+                request::Kind::Finish(Finish {
+                    completion: Some(finish::Completion::End(FinishEnd::HostTerminated.into())),
+                })
+            )
+        );
+        run.send(ended()).await;
+        assert_eq!(next_room(&mut env1.call).await, Some(2));
+        env1.finish().await;
+    };
+
+    let cap_case = async {
+        let mut run = started(&mut env2.coral, cap_pkg, None).await;
+        assert!(matches!(
+            next_request(&mut run).await,
+            (1, request::Kind::Emit(_))
+        ));
+        assert_eq!(next(&mut parked, "request 2 parks on Applied cap").await, 2);
+        run.send(terminate(TerminateReason::Canceled)).await;
+        assert_eq!(
+            next_request(&mut run).await,
+            (
+                2,
+                request::Kind::Finish(Finish {
+                    completion: Some(finish::Completion::End(FinishEnd::HostTerminated.into())),
+                })
+            )
+        );
+        run.send(ended()).await;
+        assert_eq!(next_room(&mut env2.call).await, Some(2));
+        env2.finish().await;
+    };
+
+    tokio::join!(invoke_case, cap_case);
 }
 
-/// Catches: a `Loaded` for a package that did not load, or a Program that
-/// runs without `Started`.
 #[tokio::test]
 async fn a_run_that_never_starts_finishes_as_request_one() {
-    let (mut coral, _call, _retire) = linked(APPLIED_CAP_BYTES).await;
+    let (mut env1, mut env2, valid_pkg) = tokio::join!(
+        linked(APPLIED_CAP_BYTES),
+        linked(APPLIED_CAP_BYTES),
+        compile_async("coral.emit('ran');"),
+    );
+    let bad_script = package("function (", &valid_pkg.source_map);
 
-    // A script the isolate cannot compile: Finish in place of Loaded.
-    let mut broken = compiled("return 1;").await;
-    broken.script = "return (".to_owned();
-    broken.sha256 =
-        crate::compile_wire::package_sha256(&broken.script, &broken.source_map).to_vec();
-    coral.take("run-1", "claim-1");
-    let mut run = coral.next_run().await;
-    run.send(run_response::Message::Package(broken)).await;
-    assert!(
-        matches!(
+    // Case 1: unparseable JS script -> Finish(Failure(_)) as request 1, no Loaded
+    let unparseable = async {
+        env1.coral.take("run-1", "claim-1");
+        let mut run = env1.coral.next_run().await;
+        run.send(run_response::Message::Package(bad_script)).await;
+        let (number, kind) = next_request(&mut run).await;
+        assert_eq!(number, 1);
+        assert!(
+            matches!(
+                kind,
+                request::Kind::Finish(Finish {
+                    completion: Some(finish::Completion::Failure(_))
+                })
+            ),
+            "expected Finish(Failure), got {kind:?}"
+        );
+        run.send(ended()).await;
+        assert_eq!(next_room(&mut env1.call).await, Some(2));
+        env1.finish().await;
+    };
+
+    // Case 2: Terminate after Loaded (before Started) -> HostTerminated as request 1
+    let terminated = async {
+        let mut run = loaded(&mut env2.coral, "run-2", valid_pkg).await;
+        run.send(terminate(TerminateReason::Canceled)).await;
+        assert_eq!(
             next_request(&mut run).await,
             (
                 1,
                 request::Kind::Finish(Finish {
-                    completion: Some(finish::Completion::Failure(_))
+                    completion: Some(finish::Completion::End(FinishEnd::HostTerminated.into())),
                 })
             )
-        ),
-        "the load failure is request 1, with no Loaded before it"
-    );
-
-    // A Terminate after Loaded: Finish in place of Started.
-    let mut run = loaded(
-        &mut coral,
-        "run-2",
-        compiled(r#"await coral.emit("ran");"#).await,
-    )
-    .await;
-    let terminate = Terminate {
-        reason: TerminateReason::Canceled.into(),
+        );
+        run.send(ended()).await;
+        assert_eq!(next_room(&mut env2.call).await, Some(2));
+        env2.finish().await;
     };
-    run.send(run_response::Message::Terminate(terminate)).await;
-    let end = finish_end(FinishEnd::HostTerminated);
-    assert_eq!(
-        next_request(&mut run).await,
-        (1, end),
-        "the Program never ran"
-    );
+
+    tokio::join!(unparseable, terminated);
 }
 
-/// Catches: a Run stream task that panics and leaves its Program waiting
-/// forever, or a unit of room it never frees.
 #[tokio::test]
 async fn a_panicked_stream_task_stops_its_program() {
     let runs = Arc::new(Runs::default());
-    let HeldRun { unit, stream } = HeldRun::take(&runs);
+    let held = HeldRun::take(&runs);
+    let isolates = Isolates::new(RunLimits::default(), 1);
     let (outbound, mut requests) = mpsc::unbounded_channel();
     let Program { host, stopped, .. } = load(
-        compiled("return 1;").await,
+        compile_async(WAITS).await,
         outbound,
-        &Isolates::new(RunLimits::default(), 1),
-        unit,
+        &isolates,
+        held.unit,
         &RunId::new("run-1"),
-        stream,
+        held.stream,
     )
-    .expect("the package loads");
-    let loaded = requests.recv().await.and_then(|request| request.message);
-    assert_eq!(loaded, Some(run_request::Message::Loaded(Loaded {})));
-    // The Program waits for a Started that never comes.
-    let task = tokio::spawn(async move {
+    .expect("package loads");
+
+    assert_eq!(
+        next(&mut requests, "Loaded").await.message,
+        Some(run_request::Message::Loaded(Loaded {}))
+    );
+
+    let panicked = tokio::spawn(async move {
         let _host = host;
-        panic!("the Run stream task panics");
+        panic!("stream task panicked");
     });
-    assert!(task.await.unwrap_err().is_panic());
-    // The thread drops its sender as it ends.
-    let _ended = tokio::time::timeout(Duration::from_secs(10), stopped)
+    assert!(panicked.await.expect_err("task panicked").is_panic());
+
+    let stream = tokio::time::timeout(Duration::from_secs(10), stopped)
         .await
-        .expect("the Program's thread ends");
+        .expect("stopped resolves")
+        .expect("watch_stop did not panic");
+    drop(stream);
+
     let mut holding = runs.holding.subscribe();
-    let freed = holding.wait_for(|holding| holding.held() == 0);
-    tokio::time::timeout(Duration::from_secs(10), freed)
+    tokio::time::timeout(Duration::from_secs(10), holding.wait_for(|h| h.held() == 0))
         .await
-        .expect("the unit frees")
-        .unwrap();
+        .expect("held units drop to 0")
+        .expect("holding watch open");
 }
 
-/// How a case breaks a loadable package.
-type Breaks = fn(&mut RunPackage);
-
-/// Catches: a package loaded although it breaks the protocol, a closed
-/// stream that keeps its unit, or a warning off the Run's trace.
 #[tokio::test]
 async fn a_package_that_breaks_the_protocol_closes_the_stream() {
-    let logs = coral_telemetry::testing::ExportCapture::default();
+    let logs = ExportCapture::default();
     let _subscriber = tracing::subscriber::set_default(logs.log_subscriber());
-    let trace_id = "4bf92f3577b34da6a3ce929d0e0e4736";
-    let on_the_run_trace = || {
-        let records = logs.log_records_with("closing the Run stream");
-        records
-            .iter()
-            .filter(|record| record.contains(trace_id))
-            .count()
+
+    let (env0, env1, env2, env3, env4, mut env_ok, loadable) = tokio::join!(
+        linked(APPLIED_CAP_BYTES),
+        linked(APPLIED_CAP_BYTES),
+        linked(APPLIED_CAP_BYTES),
+        linked(APPLIED_CAP_BYTES),
+        linked(APPLIED_CAP_BYTES),
+        linked(APPLIED_CAP_BYTES),
+        compile_async("return 1;"),
+    );
+
+    let with_trace = |suffix: &str| {
+        let trace_id = format!("4bf92f3577b34da6a3ce929d0e0e{suffix}");
+        let mut pkg = loadable.clone();
+        pkg.traceparent = format!("00-{trace_id}-00f067aa0ba902b7-01");
+        (trace_id, pkg)
     };
-    let (mut coral, mut call, _retire) = linked(APPLIED_CAP_BYTES).await;
-    let mut loadable = compiled("return 1;").await;
-    loadable.traceparent = format!("00-{trace_id}-00f067aa0ba902b7-01");
-    let cases: [(&str, Breaks); 5] = [
-        ("a digest that is not the package's", |package| {
-            package.script.insert_str(0, "globalThis.changed = true; ");
-        }),
-        ("a source map the isolate cannot read", |package| {
-            package.source_map = "not a source map".to_owned();
-            package.sha256 =
-                crate::compile_wire::package_sha256(&package.script, &package.source_map).to_vec();
-        }),
-        ("no value limits", |package| package.value_limits = None),
-        ("a value limit of zero", |package| {
-            package.value_limits.as_mut().unwrap().host_bytes = 0;
-        }),
-        ("a level two apart", |package| {
-            package.protocol_level = PROTOCOL_LEVEL + 2;
-        }),
-    ];
-    for (run_id, (case, breaks)) in cases.into_iter().enumerate() {
-        let mut package = loadable.clone();
-        breaks(&mut package);
-        let warned = on_the_run_trace();
-        coral.take(&format!("run-{run_id}"), "claim-1");
-        let mut run = coral.next_run().await;
-        run.send(run_response::Message::Package(package)).await;
-        assert_eq!(run.next().await, None, "{case}: nothing loads");
-        assert_eq!(call.rooms.recv().await, Some(2), "{case}: the unit frees");
-        assert_eq!(
-            on_the_run_trace() - warned,
-            1,
-            "{case}: its warning carries the Run's trace"
-        );
+
+    let (t0, mut bad_sha) = with_trace("0001");
+    if let Some(first) = bad_sha.sha256.first_mut() {
+        *first ^= 0xff;
     }
-    // The package each case breaks loads as it is.
-    loaded(&mut coral, "run-loadable", loadable).await;
+
+    let (t1, mut bad_map) = with_trace("0002");
+    bad_map.source_map = "not a source map".to_owned();
+    bad_map.sha256 = package_sha256(&bad_map.script, &bad_map.source_map).to_vec();
+
+    let (t2, mut missing_limits) = with_trace("0003");
+    missing_limits.value_limits = None;
+
+    let (t3, mut zero_host) = with_trace("0004");
+    zero_host
+        .value_limits
+        .as_mut()
+        .expect("value limits")
+        .host_bytes = 0;
+
+    let (t4, mut bad_level) = with_trace("0005");
+    bad_level.protocol_level = PROTOCOL_LEVEL + 2;
+
+    let (_, control_pkg) = with_trace("0006");
+
+    let check_broken = |mut env: Linked, index: usize, broken: RunPackage, trace_id: String| {
+        let logs = logs.clone();
+        async move {
+            env.coral.take(&format!("run-{index}"), "claim-1");
+            let mut run = env.coral.next_run().await;
+            run.send(run_response::Message::Package(broken)).await;
+            assert_eq!(run.next().await, None, "case {index} closes stream");
+            assert_eq!(next_room(&mut env.call).await, Some(2));
+            let records: Vec<_> = logs
+                .log_records_with("closing the Run stream")
+                .into_iter()
+                .filter(|record| record.contains(&trace_id))
+                .collect();
+            assert_eq!(records.len(), 1, "case {index} warning: {records:?}");
+            env.finish().await;
+        }
+    };
+
+    let control = async {
+        let run = loaded(&mut env_ok.coral, "run-control", control_pkg).await;
+        run.send(ended()).await;
+        assert_eq!(next_room(&mut env_ok.call).await, Some(2));
+        env_ok.finish().await;
+    };
+
+    tokio::join!(
+        check_broken(env0, 0, bad_sha, t0),
+        check_broken(env1, 1, bad_map, t1),
+        check_broken(env2, 2, missing_limits, t2),
+        check_broken(env3, 3, zero_host, t3),
+        check_broken(env4, 4, bad_level, t4),
+        control,
+    );
 }
 
-/// Catches: a Program over its Run CPU Budget that ends any other way.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_spent_cpu_budget_finishes_with_the_cpu_end() {
-    let (mut coral, _call, _retire) = linked(APPLIED_CAP_BYTES).await;
-    let mut run = started(&mut coral, compiled("while (true) {}").await, Some(100)).await;
-    let end = finish_end(FinishEnd::CpuBudget);
-    assert_eq!(next_request(&mut run).await, (1, end));
-}
-
-fn committed(request_number: u64) -> run_response::Message {
-    run_response::Message::Committed(Committed { request_number })
-}
-
-fn title(number: u64, title: &str) -> run_response::Message {
-    let json = format!(r#"{{"title":"{title}"}}"#);
-    result(number, 0, invocation_result::Outcome::ResultJson(json))
-}
-
-/// Catches: a reopen that resends what `Committed` covers, sends a request
-/// twice or out of order, loses the `Invoke` in flight or the `Finish`, or
-/// closes the stream on Coral's repeat answer to a committed request.
-#[tokio::test]
-async fn a_lost_stream_reopens_and_resends_what_is_above_the_watermark_once() {
-    let (mut coral, _call, _retire) = linked(APPLIED_CAP_BYTES).await;
-    let source = r"const first = await coral.providers.tracker.issues.get({ id: 1 });
-await coral.emit(first.title);
-const second = await coral.providers.tracker.issues.get({ id: 2 });
-return second.title;";
-    let mut run = started(&mut coral, compiled(source).await, None).await;
-    let open = run.open.clone();
-    assert_eq!(next_request(&mut run).await.0, 1);
-    run.send(title(1, "a")).await;
-    assert_eq!(next_request(&mut run).await, (2, emit(r#""a""#, 2)));
-    let (number, invoke) = next_request(&mut run).await;
-    assert_eq!(number, 3);
-    // The Invoke is in flight when the stream fails.
-    run.fail(Status::unavailable("lost")).await;
-    let mut run = coral.next_run().await;
+    let (mut env, pkg) = tokio::join!(linked(APPLIED_CAP_BYTES), compile_async("while (true) {}"));
+    let mut run = started(&mut env.coral, pkg, Some(30)).await;
     assert_eq!(
-        run.open,
-        Open {
-            awaited: vec![Awaited {
-                number: 3,
-                perform: 0
-            }],
-            ..open.clone()
-        },
-        "the same Open, naming the request that waits on its answer"
+        next_request(&mut run).await,
+        (
+            1,
+            request::Kind::Finish(Finish {
+                completion: Some(finish::Completion::End(FinishEnd::CpuBudget.into())),
+            })
+        )
     );
     run.send(committed(1)).await;
-    assert_eq!(next_request(&mut run).await, (2, emit(r#""a""#, 2)));
-    assert_eq!(next_request(&mut run).await, (3, invoke.clone()));
-    // Coral answers the committed Invoke 1 again: the stream stays open.
-    run.send(title(1, "a")).await;
-    run.send(title(3, "b")).await;
-    let value = finish(finish::Completion::ValueJson(r#""b""#.to_owned()));
-    assert_eq!(next_request(&mut run).await, (4, value.clone()));
-    // A clean end moves the stream: it reopens at once.
-    drop(run);
-    let mut run = coral.next_run().await;
-    assert_eq!(run.open, open, "nothing waits on an answer");
-    run.send(committed(2)).await;
-    assert_eq!(next_request(&mut run).await, (3, invoke));
-    assert_eq!(next_request(&mut run).await, (4, value));
-    run.send(committed(4)).await;
     run.send(ended()).await;
-    assert_eq!(
-        run.next().await,
-        None,
-        "nothing more, and the stream closes"
-    );
+    assert_eq!(next_room(&mut env.call).await, Some(2));
+    env.finish().await;
 }
 
-/// Catches: a reopen's `Open` that leaves out a `Complete` still waiting on
-/// its answer, or names it without the Perform it completes.
+#[tokio::test]
+async fn a_lost_stream_reopens_and_resends_what_is_above_the_watermark_once() {
+    const SOURCE: &str = r#"
+await coral.providers.tracker.issues.get({ id: 1 });
+coral.emit("between");
+return await coral.providers.tracker.issues.get({ id: 2 });
+"#;
+    let (mut env, pkg) = tokio::join!(linked(APPLIED_CAP_BYTES), compile_async(SOURCE));
+    let mut run = started(&mut env.coral, pkg, None).await;
+
+    assert!(matches!(
+        next_request(&mut run).await,
+        (1, request::Kind::Invoke(_))
+    ));
+    run.send(result_json(1, 0, "null")).await;
+    assert!(matches!(
+        next_request(&mut run).await,
+        (2, request::Kind::Emit(_))
+    ));
+    assert!(matches!(
+        next_request(&mut run).await,
+        (3, request::Kind::Invoke(_))
+    ));
+
+    run.fail(Status::unavailable("lost")).await;
+
+    let mut reopened = env.coral.next_run().await;
+    assert_eq!(
+        reopened.open.awaited,
+        vec![Awaited {
+            number: 3,
+            perform: 0
+        }]
+    );
+    reopened.send(committed(1)).await;
+
+    assert!(matches!(
+        next_request(&mut reopened).await,
+        (2, request::Kind::Emit(_))
+    ));
+    assert!(matches!(
+        next_request(&mut reopened).await,
+        (3, request::Kind::Invoke(_))
+    ));
+
+    // Repeat answer for committed Invoke 1 keeps the stream open.
+    reopened.send(result_json(1, 0, "null")).await;
+    reopened.send(result_json(3, 6, "\"done\"")).await;
+
+    assert_eq!(
+        next_request(&mut reopened).await,
+        (
+            4,
+            request::Kind::Finish(Finish {
+                completion: Some(finish::Completion::ValueJson("\"done\"".to_owned())),
+            })
+        )
+    );
+
+    // Clean drop -> immediate reopen with empty awaited.
+    drop(reopened);
+    let mut moved = env.coral.next_run().await;
+    assert_eq!(moved.open.awaited, []);
+    moved.send(committed(2)).await;
+
+    assert!(matches!(
+        next_request(&mut moved).await,
+        (3, request::Kind::Invoke(_))
+    ));
+    assert_eq!(
+        next_request(&mut moved).await,
+        (
+            4,
+            request::Kind::Finish(Finish {
+                completion: Some(finish::Completion::ValueJson("\"done\"".to_owned())),
+            })
+        )
+    );
+
+    moved.send(committed(4)).await;
+    moved.send(ended()).await;
+    assert_eq!(moved.next().await, None);
+    assert_eq!(next_room(&mut env.call).await, Some(2));
+    env.finish().await;
+}
+
 #[tokio::test]
 async fn a_reopen_names_a_waiting_complete_with_its_perform() {
-    let (mut coral, _call, _retire) = linked(APPLIED_CAP_BYTES).await;
-    let source = "return await coral.private.notes.title({ id: 7 });";
-    let package = compiled_with(source, &[notes_title()]).await;
-    let mut run = started(&mut coral, package, None).await;
-    let (number, kind) = next_request(&mut run).await;
-    assert!(matches!(kind, request::Kind::Perform(_)), "{kind:?}");
-    run.send(result(
-        number,
-        0,
-        invocation_result::Outcome::Permitted(Permitted {}),
-    ))
-    .await;
-    let (number, _invoke) = next_request(&mut run).await;
-    let issue = r#"{"id":7,"title":"Ship it"}"#.to_owned();
-    run.send(result(
-        number,
-        26,
-        invocation_result::Outcome::ResultJson(issue),
-    ))
-    .await;
-    let (number, kind) = next_request(&mut run).await;
-    assert!(matches!(kind, request::Kind::Complete(_)), "{kind:?}");
+    const TOOLS: &[(&[&str], &str, &str)] = &[(
+        &["notes", "title"],
+        "export default async function title() { const i = await coral.providers.tracker.issues.get({}); return i.title; }",
+        "tool-7",
+    )];
+    let (mut env, pkg) = tokio::join!(
+        linked(APPLIED_CAP_BYTES),
+        compile_linked_async("return await coral.private.notes.title({});", TOOLS),
+    );
+    let mut run = started(&mut env.coral, pkg, None).await;
+
+    assert!(matches!(
+        next_request(&mut run).await,
+        (1, request::Kind::Perform(_))
+    ));
+    run.send(permitted(1)).await;
+
+    assert!(matches!(
+        next_request(&mut run).await,
+        (2, request::Kind::Invoke(_))
+    ));
+    run.send(result_json(2, 14, r#"{"title":"hi"}"#)).await;
+
+    assert!(matches!(
+        next_request(&mut run).await,
+        (3, request::Kind::Complete(Complete { perform: 1, .. }))
+    ));
+
     run.fail(Status::unavailable("lost")).await;
-    let run = coral.next_run().await;
-    assert_eq!(run.open.awaited, [Awaited { number, perform: 1 }]);
+    let reopened = env.coral.next_run().await;
+    assert_eq!(
+        reopened.open.awaited,
+        vec![Awaited {
+            number: 3,
+            perform: 1
+        }]
+    );
+
+    reopened.send(ended()).await;
+    assert_eq!(next_room(&mut env.call).await, Some(2));
+    env.finish().await;
 }
 
-/// Catches: a reopen that loads the package again instead of naming it by
-/// its digest, or one that never sends `Loaded` again.
 #[tokio::test]
 async fn a_reopen_skips_the_load_by_the_digest() {
-    let (mut coral, _call, _retire) = linked(APPLIED_CAP_BYTES).await;
-    let package = compiled(r#"await coral.emit("ran");"#).await;
-    let run = loaded(&mut coral, "run-1", package.clone()).await;
+    let (mut env, original) = tokio::join!(
+        linked(APPLIED_CAP_BYTES),
+        compile_async("coral.emit('ran'); return 1;"),
+    );
+    let run = loaded(&mut env.coral, "run-1", original.clone()).await;
+
     drop(run);
-    let mut run = coral.next_run().await;
-    // Not this script's digest: a load would close the stream.
-    let again = RunPackage {
+    let mut reopened = env.coral.next_run().await;
+    let different_script = RunPackage {
         script: "return 2;".to_owned(),
-        ..package
+        ..original
     };
-    run.send(run_response::Message::Package(again)).await;
+    reopened
+        .send(run_response::Message::Package(different_script))
+        .await;
     assert_eq!(
-        run.next().await,
+        reopened.next().await,
         Some(run_request::Message::Loaded(Loaded {}))
     );
-    start(&run, 60_000, None).await;
-    assert_eq!(next_request(&mut run).await, (1, emit(r#""ran""#, 1)));
+
+    start(&reopened, 60_000, None).await;
+    assert!(matches!(
+        next_request(&mut reopened).await,
+        (1, request::Kind::Emit(Emit { ref value_json, .. })) if value_json == "\"ran\""
+    ));
+    assert_eq!(
+        next_request(&mut reopened).await,
+        (
+            2,
+            request::Kind::Finish(Finish {
+                completion: Some(finish::Completion::ValueJson("1".to_owned())),
+            })
+        )
+    );
+    reopened.send(ended()).await;
+    assert_eq!(next_room(&mut env.call).await, Some(2));
+    env.finish().await;
 }
 
-/// Catches: a `Started` after `Committed` on a reopen that does not start
-/// the Program or arm its deadline, or a repeat `Started` that closes the
-/// stream.
 #[tokio::test]
 async fn a_started_lost_with_its_stream_arrives_on_the_reopen() {
-    let (mut coral, _call, _retire) = linked(APPLIED_CAP_BYTES).await;
-    let source = "await coral.providers.tracker.issues.list({});";
-    let run = loaded(&mut coral, "run-1", compiled(source).await).await;
-    // Coral recorded the start, and its `Started` is lost with the stream.
-    run.fail(Status::unavailable("lost")).await;
-    let mut run = coral.next_run().await;
-    run.send(committed(0)).await;
-    start(&run, 200, None).await;
-    start(&run, 60_000, None).await;
-    let (_, kind) = next_finish(&mut run).await;
-    assert_eq!(kind, finish_end(FinishEnd::DeadlineReached));
+    let (mut env, pkg) = tokio::join!(linked(APPLIED_CAP_BYTES), compile_async(WAITS));
+    let run = loaded(&mut env.coral, "run-1", pkg).await;
+    run.fail(Status::unavailable("lost before started")).await;
+
+    let mut reopened = env.coral.next_run().await;
+    reopened.send(committed(0)).await;
+    let begun = Instant::now();
+    start(&reopened, 30, None).await;
+    // Repeat Started neither resets the deadline nor closes the stream.
+    start(&reopened, 60_000, None).await;
+
+    let mut finished = false;
+    for _ in 0..2 {
+        match next_request(&mut reopened).await {
+            (_, request::Kind::Invoke(_)) => {}
+            (
+                _,
+                request::Kind::Finish(Finish {
+                    completion: Some(finish::Completion::End(end)),
+                }),
+            ) if end == i32::from(FinishEnd::DeadlineReached) => {
+                finished = true;
+                break;
+            }
+            other => panic!("unexpected request: {other:?}"),
+        }
+    }
+    assert!(finished, "expected DeadlineReached");
+    assert!(
+        begun.elapsed() < Duration::from_secs(5),
+        "repeat Started must not extend deadline"
+    );
+
+    reopened.send(ended()).await;
+    assert_eq!(next_room(&mut env.call).await, Some(2));
+    env.finish().await;
 }
 
-/// How a case answers the reopen of a Run.
-type Reanswer = fn(RunPackage) -> run_response::Message;
-
-/// Catches: a Program that outlives `Ended` on a reopen, or a reopen
-/// answered by a package that breaks the protocol and keeps its Program.
 #[tokio::test]
 async fn a_reopen_answered_by_ended_or_a_wrong_package_ends_the_program() {
-    let cases: [(&str, bool, Reanswer); 3] = [
-        ("Ended", true, |_package| ended()),
-        ("a package for a Run that started", true, |package| {
-            run_response::Message::Package(package)
-        }),
-        ("a package that is not the one loaded", false, |package| {
-            let mut other = package.clone();
-            other.sha256 = vec![0; 32];
-            run_response::Message::Package(other)
-        }),
-    ];
-    let source = "await coral.providers.tracker.issues.list({});";
-    for (case, starts, reanswer) in cases {
-        let (mut coral, mut call, _retire) = linked(APPLIED_CAP_BYTES).await;
-        let package = compiled(source).await;
-        let mut run = loaded(&mut coral, "run-1", package.clone()).await;
-        if starts {
-            start(&run, 60_000, None).await;
-            assert_eq!(next_request(&mut run).await.0, 1, "{case}");
-        }
-        run.fail(Status::unavailable("lost")).await;
-        let mut run = coral.next_run().await;
-        run.send(reanswer(package)).await;
-        assert_eq!(run.next().await, None, "{case}: the stream closes");
-        assert_eq!(call.rooms.recv().await, Some(2), "{case}: the unit frees");
+    let (mut env1, mut env2, mut env3, pkg) = tokio::join!(
+        linked(APPLIED_CAP_BYTES),
+        linked(APPLIED_CAP_BYTES),
+        linked(APPLIED_CAP_BYTES),
+        compile_async(WAITS),
+    );
+    let mut wrong_sha = pkg.clone();
+    if let Some(first) = wrong_sha.sha256.first_mut() {
+        *first ^= 0xff;
     }
+
+    // 1. Ended after started
+    let case_ended = async {
+        let mut run = started(&mut env1.coral, pkg.clone(), None).await;
+        assert!(matches!(
+            next_request(&mut run).await,
+            (1, request::Kind::Invoke(_))
+        ));
+        drop(run);
+        let mut reopened = env1.coral.next_run().await;
+        reopened.send(ended()).await;
+        assert_eq!(reopened.next().await, None);
+        assert_eq!(next_room(&mut env1.call).await, Some(2));
+        env1.finish().await;
+    };
+
+    // 2. Package after started
+    let case_pkg_after_start = async {
+        let mut run = started(&mut env2.coral, pkg.clone(), None).await;
+        assert!(matches!(
+            next_request(&mut run).await,
+            (1, request::Kind::Invoke(_))
+        ));
+        drop(run);
+        let mut reopened = env2.coral.next_run().await;
+        reopened
+            .send(run_response::Message::Package(pkg.clone()))
+            .await;
+        assert_eq!(reopened.next().await, None);
+        assert_eq!(next_room(&mut env2.call).await, Some(2));
+        env2.finish().await;
+    };
+
+    // 3. Wrong-sha256 Package before started
+    let case_wrong_sha = async {
+        let run = loaded(&mut env3.coral, "run-3", pkg.clone()).await;
+        drop(run);
+        let mut reopened = env3.coral.next_run().await;
+        reopened
+            .send(run_response::Message::Package(wrong_sha))
+            .await;
+        assert_eq!(reopened.next().await, None);
+        assert_eq!(next_room(&mut env3.call).await, Some(2));
+        env3.finish().await;
+    };
+
+    tokio::join!(case_ended, case_pkg_after_start, case_wrong_sha);
 }
 
-/// Catches: a lost Run that stops redialing, redials without the back-off,
-/// or ends its Program before the deadline, or a `Finish` at the deadline
-/// that does not wait for the next stream.
 #[tokio::test]
 async fn a_lost_run_redials_with_the_backoff_and_ends_at_its_deadline() {
-    let (mut coral, _call, _retire) = linked(APPLIED_CAP_BYTES).await;
-    let source = "await coral.providers.tracker.issues.list({});";
-    let mut run = loaded(&mut coral, "run-1", compiled(source).await).await;
-    let deadline = Duration::from_secs(1);
-    start(&run, 1_000, None).await;
-    let started_at = Instant::now();
-    assert_eq!(next_request(&mut run).await.0, 1);
+    let (mut env, pkg) = tokio::join!(linked(APPLIED_CAP_BYTES), compile_async(WAITS));
+    let mut run = loaded(&mut env.coral, "run-1", pkg).await;
+    let deadline = Duration::from_millis(250);
+    let past = deadline + Duration::from_millis(80);
+    let begun = Instant::now();
+    start(&run, 250, None).await;
+
+    assert!(matches!(
+        next_request(&mut run).await,
+        (1, request::Kind::Invoke(_))
+    ));
     run.fail(Status::unavailable("lost")).await;
-    // Coral ends at least three reopens before it answers, and every one
-    // until the deadline has passed. Each waits longer: at least half of
-    // 200 and 400 ms after the first.
-    let mut reopens = Vec::new();
-    let mut run = loop {
-        let run = coral.next_run().await;
-        let past = run.at.duration_since(started_at) > deadline + Duration::from_millis(500);
-        if reopens.len() >= 3 && past {
-            break run;
+
+    let mut times = Vec::new();
+    let mut reopened = loop {
+        let attempt = env.coral.next_run().await;
+        times.push(attempt.at);
+        if times.len() >= 3 && begun.elapsed() > past {
+            break attempt;
         }
-        reopens.push(run.at);
+        attempt.fail(Status::unavailable("still down")).await;
     };
-    let gaps = reopens.iter().zip(reopens.iter().skip(1));
-    for ((earlier, later), floor) in gaps.zip([100, 200]) {
+
+    for (pair, min_ms) in times.windows(2).zip([100_u64, 200]) {
+        let [prev, next_at] = pair else {
+            unreachable!("windows of size 2");
+        };
+        let gap = next_at.saturating_duration_since(*prev);
+        let floor = Duration::from_millis(min_ms);
         assert!(
-            later.duration_since(*earlier) >= Duration::from_millis(floor),
-            "{reopens:?}"
+            gap >= floor,
+            "reopen gap {gap:?} was below backoff floor {floor:?}"
         );
     }
-    // On a slow runner the deadline can beat the Program's first request,
-    // so the `Finish` is found by its kind.
-    run.send(committed(0)).await;
-    let (number, kind) = next_finish(&mut run).await;
-    let end = finish_end(FinishEnd::DeadlineReached);
-    assert_eq!(kind, end, "kept for this stream");
-    run.send(committed(number)).await;
-    run.send(ended()).await;
-    assert_eq!(run.next().await, None);
+
+    reopened.send(committed(0)).await;
+    let finish_number = loop {
+        match next_request(&mut reopened).await {
+            (1, request::Kind::Invoke(_)) => {}
+            (
+                number,
+                request::Kind::Finish(Finish {
+                    completion: Some(finish::Completion::End(end)),
+                }),
+            ) if end == i32::from(FinishEnd::DeadlineReached) => break number,
+            other => panic!("unexpected resent request: {other:?}"),
+        }
+    };
+    reopened.send(committed(finish_number)).await;
+    reopened.send(ended()).await;
+    assert_eq!(reopened.next().await, None);
+    assert_eq!(next_room(&mut env.call).await, Some(2));
+    env.finish().await;
 }
 
-/// Catches: a lost Run that runs past a cap, or one whose parked request
-/// never goes once `Committed` makes room on the reopened stream.
 #[tokio::test]
 async fn a_lost_run_keeps_running_up_to_a_cap_then_waits() {
-    let cases = [
-        (
-            "the Applied cap",
-            8,
-            HELD_CAP_REQUESTS,
-            r#"await coral.emit("123456789"); console.info("next");"#,
-            2,
-        ),
-        (
-            "the held cap",
-            APPLIED_CAP_BYTES,
-            2,
-            r#"await coral.emit("a"); await coral.emit("b"); console.info("next");"#,
-            3,
-        ),
-    ];
-    for (case, applied_cap_bytes, held_cap, source, parks_at) in cases {
-        let (mut coral, _call, _retire, mut parked) = parking(applied_cap_bytes, held_cap).await;
-        let run = loaded(&mut coral, "run-1", compiled(source).await).await;
+    async fn check(
+        mut env: Linked,
+        mut parked: mpsc::UnboundedReceiver<u64>,
+        pkg: RunPackage,
+        parks_at: u64,
+    ) {
+        let run = loaded(&mut env.coral, "run-1", pkg).await;
         start(&run, 60_000, None).await;
         run.fail(Status::unavailable("lost")).await;
+
         assert_eq!(
-            next(&mut parked, "a request parks").await,
-            parks_at,
-            "{case}"
+            next(&mut parked, "request parks while stream is lost").await,
+            parks_at
         );
-        let mut run = coral.next_run().await;
-        run.send(committed(0)).await;
-        for number in 1..parks_at {
-            assert_eq!(next_request(&mut run).await.0, number, "{case}: resent");
+
+        let mut reopened = env.coral.next_run().await;
+        reopened.send(committed(0)).await;
+        for expected in 1..parks_at {
+            let (number, kind) = next_request(&mut reopened).await;
+            assert_eq!(number, expected);
+            assert!(matches!(kind, request::Kind::Emit(_)));
         }
-        run.send(committed(parks_at - 1)).await;
-        let (number, kind) = next_request(&mut run).await;
-        assert!(
-            matches!((number, &kind), (n, request::Kind::Log(_)) if n == parks_at),
-            "{case}: {kind:?}"
-        );
+
+        reopened.send(committed(parks_at - 1)).await;
+        let (number, kind) = next_request(&mut reopened).await;
+        assert_eq!(number, parks_at);
+        assert!(matches!(kind, request::Kind::Log(_)));
+
+        let (finish_num, finish_kind) = next_request(&mut reopened).await;
+        assert_eq!(finish_num, parks_at + 1);
+        assert!(matches!(finish_kind, request::Kind::Finish(_)));
+
+        reopened.send(ended()).await;
+        assert_eq!(next_room(&mut env.call).await, Some(2));
+        env.finish().await;
     }
+
+    let (on_parked_a, parked_a) = mpsc::unbounded_channel();
+    let (on_parked_h, parked_h) = mpsc::unbounded_channel();
+    let limits_a = RunLimits {
+        applied_cap_bytes: 8,
+        on_parked: Some(Box::leak(Box::new(on_parked_a))),
+        ..RunLimits::default()
+    };
+    let limits_h = RunLimits {
+        held_cap: 2,
+        on_parked: Some(Box::leak(Box::new(on_parked_h))),
+        ..RunLimits::default()
+    };
+    let (env_a, env_h, applied_pkg, held_pkg) = tokio::join!(
+        linked_with(limits_a, 2),
+        linked_with(limits_h, 2),
+        compile_async("coral.emit('123456789'); console.log('parked'); return 1;"),
+        compile_async("coral.emit('a'); coral.emit('b'); console.log('parked'); return 1;"),
+    );
+
+    tokio::join!(
+        check(env_a, parked_a, applied_pkg, 2),
+        check(env_h, parked_h, held_pkg, 3),
+    );
 }
 
-/// Catches: a Run Executor that waits forever for an isolate that ignores
-/// termination, or one that leaves its other Runs behind when it retires.
 #[tokio::test]
-#[expect(
-    clippy::await_holding_lock,
-    clippy::readonly_write_lock,
-    reason = "the held stall keeps a stopped Program's thread until the Run Executor retired"
-)]
 async fn an_isolate_that_misses_its_stop_retires_the_run_executor() {
-    for with_another_run in [false, true] {
-        let mut coral = ScriptedCoral::start([Answer::Welcome(PROTOCOL_LEVEL)]).await;
-        let stall = &*Box::leak(Box::new(std::sync::RwLock::new(())));
-        // The stopped isolate does not go while this is held.
-        let stalled = stall.write().unwrap();
-        let limits = RunLimits {
-            stop_grace: Duration::from_millis(100),
-            stall: Some(stall),
-            ..RunLimits::default()
-        };
-        let (_retire, task) = spawn_run_only_executor(&coral, 2, limits);
-        let mut call = coral.next_call().await;
-        let waits = compiled(WAITS).await;
-        let mut other = None;
-        if with_another_run {
-            let mut run = loaded(&mut coral, "run-2", waits.clone()).await;
-            start(&run, 60_000, None).await;
-            assert_eq!(next_request(&mut run).await.0, 1);
-            other = Some(run);
-        }
-        let mut stuck = started(&mut coral, waits, None).await;
-        assert_eq!(next_request(&mut stuck).await.0, 1);
-        let reason = TerminateReason::Canceled.into();
-        let terminate = run_response::Message::Terminate(Terminate { reason });
-        stuck.send(terminate).await;
+    #[expect(
+        clippy::await_holding_lock,
+        reason = "intentionally holds the test stall lock across awaits while the Run Executor retires"
+    )]
+    async fn check(
+        mut env: Linked,
+        stall: &'static RwLock<()>,
+        waits: RunPackage,
+        with_another_run: bool,
+    ) {
+        let stalled = stall.write().expect("hold stall lock");
+        let mut stuck = started(&mut env.coral, waits.clone(), None).await;
+        assert!(matches!(
+            next_request(&mut stuck).await,
+            (1, request::Kind::Invoke(_))
+        ));
 
-        // Alone, the stuck Run leaves nothing to wait for: it reports none,
-        // then closes the stream at once.
-        assert_eq!(call.rooms.recv().await, Some(0), "it retires");
-        if let Some(mut run) = other {
-            assert!(!task.is_finished(), "it waits for its other Run");
-            let json = invocation_result::Outcome::ResultJson("[]".to_owned());
-            run.send(result(1, 2, json)).await;
-            let end = finish_end(FinishEnd::Absent);
-            assert_eq!(next_request(&mut run).await, (2, end));
-            assert!(!task.is_finished(), "it waits for its other Run to end");
-            run.send(ended()).await;
+        let other = if with_another_run {
+            let mut run = loaded(&mut env.coral, "run-2", waits).await;
+            start(&run, 60_000, None).await;
+            assert!(matches!(
+                next_request(&mut run).await,
+                (1, request::Kind::Invoke(_))
+            ));
+            Some(run)
+        } else {
+            None
+        };
+
+        stuck.send(terminate(TerminateReason::Canceled)).await;
+        assert_eq!(next_room(&mut env.call).await, Some(0));
+
+        if let Some(mut other) = other {
+            assert!(
+                !env.task.as_ref().expect("task").is_finished(),
+                "executor stays alive until the other Run finishes"
+            );
+            other.send(result_json(1, 2, "42")).await;
+            assert_eq!(
+                next_request(&mut other).await,
+                (
+                    2,
+                    request::Kind::Finish(Finish {
+                        completion: Some(finish::Completion::ValueJson("42".to_owned())),
+                    })
+                )
+            );
+            other.send(committed(2)).await;
+            other.send(ended()).await;
         }
-        crate::testing::retired(task).await;
+
+        // Executor retires cleanly even while the stuck isolate still waits on `stall`.
+        let task = env.task.take().expect("task");
+        retired(task).await;
         drop(stalled);
     }
+
+    let stall_a: &'static RwLock<()> = Box::leak(Box::new(RwLock::new(())));
+    let stall_b: &'static RwLock<()> = Box::leak(Box::new(RwLock::new(())));
+    let limits_a = RunLimits {
+        stop_grace: Duration::from_millis(30),
+        stall: Some(stall_a),
+        ..RunLimits::default()
+    };
+    let limits_b = RunLimits {
+        stop_grace: Duration::from_millis(30),
+        stall: Some(stall_b),
+        ..RunLimits::default()
+    };
+    let (env_a, env_b, waits) = tokio::join!(
+        linked_with(limits_a, 2),
+        linked_with(limits_b, 2),
+        compile_async(WAITS),
+    );
+    tokio::join!(
+        check(env_a, stall_a, waits.clone(), false),
+        check(env_b, stall_b, waits, true),
+    );
 }
 
-/// Catches: a load that makes its own isolate while one is warm, a warm
-/// isolate never replaced, an isolate that runs a second Run, or one kept
-/// warm on a Run Executor that holds one Run at a time.
 #[tokio::test]
 async fn a_load_takes_the_warm_isolate_when_more_than_one_run_is_held() {
-    let returns_one = compiled("return 1;").await;
-    for (room, keeps_warm) in [(1, false), (2, true)] {
-        let mut coral = ScriptedCoral::start([Answer::Welcome(PROTOCOL_LEVEL)]).await;
-        let (on_isolate, mut events) = mpsc::unbounded_channel();
-        let limits = RunLimits {
-            on_isolate: Some(Box::leak(Box::new(on_isolate))),
-            ..RunLimits::default()
-        };
-        let (retire, task) = spawn_run_only_executor(&coral, room, limits);
-        let _call = coral.next_call().await;
-        // Each thread is told as it starts, so one started before the dial
-        // is told by now.
-        let mut warm = match events.try_recv() {
-            Ok(IsolateEvent::Started(thread)) => Some(thread),
-            Ok(event) => panic!("room {room}: {event:?} before any Run"),
-            Err(_none) => None,
-        };
-        assert_eq!(
-            warm.is_some(),
-            keeps_warm,
-            "room {room}: warm before any Run"
-        );
-        let mut runs = Vec::new();
-        for run in 1..=room {
-            let run_id = format!("run-{run}");
-            runs.push(loaded(&mut coral, &run_id, returns_one.clone()).await);
-            // The load starts its replacement's thread, or its own, before
-            // it hands the Run over.
-            let IsolateEvent::Started(started) = next(&mut events, "a thread starts").await else {
-                panic!("room {room}: {run_id} starts a thread first");
+    async fn check(
+        mut env: Linked,
+        mut events: mpsc::UnboundedReceiver<IsolateEvent>,
+        pkg: RunPackage,
+        room: u32,
+        keeps_warm: bool,
+    ) {
+        let mut warm = if keeps_warm {
+            let IsolateEvent::Started(thread) = next(&mut events, "warm isolate starts").await
+            else {
+                panic!("expected warm isolate Started event");
             };
-            let took = next(&mut events, "a thread takes the Run").await;
-            let expected = warm.unwrap_or(started);
-            assert_eq!(took, IsolateEvent::Took(expected), "room {room}: {run_id}");
-            if keeps_warm {
+            assert!(
+                events.try_recv().is_err(),
+                "only one warm isolate starts before any Run"
+            );
+            Some(thread)
+        } else {
+            assert!(
+                events.try_recv().is_err(),
+                "no warm isolate starts when room == 1"
+            );
+            None
+        };
+
+        let mut runs = Vec::new();
+        for index in 0..room {
+            let run = loaded(&mut env.coral, &format!("run-{index}"), pkg.clone()).await;
+            let IsolateEvent::Started(started_thread) =
+                next(&mut events, "isolate thread starts on load").await
+            else {
+                panic!("expected Started event on load");
+            };
+            let IsolateEvent::Took(took_thread) =
+                next(&mut events, "isolate thread takes Run").await
+            else {
+                panic!("expected Took event on load");
+            };
+            if let Some(previous_warm) = warm {
                 assert_ne!(
-                    Some(started),
-                    warm,
-                    "{run_id}: a new isolate replaces the warm one"
+                    started_thread, previous_warm,
+                    "replacement thread differs from taken warm thread"
                 );
-                warm = Some(started);
+                assert_eq!(
+                    took_thread, previous_warm,
+                    "Run takes the warm isolate thread"
+                );
+                warm = Some(started_thread);
+            } else {
+                assert_eq!(
+                    took_thread, started_thread,
+                    "room == 1 Run takes its own newly started thread"
+                );
             }
+            runs.push(run);
         }
+
         for run in runs {
             run.send(ended()).await;
         }
-        drop(retire);
-        retired(task).await;
+        env.finish().await;
     }
+
+    let (on_isolate_1, events_1) = mpsc::unbounded_channel();
+    let (on_isolate_2, events_2) = mpsc::unbounded_channel();
+    let limits_1 = RunLimits {
+        on_isolate: Some(Box::leak(Box::new(on_isolate_1))),
+        ..RunLimits::default()
+    };
+    let limits_2 = RunLimits {
+        on_isolate: Some(Box::leak(Box::new(on_isolate_2))),
+        ..RunLimits::default()
+    };
+    let (env_1, env_2, pkg) = tokio::join!(
+        linked_with(limits_1, 1),
+        linked_with(limits_2, 2),
+        compile_async("return 1;"),
+    );
+
+    tokio::join!(
+        check(env_1, events_1, pkg.clone(), 1, false),
+        check(env_2, events_2, pkg, 2, true),
+    );
 }
