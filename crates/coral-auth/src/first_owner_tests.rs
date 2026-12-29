@@ -412,6 +412,12 @@ async fn create_first_owner_promotes_directory_member_and_refuses_credentialed_o
     tx.commit().await.unwrap();
 
     let before_refusals = written_state(&fixture).await;
+    let ada_user_row_before = before_refusals
+        .users
+        .iter()
+        .find(|row| row.0 == ada.as_str())
+        .cloned()
+        .expect("Ada users row");
 
     let disabled_err = directory
         .create_first_owner("off@corp.test", "", PASSWORD_A, NOW, trace('1'))
@@ -432,8 +438,9 @@ async fn create_first_owner_promotes_directory_member_and_refuses_credentialed_o
     assert_eq!(written_state(&fixture).await, before_refusals);
 
     // Promote `ada` with blank name: keeps UserId, Directory display_name/profile, sets password.
+    let claim_time = UnixNanos::new(NOW.get() + 5_000_000_000);
     let promoted = directory
-        .create_first_owner("  ADA@corp.test ", "", PASSWORD_A, NOW, trace('3'))
+        .create_first_owner("  ADA@corp.test ", "", PASSWORD_A, claim_time, trace('3'))
         .await
         .unwrap();
     assert_eq!(promoted.user_id(), &ada);
@@ -446,7 +453,7 @@ async fn create_first_owner_promotes_directory_member_and_refuses_credentialed_o
         (OrganizationRole::Owner, true, 2)
     );
     assert_eq!(
-        sign_in_credentials::check_sign_in(&database, "ada@corp.test", PASSWORD_A, NOW)
+        sign_in_credentials::check_sign_in(&database, "ada@corp.test", PASSWORD_A, claim_time)
             .await
             .unwrap(),
         SignInCheck::Matched(ada.clone())
@@ -459,7 +466,70 @@ async fn create_first_owner_promotes_directory_member_and_refuses_credentialed_o
         .await
         .unwrap();
     assert_eq!(
-        (profile.name.as_deref(), profile.email.as_deref()),
-        (Some("Ada Lovelace"), Some("Ada@Corp.test"))
+        (
+            profile.name.as_deref(),
+            profile.given_name.as_deref(),
+            profile.family_name.as_deref(),
+            profile.email.as_deref(),
+        ),
+        (
+            Some("Ada Lovelace"),
+            Some("Ada"),
+            Some("Lovelace"),
+            Some("Ada@Corp.test"),
+        )
     );
+    let after = written_state(&fixture).await;
+    assert_eq!(
+        after.users.iter().find(|row| row.0 == ada.as_str()),
+        Some(&ada_user_row_before),
+        "promotion preserves Ada's preprovisioned users row"
+    );
+}
+
+// Catches: `create_first_owner` returning `MemberTargetNotEnabled` instead of
+// `EmailHeld` for a disabled Directory Member who already holds a Sign-in
+// Credential, or promoting a Directory Member while the Enterprise Feature
+// gate for Directory provisioning is disabled.
+#[tokio::test]
+async fn create_first_owner_checks_credentials_before_disabled_and_respects_feature_gate() {
+    let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let database = fixture.database();
+    let ada = seed_directory_user(&database, "Ada Lovelace", "ada@corp.test", false).await;
+    let disabled_with_pw =
+        seed_directory_user(&database, "Disabled With Pw", "both@corp.test", true).await;
+    let hash = sign_in_credentials::NewPassword::parse(PASSWORD_B)
+        .unwrap()
+        .hash()
+        .await
+        .unwrap();
+    let mut tx = database.begin().await.unwrap();
+    sign_in_credentials::set_in_transaction(&mut tx, &disabled_with_pw, &hash, NOW)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let baseline = written_state(&fixture).await;
+
+    let active_directory = UserDirectory::new(database.clone())
+        .with_directory_provisioning(coral_workspace::DirectoryProvisioning::Configured);
+    let both_err = active_directory
+        .create_first_owner("both@corp.test", "", PASSWORD_A, NOW, trace('4'))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        both_err,
+        FirstOwnerError::Organization(Workspace::EmailHeld(ref h)) if h == &disabled_with_pw
+    ));
+
+    let paused_directory = UserDirectory::new(database.clone())
+        .with_directory_provisioning_enabled(std::sync::Arc::new(|| false));
+    let paused_err = paused_directory
+        .create_first_owner("ada@corp.test", "Ada Lovelace", PASSWORD_A, NOW, trace('5'))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        paused_err,
+        FirstOwnerError::Organization(Workspace::EmailHeld(ref h)) if h == &ada
+    ));
+    assert_eq!(written_state(&fixture).await, baseline);
 }

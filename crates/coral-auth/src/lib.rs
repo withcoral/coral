@@ -72,9 +72,9 @@ use coral_db::{Database, Transaction, UnixNanos};
 use coral_telemetry::safe;
 pub use coral_workspace::UserId;
 use coral_workspace::{
-    AuthenticatedUser, ChangeContext, EmailAdmission, EmailChanges, FirstOwnerProfile, IfMatch,
-    OrganizationMembership, OrganizationModule, OrganizationRole, ProfileNameChanges, RequestId,
-    TraceId,
+    AuthenticatedUser, ChangeContext, EmailAdmission, EmailChanges, FirstOwnerClaim,
+    FirstOwnerClaimInput, IfMatch, OrganizationMembership, OrganizationModule, OrganizationRole,
+    ProfileNameChanges, RequestId, TraceId,
 };
 use sign_in_credentials::{NewPassword, PasswordRefusal, SignInCredentialError};
 use user_identifiers::LinkOutcome;
@@ -833,6 +833,7 @@ pub struct UserDirectory {
     admission: LoginAdmission,
     trust_provider_emails: bool,
     directory_provisioning: coral_workspace::DirectoryProvisioning,
+    directory_provisioning_enabled: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     directory_join: Option<DirectoryJoinConfig>,
 }
 
@@ -846,6 +847,7 @@ impl UserDirectory {
             admission: LoginAdmission::Open,
             trust_provider_emails: false,
             directory_provisioning: coral_workspace::DirectoryProvisioning::Unconfigured,
+            directory_provisioning_enabled: None,
             directory_join: None,
         }
     }
@@ -854,7 +856,8 @@ impl UserDirectory {
     /// Directory-managed User Profiles untouched on sign-in while
     /// [`coral_workspace::DirectoryProvisioning::Configured`] (ADR 0049).
     /// Setting [`coral_workspace::DirectoryProvisioning::Unconfigured`] also
-    /// clears any configured Directory-first sign-in join policy.
+    /// clears any configured Directory provisioning gate and Directory-first
+    /// sign-in join policy.
     #[must_use]
     pub fn with_directory_provisioning(
         mut self,
@@ -862,6 +865,7 @@ impl UserDirectory {
     ) -> Self {
         self.directory_provisioning = directory_provisioning;
         if directory_provisioning == coral_workspace::DirectoryProvisioning::Unconfigured {
+            self.directory_provisioning_enabled = None;
             self.directory_join = None;
         }
         self
@@ -871,6 +875,32 @@ impl UserDirectory {
     #[must_use]
     pub const fn directory_provisioning(&self) -> coral_workspace::DirectoryProvisioning {
         self.directory_provisioning
+    }
+
+    /// Supplies the live Enterprise Feature gate for Directory provisioning so
+    /// `/claim` and first-owner promotion pause immediately if the Enterprise
+    /// Feature is disabled while leaving
+    /// [`coral_workspace::DirectoryProvisioning::Configured`] profile locks
+    /// active (ADR 0045, ADR 0049).
+    #[must_use]
+    pub fn with_directory_provisioning_enabled(
+        mut self,
+        is_enabled: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Self {
+        self.directory_provisioning = coral_workspace::DirectoryProvisioning::Configured;
+        self.directory_provisioning_enabled = Some(is_enabled);
+        self
+    }
+
+    /// Whether Directory provisioning is configured and its Enterprise Feature
+    /// gate currently allows Directory-backed flows.
+    #[must_use]
+    pub fn is_directory_provisioning_active(&self) -> bool {
+        self.directory_provisioning == coral_workspace::DirectoryProvisioning::Configured
+            && self
+                .directory_provisioning_enabled
+                .as_ref()
+                .is_none_or(|is_enabled| is_enabled())
     }
 
     /// Enables Directory-first sign-in matching for Identity Provider sign-ins
@@ -885,6 +915,7 @@ impl UserDirectory {
         is_enabled: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Self {
         self.directory_provisioning = coral_workspace::DirectoryProvisioning::Configured;
+        self.directory_provisioning_enabled = Some(Arc::clone(&is_enabled));
         self.directory_join = Some(DirectoryJoinConfig {
             link_by,
             is_enabled,
@@ -2178,35 +2209,34 @@ impl UserDirectory {
         occurred_at: UnixNanos,
         trace_id: TraceId,
     ) -> Result<OrganizationMembership, FirstOwnerError> {
+        let claim_provisioning = if self.is_directory_provisioning_active() {
+            coral_workspace::DirectoryProvisioning::Configured
+        } else {
+            coral_workspace::DirectoryProvisioning::Unconfigured
+        };
         let organization = OrganizationModule::new(self.database.clone())
-            .with_directory_provisioning(self.directory_provisioning);
+            .with_directory_provisioning(claim_provisioning);
         if organization.has_owner().await? {
             return Err(FirstOwnerError::Organization(
                 coral_workspace::Error::OrganizationOwnerAlreadyExists,
             ));
         }
-        let _ = FirstOwnerProfile::parse(email, "a")?;
-        if self.directory_provisioning == coral_workspace::DirectoryProvisioning::Unconfigured
-            || !name.trim().is_empty()
-        {
-            let _ = coral_workspace::ProfileName::parse(name)?;
-        }
+        let input = FirstOwnerClaimInput::parse(email, name, claim_provisioning)?;
         let password = NewPassword::parse(password)?;
         let hash = password.hash().await?;
         let user = UserId::parse(&uuid::Uuid::new_v4().to_string())?;
         let mut transaction = self.database.begin().await?;
-        let outcome = organization
-            .claim_first_owner_in_transaction(
+        let membership = match organization
+            .resolve_first_owner_claim_in_transaction(
                 &mut transaction,
                 &user,
-                email,
-                name,
+                &input,
                 occurred_at,
-                trace_id,
+                trace_id.clone(),
             )
-            .await?;
-        match &outcome {
-            coral_workspace::FirstOwnerOutcome::Created(_) => {
+            .await?
+        {
+            FirstOwnerClaim::Created(membership) => {
                 // `last_login_at_unix_nanos` cannot be empty, so the new User's
                 // row holds the creation instant; the claim sets a password and
                 // signs nobody in.
@@ -2215,7 +2245,7 @@ impl UserDirectory {
                     &user,
                     None,
                     None,
-                    Some(name.trim()),
+                    input.name(),
                     occurred_at,
                 )
                 .await?;
@@ -2226,8 +2256,9 @@ impl UserDirectory {
                     occurred_at,
                 )
                 .await?;
+                membership
             }
-            coral_workspace::FirstOwnerOutcome::Promoted(membership) => {
+            FirstOwnerClaim::DirectoryMember(membership) => {
                 let target = membership.user_id();
                 if Self::has_upstream_identity_in_transaction(&mut transaction, target)
                     .await
@@ -2242,17 +2273,25 @@ impl UserDirectory {
                         coral_workspace::Error::EmailHeld(target.clone()),
                     ));
                 }
+                let promoted = OrganizationModule::promote_first_owner_in_transaction(
+                    &mut transaction,
+                    &membership,
+                    occurred_at,
+                    trace_id,
+                )
+                .await?;
                 sign_in_credentials::set_in_transaction(
                     &mut transaction,
-                    target,
+                    promoted.user_id(),
                     &hash,
                     occurred_at,
                 )
                 .await?;
+                promoted
             }
-        }
+        };
         transaction.commit().await?;
-        Ok(outcome.into_membership())
+        Ok(membership)
     }
 }
 

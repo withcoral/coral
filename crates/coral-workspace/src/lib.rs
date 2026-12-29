@@ -120,10 +120,10 @@ mod agent_types;
 mod error;
 mod organization;
 pub use organization::{
-    DirectoryProvisioning, DirectoryUserChange, EmailAdmission, EmailChanges, FirstOwnerOutcome,
-    FirstOwnerProfile, InviteMode, OrganizationLifecycleAction, OrganizationLifecycleEvent,
-    OrganizationMembership, OrganizationMembershipState, OrganizationModule,
-    OwnerDesignationChange, ProfileNameChanges, UpstreamSyncState,
+    DirectoryProvisioning, DirectoryUserChange, EmailAdmission, EmailChanges, FirstOwnerClaim,
+    FirstOwnerClaimInput, FirstOwnerProfile, InviteMode, OrganizationLifecycleAction,
+    OrganizationLifecycleEvent, OrganizationMembership, OrganizationMembershipState,
+    OrganizationModule, OwnerDesignationChange, ProfileNameChanges, UpstreamSyncState,
 };
 /// Narrow repository facet for authorized Organization Member directory reads.
 /// Only owning repositories compose SQL with this facet; domain callers receive typed records.

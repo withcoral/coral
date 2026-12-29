@@ -30,9 +30,13 @@ Coral has no mail server, and Built-in Sign-in does not add one. Three rules fol
 
 - **The first Organization Owner claims the deployment.** While the Organization has no Owner, Coral prints a claim link
   when it starts. The person who opens it sets their email, their name and a password, and is the first User and an
-  Organization Owner. Coral stores nothing for the claim: the link lives in the memory of the Coral Instance that
-  printed it. So a restart replaces the link. Each Coral Instance prints its own link and accepts only its own, so the
-  operator runs one Coral Instance for the claim. The claim never opens again once an Owner exists.
+  Organization Owner. When [SCIM Provisioning](0049-a-directory-manages-people-through-stable-coral-user-ids.md) is
+  configured and enabled, claiming an email held by an enabled Directory-managed Member who holds no Sign-in Credential
+  and no upstream sign-in identifier promotes that existing User to Owner and sets their password, keeping their stable
+  User ID and Directory-controlled profile untouched (the name field is optional). A suspended Directory Member cannot
+  be claimed. Coral stores nothing for the claim: the link lives in the memory of the Coral Instance that printed it.
+  So a restart replaces the link. Each Coral Instance prints its own link and accepts only its own, so the operator
+  runs one Coral Instance for the claim. The claim never opens again once an Owner exists.
 - **Admission and setting a password are separate.** An Organization Owner can invite a person by email, creating a
   Member with no Sign-in Credential. With [SCIM Provisioning](0049-a-directory-manages-people-through-stable-coral-user-ids.md),
   the Directory can create the Member instead, and new invitations by an Organization Owner require explicit
@@ -48,10 +52,11 @@ The person types their email and their password, and Coral compares emails witho
 Sign-in, an email belongs to at most one current member: a User whose Organization Membership is not removed, whether it
 is enabled or disabled. Coral refuses an invite or a change of email that would give two current members the same one.
 
-The first Organization Owner writes their own email at the claim, before provisioning begins. An Organization Owner
-sets and changes the email of a person they invite. Coral does not check that the person holds it. While provisioning
-is configured, the Directory alone sets the name and email of each User it manages. A change of email then changes
-what the person types to sign in. With an identity provider, the provider's identifier names the User.
+The first Organization Owner writes their own email at the claim, or claims an enabled Member that the Directory
+already provisioned. An Organization Owner sets and changes the email of a person they invite. Coral does not check
+that the person holds it. While provisioning is configured, the Directory alone sets the name and email of each User
+it manages. A change of email then changes what the person types to sign in. With an identity provider, the provider's
+identifier names the User.
 
 ## A password, and nothing else
 
