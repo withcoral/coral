@@ -230,6 +230,11 @@ async function linked(url: string, runExecutor: StartedProcess) {
   throw new Error(`The Run Executor at ${url} did not link`)
 }
 
+export interface ScimProvisioningOptions {
+  allowOwnerInvitations?: boolean
+  linkBy?: 'external_id' | 'user_name'
+}
+
 interface StackOptions {
   coralBinary: string
   childEnv: NodeJS.ProcessEnv
@@ -257,6 +262,8 @@ interface StackOptions {
   webPush?: { origin: string; host: string; enabled: boolean }
   /** Configures Built-in Sign-in instead of OIDC on a scenario's own stack. */
   builtIn?: boolean
+  /** Configures SCIM 2.0 Directory Provisioning on a scenario's own stack. */
+  scim?: ScimProvisioningOptions
 }
 
 const STARTUP_ATTEMPTS = 3
@@ -290,6 +297,15 @@ export async function startStack(options: StackOptions) {
   }
   if (options.saml && options.builtIn) {
     throw new Error('SAML and Built-in Sign-in cannot both be configured')
+  }
+  if (options.scim && !options.authenticated) {
+    throw new Error('SCIM Provisioning requires an authenticated stack')
+  }
+  if (options.scim && options.builtIn && options.scim.linkBy) {
+    throw new Error('SCIM linkBy cannot be set with Built-in Sign-in')
+  }
+  if (options.scim && !options.builtIn && !options.scim.linkBy) {
+    throw new Error('SCIM Provisioning with an Identity Provider requires linkBy')
   }
   const attempts = options.postgresURL || options.rootDir ? 1 : STARTUP_ATTEMPTS
   for (let attempt = 1; ; attempt++) {
@@ -397,10 +413,10 @@ async function startStackOnce(options: StackOptions, attempt: number) {
     if (options.authenticated && options.fixtures && !options.builtIn)
       secretStore = await startSecretStoreFixture(options.fixtures)
     // The covering test License sets the Enterprise Edition, so enterprise features
-    // (the KV v2 Secret Store and SAML sign-in) run. Only a build without a Release
-    // Date, such as Reel's, trusts its key (ADR 0038).
+    // (the KV v2 Secret Store, SAML sign-in, and SCIM Provisioning) run. Only a
+    // build without a Release Date, such as Reel's, trusts its key (ADR 0038).
     const license =
-      secretStore || options.saml
+      secretStore || options.saml || Boolean(options.scim)
         ? (
             await readFile(
               join(repoRoot, 'crates/coral-test-support/test-licenses/covering.license'),
@@ -417,9 +433,11 @@ async function startStackOnce(options: StackOptions, attempt: number) {
     const runExecutorToken = options.multiInstance
       ? randomBytes(32).toString('base64url')
       : undefined
+    const scimToken = options.scim ? randomBytes(32).toString('base64url') : undefined
     const coralEnv = {
       ...childEnv,
       ...(runExecutorToken ? { E2E_RUN_EXECUTOR_TOKEN: runExecutorToken } : {}),
+      ...(scimToken ? { E2E_SCIM_TOKEN: scimToken } : {}),
       ...(localWeb ? { CORAL_LOCAL_WEB_URL: localWeb.url } : {}),
       ...(options.postgresURL ? { E2E_STACK_POSTGRES_URL: options.postgresURL } : {}),
       ...(credentialKey ? { E2E_CREDENTIAL_KEY: credentialKey } : {}),
@@ -471,7 +489,12 @@ bind = '127.0.0.1:0'
 bind = '127.0.0.1:0'
 [listeners.auth]
 bind = '127.0.0.1:0'
-`),
+`) +
+          (options.scim
+            ? "[auth.provisioning]\nmode = 'scim'\ntoken_env = 'E2E_SCIM_TOKEN'\n" +
+              `allow_owner_invitations = ${options.scim.allowOwnerInvitations ?? false}\n` +
+              (options.scim.linkBy ? `link_by = '${options.scim.linkBy}'\n` : '')
+            : ''),
       )
       const coral = await startProcess(
         options.coralBinary,
@@ -483,6 +506,7 @@ bind = '127.0.0.1:0'
             options.postgresURL ?? '',
             credentialKey ?? '',
             runExecutorToken ?? '',
+            scimToken ?? '',
             ...(authentication ? Object.values(authentication.coralEnv) : []),
             ...(secretStore ? [secretStore.secretId, ...Object.values(envSecretStore.env)] : []),
           ],
@@ -611,6 +635,10 @@ bind = '127.0.0.1:0'
       lifecycle: authentication?.lifecycle,
       sqliteFile: join(stateDirs[0], 'coral.db'),
       saml: authentication?.saml,
+      scim:
+        scimToken && authentication
+          ? { url: `${authentication.authentication.issuerURL}/scim/v2`, token: scimToken }
+          : undefined,
       claimURL,
       stop,
       pids: processes.map((child) => child.pid),
