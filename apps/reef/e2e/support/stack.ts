@@ -263,7 +263,7 @@ interface StackOptions {
   /** Configures Built-in Sign-in instead of OIDC on a scenario's own stack. */
   builtIn?: boolean
   /** Configures SCIM 2.0 Directory Provisioning on a scenario's own stack. */
-  scim?: ScimProvisioningOptions | boolean
+  scim?: ScimProvisioningOptions
 }
 
 const STARTUP_ATTEMPTS = 3
@@ -298,14 +298,13 @@ export async function startStack(options: StackOptions) {
   if (options.saml && options.builtIn) {
     throw new Error('SAML and Built-in Sign-in cannot both be configured')
   }
-  const scim = options.scim === true ? {} : options.scim || undefined
-  if (scim && !options.authenticated) {
+  if (options.scim && !options.authenticated) {
     throw new Error('SCIM Provisioning requires an authenticated stack')
   }
-  if (scim && options.builtIn && scim.linkBy) {
+  if (options.scim && options.builtIn && options.scim.linkBy) {
     throw new Error('SCIM linkBy cannot be set with Built-in Sign-in')
   }
-  if (scim && !options.builtIn && !scim.linkBy) {
+  if (options.scim && !options.builtIn && !options.scim.linkBy) {
     throw new Error('SCIM Provisioning with an Identity Provider requires linkBy')
   }
   const attempts = options.postgresURL || options.rootDir ? 1 : STARTUP_ATTEMPTS
@@ -413,12 +412,11 @@ async function startStackOnce(options: StackOptions, attempt: number) {
     // enterprise KV v2 Secret Store fixture so builtIn stacks start unlicensed.
     if (options.authenticated && options.fixtures && !options.builtIn)
       secretStore = await startSecretStoreFixture(options.fixtures)
-    const scim = options.scim === true ? {} : options.scim || undefined
     // The covering test License sets the Enterprise Edition, so enterprise features
     // (the KV v2 Secret Store, SAML sign-in, and SCIM Provisioning) run. Only a
     // build without a Release Date, such as Reel's, trusts its key (ADR 0038).
     const license =
-      secretStore || options.saml || Boolean(scim)
+      secretStore || options.saml || Boolean(options.scim)
         ? (
             await readFile(
               join(repoRoot, 'crates/coral-test-support/test-licenses/covering.license'),
@@ -435,7 +433,7 @@ async function startStackOnce(options: StackOptions, attempt: number) {
     const runExecutorToken = options.multiInstance
       ? randomBytes(32).toString('base64url')
       : undefined
-    const scimToken = scim ? randomBytes(32).toString('base64url') : undefined
+    const scimToken = options.scim ? randomBytes(32).toString('base64url') : undefined
     const coralEnv = {
       ...childEnv,
       ...(runExecutorToken ? { E2E_RUN_EXECUTOR_TOKEN: runExecutorToken } : {}),
@@ -492,10 +490,10 @@ bind = '127.0.0.1:0'
 [listeners.auth]
 bind = '127.0.0.1:0'
 `) +
-          (scim
+          (options.scim
             ? "[auth.provisioning]\nmode = 'scim'\ntoken_env = 'E2E_SCIM_TOKEN'\n" +
-              `allow_owner_invitations = ${scim.allowOwnerInvitations ?? false}\n` +
-              (scim.linkBy ? `link_by = '${scim.linkBy}'\n` : '')
+              `allow_owner_invitations = ${options.scim.allowOwnerInvitations ?? false}\n` +
+              (options.scim.linkBy ? `link_by = '${options.scim.linkBy}'\n` : '')
             : ''),
       )
       const coral = await startProcess(

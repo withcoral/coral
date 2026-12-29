@@ -935,13 +935,13 @@ test('Built-in Sign-in target configures mode = built-in without OIDC or SAML an
       { authenticated: true, saml: true, builtIn: true },
       /SAML and Built-in Sign-in cannot both be configured/,
     ],
-    [{ authenticated: false, scim: true }, /SCIM Provisioning requires an authenticated stack/],
+    [{ authenticated: false, scim: {} }, /SCIM Provisioning requires an authenticated stack/],
     [
       { authenticated: true, builtIn: true, scim: { linkBy: 'external_id' as const } },
       /SCIM linkBy cannot be set with Built-in Sign-in/,
     ],
     [
-      { authenticated: true, scim: true },
+      { authenticated: true, scim: {} },
       /SCIM Provisioning with an Identity Provider requires linkBy/,
     ],
   ] as const) {

@@ -104,6 +104,14 @@ async function waitForReefLanding(page: Page, baseURL: string, displayName: stri
     .waitFor(SIGN_IN_REDIRECT)
 }
 
+async function openMemberRow(page: Page, email: string) {
+  await gotoAndAssertOk(page, '/organization/members')
+  await page.getByRole('heading', { name: 'Members', level: 1, exact: true }).waitFor()
+  const row = page.getByRole('row').filter({ has: page.getByTitle(email) })
+  await row.waitFor()
+  return row
+}
+
 async function assertRemoveBlockedByDirectory(page: Page) {
   const removeItem = page.getByRole('menuitem', {
     name: 'Remove from organization',
@@ -192,6 +200,7 @@ test('SCIM provisioning creates a Directory-managed Member, enforces Profile and
   let scimUserId = ''
   let credentialLink = ''
   let adaStorageState: BrowserContextOptions['storageState']
+  let graceStorageState: BrowserContextOptions['storageState']
 
   await withBrowserSession(
     context,
@@ -284,12 +293,7 @@ test('SCIM provisioning creates a Directory-managed Member, enforces Profile and
             },
           })
 
-          await gotoAndAssertOk(adaPage, '/organization/members')
-          await adaPage.getByRole('heading', { name: 'Members', level: 1, exact: true }).waitFor()
-          const graceRow = adaPage
-            .getByRole('row')
-            .filter({ has: adaPage.getByTitle(member.email) })
-          await graceRow.waitFor()
+          const graceRow = await openMemberRow(adaPage, member.email)
           await graceRow.getByText(member.name, { exact: true }).waitFor()
           await graceRow.getByText('Member', { exact: true }).waitFor()
           await graceRow.getByText('Not joined', { exact: true }).waitFor()
@@ -431,9 +435,50 @@ test('SCIM provisioning creates a Directory-managed Member, enforces Profile and
             ).status(),
           ).toBe(200)
           expect((await gracePage.request.get('/profile', { maxRedirects: 0 })).status()).toBe(200)
+          graceStorageState = await gracePage.context().storageState()
         },
       )
+    },
+    { target, actor: member.name, label: 'Credential Link, Profile lock, and password change' },
+  )
 
+  await withBrowserSession(
+    context,
+    async ({ page: adaPage, step }) => {
+      await step(
+        'Verify Grace is Enabled in Members and Remove from organization remains disabled under Directory control',
+        async () => {
+          const graceRow = await openMemberRow(adaPage, member.email)
+          await graceRow.getByText('Enabled', { exact: true }).waitFor()
+
+          await graceRow
+            .getByRole('button', { name: `Actions for ${member.name}`, exact: true })
+            .click()
+          const resetPasswordItem = adaPage.getByRole('menuitem', {
+            name: 'Reset password',
+            exact: true,
+          })
+          await resetPasswordItem.waitFor()
+          expect(
+            await adaPage.getByRole('menuitem', { name: 'Change email', exact: true }).count(),
+          ).toBe(0)
+          await assertRemoveBlockedByDirectory(adaPage)
+          await adaPage.keyboard.press('Escape')
+          await resetPasswordItem.waitFor({ state: 'hidden' })
+        },
+      )
+    },
+    {
+      target,
+      actor: owner.name,
+      label: 'Verify Directory lock on Enabled Member',
+      storageState: adaStorageState,
+    },
+  )
+
+  await withBrowserSession(
+    context,
+    async ({ page: gracePage, step }) => {
       await step(
         'Suspend Grace via SCIM PATCH and verify her active Reef session is revoked and sign-in is refused',
         async () => {
@@ -482,7 +527,12 @@ test('SCIM provisioning creates a Directory-managed Member, enforces Profile and
         },
       )
     },
-    { target, actor: member.name, label: 'Credential Link, Profile lock, and suspension' },
+    {
+      target,
+      actor: member.name,
+      label: 'Suspension revokes session and blocks sign-in',
+      storageState: graceStorageState,
+    },
   )
 
   await withBrowserSession(
@@ -491,12 +541,7 @@ test('SCIM provisioning creates a Directory-managed Member, enforces Profile and
       await step(
         'Verify Grace is Disabled by your directory, remove her from Members, confirm SCIM 404, and re-push preserving her User ID',
         async () => {
-          await gotoAndAssertOk(adaPage, '/organization/members')
-          await adaPage.getByRole('heading', { name: 'Members', level: 1, exact: true }).waitFor()
-          const graceRow = adaPage
-            .getByRole('row')
-            .filter({ has: adaPage.getByTitle(member.email) })
-          await graceRow.waitFor()
+          const graceRow = await openMemberRow(adaPage, member.email)
           const disabledBadge = graceRow.getByTitle(DIRECTORY_DISABLED_TITLE, { exact: true })
           await disabledBadge.waitFor()
           expect(await disabledBadge.textContent()).toContain('Disabled')
@@ -550,12 +595,7 @@ test('SCIM provisioning creates a Directory-managed Member, enforces Profile and
           expect(recreated.body.externalId).toBe(member.externalId)
           expect(recreated.body.userName).toBe(member.userName)
 
-          await gotoAndAssertOk(adaPage, '/organization/members')
-          await adaPage.getByRole('heading', { name: 'Members', level: 1, exact: true }).waitFor()
-          const restoredRow = adaPage
-            .getByRole('row')
-            .filter({ has: adaPage.getByTitle(member.email) })
-          await restoredRow.waitFor()
+          const restoredRow = await openMemberRow(adaPage, member.email)
           await restoredRow.getByText(member.name, { exact: true }).waitFor()
         },
       )
