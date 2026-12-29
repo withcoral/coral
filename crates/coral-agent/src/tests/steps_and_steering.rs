@@ -137,6 +137,27 @@ impl Lead {
             .await;
         (heard, release)
     }
+
+    /// Holds the stub's first reply whose request body contains `needle`.
+    pub(super) async fn hold_reply_matching(
+        &self,
+        needle: &str,
+        reply: ResponseTemplate,
+    ) -> (oneshot::Receiver<()>, mpsc::Sender<()>) {
+        let (arrived, heard) = oneshot::channel();
+        let (release, released) = mpsc::channel();
+        let held = Held {
+            arrived: Mutex::new(Some(arrived)),
+            released: Mutex::new(released),
+            reply,
+        };
+        Mock::given(body_string_contains(needle))
+            .respond_with(held)
+            .up_to_n_times(1)
+            .mount(&self.model)
+            .await;
+        (heard, release)
+    }
     /// The stored `turn_number` values of `sub_agent_id` in chronological order.
     async fn turn_numbers(&self, sub_agent_id: &str) -> Vec<Option<i32>> {
         let statement = Query::select()

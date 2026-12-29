@@ -58,8 +58,8 @@ const NOON: UnixNanos = UnixNanos::new(1_795_003_200_000_000_000);
 /// A lead in a Workspace of its own, over the real modules, and the HTTP
 /// stub that stands in for the model.
 struct Lead {
-    /// Serves the Runs on a Run Executor in this process.
-    _serving: coral_run::testing::Serving,
+    /// Serves the Runs on a Run Executor in this process when needed.
+    _serving: Option<coral_run::testing::Serving>,
     fixture: TestDatabase,
     database: Arc<Database>,
     workspaces: WorkspaceModule,
@@ -77,15 +77,22 @@ struct Lead {
 
 impl Lead {
     async fn new() -> Self {
-        Self::with_module_clock(false).await
+        Self::build(false, true).await
+    }
+
+    async fn without_run_executor() -> Self {
+        Self::build(false, false).await
     }
 
     async fn new_with_manual_module_clock() -> Self {
-        Self::with_module_clock(true).await
+        Self::build(true, true).await
     }
 
-    async fn with_module_clock(manual_modules: bool) -> Self {
-        let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    async fn build(manual_modules: bool, serve_runs: bool) -> Self {
+        let (fixture, model) = tokio::join!(
+            async { TestDatabase::new(coral_db::migration_plan()).await.unwrap() },
+            MockServer::start()
+        );
         let database = fixture.database();
         let user = provision_user(database.clone(), "lead", OrganizationRole::Owner).await;
         let workspaces = WorkspaceModule::new(database.clone());
@@ -110,7 +117,12 @@ impl Lead {
         } else {
             runs
         };
-        let (runs, serving) = coral_run::testing::serve_on_run_executor(runs).await;
+        let (runs, serving) = if serve_runs {
+            let (runs, serving) = coral_run::testing::serve_on_run_executor(runs).await;
+            (runs, Some(serving))
+        } else {
+            (runs, None)
+        };
         let tasks = TaskModule::new(database.clone(), workspaces.clone());
         let tasks = if manual_modules {
             tasks.with_clock(shared_clock)
@@ -130,7 +142,7 @@ impl Lead {
             workspaces,
             actor: AuthenticatedPrincipal::user(user),
             workspace_id,
-            model: MockServer::start().await,
+            model,
             clock,
             stop: tokio::sync::watch::Sender::new(false),
             database,
@@ -946,86 +958,6 @@ async fn a_turn_whose_caller_lost_access_stops_as_canceled() {
     assert_eq!(lead.model.received_requests().await.unwrap().len(), 1);
 }
 
-// Catches: a Run that goes on after its Sub-agent's Turn was stopped, by
-// `cancelAgent`, by a cancellation of the Run that waits on the Sub-agent, or
-// by the Turn's time limit. Also a stop that changes a Run that had ended,
-// one that stores the reply of the Turn's last model call, and a call that
-// waits past its `wait_ms`.
-#[tokio::test]
-async fn stopping_a_sub_agent_cancels_the_runs_its_turn_left_running() {
-    enum Stop {
-        CancelAgent,
-        CanceledRun,
-        TimeLimit,
-    }
-    for (stop, ended_as) in [
-        (Stop::CancelAgent, "canceled"),
-        (Stop::CanceledRun, "canceled"),
-        (Stop::TimeLimit, "failed"),
-    ] {
-        let lead = Lead::new().await;
-        let (tools, caller, task_id) = (lead.tools(), lead.caller(), lead.task().await);
-        let exec = |id, intent, program, wait_ms: u64| {
-            let task_id = task_id.as_str();
-            let arguments = json!({"task_id": task_id, "intent": intent, "program": program, "wait_ms": wait_ms});
-            tool_call(id, "exec", &arguments)
-        };
-        let execs = [
-            exec("call_1", "Loop", "while (true) {}", 0),
-            exec("call_2", "Count", "return 1;", 30_000),
-        ];
-        Mock::given(any())
-            .respond_with(tool_calls(&execs))
-            .up_to_n_times(1)
-            .mount(&lead.model)
-            .await;
-        let (arrived, release) = lead.hold_first_reply(reply("Done.")).await;
-        let agent = json!({"task_id": task_id.as_str(), "message": MESSAGE});
-        let started = result(call(&*tools, &caller, "agent", agent).await);
-        arrived.await.unwrap();
-        let sub_agent_id = field(&started, "sub_agent_id");
-        let asked_at = std::time::Instant::now();
-        let look = json!({"sub_agent_id": sub_agent_id, "wait_ms": 50});
-        let running = result(call(&*tools, &caller, "agent", look).await);
-        assert!(asked_at.elapsed() < Duration::from_secs(10), "its wait_ms");
-
-        match stop {
-            Stop::CancelAgent => {
-                let by_id = json!({"sub_agent_id": sub_agent_id});
-                result(call(&*tools, &caller, "cancelAgent", by_id).await);
-            }
-            Stop::CanceledRun => {
-                let waiting = json!({"sub_agent_id": sub_agent_id, "stop": "canceled"});
-                result(call(&*tools, &caller, "agent", waiting).await);
-            }
-            Stop::TimeLimit => {
-                tokio::time::pause();
-                tokio::time::advance(TURN_MAX).await;
-                tokio::time::resume();
-            }
-        }
-        let ended = json!({"sub_agent_id": sub_agent_id, "wait_ms": 30_000});
-        let ended = result(call(&*tools, &caller, "agent", ended).await);
-        release.send(()).unwrap();
-
-        assert_eq!(field(&ended, "state"), ended_as, "{ended}");
-        let steps = field(&running, "steps");
-        let (looped, counted) = (field(&steps[0], "run_id"), field(&steps[1], "run_id"));
-        let wait = json!({"run_id": looped, "wait_ms": 30_000});
-        let looped = result(call(&*tools, &caller, "wait", wait).await);
-        assert_eq!(field(&looped, "state"), "canceled", "{looped}");
-        let read = json!({"run_id": counted});
-        let counted = result(call(&*tools, &caller, "wait", read).await);
-        assert_eq!(field(&counted, "state"), "succeeded", "{counted}");
-        let sub_agent_id = sub_agent_id.as_str().unwrap();
-        assert_eq!(
-            lead.thread(sub_agent_id).await.len(),
-            3,
-            "brief, calls, results"
-        );
-    }
-}
-
 // Catches: a cancel of a Sub-agent whose Turn has ended that leaves the
 // Turn's Run running, because the Turn no longer holds it in memory.
 #[tokio::test]
@@ -1170,47 +1102,6 @@ async fn a_wait_returns_once_the_lease_of_its_turn_lapses() {
     assert_eq!(field(&waited, "state"), "interrupted", "{waited}");
 }
 
-// Catches: an ending that records no end time, or a start or an end dated by
-// another clock reading than the one that started or ended the Turn.
-#[tokio::test]
-async fn a_turn_records_when_it_started_and_when_it_ended() {
-    let held = NOON.saturating_add(Duration::from_secs(10));
-    let lapsed = UnixNanos::new(i64::MAX);
-    for (answer, state, ended_at) in [
-        (reply("Twelve."), "completed", held),
-        (ResponseTemplate::new(400), "failed", held),
-        (no_reply(), "canceled", held),
-        (no_reply(), "interrupted", lapsed),
-    ] {
-        let lead = Lead::new().await;
-        let (sub_agents, task_id) = (lead.sub_agents(), lead.task().await);
-        let (actor, workspace_id) = (&lead.actor, &lead.workspace_id);
-        let clock = lead.clock.clone();
-        // The model answers once the clock reads the end.
-        let answer = move |_: &Request| {
-            clock.set(ended_at);
-            answer.clone()
-        };
-        lead.model_answers(answer).await;
-        let started = sub_agents.start(actor, workspace_id, &task_id, MESSAGE.to_owned());
-        let sub_agent_id = started.await.unwrap();
-
-        lead.clock.set(ended_at);
-        if state == "canceled" {
-            let running = ("running".to_owned(), Some(NOON), None);
-            assert_eq!(lead.turn_times(&sub_agent_id).await, running);
-            let canceled = sub_agents.cancel(actor, workspace_id, &sub_agent_id);
-            canceled.await.unwrap();
-        }
-        let wait = Duration::from_secs(30);
-        let waited = sub_agents.wait(actor, workspace_id, &sub_agent_id, None, wait);
-        waited.await.unwrap();
-
-        let ended = (state.to_owned(), Some(NOON), Some(ended_at));
-        assert_eq!(lead.turn_times(&sub_agent_id).await, ended);
-    }
-}
-
 // Catches: an interrupted Turn that leaves tool calls without results, which
 // the model refuses in the thread of the next Turn.
 #[tokio::test]
@@ -1271,3 +1162,271 @@ async fn an_interrupted_turn_closes_the_calls_it_left_without_results() {
 
 mod search;
 mod steps_and_steering;
+
+// Catches: stopping a Sub-agent (by `cancelAgent`, a canceled waiting Run, or
+// `TURN_MAX`) leaving its in-flight Runs running, altering already-succeeded
+// Runs, or storing a late model reply in the thread.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies all three stop triggers against a shared Lead and RunExecutor"
+)]
+async fn stopping_a_sub_agent_cancels_the_runs_its_turn_left_running() {
+    #[derive(Clone, Copy, Debug)]
+    enum Trigger {
+        CancelAgent,
+        CanceledRun,
+        TimeLimit,
+    }
+
+    let lead = Lead::new().await;
+    let (tools, caller) = (lead.tools(), lead.caller());
+
+    let run_trigger = async |trigger: Trigger, ended_as: &'static str, marker: &'static str| {
+        let task_id = lead.task().await;
+        let looped_args = json!({
+            "task_id": task_id.as_str(),
+            "intent": "Loop forever",
+            "program": "while (true) {}",
+            "wait_ms": 0,
+        });
+        let counted_args = json!({
+            "task_id": task_id.as_str(),
+            "intent": "Count to one",
+            "program": "return 1;",
+            "wait_ms": 30_000,
+        });
+        Mock::given(body_string_contains(marker))
+            .respond_with(tool_calls(&[
+                tool_call("call_1", "exec", &looped_args),
+                tool_call("call_2", "exec", &counted_args),
+            ]))
+            .up_to_n_times(1)
+            .mount(&lead.model)
+            .await;
+        let (arrived, release) = lead.hold_reply_matching(marker, reply("Done.")).await;
+
+        let started = result(
+            call(
+                &*tools,
+                &caller,
+                "agent",
+                json!({"task_id": task_id.as_str(), "message": marker}),
+            )
+            .await,
+        );
+        let sub_agent_id = field(&started, "sub_agent_id").as_str().unwrap().to_owned();
+        arrived.await.unwrap();
+
+        let asked_at = std::time::Instant::now();
+        let observed = result(
+            call(
+                &*tools,
+                &caller,
+                "agent",
+                json!({"sub_agent_id": &sub_agent_id, "wait_ms": 50}),
+            )
+            .await,
+        );
+        assert!(
+            asked_at.elapsed() < Duration::from_secs(10),
+            "{trigger:?}: agent wait_ms=50 took {:?}",
+            asked_at.elapsed()
+        );
+        let steps = field(&observed, "steps").as_array().unwrap();
+        assert_eq!(steps.len(), 2, "{trigger:?}: {observed}");
+        let looped = steps
+            .iter()
+            .find(|step| field(step, "intent") == "Loop forever")
+            .and_then(|step| field(step, "run_id").as_str())
+            .expect("looped run_id")
+            .to_owned();
+        let counted = steps
+            .iter()
+            .find(|step| field(step, "intent") == "Count to one")
+            .and_then(|step| field(step, "run_id").as_str())
+            .expect("counted run_id")
+            .to_owned();
+
+        match trigger {
+            Trigger::CancelAgent => {
+                result(
+                    call(
+                        &*tools,
+                        &caller,
+                        "cancelAgent",
+                        json!({"sub_agent_id": &sub_agent_id}),
+                    )
+                    .await,
+                );
+            }
+            Trigger::CanceledRun => {
+                result(
+                    call(
+                        &*tools,
+                        &caller,
+                        "agent",
+                        json!({"sub_agent_id": &sub_agent_id, "stop": "canceled"}),
+                    )
+                    .await,
+                );
+            }
+            Trigger::TimeLimit => {
+                tokio::time::pause();
+                tokio::time::advance(TURN_MAX).await;
+                tokio::time::resume();
+            }
+        }
+
+        let waited = result(
+            call(
+                &*tools,
+                &caller,
+                "agent",
+                json!({"sub_agent_id": &sub_agent_id, "wait_ms": 30_000}),
+            )
+            .await,
+        );
+        release.send(()).unwrap();
+
+        assert_eq!(field(&waited, "state"), ended_as, "{trigger:?}: {waited}");
+        let looped_run = result(
+            call(
+                &*tools,
+                &caller,
+                "wait",
+                json!({"run_id": &looped, "wait_ms": 30_000}),
+            )
+            .await,
+        );
+        assert_eq!(
+            field(&looped_run, "state"),
+            "canceled",
+            "{trigger:?}: {looped_run}"
+        );
+        let counted_run = result(
+            call(
+                &*tools,
+                &caller,
+                "wait",
+                json!({"run_id": &counted, "wait_ms": 30_000}),
+            )
+            .await,
+        );
+        assert_eq!(
+            field(&counted_run, "state"),
+            "succeeded",
+            "{trigger:?}: {counted_run}"
+        );
+        assert_eq!(
+            lead.thread(&sub_agent_id).await.len(),
+            3,
+            "{trigger:?}: late model reply must not be stored"
+        );
+    };
+
+    // Run the two real-time cancellation triggers concurrently on the shared
+    // Lead/RunExecutor, then run TimeLimit which pauses tokio time.
+    tokio::join!(
+        run_trigger(Trigger::CancelAgent, "canceled", "trigger-cancel-agent"),
+        run_trigger(Trigger::CanceledRun, "canceled", "trigger-canceled-run"),
+    );
+    lead.model.reset().await;
+    run_trigger(Trigger::TimeLimit, "failed", "trigger-time-limit").await;
+}
+
+// Catches: any Turn outcome omitting or misrecording `started_at_unix_nanos`
+// or `ended_at_unix_nanos`.
+#[tokio::test]
+async fn a_turn_records_when_it_started_and_when_it_ended() {
+    let lead = Lead::without_run_executor().await;
+    let (sub_agents, task_id) = (lead.sub_agents(), lead.task().await);
+    let (actor, workspace_id) = (&lead.actor, &lead.workspace_id);
+    let held = NOON.saturating_add(Duration::from_secs(10));
+    let lapsed = UnixNanos::new(i64::MAX);
+
+    // 1. Completed & 2. Failed
+    for (response, expected_state) in [
+        (reply("Twelve."), "completed"),
+        (ResponseTemplate::new(400), "failed"),
+    ] {
+        lead.model.reset().await;
+        lead.clock.set(NOON);
+        let (arrived, release) = lead.hold_first_reply(response).await;
+        let sub_agent_id = sub_agents
+            .start(actor, workspace_id, &task_id, MESSAGE.to_owned())
+            .await
+            .unwrap();
+        arrived.await.unwrap();
+        lead.clock.set(held);
+        release.send(()).unwrap();
+        let waited = sub_agents
+            .wait(
+                actor,
+                workspace_id,
+                &sub_agent_id,
+                None,
+                Duration::from_secs(30),
+            )
+            .await
+            .unwrap();
+        assert_ne!(waited.state, TurnState::Running, "{expected_state}");
+        assert_eq!(
+            lead.turn_times(&sub_agent_id).await,
+            (expected_state.to_owned(), Some(NOON), Some(held)),
+            "{expected_state}"
+        );
+    }
+
+    // 3. Canceled (first verified while still running with `ended_at == None`)
+    lead.model.reset().await;
+    lead.clock.set(NOON);
+    lead.model_answers(no_reply()).await;
+    let canceled_id = sub_agents
+        .start(actor, workspace_id, &task_id, MESSAGE.to_owned())
+        .await
+        .unwrap();
+    assert_eq!(
+        lead.turn_times(&canceled_id).await,
+        ("running".to_owned(), Some(NOON), None)
+    );
+    lead.clock.set(held);
+    sub_agents
+        .cancel(actor, workspace_id, &canceled_id)
+        .await
+        .unwrap();
+    let canceled = sub_agents
+        .wait(
+            actor,
+            workspace_id,
+            &canceled_id,
+            None,
+            Duration::from_secs(30),
+        )
+        .await
+        .unwrap();
+    assert_eq!(canceled.state, TurnState::Canceled);
+    assert_eq!(
+        lead.turn_times(&canceled_id).await,
+        ("canceled".to_owned(), Some(NOON), Some(held))
+    );
+
+    // 4. Interrupted (lease lapsed)
+    lead.model.reset().await;
+    lead.clock.set(NOON);
+    lead.model_answers(no_reply()).await;
+    let interrupted_id = sub_agents
+        .start(actor, workspace_id, &task_id, MESSAGE.to_owned())
+        .await
+        .unwrap();
+    lead.clock.set(lapsed);
+    let interrupted = sub_agents
+        .wait(actor, workspace_id, &interrupted_id, None, Duration::ZERO)
+        .await
+        .unwrap();
+    assert_eq!(interrupted.state, TurnState::Interrupted);
+    assert_eq!(
+        lead.turn_times(&interrupted_id).await,
+        ("interrupted".to_owned(), Some(NOON), Some(lapsed))
+    );
+}

@@ -476,95 +476,6 @@ async fn an_ended_or_expired_session_cannot_reclaim_a_transferred_browser() {
     assert!(push.remove(&f.member, url).await.unwrap());
 }
 
-#[tokio::test]
-async fn organization_access_loss_or_a_new_credential_ends_every_browser_for_one_user() {
-    use coral_db::Clock as _;
-    use coral_workspace::TraceId;
-
-    enum Change {
-        Workspace,
-        Organization,
-        Disable,
-        Password,
-        CredentialLink,
-    }
-    for change in [
-        Change::Workspace,
-        Change::Organization,
-        Change::Disable,
-        Change::Password,
-        Change::CredentialLink,
-    ] {
-        let f = Fixture::new().await;
-        let db = f.database.database();
-        let clock = coral_test_support::ManualClock::starting_at(UnixNanos::new(NOW));
-        let now = clock.now();
-        let (_dir, push) = f.web_push();
-        if matches!(change, Change::Password | Change::CredentialLink) {
-            use coral_auth::sign_in_credentials::{NewPassword, set_in_transaction};
-            let hash = NewPassword::parse("initial password")
-                .unwrap()
-                .hash()
-                .await
-                .unwrap();
-            let mut tx = db.begin().await.unwrap();
-            set_in_transaction(&mut tx, f.member.user_id(), &hash, now)
-                .await
-                .unwrap();
-            tx.commit().await.unwrap();
-        }
-        let phone = "https://fcm.googleapis.com/a";
-        let browsers = [phone, "https://fcm.googleapis.com/b"];
-        let member = coral_auth::user_tokens::test_web_session_digest(&db, f.member.user_id(), now)
-            .await
-            .unwrap();
-        let owner = coral_auth::user_tokens::test_web_session_digest(&db, f.owner.user_id(), now)
-            .await
-            .unwrap();
-        for url in browsers {
-            register_browser(&push, &f.member, &member, url, now)
-                .await
-                .unwrap();
-        }
-        let other = "https://fcm.googleapis.com/owner";
-        register_browser(&push, &f.owner, &owner, other, now)
-            .await
-            .unwrap();
-        clock.advance(Duration::from_secs(1));
-        let at = clock.now();
-        match change {
-            Change::Workspace => f.remove_from_workspace().await,
-            Change::Organization => {
-                let context = ChangeContext::new(f.owner.clone(), at, TraceId::current_or_new());
-                f.administration
-                    .remove_organization_member(&context, f.member.user_id(), &IfMatch::any(), None)
-                    .await
-                    .unwrap();
-                f.organization
-                    .provision_login(&ChangeContext::new(
-                        f.member.clone(),
-                        at,
-                        TraceId::current_or_new(),
-                    ))
-                    .await
-                    .unwrap();
-            }
-            Change::Password => f.change_password(&push, phone, at).await,
-            Change::CredentialLink => f.reset_password(at).await,
-            Change::Disable => {
-                f.disable_and_reactivate(at).await;
-            }
-        }
-        for url in browsers {
-            assert_eq!(
-                push.remove(&f.member, url).await.unwrap(),
-                matches!(change, Change::Workspace)
-            );
-        }
-        assert!(push.remove(&f.owner, other).await.unwrap());
-    }
-}
-
 /// Losing a Workspace Membership ends that Workspace's grants; losing the
 /// Organization Membership ends every grant. Rejoining revives none.
 #[tokio::test]
@@ -1057,5 +968,131 @@ async fn suspending_an_organization_member_retires_grants_and_sessions_across_si
             Some(TokenRefusal::InvalidGrant),
             "{mode}: reactivation never revives a retired Web Session"
         );
+    }
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "single table-driven check across all five access-loss and credential-change push revocations"
+)]
+async fn organization_access_loss_or_a_new_credential_ends_every_browser_for_one_user() {
+    use coral_auth::sign_in_credentials::{self, NewPassword};
+    use coral_auth::user_tokens::test_web_session_digest;
+
+    #[derive(Clone, Copy, Debug)]
+    enum Change {
+        Workspace,
+        Disable,
+        Password,
+        CredentialLink,
+        Organization,
+    }
+
+    let (f, initial_hash) = tokio::join!(Fixture::new(), async {
+        NewPassword::parse("initial password")
+            .unwrap()
+            .hash()
+            .await
+            .unwrap()
+    });
+    let db = f.database.database();
+    let (_dir, push) = f.web_push();
+    let at = UnixNanos::new(NOW + 2);
+    let a = "https://fcm.googleapis.com/send/a";
+    let b = "https://fcm.googleapis.com/send/b";
+    let phone = "https://fcm.googleapis.com/send/phone";
+    let owner_url = "https://fcm.googleapis.com/send/owner";
+
+    let seed_initial_password = async || {
+        let mut tx = db.begin().await.unwrap();
+        sign_in_credentials::set_in_transaction(&mut tx, f.member.user_id(), &initial_hash, at)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    };
+
+    // Order runs `Organization` last so `member-sub` stays linked for `Disable`
+    // and all 5 changes reuse one migrated database, WebPush vault, and Argon2 hash.
+    for (case, member_browsers_remain) in [
+        (Change::Workspace, true),
+        (Change::Disable, false),
+        (Change::Password, false),
+        (Change::CredentialLink, false),
+        (Change::Organization, false),
+    ] {
+        let owner_session = test_web_session_digest(&db, f.owner.user_id(), at)
+            .await
+            .unwrap();
+        let member_session = test_web_session_digest(&db, f.member.user_id(), at)
+            .await
+            .unwrap();
+        register_browser(&push, &f.owner, &owner_session, owner_url, at)
+            .await
+            .unwrap();
+        for url in [a, b] {
+            register_browser(&push, &f.member, &member_session, url, at)
+                .await
+                .unwrap();
+        }
+
+        match case {
+            Change::Workspace => {
+                f.remove_from_workspace().await;
+            }
+            Change::Disable => {
+                f.disable_and_reactivate(at).await;
+            }
+            Change::Password => {
+                seed_initial_password().await;
+                f.change_password(&push, phone, at).await;
+            }
+            Change::CredentialLink => {
+                seed_initial_password().await;
+                f.reset_password(at).await;
+            }
+            Change::Organization => {
+                let membership = f
+                    .organization
+                    .provision_login(&change(&f.member))
+                    .await
+                    .unwrap();
+                f.administration
+                    .remove_organization_member(
+                        &change(&f.owner),
+                        f.member.user_id(),
+                        &IfMatch::version(membership.version()),
+                        None,
+                    )
+                    .await
+                    .unwrap();
+                f.organization
+                    .provision_login(&change(&f.member))
+                    .await
+                    .unwrap();
+            }
+        }
+
+        for url in [a, b] {
+            assert_eq!(
+                push.remove(&f.member, url).await.unwrap(),
+                member_browsers_remain,
+                "{case:?}: {url}"
+            );
+        }
+        if matches!(case, Change::Password) {
+            assert!(
+                !push.remove(&f.member, phone).await.unwrap(),
+                "Password: session's own browser subscription must also be removed"
+            );
+        }
+        assert!(
+            push.remove(&f.owner, owner_url).await.unwrap(),
+            "{case:?}: owner's browser must remain"
+        );
+
+        if matches!(case, Change::Workspace) {
+            f.join_workspace().await;
+        }
     }
 }

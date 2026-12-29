@@ -576,12 +576,35 @@ impl Fixture {
     /// Starts an additional gRPC server over this fixture's existing database
     /// configured with a different `(invite_mode, built_in_sign_in, directory_provisioning)`
     /// deployment mode, avoiding redundant database migrations and Run Executors.
+    async fn server_for_mode(
+        &self,
+        invite_mode: coral_workspace::InviteMode,
+        built_in_sign_in: bool,
+        directory_provisioning: coral_workspace::DirectoryProvisioning,
+    ) -> TestServer {
+        self.server_for_mode_with_auth(true, invite_mode, built_in_sign_in, directory_provisioning)
+            .await
+    }
+
+    /// Starts an additional auth-disabled local gRPC server over this fixture's
+    /// existing database.
+    async fn local_server(&self) -> TestServer {
+        self.server_for_mode_with_auth(
+            false,
+            coral_workspace::InviteMode::None,
+            false,
+            coral_workspace::DirectoryProvisioning::Unconfigured,
+        )
+        .await
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "wires coral_grpc::routes with the selected mode over the shared database"
     )]
-    async fn server_for_mode(
+    async fn server_for_mode_with_auth(
         &self,
+        enabled: bool,
         invite_mode: coral_workspace::InviteMode,
         built_in_sign_in: bool,
         directory_provisioning: coral_workspace::DirectoryProvisioning,
@@ -604,12 +627,16 @@ impl Fixture {
             access_lifecycle.clone(),
             None,
         );
-        let authentication = PrincipalAuthentication::new(
-            &self.issuer,
-            OrganizationModule::new(database.clone()),
-            self.workspaces.clone(),
-            self.clock.clone(),
-        );
+        let authentication = if enabled {
+            PrincipalAuthentication::new(
+                &self.issuer,
+                OrganizationModule::new(database.clone()),
+                self.workspaces.clone(),
+                self.clock.clone(),
+            )
+        } else {
+            PrincipalAuthentication::local(self.workspaces.clone(), self.clock.clone())
+        };
         let vault =
             coral_credentials::CredentialVault::open(&self.vault_dir.path().join("key")).unwrap();
         let web_push = coral_notifications::WebPush::new(
