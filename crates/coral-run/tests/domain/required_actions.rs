@@ -1863,189 +1863,6 @@ async fn an_agents_approval_names_each_current_owner_with_no_hold() {
     assert_ne!(new.1, old.1, "a new Membership is a new recipient");
 }
 
-#[tokio::test(flavor = "multi_thread")]
-#[expect(
-    clippy::too_many_lines,
-    reason = "shared-request cleanup matrix exercises cancellation/deadline against decline/expiry through domain interfaces"
-)]
-async fn required_actions_cleanup_shared_requests_under_termination_and_resolution_races() {
-    for deadline in [false, true] {
-        for expire in [false, true] {
-            let fixture = TestModules::new(Arc::new(
-                crate::engine::V8ProgramEngine::new(crate::IsolateLimits::default()).unwrap(),
-            ))
-            .await;
-            let tool = fixture
-                .user_tool("user:shared-actions", "Shared action cleanup")
-                .await;
-            let (_directory, accounts) =
-                configure_user_caller(&fixture, &tool, "https://upstream.example").await;
-            let runs = fixture
-                .served(fixture.runs.clone().with_accounts(accounts.clone()))
-                .await;
-            let source = "try { await coral.providers.weather.getForecast({}); } catch (error) { return error.code; }";
-            let first = runs
-                .start(
-                    &tool.principal,
-                    &tool.workspace_id,
-                    RunSubmission::new(
-                        ProgramSource::parse(source).unwrap(),
-                        RunTimeout::from_millis(10_000).unwrap(),
-                    ),
-                )
-                .await
-                .unwrap();
-            let second = runs
-                .start(&tool.principal, &tool.workspace_id, submission(source))
-                .await
-                .unwrap();
-            let first_waiting = wait_for_actions(
-                &runs,
-                &tool.principal,
-                &tool.workspace_id,
-                first.run_id(),
-                1,
-                1,
-            )
-            .await;
-            let second_waiting = wait_for_actions(
-                &runs,
-                &tool.principal,
-                &tool.workspace_id,
-                second.run_id(),
-                1,
-                1,
-            )
-            .await;
-            let [action] = first_waiting.required_actions() else {
-                panic!("one Account connection action")
-            };
-            assert_eq!(
-                second_waiting.required_actions().first().unwrap().request,
-                action.request
-            );
-            let crate::RequiredActionRequest::AccountConnection(id) = action.request else {
-                panic!("Account connection action")
-            };
-            let page = runs
-                .required_actions(&tool.principal, Some(&tool.workspace_id), None, 1)
-                .await
-                .unwrap();
-            let [queued] = page.actions.as_slice() else {
-                panic!("one connection spans both Runs and is listed once")
-            };
-            assert_eq!(queued.action.request, action.request);
-            assert!(page.next.is_none());
-            assert_eq!(page.action_count, 1, "one connection spans both Runs");
-            let context = change(tool.user.clone(), 50, '5');
-            let request = accounts
-                .get_connection_request(&context, &tool.workspace_id, id)
-                .await
-                .unwrap();
-            let cancel_observation = immediate(Some(first_waiting.next_cursor().clone()), 1);
-            let stop = async {
-                if deadline {
-                    // Pass the Run deadline.
-                    fixture.clock.next.store(20_000_000_000, Ordering::SeqCst);
-                }
-                runs.cancel(
-                    &tool.principal,
-                    &tool.workspace_id,
-                    first.run_id(),
-                    &cancel_observation,
-                )
-                .await
-                .unwrap()
-            };
-            let resolve = async {
-                if expire {
-                    accounts
-                        .get_connection_request(
-                            &change(
-                                tool.user.clone(),
-                                request.expires_at.get() + 1_000_000_000,
-                                '6',
-                            ),
-                            &tool.workspace_id,
-                            id,
-                        )
-                        .await
-                        .unwrap()
-                } else {
-                    accounts
-                        .decline_connection(&context, &tool.workspace_id, id)
-                        .await
-                        .unwrap()
-                }
-            };
-            let (terminal, resolved) = tokio::join!(stop, resolve);
-            if expire {
-                let events = accounts
-                    .list_user_lifecycle_events(&context, &tool.workspace_id)
-                    .await
-                    .unwrap();
-                let event = events
-                    .iter()
-                    .find(|event| event.target_id() == id.to_string())
-                    .unwrap();
-                assert_eq!(
-                    event.occurred_at(),
-                    request.expires_at,
-                    "late inspection cannot advance expiry activity to observation time"
-                );
-            }
-            assert!(terminal.state().is_terminal());
-            assert_eq!(terminal.required_actions(), []);
-            assert_eq!(
-                resolved.state,
-                if expire {
-                    coral_provider::account::ConnectionState::Expired
-                } else {
-                    coral_provider::account::ConnectionState::Declined
-                }
-            );
-            let mut cleanup = fixture.database.begin().await.unwrap();
-            crate::retention::delete_in_transaction(
-                &mut cleanup,
-                &tool.workspace_id,
-                first.run_id(),
-                tool.principal.principal(),
-            )
-            .await
-            .unwrap();
-            cleanup.commit().await.unwrap();
-            assert_eq!(
-                accounts
-                    .get_connection_request(&context, &tool.workspace_id, id)
-                    .await
-                    .unwrap()
-                    .state,
-                resolved.state,
-                "Run cleanup must retain the other Run's shared Account connection workflow"
-            );
-            let second_terminal =
-                wait_for_terminal(&runs, &tool.principal, &tool.workspace_id, second.run_id())
-                    .await;
-            assert_eq!(second_terminal.required_actions(), []);
-            assert_eq!(second_terminal.state(), RunState::Succeeded);
-            let Some(RunTerminalOutcome::Succeeded {
-                final_value: FinalValue::Present(value),
-            }) = second_terminal.terminal_outcome()
-            else {
-                panic!("caught request outcome")
-            };
-            assert_eq!(
-                value.as_json(),
-                &serde_json::json!(if expire {
-                    "account_connection_expired"
-                } else {
-                    "account_connection_declined"
-                })
-            );
-        }
-    }
-}
-
 /// Publishes `public.getForecast` as POST, so it needs approval by default.
 pub(super) async fn publish_approval_provider(fixture: &TestModules, tool: &ToolFixture) {
     let context = change(tool.user.clone(), 40, '4');
@@ -2820,4 +2637,253 @@ async fn notification_labels_keep_visible_text_and_fit_the_payload() {
         payload_bytes < 2048,
         "notification payload must fit under 2048 bytes, got {payload_bytes}"
     );
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "single warm fixture testing all 4 (deadline, expire) shared connection cleanup races"
+)]
+async fn required_actions_cleanup_shared_requests_under_termination_and_resolution_races() {
+    use coral_provider::account::ConnectionState;
+
+    let catch_program = "try { await coral.providers.weather.getForecast({}); return 'sent'; } catch (e) { return e.code; }";
+    let fixture = TestModules::new(v8_engine()).await;
+    let (_vault_dir, accounts) = fixture.accounts();
+    let mut runs = fixture.runs.clone().with_accounts(accounts.clone());
+    runs.execution_policy = runs.execution_policy.with_test_wakeups();
+    let runs = fixture.served(runs).await;
+
+    for (index, (deadline, expire)) in [(false, false), (false, true), (true, false), (true, true)]
+        .into_iter()
+        .enumerate()
+    {
+        let label = format!("deadline={deadline}, expire={expire}");
+        let tool = fixture
+            .user_tool(
+                &format!("user:shared-conn-race-{index}"),
+                &format!("Shared connection race {index}"),
+            )
+            .await;
+
+        let setup_ctx = change(tool.user.clone(), 40, '4');
+        let document = serde_json::json!({
+            "openapi": "3.1.0",
+            "info": { "title": "Private weather", "version": "1" },
+            "servers": [{ "url": "https://upstream.example" }],
+            "security": [{ "bearer": [] }],
+            "components": {
+                "securitySchemes": {
+                    "bearer": { "type": "http", "scheme": "bearer" }
+                }
+            },
+            "paths": {
+                "/forecast": {
+                    "get": {
+                        "operationId": "getForecast",
+                        "responses": { "200": { "description": "Forecast" } }
+                    }
+                }
+            }
+        });
+        let update_setup = fixture
+            .providers
+            .prepare_update_fixture(
+                &setup_ctx,
+                &tool.workspace_id,
+                &tool.provider_id,
+                OpenApiDocument::parse(&document.to_string()).unwrap(),
+            )
+            .await
+            .unwrap();
+        fixture
+            .providers
+            .regenerate_provider(
+                &setup_ctx,
+                &IfMatch::any(),
+                ProviderRegenerationRequest::new(
+                    ManagementRequestId::parse(&uuid::Uuid::new_v4().to_string()).unwrap(),
+                    tool.workspace_id.clone(),
+                    tool.provider_id.clone(),
+                    update_setup.id().clone(),
+                    2,
+                )
+                .with_account_setting(CredentialRoute::Caller)
+                .with_incompatible_configuration_confirmation(),
+            )
+            .await
+            .unwrap()
+            .skip_search();
+
+        let first_id = runs
+            .start(
+                &tool.principal,
+                &tool.workspace_id,
+                RunSubmission::new(
+                    ProgramSource::parse(WAIT_FOR_ACCOUNT).unwrap(),
+                    RunTimeout::from_millis(10_000).unwrap(),
+                ),
+            )
+            .await
+            .unwrap()
+            .run_id()
+            .clone();
+        let second_id = runs
+            .start(
+                &tool.principal,
+                &tool.workspace_id,
+                submission(catch_program),
+            )
+            .await
+            .unwrap()
+            .run_id()
+            .clone();
+
+        let first_waiting =
+            wait_for_actions(&runs, &tool.principal, &tool.workspace_id, &first_id, 1, 1).await;
+        let second_waiting =
+            wait_for_actions(&runs, &tool.principal, &tool.workspace_id, &second_id, 1, 1).await;
+
+        let crate::RequiredActionRequest::AccountConnection(id) =
+            first_waiting.required_actions().first().unwrap().request
+        else {
+            panic!("{label}: expected AccountConnection on first Run");
+        };
+        assert_eq!(
+            second_waiting.required_actions().first().unwrap().request,
+            crate::RequiredActionRequest::AccountConnection(id),
+            "{label}: both Runs share the same AccountConnection request"
+        );
+
+        let page = runs
+            .required_actions(&tool.principal, None, None, 10)
+            .await
+            .unwrap();
+        assert_eq!(page.action_count, 1, "{label}: single shared action");
+        assert_eq!(page.actions.len(), 1, "{label}: single page entry");
+        assert!(page.next.is_none(), "{label}: no extra page");
+
+        let read_now = fixture.clock.next.load(Ordering::SeqCst);
+        let request = accounts
+            .get_connection_request(
+                &change(tool.user.clone(), read_now, '3'),
+                &tool.workspace_id,
+                id,
+            )
+            .await
+            .unwrap();
+
+        let stop = async {
+            if deadline {
+                fixture
+                    .clock
+                    .next
+                    .fetch_add(20_000_000_000, Ordering::SeqCst);
+            }
+            runs.cancel(
+                &tool.principal,
+                &tool.workspace_id,
+                &first_id,
+                &immediate(None, 1),
+            )
+            .await
+            .unwrap()
+        };
+        let resolve = async {
+            if expire {
+                accounts
+                    .get_connection_request(
+                        &change(
+                            tool.user.clone(),
+                            request.expires_at.get() + 1_000_000_000,
+                            '4',
+                        ),
+                        &tool.workspace_id,
+                        id,
+                    )
+                    .await
+                    .unwrap()
+            } else {
+                accounts
+                    .decline_connection(
+                        &change(tool.user.clone(), read_now + 50, '4'),
+                        &tool.workspace_id,
+                        id,
+                    )
+                    .await
+                    .unwrap()
+            }
+        };
+
+        let (_canceled, resolved) = tokio::join!(stop, resolve);
+
+        let expected_state = if expire {
+            ConnectionState::Expired
+        } else {
+            ConnectionState::Declined
+        };
+        assert_eq!(resolved.state, expected_state, "{label}");
+
+        if expire {
+            let id_str = id.to_string();
+            let events = accounts
+                .list_user_lifecycle_events(
+                    &change(tool.user.clone(), read_now + 55, '5'),
+                    &tool.workspace_id,
+                )
+                .await
+                .unwrap();
+            let expiry_event = events
+                .iter()
+                .find(|event| event.target_id() == id_str)
+                .unwrap_or_else(|| panic!("{label}: missing expiry lifecycle event in {events:?}"));
+            assert_eq!(
+                expiry_event.occurred_at(),
+                request.expires_at,
+                "{label}: observation time must not overwrite expiry timestamp"
+            );
+        }
+
+        let first_terminal =
+            wait_for_terminal(&runs, &tool.principal, &tool.workspace_id, &first_id).await;
+        assert!(first_terminal.state().is_terminal(), "{label}");
+        assert_eq!(first_terminal.required_actions(), [], "{label}");
+
+        let mut tx = fixture.database.begin().await.unwrap();
+        crate::retention::delete_in_transaction(
+            &mut tx,
+            &tool.workspace_id,
+            &first_id,
+            tool.principal.principal(),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+
+        let retained = accounts
+            .get_connection_request(
+                &change(tool.user.clone(), read_now + 60, '5'),
+                &tool.workspace_id,
+                id,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            retained.state, expected_state,
+            "{label}: deleting first Run retains shared connection request"
+        );
+
+        let second_terminal =
+            wait_for_terminal(&runs, &tool.principal, &tool.workspace_id, &second_id).await;
+        assert_eq!(second_terminal.state(), RunState::Succeeded, "{label}");
+        assert_eq!(second_terminal.required_actions(), [], "{label}");
+        assert_final_code(
+            &second_terminal,
+            if expire {
+                "account_connection_expired"
+            } else {
+                "account_connection_declined"
+            },
+        );
+    }
 }

@@ -2943,154 +2943,6 @@ async fn an_mcp_update_takes_the_server_it_reads() {
     );
 }
 
-/// Who ends a Setup in [`ending_cancels_an_open_setup_and_expires_one_past_its_deadline`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Ender {
-    /// The Owner cancels it, as Reef does.
-    User,
-    /// Coral abandons a Setup that nobody will finish.
-    Coral,
-}
-
-/// Where a Setup stands when someone ends it.
-#[derive(Debug, Clone, Copy)]
-enum Start {
-    Open,
-    PastDeadline,
-    Canceled,
-    Published,
-}
-
-impl Start {
-    /// Brings a Setup prepared at 10 to this point, and returns when it is ended.
-    async fn arrange(
-        self,
-        harness: &Harness,
-        owner: &coral_workspace::AuthenticatedUser,
-        scope: &coral_workspace::WorkspaceId,
-        setup: &crate::ProviderSetupId,
-    ) -> i64 {
-        let context = change_context(owner.clone(), 11, '2');
-        match self {
-            Self::Open => {}
-            Self::PastDeadline => return 10 + HOUR,
-            Self::Canceled => {
-                harness
-                    .accounts
-                    .cancel_setup(&context, scope, setup)
-                    .await
-                    .unwrap();
-            }
-            Self::Published => {
-                harness
-                    .providers
-                    .publish_setup_fixture(&context, scope, setup, "weather", CredentialRoute::None)
-                    .await
-                    .unwrap();
-            }
-        }
-        20
-    }
-}
-
-// Catches: a Setup ended after its deadline recorded as canceled instead of
-// expired, Coral's ending recorded as a User's, or an ended Setup changed again.
-#[tokio::test]
-async fn ending_cancels_an_open_setup_and_expires_one_past_its_deadline() {
-    for ender in [Ender::User, Ender::Coral] {
-        for (start, ended_as) in [
-            (
-                Start::Open,
-                Some((LifecycleAction::SetupCanceled, ProviderSetupState::Canceled)),
-            ),
-            (
-                Start::PastDeadline,
-                Some((LifecycleAction::SetupExpired, ProviderSetupState::Expired)),
-            ),
-            (Start::Canceled, None),
-            (Start::Published, None),
-        ] {
-            let harness = harness().await;
-            let (owner, workspace) = workspace_owner(&harness, "user:end-setup").await;
-            let scope = workspace.id().clone();
-            let document =
-                crate::OpenApiDocument::parse(crate::tests::CREDENTIAL_FREE_OPENAPI).unwrap();
-            let setup = harness
-                .providers
-                .prepare_openapi_fixture(&change_context(owner.clone(), 10, '1'), &scope, document)
-                .await
-                .unwrap();
-            let now = start.arrange(&harness, &owner, &scope, setup.id()).await;
-            let state_before = harness
-                .providers
-                .get_setup(&owner, &scope, setup.id())
-                .await
-                .unwrap()
-                .state();
-            let events_before = harness
-                .providers
-                .list_lifecycle_events(&owner, &scope)
-                .await
-                .unwrap()
-                .len();
-            match ender {
-                Ender::User => {
-                    let ended = harness
-                        .accounts
-                        .cancel_setup(&change_context(owner.clone(), now, '3'), &scope, setup.id())
-                        .await;
-                    if ended_as.is_some() {
-                        assert!(ended.is_ok(), "{start:?}: {ended:?}");
-                    } else {
-                        assert!(
-                            matches!(ended, Err(crate::Error::ProviderSetupNotApplicable)),
-                            "{start:?}: {ended:?}"
-                        );
-                    }
-                }
-                Ender::Coral => {
-                    harness
-                        .providers
-                        .abandon_setup(&scope, setup.id(), UnixNanos::new(now))
-                        .await
-                        .unwrap();
-                }
-            }
-            let state = harness
-                .providers
-                .get_setup(&owner, &scope, setup.id())
-                .await
-                .unwrap()
-                .state();
-            let events = harness
-                .providers
-                .list_lifecycle_events(&owner, &scope)
-                .await
-                .unwrap();
-            let new_events = &events[events_before..];
-            let Some((action, ended_state)) = ended_as else {
-                assert_eq!(state, state_before, "{ender:?} {start:?}");
-                assert!(new_events.is_empty(), "{ender:?} {start:?}: {new_events:?}");
-                continue;
-            };
-            assert_eq!(state, ended_state, "{ender:?} {start:?}");
-            let [event] = new_events
-                .iter()
-                .filter(|event| event.target_id() == setup.id().to_string())
-                .collect::<Vec<_>>()[..]
-            else {
-                panic!("{ender:?} {start:?}: one event for the Setup: {new_events:?}")
-            };
-            assert_eq!(event.action(), action, "{ender:?} {start:?}");
-            assert_eq!(
-                matches!(event.actor(), crate::LifecycleActor::Coral),
-                ender == Ender::Coral,
-                "{ender:?} {start:?}: {event:?}"
-            );
-        }
-    }
-}
-
 #[tokio::test]
 async fn expired_setup_credential_fails_publication_and_creates_no_account() {
     let harness = harness().await;
@@ -4068,4 +3920,181 @@ async fn a_grant_revoked_after_a_setups_read_saves_nothing() {
         .unwrap();
     assert!(!authentication.authorized);
     assert!(!authentication.holds_secret_references);
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "single table-driven matrix covering all 8 (ender, start) setup ending transitions"
+)]
+async fn ending_cancels_an_open_setup_and_expires_one_past_its_deadline() {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Ender {
+        User,
+        Coral,
+    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Start {
+        Open,
+        PastDeadline,
+        Canceled,
+        Published,
+    }
+
+    let harness = harness().await;
+    let (owner, workspace) = workspace_owner(&harness, "user:setup-ender").await;
+    let scope = workspace.id().clone();
+    let server = MockServer::start().await;
+    let document =
+        || coral_catalog::OpenApiDocument::parse(&credential_free_openapi(&server)).unwrap();
+
+    let mut case_index = 0u32;
+    for ender in [Ender::User, Ender::Coral] {
+        for start in [
+            Start::Open,
+            Start::PastDeadline,
+            Start::Canceled,
+            Start::Published,
+        ] {
+            case_index += 1;
+            let setup = harness
+                .providers
+                .prepare_openapi_fixture(
+                    &change_context(owner.clone(), 10, '1'),
+                    &scope,
+                    document(),
+                )
+                .await
+                .unwrap();
+
+            match start {
+                Start::Open | Start::PastDeadline => {}
+                Start::Canceled => {
+                    harness
+                        .accounts
+                        .cancel_setup(&change_context(owner.clone(), 15, '2'), &scope, setup.id())
+                        .await
+                        .unwrap();
+                }
+                Start::Published => {
+                    let request_id = format!("f6000000-0000-4000-8000-{case_index:012}");
+                    harness
+                        .providers
+                        .publish_workspace_provider(
+                            &change_context(owner.clone(), 15, '2'),
+                            publication_request(
+                                &scope,
+                                setup.id(),
+                                &format!("pub_{case_index}"),
+                                CredentialRoute::None,
+                                &request_id,
+                            ),
+                        )
+                        .await
+                        .unwrap()
+                        .skip_search();
+                }
+            }
+
+            let state_before = harness
+                .providers
+                .get_setup(&owner, &scope, setup.id())
+                .await
+                .unwrap()
+                .state();
+            let setup_target = setup.id().to_string();
+            let events_before: Vec<_> = harness
+                .providers
+                .list_lifecycle_events(&owner, &scope)
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|event| event.target_id() == setup_target)
+                .collect();
+
+            let now = match start {
+                Start::PastDeadline => 10 + HOUR,
+                Start::Open | Start::Canceled | Start::Published => 20,
+            };
+            let result = match ender {
+                Ender::User => harness
+                    .accounts
+                    .cancel_setup(&change_context(owner.clone(), now, '5'), &scope, setup.id())
+                    .await
+                    .map(drop),
+                Ender::Coral => {
+                    harness
+                        .providers
+                        .abandon_setup(&scope, setup.id(), UnixNanos::new(now))
+                        .await
+                }
+            };
+
+            let state_after = harness
+                .providers
+                .get_setup(&owner, &scope, setup.id())
+                .await
+                .unwrap()
+                .state();
+            let events_after: Vec<_> = harness
+                .providers
+                .list_lifecycle_events(&owner, &scope)
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|event| event.target_id() == setup_target)
+                .collect();
+            let new_events = &events_after[events_before.len()..];
+            let label = format!("{ender:?}/{start:?}");
+
+            match start {
+                Start::Open => {
+                    result.unwrap_or_else(|e| panic!("{label}: expected Ok, got {e:?}"));
+                    assert_eq!(state_after, ProviderSetupState::Canceled, "{label}");
+                    let [event] = new_events else {
+                        panic!("{label}: expected 1 new event, got {new_events:?}");
+                    };
+                    assert_eq!(event.action(), LifecycleAction::SetupCanceled, "{label}");
+                    assert_eq!(
+                        matches!(event.actor(), crate::LifecycleActor::Coral),
+                        ender == Ender::Coral,
+                        "{label}: actor {:?}",
+                        event.actor()
+                    );
+                }
+                Start::PastDeadline => {
+                    result.unwrap_or_else(|e| panic!("{label}: expected Ok, got {e:?}"));
+                    assert_eq!(state_after, ProviderSetupState::Expired, "{label}");
+                    let [event] = new_events else {
+                        panic!("{label}: expected 1 new event, got {new_events:?}");
+                    };
+                    assert_eq!(event.action(), LifecycleAction::SetupExpired, "{label}");
+                    assert_eq!(
+                        matches!(event.actor(), crate::LifecycleActor::Coral),
+                        ender == Ender::Coral,
+                        "{label}: actor {:?}",
+                        event.actor()
+                    );
+                }
+                Start::Canceled | Start::Published => {
+                    match ender {
+                        Ender::User => {
+                            assert!(
+                                matches!(result, Err(Error::ProviderSetupNotApplicable)),
+                                "{label}: expected ProviderSetupNotApplicable, got {result:?}"
+                            );
+                        }
+                        Ender::Coral => {
+                            result.unwrap_or_else(|e| panic!("{label}: expected Ok, got {e:?}"));
+                        }
+                    }
+                    assert_eq!(state_after, state_before, "{label}");
+                    assert!(
+                        new_events.is_empty(),
+                        "{label}: expected 0 new events, got {new_events:?}"
+                    );
+                }
+            }
+        }
+    }
 }

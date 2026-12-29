@@ -1040,131 +1040,6 @@ async fn a_request_past_its_deadline_reads_pending_until_the_loop_records_its_ex
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
-    reason = "one wait lifecycle matrix verifies closure, policy relaxation and cancellation without touching required-action projections"
-)]
-async fn pending_approval_rechecks_live_policy_authority_and_run_termination() {
-    for action in ["enable", "disable", "revoke", "archive", "cancel"] {
-        let upstream = Arc::new(ScriptedUpstream::json(
-            200,
-            serde_json::json!({"temperature":21}),
-        ));
-        let mut fixture = TestModules::with_upstream(
-            Arc::new(crate::engine::V8ProgramEngine::new(crate::IsolateLimits::default()).unwrap()),
-            upstream.clone(),
-        )
-        .await;
-        fixture.serve().await;
-        let tool = fixture
-            .user_tool("user:wait-races", "Pending approval lifecycle")
-            .await;
-        fixture.require_approval(&tool).await;
-        let approvals = fixture.approvals();
-        let run = fixture.runs.start(&tool.principal, &tool.workspace_id, submission("try { await coral.providers.weather.getForecast({}); return 'sent'; } catch(e) { return e.code; }")).await.unwrap();
-        let request = wait_for_approval(
-            &approvals,
-            &tool.principal,
-            &tool.workspace_id,
-            run.run_id(),
-        )
-        .await;
-        let context = change(tool.user.clone(), 50, '5');
-        match action {
-            "enable" | "disable" => {
-                fixture
-                    .policies
-                    .set_access_state(
-                        &context,
-                        tool.policy_target.clone(),
-                        if action == "enable" {
-                            ToolAccessState::Enabled
-                        } else {
-                            ToolAccessState::Disabled
-                        },
-                    )
-                    .await
-                    .unwrap();
-            }
-            "revoke" => {
-                fixture
-                    .providers
-                    .disable_provider(
-                        &context,
-                        &tool.workspace_id.clone(),
-                        &tool.provider_id,
-                        &IfMatch::any(),
-                    )
-                    .await
-                    .unwrap();
-            }
-            "archive" => {
-                fixture
-                    .workspaces
-                    .archive(&context, &tool.workspace_id, &IfMatch::any())
-                    .await
-                    .unwrap();
-            }
-            "cancel" => {
-                let canceled = tokio::time::timeout(
-                    Duration::from_secs(5),
-                    fixture.runs.cancel(
-                        &tool.principal,
-                        &tool.workspace_id,
-                        run.run_id(),
-                        &immediate(None, 100),
-                    ),
-                )
-                .await
-                .expect("an undispatched Invocation does not hold cancellation open")
-                .unwrap();
-                assert_eq!(canceled.state(), RunState::Canceled);
-            }
-            _ => unreachable!(),
-        }
-        let terminal = wait_for_terminal(
-            &fixture.runs,
-            &tool.principal,
-            &tool.workspace_id,
-            run.run_id(),
-        )
-        .await;
-        if action == "cancel" {
-            assert_eq!(terminal.state(), RunState::Canceled);
-        } else {
-            assert_final_code(
-                &terminal,
-                match action {
-                    "enable" => "sent",
-                    "disable" => "tool_disabled",
-                    _ => "dispatch_authority_lost",
-                },
-            );
-        }
-        assert_eq!(
-            upstream.sends.load(Ordering::SeqCst),
-            usize::from(action == "enable")
-        );
-        assert_eq!(
-            approvals
-                .get(&tool.principal, &tool.workspace_id, &request.id)
-                .await
-                .unwrap()
-                .state,
-            ApprovalState::Closed
-        );
-        assert_eq!(
-            approvals
-                .list_lifecycle_events(&tool.principal, &tool.workspace_id, &request.id)
-                .await
-                .unwrap()
-                .len(),
-            1
-        );
-    }
-}
-
-#[tokio::test]
-#[expect(
-    clippy::too_many_lines,
     reason = "one Run seam scenario covers Account-before-approval for both credential routes and forbids approval reuse"
 )]
 async fn approval_binds_the_selected_account_and_is_not_reusable_by_another_invocation() {
@@ -1810,134 +1685,6 @@ async fn a_decline_after_a_policy_change_is_recorded_as_the_decline() {
         .count(),
         1
     );
-}
-
-#[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one deterministic blocked-worker matrix checks both decision orders for policy changes and invoking Agent disablement"
-)]
-async fn first_durable_decision_wins_against_policy_changes_before_the_worker_observes_them() {
-    for (policy_first, agent_case) in [(false, false), (true, false), (false, true), (true, true)] {
-        let (gate, release) = EnforcementGate::blocking();
-        let mut fixture = TestModules::with_invocation_adapters(
-            Arc::new(crate::engine::V8ProgramEngine::new(crate::IsolateLimits::default()).unwrap()),
-            Arc::new(RejectingUpstream),
-            Arc::new(ApprovalWaitGate(gate.clone())),
-        )
-        .await;
-        fixture.serve().await;
-        let tool = fixture
-            .user_tool("user:decline-winner", "Keep durable denial")
-            .await;
-        let invoker = if agent_case {
-            registered_agent(&fixture.workspaces, &tool.principal, &tool.workspace_id).await
-        } else {
-            tool.principal.clone()
-        };
-        fixture.require_approval(&tool).await;
-        let approvals = fixture.approvals();
-        let run = fixture.runs.start(&invoker, &tool.workspace_id, submission("try { await coral.providers.weather.getForecast({}); } catch (e) { return e.code; }")).await.unwrap();
-        wait_until(|| gate.entered()).await;
-        let request = wait_for_approval(
-            &approvals,
-            &tool.principal,
-            &tool.workspace_id,
-            run.run_id(),
-        )
-        .await;
-        let context = change(tool.user.clone(), 50, '5');
-        let disable = || async {
-            if agent_case {
-                fixture
-                    .workspaces
-                    .set_agent_state(
-                        &context,
-                        &tool.workspace_id,
-                        invoker.principal().id(),
-                        &IfMatch::any(),
-                        coral_workspace::AgentState::Disabled,
-                    )
-                    .await
-                    .unwrap();
-            } else {
-                fixture
-                    .policies
-                    .set_access_state(
-                        &context,
-                        tool.policy_target.clone(),
-                        ToolAccessState::Disabled,
-                    )
-                    .await
-                    .unwrap();
-            }
-        };
-        if policy_first {
-            disable().await;
-            assert_eq!(
-                fixture
-                    .runs
-                    .required_actions(&tool.principal, None, None, 10)
-                    .await
-                    .unwrap()
-                    .action_count,
-                0
-            );
-            assert!(
-                fixture
-                    .runs
-                    .inspect_run(
-                        &tool.principal,
-                        &tool.workspace_id,
-                        run.run_id(),
-                        &crate::RunInspection {
-                            event_limit: 1,
-                            ..Default::default()
-                        }
-                    )
-                    .await
-                    .unwrap()
-                    .summary
-                    .action_page
-                    .unwrap()
-                    .actions
-                    .is_empty()
-            );
-            assert!(
-                !approvals
-                    .get(&tool.principal, &tool.workspace_id, &request.id)
-                    .await
-                    .unwrap()
-                    .actionable
-            );
-        }
-        let result = approvals
-            .decide(
-                &tool.principal,
-                &tool.workspace_id,
-                &request.id,
-                ApprovalDecision::Decline,
-                None,
-                &TraceId::parse(&"d".repeat(32)).unwrap(),
-            )
-            .await
-            .unwrap();
-        // The decision reads no policy: the decline is the durable decision
-        // in both orders, and the Invocation ends declined.
-        assert_eq!(result.state, ApprovalState::Declined);
-        if !policy_first {
-            disable().await;
-        }
-        release.send(()).unwrap();
-        let terminal = wait_for_terminal(
-            &fixture.runs,
-            &tool.principal,
-            &tool.workspace_id,
-            run.run_id(),
-        )
-        .await;
-        assert_final_code(&terminal, "approval_declined");
-    }
 }
 
 /// While an Approval Request is pending, its Invocation is parked with its
@@ -2809,5 +2556,464 @@ async fn a_runs_approval_list_shows_each_request_its_own_decision_and_approver()
     for request in &listed {
         let alone = approvals.get(first, workspace, &request.id).await.unwrap();
         assert_eq!(request, &alone);
+    }
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "single shared fixture running all 5 live-recheck cases concurrently"
+)]
+async fn pending_approval_rechecks_live_policy_authority_and_run_termination() {
+    async fn start_and_wait(
+        runs: &RunModule,
+        approvals: &crate::approval::ApprovalModule,
+        tool: &ToolFixture,
+        program: &str,
+    ) -> (crate::RunId, crate::approval::ApprovalRequest) {
+        let run_id = runs
+            .start(&tool.principal, &tool.workspace_id, submission(program))
+            .await
+            .unwrap()
+            .run_id()
+            .clone();
+        let request =
+            wait_for_approval(approvals, &tool.principal, &tool.workspace_id, &run_id).await;
+        (run_id, request)
+    }
+
+    let program = "try { await coral.providers.weather.getForecast({}); return 'sent'; } catch (e) { return e.code; }";
+    let upstream = Arc::new(ScriptedUpstream::json(
+        200,
+        serde_json::json!({"temperature": 21}),
+    ));
+    let mut fixture = TestModules::with_upstream(v8_engine(), upstream.clone()).await;
+    fixture.runs.execution_policy = fixture.runs.execution_policy.with_test_wakeups();
+    fixture.serve().await;
+    let approvals = fixture.approvals();
+
+    let enable_tool = fixture
+        .user_tool("user:recheck-enable", "Recheck enable")
+        .await;
+    let disable_tool = fixture
+        .user_tool("user:recheck-disable", "Recheck disable")
+        .await;
+    let revoke_tool = fixture
+        .user_tool("user:recheck-revoke", "Recheck revoke")
+        .await;
+    let archive_tool = fixture
+        .user_tool("user:recheck-archive", "Recheck archive")
+        .await;
+    let cancel_tool = fixture
+        .user_tool("user:recheck-cancel", "Recheck cancel")
+        .await;
+    for tool in [
+        &enable_tool,
+        &disable_tool,
+        &revoke_tool,
+        &archive_tool,
+        &cancel_tool,
+    ] {
+        fixture.require_approval(tool).await;
+    }
+
+    let (
+        (enable_run, enable_req),
+        (disable_run, disable_req),
+        (revoke_run, revoke_req),
+        (archive_run, archive_req),
+        (cancel_run, cancel_req),
+    ) = tokio::join!(
+        start_and_wait(&fixture.runs, &approvals, &enable_tool, program),
+        start_and_wait(&fixture.runs, &approvals, &disable_tool, program),
+        start_and_wait(&fixture.runs, &approvals, &revoke_tool, program),
+        start_and_wait(&fixture.runs, &approvals, &archive_tool, program),
+        start_and_wait(&fixture.runs, &approvals, &cancel_tool, program),
+    );
+    assert_eq!(upstream.sends.load(Ordering::SeqCst), 0);
+
+    // Apply all 5 live changes and await all 5 settled Runs concurrently.
+    let enable_fut = async {
+        fixture
+            .policies
+            .set_access_state(
+                &change(enable_tool.user.clone(), 50, '5'),
+                enable_tool.policy_target.clone(),
+                ToolAccessState::Enabled,
+            )
+            .await
+            .unwrap();
+        let terminal = wait_for_terminal(
+            &fixture.runs,
+            &enable_tool.principal,
+            &enable_tool.workspace_id,
+            &enable_run,
+        )
+        .await;
+        assert_final_code(&terminal, "sent");
+        let after = approvals
+            .get(
+                &enable_tool.principal,
+                &enable_tool.workspace_id,
+                &enable_req.id,
+            )
+            .await
+            .unwrap();
+        assert_eq!(after.state, ApprovalState::Closed, "enable");
+        assert_eq!(
+            approvals
+                .list_lifecycle_events(
+                    &enable_tool.principal,
+                    &enable_tool.workspace_id,
+                    &enable_req.id,
+                )
+                .await
+                .unwrap()
+                .len(),
+            1,
+            "enable"
+        );
+    };
+
+    let disable_fut = async {
+        fixture
+            .policies
+            .set_access_state(
+                &change(disable_tool.user.clone(), 50, '5'),
+                disable_tool.policy_target.clone(),
+                ToolAccessState::Disabled,
+            )
+            .await
+            .unwrap();
+        let terminal = wait_for_terminal(
+            &fixture.runs,
+            &disable_tool.principal,
+            &disable_tool.workspace_id,
+            &disable_run,
+        )
+        .await;
+        assert_final_code(&terminal, "tool_disabled");
+        let after = approvals
+            .get(
+                &disable_tool.principal,
+                &disable_tool.workspace_id,
+                &disable_req.id,
+            )
+            .await
+            .unwrap();
+        assert_eq!(after.state, ApprovalState::Closed, "disable");
+        assert_eq!(
+            approvals
+                .list_lifecycle_events(
+                    &disable_tool.principal,
+                    &disable_tool.workspace_id,
+                    &disable_req.id,
+                )
+                .await
+                .unwrap()
+                .len(),
+            1,
+            "disable"
+        );
+    };
+
+    let revoke_fut = async {
+        fixture
+            .providers
+            .disable_provider(
+                &change(revoke_tool.user.clone(), 50, '5'),
+                &revoke_tool.workspace_id,
+                &revoke_tool.provider_id,
+                &IfMatch::any(),
+            )
+            .await
+            .unwrap();
+        let terminal = wait_for_terminal(
+            &fixture.runs,
+            &revoke_tool.principal,
+            &revoke_tool.workspace_id,
+            &revoke_run,
+        )
+        .await;
+        assert_final_code(&terminal, "dispatch_authority_lost");
+        let after = approvals
+            .get(
+                &revoke_tool.principal,
+                &revoke_tool.workspace_id,
+                &revoke_req.id,
+            )
+            .await
+            .unwrap();
+        assert_eq!(after.state, ApprovalState::Closed, "revoke");
+        assert_eq!(
+            approvals
+                .list_lifecycle_events(
+                    &revoke_tool.principal,
+                    &revoke_tool.workspace_id,
+                    &revoke_req.id,
+                )
+                .await
+                .unwrap()
+                .len(),
+            1,
+            "revoke"
+        );
+    };
+
+    let archive_fut = async {
+        fixture
+            .workspaces
+            .archive(
+                &change(archive_tool.user.clone(), 50, '5'),
+                &archive_tool.workspace_id,
+                &IfMatch::any(),
+            )
+            .await
+            .unwrap();
+        let terminal = wait_for_terminal(
+            &fixture.runs,
+            &archive_tool.principal,
+            &archive_tool.workspace_id,
+            &archive_run,
+        )
+        .await;
+        assert_final_code(&terminal, "dispatch_authority_lost");
+        let after = approvals
+            .get(
+                &archive_tool.principal,
+                &archive_tool.workspace_id,
+                &archive_req.id,
+            )
+            .await
+            .unwrap();
+        assert_eq!(after.state, ApprovalState::Closed, "archive");
+        assert_eq!(
+            approvals
+                .list_lifecycle_events(
+                    &archive_tool.principal,
+                    &archive_tool.workspace_id,
+                    &archive_req.id,
+                )
+                .await
+                .unwrap()
+                .len(),
+            1,
+            "archive"
+        );
+    };
+
+    let cancel_fut = async {
+        let canceled = tokio::time::timeout(
+            Duration::from_secs(5),
+            fixture.runs.cancel(
+                &cancel_tool.principal,
+                &cancel_tool.workspace_id,
+                &cancel_run,
+                &immediate(None, 100),
+            ),
+        )
+        .await
+        .expect("cancel completes within 5s")
+        .unwrap();
+        assert_eq!(canceled.state(), RunState::Canceled, "cancel return state");
+        let terminal = wait_for_terminal(
+            &fixture.runs,
+            &cancel_tool.principal,
+            &cancel_tool.workspace_id,
+            &cancel_run,
+        )
+        .await;
+        assert_eq!(terminal.state(), RunState::Canceled, "cancel terminal");
+        let after = approvals
+            .get(
+                &cancel_tool.principal,
+                &cancel_tool.workspace_id,
+                &cancel_req.id,
+            )
+            .await
+            .unwrap();
+        assert_eq!(after.state, ApprovalState::Closed, "cancel");
+        assert_eq!(
+            approvals
+                .list_lifecycle_events(
+                    &cancel_tool.principal,
+                    &cancel_tool.workspace_id,
+                    &cancel_req.id,
+                )
+                .await
+                .unwrap()
+                .len(),
+            1,
+            "cancel"
+        );
+    };
+
+    tokio::join!(enable_fut, disable_fut, revoke_fut, archive_fut, cancel_fut);
+    // Only the `"enable"` case dispatched (1 send total; 0 for the other 4).
+    assert_eq!(upstream.sends.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "single warm fixture covering all 4 (policy_first, agent_case) decision-race orders"
+)]
+async fn first_durable_decision_wins_against_policy_changes_before_the_worker_observes_them() {
+    #[derive(Default)]
+    struct ArmableApprovalWaitGate {
+        entered: AtomicBool,
+        release: Mutex<Option<oneshot::Receiver<()>>>,
+    }
+
+    impl ArmableApprovalWaitGate {
+        fn arm(&self) -> oneshot::Sender<()> {
+            let (tx, rx) = oneshot::channel();
+            self.entered.store(false, Ordering::SeqCst);
+            *self.release.lock().expect("gate lock") = Some(rx);
+            tx
+        }
+
+        fn entered(&self) -> bool {
+            self.entered.load(Ordering::SeqCst)
+        }
+    }
+
+    #[async_trait]
+    impl InvocationObserver for ArmableApprovalWaitGate {
+        async fn approval_waiting(&self) -> Result<(), Error> {
+            let receiver = self.release.lock().expect("gate lock").take();
+            if let Some(receiver) = receiver {
+                self.entered.store(true, Ordering::SeqCst);
+                let _released = receiver.await;
+            }
+            Ok(())
+        }
+    }
+
+    let program = "try { await coral.providers.weather.getForecast({}); return 'sent'; } catch (e) { return e.code; }";
+    let gate = Arc::new(ArmableApprovalWaitGate::default());
+    let mut fixture = TestModules::with_invocation_adapters(
+        v8_engine(),
+        Arc::new(RejectingUpstream),
+        gate.clone(),
+    )
+    .await;
+    fixture.serve().await;
+    let approvals = fixture.approvals();
+
+    for (index, (policy_first, agent_case)) in
+        [(false, false), (true, false), (false, true), (true, true)]
+            .into_iter()
+            .enumerate()
+    {
+        let label = format!("policy_first={policy_first}, agent_case={agent_case}");
+        let tool = fixture
+            .user_tool(
+                &format!("user:first-wins-{index}"),
+                &format!("First wins {index}"),
+            )
+            .await;
+        fixture.require_approval(&tool).await;
+        let invoker = if agent_case {
+            registered_agent(&fixture.workspaces, &tool.principal, &tool.workspace_id).await
+        } else {
+            tool.principal.clone()
+        };
+
+        let release = gate.arm();
+        let run_id = fixture
+            .runs
+            .start(&invoker, &tool.workspace_id, submission(program))
+            .await
+            .unwrap()
+            .run_id()
+            .clone();
+        wait_until(|| gate.entered()).await;
+        let request =
+            wait_for_approval(&approvals, &tool.principal, &tool.workspace_id, &run_id).await;
+
+        let disable = async || {
+            if agent_case {
+                fixture
+                    .workspaces
+                    .set_agent_state(
+                        &change(tool.user.clone(), 60, '6'),
+                        &tool.workspace_id,
+                        invoker.principal().id(),
+                        &IfMatch::any(),
+                        coral_workspace::AgentState::Disabled,
+                    )
+                    .await
+                    .unwrap();
+            } else {
+                fixture
+                    .policies
+                    .set_access_state(
+                        &change(tool.user.clone(), 60, '6'),
+                        tool.policy_target.clone(),
+                        ToolAccessState::Disabled,
+                    )
+                    .await
+                    .unwrap();
+            }
+        };
+
+        if policy_first {
+            disable().await;
+            let queue = fixture
+                .runs
+                .required_actions(&tool.principal, None, None, 10)
+                .await
+                .unwrap();
+            assert_eq!(
+                queue.action_count, 0,
+                "{label}: hidden from required_actions"
+            );
+            let inspected = fixture
+                .runs
+                .inspect_run(
+                    &tool.principal,
+                    &tool.workspace_id,
+                    &run_id,
+                    &crate::RunInspection::default(),
+                )
+                .await
+                .unwrap();
+            assert!(
+                inspected.summary.action_page.unwrap().actions.is_empty(),
+                "{label}: hidden from inspect_run action_page"
+            );
+            let fetched = approvals
+                .get(&tool.principal, &tool.workspace_id, &request.id)
+                .await
+                .unwrap();
+            assert!(!fetched.actionable, "{label}: request not actionable");
+        }
+
+        let decided = approvals
+            .decide(
+                &tool.principal,
+                &tool.workspace_id,
+                &request.id,
+                ApprovalDecision::Decline,
+                None,
+                &TraceId::parse(&"d".repeat(32)).unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            decided.state,
+            ApprovalState::Declined,
+            "{label}: decision recorded"
+        );
+
+        if !policy_first {
+            disable().await;
+        }
+
+        release.send(()).unwrap();
+        let terminal =
+            wait_for_terminal(&fixture.runs, &tool.principal, &tool.workspace_id, &run_id).await;
+        assert_final_code(&terminal, "approval_declined");
     }
 }

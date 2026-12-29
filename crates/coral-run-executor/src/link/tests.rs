@@ -105,77 +105,6 @@ async fn every_other_end_redials_with_the_backoff() {
     }
 }
 
-/// Catches: a link that logs each failed redial, logs no warning when it
-/// goes down, or nothing when it comes back, and a protocol level two apart
-/// that it logs at each redial, or not at all after another failure.
-#[tokio::test]
-async fn a_link_that_drops_logs_one_warning_and_one_line_when_it_is_back() {
-    // Records leave through the export filter, which keeps allowlisted keys.
-    let logs = coral_telemetry::testing::ExportCapture::default();
-    let _subscriber = tracing::subscriber::set_default(logs.log_subscriber());
-    let messages = [
-        "the link to Coral is down",
-        "the link to Coral is back",
-        "protocol level is more than one apart",
-    ];
-    let logged = || messages.map(|message| logs.log_records_with(message).len());
-    let (welcome, apart) = (
-        Answer::Welcome(PROTOCOL_LEVEL),
-        Answer::Welcome(PROTOCOL_LEVEL + 2),
-    );
-    let refused = Answer::Refuse(Code::Unavailable);
-    // Each Run Executor stays linked, so it logs nothing during a later case.
-    let mut linked = Vec::new();
-    for (case, script, release, levels) in [
-        (
-            "a held stream that fails",
-            [welcome, refused, refused, refused, welcome],
-            true,
-            0,
-        ),
-        (
-            "Welcomes two levels apart",
-            [apart, apart, apart, apart, welcome],
-            false,
-            1,
-        ),
-        (
-            "a refusal, then Welcomes two levels apart",
-            [refused, apart, apart, apart, welcome],
-            false,
-            1,
-        ),
-    ] {
-        let before = logged();
-        let mut coral = ScriptedCoral::start(script).await;
-        let retire = start(&coral, None);
-        drop(coral.next_call().await);
-        if release {
-            coral.release();
-        }
-        for _ in 0..4 {
-            drop(coral.next_call().await);
-        }
-        // A Run stream opens only once the stream is welcomed, after the line.
-        coral.take("run-1", "claim-1");
-        let run = coral.next_run().await;
-        let deltas = logged()
-            .into_iter()
-            .zip(before)
-            .map(|(after, before)| after - before);
-        assert_eq!(
-            deltas.collect::<Vec<_>>(),
-            [1, 1, levels],
-            "{case}: one warning for the failure and its three redials, one line when it is back"
-        );
-        let warnings = logs.log_records_with(messages[0]);
-        let warning = warnings.last().expect("the warning");
-        assert!(warning.contains("stream_failed"), "{case}: {warning}");
-        // Held only so that each Run Executor stays linked.
-        linked.push((coral, retire, run));
-    }
-}
-
 /// Catches: a Run Executor that retires while its link is down and keeps
 /// showing the free room it last reported.
 #[tokio::test]
@@ -909,4 +838,93 @@ async fn a_compiler_that_cannot_start_ends_the_run_executor_before_any_dial() {
         "{result:?}"
     );
     assert!(coral.try_next_call().is_none(), "no pull stream opened");
+}
+
+#[tokio::test]
+async fn a_link_that_drops_logs_one_warning_and_one_line_when_it_is_back() {
+    use tracing::instrument::WithSubscriber as _;
+
+    let messages = [
+        "the link to Coral is down",
+        "the link to Coral is back",
+        "protocol level is more than one apart",
+    ];
+    let welcome = Answer::Welcome(PROTOCOL_LEVEL);
+    let apart = Answer::Welcome(PROTOCOL_LEVEL + 2);
+    let refused = Answer::Refuse(Code::Unavailable);
+
+    let compiler = crate::testing::LazyTestCompiler::client();
+    let run_case = |name: &'static str,
+                    script: [Answer; 5],
+                    release_first: bool,
+                    expected_deltas: [usize; 3]| {
+        let compiler = Arc::clone(&compiler);
+        async move {
+            let logs = coral_telemetry::testing::ExportCapture::default();
+            let matching = |message: &str| {
+                logs.log_records()
+                    .into_iter()
+                    .filter(|record| record.contains(message))
+                    .collect::<Vec<_>>()
+            };
+            let mut coral = ScriptedCoral::start(script).await;
+            let cfg = RunExecutorConfig {
+                coral_address: coral.address().parse().unwrap(),
+                ..run_executor_config(&coral, 8, RunLimits::default())
+            };
+            let (retire, retired_rx) = oneshot::channel::<()>();
+            let task = tokio::spawn(
+                run_with_compiler(cfg, compiler, None, async move {
+                    drop(retired_rx.await);
+                })
+                .with_subscriber(logs.log_subscriber()),
+            );
+
+            coral.next_call().await;
+            if release_first {
+                coral.release();
+            }
+            for _ in 0..4 {
+                coral.next_call().await;
+            }
+            coral.take("run-1", "claim-1");
+            let run = coral.next_run().await;
+            assert_eq!(run.open.run_id, "run-1", "{name}: recovered link takes Run");
+            run.send(ended()).await;
+            drop(retire);
+            retired(task).await;
+
+            let counts = messages.map(|message| matching(message).len());
+            assert_eq!(counts, expected_deltas, "{name}");
+            let down_records = matching(messages[0]);
+            let [down] = down_records.as_slice() else {
+                panic!("{name}: expected one down warning, got {down_records:?}");
+            };
+            assert!(
+                down.contains("stream_failed"),
+                "{name}: expected stream_failed in {down:?}"
+            );
+        }
+    };
+
+    tokio::join!(
+        run_case(
+            "held stream that fails",
+            [welcome, refused, refused, refused, welcome],
+            true,
+            [1, 1, 0],
+        ),
+        run_case(
+            "welcomes two levels apart",
+            [apart, apart, apart, apart, welcome],
+            false,
+            [1, 1, 1],
+        ),
+        run_case(
+            "refusal then welcomes two levels apart",
+            [refused, apart, apart, apart, welcome],
+            false,
+            [1, 1, 1],
+        ),
+    );
 }

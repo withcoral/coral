@@ -52,7 +52,7 @@ struct Fixture {
     /// Serves the Runs on a Run Executor in this process.
     serving: Option<coral_run::testing::Serving>,
     database: TestDatabase,
-    _vault_dir: tempfile::TempDir,
+    vault_dir: tempfile::TempDir,
     _server: TestServer,
     channel: Channel,
     mcp_origin: Arc<OnceLock<String>>,
@@ -149,6 +149,7 @@ struct FixtureOptions {
     directory_provisioning: coral_workspace::DirectoryProvisioning,
     directory_hook: Option<coral_administration::DirectoryHook>,
     cloud_boot: Option<CloudFixtureBoot>,
+    serve_runs: bool,
 }
 
 impl Default for FixtureOptions {
@@ -165,6 +166,7 @@ impl Default for FixtureOptions {
             directory_provisioning: coral_workspace::DirectoryProvisioning::Unconfigured,
             directory_hook: None,
             cloud_boot: None,
+            serve_runs: true,
         }
     }
 }
@@ -284,6 +286,7 @@ impl Fixture {
             directory_provisioning,
             directory_hook,
             cloud_boot,
+            serve_runs,
         } = options;
         let built_in_sign_in = built_in_sign_in
             .unwrap_or(enabled && invite_mode == coral_workspace::InviteMode::CredentialLink);
@@ -414,7 +417,12 @@ impl Fixture {
         )
         .unwrap()
         .with_accounts(accounts.clone());
-        let (runs, serving) = coral_run::testing::serve_on_run_executor(runs).await;
+        let (runs, serving) = if serve_runs {
+            let (runs, serving) = coral_run::testing::serve_on_run_executor(runs).await;
+            (runs, Some(serving))
+        } else {
+            (runs, None)
+        };
         let private_tools = coral_tools::PrivateToolModule::with_compiler_client(
             database.clone(),
             workspaces.clone(),
@@ -535,8 +543,8 @@ impl Fixture {
         .await;
         Self {
             database: fixture,
-            serving: Some(serving),
-            _vault_dir: vault_dir,
+            serving,
+            vault_dir,
             channel: server.channel(),
             _server: server,
             mcp_origin,
@@ -563,6 +571,147 @@ impl Fixture {
         if let Some(serving) = self.serving.take() {
             serving.stop().await;
         }
+    }
+
+    /// Starts an additional gRPC server over this fixture's existing database
+    /// configured with a different `(invite_mode, built_in_sign_in, directory_provisioning)`
+    /// deployment mode, avoiding redundant database migrations and Run Executors.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "wires coral_grpc::routes with the selected mode over the shared database"
+    )]
+    async fn server_for_mode(
+        &self,
+        invite_mode: coral_workspace::InviteMode,
+        built_in_sign_in: bool,
+        directory_provisioning: coral_workspace::DirectoryProvisioning,
+    ) -> TestServer {
+        let database = self.database.database();
+        let org_module = OrganizationModule::new(database.clone())
+            .with_directory_provisioning(directory_provisioning);
+        let user_directory = coral_auth::UserDirectory::new(database.clone())
+            .with_directory_provisioning(directory_provisioning);
+        let access_lifecycle = coral_administration::AccessLifecycleModule::new(
+            database.clone(),
+            self.workspaces.clone(),
+        )
+        .with_directory_provisioning(directory_provisioning);
+        let organization_people = coral_administration::OrganizationPeopleWorkflow::new(
+            database.clone(),
+            org_module.clone(),
+            self.workspaces.clone(),
+            user_directory.clone(),
+            access_lifecycle.clone(),
+            None,
+        );
+        let authentication = PrincipalAuthentication::new(
+            &self.issuer,
+            OrganizationModule::new(database.clone()),
+            self.workspaces.clone(),
+            self.clock.clone(),
+        );
+        let vault =
+            coral_credentials::CredentialVault::open(&self.vault_dir.path().join("key")).unwrap();
+        let web_push = coral_notifications::WebPush::new(
+            database.clone(),
+            vault,
+            Some(coral_outbound::PushHosts::default()),
+            "https://reef.example.test",
+            coral_outbound::DestinationPolicy::default(),
+        )
+        .unwrap();
+        let search_index = coral_search::SearchIndex::inert(database.clone());
+        let provider_workflow = coral_administration::ProviderWorkflow::new(
+            self.provider_module.clone(),
+            search_index.clone(),
+        );
+        let compiler = coral_run_executor::testing::LazyTestCompiler::client();
+        let shared_tools = coral_tools::SharedToolModule::with_compiler_client(
+            database.clone(),
+            self.workspaces.clone(),
+            compiler,
+            coral_test_support::TEST_COMPILATION_TIMEOUT,
+        );
+        let ready = self.ready.clone();
+        let stopping = self.stop.subscribe();
+        TestServer::start(coral_grpc::routes(
+            coral_grpc::Dependencies {
+                web_push,
+                organization: org_module,
+                user_directory,
+                organization_people,
+                sub_agent_models: coral_administration::SubAgentModelWorkflow::new(
+                    self.agent_models.clone(),
+                    coral_administration::ProviderWorkflow::new(
+                        self.provider_module.clone(),
+                        search_index.clone(),
+                    ),
+                ),
+                providers: self.provider_module.clone(),
+                runs: self.runs.clone(),
+                accounts: None,
+                provider_readiness: coral_search::UniversalSearchModule::new(
+                    database.clone(),
+                    self.workspaces.clone(),
+                ),
+                policies: coral_policy::ToolPolicyModule::new(
+                    database.clone(),
+                    self.workspaces.clone(),
+                ),
+                access_lifecycle,
+                provider_workflow,
+                workspace_workflow: coral_administration::WorkspaceWorkflow::new(
+                    database.clone(),
+                    self.workspaces.clone(),
+                    self.provider_module.clone(),
+                    search_index.clone(),
+                ),
+                workspaces: self.workspaces.clone(),
+                tasks: self.tasks.clone(),
+                private_tools: coral_tools::PrivateToolInspection::new(
+                    database.clone(),
+                    self.workspaces.clone(),
+                ),
+                private_tool_workflow: coral_administration::PrivateToolWorkflow::new(
+                    database.clone(),
+                    coral_tools::PrivateToolDeletion::new(self.workspaces.clone()),
+                    search_index.clone(),
+                ),
+                shared_tool_workflow: coral_administration::SharedToolWorkflow::new(
+                    database.clone(),
+                    shared_tools.clone(),
+                    coral_search::UniversalSearchModule::new(
+                        database.clone(),
+                        self.workspaces.clone(),
+                    ),
+                    search_index,
+                ),
+                shared_tools,
+                releases: None,
+                edition: coral_edition::EditionInspection::default(),
+                usage: None,
+                secret_stores: coral_administration::SecretStoreAdministration::new(
+                    OrganizationModule::new(database),
+                    self.workspaces.clone(),
+                    coral_secret_store::SecretStores::default(),
+                ),
+                cloud: None,
+            },
+            coral_grpc::TransportContext {
+                authentication,
+                clock: self.clock.clone(),
+                mcp_origin: self.mcp_origin.clone(),
+                invite_mode,
+                built_in_sign_in,
+                readiness: Arc::new(move || {
+                    Box::pin(std::future::ready(
+                        ready.load(std::sync::atomic::Ordering::SeqCst),
+                    ))
+                }),
+                stopping,
+            },
+        ))
+        .await
     }
 
     /// Gives the Workspace its Built-in Provider, as creating one in

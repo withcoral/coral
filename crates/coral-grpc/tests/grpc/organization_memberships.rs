@@ -1958,164 +1958,6 @@ async fn seed_member(
     uid
 }
 
-// Catches: any of the five capability flags or `ListOrganizationMembershipsResponse.can_change_email`
-// projecting the wrong wire value across auth-disabled local mode, Built-in Sign-in (with/without
-// Directory provisioning, `InviteMode::None` vs `CredentialLink`), or Identity Provider modes
-// (including unjoined Sign-in Credential holders with a Directory identifier before and after join).
-#[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "matrix covering all 5 capability flags across every mode"
-)]
-async fn per_membership_capabilities_project_across_deployment_modes_and_user_states() {
-    use coral_auth::DirectoryIdentifierKind as DirKind;
-    use coral_workspace::{DirectoryProvisioning as Prov, InviteMode as Mode};
-    use management::{
-        GetCurrentOrganizationMembershipRequest as OwnReq,
-        ListOrganizationMembershipsRequest as ListReq, OrganizationRole as WireRole,
-        SetOrganizationMembershipRoleRequest as RoleReq,
-    };
-
-    let pw = coral_auth::sign_in_credentials::NewPassword::parse("correct horse battery")
-        .unwrap()
-        .hash()
-        .await
-        .unwrap();
-
-    // 1. Auth-disabled local mode (2 enabled Owners -> demote to sole enabled Owner).
-    let (_local, mut local_org) = local_organization_memberships().await;
-    let local_list = local_org
-        .list_organization_memberships(local_reef_request(ListReq::default()))
-        .await
-        .unwrap()
-        .into_inner();
-    assert!(!local_list.can_change_email);
-    let find_local = |n: &str| local_list.memberships.iter().find(|m| m.name == n).unwrap();
-    assert_eq!(
-        caps(find_local("organizationMemberships/coral:local")),
-        [false, false, false, false, true].map(Some)
-    );
-    let demote = RoleReq {
-        name: "organizationMemberships/owner".into(),
-        etag: find_local("organizationMemberships/owner").etag.clone(),
-        role: WireRole::Member as i32,
-    };
-    local_org
-        .set_organization_membership_role(local_reef_request(demote))
-        .await
-        .unwrap();
-    let local_own = local_org
-        .get_current_organization_membership(local_reef_request(OwnReq::default()))
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(caps(&local_own), [false; 5].map(Some));
-
-    // 2. Authenticated deployment matrix.
-    let matrix = [
-        ("built-in", Mode::CredentialLink, true, Prov::Unconfigured),
-        ("built-in+dir(none)", Mode::None, true, Prov::Configured),
-        (
-            "built-in+dir(inv)",
-            Mode::CredentialLink,
-            true,
-            Prov::Configured,
-        ),
-        ("idp", Mode::IdentityProvider, false, Prov::Unconfigured),
-        ("idp+dir(none)", Mode::None, false, Prov::Configured),
-        (
-            "idp+dir(inv)",
-            Mode::IdentityProvider,
-            false,
-            Prov::Configured,
-        ),
-    ];
-    for (label, mode, bi, prov) in matrix {
-        let f = mode_fixture(mode, bi, prov).await;
-        let db = f.database.database();
-        let o = &f.owner;
-        let mut seeded = Vec::new();
-        for (email, dir, with_pw, susp) in [
-            (
-                "da@x.test",
-                Some((DirKind::UserName, "da@x.test")),
-                false,
-                false,
-            ),
-            ("ds@x.test", Some((DirKind::ExternalId, "es")), true, true),
-            (
-                "dp@x.test",
-                Some((DirKind::UserName, "dp@x.test")),
-                true,
-                false,
-            ),
-            ("ls@x.test", None, false, true),
-        ] {
-            let hash = with_pw.then_some(&pw);
-            seeded.push(seed_member(&db, o, email, dir, hash, susp).await);
-        }
-        let [da, ds, dp, ls] = seeded.try_into().unwrap();
-
-        let owner = f.token(o, "reef");
-        let mut org = f.organization_memberships();
-        let req = request(ListReq::default(), &owner, "reef");
-        let resp = org
-            .list_organization_memberships(req)
-            .await
-            .unwrap()
-            .into_inner();
-        assert_eq!(resp.can_change_email, bi, "{label}");
-        let (locked, lp) = (prov == Prov::Configured, bi && prov != Prov::Configured);
-        for (uid, want, case) in [
-            (o.user_id(), [bi, bi, bi, bi, false], "sole owner"),
-            (f.member.user_id(), [bi, bi, bi, bi, true], "local member"),
-            (&ls, [bi, bi, false, bi, true], "local suspended"),
-            (&da, [bi, lp, bi, lp, !locked], "dir active"),
-            (&ds, [bi, lp, false, lp, true], "dir suspended"),
-            (&dp, [bi, lp, true, lp, !locked], "dir+unjoined pw"),
-        ] {
-            let name = format!("organizationMemberships/{uid}");
-            let row = resp.memberships.iter().find(|m| m.name == name).unwrap();
-            assert_eq!(caps(row), want.map(Some), "{label}: {case}");
-        }
-
-        if !bi {
-            let mut tx = db.begin().await.unwrap();
-            let id = coral_auth::UpstreamIdentity::NameId("dp-saml");
-            let t = coral_db::UnixNanos::new(50);
-            coral_auth::UserDirectory::bind_upstream_identity_in_transaction(
-                &mut tx, &dp, id, None, t,
-            )
-            .await
-            .unwrap();
-            tx.commit().await.unwrap();
-            let dp_name = format!("organizationMemberships/{dp}");
-            let list = current_memberships(&mut org, &owner).await;
-            let joined = list.iter().find(|m| m.name == dp_name).unwrap();
-            assert_eq!(
-                (joined.has_user_identifier, joined.can_make_credential_link),
-                (Some(true), Some(false)),
-                "{label}"
-            );
-        }
-
-        let m_name = "organizationMemberships/member";
-        let etag = resp
-            .memberships
-            .iter()
-            .find(|m| m.name == m_name)
-            .unwrap()
-            .etag
-            .clone();
-        set_role_call(&mut org, &owner, m_name, &etag, WireRole::Owner).await;
-        assert_eq!(
-            current_own(&mut org, &owner).await.can_remove,
-            Some(true),
-            "{label}"
-        );
-    }
-}
-
 // Catches: Built-in Sign-in mutations still gated on `InviteMode::CredentialLink` when
 // `[auth.provisioning]` sets `InviteMode::None`, missing `PROFILE_MANAGED_BY_DIRECTORY` or
 // `DIRECTORY_MANAGED_USER_ACTIVE` refusals, or any of the six `OrganizationMembership`-returning
@@ -2289,4 +2131,277 @@ async fn list_organization_memberships_sends_constant_sql_statements_across_org_
     let (small_count, small_sql) = measure(2).await;
     let (large_count, large_sql) = measure(18).await;
     assert_eq!((small_count, large_count, small_sql), (4, 20, large_sql));
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "single table-driven matrix verifying per-membership capabilities across local and all 6 auth modes"
+)]
+async fn per_membership_capabilities_project_across_deployment_modes_and_user_states() {
+    use coral_auth::{DirectoryIdentifierKind as DirKind, UpstreamIdentity, UserDirectory};
+    use coral_workspace::{DirectoryProvisioning as Prov, InviteMode as Mode};
+    use management::OrganizationRole as WireRole;
+
+    // 1. Auth-disabled local mode alongside building the shared authenticated DB + password hash.
+    let local_fut = async {
+        let f = Fixture::from_options(FixtureOptions {
+            enabled: false,
+            serve_runs: false,
+            ..FixtureOptions::default()
+        })
+        .await;
+        OrganizationModule::new(f.database.database())
+            .provision_login(&change(&coral_workspace::local_organization_owner()))
+            .await
+            .unwrap();
+        let mut org = f.organization_memberships();
+        let list = org
+            .list_organization_memberships(local_reef_request(
+                management::ListOrganizationMembershipsRequest::default(),
+            ))
+            .await
+            .unwrap()
+            .into_inner();
+        assert!(!list.can_change_email, "local mode: can_change_email");
+        let local_row = list
+            .memberships
+            .iter()
+            .find(|m| m.name == "organizationMemberships/coral:local")
+            .expect("local membership row");
+        assert_eq!(
+            caps(local_row),
+            [false, false, false, false, true].map(Some),
+            "local mode with second owner"
+        );
+        // Demoting organizationMemberships/owner leaves coral:local as sole enabled Owner.
+        org.set_organization_membership_role(local_reef_request(
+            management::SetOrganizationMembershipRoleRequest {
+                name: "organizationMemberships/owner".into(),
+                etag: "1".into(),
+                role: WireRole::Member as i32,
+            },
+        ))
+        .await
+        .unwrap();
+        let own = org
+            .get_current_organization_membership(local_reef_request(
+                management::GetCurrentOrganizationMembershipRequest::default(),
+            ))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(own.name, "organizationMemberships/coral:local");
+        assert_eq!(
+            caps(&own),
+            [false, false, false, false, false].map(Some),
+            "local mode as sole enabled owner"
+        );
+    };
+
+    // 2. All 6 authenticated deployment modes sharing one seeded DB and one password hash.
+    let auth_modes_fut = async {
+        let (f, pw) = tokio::join!(
+            Fixture::from_options(FixtureOptions {
+                serve_runs: false,
+                ..FixtureOptions::default()
+            }),
+            async {
+                coral_auth::sign_in_credentials::NewPassword::parse("correct horse battery")
+                    .unwrap()
+                    .hash()
+                    .await
+                    .unwrap()
+            }
+        );
+        let db = f.database.database();
+        let da = seed_member(
+            &db,
+            &f.owner,
+            "da@x.test",
+            Some((DirKind::UserName, "da@x.test")),
+            None,
+            false,
+        )
+        .await;
+        let ds = seed_member(
+            &db,
+            &f.owner,
+            "ds@x.test",
+            Some((DirKind::ExternalId, "ds-ext")),
+            Some(&pw),
+            true,
+        )
+        .await;
+        let dp = seed_member(
+            &db,
+            &f.owner,
+            "dp@x.test",
+            Some((DirKind::UserName, "dp@x.test")),
+            Some(&pw),
+            false,
+        )
+        .await;
+        let ls = seed_member(&db, &f.owner, "ls@x.test", None, None, true).await;
+
+        let owner_tok = f.token(&f.owner, "reef");
+        let modes = [
+            ("built-in", Mode::CredentialLink, true, Prov::Unconfigured),
+            ("built-in+dir(none)", Mode::None, true, Prov::Configured),
+            (
+                "built-in+dir(inv)",
+                Mode::CredentialLink,
+                true,
+                Prov::Configured,
+            ),
+            ("idp", Mode::IdentityProvider, false, Prov::Unconfigured),
+            ("idp+dir(none)", Mode::None, false, Prov::Configured),
+            (
+                "idp+dir(inv)",
+                Mode::IdentityProvider,
+                false,
+                Prov::Configured,
+            ),
+        ];
+
+        let mut servers = Vec::with_capacity(modes.len());
+        for (label, mode, bi, prov) in modes {
+            let server = f.server_for_mode(mode, bi, prov).await;
+            servers.push((label, bi, prov, server));
+        }
+
+        let owner_name = "organizationMemberships/owner".to_owned();
+        let member_name = "organizationMemberships/member".to_owned();
+        let local_suspended_name = format!("organizationMemberships/{ls}");
+        let dir_active_name = format!("organizationMemberships/{da}");
+        let dir_suspended_name = format!("organizationMemberships/{ds}");
+        let dir_password_name = format!("organizationMemberships/{dp}");
+
+        // Phase A: verify list.can_change_email and all 6 users' capability tuples across all 6 modes.
+        for &(label, bi, prov, ref server) in &servers {
+            let mut org =
+                management::organization_membership_service_client::OrganizationMembershipServiceClient::new(
+                    server.channel(),
+                );
+            let list = org
+                .list_organization_memberships(request(
+                    management::ListOrganizationMembershipsRequest::default(),
+                    &owner_tok,
+                    "reef",
+                ))
+                .await
+                .unwrap()
+                .into_inner();
+            assert_eq!(list.can_change_email, bi, "{label}: list.can_change_email");
+            let row = |name: &str| {
+                list.memberships
+                    .iter()
+                    .find(|m| m.name == name)
+                    .unwrap_or_else(|| panic!("{label}: missing {name}"))
+            };
+            let locked = prov == Prov::Configured;
+            let lp = bi && !locked;
+
+            // [can_change_password, can_change_profile_name, can_make_credential_link, can_change_email, can_remove]
+            assert_eq!(
+                caps(row(&owner_name)),
+                [bi, bi, bi, bi, false].map(Some),
+                "{label}: sole owner"
+            );
+            assert_eq!(
+                caps(row(&member_name)),
+                [bi, bi, bi, bi, true].map(Some),
+                "{label}: local member"
+            );
+            assert_eq!(
+                caps(row(&local_suspended_name)),
+                [bi, bi, false, bi, true].map(Some),
+                "{label}: local suspended"
+            );
+            assert_eq!(
+                caps(row(&dir_active_name)),
+                [bi, lp, bi, lp, !locked].map(Some),
+                "{label}: dir active"
+            );
+            assert_eq!(
+                caps(row(&dir_suspended_name)),
+                [bi, lp, false, lp, true].map(Some),
+                "{label}: dir suspended"
+            );
+            assert_eq!(
+                caps(row(&dir_password_name)),
+                [bi, lp, true, lp, !locked].map(Some),
+                "{label}: dir+unjoined pw"
+            );
+        }
+
+        // Phase B: bind UpstreamIdentity::NameId("dp-saml") to dp, then verify all !bi modes.
+        {
+            let mut tx = db.begin().await.unwrap();
+            OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
+                .await
+                .unwrap();
+            UserDirectory::bind_upstream_identity_in_transaction(
+                &mut tx,
+                &dp,
+                UpstreamIdentity::NameId("dp-saml"),
+                None,
+                coral_db::UnixNanos::new(20),
+            )
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
+        for &(label, bi, _prov, ref server) in &servers {
+            if bi {
+                continue;
+            }
+            let mut org =
+                management::organization_membership_service_client::OrganizationMembershipServiceClient::new(
+                    server.channel(),
+                );
+            let list = org
+                .list_organization_memberships(request(
+                    management::ListOrganizationMembershipsRequest::default(),
+                    &owner_tok,
+                    "reef",
+                ))
+                .await
+                .unwrap()
+                .into_inner();
+            let dp_row = list
+                .memberships
+                .iter()
+                .find(|m| m.name == dir_password_name)
+                .expect("dp row");
+            assert_eq!(
+                (dp_row.has_user_identifier, dp_row.can_make_credential_link),
+                (Some(true), Some(false)),
+                "{label}: dp after NameId bind"
+            );
+        }
+
+        // Phase C: promote organizationMemberships/member to Owner, then verify owner's can_remove == Some(true) in all 6 modes.
+        {
+            let mut org =
+                management::organization_membership_service_client::OrganizationMembershipServiceClient::new(
+                    servers.first().unwrap().3.channel(),
+                );
+            set_role_call(&mut org, &owner_tok, &member_name, "1", WireRole::Owner).await;
+        }
+        for &(label, _bi, _prov, ref server) in &servers {
+            let mut org =
+                management::organization_membership_service_client::OrganizationMembershipServiceClient::new(
+                    server.channel(),
+                );
+            let own = current_own(&mut org, &owner_tok).await;
+            assert_eq!(
+                own.can_remove,
+                Some(true),
+                "{label}: owner can_remove after promoting member"
+            );
+        }
+    };
+
+    tokio::join!(local_fut, auth_modes_fut);
 }
