@@ -80,15 +80,7 @@ enum RawAuthMethod {
 
 /// One store's checked settings. Holds no secret: the secret ID is read only
 /// when the store is built.
-struct Definition {
-    address: StoreAddress,
-    mount: MountPath,
-    auth_mount: MountPath,
-    role_id: String,
-    secret_id_env: String,
-}
-
-fn definition(settings: &StoreSettings) -> Result<Definition, SettingError> {
+fn definition(settings: &StoreSettings) -> Result<KvV2Settings<String>, SettingError> {
     let raw: RawSettings = settings.decode()?;
     let address = StoreAddress::parse(&raw.address)
         .map_err(|error| SettingError::new("address", error.to_string()))?;
@@ -105,12 +97,14 @@ fn definition(settings: &StoreSettings) -> Result<Definition, SettingError> {
     }
     let secret_id_env = env_var_name("auth.secret_id_env", &raw.auth.secret_id_env)?;
     let RawAuthMethod::Approle = raw.auth.method;
-    Ok(Definition {
+    Ok(KvV2Settings {
         address,
         mount,
-        auth_mount,
-        role_id: role_id.to_owned(),
-        secret_id_env,
+        auth: AppRole {
+            mount: auth_mount,
+            role_id: role_id.to_owned(),
+            secret_id: secret_id_env,
+        },
     })
 }
 
@@ -135,7 +129,7 @@ impl SecretStoreFactory for KvV2Kind {
         environment: &BuildEnvironment,
     ) -> Result<Arc<dyn SecretStore>, SettingError> {
         let store = definition(settings)?;
-        let secret_id = environment.secret("auth.secret_id_env", &store.secret_id_env)?;
+        let secret_id = environment.secret("auth.secret_id_env", &store.auth.secret_id)?;
         let client = store_http::client(environment.policy)?;
         Ok(Arc::new(EnterpriseOnly {
             edition: self.edition.clone(),
@@ -145,8 +139,8 @@ impl SecretStoreFactory for KvV2Kind {
                     address: store.address,
                     mount: store.mount,
                     auth: AppRole {
-                        mount: store.auth_mount,
-                        role_id: store.role_id,
+                        mount: store.auth.mount,
+                        role_id: store.auth.role_id,
                         secret_id,
                     },
                 },

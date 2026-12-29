@@ -8,10 +8,10 @@
 use std::sync::Arc;
 
 use coral_auth::{
-    DirectoryIdentifierError, StoredDirectoryIdentifiers, UserDirectory, UserIdentifierKind,
-    credential_links, sign_in_credentials,
+    DirectoryIdentifierError, StoredDirectoryIdentifiers, UserDirectory, credential_links,
+    sign_in_credentials,
 };
-pub use coral_auth::{DirectoryIdentifierKind, DirectoryUserFilter};
+pub use coral_auth::{DirectoryIdentifierKind, DirectorySignInTarget, DirectoryUserFilter};
 use coral_db::{Database, Transaction, UnixNanos};
 use coral_workspace::{
     AuthorityRefusal, DirectoryUserChange, DirectoryUserProfile, OrganizationMembershipState,
@@ -62,40 +62,6 @@ pub struct DirectoryUserList {
     pub users: Vec<DirectoryUserRecord>,
 }
 
-/// Target Identity Provider sign-in channel matched when adopting an existing
-/// User during Directory creation (ADR 0049).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum DirectorySignInTarget {
-    /// OIDC `sub` bound to a specific configured OIDC `issuer`. Adoption
-    /// refuses any matched User whose stored `users.issuer` differs.
-    OidcSubject {
-        /// Configured OIDC issuer URL that owns the sign-in channel.
-        issuer: String,
-    },
-    /// Non-Subject `NameID` sign-in identifier.
-    NameId,
-}
-
-impl DirectorySignInTarget {
-    /// Sign-in identifier kind queried in `user_identifiers`.
-    #[must_use]
-    pub const fn sign_in_kind(&self) -> UserIdentifierKind {
-        match self {
-            Self::OidcSubject { .. } => UserIdentifierKind::Subject,
-            Self::NameId => UserIdentifierKind::NameId,
-        }
-    }
-
-    /// Configured OIDC issuer URL, when targeting OIDC `Subject`.
-    #[must_use]
-    pub fn oidc_issuer(&self) -> Option<&str> {
-        match self {
-            Self::OidcSubject { issuer } => Some(issuer.as_str()),
-            Self::NameId => None,
-        }
-    }
-}
-
 /// Configured cross-channel identifier mapping used when adopting an existing
 /// Identity Provider User on Directory creation (ADR 0049).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -124,49 +90,35 @@ pub struct DirectoryRequestContext<'a> {
     pub trace_id: &'a TraceId,
 }
 
-/// Directory-supplied attributes for creating or replacing a User.
+/// Directory-supplied attributes for creating, replacing, or updating a User.
 ///
 /// Intentionally not `Debug`: raw profile attributes must not enter logs.
-#[derive(Clone, Copy)]
-pub struct DirectoryUserInput<'a> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct DirectoryUserAttributes<S = String> {
     /// Required non-empty Directory `userName` (case-insensitively unique,
     /// stored with exact bytes).
-    pub user_name: &'a str,
-    /// Optional non-empty Directory `externalId` (byte-exact unique).
-    pub external_id: Option<&'a str>,
-    /// Optional display name; falls back to joining non-empty `given_name` and
-    /// `family_name` with one space.
-    pub display_name: Option<&'a str>,
-    /// Optional structured given name.
-    pub given_name: Option<&'a str>,
-    /// Optional structured family name.
-    pub family_name: Option<&'a str>,
+    pub user_name: S,
+    /// Optional non-empty Directory `externalId` (byte-exact unique; `None`
+    /// clears any stored value).
+    pub external_id: Option<S>,
+    /// Optional display name; `None` falls back to joining non-empty
+    /// `given_name` and `family_name` with one space.
+    pub display_name: Option<S>,
+    /// Optional structured given name (`None` clears any stored value).
+    pub given_name: Option<S>,
+    /// Optional structured family name (`None` clears any stored value).
+    pub family_name: Option<S>,
     /// Required valid primary email address (unique across current Members).
-    pub email: Option<&'a str>,
+    pub email: Option<S>,
     /// Whether the User is active (`!upstream_disabled`).
     pub active: bool,
 }
 
+/// Borrowed Directory-supplied attributes for creating or replacing a User.
+pub type DirectoryUserInput<'a> = DirectoryUserAttributes<&'a str>;
+
 /// Owned target state produced inside [`DirectoryProvisioningWorkflow::update_user_with`].
-///
-/// Intentionally not `Debug`: raw profile attributes must not enter logs.
-#[derive(Clone, PartialEq, Eq)]
-pub struct DirectoryUserUpdate {
-    /// Required non-empty Directory `userName`.
-    pub user_name: String,
-    /// Optional Directory `externalId` (`None` clears any stored value).
-    pub external_id: Option<String>,
-    /// Optional display name (`None` falls back to `given_name`/`family_name`).
-    pub display_name: Option<String>,
-    /// Optional structured given name (`None` clears any stored value).
-    pub given_name: Option<String>,
-    /// Optional structured family name (`None` clears any stored value).
-    pub family_name: Option<String>,
-    /// Required primary email address.
-    pub email: Option<String>,
-    /// Whether the User is active (`!upstream_disabled`).
-    pub active: bool,
-}
+pub type DirectoryUserUpdate = DirectoryUserAttributes<String>;
 
 impl DirectoryUserUpdate {
     /// Clones a current [`DirectoryUserRecord`] into a mutable update target.
@@ -414,11 +366,11 @@ impl DirectoryProvisioningWorkflow {
             CreatePlan::CreateFresh => {
                 create_fresh_user(&mut tx, &validated, &create_change, context).await?
             }
-            CreatePlan::ReaddRemoved {
+            CreatePlan::ReaddRemoved(VerifiedReadd {
                 user_id,
                 previous_ids,
                 link_legacy_subject,
-            } => {
+            }) => {
                 readd_removed_user(
                     &mut tx,
                     user_id,
@@ -818,23 +770,15 @@ impl ValidatedDirectoryUser {
     }
 }
 
-enum CreatePlan {
-    CreateFresh,
-    ReaddRemoved {
-        user_id: UserId,
-        previous_ids: StoredDirectoryIdentifiers,
-        link_legacy_subject: bool,
-    },
-    AdoptExisting {
-        user_id: UserId,
-        previous_active: bool,
-        link_legacy_subject: bool,
-    },
+struct VerifiedReadd {
+    user_id: UserId,
+    previous_ids: StoredDirectoryIdentifiers,
+    link_legacy_subject: bool,
 }
 
-enum UnverifiedCreatePlan {
+enum CreatePlan<R = VerifiedReadd> {
     CreateFresh,
-    ReaddRemoved(UserId),
+    ReaddRemoved(R),
     AdoptExisting {
         user_id: UserId,
         previous_active: bool,
@@ -888,18 +832,15 @@ async fn resolve_create_plan(
     let removed_dir_match = name_holder.or(ext_holder);
 
     let unverified = match link_mapping {
-        None => removed_dir_match.map_or(
-            UnverifiedCreatePlan::CreateFresh,
-            UnverifiedCreatePlan::ReaddRemoved,
-        ),
+        None => removed_dir_match.map_or(CreatePlan::CreateFresh, CreatePlan::ReaddRemoved),
         Some(mapping) => {
             resolve_sign_in_adoption_plan(tx, validated, removed_dir_match, mapping).await?
         }
     };
 
     match unverified {
-        UnverifiedCreatePlan::CreateFresh => Ok(CreatePlan::CreateFresh),
-        UnverifiedCreatePlan::AdoptExisting {
+        CreatePlan::CreateFresh => Ok(CreatePlan::CreateFresh),
+        CreatePlan::AdoptExisting {
             user_id,
             previous_active,
             link_legacy_subject,
@@ -908,13 +849,13 @@ async fn resolve_create_plan(
             previous_active,
             link_legacy_subject,
         }),
-        UnverifiedCreatePlan::ReaddRemoved(user_id) => {
+        CreatePlan::ReaddRemoved(user_id) => {
             let previous_ids = verify_readd_target(tx, &user_id, validated, link_mapping).await?;
-            Ok(CreatePlan::ReaddRemoved {
+            Ok(CreatePlan::ReaddRemoved(VerifiedReadd {
                 user_id,
                 previous_ids,
                 link_legacy_subject: link_mapping.is_some_and(|m| m.target.oidc_issuer().is_some()),
-            })
+            }))
         }
     }
 }
@@ -924,16 +865,13 @@ async fn resolve_sign_in_adoption_plan(
     validated: &ValidatedDirectoryUser,
     removed_dir_match: Option<UserId>,
     mapping: &DirectoryLinkMapping,
-) -> Result<UnverifiedCreatePlan, DirectoryProvisioningError> {
+) -> Result<CreatePlan<UserId>, DirectoryProvisioningError> {
     let mapped_value = match mapping.directory_kind {
         DirectoryIdentifierKind::UserName => Some(validated.user_name.as_str()),
         DirectoryIdentifierKind::ExternalId => validated.external_id.as_deref(),
     };
     let Some(mapped) = mapped_value else {
-        return Ok(removed_dir_match.map_or(
-            UnverifiedCreatePlan::CreateFresh,
-            UnverifiedCreatePlan::ReaddRemoved,
-        ));
+        return Ok(removed_dir_match.map_or(CreatePlan::CreateFresh, CreatePlan::ReaddRemoved));
     };
     let candidates = UserDirectory::find_sign_in_identifier_candidates_in_transaction(
         tx,
@@ -942,13 +880,10 @@ async fn resolve_sign_in_adoption_plan(
     )
     .await?;
     match candidates.as_slice() {
-        [] => Ok(removed_dir_match.map_or(
-            UnverifiedCreatePlan::CreateFresh,
-            UnverifiedCreatePlan::ReaddRemoved,
-        )),
+        [] => Ok(removed_dir_match.map_or(CreatePlan::CreateFresh, CreatePlan::ReaddRemoved)),
         [matched] => {
             if removed_dir_match.as_ref() == Some(&matched.user_id) {
-                return Ok(UnverifiedCreatePlan::ReaddRemoved(matched.user_id.clone()));
+                return Ok(CreatePlan::ReaddRemoved(matched.user_id.clone()));
             }
             if matched.value != mapped {
                 return Err(DirectoryProvisioningError::Conflict(
@@ -980,14 +915,14 @@ async fn resolve_sign_in_adoption_plan(
                             ));
                         }
                     }
-                    Ok(UnverifiedCreatePlan::AdoptExisting {
+                    Ok(CreatePlan::AdoptExisting {
                         user_id: matched.user_id.clone(),
                         previous_active: membership.enabled(),
                         link_legacy_subject: mapping.target.oidc_issuer().is_some(),
                     })
                 }
                 OrganizationMembershipState::Removed { .. } => {
-                    Ok(UnverifiedCreatePlan::ReaddRemoved(matched.user_id.clone()))
+                    Ok(CreatePlan::ReaddRemoved(matched.user_id.clone()))
                 }
                 OrganizationMembershipState::Absent => Err(DirectoryProvisioningError::Conflict(
                     "matched sign-in User has no Organization authority record",

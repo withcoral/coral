@@ -2,21 +2,21 @@
 //! identity-provider sign-in (#3624, ADR 0045).
 
 use std::borrow::Cow;
-use std::time::Duration;
 
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, header};
 use axum::response::Response;
 use coral_auth::SignInCredentialJoin;
-use coral_auth::sign_in_credentials::{SignInCheck, SignInCredentialError};
+use coral_auth::sign_in_credentials::SignInCheck;
 use coral_db::UnixNanos;
 use coral_telemetry::safe;
 use url::form_urlencoded;
 use zeroize::Zeroizing;
 
+use super::super::credential_notice::{CredentialCheckNotice, sign_in_credential_error_code};
 use super::super::sealed_handshake::PendingPasswordJoin;
 use super::AuthorizationServerHttpState;
-use super::approval_page::{self, BrowserBinding};
+use super::approval_page::{self, BrowserBinding, SealedTicket};
 use super::callback;
 use super::response::{TrustedRedirect, direct_error};
 
@@ -45,7 +45,7 @@ pub(super) fn offer(
         &browser_binding,
         pending,
         initial_email,
-        PageNotice::None,
+        CredentialCheckNotice::None,
         now,
     )
     .unwrap_or_else(|| trusted.error("server_error", "authorization failed"))
@@ -72,8 +72,8 @@ pub(super) async fn oauth_join_post(
     let now = state.clock.now();
     let Some(pending) = PendingPasswordJoin::open(
         state.settings.handshake_keys(),
-        submission.browser_binding.as_bytes(),
-        submission.ticket.as_bytes(),
+        submission.sealed.browser_binding.as_bytes(),
+        submission.sealed.ticket.as_bytes(),
         now.whole_seconds(),
     ) else {
         return join_error();
@@ -91,7 +91,7 @@ pub(super) async fn oauth_join_post(
         JoinDecision::Link { email, password } => {
             link_existing_user(
                 &ctx,
-                &submission.browser_binding,
+                &submission.sealed.browser_binding,
                 pending,
                 &email,
                 &password,
@@ -122,7 +122,7 @@ async fn link_existing_user(
                 browser_binding,
                 &pending,
                 email,
-                PageNotice::InvalidCredentials,
+                CredentialCheckNotice::InvalidCredentials,
                 ctx.now,
             )
             .unwrap_or_else(|| ctx.trusted.error("server_error", "authorization failed"));
@@ -133,7 +133,7 @@ async fn link_existing_user(
                 browser_binding,
                 &pending,
                 email,
-                PageNotice::Wait(remaining),
+                CredentialCheckNotice::Wait(remaining),
                 ctx.now,
             )
             .unwrap_or_else(|| ctx.trusted.error("server_error", "authorization failed"));
@@ -164,7 +164,7 @@ async fn link_existing_user(
             browser_binding,
             &pending,
             email,
-            PageNotice::InvalidCredentials,
+            CredentialCheckNotice::InvalidCredentials,
             ctx.now,
         )
         .unwrap_or_else(|| ctx.trusted.error("server_error", "authorization failed")),
@@ -219,58 +219,6 @@ async fn finish_pending_join(
     .await
 }
 
-fn sign_in_credential_error_code(error: &SignInCredentialError) -> &'static str {
-    if let Some(database_error) = error.database_error() {
-        return database_error.code();
-    }
-    match error {
-        SignInCredentialError::Database(database_error) => database_error.code(),
-        SignInCredentialError::Organization(_) => "organization",
-        SignInCredentialError::CorruptData => "corrupt_data",
-        SignInCredentialError::Hashing => "hashing",
-    }
-}
-
-#[derive(Clone, Copy)]
-enum PageNotice {
-    None,
-    InvalidCredentials,
-    Wait(Duration),
-}
-
-impl PageNotice {
-    fn render(self) -> String {
-        match self {
-            Self::None => String::new(),
-            Self::InvalidCredentials => "\n      <p class=\"notice error\" role=\"alert\">\
-                 Incorrect email or password.</p>"
-                .to_owned(),
-            Self::Wait(remaining) => format!(
-                "\n      <p class=\"notice error\" role=\"alert\">{}</p>",
-                wait_message(remaining)
-            ),
-        }
-    }
-}
-
-fn wait_seconds(remaining: Duration) -> u64 {
-    let seconds = remaining.as_secs();
-    if remaining.subsec_nanos() > 0 {
-        seconds.saturating_add(1)
-    } else {
-        seconds.max(1)
-    }
-}
-
-fn wait_message(remaining: Duration) -> String {
-    let seconds = wait_seconds(remaining);
-    if seconds == 1 {
-        "Too many attempts. Wait 1 second, then try again.".to_owned()
-    } else {
-        format!("Too many attempts. Wait {seconds} seconds, then try again.")
-    }
-}
-
 enum JoinDecision {
     Link {
         email: Zeroizing<String>,
@@ -280,8 +228,7 @@ enum JoinDecision {
 }
 
 struct JoinSubmission {
-    ticket: Zeroizing<String>,
-    browser_binding: BrowserBinding,
+    sealed: SealedTicket,
     decision: JoinDecision,
 }
 
@@ -310,7 +257,7 @@ async fn parse_join_submission(
             _ => return Err(()),
         }
     }
-    let ticket = approval_page::parse_base64url_ticket(ticket)?;
+    let sealed = SealedTicket::parse(ticket, form.browser_binding)?;
     let decision = match decision.as_deref().map(String::as_str) {
         Some("link") => JoinDecision::Link {
             email: email.ok_or(())?,
@@ -319,11 +266,7 @@ async fn parse_join_submission(
         Some("new_user") => JoinDecision::NewUser,
         _ => return Err(()),
     };
-    Ok(JoinSubmission {
-        ticket,
-        browser_binding: form.browser_binding,
-        decision,
-    })
+    Ok(JoinSubmission { sealed, decision })
 }
 
 fn render_page(
@@ -331,7 +274,7 @@ fn render_page(
     browser_binding: &BrowserBinding,
     pending: &PendingPasswordJoin,
     email: &str,
-    notice: PageNotice,
+    notice: CredentialCheckNotice,
     now: UnixNanos,
 ) -> Option<Response> {
     let secure = state.secure_cookies();
@@ -393,13 +336,14 @@ mod tests {
     use tonic::codegen::Service as _;
     use url::{Url, form_urlencoded};
 
-    use super::{PASSWORD_JOIN_PATH, wait_message};
+    use super::PASSWORD_JOIN_PATH;
     use crate::auth::authorization_server::approval_page::APPROVAL_MAX_AGE_SECONDS;
     use crate::auth::authorization_server::test_state::{
         assert_approval_page_headers, assert_script_free_styled_html, database,
         http_state_with_mode, router as test_router, sign_in_rows, test_mode_state,
         ticket_from_page,
     };
+    use crate::auth::credential_notice::wait_message;
     use crate::auth::test_config::AUTH_ISSUER;
     use crate::oauth_resource::CanonicalOauthUrl;
     use crate::workspace_mcp_urls::WorkspaceMcpUrls;

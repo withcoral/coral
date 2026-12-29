@@ -415,9 +415,25 @@ impl MemberCursor {
     }
 }
 
+/// Common page, sort, and text-filter parameters shared by Workspace and
+/// Organization list queries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListQuery<O, C> {
+    /// Sort order for the page.
+    pub order: O,
+    /// Continuation cursor matching [`Self::order`].
+    pub after: Option<C>,
+    /// Maximum number of rows on the page.
+    pub size: PageSize,
+    /// Optional trimmed, ASCII-lowercased substring filter.
+    pub query: Option<String>,
+}
+
 /// Page, sort, and filter parameters for Organization Memberships.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OrganizationMembershipQuery {
+    /// Page, sort, and free-text query parameters.
+    pub page: ListQuery<MemberOrder, MemberCursor>,
     /// Normalized emails active in this Organization's upstream directory.
     /// Display evidence only. Never used to grant access or link identities.
     pub active_directory_emails: HashSet<String>,
@@ -426,18 +442,10 @@ pub struct OrganizationMembershipQuery {
     /// unjoined identity-provider Members classify as
     /// [`OrganizationMemberState::NotJoined`].
     pub can_resend_invitation: bool,
-    /// Sort order for the page.
-    pub order: MemberOrder,
-    /// Continuation cursor matching [`Self::order`].
-    pub after: Option<MemberCursor>,
-    /// Maximum number of rows on the page.
-    pub size: PageSize,
     /// Optional Organization role filter.
     pub role: Option<OrganizationRole>,
     /// Optional effective state filter.
     pub state: Option<OrganizationMemberState>,
-    /// Optional trimmed, ASCII-lowercased substring filter on name or email.
-    pub query: Option<String>,
 }
 
 impl OrganizationMembershipQuery {
@@ -454,30 +462,14 @@ impl OrganizationMembershipQuery {
 /// Page, sort, and filter parameters for Workspace Memberships.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceMembershipQuery {
-    /// Sort order for the page.
-    pub order: MemberOrder,
-    /// Continuation cursor matching [`Self::order`].
-    pub after: Option<MemberCursor>,
-    /// Maximum number of rows on the page.
-    pub size: PageSize,
+    /// Page, sort, and free-text query parameters.
+    pub page: ListQuery<MemberOrder, MemberCursor>,
     /// Optional Workspace role filter.
     pub role: Option<WorkspaceRole>,
-    /// Optional trimmed, ASCII-lowercased substring filter on name or email.
-    pub query: Option<String>,
 }
 
 /// Page, sort, and filter parameters for Workspace Owners.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkspaceOwnerQuery {
-    /// Sort order for the page.
-    pub order: MemberOrder,
-    /// Continuation cursor matching [`Self::order`].
-    pub after: Option<MemberCursor>,
-    /// Maximum number of rows on the page.
-    pub size: PageSize,
-    /// Optional trimmed, ASCII-lowercased substring filter on name or email.
-    pub query: Option<String>,
-}
+pub type WorkspaceOwnerQuery = ListQuery<MemberOrder, MemberCursor>;
 
 /// How the Organization Workspaces list orders its rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -624,16 +616,10 @@ impl OrganizationWorkspaceCursor {
 /// Page, sort, and filter parameters for Organization Workspaces.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OrganizationWorkspaceQuery {
-    /// Sort order for the page.
-    pub order: OrganizationWorkspaceOrder,
-    /// Continuation cursor matching [`Self::order`].
-    pub after: Option<OrganizationWorkspaceCursor>,
-    /// Maximum number of rows on the page.
-    pub size: PageSize,
+    /// Page, sort, and free-text query parameters (matches Workspace name or Owner name/email).
+    pub page: ListQuery<OrganizationWorkspaceOrder, OrganizationWorkspaceCursor>,
     /// Optional Workspace lifecycle state filter.
     pub state: Option<WorkspaceState>,
-    /// Optional trimmed, ASCII-lowercased substring filter on Workspace name or Owner name/email.
-    pub query: Option<String>,
 }
 
 /// How the Workspace Agents list orders its rows.
@@ -828,16 +814,10 @@ impl AgentCursor {
 /// Page, sort, and filter parameters for Workspace Agents.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentQuery {
-    /// Sort order for the page.
-    pub order: AgentOrder,
-    /// Continuation cursor matching [`Self::order`].
-    pub after: Option<AgentCursor>,
-    /// Maximum number of rows on the page.
-    pub size: PageSize,
+    /// Page, sort, and free-text query parameters (matches Agent display name).
+    pub page: ListQuery<AgentOrder, AgentCursor>,
     /// Optional readiness filter evaluated at the request's instant.
     pub status: Option<AgentStatusFilter>,
-    /// Optional trimmed, ASCII-lowercased substring filter on Agent display name.
-    pub query: Option<String>,
 }
 
 fn encode_len_prefixed(text: &str) -> String {

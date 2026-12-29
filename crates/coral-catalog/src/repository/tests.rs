@@ -209,7 +209,7 @@ async fn summary_pages_are_bounded_and_do_not_load_tool_definitions() {
         assert!(page.len() <= 3);
         let more = page.len() > 2;
         page.truncate(2);
-        after = page.last().map(|tool| tool.key.clone());
+        after = page.last().map(|tool| tool.listing.key.clone());
         actual.extend(page);
         if !more {
             break;
@@ -217,14 +217,14 @@ async fn summary_pages_are_bounded_and_do_not_load_tool_definitions() {
     }
     assert_eq!(actual.len(), expected.len());
     for (summary, tool) in actual.iter().zip(&expected) {
-        assert_eq!(&summary.key, tool.key());
-        assert_eq!(summary.relative_path, tool.relative_path());
+        assert_eq!(&summary.listing.key, tool.key());
+        assert_eq!(summary.listing.relative_path, tool.relative_path());
         assert_eq!(summary.summary, tool.summary());
         assert_eq!(summary.description, tool.presentation().description());
-        assert_eq!(summary.tags, tool.presentation().tags());
-        assert_eq!(summary.hints, tool.hints());
-        assert_eq!(summary.availability, tool.availability());
-        assert_eq!(summary.diagnostics, tool.diagnostics());
+        assert_eq!(summary.listing.tags, tool.presentation().tags());
+        assert_eq!(summary.listing.policy.hints(), tool.hints());
+        assert_eq!(summary.listing.availability, tool.availability());
+        assert_eq!(summary.listing.diagnostics, tool.diagnostics());
     }
     // An invalid summary outside the first page (and its lookahead) must not
     // affect it: filtering and LIMIT happen before row decoding.
@@ -278,7 +278,7 @@ async fn listing_pages_and_a_summary_by_path_read_the_catalog() {
     .await
     .unwrap()
     .unwrap();
-    assert_eq!(&summary.key, first.key());
+    assert_eq!(&summary.listing.key, first.key());
     assert_eq!(summary.description, first.presentation().description());
     assert!(
         crate::tool_summary_by_relative_path_in_transaction(&mut tx, &generation, "no.such.tool")
@@ -360,8 +360,11 @@ async fn summary_pages_use_ordinal_keys_independently_of_database_locale() {
                 .unwrap();
         let more = page.len() > 2;
         page.truncate(2);
-        after = page.last().map(|tool| tool.key.clone());
-        actual.extend(page.into_iter().map(|tool| tool.key.as_str().to_owned()));
+        after = page.last().map(|tool| tool.listing.key.clone());
+        actual.extend(
+            page.into_iter()
+                .map(|tool| tool.listing.key.as_str().to_owned()),
+        );
         if !more {
             break;
         }
@@ -894,15 +897,14 @@ async fn a_generation_without_its_tools(
 ) -> ProviderGenerationId {
     let generation = ProviderGenerationId::generate();
     let contract = prepared.credential_contract().to_storage().unwrap();
-    let parts = prepared.clone().into_parts();
     insert_generation(
         transaction,
         &generation,
         GenerationInput::Setup(input),
         &ProviderSetupInputDigest::of_setup_input(input),
         &contract,
-        &parts.schema_graph_json,
-        &parts.typescript_view,
+        prepared.schema_graph_json(),
+        prepared.typescript_view(),
         "tool-per-statement-fixture",
         UnixNanos::new(1),
     )

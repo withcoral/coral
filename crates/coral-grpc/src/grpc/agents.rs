@@ -3,8 +3,8 @@ use super::workspaces::{RollingPageToken, change, error, mask, timestamp, worksp
 use super::{GrpcServices, ResourcePath, management as wire};
 use coral_workspace::{
     Agent, AgentCursor, AgentDisplayName, AgentOrder, AgentQuery, AgentRegistration, AgentState,
-    AgentStatusFilter, IfMatch, IssuedAgentCredential, PrincipalId, RequestId, ResourceMetadata,
-    WorkspaceId, parse_list_query,
+    AgentStatusFilter, IfMatch, IssuedAgentCredential, ListQuery, PrincipalId, RequestId,
+    ResourceMetadata, WorkspaceId, parse_list_query,
 };
 use tonic::{Request, Response, Status};
 
@@ -41,11 +41,7 @@ fn agent(a: Agent, meta: ResourceMetadata) -> wire::Agent {
         access_blockers: Vec::new(),
     }
 }
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "consumes the coherent domain snapshot together with its metadata"
-)]
-fn registration(r: AgentRegistration, meta: ResourceMetadata) -> wire::AgentRegistration {
+fn registration(r: &AgentRegistration, meta: &ResourceMetadata) -> wire::AgentRegistration {
     wire::AgentRegistration {
         name: format!(
             "workspaces/{}/agents/{}/registration",
@@ -61,10 +57,14 @@ fn registration(r: AgentRegistration, meta: ResourceMetadata) -> wire::AgentRegi
     }
 }
 fn issued(view: IssuedAgentCredential, now: coral_db::UnixNanos) -> wire::IssuedAgentCredential {
-    let agent = agent_view(view.inspection(), now);
+    let registration = registration(
+        &view.inspection.registration,
+        &view.inspection.registration_metadata,
+    );
+    let agent = agent_view(view.inspection, now);
     wire::IssuedAgentCredential {
         agent: Some(agent),
-        registration: Some(registration(view.registration, view.registration_metadata)),
+        registration: Some(registration),
         credential: view.credential.expose().into(),
     }
 }
@@ -185,11 +185,13 @@ impl wire::agent_service_server::AgentService for GrpcServices {
         // The request's time decides every Agent's blockers.
         let now = actor.now();
         let query = AgentQuery {
-            order,
-            after,
-            size,
+            page: ListQuery {
+                order,
+                after,
+                size,
+                query: text_query,
+            },
             status: status_filter,
-            query: text_query,
         };
         let page = self
             .workspaces
@@ -294,8 +296,8 @@ impl wire::agent_registration_service_server::AgentRegistrationService for GrpcS
             .await
             .map_err(error)?;
         Ok(Response::new(registration(
-            view.registration,
-            view.registration_metadata,
+            &view.registration,
+            &view.registration_metadata,
         )))
     }
     async fn update_agent_registration(
@@ -339,8 +341,8 @@ impl wire::agent_registration_service_server::AgentRegistrationService for GrpcS
             .await
             .map_err(error)?;
         Ok(Response::new(registration(
-            view.registration,
-            view.registration_metadata,
+            &view.registration,
+            &view.registration_metadata,
         )))
     }
     async fn rotate_agent_credential(

@@ -324,6 +324,7 @@ async fn one_provider_owns_namespace_lifecycle_and_retained_generation() {
             .inspect_tool_summary(&actor, workspace.id(), provider.id(), "forecast")
             .await
             .unwrap()
+            .listing
             .key
             .as_str(),
         "forecast",

@@ -191,8 +191,7 @@ impl HttpOutcome {
 /// Stateless HTTP sender with origin-scoped host credential injection.
 #[derive(Clone)]
 pub struct HttpUpstream {
-    client: coral_outbound::Client,
-    attribution_headers: bool,
+    sender: crate::UpstreamSender,
 }
 
 impl HttpUpstream {
@@ -203,8 +202,7 @@ impl HttpUpstream {
     /// Returns an HTTP client initialization error.
     pub fn new(policy: coral_outbound::DestinationPolicy) -> Result<Self, ClientError> {
         Ok(Self {
-            client: crate::http_client(policy)?,
-            attribution_headers: false,
+            sender: crate::UpstreamSender::new(policy)?,
         })
     }
 
@@ -212,7 +210,7 @@ impl HttpUpstream {
     /// `coral-invocation-id` headers.
     #[must_use]
     pub const fn with_attribution_headers(mut self, enabled: bool) -> Self {
-        self.attribution_headers = enabled;
+        self.sender.set_attribution_headers(enabled);
         self
     }
 
@@ -272,7 +270,11 @@ impl HttpUpstream {
             limits,
             attribution,
         } = dispatch;
-        let mut attribution = self.attribution_headers.then_some(attribution).flatten();
+        let mut attribution = self
+            .sender
+            .attribution_headers()
+            .then_some(attribution)
+            .flatten();
         // Kept past a cross-origin redirect: a later service may still echo them.
         let credential_names = CredentialNames::new(&credentials, &query_credentials);
         let mut redirects = Vec::new();
@@ -288,7 +290,10 @@ impl HttpUpstream {
                 );
             }
             let sent = zeroize::Zeroizing::new(String::from(sent));
-            let mut request = self.client.request(method.clone(), sent.as_str())?;
+            let mut request = self
+                .sender
+                .client()
+                .request(method.clone(), sent.as_str())?;
             for (name, value) in &headers {
                 request = request.header(name, value);
             }

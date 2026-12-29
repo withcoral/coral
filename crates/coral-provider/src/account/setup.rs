@@ -16,7 +16,7 @@ use coral_workspace::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::completion::{AuthorizedAccount, create_account};
+use super::completion::{AuthorizedAccount, SealedMaterial, create_account};
 use super::setup_repository::{delete, insert, load, scrub};
 use super::{AccountModule, CredentialMaterial, ProviderAccountId, setup_repository};
 use crate::access::{CredentialRoute, ProviderNamespace};
@@ -32,21 +32,13 @@ const SETUP_CREDENTIAL_LIFETIME: std::time::Duration = std::time::Duration::from
 pub(crate) const SETUP_AUTHORIZATION_LIFETIME: std::time::Duration =
     std::time::Duration::from_mins(15);
 
-/// Sealed material is discarded together. The Reported Grant stays readable
-/// after expiry, consumption or a discovery challenge.
-pub(super) struct SealedProvisionalMaterial {
-    pub(super) ciphertext: String,
-    pub(super) secret_references: Option<String>,
-    pub(super) token_expires_at: Option<UnixNanos>,
-}
-
 pub(super) struct Provisional {
     pub(super) automatic_refresh: Option<bool>,
     pub(super) actor_user_id: UserId,
     pub(super) grant_id: ProviderAccountId,
     pub(super) contract: ProviderCredentialContract,
     pub(super) credential_generation: String,
-    pub(super) sealed: Option<SealedProvisionalMaterial>,
+    pub(super) sealed: Option<SealedMaterial>,
     pub(super) granted_scope: String,
     pub(super) expires_at: UnixNanos,
     pub(super) oauth_client: Option<StoredClient>,
@@ -65,10 +57,7 @@ impl Provisional {
         self.sealed.is_some() && self.expires_at > now
     }
 
-    pub(super) fn take_live_material(
-        &mut self,
-        now: UnixNanos,
-    ) -> Option<SealedProvisionalMaterial> {
+    pub(super) fn take_live_material(&mut self, now: UnixNanos) -> Option<SealedMaterial> {
         if self.is_live(now) {
             self.sealed.take()
         } else {
@@ -264,27 +253,7 @@ impl StoredRequirement {
 }
 
 /// Safe state of one setup-scoped Authorization.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SetupAuthorizationState {
-    /// Waiting for the OAuth callback.
-    Pending,
-    /// Host token exchange is underway.
-    Exchanging,
-    /// The credential is sealed for this Setup.
-    Succeeded,
-    /// Authorization failed safely; the Setup can be restarted.
-    Failed,
-    /// The Setup was canceled while the Authorization was open.
-    Canceled,
-    /// The Authorization deadline elapsed.
-    Expired,
-}
-
-impl SetupAuthorizationState {
-    pub(super) const fn is_open(self) -> bool {
-        matches!(self, Self::Pending | Self::Exchanging)
-    }
-}
+pub use super::AuthorizationState as SetupAuthorizationState;
 
 /// What a ready Setup's authorization publishes once its credential settles.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -513,9 +482,7 @@ pub(crate) struct SealedSetupCredential {
     pub(crate) provisional_grant_id: ProviderAccountId,
     pub(crate) contract: ProviderCredentialContract,
     pub(crate) credential_generation: String,
-    pub(crate) ciphertext: String,
-    /// The Secret References to keep beside the sealed record, as stored.
-    pub(crate) secret_references: Option<String>,
+    pub(super) material: SealedMaterial,
     pub(crate) granted_scope: String,
     pub(crate) expires_at: UnixNanos,
     pub(crate) publish: Option<SetupPublication>,
@@ -879,8 +846,11 @@ impl AccountModule {
             provisional_grant_id: ProviderAccountId(Uuid::new_v4()),
             contract,
             credential_generation,
-            ciphertext,
-            secret_references,
+            material: SealedMaterial {
+                ciphertext,
+                secret_references,
+                token_expires_at: material.token_expires_at(),
+            },
             granted_scope: String::new(),
             expires_at: setup.expires_at(),
             publish,
@@ -1161,7 +1131,7 @@ impl AccountModule {
             contract: sealed.contract,
             authorized: true,
             provisional_grant_id: Some(sealed.provisional_grant_id),
-            holds_secret_references: sealed.secret_references.is_some(),
+            holds_secret_references: sealed.material.secret_references.is_some(),
             granted_scope: String::new(),
             expires_at: Some(sealed.expires_at),
             authorization: None,
@@ -1521,7 +1491,7 @@ pub(crate) struct PromotableGrant {
     id: ProviderAccountId,
     contract: ProviderCredentialContract,
     generation: String,
-    material: SealedProvisionalMaterial,
+    material: SealedMaterial,
     granted_scope: String,
     automatic_refresh: Option<bool>,
 }
@@ -1538,10 +1508,8 @@ impl PromotableGrant {
             id,
             generation: &self.generation,
             contract: &self.contract,
-            ciphertext: &self.material.ciphertext,
-            secret_references: self.material.secret_references.as_deref(),
+            material: &self.material,
             granted_scope: &self.granted_scope,
-            token_expires_at: self.material.token_expires_at,
         }
     }
 }

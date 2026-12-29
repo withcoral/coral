@@ -205,11 +205,9 @@ fn incomplete_context(workspace: SimpleExpr, run: SimpleExpr) -> SimpleExpr {
             .and_where(col("context_invocation", "workspace_id").eq(workspace))
             .and_where(col("context_invocation", "run_id").eq(run))
             .and_where(
-                col("context_invocation", "state").ne("ended").or(col(
-                    "context_invocation",
-                    "result_kind",
-                )
-                .eq("indeterminate")),
+                col("context_invocation", "state")
+                    .ne(InvocationStatus::Ended.as_storage_str())
+                    .or(col("context_invocation", "result_kind").eq("indeterminate")),
             )
             .to_owned(),
     )
@@ -424,8 +422,9 @@ struct InvocationRow {
 }
 impl InvocationRow {
     fn decode(self) -> Result<InvocationSummary, Error> {
+        let state = InvocationStatus::from_storage_str(&self.state)?;
         Ok(InvocationSummary {
-            context_impact_bytes: (self.state == "ended"
+            context_impact_bytes: (state == InvocationStatus::Ended
                 && self.result_kind.as_deref() != Some("indeterminate"))
             .then_some(-self.result_bytes),
             principal: coral_workspace::Principal::from_parts(
@@ -448,12 +447,7 @@ impl InvocationRow {
                 (None, None) => None,
                 _ => return Err(Error::CorruptData("incomplete parent Invocation".into())),
             },
-            state: match self.state.as_str() {
-                "pending" => InvocationStatus::Pending,
-                "dispatching" => InvocationStatus::Dispatching,
-                "ended" => InvocationStatus::Ended,
-                _ => return Err(Error::CorruptData("invalid Invocation state".into())),
-            },
+            state,
             outcome: self
                 .result_kind
                 .as_deref()

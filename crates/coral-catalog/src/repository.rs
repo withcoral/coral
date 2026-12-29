@@ -479,14 +479,9 @@ impl ToolSummaryRow {
         }
         let listing = self.listing.decode()?;
         Ok(crate::ToolSummary {
-            key: listing.key,
-            relative_path: listing.relative_path,
+            listing,
             summary: self.summary,
             description: self.description,
-            tags: listing.tags,
-            hints: listing.policy.hints(),
-            availability: listing.availability,
-            diagnostics: listing.diagnostics,
         })
     }
 }
@@ -678,21 +673,20 @@ pub(super) async fn publish_generation(
 ) -> Result<ProviderGenerationId, Error> {
     let generation_id = ProviderGenerationId::generate();
     let contract = prepared.credential_contract().to_storage()?;
-    let parts = prepared.into_parts();
     insert_generation(
         transaction,
         &generation_id,
         input,
         input_digest,
         &contract,
-        &parts.schema_graph_json,
-        &parts.typescript_view,
+        prepared.schema_graph_json(),
+        prepared.typescript_view(),
         materializer_version,
         created_at,
     )
     .await?;
-    insert_tools(transaction, &generation_id, &parts.tools).await?;
-    insert_shared_types(transaction, &generation_id, &parts.shared_types).await?;
+    insert_tools(transaction, &generation_id, prepared.tools()).await?;
+    insert_shared_types(transaction, &generation_id, prepared.shared_types()).await?;
     Ok(generation_id)
 }
 

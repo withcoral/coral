@@ -458,7 +458,7 @@ impl PasswordChangeTicket {
     /// Returns [`SealError`] when a field is too long to frame or randomness
     /// is unavailable.
     pub(crate) fn seal(&self, keys: &HandshakeKeys) -> Result<String, SealError> {
-        let frame = seal_password_change_frame(&self.binding, self.expires_at)?;
+        let frame = seal_password_change_frame(self)?;
         keys.seal(&aad(PASSWORD_CHANGE_TICKET_AAD, b""), &frame.0)
     }
 
@@ -470,11 +470,8 @@ impl PasswordChangeTicket {
         now: coral_db::UnixNanos,
     ) -> Option<Self> {
         let aad = aad(PASSWORD_CHANGE_TICKET_AAD, b"");
-        let (binding, expires_at) = open_password_change_frame(keys, &aad, sealed)?;
-        (now < expires_at).then_some(Self {
-            binding,
-            expires_at,
-        })
+        let ticket = open_password_change_frame(keys, &aad, sealed)?;
+        (now < ticket.expires_at).then_some(ticket)
     }
 }
 
@@ -482,10 +479,7 @@ impl PasswordChangeTicket {
 /// preserving the original [`PasswordChangeTicket`]'s deadline so re-rendering
 /// on validation errors never extends the ticket's short life.
 #[derive(Clone, PartialEq, Eq)]
-pub(crate) struct PendingPasswordChange {
-    pub(crate) binding: coral_auth::user_tokens::WebSessionPasswordTicket,
-    pub(crate) expires_at: coral_db::UnixNanos,
-}
+pub(crate) struct PendingPasswordChange(pub(crate) PasswordChangeTicket);
 
 /// What opening a browser-bound [`PendingPasswordChange`] found when the
 /// ciphertext was authentic for that browser.
@@ -504,6 +498,11 @@ impl fmt::Debug for PendingPasswordChange {
 }
 
 impl PendingPasswordChange {
+    /// Returns the Web Session and credential fingerprint bound by this ticket.
+    pub(crate) const fn binding(&self) -> &coral_auth::user_tokens::WebSessionPasswordTicket {
+        &self.0.binding
+    }
+
     /// Seals this form ticket for the browser holding `browser_binding`.
     ///
     /// # Errors
@@ -515,7 +514,7 @@ impl PendingPasswordChange {
         keys: &HandshakeKeys,
         browser_binding: &[u8],
     ) -> Result<String, SealError> {
-        let frame = seal_password_change_frame(&self.binding, self.expires_at)?;
+        let frame = seal_password_change_frame(&self.0)?;
         keys.seal(&aad(PENDING_PASSWORD_CHANGE_AAD, browser_binding), &frame.0)
     }
 
@@ -528,27 +527,21 @@ impl PendingPasswordChange {
         now: coral_db::UnixNanos,
     ) -> Option<OpenedPendingPasswordChange> {
         let aad = aad(PENDING_PASSWORD_CHANGE_AAD, browser_binding);
-        let (binding, expires_at) = open_password_change_frame(keys, &aad, sealed)?;
-        if now < expires_at {
-            Some(OpenedPendingPasswordChange::Live(Self {
-                binding,
-                expires_at,
-            }))
+        let ticket = open_password_change_frame(keys, &aad, sealed)?;
+        if now < ticket.expires_at {
+            Some(OpenedPendingPasswordChange::Live(Self(ticket)))
         } else {
             Some(OpenedPendingPasswordChange::Expired)
         }
     }
 }
 
-fn seal_password_change_frame(
-    binding: &coral_auth::user_tokens::WebSessionPasswordTicket,
-    expires_at: coral_db::UnixNanos,
-) -> Result<Frame, SealError> {
-    let nanos = u64::try_from(expires_at.get()).map_err(|_negative| SealError::Seal)?;
+fn seal_password_change_frame(ticket: &PasswordChangeTicket) -> Result<Frame, SealError> {
+    let nanos = u64::try_from(ticket.expires_at.get()).map_err(|_negative| SealError::Seal)?;
     let ceil_secs = (nanos / 1_000_000_000).saturating_add(u64::from(nanos % 1_000_000_000 != 0));
     Frame::sealing(ceil_secs, |frame| {
-        frame.put_str(binding.session_digest())?;
-        frame.put_bytes(binding.credential_fingerprint());
+        frame.put_str(ticket.binding.session_digest())?;
+        frame.put_bytes(ticket.binding.credential_fingerprint());
         frame.put_u64(nanos);
         Ok(())
     })
@@ -558,10 +551,7 @@ fn open_password_change_frame(
     keys: &HandshakeKeys,
     aad: &[u8],
     sealed: &[u8],
-) -> Option<(
-    coral_auth::user_tokens::WebSessionPasswordTicket,
-    coral_db::UnixNanos,
-)> {
+) -> Option<PasswordChangeTicket> {
     let plaintext = keys.open(aad, sealed)?;
     let mut reader = Reader(plaintext.as_slice());
     let session_digest = reader.str()?;
@@ -575,7 +565,10 @@ fn open_password_change_frame(
         session_digest,
         fingerprint,
     )?;
-    Some((binding, coral_db::UnixNanos::new(expires_at_nanos)))
+    Some(PasswordChangeTicket {
+        binding,
+        expires_at: coral_db::UnixNanos::new(expires_at_nanos),
+    })
 }
 
 /// An identity-provider sign-in awaiting the person's password join or
@@ -1209,13 +1202,10 @@ mod tests {
         )
         .expect("43-char canonical 32-byte base64url digest");
         let url_ticket = PasswordChangeTicket {
-            binding: binding.clone(),
-            expires_at,
-        };
-        let form_ticket = PendingPasswordChange {
             binding,
             expires_at,
         };
+        let form_ticket = PendingPasswordChange(url_ticket.clone());
         assert_eq!(
             format!("{url_ticket:?}"),
             "PasswordChangeTicket(<redacted>)"

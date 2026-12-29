@@ -895,6 +895,61 @@ async fn a_forbidden_server_is_sent_nothing() {
     assert!(received(&server).await.is_empty());
 }
 
+// Catches: stored reasoning blocks serializing `protocol` under the wrong wire name
+// or failing to round-trip each `ModelProtocol` variant and explicit `null`.
+#[test]
+fn stored_reasoning_protocol_round_trips_each_wire_name() {
+    for (protocol, wire) in [
+        (Protocol::ChatCompletions, "chat_completions"),
+        (Protocol::OpenAiResponses, "openai_responses"),
+        (Protocol::Anthropic, "anthropic"),
+    ] {
+        let block = Block::Reasoning {
+            text: "Plan.".to_owned(),
+            model: MODEL.to_owned(),
+            protocol: Some(protocol),
+            opaque: None,
+        };
+        let encoded = serde_json::to_value(&block).unwrap();
+        assert_eq!(
+            encoded,
+            json!({
+                "type": "reasoning",
+                "text": "Plan.",
+                "model": MODEL,
+                "protocol": wire,
+            })
+        );
+        let decoded: Block = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, block);
+    }
+
+    let null_protocol: Block = serde_json::from_value(json!({
+        "type": "reasoning",
+        "text": "Plan.",
+        "model": MODEL,
+        "protocol": null,
+    }))
+    .unwrap();
+    assert_eq!(
+        null_protocol,
+        Block::Reasoning {
+            text: "Plan.".to_owned(),
+            model: MODEL.to_owned(),
+            protocol: None,
+            opaque: None,
+        }
+    );
+
+    let unknown = serde_json::from_value::<Block>(json!({
+        "type": "reasoning",
+        "text": "Plan.",
+        "model": MODEL,
+        "protocol": "unknown",
+    }));
+    unknown.unwrap_err();
+}
+
 // Catches: a refusal or an unreadable answer retried, or an error's text holding the answer or the key.
 #[tokio::test]
 async fn refusal_and_unreadable_answer_end_at_once_without_the_answer_or_key() {

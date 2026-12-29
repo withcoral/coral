@@ -55,7 +55,7 @@ pub(super) fn provider_view(
             .namespace()
             .map_or_default(|namespace| namespace.as_str().into()),
         call_root: call_root.as_str().into(),
-        builtin: matches!(call_root, ProviderCallRoot::Builtin),
+        builtin: *call_root == ProviderCallRoot::BUILTIN,
         icon_digest: provider.icon_digest().unwrap_or_default().into(),
         credential_route: Some(credential_route(provider.credential_route())),
         account_setting_version: provider.account_setting_version(),
@@ -131,15 +131,16 @@ pub(super) fn tool_hints(hints: coral_catalog::ToolHints) -> wire::ToolHints {
 }
 
 fn tool_view(parent: &str, tool: &coral_catalog::ToolSummary) -> wire::ProviderTool {
+    let listing = &tool.listing;
     wire::ProviderTool {
-        name: tool_name(parent, &tool.key),
-        relative_path: tool.relative_path.clone(),
+        name: tool_name(parent, &listing.key),
+        relative_path: listing.relative_path.clone(),
         summary: tool.summary.clone(),
         description: tool.description.clone(),
-        hints: Some(tool_hints(tool.hints)),
-        available: tool.availability == coral_catalog::ToolAvailability::Available,
-        diagnostics: blocking_diagnostics(&tool.diagnostics),
-        tags: tool.tags.clone(),
+        hints: Some(tool_hints(listing.policy.hints())),
+        available: listing.availability == coral_catalog::ToolAvailability::Available,
+        diagnostics: blocking_diagnostics(&listing.diagnostics),
+        tags: listing.tags.clone(),
     }
 }
 
@@ -163,21 +164,25 @@ pub(super) fn consent_navigation(
     }
 }
 
+pub(super) const fn authorization_state(
+    state: coral_provider::account::AuthorizationState,
+) -> wire::SetupAuthorizationState {
+    use coral_provider::account::AuthorizationState as S;
+    match state {
+        S::Pending => wire::SetupAuthorizationState::Pending,
+        S::Exchanging => wire::SetupAuthorizationState::Exchanging,
+        S::Succeeded => wire::SetupAuthorizationState::Succeeded,
+        S::Failed => wire::SetupAuthorizationState::Failed,
+        S::Canceled => wire::SetupAuthorizationState::Canceled,
+        S::Expired => wire::SetupAuthorizationState::Expired,
+    }
+}
+
 fn authorization_view(
     authorization: domain::SetupAuthorization,
 ) -> wire::ProviderSetupAuthorization {
     wire::ProviderSetupAuthorization {
-        state: match authorization.state {
-            domain::SetupAuthorizationState::Pending => wire::SetupAuthorizationState::Pending,
-            domain::SetupAuthorizationState::Exchanging => {
-                wire::SetupAuthorizationState::Exchanging
-            }
-            domain::SetupAuthorizationState::Succeeded => wire::SetupAuthorizationState::Succeeded,
-            domain::SetupAuthorizationState::Failed => wire::SetupAuthorizationState::Failed,
-            domain::SetupAuthorizationState::Canceled => wire::SetupAuthorizationState::Canceled,
-            domain::SetupAuthorizationState::Expired => wire::SetupAuthorizationState::Expired,
-        }
-        .into(),
+        state: authorization_state(authorization.state).into(),
         user_code: authorization.user_code,
         consent_navigation: authorization.authorization_url.map(consent_navigation),
         consent_rejected: authorization.consent_rejected,

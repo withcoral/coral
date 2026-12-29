@@ -14,6 +14,25 @@ pub enum InvocationStatus {
     /// Durable outcome recorded.
     Ended,
 }
+
+impl InvocationStatus {
+    pub(crate) const fn as_storage_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Dispatching => "dispatching",
+            Self::Ended => "ended",
+        }
+    }
+
+    pub(crate) fn from_storage_str(value: &str) -> Result<Self, Error> {
+        match value {
+            "pending" => Ok(Self::Pending),
+            "dispatching" => Ok(Self::Dispatching),
+            "ended" => Ok(Self::Ended),
+            _ => Err(Error::CorruptData("invalid Invocation state".into())),
+        }
+    }
+}
 /// The kind of Tool an Invocation called. A Built-in Tool is a Provider
 /// Tool of the Built-in Provider.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

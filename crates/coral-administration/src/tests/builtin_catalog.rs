@@ -107,7 +107,7 @@ impl Fixture {
             .unwrap()
             .items
             .iter()
-            .any(|tool| tool.key.as_str() == "listThings")
+            .any(|tool| tool.listing.key.as_str() == "listThings")
     }
 
     async fn events(&self, workspace: &Workspace) -> usize {

@@ -47,6 +47,37 @@ fn http_client(
     coral_outbound::Client::new(policy, std::time::Duration::from_secs(30)).map_err(ClientError)
 }
 
+/// Shared outbound HTTP client and attribution-header toggle composed into
+/// protocol-specific upstream senders.
+#[derive(Clone)]
+pub(crate) struct UpstreamSender {
+    client: coral_outbound::Client,
+    attribution_headers: bool,
+}
+
+impl UpstreamSender {
+    pub(crate) fn new(policy: coral_outbound::DestinationPolicy) -> Result<Self, ClientError> {
+        Ok(Self {
+            client: http_client(policy)?,
+            attribution_headers: false,
+        })
+    }
+
+    pub(crate) const fn set_attribution_headers(&mut self, enabled: bool) {
+        self.attribution_headers = enabled;
+    }
+
+    #[must_use]
+    pub(crate) const fn client(&self) -> &coral_outbound::Client {
+        &self.client
+    }
+
+    #[must_use]
+    pub(crate) const fn attribution_headers(&self) -> bool {
+        self.attribution_headers
+    }
+}
+
 const CORAL_RUN_ID_HEADER: reqwest::header::HeaderName =
     reqwest::header::HeaderName::from_static("coral-run-id");
 const CORAL_INVOCATION_ID_HEADER: reqwest::header::HeaderName =

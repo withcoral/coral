@@ -27,7 +27,7 @@ async fn inspection_reports_all_coral_access_blockers_without_clearing_them() {
         )
         .await
         .unwrap();
-    let id = issued.agent.principal().id();
+    let id = issued.inspection.agent.principal().id();
     assert_eq!(
         module
             .inspect_agent(&owner, w.id(), id)
@@ -44,7 +44,7 @@ async fn inspection_reports_all_coral_access_blockers_without_clearing_them() {
         .update_agent_registration(
             &context,
             w.id(),
-            issued.registration.id(),
+            issued.inspection.registration.id(),
             &IfMatch::any(),
             false,
             Some(UnixNanos::new(100)),
@@ -333,7 +333,11 @@ async fn principal_authority_matrix_preserves_user_roles_and_agent_scope() {
     ));
     assert!(matches!(
         module
-            .get_agent_registration(&member, workspace.id(), issued.agent.principal().id())
+            .get_agent_registration(
+                &member,
+                workspace.id(),
+                issued.inspection.agent.principal().id()
+            )
             .await,
         Err(Error::AgentNotFound)
     ));
@@ -365,7 +369,7 @@ async fn principal_authority_matrix_preserves_user_roles_and_agent_scope() {
     }
     assert_eq!(
         module.list_agents(&owner, workspace.id()).await.unwrap(),
-        [issued.agent]
+        [issued.inspection.agent]
     );
 }
 
@@ -427,7 +431,7 @@ async fn rejected_agent_administration_changes_neither_configuration_nor_events(
                 &context,
                 &RequestId::generate(),
                 target,
-                issued.registration.id(),
+                issued.inspection.registration.id(),
                 &IfMatch::any(),
             )
             .await
@@ -436,7 +440,7 @@ async fn rejected_agent_administration_changes_neither_configuration_nor_events(
             .set_agent_state(
                 &context,
                 target,
-                issued.agent.principal().id(),
+                issued.inspection.agent.principal().id(),
                 &IfMatch::any(),
                 AgentState::Disabled,
             )
@@ -446,7 +450,7 @@ async fn rejected_agent_administration_changes_neither_configuration_nor_events(
             .update_agent_registration(
                 &context,
                 target,
-                issued.registration.id(),
+                issued.inspection.registration.id(),
                 &IfMatch::any(),
                 false,
                 Some(UnixNanos::new(0)),
@@ -467,7 +471,7 @@ async fn rejected_agent_administration_changes_neither_configuration_nor_events(
             .await
             .unwrap()
             .as_slice(),
-        std::slice::from_ref(&issued.agent)
+        std::slice::from_ref(&issued.inspection.agent)
     );
     module
         .authenticate_agent(
@@ -499,7 +503,7 @@ async fn rejected_agent_administration_changes_neither_configuration_nor_events(
                 &context,
                 &RequestId::generate(),
                 workspace.id(),
-                issued.registration.id(),
+                issued.inspection.registration.id(),
                 &IfMatch::any()
             )
             .await,
@@ -510,7 +514,7 @@ async fn rejected_agent_administration_changes_neither_configuration_nor_events(
             .set_agent_state(
                 &context,
                 workspace.id(),
-                issued.agent.principal().id(),
+                issued.inspection.agent.principal().id(),
                 &IfMatch::any(),
                 AgentState::Disabled,
             )
@@ -522,7 +526,7 @@ async fn rejected_agent_administration_changes_neither_configuration_nor_events(
             .update_agent_registration(
                 &context,
                 workspace.id(),
-                issued.registration.id(),
+                issued.inspection.registration.id(),
                 &IfMatch::any(),
                 false,
                 None,
@@ -619,7 +623,7 @@ async fn event_failure_rolls_back_rotation_and_lifecycle_changes() {
                 &context,
                 &RequestId::generate(),
                 workspace.id(),
-                issued.registration.id(),
+                issued.inspection.registration.id(),
                 &IfMatch::any()
             )
             .await,
@@ -630,7 +634,7 @@ async fn event_failure_rolls_back_rotation_and_lifecycle_changes() {
             .update_agent_registration(
                 &context,
                 workspace.id(),
-                issued.registration.id(),
+                issued.inspection.registration.id(),
                 &IfMatch::any(),
                 false,
                 Some(UnixNanos::new(0)),
@@ -648,10 +652,14 @@ async fn event_failure_rolls_back_rotation_and_lifecycle_changes() {
         .unwrap();
     assert_eq!(
         module
-            .get_agent_registration(&owner, workspace.id(), issued.agent.principal().id())
+            .get_agent_registration(
+                &owner,
+                workspace.id(),
+                issued.inspection.agent.principal().id()
+            )
             .await
             .unwrap(),
-        issued.registration
+        issued.inspection.registration
     );
     assert_eq!(
         module

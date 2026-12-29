@@ -6,8 +6,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
-use serde::de::Error as _;
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 use serde_json::Value;
 use url::Url;
 use zeroize::Zeroizing;
@@ -15,7 +14,7 @@ use zeroize::Zeroizing;
 use super::config::{config_error, invalid_provider};
 use super::error::AuthServerError;
 use coral_outbound::{Configured, EndpointUrl};
-use coral_sign_in::{Admission, ModeName, ModeUrl};
+use coral_sign_in::{Admission, ModeName, ModeSettings, ModeUrl, SettingError};
 
 mod sign_in;
 
@@ -56,30 +55,37 @@ pub(super) const RESERVED_PROVIDER_AUTH_PARAMS: &[&str] = &[
     "code_challenge_method",
 ];
 
+/// Non-secret `[auth.provider]` settings shared between validated configuration
+/// and a resolved OIDC provider.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct OidcProviderCore {
+    pub(super) issuer: String,
+    pub(super) client_id: String,
+    pub(super) scopes: Vec<String>,
+    pub(super) display_name_claim: String,
+    pub(super) name_claim: String,
+    pub(super) email_claim: String,
+    pub(super) email_verified_claim: String,
+    pub(super) bootstrap_owner_subject: Option<String>,
+    pub(super) admission: Admission,
+    pub(super) trust_emails: bool,
+    pub(super) auth_params: BTreeMap<String, String>,
+    pub(super) required_claims: BTreeMap<String, Value>,
+    pub(super) access_token: Option<AccessTokenAdmission>,
+}
+
 /// Deserialize-and-validate target for the `[auth.provider]` section.
 ///
 /// This shape is the one place a client secret and a name pointing at one
 /// coexist. Validated settings keep it until startup resolves them;
 /// [`resolve`](Self::resolve) settles which of the two the provider uses, and
 /// the resolved provider carries neither name.
-#[derive(Clone, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Clone, Default)]
 pub(super) struct OidcProviderSettings {
-    issuer: String,
-    client_id: String,
+    core: OidcProviderCore,
     client_secret: Option<ProviderSecret>,
     client_secret_env: Option<String>,
-    scopes: Vec<String>,
-    display_name_claim: String,
-    name_claim: String,
-    email_claim: String,
-    email_verified_claim: String,
-    bootstrap_owner_subject: Option<String>,
-    admission: Admission,
-    trust_emails: bool,
-    auth_params: BTreeMap<String, String>,
-    required_claims: BTreeMap<String, Value>,
-    access_token: Option<AccessTokenAdmission>,
 }
 
 /// Optional login admission evidence from an upstream RS256 JWT access token.
@@ -95,19 +101,47 @@ pub(super) struct AccessTokenAdmission {
 }
 
 impl OidcProviderSettings {
+    /// Decodes the OIDC provider table without using `#[serde(flatten)]`,
+    /// preserving `deny_unknown_fields` and secret redaction on every field.
+    pub(super) fn decode(mut table: toml::Table) -> Result<Self, SettingError> {
+        let client_secret = table
+            .remove("client_secret")
+            .map(|value| match value {
+                toml::Value::String(raw) => ProviderSecret::from_raw(Zeroizing::new(raw)),
+                _ => Err(()),
+            })
+            .transpose()
+            .map_err(|()| {
+                SettingError::new("client_secret", "provider secret must be a nonempty string")
+            })?;
+        let client_secret_env = table
+            .remove("client_secret_env")
+            .map(|value| match value {
+                toml::Value::String(name) => Ok(name),
+                _ => Err(SettingError::new("client_secret_env", "unsupported value")),
+            })
+            .transpose()?;
+        let core = ModeSettings::new(table).decode()?;
+        Ok(Self {
+            core,
+            client_secret,
+            client_secret_env,
+        })
+    }
+
     pub(super) fn validate(&mut self) -> Result<(), AuthServerError> {
         if self.client_secret.is_some() == self.client_secret_env.is_some() {
             return Err(config_error(
                 "auth.provider must configure exactly one of client_secret or client_secret_env",
             ));
         }
-        self.issuer = provider_required("issuer", &self.issuer)?;
-        let issuer = provider_literal_endpoint("issuer", &self.issuer)?;
+        self.core.issuer = provider_required("issuer", &self.core.issuer)?;
+        let issuer = provider_literal_endpoint("issuer", &self.core.issuer)?;
         if issuer.as_url().query().is_some() {
             return Err(invalid_provider("issuer must not include a query"));
         }
-        validate_canonical_issuer(&self.issuer, &issuer)?;
-        self.client_id = provider_required("client_id", &self.client_id)?;
+        validate_canonical_issuer(&self.core.issuer, &issuer)?;
+        self.core.client_id = provider_required("client_id", &self.core.client_id)?;
 
         if let Some(secret) = &mut self.client_secret {
             *secret = ProviderSecret::from_trimmed("client_secret", secret.as_str())?;
@@ -128,23 +162,28 @@ impl OidcProviderSettings {
         // both take the defaults. Separating them would only let an empty list
         // report `scopes must include openid` instead, which is the same
         // startup failure for a request that could never authenticate.
-        if self.scopes.is_empty() {
-            self.scopes = DEFAULT_PROVIDER_SCOPES
+        if self.core.scopes.is_empty() {
+            self.core.scopes = DEFAULT_PROVIDER_SCOPES
                 .iter()
                 .map(ToString::to_string)
                 .collect();
         }
-        if self.scopes.iter().any(|scope| !valid_scope_token(scope)) {
+        if self
+            .core
+            .scopes
+            .iter()
+            .any(|scope| !valid_scope_token(scope))
+        {
             return Err(invalid_provider(
                 "scopes must contain valid OAuth scope tokens",
             ));
         }
-        if !self.scopes.iter().any(|scope| scope == "openid") {
+        if !self.core.scopes.iter().any(|scope| scope == "openid") {
             return Err(invalid_provider("scopes must include `openid`"));
         }
 
         self.validate_identity_policy()?;
-        for key in self.auth_params.keys() {
+        for key in self.core.auth_params.keys() {
             validate_provider_key("auth_params", key)?;
             if RESERVED_PROVIDER_AUTH_PARAMS
                 .iter()
@@ -159,16 +198,17 @@ impl OidcProviderSettings {
     }
 
     fn validate_identity_policy(&mut self) -> Result<(), AuthServerError> {
-        self.display_name_claim =
-            provider_claim("display_name_claim", &self.display_name_claim, "email")?;
-        self.name_claim = provider_claim("name_claim", &self.name_claim, "name")?;
-        self.email_claim = provider_claim("email_claim", &self.email_claim, "email")?;
-        self.email_verified_claim = provider_claim(
+        self.core.display_name_claim =
+            provider_claim("display_name_claim", &self.core.display_name_claim, "email")?;
+        self.core.name_claim = provider_claim("name_claim", &self.core.name_claim, "name")?;
+        self.core.email_claim = provider_claim("email_claim", &self.core.email_claim, "email")?;
+        self.core.email_verified_claim = provider_claim(
             "email_verified_claim",
-            &self.email_verified_claim,
+            &self.core.email_verified_claim,
             "email_verified",
         )?;
         if self
+            .core
             .bootstrap_owner_subject
             .as_deref()
             .is_some_and(|subject| {
@@ -185,11 +225,11 @@ impl OidcProviderSettings {
                 "bootstrap_owner_subject must be a valid non-local OIDC subject",
             ));
         }
-        for (key, value) in &self.required_claims {
+        for (key, value) in &self.core.required_claims {
             validate_provider_key("required_claims", key)?;
             validate_required_claim_value(key, value)?;
         }
-        if let Some(admission) = &mut self.access_token {
+        if let Some(admission) = &mut self.core.access_token {
             admission.audience = provider_required("access_token.audience", &admission.audience)?;
             for (key, value) in &admission.required_claims {
                 validate_provider_key("access_token.required_claims", key)?;
@@ -233,21 +273,9 @@ impl OidcProviderSettings {
             }
         };
         Ok(ResolvedOidcProvider {
-            issuer: self.issuer,
-            client_id: self.client_id,
+            core: self.core,
             // The validated issuer is a canonical origin with no trailing slash.
             redirect_uri: format!("{authorization_server_issuer}{}", CALLBACK.path(NAME)),
-            scopes: self.scopes,
-            bootstrap_owner_subject: self.bootstrap_owner_subject,
-            admission: self.admission,
-            trust_emails: self.trust_emails,
-            display_name_claim: self.display_name_claim,
-            name_claim: self.name_claim,
-            email_claim: self.email_claim,
-            email_verified_claim: self.email_verified_claim,
-            auth_params: self.auth_params,
-            required_claims: self.required_claims,
-            access_token: self.access_token,
             client_secret,
         })
     }
@@ -265,20 +293,8 @@ impl OidcProviderSettings {
 /// [`ProviderSecret`], which redacts itself.
 #[derive(Clone, Debug)]
 pub(super) struct ResolvedOidcProvider {
-    pub(super) issuer: String,
-    pub(super) client_id: String,
+    pub(super) core: OidcProviderCore,
     pub(super) redirect_uri: String,
-    pub(super) scopes: Vec<String>,
-    pub(super) bootstrap_owner_subject: Option<String>,
-    pub(super) admission: Admission,
-    pub(super) trust_emails: bool,
-    pub(super) display_name_claim: String,
-    pub(super) name_claim: String,
-    pub(super) email_claim: String,
-    pub(super) email_verified_claim: String,
-    pub(super) auth_params: BTreeMap<String, String>,
-    pub(super) required_claims: BTreeMap<String, Value>,
-    pub(super) access_token: Option<AccessTokenAdmission>,
     client_secret: ProviderSecret,
 }
 
@@ -292,6 +308,14 @@ impl ResolvedOidcProvider {
 struct ProviderSecret(Arc<Zeroizing<String>>);
 
 impl ProviderSecret {
+    fn from_raw(value: Zeroizing<String>) -> Result<Self, ()> {
+        if value.trim().is_empty() {
+            Err(())
+        } else {
+            Ok(Self(Arc::new(value)))
+        }
+    }
+
     /// Trims a secret read from `field`, which names it in any error.
     fn from_trimmed(field: &str, value: &str) -> Result<Self, AuthServerError> {
         let value = value.trim();
@@ -304,19 +328,6 @@ impl ProviderSecret {
 
     fn as_str(&self) -> &str {
         self.0.as_str()
-    }
-}
-
-impl<'de> Deserialize<'de> for ProviderSecret {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let invalid = || D::Error::custom("provider secret must be a nonempty string");
-        let value = String::deserialize(deserializer)
-            .map(Zeroizing::new)
-            .map_err(|_error| invalid())?;
-        if value.trim().is_empty() {
-            return Err(invalid());
-        }
-        Ok(Self(Arc::new(value)))
     }
 }
 

@@ -255,10 +255,7 @@ impl LoadedAuthorization {
     }
 
     pub(super) const fn is_open(&self) -> bool {
-        matches!(
-            self.state(),
-            AuthorizationState::Pending | AuthorizationState::Exchanging
-        )
+        self.state().is_open()
     }
 
     pub(super) fn is_user_caller(&self) -> bool {

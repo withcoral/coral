@@ -377,7 +377,7 @@ impl From<coral_workspace::Error> for CloudError {
 pub struct CloudBootConfig {
     /// Initialized deployment database.
     pub database: Arc<Database>,
-    /// Shared instance clock (`Launcher::clock()`).
+    /// Shared instance clock (`Launch::clock()`).
     pub clock: Arc<dyn Clock>,
     /// Operator outbound destination policy.
     pub policy: DestinationPolicy,

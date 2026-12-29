@@ -8,13 +8,14 @@ use sea_query::{Cond, Expr, ExprTrait as _, Iden, Order, Query};
 use sqlx::FromRow;
 
 use crate::Error;
+use crate::discovery_repository::CompiledDefinitionRow;
 #[cfg(any(test, feature = "test-fixtures"))]
 use crate::types::AdministrativeLifecycleEvent;
 use crate::types::{
     AUTHORED_TOOL_DIAGNOSTIC_MAX_COUNT, AUTHORED_TOOL_DIAGNOSTIC_MESSAGE_MAX_BYTES,
     AuthoredToolDeclaration, AuthoredToolDeclarationFieldProjection, AuthoredToolDescription,
-    AuthoredToolDiagnostic, AuthoredToolSource, LifecycleAction, LifecycleOutcome, PrivateTool,
-    PrivateToolId, PrivateToolPath, PrivateToolSummary,
+    AuthoredToolDiagnostic, LifecycleAction, LifecycleOutcome, PrivateTool, PrivateToolId,
+    PrivateToolPath, PrivateToolSummary,
 };
 
 #[derive(Iden)]
@@ -64,14 +65,8 @@ struct PrivateToolRow {
     principal_kind: String,
     path: String,
     description: String,
-    source: String,
-    declaration: String,
-    declaration_fields_format: String,
-    declaration_fields_status: String,
-    declaration_fields_json: Option<String>,
-    declaration_fields_failure: Option<String>,
-    diagnostics_json: String,
-    diagnostics_truncated: bool,
+    #[sqlx(flatten)]
+    definition: CompiledDefinitionRow,
     saved_at_unix_nanos: UnixNanos,
     definition_revision: i64,
     default_access_state: String,
@@ -97,16 +92,7 @@ impl PrivateToolRow {
         let description = AuthoredToolDescription::parse(&self.description).map_err(|_error| {
             Error::CorruptData("Private Tool has invalid description".to_string())
         })?;
-        let source = AuthoredToolSource::parse(&self.source)
-            .map_err(|_error| Error::CorruptData("Private Tool has invalid source".to_string()))?;
-        let declaration = AuthoredToolDeclaration::from_persisted(&self.declaration)?;
-        let declaration_field_projection = AuthoredToolDeclarationFieldProjection::from_storage(
-            &self.declaration_fields_format,
-            &self.declaration_fields_status,
-            self.declaration_fields_json.as_deref(),
-            self.declaration_fields_failure.as_deref(),
-        )?;
-        let diagnostics = decode_diagnostics(&self.diagnostics_json, self.diagnostics_truncated)?;
+        let (source, compiled) = self.definition.decode("Private Tool has invalid source")?;
         let revision = decode_revision(self.definition_revision)?;
         Ok(PrivateTool::new(
             id,
@@ -115,10 +101,7 @@ impl PrivateToolRow {
             path,
             description,
             source,
-            declaration,
-            declaration_field_projection,
-            diagnostics,
-            self.diagnostics_truncated,
+            compiled,
             self.saved_at_unix_nanos,
             revision,
             access_state_from_storage(&self.default_access_state)?,

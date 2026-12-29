@@ -213,31 +213,8 @@ pub(crate) fn credential_verifier(credential: &str) -> String {
 /// The sole response that carries credential material, issued on create or rotate.
 #[derive(Debug)]
 pub struct IssuedAgentCredential {
-    /// Safe Agent metadata.
-    pub agent: Agent,
-    /// Safe Registration metadata.
-    pub registration: AgentRegistration,
-    /// Agent concurrency metadata as the issuance left it.
-    pub agent_metadata: crate::ResourceMetadata,
-    /// Registration concurrency metadata as the issuance left it.
-    pub registration_metadata: crate::ResourceMetadata,
+    /// Non-secret inspection of the issuance snapshot. Issuance requires an active Workspace.
+    pub inspection: crate::AgentInspection,
     /// One-time credential; subsequent inspection cannot retrieve it.
     pub credential: AgentCredential,
-    /// Authorized creating User profile from the issuance transaction.
-    pub creator_profile: crate::UserProfile,
-}
-
-impl IssuedAgentCredential {
-    /// Non-secret inspection of the issuance snapshot. Issuance requires an active Workspace.
-    #[must_use]
-    pub fn inspection(&self) -> crate::AgentInspection {
-        crate::AgentInspection {
-            agent: self.agent.clone(),
-            registration: self.registration.clone(),
-            agent_metadata: self.agent_metadata,
-            registration_metadata: self.registration_metadata,
-            workspace_state: crate::WorkspaceState::Active,
-            creator_profile: self.creator_profile.clone(),
-        }
-    }
 }

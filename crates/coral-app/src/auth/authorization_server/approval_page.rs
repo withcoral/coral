@@ -159,10 +159,28 @@ pub(super) fn parse_base64url_ticket(
         .ok_or(())
 }
 
-/// The fields of an approval page's submission.
-pub(super) struct Submission {
+/// A validated base64url form ticket paired with the browser-binding cookie
+/// that submitted it.
+pub(super) struct SealedTicket {
     pub(super) ticket: Zeroizing<String>,
     pub(super) browser_binding: BrowserBinding,
+}
+
+impl SealedTicket {
+    pub(super) fn parse(
+        ticket: Option<impl Into<Zeroizing<String>>>,
+        browser_binding: BrowserBinding,
+    ) -> Result<Self, ()> {
+        Ok(Self {
+            ticket: parse_base64url_ticket(ticket)?,
+            browser_binding,
+        })
+    }
+}
+
+/// The fields of an approval page's submission.
+pub(super) struct Submission {
+    pub(super) sealed: SealedTicket,
     pub(super) decision: ApprovalDecision,
     /// The Workspace picked at the Organization MCP Endpoint. Only that page
     /// sends one, and only when a row was picked.
@@ -198,8 +216,7 @@ pub(super) async fn parse_submission(
         }
     }
     Ok(Submission {
-        ticket: parse_base64url_ticket(ticket)?,
-        browser_binding: form.browser_binding,
+        sealed: SealedTicket::parse(ticket, form.browser_binding)?,
         decision: decision.ok_or(())?,
         workspace,
     })

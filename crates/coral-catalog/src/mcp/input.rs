@@ -1,4 +1,5 @@
 use crate::Error;
+use crate::types::PinnedSource;
 
 /// Maximum normalized MCP discovery snapshot size accepted by the synchronous profile.
 pub const MCP_DISCOVERY_SNAPSHOT_MAX_BYTES: usize = 4 * 1024 * 1024;
@@ -19,9 +20,7 @@ pub fn is_modern_mcp_protocol_version(version: &str) -> bool {
 /// Exact UTF-8 normalized MCP discovery snapshot accepted for durable Provider Setup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpDiscoverySnapshot {
-    source: String,
-    configuration: Option<Box<crate::ProviderConfiguration>>,
-    configuration_revision: i64,
+    pinned: PinnedSource,
 }
 
 impl McpDiscoverySnapshot {
@@ -42,9 +41,7 @@ impl McpDiscoverySnapshot {
             )));
         }
         Ok(Self {
-            source: value.to_owned(),
-            configuration: None,
-            configuration_revision: 0,
+            pinned: PinnedSource::new(value.to_owned()),
         })
     }
 
@@ -52,21 +49,15 @@ impl McpDiscoverySnapshot {
     /// # Errors
     /// Rejects malformed stored configuration or revision evidence.
     pub fn restore_configuration(mut self, value: &str, revision: i64) -> Result<Self, Error> {
-        if revision < 1 {
-            return Err(Error::CorruptData("invalid configuration revision".into()));
-        }
-        self.configuration = Some(
-            serde_json::from_str(value)
-                .map_err(|_invalid| Error::CorruptData("invalid MCP configuration".into()))?,
-        );
-        self.configuration_revision = revision;
+        self.pinned
+            .restore_configuration(value, revision, "invalid MCP configuration")?;
         Ok(self)
     }
 
     /// Confirmed authentication and destination, separate from discovered Tools.
     #[must_use]
     pub fn configuration(&self) -> Option<&crate::ProviderConfiguration> {
-        self.configuration.as_deref()
+        self.pinned.configuration()
     }
 
     /// Inspects source connection facts without editing the snapshot or listing a new catalog.
@@ -75,7 +66,7 @@ impl McpDiscoverySnapshot {
     pub fn connection(
         &self,
     ) -> Result<(String, crate::ProviderCredentialContract), crate::CatalogDiagnostic> {
-        let value: serde_json::Value = serde_json::from_str(&self.source).map_err(|_invalid| {
+        let value: serde_json::Value = serde_json::from_str(self.as_str()).map_err(|_invalid| {
             crate::CatalogDiagnostic::stable(
                 "invalid_mcp_discovery_snapshot",
                 "review the MCP snapshot",
@@ -94,7 +85,7 @@ impl McpDiscoverySnapshot {
     /// The server's own name, as the suggested Provider display name.
     #[must_use]
     pub fn server_name(&self) -> Option<String> {
-        let value: serde_json::Value = serde_json::from_str(&self.source).ok()?;
+        let value: serde_json::Value = serde_json::from_str(self.as_str()).ok()?;
         super::materialize::server_name(value.as_object()?)
             .ok()
             .flatten()
@@ -103,6 +94,6 @@ impl McpDiscoverySnapshot {
     /// Returns the exact accepted normalized snapshot.
     #[must_use]
     pub fn as_str(&self) -> &str {
-        &self.source
+        self.pinned.as_str()
     }
 }

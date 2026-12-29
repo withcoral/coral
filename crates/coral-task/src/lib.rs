@@ -59,7 +59,7 @@
 mod activity;
 pub use activity::{
     ActivityIdentity, ActivityInteraction, ActivityInteractions, ActivityRoot, ActivityRoots,
-    ActivityWindow, InteractionWindow, TaskIdentity,
+    ActivityWindow, ActivityWindowPage, InteractionWindow, TaskIdentity,
 };
 mod execution_history;
 pub use execution_history::{

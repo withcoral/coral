@@ -108,7 +108,7 @@ impl ProviderModule {
         .ok_or(Error::ProviderNotFound)?;
         match stored.provider.call_root() {
             ProviderCallRoot::Owner(_) => {}
-            ProviderCallRoot::Builtin | ProviderCallRoot::Private | ProviderCallRoot::Shared => {
+            ProviderCallRoot::CoralDefined(_) => {
                 return Err(Error::BuiltinProviderManaged);
             }
         }
@@ -357,10 +357,10 @@ impl ProviderModule {
             )
             .await?;
             let exhausted = page.len() <= lookahead;
-            after = page.last().map(|tool| tool.key.clone());
+            after = page.last().map(|tool| tool.listing.key.clone());
             tools.extend(
                 page.into_iter()
-                    .filter(|tool| crate::reaches(call_root, &tool.key, Some(role))),
+                    .filter(|tool| crate::reaches(call_root, &tool.listing.key, Some(role))),
             );
             if exhausted || tools.len() > lookahead {
                 break;
@@ -371,7 +371,7 @@ impl ProviderModule {
         Ok(coral_db::Page::from_lookahead(
             tools,
             request.size,
-            |tool| tool.key.clone(),
+            |tool| tool.listing.key.clone(),
         ))
     }
     /// Reads one Tool of the current catalog by its Tool-relative Call Path,
@@ -398,7 +398,7 @@ impl ProviderModule {
             relative_path,
         )
         .await?
-        .filter(|tool| crate::reaches(stored.provider.call_root(), &tool.key, Some(role)))
+        .filter(|tool| crate::reaches(stored.provider.call_root(), &tool.listing.key, Some(role)))
         .ok_or(Error::ToolNotFound)?;
         tx.rollback().await?;
         Ok(tool)

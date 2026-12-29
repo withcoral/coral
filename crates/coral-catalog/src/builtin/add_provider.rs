@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::provider_input::{
-    self, AuthenticationInput, ConfigurationChoices, CredentialFieldInput, ProviderSourceArgument,
-    ProviderSourceInput, ServerInput,
+    self, AuthenticationInput, ConfigurationChoices, CredentialFieldWire, ProviderSourceArgument,
+    ProviderSourceInput, ServerWire,
 };
 use super::{
     ArgumentProblem, BuiltinCredentialRoute, BuiltinTool, Declared, Definition, NAMESPACE_REASON,
@@ -114,7 +114,7 @@ struct Arguments {
     display_name: Option<String>,
     #[serde(default, deserialize_with = "present")]
     #[schemars(
-        with = "BTreeMap<String, ServerInput>",
+        with = "BTreeMap<String, ServerWire>",
         description = "Server choice per server declaration, keyed by declaration pointer such \
                        as #/servers or #/paths/~1forecast/servers. Omit it to use each \
                        declaration's one server. A map you send replaces those, so include \
@@ -124,7 +124,7 @@ struct Arguments {
                        servers stays unavailable. The problem names the declaration: find the \
                        value in the source's documentation or ask the user, then pass it here."
     )]
-    servers: Option<BTreeMap<String, ServerInput>>,
+    servers: Option<BTreeMap<String, ServerWire>>,
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "AuthenticationInput")]
     authentication: Option<AuthenticationInput>,
@@ -138,12 +138,12 @@ struct Arguments {
     request_headers: Option<BTreeMap<String, String>>,
     #[serde(default, deserialize_with = "present")]
     #[schemars(
-        with = "BTreeMap<String, CredentialFieldInput>",
+        with = "BTreeMap<String, CredentialFieldWire>",
         description = "The values a person enters when they sign in, keyed by field name, such \
                        as token. Omit it to use the source's fields. Give it when authentication \
                        names a field the source does not declare. Never include a value."
     )]
-    credential_fields: Option<BTreeMap<String, CredentialFieldInput>>,
+    credential_fields: Option<BTreeMap<String, CredentialFieldWire>>,
 }
 
 /// A Program must give a route, though serde reads a missing one, so that

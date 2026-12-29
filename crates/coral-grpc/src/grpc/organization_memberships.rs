@@ -7,9 +7,9 @@ use coral_auth::credential_links::{
 use coral_auth::{ListedOrganizationMember, OrganizationMemberCapabilityContext};
 use coral_telemetry::safe;
 use coral_workspace::{
-    EmailChanges, IfMatch, InviteMode, MemberCursor, MemberOrder, OrganizationMemberState,
-    OrganizationMembershipQuery, OrganizationRole, ProfileNameChanges, RequestId, UserId,
-    parse_list_query,
+    EmailChanges, IfMatch, InviteMode, ListQuery, MemberCursor, MemberOrder,
+    OrganizationMemberState, OrganizationMembershipQuery, OrganizationRole, ProfileNameChanges,
+    RequestId, UserId, parse_list_query,
 };
 use tonic::{Request, Response, Status};
 use url::Url;
@@ -266,14 +266,16 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
         let directory_available = active_directory_emails.is_some();
         let can_resend_invitation = self.organization_people.can_resend_invitation();
         let query = OrganizationMembershipQuery {
+            page: ListQuery {
+                order,
+                after,
+                size,
+                query: text_query,
+            },
             active_directory_emails: active_directory_emails.unwrap_or_default(),
             can_resend_invitation,
-            order,
-            after,
-            size,
             role: role_filter,
             state: state_filter,
-            query: text_query,
         };
         let built_in_sign_in = self.built_in_sign_in_active();
         let page = self

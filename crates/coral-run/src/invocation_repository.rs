@@ -4,8 +4,9 @@ use coral_workspace::WorkspaceId;
 use sea_query::{Expr, ExprTrait as _, Iden, IntoIden, Order, Query, SelectStatement, SimpleExpr};
 use sqlx::FromRow;
 
+use crate::history::InvocationStatus;
 use crate::invocation::{AdmittedInvocation, InvocationCompletion};
-use crate::invocation_lifecycle::{InvocationState, UnfinishedInvocation};
+use crate::invocation_lifecycle::UnfinishedInvocation;
 use crate::required_actions_repository::NOTIFICATION_QUEUE;
 use crate::{CoralFailure, Error, InvocationId, InvocationResultKind, RunId};
 
@@ -40,27 +41,6 @@ enum ToolInvocations {
     DeclaredDefaultAccessState,
     RequestNumber,
     UpstreamRejection,
-}
-
-impl InvocationState {
-    const fn as_storage_str(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Dispatching => "dispatching",
-            Self::Ended => "ended",
-        }
-    }
-
-    fn from_storage_str(value: &str) -> Result<Self, Error> {
-        match value {
-            "pending" => Ok(Self::Pending),
-            "dispatching" => Ok(Self::Dispatching),
-            "ended" => Ok(Self::Ended),
-            _ => Err(Error::CorruptData(
-                "Invocation has invalid nonterminal state".to_string(),
-            )),
-        }
-    }
 }
 
 /// Inserts the admitted Invocation's row; its `invocation.started` rides the
@@ -115,7 +95,7 @@ pub(super) async fn insert_admission(
                 Expr::val(admitted.target.tool().key().as_str()),
                 Expr::val(&admitted.call_path),
                 Expr::val(&admitted.arguments_json),
-                Expr::val(InvocationState::Pending.as_storage_str()),
+                Expr::val(InvocationStatus::Pending.as_storage_str()),
                 Expr::val(admitted.admitted_at_unix_nanos),
                 Expr::val(
                     admitted
@@ -173,7 +153,8 @@ pub(super) async fn connection_requests_for_run(
                 .and_where(Expr::col(ToolInvocations::WorkspaceId).eq(run.workspace_id.to_string()))
                 .and_where(Expr::col(ToolInvocations::RunId).eq(run.id.to_string()))
                 .and_where(
-                    Expr::col(ToolInvocations::State).eq(InvocationState::Pending.as_storage_str()),
+                    Expr::col(ToolInvocations::State)
+                        .eq(InvocationStatus::Pending.as_storage_str()),
                 )
                 .and_where(Expr::col(ToolInvocations::AccountConnectionRequestId).is_not_null())
                 .order_by(ToolInvocations::AccountConnectionRequestId, Order::Asc)
@@ -231,7 +212,8 @@ pub(super) async fn attach_connection(
                 .and_where(Expr::col(ToolInvocations::WorkspaceId).eq(workspace.to_string()))
                 .and_where(Expr::col(ToolInvocations::Id).eq(invocation.to_string()))
                 .and_where(
-                    Expr::col(ToolInvocations::State).eq(InvocationState::Pending.as_storage_str()),
+                    Expr::col(ToolInvocations::State)
+                        .eq(InvocationStatus::Pending.as_storage_str()),
                 )
                 .and_where(Expr::col(ToolInvocations::AccountConnectionRequestId).is_null())
                 .to_owned(),
@@ -272,7 +254,8 @@ pub(super) async fn retain_credentials(
                 .and_where(Expr::col(ToolInvocations::WorkspaceId).eq(workspace.to_string()))
                 .and_where(Expr::col(ToolInvocations::Id).eq(invocation.to_string()))
                 .and_where(
-                    Expr::col(ToolInvocations::State).eq(InvocationState::Pending.as_storage_str()),
+                    Expr::col(ToolInvocations::State)
+                        .eq(InvocationStatus::Pending.as_storage_str()),
                 )
                 .and_where(Expr::col(ToolInvocations::AccountAuthorizationVersion).is_null())
                 .to_owned(),
@@ -334,7 +317,7 @@ pub(super) async fn mark_dispatch_started_batch(
         .values([
             (
                 ToolInvocations::State,
-                Expr::val(InvocationState::Dispatching.as_storage_str()),
+                Expr::val(InvocationStatus::Dispatching.as_storage_str()),
             ),
             (
                 ToolInvocations::DispatchStartedAtUnixNanos,
@@ -344,7 +327,7 @@ pub(super) async fn mark_dispatch_started_batch(
         .and_where(Expr::col(ToolInvocations::WorkspaceId).eq(workspace_id.to_string()))
         .and_where(Expr::col(ToolInvocations::RunId).eq(run_id.to_string()))
         .and_where(id_in())
-        .and_where(Expr::col(ToolInvocations::State).eq(InvocationState::Pending.as_storage_str()))
+        .and_where(Expr::col(ToolInvocations::State).eq(InvocationStatus::Pending.as_storage_str()))
         .and_where(Expr::col(ToolInvocations::DispatchStartedAtUnixNanos).is_null())
         .to_owned();
     let changed = transaction.execute_change(statement).await?;
@@ -361,7 +344,7 @@ pub(super) async fn mark_dispatch_started_batch(
                 .and_where(id_in())
                 .and_where(
                     Expr::col(ToolInvocations::State)
-                        .eq(InvocationState::Dispatching.as_storage_str()),
+                        .eq(InvocationStatus::Dispatching.as_storage_str()),
                 )
                 .and_where(
                     Expr::col(ToolInvocations::DispatchStartedAtUnixNanos)
@@ -385,7 +368,7 @@ fn invocation_id(value: &str) -> Result<InvocationId, Error> {
 pub(super) async fn finish(
     transaction: &mut Transaction<'_>,
     admitted: &AdmittedInvocation,
-    required_state: InvocationState,
+    required_state: InvocationStatus,
     completion: &InvocationCompletion,
     ended_at_unix_nanos: i64,
 ) -> Result<bool, Error> {
@@ -413,7 +396,7 @@ pub(super) async fn finish(
         .values([
             (
                 ToolInvocations::State,
-                Expr::val(InvocationState::Ended.as_storage_str()),
+                Expr::val(InvocationStatus::Ended.as_storage_str()),
             ),
             (
                 ToolInvocations::AccountConnectionRequestId,
@@ -445,8 +428,8 @@ pub(super) async fn finish(
 
 /// A `pending` Invocation that ended may have left the notification queue.
 /// One that was dispatching was not in it.
-fn ring_if_left_pending(transaction: &mut Transaction<'_>, was: InvocationState, ended: bool) {
-    if ended && matches!(was, InvocationState::Pending) {
+fn ring_if_left_pending(transaction: &mut Transaction<'_>, was: InvocationStatus, ended: bool) {
+    if ended && matches!(was, InvocationStatus::Pending) {
         transaction.ring_on_commit(NOTIFICATION_QUEUE);
     }
 }
@@ -465,7 +448,7 @@ pub(super) async fn end_pending_with_failure(
                 .values([
                     (
                         ToolInvocations::State,
-                        Expr::val(InvocationState::Ended.as_storage_str()),
+                        Expr::val(InvocationStatus::Ended.as_storage_str()),
                     ),
                     (ToolInvocations::EndedAtUnixNanos, Expr::val(now)),
                     (
@@ -482,7 +465,8 @@ pub(super) async fn end_pending_with_failure(
                 .and_where(Expr::col(ToolInvocations::RunId).eq(run.id.to_string()))
                 .and_where(Expr::col(ToolInvocations::Id).eq(invocation.to_string()))
                 .and_where(
-                    Expr::col(ToolInvocations::State).eq(InvocationState::Pending.as_storage_str()),
+                    Expr::col(ToolInvocations::State)
+                        .eq(InvocationStatus::Pending.as_storage_str()),
                 )
                 .to_owned(),
         )
@@ -493,17 +477,25 @@ pub(super) async fn end_pending_with_failure(
     Ok(changed == 1)
 }
 
-pub(super) struct ApprovalTarget {
-    pub generation: coral_catalog::ProviderGenerationId,
+/// What of an Invocation's retained target policy checks read. Two requests of
+/// one Run that agree on it get one answer in one snapshot, so a list decides
+/// once for each.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) struct PolicySubject {
+    pub(crate) provider_id: coral_provider::ProviderId,
+    pub(crate) tool: coral_catalog::ToolKey,
+    pub(crate) generation: coral_catalog::ProviderGenerationId,
+    pub(crate) call_path: String,
     /// The default of the revision the Run linked, for a Private or Shared
     /// Tool; `None` for any other Tool.
-    pub declared_default: Option<coral_catalog::ToolAccessState>,
-    pub tool: coral_catalog::ToolKey,
-    pub provider_id: coral_provider::ProviderId,
+    pub(crate) declared_default: Option<coral_catalog::ToolAccessState>,
+}
+
+pub(super) struct ApprovalTarget {
+    pub policy: PolicySubject,
     pub provider_account_setting_version: i64,
     pub credential_route: coral_provider::access::CredentialRoute,
     pub provider_account_id: Option<coral_provider::account::ProviderAccountId>,
-    pub call_path: String,
     pub arguments: serde_json::Value,
 }
 
@@ -559,12 +551,17 @@ impl ApprovalTargetRow {
             })
             .transpose()?;
         Ok(ApprovalTarget {
-            generation: coral_catalog::ProviderGenerationId::parse(&self.provider_generation_id)
+            policy: PolicySubject {
+                provider_id: coral_provider::ProviderId::parse(&self.provider_id)?,
+                tool: coral_catalog::ToolKey::parse(&self.tool_key)
+                    .map_err(coral_provider::Error::from)?,
+                generation: coral_catalog::ProviderGenerationId::parse(
+                    &self.provider_generation_id,
+                )
                 .map_err(coral_provider::Error::from)?,
-            declared_default,
-            tool: coral_catalog::ToolKey::parse(&self.tool_key)
-                .map_err(coral_provider::Error::from)?,
-            provider_id: coral_provider::ProviderId::parse(&self.provider_id)?,
+                call_path: self.call_path,
+                declared_default,
+            },
             provider_account_setting_version: self.provider_account_setting_version,
             credential_route: coral_provider::access::CredentialRoute::from_storage_str(
                 &self.credential_route,
@@ -573,7 +570,6 @@ impl ApprovalTargetRow {
                 .provider_account_id
                 .map(|id| coral_provider::account::ProviderAccountId::parse(&id))
                 .transpose()?,
-            call_path: self.call_path,
             arguments: serde_json::from_str(&self.arguments_json).map_err(|error| {
                 Error::CorruptData(format!("Invocation has invalid arguments JSON: {error}"))
             })?,
@@ -615,7 +611,7 @@ pub(super) async fn completed_failure(
                 .and_where(Expr::col(ToolInvocations::WorkspaceId).eq(workspace.to_string()))
                 .and_where(Expr::col(ToolInvocations::Id).eq(invocation.to_string()))
                 .and_where(
-                    Expr::col(ToolInvocations::State).eq(InvocationState::Ended.as_storage_str()),
+                    Expr::col(ToolInvocations::State).eq(InvocationStatus::Ended.as_storage_str()),
                 )
                 .and_where(
                     Expr::col(ToolInvocations::ResultKind)
@@ -757,7 +753,7 @@ pub(super) async fn nonterminal_for_run(
                 .and_where(Expr::col(ToolInvocations::WorkspaceId).eq(run.workspace_id.to_string()))
                 .and_where(Expr::col(ToolInvocations::RunId).eq(run.id.to_string()))
                 .and_where(
-                    Expr::col(ToolInvocations::State).ne(InvocationState::Ended.as_storage_str()),
+                    Expr::col(ToolInvocations::State).ne(InvocationStatus::Ended.as_storage_str()),
                 )
                 .order_by(ToolInvocations::AdmittedAtUnixNanos, Order::Asc)
                 .order_by(ToolInvocations::Id, Order::Asc)
@@ -768,7 +764,7 @@ pub(super) async fn nonterminal_for_run(
         .map(|row| {
             Ok(UnfinishedInvocation {
                 id: invocation_id(&row.id)?,
-                state: InvocationState::from_storage_str(&row.state)?,
+                state: InvocationStatus::from_storage_str(&row.state)?,
                 generation: coral_catalog::ProviderGenerationId::parse(&row.provider_generation_id)
                     .map_err(coral_provider::Error::from)?,
                 tool: coral_catalog::ToolKey::parse(&row.tool_key)
@@ -793,7 +789,7 @@ pub(super) async fn end_for_termination(
         .values([
             (
                 ToolInvocations::State,
-                Expr::val(InvocationState::Ended.as_storage_str()),
+                Expr::val(InvocationStatus::Ended.as_storage_str()),
             ),
             (
                 ToolInvocations::AccountConnectionRequestId,
@@ -836,7 +832,7 @@ pub(super) async fn has_nonterminal_for_run(
         transaction,
         workspace_id,
         run_id,
-        Expr::col(ToolInvocations::State).ne(InvocationState::Ended.as_storage_str()),
+        Expr::col(ToolInvocations::State).ne(InvocationStatus::Ended.as_storage_str()),
     )
     .await
 }
@@ -876,7 +872,7 @@ pub(crate) async fn ended_by_result_kind(
                 .expr(Expr::col(ToolInvocations::Id).count())
                 .from(ToolInvocations::Table)
                 .and_where(
-                    Expr::col(ToolInvocations::State).eq(InvocationState::Ended.as_storage_str()),
+                    Expr::col(ToolInvocations::State).eq(InvocationStatus::Ended.as_storage_str()),
                 )
                 .and_where(Expr::col(ToolInvocations::EndedAtUnixNanos).gte(start))
                 .and_where(Expr::col(ToolInvocations::EndedAtUnixNanos).lt(end))
@@ -967,7 +963,7 @@ impl RecordedOutcome {
 pub(crate) struct StreamInvocation {
     pub(crate) id: InvocationId,
     pub(crate) request_number: u64,
-    pub(crate) state: InvocationState,
+    pub(crate) state: InvocationStatus,
     pub(crate) provider_id: coral_provider::ProviderId,
     pub(crate) credential_route: coral_provider::access::CredentialRoute,
     pub(crate) provider_version: i64,
@@ -1036,7 +1032,7 @@ pub(crate) async fn for_run_stream(
             stream_invocations(run)
                 .and_where(
                     state()
-                        .ne(InvocationState::Ended.as_storage_str())
+                        .ne(InvocationStatus::Ended.as_storage_str())
                         .or(opened_by(batches.next().unwrap_or_default())),
                 )
                 .to_owned(),
@@ -1046,7 +1042,7 @@ pub(crate) async fn for_run_stream(
         let ended: Vec<StreamInvocationRow> = transaction
             .fetch_all(
                 stream_invocations(run)
-                    .and_where(state().eq(InvocationState::Ended.as_storage_str()))
+                    .and_where(state().eq(InvocationStatus::Ended.as_storage_str()))
                     .and_where(opened_by(batch))
                     .to_owned(),
             )
@@ -1116,7 +1112,7 @@ pub(crate) async fn ended_performs<'a>(
                 .and_where(Expr::col(ToolInvocations::RunId).eq(run.id.to_string()))
                 .and_where(Expr::col(ToolInvocations::RequestNumber).is_not_null())
                 .and_where(
-                    Expr::col(ToolInvocations::State).eq(InvocationState::Ended.as_storage_str()),
+                    Expr::col(ToolInvocations::State).eq(InvocationStatus::Ended.as_storage_str()),
                 )
                 .and_where(Expr::col(ToolInvocations::CallPath).is_in(performs))
                 .to_owned(),
@@ -1137,7 +1133,7 @@ fn request_number(stored: i64) -> Result<u64, Error> {
 impl StreamInvocationRow {
     fn decode(self) -> Result<StreamInvocation, Error> {
         let corrupt = |what: &str| Error::CorruptData(format!("Invocation has {what}"));
-        let state = InvocationState::from_storage_str(&self.state)?;
+        let state = InvocationStatus::from_storage_str(&self.state)?;
         let outcome = self
             .result_kind
             .as_deref()
@@ -1151,7 +1147,7 @@ impl StreamInvocationRow {
                 )
             })
             .transpose()?;
-        if outcome.is_some() != matches!(state, InvocationState::Ended) {
+        if outcome.is_some() != matches!(state, InvocationStatus::Ended) {
             return Err(corrupt("a result that contradicts its state"));
         }
         Ok(StreamInvocation {

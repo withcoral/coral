@@ -97,6 +97,13 @@ pub enum AuthorizationState {
     Expired,
 }
 
+impl AuthorizationState {
+    /// Whether this authorization is still awaiting completion.
+    pub(crate) const fn is_open(self) -> bool {
+        matches!(self, Self::Pending | Self::Exchanging)
+    }
+}
+
 /// Safe progress; never contains tokens, PKCE verifier, or token response data.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Authorization {

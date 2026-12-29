@@ -923,7 +923,7 @@ mod tests {
         }
     }
     use super::*;
-    use crate::CompileFailure;
+    use crate::{CompileFailure, CompilerUnavailable};
     use std::time::Duration;
 
     use coral_test_support::TEST_COMPILATION_TIMEOUT;
@@ -1178,12 +1178,18 @@ mod tests {
     #[test]
     fn only_authored_faults_become_rejections() {
         for (error, failure) in [
-            (Error::CompilerBusy, CompileFailure::Busy),
+            (
+                Error::CompilerBusy,
+                CompileFailure::Unavailable(CompilerUnavailable::Busy),
+            ),
             (Error::CompilationTimedOut, CompileFailure::TimedOut),
-            (Error::CompilerUnavailable, CompileFailure::Stopped),
+            (
+                Error::CompilerUnavailable,
+                CompileFailure::Unavailable(CompilerUnavailable::Stopped),
+            ),
             (
                 Error::CompilerThread(std::io::Error::other("no thread")),
-                CompileFailure::Stopped,
+                CompileFailure::Unavailable(CompilerUnavailable::Stopped),
             ),
             (
                 Error::InvalidProgramBody,
@@ -1201,22 +1207,22 @@ mod tests {
             ),
             (
                 Error::CompilerProtocol("private".into()),
-                CompileFailure::Failed("compiler_protocol"),
+                CompileFailure::Unavailable(CompilerUnavailable::Failed("compiler_protocol")),
             ),
             (
                 Error::Engine("private".into()),
-                CompileFailure::Failed("engine"),
+                CompileFailure::Unavailable(CompilerUnavailable::Failed("engine")),
             ),
             (
                 Error::Initialization("private".into()),
-                CompileFailure::Failed("initialization"),
+                CompileFailure::Unavailable(CompilerUnavailable::Failed("initialization")),
             ),
             (
                 Error::InvalidSourceMap("private".into()),
-                CompileFailure::Failed("invalid_source_map"),
+                CompileFailure::Unavailable(CompilerUnavailable::Failed("invalid_source_map")),
             ),
         ] {
-            if let CompileFailure::Failed(kind) = failure {
+            if let CompileFailure::Unavailable(CompilerUnavailable::Failed(kind)) = failure {
                 assert!(Error::COMPILER_FAILURE_CODES.contains(&kind), "{kind}");
             }
             assert_eq!(CompileFailure::from(error), failure);

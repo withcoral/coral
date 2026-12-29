@@ -152,7 +152,7 @@ impl Lists {
                 )
                 .await
                 .unwrap();
-            let id = issued.agent.principal().id().clone();
+            let id = issued.inspection.agent.principal().id().clone();
             let context = change(self.owner.clone(), 14, '4');
             if index == rows {
                 // A deleted Agent is in no list.
@@ -854,11 +854,13 @@ async fn walk_workspace_members(
                 &f.alberto,
                 f.ws_beta.id(),
                 &crate::WorkspaceMembershipQuery {
-                    order,
-                    after,
-                    size: coral_db::PageSize::new(2).unwrap(),
+                    page: crate::ListQuery {
+                        order,
+                        after,
+                        size: coral_db::PageSize::new(2).unwrap(),
+                        query: query.map(str::to_owned),
+                    },
                     role,
-                    query: query.map(str::to_owned),
                 },
             )
             .await
@@ -895,11 +897,13 @@ async fn walk_org_workspaces(
             .list_organization_workspaces_query(
                 &f.alberto,
                 &crate::OrganizationWorkspaceQuery {
-                    order,
-                    after,
-                    size: coral_db::PageSize::new(2).unwrap(),
+                    page: crate::ListQuery {
+                        order,
+                        after,
+                        size: coral_db::PageSize::new(2).unwrap(),
+                        query: query.map(str::to_owned),
+                    },
                     state,
-                    query: query.map(str::to_owned),
                 },
             )
             .await
@@ -936,11 +940,13 @@ async fn walk_agents(
                 f.ws_beta.id(),
                 now,
                 &crate::AgentQuery {
-                    order,
-                    after,
-                    size: coral_db::PageSize::new(2).unwrap(),
+                    page: crate::ListQuery {
+                        order,
+                        after,
+                        size: coral_db::PageSize::new(2).unwrap(),
+                        query: query.map(str::to_owned),
+                    },
                     status,
-                    query: query.map(str::to_owned),
                 },
             )
             .await
@@ -1019,11 +1025,13 @@ async fn workspace_members_sort_filter_page_and_reject_mismatched_cursors() {
                 &f.alberto,
                 f.ws_beta.id(),
                 &crate::WorkspaceMembershipQuery {
-                    order: crate::MemberOrder::NameAsc,
-                    after: Some(crate::MemberCursor::UserId(alberto)),
-                    size: coral_db::PageSize::new(2).unwrap(),
+                    page: crate::ListQuery {
+                        order: crate::MemberOrder::NameAsc,
+                        after: Some(crate::MemberCursor::UserId(alberto)),
+                        size: coral_db::PageSize::new(2).unwrap(),
+                        query: None,
+                    },
                     role: None,
-                    query: None,
                 },
             )
             .await,
@@ -1175,13 +1183,15 @@ async fn organization_workspaces_sort_filter_page_and_reject_mismatched_cursors(
             .list_organization_workspaces_query(
                 &f.alberto,
                 &crate::OrganizationWorkspaceQuery {
-                    order: crate::OrganizationWorkspaceOrder::NameAsc,
-                    after: Some(crate::OrganizationWorkspaceCursor::WorkspaceId(
-                        f.ws_alpha.id().clone()
-                    )),
-                    size: coral_db::PageSize::new(2).unwrap(),
+                    page: crate::ListQuery {
+                        order: crate::OrganizationWorkspaceOrder::NameAsc,
+                        after: Some(crate::OrganizationWorkspaceCursor::WorkspaceId(
+                            f.ws_alpha.id().clone(),
+                        )),
+                        size: coral_db::PageSize::new(2).unwrap(),
+                        query: None,
+                    },
                     state: None,
-                    query: None,
                 },
             )
             .await,
@@ -1201,6 +1211,7 @@ async fn seed_agents(f: &SortedListFixture) -> (PrincipalId, PrincipalId, Princi
         )
         .await
         .unwrap()
+        .inspection
         .agent;
     let alpha = f
         .module
@@ -1213,6 +1224,7 @@ async fn seed_agents(f: &SortedListFixture) -> (PrincipalId, PrincipalId, Princi
         )
         .await
         .unwrap()
+        .inspection
         .agent;
     f.module
         .set_membership(
@@ -1234,6 +1246,7 @@ async fn seed_agents(f: &SortedListFixture) -> (PrincipalId, PrincipalId, Princi
         )
         .await
         .unwrap()
+        .inspection
         .agent;
     f.module
         .set_agent_state(
@@ -1309,11 +1322,13 @@ async fn workspace_agents_sort_filter_page_and_reject_mismatched_cursors() {
                 f.ws_beta.id(),
                 now,
                 &crate::AgentQuery {
-                    order: crate::AgentOrder::StatusAsc,
-                    after: Some(crate::AgentCursor::AgentId(alpha_id)),
-                    size: coral_db::PageSize::new(2).unwrap(),
+                    page: crate::ListQuery {
+                        order: crate::AgentOrder::StatusAsc,
+                        after: Some(crate::AgentCursor::AgentId(alpha_id)),
+                        size: coral_db::PageSize::new(2).unwrap(),
+                        query: None,
+                    },
                     status: None,
-                    query: None,
                 },
             )
             .await,

@@ -3544,7 +3544,7 @@ async fn discovery_rechecks_workspace_authority_on_every_page() {
         .update_agent_registration(
             &context,
             &workspace,
-            issued.registration.id(),
+            issued.inspection.registration.id(),
             &IfMatch::any(),
             true,
             Some(coral_db::UnixNanos::new(1)),
@@ -3694,7 +3694,7 @@ async fn readiness_inspection_does_not_require_private_tool_persistence() {
         .unwrap();
     let inspected = fixture
         .search
-        .inspect_agent_providers(&user, &workspace, agent.agent.principal().id())
+        .inspect_agent_providers(&user, &workspace, agent.inspection.agent.principal().id())
         .await
         .expect("Agent readiness never reads Private Tools either");
     assert_eq!(

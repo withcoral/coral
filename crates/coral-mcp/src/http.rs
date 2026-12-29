@@ -431,9 +431,13 @@ fn unauthorized(
     error: AuthenticationError,
     bearer: Option<&str>,
 ) -> Response {
-    if matches!(error, AuthenticationError::Unavailable) {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    }
+    let body = match error {
+        AuthenticationError::Unavailable => {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        AuthenticationError::Unauthenticated => "authentication required",
+        AuthenticationError::WorkspaceUrlRequired => "Use the workspace MCP URL from Coral.",
+    };
     let mut parameters = Vec::new();
     if bearer.is_some() {
         parameters.push("error=\"invalid_token\"".to_owned());
@@ -446,7 +450,7 @@ fn unauthorized(
     } else {
         format!("Bearer {}", parameters.join(", "))
     };
-    let mut response = (StatusCode::UNAUTHORIZED, error.to_string()).into_response();
+    let mut response = (StatusCode::UNAUTHORIZED, body).into_response();
     if let Ok(value) = axum::http::HeaderValue::from_str(&challenge) {
         response
             .headers_mut()

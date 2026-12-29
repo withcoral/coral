@@ -56,14 +56,12 @@ pub(super) struct PresentedSession {
 
 /// A presented refresh token's grant, and whether the token was spent.
 pub(super) struct PresentedToken {
-    pub(super) grant_id: String,
-    pub(super) scope: Scope,
-    pub(super) expires_at: UnixNanos,
+    pub(super) grant: PresentedSession,
     pub(super) consumed: bool,
 }
 
 #[derive(sqlx::FromRow)]
-struct PresentedRow {
+struct SessionRow {
     grant_id: String,
     user_id: String,
     client_id: String,
@@ -72,13 +70,12 @@ struct PresentedRow {
     workspace_id: Option<String>,
     scoped_tokens: bool,
     expires_at_unix_nanos: UnixNanos,
-    consumed_at_unix_nanos: Option<UnixNanos>,
 }
 
-impl PresentedRow {
+impl SessionRow {
     /// Decodes the row; a value no grant could have written names the corrupt
     /// field.
-    fn decode_raw(self) -> Result<PresentedToken, &'static str> {
+    fn decode_raw(self) -> Result<PresentedSession, &'static str> {
         let private_audience = match self.private_audience.as_deref() {
             Some(audience) => {
                 Some(PrivateAudience::parse(audience).ok_or("corrupt_grant_audience")?)
@@ -86,7 +83,7 @@ impl PresentedRow {
             None => None,
         };
         let corrupt_workspace = |_error| "corrupt_grant_workspace";
-        Ok(PresentedToken {
+        Ok(PresentedSession {
             grant_id: self.grant_id,
             scope: Scope {
                 user_id: UserId::parse(&self.user_id).map_err(|_error| "corrupt_grant_user")?,
@@ -104,31 +101,30 @@ impl PresentedRow {
                 },
             },
             expires_at: self.expires_at_unix_nanos,
-            consumed: self.consumed_at_unix_nanos.is_some(),
         })
     }
+}
 
+#[derive(sqlx::FromRow)]
+struct PresentedRow {
+    #[sqlx(flatten)]
+    session: SessionRow,
+    consumed_at_unix_nanos: Option<UnixNanos>,
+}
+
+impl PresentedRow {
     /// Decodes the row; a value no grant could have written is corrupt.
     fn decode(self) -> Result<PresentedToken, TokenRefusal> {
-        self.decode_raw().map_err(TokenRefusal::Corrupt)
+        Ok(PresentedToken {
+            grant: self.session.decode_raw().map_err(TokenRefusal::Corrupt)?,
+            consumed: self.consumed_at_unix_nanos.is_some(),
+        })
     }
 }
 
 /// Logs the database's failure and reports it as storage that is unavailable.
 pub(super) fn unavailable(error: &coral_db::Error) -> TokenRefusal {
     crate::database_failure(error, TokenRefusal::Unavailable)
-}
-
-#[derive(sqlx::FromRow)]
-struct SessionRow {
-    grant_id: String,
-    user_id: String,
-    client_id: String,
-    resource: String,
-    private_audience: Option<String>,
-    workspace_id: Option<String>,
-    scoped_tokens: bool,
-    expires_at_unix_nanos: UnixNanos,
 }
 
 /// What reading a Web Session row found before authority checks.
@@ -168,27 +164,9 @@ pub(super) async fn find_stored_session(
                 .to_owned(),
         )
         .await?;
-    Ok(row.map(|row| {
-        match (PresentedRow {
-            grant_id: row.grant_id,
-            user_id: row.user_id,
-            client_id: row.client_id,
-            resource: row.resource,
-            private_audience: row.private_audience,
-            workspace_id: row.workspace_id,
-            scoped_tokens: row.scoped_tokens,
-            expires_at_unix_nanos: row.expires_at_unix_nanos,
-            consumed_at_unix_nanos: None,
-        })
-        .decode_raw()
-        {
-            Ok(token) => StoredSession::Valid(PresentedSession {
-                grant_id: token.grant_id,
-                scope: token.scope,
-                expires_at: token.expires_at,
-            }),
-            Err(code) => StoredSession::Corrupt(code),
-        }
+    Ok(row.map(|row| match row.decode_raw() {
+        Ok(session) => StoredSession::Valid(session),
+        Err(code) => StoredSession::Corrupt(code),
     }))
 }
 

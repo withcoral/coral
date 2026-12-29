@@ -236,35 +236,21 @@ impl<T> Recorded<T> {
     }
 }
 
-/// Durable terminal result of one synchronous Provider regeneration attempt.
+/// Durable terminal result of one synchronous Provider Publication attempt
+/// (creation or regeneration).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProviderRegenerationPublication {
+pub struct Publication<Req, Out = ()> {
     id: ProviderPublicationId,
-    request: ProviderRegenerationRequest,
-    result: Recorded<()>,
+    request: Req,
+    result: Recorded<Out>,
     completed_at: UnixNanos,
 }
 
-impl ProviderRegenerationPublication {
-    /// A regeneration that replaced the Provider's catalog, or kept the
-    /// active Generation because the catalog is the same.
-    pub(crate) const fn succeeded(
-        id: ProviderPublicationId,
-        request: ProviderRegenerationRequest,
-        completed_at: UnixNanos,
-    ) -> Self {
-        Self {
-            id,
-            request,
-            result: Recorded::Succeeded(()),
-            completed_at,
-        }
-    }
-
-    /// A regeneration that consumed its Setup and left the Provider as it was.
+impl<Req, Out> Publication<Req, Out> {
+    /// A Publication that consumed its Setup and published no change.
     pub(crate) const fn failed(
         id: ProviderPublicationId,
-        request: ProviderRegenerationRequest,
+        request: Req,
         diagnostic: PublicationDiagnostic,
         completed_at: UnixNanos,
     ) -> Self {
@@ -284,7 +270,7 @@ impl ProviderRegenerationPublication {
 
     /// Returns the complete request content protected by replay.
     #[must_use]
-    pub const fn request(&self) -> &ProviderRegenerationRequest {
+    pub const fn request(&self) -> &Req {
         &self.request
     }
 
@@ -294,7 +280,7 @@ impl ProviderRegenerationPublication {
         self.result.outcome()
     }
 
-    /// Returns the safe structural diagnostic for a failed replacement.
+    /// Returns a safe structural diagnostic, when publication failed.
     #[must_use]
     pub const fn diagnostic(&self) -> Option<&PublicationDiagnostic> {
         self.result.diagnostic()
@@ -316,14 +302,28 @@ pub enum ProviderPublicationOutcome {
     Failed,
 }
 
-/// Durable terminal result of one synchronous Workspace-owned Provider Publication attempt.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProviderPublication {
-    id: ProviderPublicationId,
-    request: WorkspaceProviderPublicationRequest,
-    result: Recorded<Provider>,
-    completed_at: UnixNanos,
+/// Durable terminal result of one synchronous Provider regeneration attempt.
+pub type ProviderRegenerationPublication = Publication<ProviderRegenerationRequest, ()>;
+
+impl ProviderRegenerationPublication {
+    /// A regeneration that replaced the Provider's catalog, or kept the
+    /// active Generation because the catalog is the same.
+    pub(crate) const fn succeeded(
+        id: ProviderPublicationId,
+        request: ProviderRegenerationRequest,
+        completed_at: UnixNanos,
+    ) -> Self {
+        Self {
+            id,
+            request,
+            result: Recorded::Succeeded(()),
+            completed_at,
+        }
+    }
 }
+
+/// Durable terminal result of one synchronous Workspace-owned Provider Publication attempt.
+pub type ProviderPublication = Publication<WorkspaceProviderPublicationRequest, Provider>;
 
 impl ProviderPublication {
     /// A Publication that created `provider` and its resources atomically.
@@ -341,61 +341,16 @@ impl ProviderPublication {
         }
     }
 
-    /// A Publication that consumed its Setup and created no Provider.
-    pub(crate) const fn failed(
-        id: ProviderPublicationId,
-        request: WorkspaceProviderPublicationRequest,
-        diagnostic: PublicationDiagnostic,
-        completed_at: UnixNanos,
-    ) -> Self {
-        Self {
-            id,
-            request,
-            result: Recorded::Failed(diagnostic),
-            completed_at,
-        }
-    }
-
-    /// Returns the stable terminal Publication identity.
-    #[must_use]
-    pub const fn id(&self) -> &ProviderPublicationId {
-        &self.id
-    }
-
     /// Returns the exact management request identity.
     #[must_use]
     pub const fn request_id(&self) -> &ManagementRequestId {
         self.request.request_id()
     }
 
-    /// Returns the complete content protected by request replay.
-    #[must_use]
-    pub const fn request(&self) -> &WorkspaceProviderPublicationRequest {
-        &self.request
-    }
-
-    /// Returns the terminal outcome.
-    #[must_use]
-    pub const fn outcome(&self) -> ProviderPublicationOutcome {
-        self.result.outcome()
-    }
-
-    /// Returns a safe failure diagnostic, when publication failed.
-    #[must_use]
-    pub const fn diagnostic(&self) -> Option<&PublicationDiagnostic> {
-        self.result.diagnostic()
-    }
-
     /// Returns the atomic creation resources for a successful outcome.
     #[must_use]
     pub const fn published_provider(&self) -> Option<&Provider> {
         self.result.published()
-    }
-
-    /// Returns the terminal commit timestamp.
-    #[must_use]
-    pub const fn completed_at(&self) -> UnixNanos {
-        self.completed_at
     }
 }
 

@@ -11,7 +11,8 @@ use sea_query::{Expr, ExprTrait as _, Iden, Order, Query, SelectStatement};
 use sqlx::FromRow;
 
 use crate::Error;
-use crate::repository::{access_state_from_storage, decode_diagnostics, stored_revision};
+use crate::discovery_repository::CompiledDefinitionRow;
+use crate::repository::{access_state_from_storage, stored_revision};
 use crate::shared_tool::{
     SharedTool, SharedToolDefault, SharedToolDependency, SharedToolId, SharedToolLifecycleAction,
     SharedToolLifecycleEvent, SharedToolLifecycleEventId, SharedToolLifecycleEventKey,
@@ -151,40 +152,21 @@ struct RevisionRow {
     shared_tool_id: String,
     #[sqlx(flatten)]
     summary: RevisionSummaryRow,
-    source: String,
-    declaration: String,
-    declaration_fields_format: String,
-    declaration_fields_status: String,
-    declaration_fields_json: Option<String>,
-    declaration_fields_failure: Option<String>,
-    diagnostics_json: String,
-    diagnostics_truncated: bool,
+    #[sqlx(flatten)]
+    definition: CompiledDefinitionRow,
 }
 
 impl RevisionRow {
     fn decode(self) -> Result<SharedToolRevision, Error> {
         let summary = self.summary.decode()?;
+        let (source, compiled) = self
+            .definition
+            .decode("Shared Tool revision has an invalid source")?;
         Ok(SharedToolRevision {
             shared_tool_id: decode_id(&self.shared_tool_id)?,
-            revision: summary.revision,
-            description: summary.description,
-            source: AuthoredToolSource::parse(&self.source).map_err(|_error| {
-                Error::CorruptData("Shared Tool revision has an invalid source".to_string())
-            })?,
-            declaration: AuthoredToolDeclaration::from_persisted(&self.declaration)?,
-            declaration_field_projection: AuthoredToolDeclarationFieldProjection::from_storage(
-                &self.declaration_fields_format,
-                &self.declaration_fields_status,
-                self.declaration_fields_json.as_deref(),
-                self.declaration_fields_failure.as_deref(),
-            )?,
-            diagnostics: decode_diagnostics(&self.diagnostics_json, self.diagnostics_truncated)?,
-            diagnostics_truncated: self.diagnostics_truncated,
-            content_hash: summary.content_hash,
-            default_access_state: summary.default_access_state,
-            published_by: summary.published_by,
-            origin: summary.origin,
-            published_at: summary.published_at,
+            summary,
+            source,
+            compiled,
         })
     }
 }

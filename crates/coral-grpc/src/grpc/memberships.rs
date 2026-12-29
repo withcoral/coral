@@ -2,8 +2,8 @@ use super::status::invalid;
 use super::workspaces::{RollingPageToken, change, error, mask, role, timestamp, workspace_id};
 use super::{GrpcServices, ResourcePath, management as wire};
 use coral_workspace::{
-    AuthenticatedUser, IfMatch, MemberCursor, MemberOrder, RequestId, ResourceMetadata, UserId,
-    WorkspaceMembership, WorkspaceMembershipQuery, WorkspaceOwnerQuery, WorkspaceRole,
+    AuthenticatedUser, IfMatch, ListQuery, MemberCursor, MemberOrder, RequestId, ResourceMetadata,
+    UserId, WorkspaceMembership, WorkspaceMembershipQuery, WorkspaceOwnerQuery, WorkspaceRole,
     parse_list_query,
 };
 use tonic::{Request, Response, Status};
@@ -136,11 +136,13 @@ impl wire::workspace_membership_service_server::WorkspaceMembershipService for G
             |t| MemberCursor::from_workspace_cursor(order, t),
         )?;
         let query = WorkspaceMembershipQuery {
-            order,
-            after,
-            size,
+            page: ListQuery {
+                order,
+                after,
+                size,
+                query: text_query,
+            },
             role: role_filter,
-            query: text_query,
         };
         let page = self
             .workspaces

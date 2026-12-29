@@ -26,15 +26,18 @@ use std::fmt;
 use std::sync::Arc;
 
 use axum::Router;
-use coral_auth::DirectoryIdentifierKind;
-use coral_credentials::{BearerToken, BearerTokenError};
+pub use coral_auth::{
+    DirectoryIdentifierKind, DirectoryIdentifierKind as DirectoryLinkAttribute,
+    DirectorySignInTarget, DirectorySignInTarget as ProvisioningSignInTarget,
+};
+pub use coral_credentials::{
+    BearerTokenVerifier as ProvisioningCredentials,
+    BearerTokenVerifierError as ProvisioningTokenError,
+};
 use coral_db::{Clock, Database, UnixNanos};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use sha2::{Digest as _, Sha256};
-use subtle::ConstantTimeEq as _;
 use url::Url;
-use zeroize::Zeroizing;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
@@ -105,165 +108,43 @@ const fn is_token(value: &str, max_len: usize) -> bool {
     true
 }
 
-/// The Directory attribute compared against an Identity Provider sign-in
-/// identifier when linking a Directory-provisioned person and a sign-in
-/// (ADR 0049).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum DirectoryLinkAttribute {
-    /// The Directory's `externalId` (`directory_external_id`).
-    ExternalId,
-    /// The Directory's `userName` (`directory_user_name`).
-    UserName,
-}
-
-impl DirectoryLinkAttribute {
-    /// Parses a `link_by` configuration value (`"external_id"` or `"user_name"`).
-    #[must_use]
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "external_id" => Some(Self::ExternalId),
-            "user_name" => Some(Self::UserName),
-            _ => None,
-        }
-    }
-
-    /// The attribute name as `[auth.provisioning] link_by` writes it.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::ExternalId => "external_id",
-            Self::UserName => "user_name",
-        }
-    }
-
-    /// Converts this link attribute into the corresponding
-    /// [`DirectoryIdentifierKind`].
-    #[must_use]
-    pub const fn into_directory_identifier_kind(self) -> DirectoryIdentifierKind {
-        match self {
-            Self::ExternalId => DirectoryIdentifierKind::ExternalId,
-            Self::UserName => DirectoryIdentifierKind::UserName,
-        }
+/// Parses a `[auth.provisioning] link_by` configuration value
+/// (`"external_id"` or `"user_name"`).
+#[must_use]
+pub fn parse_link_attribute(value: &str) -> Option<DirectoryIdentifierKind> {
+    match value {
+        "external_id" => Some(DirectoryIdentifierKind::ExternalId),
+        "user_name" => Some(DirectoryIdentifierKind::UserName),
+        _ => None,
     }
 }
 
-impl From<DirectoryLinkAttribute> for DirectoryIdentifierKind {
-    fn from(attribute: DirectoryLinkAttribute) -> Self {
-        attribute.into_directory_identifier_kind()
+/// The attribute name as `[auth.provisioning] link_by` writes it.
+#[must_use]
+pub const fn link_attribute_as_str(attribute: DirectoryIdentifierKind) -> &'static str {
+    match attribute {
+        DirectoryIdentifierKind::ExternalId => "external_id",
+        DirectoryIdentifierKind::UserName => "user_name",
     }
 }
 
-impl<'de> Deserialize<'de> for DirectoryLinkAttribute {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        // Discard serde's type error because it quotes non-string values.
-        let Ok(value) = String::deserialize(deserializer) else {
-            return Err(serde::de::Error::custom(
-                "must be `external_id` or `user_name`",
-            ));
-        };
-        Self::parse(&value)
-            .ok_or_else(|| serde::de::Error::custom("must be `external_id` or `user_name`"))
-    }
-}
-
-/// Why a bearer token supplied via `[auth.provisioning] token_env` was refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum ProvisioningTokenError {
-    /// No bearer tokens were supplied.
-    #[error("requires at least one bearer token")]
-    Missing,
-    /// More than two bearer tokens were supplied.
-    #[error("accepts at most two bearer tokens")]
-    TooMany,
-    /// Invalid bearer token format or length.
-    #[error("{0}")]
-    Invalid(BearerTokenError),
-}
-
-/// SHA-256 verifiers for the bearer tokens configured on `[auth.provisioning]`.
+/// Deserializes a `[auth.provisioning] link_by` value without echoing rejected
+/// values in serde error messages.
 ///
-/// Raw token values are zeroized immediately after hashing and never retained.
-#[derive(Clone)]
-pub struct ProvisioningCredentials {
-    verifiers: Arc<Vec<[u8; 32]>>,
-}
-
-impl fmt::Debug for ProvisioningCredentials {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ProvisioningCredentials")
-            .field("tokens", &self.verifiers.len())
-            .finish()
-    }
-}
-
-impl ProvisioningCredentials {
-    /// Maximum number of bearer tokens admitted concurrently (one active, or
-    /// two during rotation).
-    pub const MAX_TOKENS: usize = 2;
-
-    /// Validates one or two bearer tokens and stores only their SHA-256
-    /// verifiers. Raw token bytes are dropped and zeroized immediately.
-    ///
-    /// # Errors
-    /// Returns `(index, reason)` when zero tokens, more than two tokens, or an
-    /// invalid token is supplied, without repeating any token characters.
-    pub fn from_tokens(
-        tokens: impl IntoIterator<Item = Zeroizing<String>>,
-    ) -> Result<Self, (usize, ProvisioningTokenError)> {
-        let mut verifiers = Vec::new();
-        for (index, raw) in tokens.into_iter().enumerate() {
-            if index >= Self::MAX_TOKENS {
-                return Err((index, ProvisioningTokenError::TooMany));
-            }
-            let token = BearerToken::new(raw)
-                .map_err(|error| (index, ProvisioningTokenError::Invalid(error)))?;
-            let digest: [u8; 32] = Sha256::digest(token.expose().as_bytes()).into();
-            verifiers.push(digest);
-        }
-        if verifiers.is_empty() {
-            return Err((0, ProvisioningTokenError::Missing));
-        }
-        Ok(Self {
-            verifiers: Arc::new(verifiers),
-        })
-    }
-
-    /// Number of configured bearer tokens (`1`, or `2` during secret rotation).
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.verifiers.len()
-    }
-
-    /// Whether no bearer tokens are configured (always `false` for constructed
-    /// credentials).
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.verifiers.is_empty()
-    }
-
-    /// Constant-time verification of an incoming `Authorization` header value
-    /// against `"Bearer <token>"`.
-    #[must_use]
-    pub fn admits(&self, authorization: Option<&str>) -> bool {
-        if self.verifiers.is_empty() {
-            return false;
-        }
-        let Some((scheme, token)) = authorization.and_then(|value| value.split_once(' ')) else {
-            return false;
-        };
-        if !scheme.eq_ignore_ascii_case("Bearer")
-            || token.is_empty()
-            || token.len() > BearerToken::MAX_LEN
-        {
-            return false;
-        }
-        let presented: [u8; 32] = Sha256::digest(token.as_bytes()).into();
-        let mut matched = subtle::Choice::from(0);
-        for verifier in self.verifiers.iter() {
-            matched |= presented.ct_eq(verifier);
-        }
-        bool::from(matched)
-    }
+/// # Errors
+/// Returns a static serde error when the value is neither `"external_id"` nor
+/// `"user_name"`.
+pub fn deserialize_link_attribute<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<DirectoryIdentifierKind, D::Error> {
+    // Discard serde's type error because it quotes non-string values.
+    let Ok(value) = String::deserialize(deserializer) else {
+        return Err(serde::de::Error::custom(
+            "must be `external_id` or `user_name`",
+        ));
+    };
+    parse_link_attribute(&value)
+        .ok_or_else(|| serde::de::Error::custom("must be `external_id` or `user_name`"))
 }
 
 /// Why one setting of a provisioning mode is unusable: the field below
@@ -387,19 +268,6 @@ impl ProvisioningSettings {
     }
 }
 
-/// Target sign-in identifier channel matched when inbound Directory
-/// provisioning adopts an existing Identity Provider User (ADR 0049).
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum ProvisioningSignInTarget {
-    /// OIDC `sub` bound to the deployment's configured OIDC issuer URL.
-    OidcSubject {
-        /// Configured OIDC issuer URL that owns the sign-in channel.
-        issuer: String,
-    },
-    /// Non-Subject `NameID` sign-in identifier.
-    NameId,
-}
-
 /// What core gives a provisioning mode factory beside its remaining settings.
 #[derive(Clone)]
 pub struct ProvisioningEnvironment {
@@ -409,10 +277,10 @@ pub struct ProvisioningEnvironment {
     pub credentials: ProvisioningCredentials,
     /// Directory attribute mapped to Identity Provider sign-in identifiers, or
     /// `None` under Built-in Sign-in.
-    pub link_by: Option<DirectoryLinkAttribute>,
+    pub link_by: Option<DirectoryIdentifierKind>,
     /// Active Identity Provider sign-in identifier channel for cross-channel
     /// adoption, or `None` under Built-in Sign-in.
-    pub sign_in_target: Option<ProvisioningSignInTarget>,
+    pub sign_in_target: Option<DirectorySignInTarget>,
     /// Whether Organization Owners may still send invitations while this
     /// provisioning mode is configured.
     pub allow_owner_invitations: bool,

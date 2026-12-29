@@ -86,8 +86,9 @@ pub use credentials::{change_web_session_password, consume_credential_link};
 pub use directory_provisioning::{
     DirectoryIdentifierKind, DirectoryLinkMapping, DirectoryProvisioningError,
     DirectoryProvisioningWorkflow, DirectoryRequestContext, DirectorySignInTarget,
-    DirectoryUserFilter, DirectoryUserInput, DirectoryUserList, DirectoryUserPatch,
-    DirectoryUserRecord, DirectoryUserUpdate, MAX_DIRECTORY_LIST_COUNT, OptionalFieldPatch,
+    DirectoryUserAttributes, DirectoryUserFilter, DirectoryUserInput, DirectoryUserList,
+    DirectoryUserPatch, DirectoryUserRecord, DirectoryUserUpdate, MAX_DIRECTORY_LIST_COUNT,
+    OptionalFieldPatch,
 };
 pub use logins::LoginWorkflow;
 pub use people_directory::{

@@ -21,7 +21,7 @@ enum ProviderRecords {
 }
 
 #[derive(Debug, FromRow)]
-struct ProviderAccessRow {
+pub(crate) struct ProviderAccessRow {
     id: String,
     workspace_id: String,
     namespace: String,
@@ -30,7 +30,7 @@ struct ProviderAccessRow {
 }
 
 impl ProviderAccessRow {
-    fn decode(self) -> Result<ProviderAccess, Error> {
+    pub(crate) fn decode(self) -> Result<ProviderAccess, Error> {
         let id = ProviderId::parse(&self.id)
             .map_err(|_error| Error::CorruptData("Provider has invalid identity".to_string()))?;
         let workspace_id = WorkspaceId::parse(&self.workspace_id).map_err(|_error| {

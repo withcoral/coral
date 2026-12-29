@@ -357,3 +357,36 @@ fn admission_decodes_only_open_or_invited() {
         assert!(!error.to_string().contains(SECRET));
     }
 }
+
+/// The test mode's `same_site` setting decodes directly into [`SameSite`]
+/// without repeating rejected values.
+#[test]
+fn test_mode_same_site_decodes_without_repeating_values() {
+    for (extra, expected) in [
+        ("", SameSite::Lax),
+        ("same_site = 'lax'", SameSite::Lax),
+        ("same_site = 'none'", SameSite::None),
+    ] {
+        let mode = super::testing::mode(&format!(
+            "sign_in_url = 'https://idp.example.test/start'\n{extra}"
+        ));
+        assert_eq!(mode.same_site(), expected, "{extra}");
+    }
+    for (bad, reason) in [
+        (
+            format!("sign_in_url = 'https://idp.example.test/'\nsame_site = '{SECRET}'"),
+            "must be `lax` or `none`",
+        ),
+        (
+            "sign_in_url = 'https://idp.example.test/'\nsame_site = 7".to_owned(),
+            "unsupported value",
+        ),
+    ] {
+        let (built, environment) = settings(&bad);
+        let Err(error) = TestModeFactory.build(&built, &environment) else {
+            panic!("{bad}: expected a refusal");
+        };
+        assert_eq!((error.field(), error.reason()), ("same_site", reason));
+        assert!(!error.to_string().contains(SECRET));
+    }
+}

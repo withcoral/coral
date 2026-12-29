@@ -346,12 +346,12 @@ async fn walk_org_members_query(
         match page.next_after {
             Some(cursor) => {
                 let parsed = coral_workspace::MemberCursor::from_organization_cursor(
-                    query.order,
+                    query.page.order,
                     &cursor.to_cursor(),
                 )
                 .expect("cursor parses");
                 assert_eq!(parsed, cursor);
-                query.after = Some(parsed);
+                query.page.after = Some(parsed);
             }
             None => break,
         }
@@ -373,14 +373,16 @@ async fn walk_org_members(
         owner,
         invite_mode,
         coral_workspace::OrganizationMembershipQuery {
+            page: coral_workspace::ListQuery {
+                order,
+                after: None,
+                size: coral_db::PageSize::new(2).unwrap(),
+                query: query.map(str::to_owned),
+            },
             active_directory_emails: HashSet::new(),
             can_resend_invitation: false,
-            order,
-            after: None,
-            size: coral_db::PageSize::new(2).unwrap(),
             role,
             state,
-            query: query.map(str::to_owned),
         },
     )
     .await
@@ -576,22 +578,24 @@ async fn organization_memberships_query_sorts_and_pages_across_orders() {
 #[tokio::test]
 async fn accepted_invitation_is_active_before_first_sign_in() {
     use coral_workspace::{
-        InviteMode, MemberOrder, OrganizationMemberState, OrganizationMembershipQuery,
+        InviteMode, ListQuery, MemberOrder, OrganizationMemberState, OrganizationMembershipQuery,
     };
     let f = org_member_query_fixture().await;
     let mut query = OrganizationMembershipQuery {
+        page: ListQuery {
+            order: MemberOrder::StateAsc,
+            after: None,
+            size: coral_db::PageSize::new(1).unwrap(),
+            query: None,
+        },
         active_directory_emails: [
             "brad@withcoral.com".to_owned(),
             "ludo@withcoral.com".to_owned(),
         ]
         .into(),
         can_resend_invitation: true,
-        order: MemberOrder::StateAsc,
-        after: None,
-        size: coral_db::PageSize::new(1).unwrap(),
         role: None,
         state: None,
-        query: None,
     };
     let mut rows = Vec::new();
     loop {
@@ -612,8 +616,8 @@ async fn accepted_invitation_is_active_before_first_sign_in() {
             }
             rows.push(item.membership.user_id().clone());
         }
-        query.after = page.next_after;
-        if query.after.is_none() {
+        query.page.after = page.next_after;
+        if query.page.after.is_none() {
             break;
         }
         assert!(rows.len() <= 5, "cursor repeated a member");
@@ -628,7 +632,7 @@ async fn accepted_invitation_is_active_before_first_sign_in() {
     query
         .active_directory_emails
         .extend((0..33_000).map(|id| format!("member{id}@example.test")));
-    query.size = coral_db::PageSize::new(10).unwrap();
+    query.page.size = coral_db::PageSize::new(10).unwrap();
     for (state, expect_brad) in [
         (OrganizationMemberState::Enabled, true),
         (OrganizationMemberState::Invited, false),
@@ -668,14 +672,16 @@ async fn walk_state_filter(
         owner,
         invite_mode,
         coral_workspace::OrganizationMembershipQuery {
+            page: coral_workspace::ListQuery {
+                order,
+                after: None,
+                size: coral_db::PageSize::new(2).unwrap(),
+                query: None,
+            },
             active_directory_emails: HashSet::new(),
             can_resend_invitation,
-            order,
-            after: None,
-            size: coral_db::PageSize::new(2).unwrap(),
             role: None,
             state: Some(state),
-            query: None,
         },
     )
     .await
@@ -754,14 +760,16 @@ async fn organization_memberships_query_filters_and_rejects_mismatched_cursors()
                 Mode::CredentialLink,
                 true,
                 &OrganizationMembershipQuery {
+                    page: coral_workspace::ListQuery {
+                        order: MemberOrder::NameAsc,
+                        after: Some(MemberCursor::UserId(f.owner_id)),
+                        size: coral_db::PageSize::new(2).unwrap(),
+                        query: None,
+                    },
                     active_directory_emails: HashSet::new(),
                     can_resend_invitation: false,
-                    order: MemberOrder::NameAsc,
-                    after: Some(MemberCursor::UserId(f.owner_id)),
-                    size: coral_db::PageSize::new(2).unwrap(),
                     role: None,
                     state: None,
-                    query: None,
                 },
             )
             .await,
@@ -1390,14 +1398,16 @@ async fn organization_member_capability_hydration_and_built_in_none_state_filter
     coral_test_support::set_upstream_disabled(&db, &dir_off, true).await;
 
     let mut q = Query {
+        page: coral_workspace::ListQuery {
+            order: MemberOrder::StateAsc,
+            after: None,
+            size: coral_db::PageSize::new(20).unwrap(),
+            query: None,
+        },
         active_directory_emails: HashSet::new(),
         can_resend_invitation: false,
-        order: MemberOrder::StateAsc,
-        after: None,
-        size: coral_db::PageSize::new(20).unwrap(),
         role: None,
         state: None,
-        query: None,
     };
     let page = cfg
         .list_organization_memberships_query(&owner, InviteMode::None, true, &q)

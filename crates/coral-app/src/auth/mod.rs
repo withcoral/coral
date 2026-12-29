@@ -1,6 +1,7 @@
 mod authorization_server;
 mod built_in_mode;
 mod config;
+mod credential_notice;
 mod error;
 mod id_token;
 mod oidc_mode;

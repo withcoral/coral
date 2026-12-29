@@ -310,11 +310,7 @@ impl AttemptState {
 
 /// One Generation's row in `search_index_states`.
 pub(super) struct GenerationState<'a> {
-    pub(super) workspace_id: &'a WorkspaceId,
-    pub(super) provider_id: &'a ProviderId,
-    pub(super) generation_id: &'a ProviderGenerationId,
-    /// The Provider display name the attempt indexed.
-    pub(super) display_name: &'a str,
+    pub(super) generation: super::tools::AttemptedGeneration<'a>,
     pub(super) attempted_at: UnixNanos,
     pub(super) state: AttemptState,
 }
@@ -522,12 +518,12 @@ pub(super) async fn write_generation_state(
                 ]))
                 .values_panic(
                     [
-                        state.workspace_id.to_string().into(),
-                        state.generation_id.to_string().into(),
+                        state.generation.workspace_id().to_string().into(),
+                        state.generation.generation_id().to_string().into(),
                         TOOL.into(),
-                        state.provider_id.to_string().into(),
-                        state.generation_id.to_string().into(),
-                        state.display_name.into(),
+                        state.generation.provider_id().to_string().into(),
+                        state.generation.generation_id().to_string().into(),
+                        state.generation.display_name().into(),
                         name.into(),
                         state.attempted_at.into(),
                         error.into(),
@@ -1392,10 +1388,10 @@ pub(super) async fn delete_generation_in_workspace(
 }
 
 /// One Authored Tool in its Workspace.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(super) struct WorkspaceAuthoredTool {
-    pub(super) workspace_id: WorkspaceId,
-    pub(super) id: AuthoredToolId,
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct WorkspaceAuthoredTool {
+    pub(crate) workspace_id: WorkspaceId,
+    pub(crate) id: AuthoredToolId,
 }
 
 /// One Authored Tool's row, as a reconcile pass compares it.

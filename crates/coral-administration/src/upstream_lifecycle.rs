@@ -327,10 +327,7 @@ impl UpstreamLifecycleWorkflow {
 }
 
 #[derive(Clone, Copy)]
-struct ValidatedTarget<'a> {
-    identity: Option<UpstreamIdentity<'a>>,
-    email: Option<&'a str>,
-}
+struct ValidatedTarget<'a>(LifecycleTarget<'a>);
 
 fn validate_target(target: LifecycleTarget<'_>) -> Result<ValidatedTarget<'_>, LifecycleError> {
     let identity = match target.identity {
@@ -351,7 +348,7 @@ fn validate_target(target: LifecycleTarget<'_>) -> Result<ValidatedTarget<'_>, L
             "supply an upstream identifier or an email",
         ));
     }
-    Ok(ValidatedTarget { identity, email })
+    Ok(ValidatedTarget(LifecycleTarget { identity, email }))
 }
 
 fn validate_non_empty<'a>(
@@ -406,7 +403,7 @@ struct ResolvedSyncTarget {
 
 async fn resolve_sync_target(
     tx: &mut Transaction<'_>,
-    target: ValidatedTarget<'_>,
+    ValidatedTarget(target): ValidatedTarget<'_>,
     occurred_at: UnixNanos,
 ) -> Result<Option<ResolvedSyncTarget>, LifecycleError> {
     if let Some(identity) = target.identity {
@@ -444,7 +441,7 @@ async fn resolve_sync_target(
 
 async fn resolve_or_create_owner_target(
     tx: &mut Transaction<'_>,
-    target: ValidatedTarget<'_>,
+    ValidatedTarget(target): ValidatedTarget<'_>,
     display_name: Option<&str>,
     occurred_at: UnixNanos,
 ) -> Result<UserId, LifecycleError> {

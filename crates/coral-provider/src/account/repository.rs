@@ -17,8 +17,8 @@ use super::state::{
     PendingAuthorizationFlow, RefreshLease, TerminatedAuthorization,
 };
 use super::{
-    AuthorizationId, AuthorizationState, ConnectionRequestId, ConnectionState, CredentialEvidence,
-    CredentialSelection, ProviderAccountId,
+    AuthorizationId, AuthorizationState, ConnectionRequest, ConnectionRequestId, ConnectionState,
+    CredentialEvidence, CredentialSelection, ProviderAccountId,
 };
 use super::{AuthorizationReplay, AuthorizationRequest};
 use crate::access::ProviderAccess;
@@ -28,36 +28,28 @@ use coral_db::{Transaction, UnixNanos};
 use coral_workspace::{Principal, PrincipalKind, UserId, WorkspaceId};
 use sea_query::{Expr, ExprTrait as _, Iden, OnConflict, Query};
 
-impl TryFrom<String> for AuthorizationState {
-    type Error = Error;
-    fn try_from(value: String) -> Result<Self, Error> {
-        Self::parse(&value)
+const fn authorization_state_storage(state: AuthorizationState) -> &'static str {
+    match state {
+        AuthorizationState::Pending => "pending",
+        AuthorizationState::Exchanging => "exchanging",
+        AuthorizationState::Succeeded => "succeeded",
+        AuthorizationState::Failed => "failed",
+        AuthorizationState::Canceled => "canceled",
+        AuthorizationState::Expired => "expired",
     }
 }
 
-impl AuthorizationState {
-    const fn as_storage_str(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Exchanging => "exchanging",
-            Self::Succeeded => "succeeded",
-            Self::Failed => "failed",
-            Self::Canceled => "canceled",
-            Self::Expired => "expired",
-        }
-    }
-    fn parse(value: &str) -> Result<Self, Error> {
-        match value {
-            "pending" => Ok(Self::Pending),
-            "exchanging" => Ok(Self::Exchanging),
-            "succeeded" => Ok(Self::Succeeded),
-            "failed" => Ok(Self::Failed),
-            "canceled" => Ok(Self::Canceled),
-            "expired" => Ok(Self::Expired),
-            _ => Err(Error::CorruptData(
-                "stored authorization state is not known".into(),
-            )),
-        }
+fn parse_authorization_state(value: &str) -> Result<AuthorizationState, Error> {
+    match value {
+        "pending" => Ok(AuthorizationState::Pending),
+        "exchanging" => Ok(AuthorizationState::Exchanging),
+        "succeeded" => Ok(AuthorizationState::Succeeded),
+        "failed" => Ok(AuthorizationState::Failed),
+        "canceled" => Ok(AuthorizationState::Canceled),
+        "expired" => Ok(AuthorizationState::Expired),
+        _ => Err(Error::CorruptData(
+            "stored authorization state is not known".into(),
+        )),
     }
 }
 
@@ -737,7 +729,7 @@ pub(super) async fn insert_authorization(
                 Expr::val(Some(ToString::to_string(owner))),
                 Expr::val(row.provider_id.to_string()),
                 Expr::val(row.actor_user_id.to_string()),
-                Expr::val(AuthorizationState::Pending.as_storage_str()),
+                Expr::val(authorization_state_storage(AuthorizationState::Pending)),
                 Expr::val(row.contract.to_storage()?),
                 Expr::val(authorization_url),
                 Expr::val(private_flow),
@@ -797,11 +789,11 @@ pub(super) async fn insert_account(
                 Expr::val(context.occurred_at()),
                 Expr::val(context.actor().user_id().as_str()),
                 Expr::val(account.contract.to_storage()?),
-                Expr::val(account.ciphertext),
-                Expr::val(account.secret_references),
+                Expr::val(account.material.ciphertext.as_str()),
+                Expr::val(account.material.secret_references.as_deref()),
                 Expr::val(account.granted_scope),
                 Expr::val(account.automatic_refresh.map(i64::from)),
-                Expr::val(account.token_expires_at),
+                Expr::val(account.material.token_expires_at),
                 Expr::val(user.map(UserId::as_str)),
                 Expr::val(agent.map(ToString::to_string)),
             ])
@@ -829,7 +821,7 @@ pub(super) async fn succeed_authorization(
                 ),
                 (
                     ProviderAccountAuthorizations::State,
-                    Expr::val(AuthorizationState::Succeeded.as_storage_str()),
+                    Expr::val(authorization_state_storage(AuthorizationState::Succeeded)),
                 ),
                 (
                     ProviderAccountAuthorizations::GrantedScope,
@@ -865,7 +857,7 @@ pub(super) async fn end_authorization(
             .values([
                 (
                     ProviderAccountAuthorizations::State,
-                    Expr::val(outcome.as_state().as_storage_str()),
+                    Expr::val(authorization_state_storage(outcome.as_state())),
                 ),
                 (
                     ProviderAccountAuthorizations::FailureCode,
@@ -894,7 +886,7 @@ pub(super) async fn start_exchange(
             .table(ProviderAccountAuthorizations::Table)
             .value(
                 ProviderAccountAuthorizations::State,
-                AuthorizationState::Exchanging.as_storage_str(),
+                authorization_state_storage(AuthorizationState::Exchanging),
             )
             .and_where(scope(owner, ProviderAccountAuthorizations::WorkspaceId))
             .and_where(Expr::col(ProviderAccountAuthorizations::Id).eq(id.to_string()))
@@ -1064,15 +1056,15 @@ pub(super) async fn connect_account(
                     ),
                     (
                         ProviderAccounts::EncryptedCredentials,
-                        Expr::val(authorized.ciphertext),
+                        Expr::val(authorized.material.ciphertext.as_str()),
                     ),
                     (
                         ProviderAccounts::SecretReferences,
-                        Expr::val(authorized.secret_references),
+                        Expr::val(authorized.material.secret_references.as_deref()),
                     ),
                     (
                         ProviderAccounts::TokenExpiresAtUnixNanos,
-                        Expr::val(authorized.token_expires_at),
+                        Expr::val(authorized.material.token_expires_at),
                     ),
                     (ProviderAccounts::RequiresAuthorization, Expr::val(0_i64)),
                     (
@@ -1346,7 +1338,7 @@ pub(super) async fn end_connection(
                     Expr::col(AccountConnectionRequests::WorkspaceId).eq(workspace.to_string()),
                 )
                 .and_where(Expr::col(AccountConnectionRequests::UserId).eq(user.as_str()))
-                .and_where(Expr::col(AccountConnectionRequests::Id).eq(row.id.to_string()))
+                .and_where(Expr::col(AccountConnectionRequests::Id).eq(row.request.id.to_string()))
                 .and_where(
                     Expr::col(AccountConnectionRequests::State)
                         .eq(ConnectionState::Pending.storage()),
@@ -1583,7 +1575,7 @@ impl AuthorizationRow {
         let intent = self.intent.decode(&actor_user_id)?;
         let id = stored(AuthorizationId::parse(&self.id), "authorization id")?;
         let provider_id = stored(ProviderId::parse(&self.provider_id), "Provider id")?;
-        let state = AuthorizationState::parse(&self.state)?;
+        let state = parse_authorization_state(&self.state)?;
         let contract = stored(
             ProviderCredentialContract::from_storage(&self.contract),
             "credential contract",
@@ -1803,12 +1795,16 @@ struct ConnectionRow {
 impl ConnectionRow {
     fn decode(self) -> Result<LoadedConnection, Error> {
         Ok(LoadedConnection {
-            id: stored(
-                ConnectionRequestId::parse(&self.id),
-                "connection request id",
-            )?,
+            request: ConnectionRequest {
+                id: stored(
+                    ConnectionRequestId::parse(&self.id),
+                    "connection request id",
+                )?,
+                provider_id: stored(ProviderId::parse(&self.provider_id), "Provider id")?,
+                state: ConnectionState::try_from(self.state)?,
+                expires_at: self.expires_at_unix_nanos,
+            },
             provider_account_setting_version: self.provider_account_setting_version,
-            provider_id: stored(ProviderId::parse(&self.provider_id), "Provider id")?,
             contract: stored(
                 ProviderCredentialContract::from_storage(&self.contract),
                 "credential contract",
@@ -1819,8 +1815,6 @@ impl ConnectionRow {
             )?,
             account_authorization_version: self.account_authorization_version,
             resolved_account_authorization_version: self.resolved_account_authorization_version,
-            state: ConnectionState::try_from(self.state)?,
-            expires_at: self.expires_at_unix_nanos,
         })
     }
 }

@@ -6,8 +6,9 @@ use serde_json::{Map, Value};
 use crate::mcp::projection::{fallback_typescript, project_mcp_typescript, typescript_names};
 use crate::paths::assign_tool_paths;
 use crate::schema::{SchemaGraphAccumulator, canonicalize};
+use crate::types::ToolBuild;
 use crate::{
-    CatalogDiagnostic, MaterializationOutcome, MaterializedTool, McpDiscoverySnapshot,
+    CatalogDiagnostic, ExecutionBinding, MaterializationOutcome, McpDiscoverySnapshot,
     McpExecutionBinding, McpInvocationMethod, McpTaskSupport, McpToolAnnotations, McpTransport,
     PreparedProviderCatalog, SchemaId, SchemaSemantics, ToolHints, ToolKey, ToolPathAssignment,
     ToolPresentation,
@@ -182,59 +183,28 @@ fn build_mcp(
             .binding
             .set_credential_contract(credential_contract.clone());
         let reads_resource = build.binding.invocation_method() == McpInvocationMethod::ReadResource;
-        let (declaration, type_references) = match project_mcp_typescript(
+        let projection = project_mcp_typescript(
             &build.input_schema,
-            build.output_schema.as_ref(),
+            build.binding.output_schema(),
             reads_resource,
             &schema_graph,
             &type_names,
             &mut shared_types,
-        ) {
-            Ok(projection) => {
-                build.diagnostics.extend(projection.diagnostics);
-                (projection.declaration, projection.type_references)
-            }
-            Err(diagnostic) => {
-                build.diagnostics.push(diagnostic);
-                (fallback_typescript(), Vec::new())
-            }
-        };
-        if let Some(diagnostic) = crate::types::tool_description_too_large(
-            &build.relative_path,
+        );
+        materialized.push(build.finish(
             &display_name,
-            &declaration,
-            &build.presentation,
-        ) {
-            build.diagnostics.push(diagnostic);
-        }
-        let binding_json = build.binding.to_storage_json().map_err(|_error| {
-            diagnostic(
-                "invalid_execution_binding",
-                "an MCP Execution Binding cannot be encoded",
-            )
-        })?;
-        let diagnostics_json = serde_json::to_string(&build.diagnostics).map_err(|_error| {
-            diagnostic(
-                "invalid_tool_diagnostic",
-                "a Tool diagnostic cannot be encoded safely",
-            )
-        })?;
-        materialized.push(MaterializedTool::new(
-            build.key,
-            build.relative_path,
-            build.summary,
-            build.presentation,
-            build.hints,
-            crate::ExecutionBinding::Mcp(build.binding),
-            binding_json,
-            build.input_schema,
-            build.input_schema_json,
-            build.output_schema_json,
-            declaration,
-            type_references,
-            build.diagnostics,
-            diagnostics_json,
-        ));
+            projection,
+            fallback_typescript,
+            |binding| {
+                binding.to_storage_json().map_err(|_error| {
+                    diagnostic(
+                        "invalid_execution_binding",
+                        "an MCP Execution Binding cannot be encoded",
+                    )
+                })
+            },
+            ExecutionBinding::Mcp,
+        )?);
     }
     let catalog = PreparedProviderCatalog::new(
         display_name,
@@ -472,20 +442,6 @@ struct McpToolDraft {
     definition: Value,
 }
 
-struct McpToolBuild {
-    key: ToolKey,
-    relative_path: String,
-    summary: String,
-    presentation: ToolPresentation,
-    hints: ToolHints,
-    binding: McpExecutionBinding,
-    input_schema: SchemaId,
-    output_schema: Option<SchemaId>,
-    input_schema_json: String,
-    output_schema_json: String,
-    diagnostics: Vec<CatalogDiagnostic>,
-}
-
 fn materialize_tool(
     protocol_version: &str,
     transport: McpTransport,
@@ -494,7 +450,7 @@ fn materialize_tool(
     draft: McpToolDraft,
     relative_path: String,
     schemas: &mut SchemaGraphAccumulator,
-) -> Result<McpToolBuild, CatalogDiagnostic> {
+) -> Result<ToolBuild<McpExecutionBinding>, CatalogDiagnostic> {
     let object = draft.definition.as_object().ok_or_else(invalid_snapshot)?;
     let mut diagnostics = Vec::new();
     let summary = tool_summary(object, draft.key.as_str(), &mut diagnostics);
@@ -550,7 +506,7 @@ fn materialize_tool(
         server_task_capability.cloned(),
         task_support,
     );
-    Ok(McpToolBuild {
+    Ok(ToolBuild {
         key: draft.key,
         relative_path,
         summary,
@@ -558,7 +514,6 @@ fn materialize_tool(
         hints,
         binding,
         input_schema,
-        output_schema,
         input_schema_json,
         output_schema_json,
         diagnostics,
@@ -571,7 +526,7 @@ fn materialize_resource_read(
     server_url: &str,
     server_task_capability: Option<&Value>,
     schemas: &mut SchemaGraphAccumulator,
-) -> Result<McpToolBuild, CatalogDiagnostic> {
+) -> Result<ToolBuild<McpExecutionBinding>, CatalogDiagnostic> {
     let key = ToolKey::parse(RESOURCE_READ_KEY).map_err(|_error| invalid_tool_index())?;
     let input = serde_json::json!({
         "type": "object",
@@ -604,7 +559,7 @@ fn materialize_resource_read(
         server_task_capability.cloned(),
         None,
     );
-    Ok(McpToolBuild {
+    Ok(ToolBuild {
         key,
         relative_path: RESOURCE_READ_PATH.to_string(),
         summary: "Read one opaque Provider-bound MCP resource reference".to_string(),
@@ -619,7 +574,6 @@ fn materialize_resource_read(
         hints: ToolHints::new(Some(true), None, None, None),
         binding,
         input_schema,
-        output_schema: None,
         input_schema_json,
         output_schema_json: "null".to_string(),
         diagnostics: Vec::new(),

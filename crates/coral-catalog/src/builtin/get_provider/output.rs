@@ -9,10 +9,10 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::Serialize;
 
+use super::super::provider_input::{ClientAuthentication, Pkce, ScopeFormat};
 use crate::{
-    AuthenticationConfiguration, CredentialField, CredentialSource, HeaderBinding,
-    OAuthClientAuthenticationMethod, OAuthClientBootstrap, OAuthClientPolicy, OAuthPkcePolicy,
-    OAuthScopeFormat, ServerSelection,
+    AuthenticationConfiguration, CredentialSource, HeaderBinding, OAuthClientBootstrap,
+    OAuthClientPolicy,
 };
 
 /// What a credential part or header names.
@@ -53,61 +53,6 @@ pub enum ProviderSourceOutput {
     },
 }
 
-/// One server choice.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-#[schemars(
-    rename = "ConfiguredServerSelection",
-    deny_unknown_fields,
-    description = ""
-)]
-pub(super) enum ServerOutput {
-    Declared {
-        #[schemars(description = "A server URL template the source declares.")]
-        url: String,
-        variables: BTreeMap<String, String>,
-    },
-    Custom {
-        #[schemars(description = "An absolute HTTP or HTTPS base URL.")]
-        url: String,
-    },
-}
-
-impl From<ServerSelection> for ServerOutput {
-    fn from(server: ServerSelection) -> Self {
-        match server {
-            ServerSelection::Declared { url, variables } => Self::Declared { url, variables },
-            ServerSelection::Custom { url } => Self::Custom { url },
-        }
-    }
-}
-
-/// How a person is asked for one value when they sign in.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
-#[schemars(
-    rename = "ConfiguredCredentialField",
-    deny_unknown_fields,
-    description = ""
-)]
-pub(super) struct CredentialFieldOutput {
-    #[schemars(description = "The name of the box the person fills in.")]
-    label: String,
-    #[schemars(description = "Help text; empty for none.")]
-    description: String,
-    #[schemars(description = "Masks the value while it is typed.")]
-    sensitive: bool,
-}
-
-impl From<CredentialField> for CredentialFieldOutput {
-    fn from(field: CredentialField) -> Self {
-        Self {
-            label: field.label,
-            description: field.description,
-            sensitive: field.sensitive,
-        }
-    }
-}
-
 /// The authentication method and its non-secret settings. MCP issuer and
 /// resource come from discovery, so a Program reads them but never writes
 /// them.
@@ -138,7 +83,7 @@ pub(super) enum AuthenticationOutput {
         device_authorization_url: String,
         token_url: String,
         scopes: Vec<String>,
-        scope_format: ScopeFormatOutput,
+        scope_format: ScopeFormat,
         #[serde(skip_serializing_if = "Option::is_none")]
         #[schemars(with = "String", description = ISSUER_DESCRIPTION)]
         issuer: Option<String>,
@@ -153,7 +98,7 @@ pub(super) enum AuthenticationOutput {
         authorization_url: String,
         token_url: String,
         scopes: Vec<String>,
-        scope_format: ScopeFormatOutput,
+        scope_format: ScopeFormat,
         #[serde(skip_serializing_if = "Option::is_none")]
         #[schemars(with = "String", description = ISSUER_DESCRIPTION)]
         issuer: Option<String>,
@@ -292,26 +237,6 @@ impl From<CredentialSource> for CredentialPartOutput {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[schemars(
-    rename = "ConfiguredScopeFormat",
-    description = "How scopes are joined in the request."
-)]
-pub(super) enum ScopeFormatOutput {
-    Space,
-    Comma,
-}
-
-impl From<OAuthScopeFormat> for ScopeFormatOutput {
-    fn from(format: OAuthScopeFormat) -> Self {
-        match format {
-            OAuthScopeFormat::Space => Self::Space,
-            OAuthScopeFormat::Comma => Self::Comma,
-        }
-    }
-}
-
 /// An OAuth application registered with the service, by a person or by
 /// Coral. Its secret is stored apart and never returned.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -324,9 +249,9 @@ impl From<OAuthScopeFormat> for ScopeFormatOutput {
 pub(super) struct ClientOutput {
     client_id: String,
     #[schemars(description = "How the application authenticates at the token endpoint.")]
-    authentication: ClientAuthenticationOutput,
+    authentication: ClientAuthentication,
     #[schemars(description = "Authorization-code protection.")]
-    pkce: PkceOutput,
+    pkce: Pkce,
     #[schemars(description = "Non-secret authorization options, such as access_type.")]
     authorization_parameters: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -344,10 +269,7 @@ impl From<OAuthClientPolicy> for ClientOutput {
         Self {
             client_id: client.client_id,
             authentication: client.authentication.into(),
-            pkce: match client.pkce {
-                OAuthPkcePolicy::S256 => PkceOutput::S256,
-                OAuthPkcePolicy::Disabled => PkceOutput::Disabled,
-            },
+            pkce: client.pkce.into(),
             authorization_parameters: client.authorization_parameters,
             registration: match client.bootstrap {
                 OAuthClientBootstrap::Manual => None,
@@ -384,7 +306,7 @@ pub(super) enum RegistrationOutput {
 pub(super) struct DeviceClientOutput {
     client_id: String,
     #[schemars(description = "How the application authenticates at the token endpoint.")]
-    authentication: ClientAuthenticationOutput,
+    authentication: ClientAuthentication,
 }
 
 impl From<OAuthClientPolicy> for DeviceClientOutput {
@@ -394,31 +316,4 @@ impl From<OAuthClientPolicy> for DeviceClientOutput {
             authentication: client.authentication.into(),
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[schemars(inline)]
-pub(super) enum ClientAuthenticationOutput {
-    None,
-    ClientSecretBasic,
-    ClientSecretPost,
-}
-
-impl From<OAuthClientAuthenticationMethod> for ClientAuthenticationOutput {
-    fn from(method: OAuthClientAuthenticationMethod) -> Self {
-        match method {
-            OAuthClientAuthenticationMethod::None => Self::None,
-            OAuthClientAuthenticationMethod::ClientSecretBasic => Self::ClientSecretBasic,
-            OAuthClientAuthenticationMethod::ClientSecretPost => Self::ClientSecretPost,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[schemars(inline)]
-pub(super) enum PkceOutput {
-    S256,
-    Disabled,
 }

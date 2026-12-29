@@ -323,7 +323,7 @@ async fn pending_authorization_cap_counts_agent_reconnects_with_new_accounts() {
             .start_agent_authorization(
                 &context,
                 workspace.id(),
-                agent.agent.principal().id(),
+                agent.inspection.agent.principal().id(),
                 provider.id(),
                 authorization_request(),
                 None,

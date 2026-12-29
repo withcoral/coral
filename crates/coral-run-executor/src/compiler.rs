@@ -181,20 +181,7 @@ pub enum Diagnostics {
     },
 }
 
-/// Why no compiler answered a call.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Unavailable {
-    /// The compiler had no room for the call: its queue is full, or a
-    /// [`crate::PullStreamCompiler`]'s stream has spent its room.
-    Busy,
-    /// The compiler stopped before it answered.
-    Stopped,
-    /// The compiler failed for a reason the source did not cause, with the
-    /// failure's bounded kind and none of its private text.
-    Failed(&'static str),
-    /// No compiler could take the call within the wait for one.
-    NoCompiler,
-}
+pub use coral_v8::CompilerUnavailable as Unavailable;
 
 impl CompileError {
     /// The error's stable kind, for an event's `error.type`.
@@ -239,10 +226,7 @@ impl From<CompileError> for CompileFailure {
                 Self::Rejected("Program calls Tools that you cannot call".to_string())
             }
             CompileError::MemoryLimit => coral_v8::Error::MemoryLimitExceeded.into(),
-            CompileError::Unavailable(Unavailable::Busy) => Self::Busy,
-            CompileError::Unavailable(Unavailable::Stopped) => Self::Stopped,
-            CompileError::Unavailable(Unavailable::Failed(kind)) => Self::Failed(kind),
-            CompileError::Unavailable(Unavailable::NoCompiler) => Self::NoCompiler,
+            CompileError::Unavailable(unavailable) => Self::Unavailable(unavailable),
         }
     }
 }

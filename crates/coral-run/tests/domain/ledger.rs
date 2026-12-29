@@ -3,7 +3,9 @@
 use super::*;
 
 use super::run_streams::take;
-use crate::run_repository::{Chunk, NewEvent, commit_chunk, find_exact_in_transaction};
+use crate::run_repository::{
+    Chunk, NewEvent, PendingEventKind, commit_chunk, find_exact_in_transaction,
+};
 
 /// A staged Run, and the claim of its take when `taken`.
 async fn arranged_run(
@@ -44,11 +46,9 @@ async fn a_chunk_built_on_a_stale_claim_matches_no_row_and_changes_nothing() {
             .await
             .expect("read")
             .expect("Run exists");
+        let stale = PendingEventKind::Logged(ProgramLogLevel::Info, "stale".into(), None);
         let chunk = Chunk::new(&run, chunk_claim, 2_000)
-            .event(
-                NewEvent::Logged(ProgramLogLevel::Info, "stale", None),
-                2_000,
-            )
+            .event(NewEvent::Pending(&stale), 2_000)
             .output_bytes(5);
         let rejected = commit_chunk(&mut transaction, chunk).await;
         assert!(
@@ -84,10 +84,10 @@ async fn a_chunk_built_on_a_stale_head_matches_no_row_and_changes_nothing() {
         .await
         .expect("read")
         .expect("Run exists");
+    let one = PendingEventKind::Logged(ProgramLogLevel::Info, "one".into(), None);
     commit_chunk(
         &mut transaction,
-        Chunk::new(&run, claim, 2_000)
-            .event(NewEvent::Logged(ProgramLogLevel::Info, "one", None), 2_000),
+        Chunk::new(&run, claim, 2_000).event(NewEvent::Pending(&one), 2_000),
     )
     .await
     .expect("the first chunk commits");
@@ -102,12 +102,10 @@ async fn a_chunk_built_on_a_stale_head_matches_no_row_and_changes_nothing() {
             .await
             .expect("read")
             .expect("Run exists");
+        let stale = PendingEventKind::Logged(ProgramLogLevel::Info, "stale".into(), None);
         let chunk = Chunk::new(&run, claim, 2_000)
             .built_on_head(stale_head)
-            .event(
-                NewEvent::Logged(ProgramLogLevel::Info, "stale", None),
-                3_000,
-            )
+            .event(NewEvent::Pending(&stale), 3_000)
             .output_bytes(before.accumulated_output_bytes + 5);
         let rejected = commit_chunk(&mut transaction, chunk).await;
         assert!(
@@ -151,11 +149,12 @@ async fn a_chunk_of_n_events_moves_the_head_once_and_lands_prefix_complete() {
         .await
         .expect("read")
         .expect("Run exists");
+    let log = PendingEventKind::Logged(ProgramLogLevel::Info, "chunk".into(), None);
     let mut chunk = Chunk::new(&run, claim.as_deref(), 2_000)
         .output_bytes(run.accumulated_output_bytes + 5 * EVENTS);
     for index in 0..events {
         chunk = chunk.event(
-            NewEvent::Logged(ProgramLogLevel::Info, "chunk", None),
+            NewEvent::Pending(&log),
             2_000 + i64::try_from(index).expect("index"),
         );
     }
@@ -225,10 +224,10 @@ async fn writers_racing_on_one_head_land_once_and_the_rest_write_nothing() {
         tokio::spawn(async move {
             barrier.wait().await;
             let mut transaction = fixture.database.begin().await.expect("begin");
+            let race = PendingEventKind::Logged(ProgramLogLevel::Info, "race".into(), None);
             let written = commit_chunk(
                 &mut transaction,
-                Chunk::new(&before, claim.as_deref(), 2_000)
-                    .event(NewEvent::Logged(ProgramLogLevel::Info, "race", None), 2_000),
+                Chunk::new(&before, claim.as_deref(), 2_000).event(NewEvent::Pending(&race), 2_000),
             )
             .await;
             if written.is_ok() {
@@ -310,10 +309,11 @@ async fn no_chunk_lands_after_run_ended() {
         .await
         .expect("read")
         .expect("Run exists");
+    let late = PendingEventKind::Logged(ProgramLogLevel::Info, "late".into(), None);
     let rejected = commit_chunk(
         &mut transaction,
         Chunk::new(&run, run.execution_claim_id.as_deref(), 2_000)
-            .event(NewEvent::Logged(ProgramLogLevel::Info, "late", None), 3_000),
+            .event(NewEvent::Pending(&late), 3_000),
     )
     .await;
     assert!(matches!(rejected, Err(Error::RunEnded)), "{rejected:?}");

@@ -109,10 +109,8 @@ pub(super) async fn find(
 #[derive(sqlx::FromRow)]
 struct UserProfileRow {
     user_id: String,
-    name: Option<String>,
-    given_name: Option<String>,
-    family_name: Option<String>,
-    email: Option<String>,
+    #[sqlx(flatten)]
+    profile: ProfileRow,
 }
 
 /// Reads the stored profile of each of `users` in one statement, by User id. A
@@ -143,17 +141,7 @@ pub(super) async fn find_for_users(
         .await?;
     Ok(rows
         .into_iter()
-        .map(|row| {
-            (
-                row.user_id,
-                ProfileRow {
-                    name: row.name,
-                    given_name: row.given_name,
-                    family_name: row.family_name,
-                    email: row.email,
-                },
-            )
-        })
+        .map(|row| (row.user_id, row.profile))
         .collect())
 }
 /// The tables of the User directory (`coral-auth`), which this module reads

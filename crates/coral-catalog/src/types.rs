@@ -53,6 +53,54 @@ macro_rules! uuid_id {
 
 uuid_id!(ProviderGenerationId, "Provider Generation identity");
 
+/// Secret-free source text pinned by a Provider Setup, alongside its
+/// independently confirmed configuration and revision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PinnedSource {
+    source: String,
+    configuration: Option<Box<crate::ProviderConfiguration>>,
+    configuration_revision: i64,
+}
+
+impl PinnedSource {
+    pub(crate) const fn new(source: String) -> Self {
+        Self {
+            source,
+            configuration: None,
+            configuration_revision: 0,
+        }
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.source
+    }
+
+    pub(crate) fn configuration(&self) -> Option<&crate::ProviderConfiguration> {
+        self.configuration.as_deref()
+    }
+
+    pub(crate) fn set_configuration(&mut self, configuration: crate::ProviderConfiguration) {
+        self.configuration = Some(Box::new(configuration));
+    }
+
+    pub(crate) fn restore_configuration(
+        &mut self,
+        value: &str,
+        revision: i64,
+        invalid_message: &str,
+    ) -> Result<(), Error> {
+        if revision < 1 {
+            return Err(Error::CorruptData("invalid configuration revision".into()));
+        }
+        self.configuration = Some(
+            serde_json::from_str(value)
+                .map_err(|_invalid| Error::CorruptData(invalid_message.into()))?,
+        );
+        self.configuration_revision = revision;
+        Ok(())
+    }
+}
+
 /// Kind of exact input pinned by one Provider Setup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderSetupInputKind {
@@ -870,12 +918,30 @@ impl ToolAvailability {
 /// Each hint is `None` unless the Provider declared it. Coral never assumes a
 /// protocol default, so an undeclared hint says nothing about the Tool.
 /// OpenAPI/HTTP-sourced Tools declare none in v1.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[schemars(
+    rename = "Hints",
+    deny_unknown_fields,
+    description = "Effect hints the provider declared. An absent field is undeclared, not a \
+                   protocol default."
+)]
 pub struct ToolHints {
-    read_only: Option<bool>,
-    destructive: Option<bool>,
-    idempotent: Option<bool>,
-    open_world: Option<bool>,
+    /// Whether the Tool only reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "bool", description = "")]
+    pub read_only: Option<bool>,
+    /// Whether the Tool may destroy data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "bool", description = "")]
+    pub destructive: Option<bool>,
+    /// Whether repeating a call changes nothing more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "bool", description = "")]
+    pub idempotent: Option<bool>,
+    /// Whether the Tool reaches beyond its own service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "bool", description = "")]
+    pub open_world: Option<bool>,
 }
 
 impl ToolHints {
@@ -1235,6 +1301,76 @@ impl SearchableTool {
 
     pub(crate) const fn input_schema(&self) -> &SchemaId {
         &self.input_schema
+    }
+}
+
+/// One Tool in flight between protocol extraction and final materialization.
+pub(crate) struct ToolBuild<B> {
+    pub(crate) key: ToolKey,
+    pub(crate) relative_path: String,
+    pub(crate) summary: String,
+    pub(crate) presentation: ToolPresentation,
+    pub(crate) hints: ToolHints,
+    pub(crate) binding: B,
+    pub(crate) input_schema: SchemaId,
+    pub(crate) input_schema_json: String,
+    pub(crate) output_schema_json: String,
+    pub(crate) diagnostics: Vec<CatalogDiagnostic>,
+}
+
+impl<B> ToolBuild<B> {
+    /// Applies the TypeScript projection, checks the Authoring Description
+    /// size bound, encodes the binding and diagnostics, and assembles the
+    /// final [`MaterializedTool`].
+    pub(crate) fn finish(
+        mut self,
+        display_name: &str,
+        projection: Result<crate::schema::TypeScriptProjection, CatalogDiagnostic>,
+        fallback_declaration: impl FnOnce() -> String,
+        encode_binding: impl FnOnce(&B) -> Result<String, CatalogDiagnostic>,
+        into_binding: impl FnOnce(B) -> ExecutionBinding,
+    ) -> Result<MaterializedTool, CatalogDiagnostic> {
+        let (declaration, type_references) = match projection {
+            Ok(projection) => {
+                self.diagnostics.extend(projection.diagnostics);
+                (projection.declaration, projection.type_references)
+            }
+            Err(diagnostic) => {
+                self.diagnostics.push(diagnostic);
+                (fallback_declaration(), Vec::new())
+            }
+        };
+        if let Some(diagnostic) = tool_description_too_large(
+            &self.relative_path,
+            display_name,
+            &declaration,
+            &self.presentation,
+        ) {
+            self.diagnostics.push(diagnostic);
+        }
+        let binding_json = encode_binding(&self.binding)?;
+        let diagnostics_json = serde_json::to_string(&self.diagnostics).map_err(|_error| {
+            CatalogDiagnostic::stable(
+                "invalid_tool_diagnostic",
+                "a Tool diagnostic cannot be encoded safely",
+            )
+        })?;
+        Ok(MaterializedTool::new(
+            self.key,
+            self.relative_path,
+            self.summary,
+            self.presentation,
+            self.hints,
+            into_binding(self.binding),
+            binding_json,
+            self.input_schema,
+            self.input_schema_json,
+            self.output_schema_json,
+            declaration,
+            type_references,
+            self.diagnostics,
+            diagnostics_json,
+        ))
     }
 }
 
@@ -1634,13 +1770,6 @@ pub struct PreparedProviderCatalog {
     configuration_json: Option<String>,
 }
 
-pub(crate) struct PreparedCatalogParts {
-    pub(crate) schema_graph_json: String,
-    pub(crate) typescript_view: String,
-    pub(crate) tools: Vec<MaterializedTool>,
-    pub(crate) shared_types: SharedTypes,
-}
-
 impl PreparedProviderCatalog {
     /// Holds `tools` in Tool Key order, the order storage returns
     /// them in, so a stored Generation's fingerprint matches the prepared one.
@@ -1824,13 +1953,16 @@ impl PreparedProviderCatalog {
         )
     }
 
-    pub(crate) fn into_parts(self) -> PreparedCatalogParts {
-        PreparedCatalogParts {
-            schema_graph_json: self.schema_graph_json,
-            typescript_view: self.typescript_view,
-            tools: self.tools,
-            shared_types: self.shared_types,
-        }
+    pub(crate) fn schema_graph_json(&self) -> &str {
+        &self.schema_graph_json
+    }
+
+    pub(crate) fn typescript_view(&self) -> &str {
+        &self.typescript_view
+    }
+
+    pub(crate) const fn shared_types(&self) -> &SharedTypes {
+        &self.shared_types
     }
 }
 

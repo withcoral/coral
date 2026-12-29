@@ -838,12 +838,12 @@ async fn member_removal_keeps_the_agents_they_provisioned() {
         )
         .await
         .unwrap();
-    let agent_scope = AccountScope::Agent(issued.agent.principal().id().clone());
+    let agent_scope = AccountScope::Agent(issued.inspection.agent.principal().id().clone());
     let authorization = accounts
         .start_agent_authorization(
             &change(&f.member),
             f.workspace.id(),
-            issued.agent.principal().id(),
+            issued.inspection.agent.principal().id(),
             &f.connected.provider,
             accounts::request(),
             None,

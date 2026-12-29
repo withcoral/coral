@@ -370,8 +370,8 @@ pub async fn current_memberships_query(
         );
     let check_directory =
         invite_mode == InviteMode::IdentityProvider && !query.active_directory_emails.is_empty();
-    let needs_profile = query.order != MemberOrder::UserId
-        || query.query.is_some()
+    let needs_profile = query.page.order != MemberOrder::UserId
+        || query.page.query.is_some()
         || (check_directory && query.state.is_some());
     if needs_profile {
         crate::profile_repository::left_join(&mut statement, user_col);
@@ -386,8 +386,10 @@ pub async fn current_memberships_query(
         );
     }
     let state_rank_expr = if query.state.is_some()
-        || matches!(query.order, MemberOrder::StateAsc | MemberOrder::StateDesc)
-    {
+        || matches!(
+            query.page.order,
+            MemberOrder::StateAsc | MemberOrder::StateDesc
+        ) {
         let mut joined = joined_predicate(Expr::col(user_col));
         // Rank accepted invitations before filtering and applying the cursor.
         // Their sign-in identity remains unlinked until the first sign-in.
@@ -408,7 +410,7 @@ pub async fn current_memberships_query(
     {
         statement.and_where(rank_expr.clone().eq(i64::from(state.rank())));
     }
-    if let Some(needle) = query.query.as_deref() {
+    if let Some(needle) = query.page.query.as_deref() {
         statement.and_where(crate::profile_repository::matches_query_expr(
             system, user_col, needle,
         ));
@@ -431,10 +433,10 @@ pub async fn current_memberships_query(
         user_col,
         role_rank_expr,
         state_rank_for_order,
-        query.order,
-        query.after.as_ref(),
+        query.page.order,
+        query.page.after.as_ref(),
     )?;
-    statement.limit(query.size.lookahead_limit());
+    statement.limit(query.page.size.lookahead_limit());
     fetch_memberships(tx, statement).await
 }
 

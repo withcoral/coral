@@ -1,6 +1,7 @@
 //! Run-bound Program Emission and Program Log requests to the loop.
 
 use coral_telemetry::metric::{self, OutputKind};
+use coral_v8::ProgramOutputHostError;
 
 use crate::run_stream::run_loop::{LoopHandle, RequestTicket};
 use crate::{Error, PROGRAM_LOG_MESSAGE_MAX_BYTES, ProgramLogLevel, ProgramValue, SourceLocation};
@@ -23,7 +24,7 @@ impl ProgramOutputWriter {
         ticket: RequestTicket,
         encoded_json: &str,
         location: Option<SourceLocation>,
-    ) -> Result<(), ProgramOutputWriteError> {
+    ) -> Result<(), ProgramOutputHostError> {
         let written = self.write_emission(ticket, encoded_json, location).await;
         record(OutputKind::Emission, encoded_json.len(), written);
         written
@@ -35,7 +36,7 @@ impl ProgramOutputWriter {
         level: ProgramLogLevel,
         message: &str,
         location: Option<SourceLocation>,
-    ) -> Result<(), ProgramOutputWriteError> {
+    ) -> Result<(), ProgramOutputHostError> {
         let written = self.write_log(ticket, level, message, location).await;
         record(OutputKind::Log, message.len(), written);
         written
@@ -46,15 +47,15 @@ impl ProgramOutputWriter {
         ticket: RequestTicket,
         encoded_json: &str,
         location: Option<SourceLocation>,
-    ) -> Result<(), ProgramOutputWriteError> {
+    ) -> Result<(), ProgramOutputHostError> {
         let value =
             ProgramValue::with_limits(encoded_json.to_string(), self.limits).map_err(|error| {
                 match error {
-                    Error::ProgramValueTooLarge => ProgramOutputWriteError::LimitExceeded,
+                    Error::ProgramValueTooLarge => ProgramOutputHostError::LimitExceeded,
                     Error::ProgramValueJson(_) | Error::InvalidProgramValue => {
-                        ProgramOutputWriteError::InvalidValue
+                        ProgramOutputHostError::InvalidValue
                     }
-                    _other => ProgramOutputWriteError::Fatal,
+                    _other => ProgramOutputHostError::Fatal,
                 }
             })?;
         self.run_loop
@@ -69,9 +70,9 @@ impl ProgramOutputWriter {
         level: ProgramLogLevel,
         message: &str,
         location: Option<SourceLocation>,
-    ) -> Result<(), ProgramOutputWriteError> {
+    ) -> Result<(), ProgramOutputHostError> {
         if message.len() > PROGRAM_LOG_MESSAGE_MAX_BYTES {
-            return Err(ProgramOutputWriteError::LimitExceeded);
+            return Err(ProgramOutputHostError::LimitExceeded);
         }
         self.run_loop
             .log(level, message.to_string(), location, ticket)
@@ -83,26 +84,19 @@ impl ProgramOutputWriter {
 /// Records an output of `kind` and `size` by whether the Run kept it. One
 /// too large or invalid is rejected; a fatal error keeps nothing, but
 /// rejects nothing either.
-fn record(kind: OutputKind, size: usize, written: Result<(), ProgramOutputWriteError>) {
+fn record(kind: OutputKind, size: usize, written: Result<(), ProgramOutputHostError>) {
     match written {
         Ok(()) => metric::output_kept(kind, size),
-        Err(ProgramOutputWriteError::Fatal) => {}
-        Err(ProgramOutputWriteError::InvalidValue | ProgramOutputWriteError::LimitExceeded) => {
+        Err(ProgramOutputHostError::Fatal) => {}
+        Err(ProgramOutputHostError::InvalidValue | ProgramOutputHostError::LimitExceeded) => {
             metric::output_rejected(kind);
         }
     }
 }
 
-const fn output_error(error: &Error) -> ProgramOutputWriteError {
+const fn output_error(error: &Error) -> ProgramOutputHostError {
     match error {
-        Error::ProgramValueTooLarge => ProgramOutputWriteError::LimitExceeded,
-        _other => ProgramOutputWriteError::Fatal,
+        Error::ProgramValueTooLarge => ProgramOutputHostError::LimitExceeded,
+        _other => ProgramOutputHostError::Fatal,
     }
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum ProgramOutputWriteError {
-    InvalidValue,
-    LimitExceeded,
-    Fatal,
 }

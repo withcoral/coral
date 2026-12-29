@@ -23,6 +23,7 @@ use crate::shared_tool_repository::{SharedToolRecords, SharedToolRevisions, is_c
 use crate::types::{
     AuthoredToolDeclaration, AuthoredToolDeclarationField, AuthoredToolDeclarationFieldProjection,
     AuthoredToolDescription, AuthoredToolId, AuthoredToolPath, AuthoredToolSource,
+    CompiledAuthoredTool,
 };
 
 /// What every read names alike, whichever kind's tables hold it. A read
@@ -207,7 +208,7 @@ fn decode_revision(kind: AuthoredToolKind, stored: i64) -> Result<u64, Error> {
     clippy::struct_field_names,
     reason = "each field is named after the column it reads"
 )]
-struct DeclarationFieldsRow {
+pub(crate) struct DeclarationFieldsRow {
     declaration_fields_format: String,
     declaration_fields_status: String,
     declaration_fields_json: Option<String>,
@@ -215,15 +216,53 @@ struct DeclarationFieldsRow {
 }
 
 impl DeclarationFieldsRow {
-    fn decode(self) -> Option<Vec<AuthoredToolDeclarationField>> {
+    pub(crate) fn decode_projection(self) -> Result<AuthoredToolDeclarationFieldProjection, Error> {
         AuthoredToolDeclarationFieldProjection::from_storage(
             &self.declaration_fields_format,
             &self.declaration_fields_status,
             self.declaration_fields_json.as_deref(),
             self.declaration_fields_failure.as_deref(),
         )
-        .ok()
-        .and_then(|projection| projection.fields().map(<[_]>::to_vec))
+    }
+
+    fn decode(self) -> Option<Vec<AuthoredToolDeclarationField>> {
+        self.decode_projection()
+            .ok()
+            .and_then(|projection| projection.fields().map(<[_]>::to_vec))
+    }
+}
+
+/// The stored source, declaration, declaration-field projection, and advisory
+/// diagnostics shared by a Private Tool row and a Shared Tool revision row.
+#[derive(Debug, FromRow)]
+pub(crate) struct CompiledDefinitionRow {
+    source: String,
+    declaration: String,
+    #[sqlx(flatten)]
+    declaration_fields: DeclarationFieldsRow,
+    diagnostics_json: String,
+    diagnostics_truncated: bool,
+}
+
+impl CompiledDefinitionRow {
+    pub(crate) fn decode(
+        self,
+        invalid_source_message: &str,
+    ) -> Result<(AuthoredToolSource, CompiledAuthoredTool), Error> {
+        let source = AuthoredToolSource::parse(&self.source)
+            .map_err(|_error| Error::CorruptData(invalid_source_message.to_string()))?;
+        let declaration = AuthoredToolDeclaration::from_persisted(&self.declaration)?;
+        let declaration_field_projection = self.declaration_fields.decode_projection()?;
+        let diagnostics = decode_diagnostics(&self.diagnostics_json, self.diagnostics_truncated)?;
+        Ok((
+            source,
+            CompiledAuthoredTool {
+                declaration,
+                declaration_field_projection,
+                diagnostics,
+                diagnostics_truncated: self.diagnostics_truncated,
+            },
+        ))
     }
 }
 

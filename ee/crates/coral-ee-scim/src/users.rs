@@ -223,11 +223,11 @@ async fn create_user(
     State(state): State<ScimState>,
     ScimJson(UniqueJsonValue(payload)): ScimJson<UniqueJsonValue>,
 ) -> Result<ScimCreated<ScimUserResource>, ScimError> {
-    let parsed = parse_user_payload(&payload, None)?;
+    let input = parse_user_payload(&payload, None)?;
     let trace_id = TraceId::current_or_new();
     let record = state
         .workflow
-        .create_user(parsed.as_input(), scim_context(&state, "POST", &trace_id))
+        .create_user(input, scim_context(&state, "POST", &trace_id))
         .await
         .map_err(map_provisioning_error)?;
     let resource = ScimUserResource::from_record(&state, record);
@@ -255,18 +255,14 @@ async fn replace_user(
     ScimPath(raw_id): ScimPath<String>,
     ScimJson(UniqueJsonValue(payload)): ScimJson<UniqueJsonValue>,
 ) -> Result<ScimJson<ScimUserResource>, ScimError> {
-    let parsed = parse_user_payload(&payload, Some(&raw_id))?;
+    let input = parse_user_payload(&payload, Some(&raw_id))?;
     let Ok(user_id) = UserId::parse(&raw_id) else {
         return Err(ScimError::not_found("SCIM User not found."));
     };
     let trace_id = TraceId::current_or_new();
     let record = state
         .workflow
-        .replace_user(
-            &user_id,
-            parsed.as_input(),
-            scim_context(&state, "PUT", &trace_id),
-        )
+        .replace_user(&user_id, input, scim_context(&state, "PUT", &trace_id))
         .await
         .map_err(map_provisioning_error)?;
     Ok(ScimJson(ScimUserResource::from_record(&state, record)))
@@ -386,34 +382,10 @@ async fn list_users(
     )))
 }
 
-struct ParsedScimUser<'a> {
-    user_name: &'a str,
-    external_id: Option<&'a str>,
-    display_name: Option<&'a str>,
-    given_name: Option<&'a str>,
-    family_name: Option<&'a str>,
-    email: &'a str,
-    active: bool,
-}
-
-impl ParsedScimUser<'_> {
-    fn as_input(&self) -> DirectoryUserInput<'_> {
-        DirectoryUserInput {
-            user_name: self.user_name,
-            external_id: self.external_id,
-            display_name: self.display_name,
-            given_name: self.given_name,
-            family_name: self.family_name,
-            email: Some(self.email),
-            active: self.active,
-        }
-    }
-}
-
 fn parse_user_payload<'a>(
     payload: &'a Value,
     expected_path_id: Option<&str>,
-) -> Result<ParsedScimUser<'a>, ScimError> {
+) -> Result<DirectoryUserInput<'a>, ScimError> {
     let Some(obj) = payload.as_object() else {
         return Err(ScimError::invalid_syntax(
             "SCIM User payload must be a JSON object.",
@@ -470,13 +442,13 @@ fn parse_user_payload<'a>(
 
     let email = extract_primary_email(get_attr(obj, "emails")?)?;
 
-    Ok(ParsedScimUser {
+    Ok(DirectoryUserInput {
         user_name,
         external_id,
         display_name,
         given_name,
         family_name,
-        email,
+        email: Some(email),
         active,
     })
 }

@@ -118,7 +118,7 @@ pub(crate) fn sketch(received: Vec<ReceivedResult>, unread: u64) -> ToolResultSh
     for result in received {
         let draft = Draft::new(result);
         if let Some(same) = drafts.iter_mut().find(|other| other.same_shape(&draft)) {
-            same.invocations += 1;
+            same.rendered.invocations += 1;
         } else {
             drafts.push(draft);
         }
@@ -133,31 +133,20 @@ pub(crate) fn sketch(received: Vec<ReceivedResult>, unread: u64) -> ToolResultSh
         if let Some(draft) = largest {
             draft.render(draft.depth - 1);
         } else {
-            unsketched += drafts.remove(0).invocations;
+            unsketched += drafts.remove(0).rendered.invocations;
         }
     }
     ToolResultShapes {
-        shapes: drafts
-            .into_iter()
-            .map(|draft| ToolResultShape {
-                call_path: draft.call_path,
-                invocations: draft.invocations,
-                data: draft.text,
-                parsed_text: draft.parsed_text,
-            })
-            .collect(),
+        shapes: drafts.into_iter().map(|draft| draft.rendered).collect(),
         unsketched,
     }
 }
 
 struct Draft {
-    call_path: String,
-    invocations: u64,
+    rendered: ToolResultShape,
     data: Shape,
     parsed: Option<Shape>,
     depth: usize,
-    text: String,
-    parsed_text: Option<String>,
 }
 
 impl Draft {
@@ -178,13 +167,15 @@ impl Draft {
             shape
         });
         let mut draft = Self {
-            call_path: result.call_path,
-            invocations: 1,
+            rendered: ToolResultShape {
+                call_path: result.call_path,
+                invocations: 1,
+                data: String::new(),
+                parsed_text: None,
+            },
             data,
             parsed,
             depth: MAX_DEPTH,
-            text: String::new(),
-            parsed_text: None,
         };
         draft.render(MAX_DEPTH);
         draft
@@ -192,8 +183,8 @@ impl Draft {
 
     fn render(&mut self, depth: usize) {
         self.depth = depth;
-        self.text = self.data.render(0, depth);
-        self.parsed_text = self.parsed.as_ref().map(|shape| shape.render(0, depth));
+        self.rendered.data = self.data.render(0, depth);
+        self.rendered.parsed_text = self.parsed.as_ref().map(|shape| shape.render(0, depth));
     }
 
     /// Whether both have one Call Path and render alike. Shapes that merged a
@@ -201,13 +192,15 @@ impl Draft {
     /// the text decides, not the counts behind it. Both render at full depth
     /// here, and text that is alike at full depth stays alike when shrunk.
     fn same_shape(&self, other: &Self) -> bool {
-        self.call_path == other.call_path
-            && self.text == other.text
-            && self.parsed_text == other.parsed_text
+        self.rendered.call_path == other.rendered.call_path
+            && self.rendered.data == other.rendered.data
+            && self.rendered.parsed_text == other.rendered.parsed_text
     }
 
     fn bytes(&self) -> usize {
-        self.call_path.len() + self.text.len() + self.parsed_text.as_ref().map_or(0, String::len)
+        self.rendered.call_path.len()
+            + self.rendered.data.len()
+            + self.rendered.parsed_text.as_ref().map_or(0, String::len)
     }
 }
 

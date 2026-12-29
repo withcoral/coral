@@ -152,7 +152,7 @@ impl WorkspaceModule {
         actor: &AuthenticatedUser,
         query: &crate::OrganizationWorkspaceQuery,
     ) -> Result<Page<OrganizationWorkspace, crate::OrganizationWorkspaceCursor>, Error> {
-        crate::management::require_page_size(query.size)?;
+        crate::management::require_page_size(query.page.size)?;
         let mut tx = self.database.begin_read_snapshot().await?;
         require_organization_owner(
             &crate::organization::current_user(&mut tx, actor.user_id()).await?,

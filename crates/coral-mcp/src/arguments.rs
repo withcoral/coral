@@ -267,14 +267,6 @@ impl ToolArguments for ShowRequiredActionsArguments {
     const NAME: &'static str = "show_required_actions";
 }
 
-#[derive(Clone, Copy, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[schemars(rename_all = "snake_case")]
-pub(crate) enum TaskOutcomeArgument {
-    Success,
-    Failure,
-}
-
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(deny_unknown_fields)]
@@ -282,7 +274,7 @@ pub(crate) struct EndTaskArguments {
     #[schemars(schema_with = "identifier_schema", description = TASK_ID_DESCRIPTION)]
     pub(crate) task_id: String,
     #[schemars(description = "Terminal Task outcome.")]
-    pub(crate) outcome: TaskOutcomeArgument,
+    pub(crate) outcome: crate::projection::TaskOutcome,
     #[schemars(
         length(min = 1, max = TASK_FEEDBACK_MAX_CHARS),
         description = format!("Optional notes on how the Task went. At most {TASK_FEEDBACK_MAX_CHARS} characters.")
@@ -567,7 +559,7 @@ mod tests {
 
     fn searchable(namespace: &str, display_name: &str) -> coral_search::SearchableProvider {
         let call_root = if namespace == "coral" {
-            coral_search::ProviderCallRoot::Builtin
+            coral_search::ProviderCallRoot::BUILTIN
         } else {
             coral_search::ProviderCallRoot::parse(&format!("coral.providers.{namespace}")).unwrap()
         };

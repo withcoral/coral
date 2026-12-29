@@ -549,29 +549,12 @@ fn valid_declaration_fields(fields: &[AuthoredToolDeclarationField]) -> bool {
     total <= AUTHORED_TOOL_DECLARATION_FIELDS_MAX_BYTES
 }
 
-/// Stable category of one advisory TypeScript authoring diagnostic.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AuthoredToolDiagnosticCategory {
-    /// Informational compiler message.
-    Message,
-    /// Non-blocking warning.
-    Warning,
-    /// Ordinary strict semantic error retained without rejecting the save.
-    Error,
-    /// Non-blocking authoring suggestion.
-    Suggestion,
-}
+pub use coral_catalog::SavedDiagnosticCategory as AuthoredToolDiagnosticCategory;
 
 /// One bounded advisory diagnostic retained with an accepted Authored Tool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuthoredToolDiagnostic {
-    category: AuthoredToolDiagnosticCategory,
-    code: u64,
-    message: String,
-    line: Option<u64>,
-    column: Option<u64>,
-}
+#[serde(transparent)]
+pub struct AuthoredToolDiagnostic(coral_catalog::SavedDiagnostic);
 
 impl AuthoredToolDiagnostic {
     pub(crate) fn from_compiler(diagnostic: &coral_v8::CompilerDiagnostic) -> Self {
@@ -581,7 +564,7 @@ impl AuthoredToolDiagnostic {
             coral_v8::DiagnosticCategory::Error => AuthoredToolDiagnosticCategory::Error,
             coral_v8::DiagnosticCategory::Suggestion => AuthoredToolDiagnosticCategory::Suggestion,
         };
-        Self {
+        Self(coral_catalog::SavedDiagnostic {
             category,
             code: diagnostic.code(),
             message: truncate_utf8(
@@ -590,38 +573,59 @@ impl AuthoredToolDiagnostic {
             ),
             line: diagnostic.line(),
             column: diagnostic.column(),
-        }
+        })
     }
 
     /// Returns the diagnostic category.
     #[must_use]
     pub const fn category(&self) -> AuthoredToolDiagnosticCategory {
-        self.category
+        self.0.category
     }
 
     /// Returns the official TypeScript diagnostic code.
     #[must_use]
     pub const fn code(&self) -> u64 {
-        self.code
+        self.0.code
     }
 
     /// Returns the bounded safe compiler message.
     #[must_use]
     pub fn message(&self) -> &str {
-        &self.message
+        &self.0.message
     }
 
     /// Returns the one-based authored line when available.
     #[must_use]
     pub const fn line(&self) -> Option<u64> {
-        self.line
+        self.0.line
     }
 
     /// Returns the one-based authored column when available.
     #[must_use]
     pub const fn column(&self) -> Option<u64> {
-        self.column
+        self.0.column
     }
+
+    /// Returns the underlying catalog diagnostic shape.
+    #[must_use]
+    pub const fn as_saved(&self) -> &coral_catalog::SavedDiagnostic {
+        &self.0
+    }
+
+    /// Unwraps the underlying catalog diagnostic shape.
+    #[must_use]
+    pub fn into_saved(self) -> coral_catalog::SavedDiagnostic {
+        self.0
+    }
+}
+
+/// Compiled output retained for one accepted Authored Tool definition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CompiledAuthoredTool {
+    pub(crate) declaration: AuthoredToolDeclaration,
+    pub(crate) declaration_field_projection: AuthoredToolDeclarationFieldProjection,
+    pub(crate) diagnostics: Vec<AuthoredToolDiagnostic>,
+    pub(crate) diagnostics_truncated: bool,
 }
 
 fn truncate_utf8(value: &str, maximum_bytes: usize) -> String {
@@ -801,10 +805,7 @@ pub struct PrivateTool {
     path: PrivateToolPath,
     description: AuthoredToolDescription,
     source: AuthoredToolSource,
-    declaration: AuthoredToolDeclaration,
-    declaration_field_projection: AuthoredToolDeclarationFieldProjection,
-    diagnostics: Vec<AuthoredToolDiagnostic>,
-    diagnostics_truncated: bool,
+    compiled: CompiledAuthoredTool,
     saved_at: UnixNanos,
     pub(crate) revision: u64,
     default_access_state: ToolAccessState,
@@ -822,10 +823,7 @@ impl PrivateTool {
         path: PrivateToolPath,
         description: AuthoredToolDescription,
         source: AuthoredToolSource,
-        declaration: AuthoredToolDeclaration,
-        declaration_field_projection: AuthoredToolDeclarationFieldProjection,
-        diagnostics: Vec<AuthoredToolDiagnostic>,
-        diagnostics_truncated: bool,
+        compiled: CompiledAuthoredTool,
         saved_at: UnixNanos,
         revision: u64,
         default_access_state: ToolAccessState,
@@ -837,10 +835,7 @@ impl PrivateTool {
             path,
             description,
             source,
-            declaration,
-            declaration_field_projection,
-            diagnostics,
-            diagnostics_truncated,
+            compiled,
             saved_at,
             revision,
             default_access_state,
@@ -886,25 +881,25 @@ impl PrivateTool {
     /// Returns the exact self-contained declaration.
     #[must_use]
     pub const fn declaration(&self) -> &AuthoredToolDeclaration {
-        &self.declaration
+        &self.compiled.declaration
     }
 
     /// Returns the non-blocking declaration-field projection outcome.
     #[must_use]
     pub const fn declaration_field_projection(&self) -> &AuthoredToolDeclarationFieldProjection {
-        &self.declaration_field_projection
+        &self.compiled.declaration_field_projection
     }
 
     /// Returns bounded strict semantic diagnostics.
     #[must_use]
     pub fn diagnostics(&self) -> &[AuthoredToolDiagnostic] {
-        &self.diagnostics
+        &self.compiled.diagnostics
     }
 
     /// Returns whether additional compiler diagnostics were omitted by the bound.
     #[must_use]
     pub const fn diagnostics_truncated(&self) -> bool {
-        self.diagnostics_truncated
+        self.compiled.diagnostics_truncated
     }
 
     /// Returns occurrence metadata from the latest accepted save.

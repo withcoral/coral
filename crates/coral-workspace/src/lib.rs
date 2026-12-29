@@ -99,10 +99,10 @@ mod governance;
 pub use governance::{OrganizationWorkspace, WorkspaceOwner};
 mod list_query;
 pub use list_query::{
-    AgentCursor, AgentOrder, AgentQuery, AgentStatusFilter, MAX_LIST_QUERY_BYTES, MemberCursor,
-    MemberOrder, OrganizationMemberState, OrganizationMembershipQuery, OrganizationWorkspaceCursor,
-    OrganizationWorkspaceOrder, OrganizationWorkspaceQuery, WorkspaceMembershipQuery,
-    WorkspaceOwnerQuery, parse_list_query,
+    AgentCursor, AgentOrder, AgentQuery, AgentStatusFilter, ListQuery, MAX_LIST_QUERY_BYTES,
+    MemberCursor, MemberOrder, OrganizationMemberState, OrganizationMembershipQuery,
+    OrganizationWorkspaceCursor, OrganizationWorkspaceOrder, OrganizationWorkspaceQuery,
+    WorkspaceMembershipQuery, WorkspaceOwnerQuery, parse_list_query,
 };
 mod list_repository;
 mod management;
@@ -1097,21 +1097,7 @@ async fn record_event(
     workspace_id: &WorkspaceId,
     detail: EventDetail<'_>,
 ) -> Result<(), Error> {
-    repository::insert_lifecycle_event(
-        transaction,
-        repository::NewLifecycleEvent {
-            workspace_id,
-            actor_user_id: context.actor().user_id(),
-            authority_source: detail.authority_source,
-            action: detail.action,
-            target_kind: detail.target_kind,
-            target_id: detail.target_id,
-            changed_field_paths: detail.changed_field_paths,
-            occurred_at: context.occurred_at(),
-            trace_id: context.trace_id(),
-        },
-    )
-    .await
+    repository::insert_lifecycle_event(transaction, context, workspace_id, detail).await
 }
 
 #[cfg(test)]

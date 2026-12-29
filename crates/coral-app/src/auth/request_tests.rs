@@ -166,7 +166,7 @@ async fn http_agent_credentials_fix_workspace_identity_and_recheck_every_lifecyc
         .await
         .map(|(principal, _workspace, _now)| principal)
         .unwrap();
-    assert_eq!(actor.principal(), issued.agent.principal());
+    assert_eq!(actor.principal(), issued.inspection.agent.principal());
     assert_eq!(actor.agent_workspace_id(), Some(&fixture.workspace));
     let accepted = fixture
         .request(&fixture.workspace)
@@ -236,7 +236,7 @@ async fn http_agent_credentials_fix_workspace_identity_and_recheck_every_lifecyc
             &fixture.other,
             &RequestId::generate(),
             &fixture.workspace,
-            issued.registration.id(),
+            issued.inspection.registration.id(),
             &IfMatch::any(),
         )
         .await
@@ -302,7 +302,7 @@ async fn http_agent_credentials_fix_workspace_identity_and_recheck_every_lifecyc
             .update_agent_registration(
                 &fixture.other,
                 &fixture.workspace,
-                issued.registration.id(),
+                issued.inspection.registration.id(),
                 &IfMatch::any(),
                 enabled,
                 expiry.map(coral_db::UnixNanos::new),
@@ -331,7 +331,7 @@ async fn http_agent_credentials_fix_workspace_identity_and_recheck_every_lifecyc
             .await
             .unwrap()
             .id(),
-        issued.registration.id()
+        issued.inspection.registration.id()
     );
     fixture.server.shutdown().await.unwrap();
 }

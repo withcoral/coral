@@ -119,7 +119,7 @@ async fn a_removed_agent_keeps_owner_only_attribution_without_a_registration() {
         )
         .await
         .unwrap();
-    let agent = issued.agent.principal().id();
+    let agent = issued.inspection.agent.principal().id();
     coral_administration::AccessLifecycleModule::new(f.database.database(), f.workspaces.clone())
         .delete_agent(
             &super::change(&f.owner),

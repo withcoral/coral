@@ -13,8 +13,8 @@ use coral_run_executor::wire::v1::{
 };
 
 use super::{Performed, Reader, send_outcome};
+use crate::history::InvocationStatus;
 use crate::invocation::ToolBody;
-use crate::invocation_lifecycle::InvocationState;
 use crate::invocation_repository::RecordedOutcome;
 use crate::run_stream::Resume;
 use crate::{CoralFailure, InvocationId};
@@ -45,7 +45,7 @@ impl Reader {
                 .cloned();
             let performs = matches!(target.tool().execution_binding(), ExecutionBinding::Code(_));
             match (row.state, performs) {
-                (InvocationState::Dispatching, true) => {
+                (InvocationStatus::Dispatching, true) => {
                     let performed = self.invoker.resumed_perform(&row, target, body.as_ref());
                     bodies.insert(row.id.clone(), performed.body());
                     self.performed.insert(number, Performed::new(performed));
@@ -56,20 +56,20 @@ impl Reader {
                         invocation_result::Outcome::Permitted(Permitted {}),
                     );
                 }
-                (InvocationState::Pending, true) => {
+                (InvocationStatus::Pending, true) => {
                     let invoker = self.invoker.clone();
                     self.spawn_permit(number, async move {
                         invoker.resume_perform(&row, target, body.as_ref()).await
                     });
                 }
-                (InvocationState::Pending, false) => {
+                (InvocationStatus::Pending, false) => {
                     let invoker = self.invoker.clone();
                     self.spawn_answer(number, async move {
                         invoker.resume_invoke(&row, target, body.as_ref()).await
                     });
                 }
                 // The reopen settled every other dispatch.
-                (InvocationState::Dispatching | InvocationState::Ended, _) => {}
+                (InvocationStatus::Dispatching | InvocationStatus::Ended, _) => {}
             }
         }
         for awaited in resume.awaited {

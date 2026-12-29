@@ -15,6 +15,7 @@ use schemars::generate::Contract;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::provider_input::{CredentialFieldWire, ServerWire};
 use super::{
     ArgumentProblem, BuiltinCredentialRoute, BuiltinTool, Declared, Definition,
     ListedProviderState, NAMESPACE_REASON, derived_schema, tool_result,
@@ -153,7 +154,7 @@ pub struct ConfigurationOutput {
         description = "Server choice per server declaration, keyed by declaration pointer such \
                        as #/servers."
     )]
-    servers: BTreeMap<String, output::ServerOutput>,
+    servers: BTreeMap<String, ServerWire>,
     authentication: output::AuthenticationOutput,
     #[schemars(description = "Non-secret headers sent with every request.")]
     request_headers: BTreeMap<String, String>,
@@ -161,7 +162,7 @@ pub struct ConfigurationOutput {
         description = "The values a person enters when they sign in, keyed by field name, such \
                        as token."
     )]
-    credential_fields: BTreeMap<String, output::CredentialFieldOutput>,
+    credential_fields: BTreeMap<String, CredentialFieldWire>,
 }
 
 impl ConfigurationOutput {
