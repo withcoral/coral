@@ -2201,76 +2201,6 @@ impl Choices {
     }
 }
 
-// Catches: a route that does not suit the source getting through to the person
-// who finishes the Setup.
-#[tokio::test]
-async fn a_program_setup_takes_only_a_route_that_suits_its_source() {
-    use crate::ProgramSetupError as E;
-    use crate::RouteFit as Fit;
-    let server = MockServer::start().await;
-    let open = crate::tests::CREDENTIAL_FREE_OPENAPI.to_string();
-    let bearer = bearer_openapi(&server);
-    let oauth = oauth_openapi(&server);
-    for (document, choices, route, expected) in [
-        (&open, Choices::None, CredentialRoute::None, Fit::Fits),
-        (
-            &open,
-            Choices::None,
-            CredentialRoute::Fixed,
-            Fit::SourceNeedsNoCredential,
-        ),
-        (
-            &open,
-            Choices::None,
-            CredentialRoute::Caller,
-            Fit::SourceNeedsNoCredential,
-        ),
-        (
-            &bearer,
-            Choices::None,
-            CredentialRoute::None,
-            Fit::SourceNeedsCredential,
-        ),
-        (&bearer, Choices::None, CredentialRoute::Fixed, Fit::Fits),
-        (&bearer, Choices::None, CredentialRoute::Caller, Fit::Fits),
-        (
-            &oauth,
-            Choices::ConfidentialApplication,
-            CredentialRoute::Caller,
-            Fit::Fits,
-        ),
-    ] {
-        let harness = harness().await;
-        let (owner, workspace) = workspace_owner(&harness, "user:program-setup").await;
-        let choices = choices
-            .for_document(&harness, &owner, workspace.id(), document)
-            .await;
-        let prepared = harness
-            .providers
-            .prepare_program_setup(
-                &change_context(owner.clone(), 11, '1'),
-                workspace.id(),
-                Some(&harness.accounts),
-                program_setup_request(document, route, choices),
-                std::future::pending(),
-            )
-            .await;
-        match (prepared, expected) {
-            (Ok(prepared), Fit::Fits) => {
-                let open = open_setups(&harness, &owner, workspace.id()).await;
-                assert_eq!(open, [prepared.setup], "{route:?}");
-            }
-            (Err(E::SourceNeedsCredential), Fit::SourceNeedsCredential)
-            | (Err(E::SourceNeedsNoCredential), Fit::SourceNeedsNoCredential) => {
-                let open = open_setups(&harness, &owner, workspace.id()).await;
-                assert!(open.is_empty(), "{route:?}: {open:?}");
-            }
-            (other, expected) => panic!("{route:?}: {other:?}, expected {expected:?}"),
-        }
-        assert_eq!(publications(&harness, &owner, workspace.id()).await, 0);
-    }
-}
-
 // Catches: a source that does not say how to sign in failing a Program that said
 // it needs no credential, or a Setup that guesses a sign-in nobody chose.
 #[tokio::test]
@@ -2357,6 +2287,174 @@ async fn a_source_that_does_not_say_how_to_sign_in_takes_the_programs_word() {
             (other, expected) => panic!("{route:?}: {other:?}, expected {expected:?}"),
         }
         assert_eq!(publications(&harness, &owner, workspace.id()).await, 0);
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum RouteFitOutcome {
+    Ok,
+    SourceNeedsNoCredential,
+    SourceNeedsCredential,
+}
+
+struct RouteFitCase<'a> {
+    label: &'a str,
+    document: &'a str,
+    choice: Choices,
+    route: CredentialRoute,
+    expected: RouteFitOutcome,
+}
+
+async fn assert_program_setup_route_case(
+    harness: &Harness,
+    owner: &coral_workspace::AuthenticatedUser,
+    index: usize,
+    case: RouteFitCase<'_>,
+) {
+    let RouteFitCase {
+        label,
+        document,
+        choice,
+        route,
+        expected,
+    } = case;
+    let workspace = harness
+        .workspaces
+        .create(
+            &change_context(owner.clone(), 1, '1'),
+            WorkspaceDisplayName::parse(&format!("Route {index}")).unwrap(),
+        )
+        .await
+        .unwrap();
+    let choices = choice
+        .for_document(harness, owner, workspace.id(), document)
+        .await;
+    let prepared = harness
+        .providers
+        .prepare_program_setup(
+            &change_context(owner.clone(), 11, '1'),
+            workspace.id(),
+            Some(&harness.accounts),
+            program_setup_request(document, route, choices),
+            std::future::pending(),
+        )
+        .await;
+
+    let open = open_setups(harness, owner, workspace.id()).await;
+    match expected {
+        RouteFitOutcome::Ok => {
+            let prepared = prepared.unwrap_or_else(|e| panic!("{label}: {e:?}"));
+            assert_eq!(open, [prepared.setup], "{label}");
+        }
+        RouteFitOutcome::SourceNeedsNoCredential => {
+            assert!(
+                matches!(
+                    prepared,
+                    Err(crate::ProgramSetupError::SourceNeedsNoCredential)
+                ),
+                "{label}: {prepared:?}"
+            );
+            assert!(open.is_empty(), "{label}: {open:?}");
+        }
+        RouteFitOutcome::SourceNeedsCredential => {
+            assert!(
+                matches!(
+                    prepared,
+                    Err(crate::ProgramSetupError::SourceNeedsCredential)
+                ),
+                "{label}: {prepared:?}"
+            );
+            assert!(open.is_empty(), "{label}: {open:?}");
+        }
+    }
+    assert_eq!(
+        publications(harness, owner, workspace.id()).await,
+        0,
+        "{label}"
+    );
+}
+
+#[tokio::test]
+async fn a_program_setup_takes_only_a_route_that_suits_its_source() {
+    let harness = harness().await;
+    let server = MockServer::start().await;
+    let owner = organization_user(
+        harness.database.clone(),
+        "user:program-setup-routes",
+        OrganizationRole::Member,
+    )
+    .await;
+
+    let free = crate::tests::CREDENTIAL_FREE_OPENAPI.to_owned();
+    let bearer = bearer_openapi(&server);
+    let oauth = oauth_openapi(&server);
+
+    let cases = [
+        (
+            "free + none",
+            &free,
+            Choices::None,
+            CredentialRoute::None,
+            RouteFitOutcome::Ok,
+        ),
+        (
+            "free + fixed",
+            &free,
+            Choices::None,
+            CredentialRoute::Fixed,
+            RouteFitOutcome::SourceNeedsNoCredential,
+        ),
+        (
+            "free + caller",
+            &free,
+            Choices::None,
+            CredentialRoute::Caller,
+            RouteFitOutcome::SourceNeedsNoCredential,
+        ),
+        (
+            "bearer + none",
+            &bearer,
+            Choices::None,
+            CredentialRoute::None,
+            RouteFitOutcome::SourceNeedsCredential,
+        ),
+        (
+            "bearer + fixed",
+            &bearer,
+            Choices::None,
+            CredentialRoute::Fixed,
+            RouteFitOutcome::Ok,
+        ),
+        (
+            "bearer + caller",
+            &bearer,
+            Choices::None,
+            CredentialRoute::Caller,
+            RouteFitOutcome::Ok,
+        ),
+        (
+            "oauth + caller",
+            &oauth,
+            Choices::ConfidentialApplication,
+            CredentialRoute::Caller,
+            RouteFitOutcome::Ok,
+        ),
+    ];
+
+    for (index, (label, document, choice, route, expected)) in cases.into_iter().enumerate() {
+        assert_program_setup_route_case(
+            &harness,
+            &owner,
+            index,
+            RouteFitCase {
+                label,
+                document,
+                choice,
+                route,
+                expected,
+            },
+        )
+        .await;
     }
 }
 

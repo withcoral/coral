@@ -274,39 +274,6 @@ async fn a_row_served_whose_compile_runs_out_of_time_fails_as_timed_out_and_is_g
 }
 
 #[tokio::test]
-async fn a_row_whose_taker_stopped_fails_as_a_stopped_compiler_and_is_gone() {
-    let database = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
-    // No stream with room anywhere, so only the stopped taker takes it.
-    let (requester, [_server]) = instances(&database).await;
-    let call = compiling(&requester.compiler, Duration::from_secs(3));
-    rows_reach(&database.database(), 1).await;
-
-    // Simulates a taker that stops after it takes the row: the test takes
-    // it directly and never answers.
-    let db = database.database();
-    let mut transaction = db.begin().await.unwrap();
-    let take = Take {
-        taker: "stopped",
-        deadline_after: coral_db::UnixNanos::new(0),
-        from: None,
-    };
-    let taken = take_oldest(&mut transaction, take).await.unwrap();
-    transaction.commit().await.unwrap();
-    assert!(taken.is_some(), "the row is taken");
-
-    assert_eq!(
-        call.await.unwrap(),
-        Err(CompileError::Unavailable(Unavailable::Stopped)),
-        "not a compile timeout: nothing compiled it"
-    );
-    assert_eq!(
-        count(&database.database()).await.unwrap(),
-        0,
-        "the row is gone"
-    );
-}
-
-#[tokio::test]
 async fn a_row_written_while_no_run_executor_is_linked_is_served_once_one_dials_in() {
     let database = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
     let (requester, [server]) = instances(&database).await;
@@ -526,4 +493,40 @@ async fn compile_relay_dates_relayed_rows_on_its_injected_clock() {
     answer(&server_streams, stream, &mut sent).await;
     assert_eq!(call.await.unwrap().as_deref(), Ok("42"));
     pickup.abort();
+}
+
+#[tokio::test]
+async fn a_row_whose_taker_stopped_fails_as_a_stopped_compiler_and_is_gone() {
+    let database = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let requester = instance(database.database(), "requester");
+
+    // Long enough for the simulated taker to take the row well before
+    // UNTAKEN_RESERVE (100 ms), short enough to finish quickly once taken.
+    let call = compiling(&requester.compiler, Duration::from_millis(220));
+    rows_reach(&database.database(), 1).await;
+
+    let db = database.database();
+    let mut tx = db.begin().await.unwrap();
+    let taken = take_oldest(
+        &mut tx,
+        Take {
+            taker: "stopped",
+            deadline_after: coral_db::UnixNanos::new(0),
+            from: None,
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert!(taken.is_some(), "the simulated taker claimed the row");
+
+    assert_eq!(
+        call.await.unwrap(),
+        Err(CompileError::Unavailable(Unavailable::Stopped))
+    );
+    assert_eq!(
+        count(&database.database()).await.unwrap(),
+        0,
+        "the requester deletes its row"
+    );
 }

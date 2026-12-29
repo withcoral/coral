@@ -938,111 +938,6 @@ async fn a_reference_set_in_setup_seals_nothing_read_and_reaches_the_published_a
     );
 }
 
-// Catches: a refused reference that replaces the Setup's reviewed grant, or a
-// store read before the check that should have stopped it.
-#[tokio::test]
-async fn a_reference_refused_in_setup_changes_nothing() {
-    enum Fails {
-        Ungranted,
-        Undefined,
-        MissingEntry,
-        MissingKey,
-        StoreDenies,
-        StaleRevision,
-        UnknownField,
-    }
-    for fails in [
-        Fails::Ungranted,
-        Fails::Undefined,
-        Fails::MissingEntry,
-        Fails::MissingKey,
-        Fails::StoreDenies,
-        Fails::StaleRevision,
-        Fails::UnknownField,
-    ] {
-        let f = shared().await;
-        let (setup, revision) = f.setup().await;
-        let typed = f
-            .accounts
-            .authorize_setup(
-                &f.owner,
-                &f.workspace,
-                &setup,
-                revision,
-                CredentialValues::token(Secret::new(TYPED.into()).unwrap()),
-            )
-            .await
-            .unwrap();
-        if matches!(fails, Fails::StoreDenies) {
-            f.store.fail_with(Some(StoreError::PermissionDenied));
-        }
-        let (fields, submitted, reads) = match fails {
-            Fails::Ungranted => (reference("ungranted", PATH, "token"), revision, 0),
-            Fails::Undefined => (reference("missing", PATH, "token"), revision, 0),
-            Fails::MissingEntry => (reference("team", "team/none", "token"), revision, 1),
-            Fails::MissingKey => (reference("team", PATH, "none"), revision, 1),
-            Fails::StoreDenies => (reference("team", PATH, "token"), revision, 1),
-            Fails::StaleRevision => (reference("team", PATH, "token"), revision + 1, 0),
-            Fails::UnknownField => {
-                let mut fields = reference("team", PATH, "token");
-                fields.extend(
-                    reference("team", PATH, "token")
-                        .into_values()
-                        .map(|field| ("other".to_owned(), field)),
-                );
-                (fields, revision, 0)
-            }
-        };
-        let before = f.store.reads();
-
-        let result = f
-            .accounts
-            .authorize_setup_fields(&f.owner, &f.workspace, &setup, submitted, fields, None)
-            .await;
-
-        match fails {
-            Fails::Ungranted | Fails::Undefined => {
-                assert!(
-                    matches!(result, Err(Error::SecretStoreNotGranted)),
-                    "{result:?}"
-                );
-            }
-            Fails::MissingEntry => assert!(
-                matches!(
-                    result,
-                    Err(Error::SecretStoreRead(StoreError::EntryNotFound))
-                ),
-                "{result:?}"
-            ),
-            Fails::MissingKey => assert!(
-                matches!(result, Err(Error::SecretStoreRead(StoreError::KeyNotFound))),
-                "{result:?}"
-            ),
-            Fails::StoreDenies => assert!(
-                matches!(
-                    result,
-                    Err(Error::SecretStoreRead(StoreError::PermissionDenied))
-                ),
-                "{result:?}"
-            ),
-            Fails::StaleRevision => {
-                assert!(matches!(result, Err(Error::EtagMismatch)), "{result:?}");
-            }
-            Fails::UnknownField => {
-                assert!(matches!(result, Err(Error::AccountInput)), "{result:?}");
-            }
-        }
-        assert_eq!(f.store.reads(), before + reads);
-        let after = f
-            .providers
-            .setup_authentication(f.owner.actor(), &f.workspace, &setup, UnixNanos::new(11))
-            .await
-            .unwrap();
-        assert_eq!(after.provisional_grant_id, typed.provisional_grant_id);
-        assert!(!after.holds_secret_references);
-    }
-}
-
 // Catches: a Member saving a reference, so anyone in a Workspace could make Coral
 // read a store path, or an OAuth Setup that takes one and stores nothing usable.
 #[tokio::test]
@@ -1829,4 +1724,125 @@ async fn authorize_setup_fields_with_publication_publishes_replays_and_refuses_i
             .len(),
         initial_providers + 1
     );
+}
+
+#[derive(Clone, Copy, Debug)]
+enum RefusedSetupCase {
+    Ungranted,
+    Undefined,
+    MissingEntry,
+    MissingKey,
+    StoreDenies,
+    StaleRevision,
+    UnknownField,
+}
+
+async fn assert_refused_setup_case(
+    f: &Shared,
+    setup: &crate::ProviderSetupId,
+    revision: i64,
+    expected_grant: Option<ProviderAccountId>,
+    case: RefusedSetupCase,
+) {
+    let reads_before = f.store.reads();
+    let (call_revision, fields, expected_reads) = match case {
+        RefusedSetupCase::Ungranted => (revision, reference("ungranted", PATH, "token"), 0),
+        RefusedSetupCase::Undefined => (revision, reference("missing", PATH, "token"), 0),
+        RefusedSetupCase::MissingEntry => (revision, reference("team", "team/none", "token"), 1),
+        RefusedSetupCase::MissingKey => (revision, reference("team", PATH, "none"), 1),
+        RefusedSetupCase::StoreDenies => {
+            f.store.fail_with(Some(StoreError::PermissionDenied));
+            (revision, reference("team", PATH, "token"), 1)
+        }
+        RefusedSetupCase::StaleRevision => (revision + 1, reference("team", PATH, "token"), 0),
+        RefusedSetupCase::UnknownField => {
+            let mut fields = reference("team", PATH, "token");
+            fields.insert(
+                "other".to_owned(),
+                CredentialField::Reference(
+                    SecretReference::new("team".into(), PATH.into(), Some("token".into())).unwrap(),
+                ),
+            );
+            (revision, fields, 0)
+        }
+    };
+
+    let result = f
+        .accounts
+        .authorize_setup_fields(&f.owner, &f.workspace, setup, call_revision, fields, None)
+        .await;
+
+    if matches!(case, RefusedSetupCase::StoreDenies) {
+        f.store.fail_with(None);
+    }
+
+    let ok = match case {
+        RefusedSetupCase::Ungranted | RefusedSetupCase::Undefined => {
+            matches!(result, Err(Error::SecretStoreNotGranted))
+        }
+        RefusedSetupCase::MissingEntry => {
+            matches!(
+                result,
+                Err(Error::SecretStoreRead(StoreError::EntryNotFound))
+            )
+        }
+        RefusedSetupCase::MissingKey => {
+            matches!(result, Err(Error::SecretStoreRead(StoreError::KeyNotFound)))
+        }
+        RefusedSetupCase::StoreDenies => matches!(
+            result,
+            Err(Error::SecretStoreRead(StoreError::PermissionDenied))
+        ),
+        RefusedSetupCase::StaleRevision => matches!(result, Err(Error::EtagMismatch)),
+        RefusedSetupCase::UnknownField => matches!(result, Err(Error::AccountInput)),
+    };
+    assert!(ok, "{case:?}: {result:?}");
+    assert_eq!(
+        f.store.reads(),
+        reads_before + expected_reads,
+        "{case:?}: store reads delta"
+    );
+    let after = f
+        .providers
+        .setup_authentication(f.owner.actor(), &f.workspace, setup, UnixNanos::new(11))
+        .await
+        .unwrap();
+    assert_eq!(
+        after.provisional_grant_id, expected_grant,
+        "{case:?}: existing typed grant must stay unchanged"
+    );
+    assert!(
+        !after.holds_secret_references,
+        "{case:?}: refused reference must not be stored"
+    );
+}
+
+#[tokio::test]
+async fn a_reference_refused_in_setup_changes_nothing() {
+    let f = shared().await;
+    let (setup, revision) = f.setup().await;
+    let typed = f
+        .accounts
+        .authorize_setup(
+            &f.owner,
+            &f.workspace,
+            &setup,
+            revision,
+            CredentialValues::token(Secret::new(TYPED.into()).unwrap()),
+        )
+        .await
+        .unwrap();
+    assert!(typed.provisional_grant_id.is_some());
+
+    for case in [
+        RefusedSetupCase::Ungranted,
+        RefusedSetupCase::Undefined,
+        RefusedSetupCase::MissingEntry,
+        RefusedSetupCase::MissingKey,
+        RefusedSetupCase::StoreDenies,
+        RefusedSetupCase::StaleRevision,
+        RefusedSetupCase::UnknownField,
+    ] {
+        assert_refused_setup_case(&f, &setup, revision, typed.provisional_grant_id, case).await;
+    }
 }

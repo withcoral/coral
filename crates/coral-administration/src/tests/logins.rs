@@ -231,179 +231,6 @@ async fn bootstrap_owner_sign_in_to_empty_organization_creates_general_once_for_
     }
 }
 
-#[derive(Clone, Copy)]
-enum NoCreationCase {
-    NoBootstrapConfigured,
-    NonBootstrapSubject,
-    WrongIdentifierKind,
-    ExistingActiveWorkspace,
-    ExistingArchivedWorkspace,
-    DisabledBootstrapOwner,
-    DemotedBootstrapIdentifier,
-    IssuerMismatch,
-}
-
-impl NoCreationCase {
-    async fn prepare(
-        self,
-        f: &Fixture,
-        inspector: &AuthenticatedUser,
-        configured: UserIdentifier<'_>,
-    ) {
-        match self {
-            Self::ExistingActiveWorkspace | Self::ExistingArchivedWorkspace => {
-                let creator = coral_test_support::provision_user(
-                    f.db.database(),
-                    "user:creator",
-                    OrganizationRole::Member,
-                )
-                .await;
-                let existing = f
-                    .workspaces
-                    .create(
-                        &coral_test_support::change(creator.clone(), 1, '1'),
-                        WorkspaceDisplayName::parse("Existing").unwrap(),
-                    )
-                    .await
-                    .unwrap();
-                if matches!(self, Self::ExistingArchivedWorkspace) {
-                    f.workspaces
-                        .archive(
-                            &coral_test_support::change(creator, 2, '2'),
-                            existing.id(),
-                            &IfMatch::any(),
-                        )
-                        .await
-                        .unwrap();
-                }
-            }
-            Self::DisabledBootstrapOwner
-            | Self::DemotedBootstrapIdentifier
-            | Self::IssuerMismatch => {
-                let seed_issuer = if matches!(self, Self::IssuerMismatch) {
-                    "https://other-issuer.example.test"
-                } else {
-                    ISSUER
-                };
-                let LoginProvisioning::Provisioned(seeded_id) = UserDirectory::new(f.db.database())
-                    .with_bootstrap_owner(configured)
-                    .provision_login(VerifiedLogin::oidc(
-                        seed_issuer,
-                        "owner-sub",
-                        None,
-                        UnixNanos::new(1),
-                    ))
-                    .await
-                    .unwrap()
-                else {
-                    panic!("seed bootstrap user");
-                };
-                if matches!(self, Self::DisabledBootstrapOwner) {
-                    coral_test_support::set_upstream_disabled(&f.db.database(), &seeded_id, true)
-                        .await;
-                } else if matches!(self, Self::DemotedBootstrapIdentifier) {
-                    f.organization
-                        .set_role(
-                            &coral_test_support::change(inspector.clone(), 2, '1'),
-                            &seeded_id,
-                            &IfMatch::any(),
-                            OrganizationRole::Member,
-                        )
-                        .await
-                        .unwrap();
-                }
-            }
-            Self::NoBootstrapConfigured | Self::NonBootstrapSubject | Self::WrongIdentifierKind => {
-            }
-        }
-    }
-}
-
-#[tokio::test]
-async fn sign_ins_outside_the_empty_organization_bootstrap_owner_rule_create_no_workspace() {
-    let configured = UserIdentifier::new(UserIdentifierKind::Subject, "owner-sub");
-    for case in [
-        NoCreationCase::NoBootstrapConfigured,
-        NoCreationCase::NonBootstrapSubject,
-        NoCreationCase::WrongIdentifierKind,
-        NoCreationCase::ExistingActiveWorkspace,
-        NoCreationCase::ExistingArchivedWorkspace,
-        NoCreationCase::DisabledBootstrapOwner,
-        NoCreationCase::DemotedBootstrapIdentifier,
-        NoCreationCase::IssuerMismatch,
-    ] {
-        let f = Fixture::new().await;
-        let inspector = coral_test_support::provision_user(
-            f.db.database(),
-            "user:inspector",
-            OrganizationRole::Owner,
-        )
-        .await;
-        case.prepare(&f, &inspector, configured).await;
-
-        let before = f
-            .workspaces
-            .list_organization_workspaces(&inspector, &coral_test_support::page_request(None, 100))
-            .await
-            .unwrap()
-            .items
-            .len();
-
-        let bootstrap =
-            (!matches!(case, NoCreationCase::NoBootstrapConfigured)).then_some(configured);
-        let login = match case {
-            NoCreationCase::NonBootstrapSubject => subject_login("member-sub", 10),
-            NoCreationCase::WrongIdentifierKind => name_id_login("owner-sub", 10),
-            _ => subject_login("owner-sub", 10),
-        };
-        let outcome = f
-            .login_workflow(bootstrap)
-            .provision_login(login)
-            .await
-            .unwrap();
-        match case {
-            NoCreationCase::DisabledBootstrapOwner => {
-                assert_eq!(outcome, LoginProvisioning::Disabled);
-            }
-            NoCreationCase::IssuerMismatch => {
-                assert_eq!(outcome, LoginProvisioning::IssuerMismatch);
-            }
-            _ => assert!(matches!(outcome, LoginProvisioning::Provisioned(_))),
-        }
-
-        let after = f
-            .workspaces
-            .list_organization_workspaces(&inspector, &coral_test_support::page_request(None, 100))
-            .await
-            .unwrap()
-            .items
-            .len();
-        assert_eq!(
-            after - before,
-            0,
-            "unexpected Workspace created in {case:?}"
-        );
-        f.index.stop();
-        f.index.stopped().await;
-    }
-}
-
-impl std::fmt::Debug for NoCreationCase {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let label = match self {
-            Self::NoBootstrapConfigured => "no_bootstrap_configured",
-            Self::NonBootstrapSubject => "non_bootstrap_subject",
-            Self::WrongIdentifierKind => "wrong_identifier_kind",
-            Self::ExistingActiveWorkspace => "existing_active_workspace",
-            Self::ExistingArchivedWorkspace => "existing_archived_workspace",
-            Self::DisabledBootstrapOwner => "disabled_bootstrap_owner",
-            Self::DemotedBootstrapIdentifier => "demoted_bootstrap_identifier",
-            Self::IssuerMismatch => "issuer_mismatch",
-        };
-        formatter.write_str(label)
-    }
-}
-
 #[tokio::test]
 async fn concurrent_bootstrap_owner_first_sign_ins_create_general_once() {
     type MakeLogin = fn(&'static str, i64) -> VerifiedLogin<'static>;
@@ -759,4 +586,175 @@ async fn resolve_login_pauses_for_unjoined_credentials_joins_and_provisions_gene
         .await;
     fresh.index.stop();
     fresh.index.stopped().await;
+}
+
+async fn workspace_count(database: &Database) -> i64 {
+    let mut snapshot = database.begin_read_snapshot().await.unwrap();
+    let [(count,)]: [(i64,); 1] = snapshot
+        .fetch_all_sql(
+            "SELECT COUNT(*) FROM workspace_records",
+            sea_query::Values(Vec::new()),
+        )
+        .await
+        .unwrap()
+        .try_into()
+        .unwrap();
+    snapshot.rollback().await.unwrap();
+    count
+}
+
+async fn assert_empty_org_non_bootstrap_cases(configured: UserIdentifier<'static>) {
+    let db = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let database = db.database();
+    let seeded = UserDirectory::new(database.clone())
+        .with_bootstrap_owner(configured)
+        .provision_login(VerifiedLogin::oidc(
+            "https://other-issuer.example.test",
+            "owner-sub",
+            None,
+            UnixNanos::new(5),
+        ))
+        .await
+        .unwrap();
+    assert!(matches!(seeded, LoginProvisioning::Provisioned(_)));
+
+    let workflow = peer_workflow(database.clone(), configured);
+    assert_eq!(
+        workflow
+            .provision_login(subject_login("owner-sub", 10))
+            .await
+            .unwrap(),
+        LoginProvisioning::IssuerMismatch,
+        "IssuerMismatch"
+    );
+    assert_eq!(workspace_count(&database).await, 0, "IssuerMismatch");
+
+    for (label, login) in [
+        ("NonBootstrapSubject", subject_login("member-sub", 10)),
+        ("WrongIdentifierKind", name_id_login("owner-sub", 10)),
+    ] {
+        assert!(
+            matches!(
+                workflow.provision_login(login).await.unwrap(),
+                LoginProvisioning::Provisioned(_)
+            ),
+            "{label}"
+        );
+        assert_eq!(workspace_count(&database).await, 0, "{label}");
+    }
+}
+
+async fn assert_lifecycle_non_bootstrap_cases(configured: UserIdentifier<'static>) {
+    let db = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let database = db.database();
+    let organization = OrganizationModule::new(database.clone());
+    let workspaces = WorkspaceModule::new(database.clone());
+
+    let no_bootstrap = build_workflow(database.clone(), SearchIndex::inert(database.clone()), None);
+    let LoginProvisioning::Provisioned(owner_id) = no_bootstrap
+        .provision_login(subject_login("owner-sub", 10))
+        .await
+        .unwrap()
+    else {
+        panic!("NoBootstrapConfigured: expected Provisioned");
+    };
+    assert_eq!(workspace_count(&database).await, 0, "NoBootstrapConfigured");
+
+    let admin = coral_test_support::provision_user(
+        database.clone(),
+        "other-admin",
+        OrganizationRole::Owner,
+    )
+    .await;
+    let admin_ctx =
+        |at| ChangeContext::new(admin.clone(), UnixNanos::new(at), TraceId::current_or_new());
+    let set_role = async |at, role| {
+        organization
+            .set_role(&admin_ctx(at), &owner_id, &IfMatch::any(), role)
+            .await
+            .unwrap();
+    };
+    set_role(11, OrganizationRole::Owner).await;
+
+    let workflow = peer_workflow(database.clone(), configured);
+    coral_test_support::set_upstream_disabled(&database, &owner_id, true).await;
+    assert_eq!(
+        workflow
+            .provision_login(subject_login("owner-sub", 12))
+            .await
+            .unwrap(),
+        LoginProvisioning::Disabled,
+        "DisabledBootstrapOwner"
+    );
+    assert_eq!(
+        workspace_count(&database).await,
+        0,
+        "DisabledBootstrapOwner"
+    );
+
+    coral_test_support::set_upstream_disabled(&database, &owner_id, false).await;
+    set_role(13, OrganizationRole::Member).await;
+    assert_eq!(
+        workflow
+            .provision_login(subject_login("owner-sub", 14))
+            .await
+            .unwrap(),
+        LoginProvisioning::Provisioned(owner_id.clone()),
+        "DemotedBootstrapIdentifier"
+    );
+    assert_eq!(
+        workspace_count(&database).await,
+        0,
+        "DemotedBootstrapIdentifier"
+    );
+
+    set_role(15, OrganizationRole::Owner).await;
+    let existing = workspaces
+        .create(
+            &admin_ctx(16),
+            WorkspaceDisplayName::parse("Existing").unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        workflow
+            .provision_login(subject_login("owner-sub", 17))
+            .await
+            .unwrap(),
+        LoginProvisioning::Provisioned(owner_id.clone()),
+        "ExistingActiveWorkspace"
+    );
+    assert_eq!(
+        workspace_count(&database).await,
+        1,
+        "ExistingActiveWorkspace"
+    );
+
+    workspaces
+        .archive(&admin_ctx(18), existing.id(), &IfMatch::any())
+        .await
+        .unwrap();
+    assert_eq!(
+        workflow
+            .provision_login(subject_login("owner-sub", 19))
+            .await
+            .unwrap(),
+        LoginProvisioning::Provisioned(owner_id),
+        "ExistingArchivedWorkspace"
+    );
+    assert_eq!(
+        workspace_count(&database).await,
+        1,
+        "ExistingArchivedWorkspace"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sign_ins_outside_the_empty_organization_bootstrap_owner_rule_create_no_workspace() {
+    let configured = UserIdentifier::new(UserIdentifierKind::Subject, "owner-sub");
+    let group_1 = tokio::spawn(assert_empty_org_non_bootstrap_cases(configured));
+    let group_2 = tokio::spawn(assert_lifecycle_non_bootstrap_cases(configured));
+    let (r1, r2) = tokio::join!(group_1, group_2);
+    r1.unwrap();
+    r2.unwrap();
 }

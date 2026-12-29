@@ -430,109 +430,6 @@ const DRAFT: &str = "export default async function remind(): Promise<string> { r
 const REVIEWED: &str =
     "export default async function remind(): Promise<string> { return 'reviewed'; }";
 
-// Catches: a Member or an Agent's keeper publishing, an Owner publishing a
-// Member's private work, or an Owner refused their own or an Agent's tool.
-#[tokio::test]
-async fn only_an_owner_publishes_and_only_from_their_own_or_an_agents_private_tool() {
-    enum Publisher {
-        Owner,
-        Member,
-    }
-    enum Source {
-        Owner,
-        Member,
-        Agent,
-    }
-    // (case, who publishes, whose Private Tool, the refusal if any)
-    let cases: [(&str, Publisher, Source, Option<Refusal>); 4] = [
-        (
-            "an Owner publishes their own",
-            Publisher::Owner,
-            Source::Owner,
-            None,
-        ),
-        (
-            "a Member publishes their own",
-            Publisher::Member,
-            Source::Member,
-            Some(|error| matches!(error, Error::PermissionDenied(_))),
-        ),
-        (
-            "an Owner publishes an Agent's",
-            Publisher::Owner,
-            Source::Agent,
-            None,
-        ),
-        (
-            "an Owner publishes a Member's",
-            Publisher::Owner,
-            Source::Member,
-            Some(|error| matches!(error, Error::SharedToolSourceUnreadable)),
-        ),
-    ];
-    for (case, publisher, source, refusal) in cases {
-        let fixture = SharedToolFixture::new().await;
-        let source_owner = match source {
-            Source::Owner => AuthenticatedPrincipal::user(fixture.owner.clone()),
-            Source::Member => AuthenticatedPrincipal::user(fixture.member.clone()),
-            Source::Agent => fixture.agent.clone(),
-        };
-        fixture.save_private(&source_owner, "draft", DRAFT).await;
-        let actor = match publisher {
-            Publisher::Owner => &fixture.owner,
-            Publisher::Member => &fixture.member,
-        };
-        let before = fixture.everything().await;
-
-        let published = fixture
-            .shared_tools
-            .publish_as_reviewed(
-                &change(actor.clone(), 30, 'c'),
-                &fixture.workspace,
-                publish(
-                    "mail.remind",
-                    draft_of(&source_owner),
-                    "Remind someone",
-                    DRAFT,
-                    0,
-                ),
-                None,
-            )
-            .await;
-
-        match refusal {
-            None => {
-                let published = published.unwrap_or_else(|error| panic!("{case}: {error}"));
-                let tool = published.published().expect("the published Shared Tool");
-                assert_eq!(tool.current().revision(), 1, "{case}");
-                assert_eq!(
-                    tool.current().published_by(),
-                    fixture.owner.user_id(),
-                    "{case}"
-                );
-                // Every Principal in the Workspace reads it: the Member and
-                // the Agent too.
-                for reader in [
-                    AuthenticatedPrincipal::user(fixture.member.clone()),
-                    fixture.agent.clone(),
-                ] {
-                    let read = fixture
-                        .shared_tools
-                        .get(&reader, &fixture.workspace, &shared_path("mail.remind"))
-                        .await
-                        .unwrap_or_else(|error| panic!("{case}: {error}"));
-                    assert_eq!(read.current().source().as_str(), DRAFT, "{case}");
-                }
-            }
-            Some(refused) => {
-                let error = published.expect_err(case);
-                assert!(refused(&error), "{case}: {error:?}");
-                assert_eq!(fixture.everything().await, before, "{case}");
-            }
-        }
-    }
-}
-
 // Catches: a publish that stores the Private Tool's bytes at commit time
 // instead of the bytes the Owner reviewed, that changes the Private Tool it
 // copies, or that follows a later save of it.
@@ -600,6 +497,95 @@ async fn a_publish_stores_exactly_the_reviewed_bytes_and_leaves_the_private_tool
     // Publishing copied the draft: before the later save it was untouched.
     assert_eq!(private_before.source().as_str(), DRAFT);
     assert_eq!(private_before.revision(), 1);
+}
+
+#[tokio::test]
+async fn only_an_owner_publishes_and_only_from_their_own_or_an_agents_private_tool() {
+    let fixture = SharedToolFixture::new().await;
+    let owner = AuthenticatedPrincipal::user(fixture.owner.clone());
+    let member = AuthenticatedPrincipal::user(fixture.member.clone());
+
+    fixture.save_private(&owner, "draft", DRAFT).await;
+    fixture.save_private(&member, "draft", DRAFT).await;
+    fixture.save_private(&fixture.agent, "draft", DRAFT).await;
+
+    let before = fixture.everything().await;
+
+    // Member publishes Member's Private Tool -> PermissionDenied, nothing changed.
+    let member_publish = fixture
+        .shared_tools
+        .publish_as_reviewed(
+            &change(fixture.member.clone(), 30, 'c'),
+            &fixture.workspace,
+            publish("mail.remind", draft_of(&member), "Remind", DRAFT, 0),
+            None,
+        )
+        .await;
+    assert!(
+        matches!(member_publish, Err(Error::PermissionDenied(_))),
+        "member publish: {member_publish:?}"
+    );
+    assert_eq!(fixture.everything().await, before);
+
+    // Owner publishes Member's Private Tool -> SharedToolSourceUnreadable, nothing changed.
+    let owner_from_member = fixture
+        .shared_tools
+        .publish_as_reviewed(
+            &change(fixture.owner.clone(), 31, 'c'),
+            &fixture.workspace,
+            publish("mail.remind", draft_of(&member), "Remind", DRAFT, 0),
+            None,
+        )
+        .await;
+    assert!(
+        matches!(owner_from_member, Err(Error::SharedToolSourceUnreadable)),
+        "owner from member: {owner_from_member:?}"
+    );
+    assert_eq!(fixture.everything().await, before);
+
+    // Owner publishes Owner's Private Tool and Agent's Private Tool -> both succeed
+    // at revision 1, published_by == owner, readable by both Member and Agent.
+    for (case, path, origin, at) in [
+        ("owner from own draft", "mail.remind", draft_of(&owner), 32),
+        (
+            "owner from agent draft",
+            "mail.remind_agent",
+            draft_of(&fixture.agent),
+            33,
+        ),
+    ] {
+        let published = fixture
+            .shared_tools
+            .publish_as_reviewed(
+                &change(fixture.owner.clone(), at, 'c'),
+                &fixture.workspace,
+                publish(path, origin, "Remind", DRAFT, 0),
+                None,
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{case}: {error}"));
+        let tool = published.published().expect("published Shared Tool");
+        assert_eq!(tool.current().revision(), 1, "{case}");
+        assert_eq!(
+            tool.current().published_by(),
+            fixture.owner.user_id(),
+            "{case}"
+        );
+
+        let shared = shared_path(path);
+        for (reader_label, reader) in [("member", &member), ("agent", &fixture.agent)] {
+            let stored = fixture
+                .shared_tools
+                .get(reader, &fixture.workspace, &shared)
+                .await
+                .unwrap_or_else(|error| panic!("{case} read by {reader_label}: {error}"));
+            assert_eq!(
+                stored.current().source().as_str(),
+                DRAFT,
+                "{case} read by {reader_label}"
+            );
+        }
+    }
 }
 
 // Catches: a second Owner overwriting a revision they have not seen, a
