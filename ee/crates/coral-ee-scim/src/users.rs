@@ -33,7 +33,10 @@ pub(crate) fn routes() -> Router<ScimState> {
         .route("/Users", get(list_users).post(create_user))
         .route(
             "/Users/{id}",
-            get(get_user).put(replace_user).delete(delete_user),
+            get(get_user)
+                .put(replace_user)
+                .patch(crate::patch::patch_user)
+                .delete(delete_user),
         )
 }
 
@@ -128,7 +131,7 @@ fn format_scim_timestamp(ts: UnixNanos) -> String {
     DateTime::from_timestamp_nanos(ts.get()).to_rfc3339_opts(SecondsFormat::AutoSi, true)
 }
 
-fn scim_context<'a>(
+pub(crate) fn scim_context<'a>(
     state: &ScimState,
     method: &'static str,
     trace_id: &'a TraceId,
@@ -144,7 +147,7 @@ fn scim_context<'a>(
 /// JSON value deserializer that rejects duplicate identical member names inside
 /// any JSON object before constructing [`serde_json::Value`], preventing
 /// last-key-wins silent overrides on SCIM payloads.
-struct UniqueJsonValue(Value);
+pub(crate) struct UniqueJsonValue(pub(crate) Value);
 
 impl<'de> Deserialize<'de> for UniqueJsonValue {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -515,7 +518,7 @@ fn select_display_name<'a>(
     }
 }
 
-fn extract_primary_email(emails_val: Option<&Value>) -> Result<&str, ScimError> {
+pub(crate) fn extract_primary_email(emails_val: Option<&Value>) -> Result<&str, ScimError> {
     let Some(Value::Array(entries)) = emails_val else {
         return Err(ScimError::invalid_value(
             "SCIM User emails must be a non-empty array.",
@@ -573,7 +576,7 @@ fn extract_primary_email(emails_val: Option<&Value>) -> Result<&str, ScimError> 
     ))
 }
 
-fn parse_scim_bool(value: &Value, field: &'static str) -> Result<bool, ScimError> {
+pub(crate) fn parse_scim_bool(value: &Value, field: &'static str) -> Result<bool, ScimError> {
     match value {
         Value::Bool(flag) => Ok(*flag),
         Value::String(raw) if raw.eq_ignore_ascii_case("true") => Ok(true),
@@ -597,7 +600,7 @@ fn optional_string_attr<'a>(
     }
 }
 
-fn get_attr<'a>(
+pub(crate) fn get_attr<'a>(
     obj: &'a Map<String, Value>,
     canonical: &str,
 ) -> Result<Option<&'a Value>, ScimError> {
@@ -615,7 +618,7 @@ fn get_attr<'a>(
     Ok(found)
 }
 
-fn map_provisioning_error(error: DirectoryProvisioningError) -> ScimError {
+pub(crate) fn map_provisioning_error(error: DirectoryProvisioningError) -> ScimError {
     match error {
         DirectoryProvisioningError::InvalidInput(message) => ScimError::invalid_value(message),
         DirectoryProvisioningError::NotFound => ScimError::not_found("SCIM User not found."),

@@ -41,14 +41,22 @@ pub(crate) fn parse_filter(raw: &str) -> Result<ParsedFilter, ScimError> {
             "SCIM filter expression must not be empty.",
         ));
     }
-    let mut parser = Parser { input: raw, pos: 0 };
-    let mut acc = FilterAccumulator::default();
-    parser.parse_and_expr(&mut acc, 0)?;
+    let mut parser = Parser {
+        input: raw,
+        pos: 0,
+        make_err: ScimError::invalid_filter,
+    };
+    let mut clauses = Vec::new();
+    parser.parse_and_expr(&mut clauses, 0)?;
     parser.skip_ws();
     if !parser.rest().is_empty() {
         return Err(ScimError::invalid_filter(
             "SCIM filter expression contains unsupported or trailing tokens.",
         ));
+    }
+    let mut acc = FilterAccumulator::default();
+    for clause in clauses {
+        apply_attribute_predicate(&mut acc, clause.attr, clause.value)?;
     }
     if acc.contradictory {
         Ok(ParsedFilter::Contradiction)
@@ -130,17 +138,49 @@ impl FilterAccumulator {
     }
 }
 
-enum CompValue {
+pub(crate) enum CompValue {
     String(String),
     Bool(bool),
+}
+
+pub(crate) struct FilterClause<'a> {
+    pub(crate) attr: &'a str,
+    pub(crate) value: CompValue,
+}
+
+/// Parses an RFC 7644 `and`-conjunction of `eq` comparisons inside `[...]` up
+/// to the matching closing `]`, returning `(clauses, tail_after_bracket)`.
+pub(crate) fn parse_bracket_value_filter(
+    after_open: &str,
+) -> Result<(Vec<FilterClause<'_>>, &'_ str), ScimError> {
+    let mut parser = Parser {
+        input: after_open,
+        pos: 0,
+        make_err: ScimError::invalid_path,
+    };
+    let mut clauses = Vec::new();
+    parser.parse_and_expr(&mut clauses, 0)?;
+    parser.skip_ws();
+    if parser.peek_byte() != Some(b']') {
+        return Err(ScimError::invalid_path(
+            "SCIM patch value filter is missing a closing bracket or has trailing tokens.",
+        ));
+    }
+    parser.pos += 1;
+    Ok((clauses, parser.rest()))
 }
 
 struct Parser<'a> {
     input: &'a str,
     pos: usize,
+    make_err: fn(&'static str) -> ScimError,
 }
 
 impl<'a> Parser<'a> {
+    fn err(&self, detail: &'static str) -> ScimError {
+        (self.make_err)(detail)
+    }
+
     fn rest(&self) -> &'a str {
         self.input.get(self.pos..).unwrap_or("")
     }
@@ -166,15 +206,15 @@ impl<'a> Parser<'a> {
 
     fn parse_and_expr(
         &mut self,
-        acc: &mut FilterAccumulator,
+        clauses: &mut Vec<FilterClause<'a>>,
         depth: usize,
     ) -> Result<(), ScimError> {
-        self.parse_primary(acc, depth)?;
+        self.parse_primary(clauses, depth)?;
         loop {
             let saved = self.pos;
             let had_leading_ws = self.skip_ws();
             if self.try_consume_and(had_leading_ws) {
-                self.parse_primary(acc, depth)?;
+                self.parse_primary(clauses, depth)?;
             } else {
                 self.pos = saved;
                 break;
@@ -207,59 +247,45 @@ impl<'a> Parser<'a> {
 
     fn parse_primary(
         &mut self,
-        acc: &mut FilterAccumulator,
+        clauses: &mut Vec<FilterClause<'a>>,
         depth: usize,
     ) -> Result<(), ScimError> {
         self.skip_ws();
         if self.peek_byte() == Some(b'(') {
             if depth >= MAX_FILTER_DEPTH {
-                return Err(ScimError::invalid_filter(
-                    "SCIM filter nesting depth exceeds supported limit.",
-                ));
+                return Err(self.err("SCIM filter nesting depth exceeds supported limit."));
             }
             self.pos += 1;
-            self.parse_and_expr(acc, depth + 1)?;
+            self.parse_and_expr(clauses, depth + 1)?;
             self.skip_ws();
             if self.peek_byte() != Some(b')') {
-                return Err(ScimError::invalid_filter(
-                    "SCIM filter expression has an unclosed parenthesis.",
-                ));
+                return Err(self.err("SCIM filter expression has an unclosed parenthesis."));
             }
             self.pos += 1;
             return Ok(());
         }
-        self.parse_attr_exp(acc)
+        self.parse_attr_exp(clauses)
     }
 
-    fn parse_attr_exp(&mut self, acc: &mut FilterAccumulator) -> Result<(), ScimError> {
-        let attr_raw = self.read_token(|byte| {
+    fn parse_attr_exp(&mut self, clauses: &mut Vec<FilterClause<'a>>) -> Result<(), ScimError> {
+        let attr = self.read_token(|byte| {
             !byte.is_ascii_whitespace() && !matches!(byte, b'(' | b')' | b'[' | b']' | b'"')
         });
-        if attr_raw.is_empty() {
-            return Err(ScimError::invalid_filter(
-                "SCIM filter expression is malformed.",
-            ));
-        }
-        if !self.skip_ws() {
-            return Err(ScimError::invalid_filter(
-                "SCIM filter expression is malformed.",
-            ));
+        if attr.is_empty() || !self.skip_ws() {
+            return Err(self.err("SCIM filter expression is malformed."));
         }
 
         let op = self.read_token(|byte| byte.is_ascii_alphabetic());
         if !op.eq_ignore_ascii_case("eq") {
-            return Err(ScimError::invalid_filter(
-                "Only the `eq` filter operator is supported.",
-            ));
+            return Err(self.err("Only the `eq` filter operator is supported."));
         }
         if !self.skip_ws() {
-            return Err(ScimError::invalid_filter(
-                "SCIM filter comparison requires whitespace before the value.",
-            ));
+            return Err(self.err("SCIM filter comparison requires whitespace before the value."));
         }
 
         let value = self.parse_comp_value()?;
-        apply_attribute_predicate(acc, attr_raw, value)
+        clauses.push(FilterClause { attr, value });
+        Ok(())
     }
 
     fn read_token(&mut self, accept: impl Fn(u8) -> bool) -> &'a str {
@@ -289,9 +315,7 @@ impl<'a> Parser<'a> {
         } else if token.eq_ignore_ascii_case("false") {
             Ok(CompValue::Bool(false))
         } else {
-            Err(ScimError::invalid_filter(
-                "SCIM filter comparison value is invalid or unsupported.",
-            ))
+            Err(self.err("SCIM filter comparison value is invalid or unsupported."))
         }
     }
 
@@ -308,36 +332,30 @@ impl<'a> Parser<'a> {
             } else if byte == b'"' {
                 let end = idx + 1;
                 let Some(literal) = self.input.get(start..end) else {
-                    return Err(ScimError::invalid_filter(
-                        "SCIM filter string literal is malformed.",
-                    ));
+                    return Err(self.err("SCIM filter string literal is malformed."));
                 };
-                let parsed: String = serde_json::from_str(literal).map_err(|_err| {
-                    ScimError::invalid_filter("SCIM filter string literal is malformed.")
-                })?;
+                let parsed: String = serde_json::from_str(literal)
+                    .map_err(|_err| self.err("SCIM filter string literal is malformed."))?;
                 self.pos = end;
                 return Ok(parsed);
             }
             idx += 1;
         }
-        Err(ScimError::invalid_filter(
-            "SCIM filter string literal is unterminated.",
-        ))
+        Err(self.err("SCIM filter string literal is unterminated."))
     }
 }
 
-fn strip_user_schema_prefix(attr: &str) -> &str {
+pub(crate) fn strip_user_schema_prefix_opt(attr: &str) -> Option<&str> {
     let prefix_len = USER_SCHEMA.len();
-    let Some(head) = attr.get(..prefix_len) else {
-        return attr;
-    };
-    if head.eq_ignore_ascii_case(USER_SCHEMA)
-        && let Some(rest) = attr.get(prefix_len..)
-        && let Some(stripped) = rest.strip_prefix(':')
-    {
-        return stripped;
+    let head = attr.get(..prefix_len)?;
+    if !head.eq_ignore_ascii_case(USER_SCHEMA) {
+        return None;
     }
-    attr
+    attr.get(prefix_len..)?.strip_prefix(':')
+}
+
+fn strip_user_schema_prefix(attr: &str) -> &str {
+    strip_user_schema_prefix_opt(attr).unwrap_or(attr)
 }
 
 fn expect_string(value: CompValue, attr: &'static str) -> Result<String, ScimError> {

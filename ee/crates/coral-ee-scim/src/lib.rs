@@ -33,6 +33,7 @@ use url::Url;
 
 mod discovery;
 mod filter;
+mod patch;
 pub mod protocol;
 mod users;
 
