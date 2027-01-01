@@ -115,11 +115,11 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           cache-key: ci-rust
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: nextest,cargo-deny
       # make rust-checks installs Squawk and Buf from npm.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: apps/reef/.node-version
           package-manager-cache: false
@@ -151,7 +151,7 @@ jobs:
           # scripts/check-docs.mjs compares removed URLs against origin/main.
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: apps/reef/.node-version
           package-manager-cache: false
@@ -170,7 +170,7 @@ jobs:
       # `cargo metadata` in check-ee-boundary.test.sh needs the toolchain, and
       # `make script-tests` installs Buf from npm.
       - run: rustup show
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: apps/reef/.node-version
           package-manager-cache: false
@@ -208,12 +208,12 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           cache-key: ci-postgres
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: nextest
       # The gate's script is TypeScript that Node runs directly. It has no
       # packages to install.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: apps/reef/.node-version
           package-manager-cache: false
@@ -236,7 +236,7 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           cache-key: ci-rust-windows
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: nextest
       # The coral-app lib test binary sometimes dies with 0xC0000409, a
@@ -367,7 +367,7 @@ jobs:
         with:
           persist-credentials: false
       # make docker-test checks the Reef Dockerfile with Node before it builds.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: apps/reef/.node-version
           package-manager-cache: false
@@ -582,7 +582,7 @@ jobs:
       - name: Create GitHub App token for Coral Cloud Staging dispatch
         if: ${{ vars.CORAL_CLOUD_DISPATCH_APP_ID != '' }}
         id: dispatch-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ vars.CORAL_CLOUD_DISPATCH_APP_ID }}
           private-key: ${{ secrets.CORAL_CLOUD_DISPATCH_APP_PRIVATE_KEY }}
