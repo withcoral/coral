@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=../schema.json
 # Official provider documentation: https://bowmark.ai/docs/installation
-# Every tool call needs an API key; new accounts get 300 free runs.
+# Every tool call needs an API key.
 schema_version: 1
 id: bowmark
 display_name: Bowmark
