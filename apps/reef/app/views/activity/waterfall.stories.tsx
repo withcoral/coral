@@ -866,7 +866,7 @@ const longSource = coral(
 )
 /** The page a link to the call at `ordinal` opens: the Run's window that starts at `offset`. */
 function longPage(ordinal: number, offset: number): ActivityPage {
-  const selected = { ...longCall(ordinal), position: ordinal }
+  const selected = longCall(ordinal)
   return {
     ...longSource.load(
       new URLSearchParams([
@@ -937,8 +937,8 @@ function inView(table: HTMLElement, row: HTMLElement | null | undefined) {
 }
 
 /**
- * A link to a call the first window does not hold. The page shows what it holds, keeps
- * the rows you see in place while the rest loads, and brings the call into view when it loads.
+ * A link to a call the first window does not hold. The page reads the call's window first and
+ * brings the call into view, then keeps it in view while the rest loads around it.
  */
 export const SelectedRecordArrives: Story = {
   args: { page: { ...longPage(650, 0) } },
@@ -950,33 +950,19 @@ export const SelectedRecordArrives: Story = {
   play: async ({ canvasElement }) => {
     await resizeViewport(1440, 900)
     const table = await records(canvasElement)
-    // The first calls show at once, and stay in place while later windows load under them.
-    // Measured in the table, which the drawer moves on the page as it slides in.
-    const first = () =>
-      longRow(table, 0)!.getBoundingClientRect().top - table.getBoundingClientRect().top
     await within(document.body).findByRole('dialog')
-    const before = first()
-    readNext()
-    readNext()
-    await waitFor(() =>
-      expect(
-        within(canvasElement.ownerDocument.body).getByText(/Loading records… 30[01] of 1,00[01]/),
-      ).toBeInTheDocument(),
-    )
     expect(longRow(table, 650)).toBeFalsy()
-    expect(Math.abs(first() - before)).toBeLessThanOrEqual(1)
-    // Its window loads: the selected call comes into view by itself.
-    for (let window = 300; window < 700; window += 100) readNext()
+    readNext()
     await waitFor(() => expect(inView(table, longRow(table, 650))).toBe(true))
     expect(longRow(table, 650)).toHaveAttribute('aria-selected', 'true')
-    // The rest loads under it, and it stays in view.
-    for (let window = 700; window < 1000; window += 100) readNext()
+    // Calls 100 to 649 load above it in six windows, and 750 to 999 under it in three.
+    for (let window = 0; window < 6 + 3; window++) readNext()
     await waitFor(() =>
       expect(
         within(canvasElement.ownerDocument.body).queryByText(/Loading records…/),
       ).not.toBeInTheDocument(),
     )
-    expect(inView(table, longRow(table, 650))).toBe(true)
+    await waitFor(() => expect(inView(table, longRow(table, 650))).toBe(true))
   },
 }
 

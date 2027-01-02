@@ -37,6 +37,11 @@ export interface VirtualRowsHandle {
    * and above the scroll padding at the port's foot.
    */
   isIndexVisible: (index: number, options?: { depth?: number }) => boolean
+  /**
+   * Where the row at `index` starts in the scrolled content, in pixels, mounted or not.
+   * It is off by what the rows above it have yet to measure.
+   */
+  startOf: (index: number) => number | undefined
   /** The height, in pixels, that the rows from `first` to `last` inclusive take. */
   extent: (first: number, last: number) => number
   /** Goes on every mounted row with `data-index`, so its real height replaces the estimate. */
@@ -202,6 +207,10 @@ export function useVirtualRows({
           virtualizer.scrollToOffset(Math.max(0, inPort(item.start) - pinned), { align: 'start' })
         else if (inPort(item.end) > top + shown)
           virtualizer.scrollToOffset(inPort(item.end) - shown, { align: 'start' })
+      },
+      startOf: (index) => {
+        const start = virtualizer.measurementsCache[index]?.start
+        return start === undefined ? undefined : inPort(start)
       },
       extent: (from, to) => {
         const cache = virtualizer.measurementsCache

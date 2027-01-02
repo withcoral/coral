@@ -1199,3 +1199,56 @@ it('re-absorbs a page whose availability and detail change with stable row refer
   expect(latest).toMatchObject({ unavailable: true, rootRow: null, branches: {} })
   expect(latest!.taskDetail).toBeUndefined()
 })
+
+// Intent: a long Task loads in one pass while its Runs keep reporting. Catches: a check of
+// everything each minute, which took every second request to read ended Runs again.
+it('reads each ended run once while a long first read goes on', async () => {
+  usesFakeClock()
+  const runs = Array.from({ length: 300 }, (_, index) => runRow(`r${index}`))
+  const view = mount(
+    coral(
+      {
+        [openTask.name]: runs,
+        ...Object.fromEntries(runs.map((run) => [run.name, [call(run, 0)]])),
+      },
+      openTask,
+    ),
+    openTask.name,
+    { answerMs: 6_000 },
+  )
+  await advance(0)
+  // Thirty requests of ten Runs each, so two checks would come due before the end.
+  await evidenceFor(view, 170, () => {})
+  expect(traceProgress(view.reader().store).complete).toBe(false)
+  const reads = new Map<string, number>()
+  for (const query of view.requests)
+    for (const name of query.getAll('expand'))
+      if (name !== openTask.name) reads.set(name, (reads.get(name) ?? 0) + 1)
+  expect([...reads].filter(([, times]) => times > 1)).toEqual([])
+  expect(reads.size).toBeGreaterThan(200)
+}, 30_000)
+
+// Intent: a record Coral no longer returns leaves the trace of a Task that never pauses.
+// Catches: a check that waits for a moment with nothing new to read, which never comes
+// while each answer brings another Run.
+it('still checks what it holds while each answer brings a new run', async () => {
+  usesFakeClock()
+  const runs = Array.from({ length: 30 }, (_, index) => runRow(`r${index}`))
+  const lost = runs[5]!
+  const children: Parameters<typeof coral>[0] = {
+    [openTask.name]: runs,
+    ...Object.fromEntries(runs.map((run) => [run.name, [call(run, 0)]])),
+  }
+  const view = mount(coral(children, openTask), openTask.name, { answerMs: 2_100 })
+  await advance(30_000)
+  await view.shows('60/60 complete')
+  children[lost.name] = 'unavailable'
+  let gone: number | undefined
+  await evidenceFor(view, 180, (second, store) => {
+    const run = runRow(`later${second}`)
+    children[run.name] = [call(run, 0)]
+    runs.push(run)
+    if (!traceChildren(store, lost.name).length) gone ??= second
+  })
+  expect(gone).toBeLessThanOrEqual(120)
+}, 30_000)

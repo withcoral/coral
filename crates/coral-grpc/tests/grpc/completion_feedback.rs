@@ -41,15 +41,13 @@ async fn completion_feedback_is_exact_task_detail_with_no_owner_exception_for_us
             name: name.clone(),
             ..Default::default()
         };
-        assert_eq!(
-            client
-                .inspect_task(request(inspect(), &token, "reef"))
-                .await
-                .unwrap()
-                .into_inner()
-                .feedback,
-            None
-        );
+        let open = client
+            .inspect_task(request(inspect(), &token, "reef"))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(open.feedback, None);
+        assert_eq!(open.task.unwrap().last_activity_at_unix_nanos, Some(1));
         f.tasks
             .end(
                 &actor,
@@ -67,6 +65,10 @@ async fn completion_feedback_is_exact_task_detail_with_no_owner_exception_for_us
             .unwrap()
             .into_inner();
         assert_eq!(exact.feedback.as_deref(), Some("Private completion 🪸"));
+        assert_eq!(
+            exact.task.unwrap().last_activity_at_unix_nanos,
+            Some(i64::MAX / 2)
+        );
         assert_eq!(
             exact.interactions,
             [] as [coral_grpc::coral::management::v1::ActivityInteraction; 0]

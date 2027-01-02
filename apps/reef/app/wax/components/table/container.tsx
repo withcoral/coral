@@ -129,6 +129,12 @@ interface ContainerScrollLayoutProps extends ContainerBaseProps, ReadingProps {
    */
   onPinnedGroupChange?: (id: string | null) => void
   /**
+   * Where a record starts in the scrolled rows, from `useVirtualRows`' `startOf`. A table
+   * that mounts only some of its rows needs it to keep your place when more rows come in
+   * above than it mounts.
+   */
+  locateRecord?: (key: string) => number | undefined
+  /**
    * Reports the `recordKey`s on screen, first to last, whenever they change. A
    * pinned heading counts while any row of its group is on screen. Needs `readingKey`.
    */
@@ -137,7 +143,7 @@ interface ContainerScrollLayoutProps extends ContainerBaseProps, ReadingProps {
 
 export type ContainerProps = PropsWithChildren<
   | ((ContainerAutoLayoutProps | ContainerFixedLayoutProps) &
-      Partial<Record<keyof ReadingProps | 'onVisibleRecordsChange', never>>)
+      Partial<Record<keyof ReadingProps | 'locateRecord' | 'onVisibleRecordsChange', never>>)
   | ContainerScrollLayoutProps
 >
 
@@ -161,6 +167,7 @@ export function Container({
   readingFollowStart,
   onReadingStartChange,
   revealRecord,
+  locateRecord,
   onVisibleRecordsChange,
   rowHighlight = 'outline',
   staticRows = false,
@@ -196,6 +203,7 @@ export function Container({
         followStart: readingFollowStart,
         onStartChange: onReadingStartChange,
         reveal: revealRecord,
+        locate: locateRecord,
         onVisible: onVisibleRecordsChange,
       }}
     >

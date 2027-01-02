@@ -189,6 +189,7 @@ fn task(task: &coral_task::Task) -> wire::ActivityTask {
         .into(),
         started_at_unix_nanos: task.started_at().get(),
         ended_at_unix_nanos: task.ended_at().map(coral_db::UnixNanos::get),
+        last_activity_at_unix_nanos: Some(task.last_activity_at().get()),
         actor: task.principal().id().to_string(),
         agent: execution::agent(task.workspace_id(), task.principal()),
     }

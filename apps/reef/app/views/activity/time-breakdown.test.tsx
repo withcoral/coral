@@ -79,6 +79,32 @@ it('states no placeholder values while loading and announces loading only when n
   expect(screen.queryByRole('status')).not.toBeInTheDocument()
 })
 
+// Intent: an open Task that ran for days says how long it has worked while its records load.
+// Catches: no time at all until the last record loads, a partial total in the chart, and a
+// second line under the empty place of the note of work in progress.
+it('says how long an open Task has worked in the place of its progress note', () => {
+  const props = {
+    root: 'open',
+    rootRow: traceTask({
+      outcome: 'open',
+      startedAt: '2026-12-18T16:24:35.741Z',
+      endedAt: null,
+      lastActivityAt: '2026-12-23T09:30:00.000Z',
+    }),
+    announced: true,
+  }
+  const { rerender } = render(<TimeBreakdown {...props} summary={{ state: 'loading' }} />)
+  const chart = screen.getByRole('group', { name: 'Time breakdown chart' })
+  expect(chart.textContent).not.toMatch(/\d/)
+  const note = 'Still open. 4d 17h from start to latest activity.'
+  const progress = 'Still in progress. Updates automatically.'
+  expect(screen.getByText(note)).not.toHaveAttribute('aria-hidden')
+  expect(screen.queryByText(progress)).not.toBeInTheDocument()
+  rerender(<TimeBreakdown {...props} summary={empty} />)
+  expect(screen.queryByText(note)).not.toBeInTheDocument()
+  expect(screen.getByText(progress)).toHaveAttribute('aria-hidden', 'true')
+})
+
 it.each([
   ['failed', "Couldn't calculate time because some records failed to load."],
   ['unavailable', 'Time breakdown unavailable because some records are missing.'],

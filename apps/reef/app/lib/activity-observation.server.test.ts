@@ -1,5 +1,6 @@
 import { createClient, createRouterTransport, Code, ConnectError } from '@connectrpc/connect'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
+import { LEASE_MS } from './activity-events'
 import { ActivityService, ActivityRunState } from '@/generated/coral/management/v1/activity_pb'
 import { ProviderAccountService } from '@/generated/coral/management/v1/account_pb'
 import { ProviderService } from '@/generated/coral/management/v1/provider_pb'
@@ -367,4 +368,56 @@ it('rejects unbounded or invalid viewports before any domain query', async () =>
       status: 400,
     })
   expect(f.reads()).toBe(0)
+})
+
+// Intent: Activity stays connected while Coral takes longer than the browser's lease to
+// answer. Catches: a stream silent until its snapshot, which the browser gives up on and
+// reopens for good.
+it('keeps the lease alive for as long as a snapshot takes', async () => {
+  vi.useFakeTimers()
+  let finish!: () => void
+  let signal!: AbortSignal
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  const transport = createRouterTransport(({ service }) => {
+    service(ActivityService, {
+      watchActivity: activityChanges().watch,
+      browseActivityRoots: async (_input, context) => {
+        signal = context.signal
+        await pending
+        return { roots: [] }
+      },
+    })
+  })
+  const response = await observeActivity(request(observation), {
+    ...fixture().api,
+    activity: createClient(ActivityService, transport),
+  })
+  const reader = response.body!.getReader()
+  try {
+    const opened = Date.now()
+    const heard: { at: number; event: string }[] = []
+    const listen = async () => {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) return
+        heard.push({ at: Date.now() - opened, event: new TextDecoder().decode(value) })
+      }
+    }
+    const listening = listen()
+    await vi.advanceTimersByTimeAsync(3 * LEASE_MS)
+    expect(heard.length).toBeGreaterThan(0)
+    for (const { event } of heard) expect(event).toContain('"kind":"heartbeat"')
+    const times = [0, ...heard.map(({ at }) => at), 3 * LEASE_MS]
+    for (const [index, at] of times.slice(1).entries())
+      expect(at - times[index]!).toBeLessThan(LEASE_MS)
+    expect(signal.aborted).toBe(false)
+    await reader.cancel()
+    await listening
+    expect(signal.aborted).toBe(true)
+  } finally {
+    finish()
+    vi.useRealTimers()
+  }
 })

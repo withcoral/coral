@@ -10,6 +10,7 @@ import {
   openTrace,
   receiveTrace,
   revalidateTrace,
+  traceBehind,
   traceProgress,
   traceQuery,
   type ActivityTraceStore,
@@ -155,8 +156,11 @@ export function useActivityTrace(
       // From when the trace started to read, or last asked to read everything again: the
       // first evidence after a quiet minute reads everything again, not the one after that.
       // While the read before still goes on, the trace declines, and the minute starts over.
+      // A long first read ends first: a check takes every second request, so one that starts
+      // each minute would read what the trace holds again instead of the rest of it.
       const again =
         opened.current.epoch === reading &&
+        !traceBehind(shown) &&
         Date.now() - opened.current.at >= TRACE_REVALIDATE_INTERVAL_MS
       if (again) opened.current.at = Date.now()
       // Only later evidence makes the read in flight a late one. A mark that repeats a late
