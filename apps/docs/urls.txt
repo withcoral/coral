@@ -103,6 +103,20 @@
 /guides/providers/databases#run-toolbox
 /guides/providers/slack
 /guides/providers/slack#configuring-your-slack-app-manually
+/guides/provision-users-with-scim
+/guides/provision-users-with-scim#attribute-mapping
+/guides/provision-users-with-scim#before-you-start
+/guides/provision-users-with-scim#built-in-sign-in-with-scim
+/guides/provision-users-with-scim#connect-your-directory
+/guides/provision-users-with-scim#directory-operations
+/guides/provision-users-with-scim#enable-scim-provisioning
+/guides/provision-users-with-scim#rotate-bearer-tokens
+/guides/provision-users-with-scim#scim-http-responses
+/guides/provision-users-with-scim#sign-in-join-conflicts
+/guides/provision-users-with-scim#suspension-vs-removal
+/guides/provision-users-with-scim#switching-sign-in-protocols
+/guides/provision-users-with-scim#troubleshooting
+/guides/provision-users-with-scim#turning-off-vs-unlicensed
 /guides/upgrade-coral
 /guides/upgrade-coral#desktop-app
 /guides/upgrade-coral#docker-compose
@@ -112,6 +126,7 @@
 /learn/access-control#account-setting
 /learn/access-control#agent-identities
 /learn/access-control#approvals
+/learn/access-control#directory-provisioning
 /learn/access-control#notifications
 /learn/access-control#organization-roles
 /learn/access-control#organizations
@@ -181,6 +196,7 @@
 /reference/configuration#auth-provider
 /reference/configuration#auth-provider-access_token
 /reference/configuration#auth-provider-accesstoken
+/reference/configuration#auth-provisioning
 /reference/configuration#auth-session
 /reference/configuration#built-in-sign-in
 /reference/configuration#common-keys

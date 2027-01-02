@@ -295,7 +295,7 @@ Each `public_url` must be an origin with no path prefix. If you have only one ho
   email ops@example.com
 }
 <coral-host> {
-  @auth path /oauth/* /auth/* /claim /credential-link /change-password /.well-known/oauth-authorization-server /.well-known/jwks.json
+  @auth path /oauth/* /auth/* /scim/* /claim /credential-link /change-password /.well-known/oauth-authorization-server /.well-known/jwks.json
   reverse_proxy @auth coral:8779
   reverse_proxy coral:14556
 }

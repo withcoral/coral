@@ -1,0 +1,244 @@
+---
+title: "Provision users with SCIM"
+sidebarTitle: "SCIM provisioning"
+description: "Provision and suspend Coral users from Okta, Microsoft Entra ID, or another SCIM 2.0 directory."
+---
+
+import { EnterpriseBadge } from "/snippets/enterprise-badge.jsx";
+
+<EnterpriseBadge />
+
+Configure [`[auth.provisioning]`](/reference/configuration#auth-provisioning) to create, update, suspend, and reactivate Coral users from a SCIM 2.0 directory (Enterprise Edition). SCIM provisioning works alongside OIDC, SAML 2.0, or Built-in Sign-in.
+
+**What this assumes:** You have a running shared server ([Docker Compose](/guides/deploy-with-docker-compose) or [Kubernetes](/guides/deploy-on-kubernetes)) with an [Enterprise Edition](/reference/editions) license and understand [directory provisioning](/learn/access-control#directory-provisioning) and [sign-in modes](/learn/access-control#sign-in).
+
+## Before you start {#before-you-start}
+
+- **Upgrade every Coral instance first.** In a multi-instance or rolling upgrade, finish upgrading every `coral` and `coral-web` instance to a release that supports SCIM provisioning before adding [`[auth.provisioning]`](/reference/configuration#auth-provisioning) to `config.toml`. Older instances refuse the unknown section and do not enforce directory profile or removal locks.
+- **Keep `[auth.directory]` unset.** [`[auth.provisioning]`](/reference/configuration#auth-provisioning) is mutually exclusive with `[auth.directory]`. Coral refuses to start if both are configured.
+- **Confirm the SCIM base URL.** Coral serves SCIM 2.0 at `<listeners.auth.public_url>/scim/v2` (for example `https://auth.<coral-host>/scim/v2`). If you serve Coral on a [single hostname](/guides/deploy-with-docker-compose#using-a-single-hostname), route `/scim/*` to Coral's auth listener (`coral:8779`).
+- **Choose `link_by` to match your sign-in mode:**
+  - Under OIDC or SAML 2.0, set `link_by` to `"external_id"` or `"user_name"` so it matches the active sign-in identifier (OIDC `sub` or SAML `NameID`) **byte-for-byte** (case-sensitive). Control whether unprovisioned users can sign in beforehand via `admission` on [`[auth.provider]`](/reference/configuration#auth-provider).
+  - Under Built-in Sign-in (`mode = "built-in"`), omit `link_by`. Coral refuses to start if `link_by` is set.
+- **Decide whether owners may invite manually.** By default (`allow_owner_invitations = false`), organization owners cannot invite or add new members in **Settings → Members**. Set `allow_owner_invitations = true` only if owners should still add non-directory members alongside SCIM.
+
+## Enable SCIM provisioning {#enable-scim-provisioning}
+
+<Steps titleSize="h3">
+  <Step title="Generate a bearer token">
+    Create a random visible-ASCII bearer token between 32 and 16,384 characters with no whitespace:
+
+    ```shell
+    openssl rand -hex 32
+    ```
+
+    Coral hashes tokens from `token_env` with SHA-256 at startup and checks `Authorization: Bearer <token>` in constant time.
+  </Step>
+
+  <Step title="Configure Coral and restart">
+    Omit `link_by` when [`[auth.provider]`](/reference/configuration#auth-provider) uses `mode = "built-in"`.
+
+    <Tabs>
+      <Tab title="Docker Compose">
+        1. Set `CORAL_SCIM_TOKEN` (and `CORAL_LICENSE`, if not already configured) in `.env` and pass them under `coral.environment`.
+        2. Add [`[license]`](/reference/configuration#license) (if not already configured) and [`[auth.provisioning]`](/reference/configuration#auth-provisioning) to `CORAL_CONFIG`:
+
+           ```toml
+           [license]
+           key_env = "CORAL_LICENSE"
+
+           [auth.provisioning]
+           mode = "scim"
+           token_env = "CORAL_SCIM_TOKEN"
+           link_by = "external_id"
+           ```
+
+        3. Run `docker compose up -d`.
+      </Tab>
+
+      <Tab title="Kubernetes (Helm)">
+        1. Add `CORAL_SCIM_TOKEN` (and `CORAL_LICENSE`, if not already configured) to your release Secret:
+
+           ```shell
+           kubectl -n coral patch secret coral --type merge \
+             -p '{"stringData":{"CORAL_SCIM_TOKEN":"..."}}'
+           ```
+
+        2. Expose `CORAL_SCIM_TOKEN` under `coral.extraEnv` and add `config.auth.provisioning` in `values.yaml`:
+
+           ```yaml
+           host: <coral-host>
+
+           secrets:
+             license:
+               enabled: true
+
+           coral:
+             extraEnv:
+               - name: CORAL_SCIM_TOKEN
+                 valueFrom:
+                   secretKeyRef:
+                     name: coral
+                     key: CORAL_SCIM_TOKEN
+
+           config:
+             auth:
+               provisioning:
+                 mode: scim
+                 token_env: CORAL_SCIM_TOKEN
+                 link_by: external_id
+           ```
+
+        3. Run `helm upgrade` to roll the `coral` pods.
+      </Tab>
+    </Tabs>
+  </Step>
+
+  <Step title="Configure your directory">
+    Point your directory at `<listeners.auth.public_url>/scim/v2` with Bearer Token authentication using the token from step 1, then map user attributes as shown below.
+  </Step>
+</Steps>
+
+## Connect Okta or Microsoft Entra ID {#connect-your-directory}
+
+Coral serves `/scim/v2/ServiceProviderConfig`, `/scim/v2/Schemas`, `/scim/v2/ResourceTypes`, `/scim/v2/Users`, and `/scim/v2/Users/{id}` (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`). Coral provisions users only (no `/Groups` endpoint) and ignores unadvertised or extension schema attributes.
+
+### Attribute mapping {#attribute-mapping}
+
+| SCIM attribute | Required | How Coral uses it |
+| --- | --- | --- |
+| `userName` | Yes | Stored byte-exact (unique case-insensitively, ≤ 512 characters). Matched against sign-in when `link_by = "user_name"`. |
+| `externalId` | Recommended | Stored byte-exact (unique byte-exact, ≤ 512 characters). Matched against sign-in when `link_by = "external_id"`. An empty string `""` clears or omits it. |
+| `emails` | Yes | Non-empty array; if multiple emails are sent, mark exactly one `primary: true`. Stored as verified and unique across all current members (enabled or disabled). |
+| `displayName`, `name.formatted`, `name.givenName`, `name.familyName` | No | `displayName` takes precedence over `name.formatted`; if neither is set, Coral joins `name.givenName` and `name.familyName` with one space. |
+| `active` | No (default `true`) | `true` enables the member; `false` suspends them. Accepts JSON booleans or case-insensitive `"True"` / `"False"` strings. |
+
+<Tabs>
+  <Tab title="Okta">
+    1. In your Coral application in Okta, enable SCIM provisioning and open **Provisioning → Integration**:
+       - **SCIM connector base URL:** `<listeners.auth.public_url>/scim/v2`
+       - **Unique identifier field for users:** `userName`
+       - **Supported provisioning actions:** Select **Push New Users** and **Push Profile Updates** (select **Import New Users and Profile Updates** if you want Okta to reconcile existing directory-managed users).
+       - **Authentication Mode:** **HTTP Header** and paste your bearer token from `CORAL_SCIM_TOKEN`.
+    2. Test connector configuration and save, then enable **Create Users**, **Update User Attributes**, and **Deactivate Users** under **Provisioning → To App**.
+    3. Verify attribute mappings for `userName`, `externalId`, primary work `emails`, `name.givenName`, `name.familyName`, `displayName` (or `name.formatted`), and `active`.
+    4. Match `link_by` to your sign-in identifier:
+       - **OIDC:** Okta's `sub` claim is the Okta user ID (`00u...`), which Okta sends as SCIM `externalId` by default. Set `link_by = "external_id"`.
+       - **SAML 2.0:** Match `link_by` to your SAML **Application username** (`NameID`). If `NameID` is the Okta user ID (recommended in [Sign in with SAML](/guides/connect-an-identity-provider#sign-in-with-saml)), map `externalId` to the Okta user ID and set `link_by = "external_id"`. If `NameID` equals the SCIM `userName`, set `link_by = "user_name"`.
+  </Tab>
+
+  <Tab title="Microsoft Entra ID">
+    1. Open **Enterprise applications → Coral → Provisioning** and set **Provisioning Mode** to **Automatic**:
+       - **Tenant URL:** `<listeners.auth.public_url>/scim/v2`
+       - **Secret Token:** your bearer token from `CORAL_SCIM_TOKEN`
+    2. Select **Test Connection** and save.
+    3. Under **Mappings**, keep **Provision Microsoft Entra ID Users** enabled and disable **Provision Microsoft Entra ID Groups** (Coral does not expose `/Groups`). Verify mappings for `userName`, `externalId`, `emails[type eq "work"].value`, `name.givenName`, `name.familyName`, `displayName` (or `name.formatted`), and `active` (`Not([IsSoftDeleted])`).
+    4. Match `link_by` to the exact identifier sent at sign-in:
+       - **SAML 2.0:** Map both SAML `NameID` and SCIM `externalId` to the same immutable identifier (such as `objectId`) and set `link_by = "external_id"`, or map both `NameID` and SCIM `userName` to `userPrincipalName` and set `link_by = "user_name"`.
+       - **OIDC:** Entra ID issues a pairwise per-application `sub` claim by default that differs from `objectId` and `userPrincipalName`. Verify the exact OIDC `sub` value matches the mapped SCIM attribute byte-for-byte before relying on `link_by`.
+    5. Coral accepts Entra ID's `"True"` / `"False"` string booleans on `active` and `PATCH` operations using dotted paths or bracket filters such as `emails[type eq "work"].value`.
+  </Tab>
+</Tabs>
+
+## Built-in Sign-in with SCIM {#built-in-sign-in-with-scim}
+
+When [`[auth.provider]`](/reference/configuration#auth-provider) uses `mode = "built-in"`, the directory manages member lifecycle and profiles while Coral authenticates passwords locally:
+
+1. Omit `link_by` from [`[auth.provisioning]`](/reference/configuration#auth-provisioning):
+
+   ```toml
+   [auth.provisioning]
+   mode = "scim"
+   token_env = "CORAL_SCIM_TOKEN"
+   ```
+
+2. Provision members from your directory first. Because Built-in Sign-in has no external sign-in identifier, SCIM cannot adopt an existing user.
+3. **First-owner claim on a new server:** While no owner exists and an Enterprise Edition license is active, provision users over SCIM before opening the one-time `/claim?value=...` URL from Coral's startup logs. Choose an enabled directory-managed member with no password and no upstream sign-in identifier. Enter their email and a new password on the claim page; the **Name** field is optional. Submitting promotes them to organization owner and keeps their Coral user ID and directory-controlled profile intact. Suspended directory members cannot be claimed until you enable them in your directory (the claim link stays valid). Once an owner exists, the claim link closes permanently.
+
+   <Warning>
+     Treat the claim URL as a secret and restrict access to Coral's startup logs until you finish claiming. Anyone who reads it can claim ownership using an eligible directory member's email.
+   </Warning>
+
+4. For other provisioned members, open **Settings → Members** in the Coral UI, open the member's actions menu, select **Set up password** (or **Reset password** if they already have one), and choose **Create one-time link**.
+5. Share the one-time **credential link** with the member (Coral sends no email). Setting a password leaves their directory-controlled name and email intact.
+6. On `/profile`, directory-managed members see their name and email as read-only while **Change password** remains available.
+
+If no organization owner can sign in, `coral recover-owner <owner-email>` continues to work on the host.
+
+## Rotate SCIM bearer tokens {#rotate-bearer-tokens}
+
+`token_env` accepts a 1- or 2-element array so you can rotate bearer tokens with zero downtime:
+
+1. Generate a new token (`openssl rand -hex 32`) and add it to a second environment variable (for example `CORAL_SCIM_TOKEN_NEW`) alongside the current variable (`CORAL_SCIM_TOKEN_OLD`).
+2. Update `token_env` in [`[auth.provisioning]`](/reference/configuration#auth-provisioning) to list both variables and roll every Coral instance:
+
+   ```toml
+   [auth.provisioning]
+   mode = "scim"
+   token_env = ["CORAL_SCIM_TOKEN_NEW", "CORAL_SCIM_TOKEN_OLD"]
+   link_by = "external_id"
+   ```
+
+   Coral accepts requests presenting either token.
+3. Update the bearer token in your directory to the new value and test the connection.
+4. Change `token_env` back to the single new variable (`token_env = "CORAL_SCIM_TOKEN_NEW"`), roll Coral again, and remove the old secret.
+
+## Switch between OIDC and SAML {#switching-sign-in-protocols}
+
+Coral stores OIDC `sub` and SAML `NameID` separately. Before switching [`[auth.provider]`](/reference/configuration#auth-provider) between OIDC and SAML at the same identity provider:
+
+1. Verify that every managed user's `link_by` attribute (`externalId` or `userName`) matches both the current protocol's identifier and the new protocol's identifier byte-for-byte.
+2. Hold first-time sign-ins during the cutover if any mapping could miss. Under `admission = "open"`, a miss creates a second Coral user and users cannot be merged.
+3. Once any user holds an identity provider sign-in identifier, Coral refuses to switch back to `mode = "built-in"`.
+
+## Directory operations {#directory-operations}
+
+### Suspension vs. owner removal {#suspension-vs-removal}
+
+See [Directory provisioning](/learn/access-control#directory-provisioning) for what suspension preserves and what removal deletes. On the SCIM wire and in the Coral UI:
+
+- **SCIM deactivation or deletion suspends the user.** `PATCH /scim/v2/Users/{id}` or `PUT /scim/v2/Users/{id}` with `active: false`, as well as `DELETE /scim/v2/Users/{id}` (`204 No Content`), suspend the user's organization membership (`Disabled` in **Settings → Members**) rather than removing it—including when the directory created the user before their first sign-in.
+- **Reactivation without data loss.** Unlike RFC 7644 Section 3.6, a user suspended via `DELETE` remains readable through `GET /scim/v2/Users/{id}` with `active: false` so your directory can reactivate them later with `PATCH` or `PUT` (`active: true`).
+- **Owner removal requires suspension first.** In **Settings → Members**, **Remove from organization** is disabled for active directory-managed members and becomes enabled once the directory suspends them.
+- **Re-adding an owner-removed user.** After an organization owner removes a suspended member (preserving their Coral user ID and stored identifiers), `GET /scim/v2/Users/{id}` returns `404 Not Found` and `GET /scim/v2/Users` omits them. If the directory later sends `POST /scim/v2/Users` matching their preserved `userName`, `externalId`, or mapped sign-in identifier, Coral re-adds them as a fresh member with `201 Created` and the **same Coral user ID** (without restoring deleted workspace memberships, accounts, or private tools).
+
+### Turning off provisioning vs. running without a license {#turning-off-vs-unlicensed}
+
+| State | `/scim/v2` requests | Directory joins & claim | Directory profile & removal locks | Stored identifiers & suspensions |
+| --- | --- | --- | --- | --- |
+| Remove [`[auth.provisioning]`](/reference/configuration#auth-provisioning) and restart | `404` | Off (existing sign-in links keep working) | Released (ordinary profile and removal rules resume) | Preserved |
+| Keep [`[auth.provisioning]`](/reference/configuration#auth-provisioning) without an active [Enterprise Edition](/reference/editions#run-without-a-license) license | `403` (startup warning logged) | Paused (new sign-in joins and Built-in Sign-in first-owner claim promotion pause; existing sign-in links keep working) | Stay in place until [`[auth.provisioning]`](/reference/configuration#auth-provisioning) is removed (restoring a license resumes SCIM while keeping locks active) | Preserved |
+
+When re-enabling SCIM provisioning after an outage or license lapse, hold first-time sign-ins until you finish reconciling missed directory changes.
+
+## Troubleshooting {#troubleshooting}
+
+### SCIM HTTP responses {#scim-http-responses}
+
+`GET /scim/v2/Users` paginates with 1-based `startIndex` and `count` (default `100`, capped at `200` per page) and returns `totalResults` and `itemsPerPage`.
+
+| Status | `scimType` | Cause | Fix |
+| --- | --- | --- | --- |
+| `400` | `invalidSyntax` | Malformed JSON, duplicate (including case-variant) object keys, non-object payload, invalid UTF-8 path parameter, or path-parameter deserialization failure. | Send valid JSON with unique keys and a properly encoded UTF-8 path parameter. |
+| `400` | `invalidFilter` | Empty, oversized (over 4,096 bytes), deeply nested (more than 32 levels), or repeated `filter`, unsupported operator (only `eq` and `and`), unsupported attribute (only `userName`, `emails.value`, `externalId`, `id`, `active`), or wrong value type. | Restrict `GET /scim/v2/Users` filters to `eq` and `and` over supported attributes. |
+| `400` | `invalidPath` | Malformed, empty, whitespace-padded, or oversized (over 4,096 bytes) `PATCH` `path`, value filter on a single-valued attribute, or sub-attribute on a scalar attribute. | Use valid SCIM core paths such as `active`, `name.givenName`, or `emails[type eq "work"].value`. |
+| `400` | `invalidValue` | Missing or invalid `schemas`, `userName`, `emails` (empty or multiple `primary: true`), `active`, `externalId`, `Operations`, `op`, `value`, `startIndex`/`count`, control characters, or overlength identifiers (over 512 characters). | Send required `userName` and one primary email, valid SCIM `schemas` URNs, and non-empty `Operations`. |
+| `400` | `mutability` | `PUT` or `PATCH` changing or removing immutable `id`, removing required `userName`, `active`, or primary `emails`, or setting primary email `primary` to `false`. | Match `id` to the request path and do not remove required attributes. |
+| `400` | `noTarget` | `PATCH` `remove` operation with no `path`. | Include a target `path` on every `remove` operation. |
+| `401` | — | Missing, malformed, or duplicated `Authorization` header, or token does not match any variable in `token_env`. | Send `Authorization: Bearer <token>` matching a configured `token_env` variable (response includes `WWW-Authenticate: Bearer`). |
+| `403` | — | Missing active [Enterprise Edition](/reference/editions#run-without-a-license) license (`error.type = "scim_needs_enterprise"`), browser request headers (`Origin` or `Sec-Fetch-Site`), or a `filter` parameter on a discovery endpoint. | Configure a valid license, call `/scim/v2` from your directory rather than a browser, and omit `filter` on discovery routes. |
+| `404` | — | Unknown `/scim/v2` route, unknown schema/resource type, unknown user ID, non-directory user, or user removed by an organization owner. | Check the base URL and user ID. For an owner-removed user, re-provision via `POST /scim/v2/Users`. |
+| `409` | `uniqueness` | Duplicate `userName` (case-insensitive) or `externalId` (byte-exact), primary email already held by another current member (enabled or disabled), or `POST /scim/v2/Users` adoption conflict (case-only difference on the mapped sign-in identifier, multiple case-equivalent candidates, identifiers matching different users, already directory-managed user, or different OIDC issuer). | Resolve duplicate emails or identifiers in your directory or Coral, and ensure the `link_by` attribute matches the sign-in identifier byte-for-byte. |
+| `413` / `415` | — | Request body exceeds 64 KiB (`413`), or `Content-Type` is missing, duplicated, or not `application/scim+json` / `application/json` UTF-8 (`415`). | Keep SCIM requests under 64 KiB and send a single `Content-Type: application/scim+json` (or `application/json`) header. |
+
+### Sign-in directory join conflicts {#sign-in-join-conflicts}
+
+When an OIDC or SAML sign-in conflicts with a directory-managed user instead of producing one unambiguous byte-for-byte match, Coral refuses the sign-in with `access_denied` (rather than creating a duplicate user) and logs a warning with `error.type`:
+
+| `error.type` | Cause | Fix |
+| --- | --- | --- |
+| `directory_user_name_case_mismatch` | Incoming sign-in identifier differs only in letter case from the user's `userName`. | Align exact casing between the directory `userName` and the identity provider identifier. |
+| `directory_external_id_case_mismatch` | Incoming sign-in identifier differs only in letter case from the user's `externalId`. | Align exact casing between the directory `externalId` and the identity provider identifier. |
+| `directory_external_id_ambiguous` | Multiple directory-managed users hold case-equivalent `externalId` values matching the sign-in identifier. | Disambiguate `externalId` values in your directory. |
+| `directory_existing_sign_in_identifier` | The matched directory user already holds a different sign-in identifier of the same protocol kind. | Reconcile the directory mapping so one person maps to one identifier. |
+| `directory_conflicting_upstream_subject` | The matched directory user already holds a different upstream OIDC subject. | Reconcile the user's OIDC subject mapping before signing in again. |

@@ -10,8 +10,12 @@ Configure [`[auth.provider]`](/reference/configuration#auth-provider) to sign us
 **What this assumes:** You have a running shared server ([Docker Compose](/guides/deploy-with-docker-compose) or [Kubernetes](/guides/deploy-on-kubernetes)) and understand [sign-in modes](/learn/access-control#sign-in) and [editions](/reference/editions).
 
 <Warning>
-  There is no way back after the first user joins. Once any user holds an identity provider identifier, Coral refuses to start with `mode = "built-in"`. Do not switch an existing OIDC deployment to SAML: OIDC `sub` and SAML `NameID` are stored separately and do not merge.
+  There is no way back after the first user joins. Once any user holds an identity provider identifier, Coral refuses to start with `mode = "built-in"`. OIDC `sub` and SAML `NameID` are stored separately and never merge. If you switch between OIDC and SAML with [SCIM provisioning](/guides/provision-users-with-scim#switching-sign-in-protocols), verify `link_by` matches under both protocols first.
 </Warning>
+
+<Tip>
+  To provision, update, and suspend users automatically from Okta, Microsoft Entra ID, or another SCIM 2.0 directory (Enterprise Edition), see [Provision users with SCIM](/guides/provision-users-with-scim) and [`[auth.provisioning]`](/reference/configuration#auth-provisioning).
+</Tip>
 
 ## Before moving from Built-in Sign-in {#before-you-move-from-built-in-sign-in}
 
@@ -212,7 +216,7 @@ Coral logs every refusal at `warn` with `error.type` set to the code and shows t
 | `saml_validity` | Clock outside `NotBefore`/`NotOnOrAfter` or non-UTC time. | Sync clocks with NTP and send UTC (`...Z`) timestamps. |
 | `saml_audience` | Missing or wrong `AudienceRestriction`, or unsupported condition (`OneTimeUse`, `ProxyRestriction`). | Set Audience URI to `<listeners.auth.public_url>/auth/saml/metadata` and remove unsupported conditions. |
 | `saml_name_id` | Missing, encrypted, `transient`, oversized, or qualifier-mismatched `NameID`. | Send a persistent unencrypted `NameID`. |
-| `not_invited` | `admission = "invited"` found no matching member. | Add the person in **Settings → Members**. |
+| `not_invited` | `admission = "invited"` found no matching member. | Add the person in **Settings → Members** or provision them via [SCIM](/guides/provision-users-with-scim). |
 
 <div id="common-issues" />
 
