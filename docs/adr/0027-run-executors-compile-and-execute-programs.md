@@ -32,13 +32,15 @@ head. [Map #2629](https://github.com/withcoral/coral/issues/2629) holds the meas
   predicated on the Run's claim and ledger head, so the first commit wins with no Run Inbox or cross-instance RPC. A
   single per-instance change-signal reader batches head checks for all local loops.
 - **Reconnect without resuming.** A started Run survives the loss of its link or Coral Instance: the Run Executor
-  redials any Coral Instance, receives the committed request watermark, and resends unconfirmed requests in order. Only
-  dispatches in flight on the dead Coral Instance are lost, settling as `indeterminate` (`upstream_incomplete`); the
-  Program continues. Coral never snapshots or resumes a dead isolate. During a **Shutdown Drain**, a Coral Instance
-  stops starting new dispatches on remote Run streams and moves each cleanly once its pull stream is gone and its
-  in-flight dispatches finish; remote streams still open at the drain limit close forcibly and their in-flight calls end
-  `indeterminate`. Local children cannot move, so they keep dispatching through the drain and at the drain limit end
-  `Interrupted` (or `TimedOut` if past their deadline).
+  redials any Coral Instance that has the core role, receives the committed request watermark, and resends unconfirmed
+  requests in order. Only dispatches in flight on the dead Coral Instance are lost, settling as `indeterminate`
+  (`upstream_incomplete`); the Program continues. Coral never snapshots or resumes a dead isolate. During a
+  **Shutdown Drain**, a Coral Instance stops starting new dispatches on remote Run streams and moves each cleanly once
+  its pull stream is gone and its in-flight dispatches finish; remote streams still open at the drain limit close
+  forcibly and their in-flight calls end `indeterminate`. Local children cannot move, so they keep dispatching through
+  the drain and at the drain limit end `Interrupted` (or `TimedOut` if past their deadline). The drain also finishes the
+  requests in flight on the Coral Instance's other listeners, and the one limit covers all of it
+  ([ADR 0043](0043-an-operator-composes-coral-from-instance-roles-and-upgrades-it-one-process-at-a-time.md)).
 - **Clock decisions stay inside fenced writes.** Only the Run stream loop and the lease-elected sweeper compare a clock
   against deadlines; readers display recorded state beside deadlines and never derive expiry from `now`. Terminations
   commit first (ending the Run and open Invocations in one chunk with no grace period), then notify the Run Executor.

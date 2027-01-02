@@ -57,8 +57,10 @@ its Principal and Workspace.
 
 ## Consequences
 
-- Any Coral Instance serves any MCP request; load balancers need no affinity and rolling deploys drop no MCP sessions.
-  Stale session headers are ignored, and standalone client streams are not served.
+- Any Coral Instance that has the MCP role
+  ([ADR 0043](0043-an-operator-composes-coral-from-instance-roles-and-upgrades-it-one-process-at-a-time.md)) serves any
+  MCP request; load balancers need no affinity and rolling deploys drop no MCP sessions. Stale session headers are
+  ignored, and standalone client streams are not served.
 - Unread Required Actions time out at the Run Deadline and the person reruns (or enables notifications per ADR 0048).
 - Future interactive waits (such as a Provider's own question to the User) share the same Required Action shape: one
   actor, one deadline, one Reef link, first decision wins.

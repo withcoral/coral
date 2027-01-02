@@ -63,7 +63,9 @@ the vector side; it is on by default. [Map #2856](https://github.com/withcoral/c
 - Large new Providers rank lexically for minutes until background embedding catches up; changing the model or inference
   settings re-embeds all Entities.
 - Embedding CPU and memory (one model copy per Embedder thread) live inside the Coral process; if server contention
-  becomes an issue, moving inference out of process will be a new decision.
+  becomes an issue, moving inference out of process will be a new decision. Where the Instance Roles are separate, only
+  a Coral Instance that has the core role loads the model
+  ([ADR 0043](0043-an-operator-composes-coral-from-instance-roles-and-upgrades-it-one-process-at-a-time.md)).
 - Self-hosted Postgres operators must install `pgvector` or disable semantic search; large numbers of big Workspaces
   require sufficient Postgres memory to keep `halfvec` tables warm.
 - Retained Task history pages can still carry old match-evidence fields, which Reef treats as optional.
