@@ -25,7 +25,7 @@ quality of the product.
    restart with what you have learned.
 6. Verify the result and create a PR. Link the source ticket and try adding a
    `/show-me` visual to explain the change. Attach a screen recording for UI
-   features.
+   features. Higher-risk changes need another engineer's approval before merge.
 
 Large, uncertain efforts need `/wayfinder` before implementation. The sections
 below explain when and why.
@@ -183,10 +183,15 @@ on speculative scope or unnecessary changes. Do not treat its findings as a
 mandatory backlog. Cubic does not replace your own review or the fresh-session
 review. Whether we keep Cubic enabled is still undecided.
 
-If you want a second pair of eyes, assign the PR to the relevant teammates and
-say what you want them to look at.
+### Get a second review for higher-risk changes
 
-When the work is ready, you can merge the PR yourself.
+Assess the risk of every PR before you merge it. **Higher-risk changes need
+approval from another engineer before merge.** Assign a reviewer who knows the
+area and say what you want them to check.
+
+You can merge lower-risk changes yourself once your own review and the
+fresh-session review are done and their findings are resolved. If you are
+unsure, ask for a human review.
 
 ## Ask for help, not a substitute owner
 
