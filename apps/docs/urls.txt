@@ -140,6 +140,7 @@
 /learn/programs-and-runs
 /learn/programs-and-runs#context-impact
 /learn/programs-and-runs#coral-ui
+/learn/programs-and-runs#history-retention
 /learn/programs-and-runs#mcp-endpoints
 /learn/programs-and-runs#program-limits
 /learn/programs-and-runs#programs
