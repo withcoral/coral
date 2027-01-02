@@ -25,7 +25,7 @@ jobs:
           persist-credentials: false
       # `cargo metadata` needs the toolchain, not a build cache.
       - run: rustup show
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: cargo-deny
       - run: make advisory-check
